@@ -1727,3 +1727,76 @@ describe('a copy whose start was not answered, through the shared rcd (239)', ()
     expect([stopGroup.mock.calls, fake.copyFile.mock.calls.map((c) => c[5])]).toEqual([[['aim/1']], ['aim/1', 'aim/2']]);
   });
 });
+
+describe('placeSidecarBeside: the after-import step places a sidecar a clip imported before never had (D52, R908, R909)', () => {
+  const XMP = 'DCIM/100MSDCF/DSC04512.xmp';
+  const place = rcloneExporter.placeSidecarBeside!;
+
+  function request(over: { relpath?: string; clip?: string; signal?: AbortSignal } = {}) {
+    const sidecar = media(over.relpath ?? XMP, 50);
+    return {
+      sidecar,
+      request: {
+        clip: { relpath: over.clip ?? ARW, location: `${DST_FS}/${NAME}`, kind: 'photo' as const },
+        sidecar: { relpath: sidecar.relpath, path: sidecar.path, size: 50, mtime: MTIME },
+        signal: over.signal,
+        log: vi.fn(),
+      },
+    };
+  }
+  const config = (extra: Record<string, unknown> = {}) => RcloneConfigSchema.parse({ ...BASE, sidecars: true, ...extra });
+
+  it('copies it beside the clip’s recorded copy through rcd and answers where it landed', async () => {
+    const fake = installed();
+    const { sidecar, request: req } = request();
+    fake.serve(sidecar);
+    expect(await place(config(), req)).toEqual({ location: `${DST_FS}/${DATED}/DSC04512.xmp` });
+    expect(fake.copyFile.mock.calls.map((c) => [c[0], c[1], c[2], c[3]])).toEqual([['/card/DCIM/100MSDCF', 'DSC04512.xmp', DST_FS, `${DATED}/DSC04512.xmp`]]);
+  });
+
+  it('keeps the sidecar’s own card folder under a {card_path} layout: a proxy in SUB is not put in CLIP', async () => {
+    const fake = installed();
+    const proxy = 'PRIVATE/M4ROOT/SUB/C0001S03.MP4';
+    const { sidecar, request: req } = request({ relpath: proxy, clip: 'PRIVATE/M4ROOT/CLIP/C0001.MP4' });
+    fake.serve(sidecar);
+    const layout = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
+    const clipAt = `${DST_FS}/2026-11-11 card/PRIVATE/M4ROOT/CLIP/C0001.MP4`;
+    const answered = await place(config(layout), { ...req, clip: { ...req.clip, location: clipAt } });
+    expect(answered).toEqual({ location: `${DST_FS}/2026-11-11 card/PRIVATE/M4ROOT/SUB/C0001S03.MP4` });
+  });
+
+  it('never goes over a name that is taken, of the same size or another: it rejects and copies nothing', async () => {
+    for (const size of [50, 99]) {
+      const fake = installed();
+      const { sidecar, request: req } = request();
+      fake.serve(sidecar);
+      fake.objects.set(at(DST_FS, `${DATED}/DSC04512.xmp`), size);
+      await expect(place(config(), req)).rejects.toThrow('already');
+      expect(fake.copyFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it('rejects with rclone’s own words when the copy fails, and when no rcd is set up', async () => {
+    const fake = installed();
+    const { sidecar, request: req } = request();
+    fake.serve(sidecar);
+    fake.jobError = 'quota exceeded';
+    await expect(place(config(), req)).rejects.toThrow('quota exceeded');
+    setRcdProvider(null);
+    await expect(place(config(), req)).rejects.toThrow(NO_RCD);
+  });
+
+  it('starts no copy for a job that was cancelled', async () => {
+    const fake = installed();
+    const { sidecar, request: req } = request({ signal: AbortSignal.abort() });
+    fake.serve(sidecar);
+    await expect(place(config(), req)).rejects.toThrow('Cancelled');
+    expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a clip copy that is not under this destination', async () => {
+    installed();
+    const { request: req } = request();
+    await expect(place(config(), { ...req, clip: { ...req.clip, location: 'other:/dst/x.ARW' } })).rejects.toThrow('is not under');
+  });
+});

@@ -57,6 +57,10 @@ describe('plugin type guards', () => {
     expect(isExporterType({ ...exporter, placesSidecar: () => true })).toBe(true);
     expect(isExporterType({ ...exporter, placesSidecar: true })).toBe(false);
   });
+  it('accepts an exporter type that declares placeSidecarBeside as a function, and refuses any other value (D52, R908)', () => {
+    expect(isExporterType({ ...exporter, placeSidecarBeside: async () => ({ location: '/x' }) })).toBe(true);
+    expect(isExporterType({ ...exporter, placeSidecarBeside: true })).toBe(false);
+  });
   it('checks pluginKind per guard', () => {
     expect(isTransformerType(exporter)).toBe(false);
     expect(isNotifierType({ ...exporter, pluginKind: 'notifier' })).toBe(true);

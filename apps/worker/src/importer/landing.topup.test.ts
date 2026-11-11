@@ -1,16 +1,23 @@
 // D52, R889: an owed sidecar of a clip an earlier job imported (or a duplicate of one) that no destination holds yet is COPIED beside the clip's
 // recorded copy before the After import step takes the pair; a taken name, a destination with no folder to copy beside or a clip whose own
 // proof does not stand leaves it unproven and the whole group stays. Real files, a real SQLite database.
+import { statSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, migrateDb, openDb, sidecarCopies } from '@aim/core/db';
+import type { RcClient } from '../rclone/flags.ts';
+import { ClaimKeys, DestinationClaims, holdClaimsUntilJobEnds, releaseJobClaims } from '../exporters/claims.ts';
+import { setRcdProvider } from '../exporters/rclone.ts';
 import type { Db } from '@aim/core/db';
+import { z } from 'zod';
+import type { ExporterType } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { hashFile } from '../hash.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { entriesToHandle } from '../sources/after-import.ts';
+import { identityOf } from './destination.ts';
 import { keepersOf, withVerifiedLanding } from './landing.ts';
 import type { Recheck } from './landing.ts';
 
@@ -40,10 +47,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setRcdProvider(null);
   db.sqlite.close();
   await rm(dir, { recursive: true, force: true });
 });
 
+/** The Card mirror layout: the card's tree under one folder per import. */
+const MIRROR = { preset: 'card_mirror', folder_template: '{import_date} {card}/{card_path}' };
 const folder = (over: Record<string, unknown> = {}, id = 'nas') => instance(id, 'folder', { root: nas, sidecars: true, ...over });
 const topUp = (): NonNullable<Recheck['topUp']> => ({
   fileOf: (relpath) => path.join(drop, ...relpath.split('/')),
@@ -182,16 +192,26 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
   });
 
-  it('copies nothing at a destination with no folder to copy beside (rclone), and the log says so: the group stays', async () => {
-    const remote = keepersOf([instance('cloud', 'rclone', { remote: 'r', path: 'p', sidecars: true })], plugins);
+  it('copies nothing at a destination whose type cannot place a sidecar beside a clip, and the log says so: the group stays', async () => {
+    const vault: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'vault',
+      displayName: 'Vault',
+      config: z.object({}),
+      keepsBytes: true,
+      placesSidecar: () => true,
+      create: () => ({ validate: async () => [], export: async function* () {} }),
+    };
+    const reg = builtinRegistry();
+    reg.register(vault);
+    const keepers = keepersOf([instance('vault', 'vault')], reg);
     const id = nextRow++;
     db.insert(jobFiles).values({ id, job_id: 2, relpath: 'DCIM/A.CR3', size: 14, mtime: 100, status: 'imported', checksum: 'abc' }).run();
-    db.insert(exportResults).values({ job_id: 2, file_rowid: id, exporter_id: 'cloud', status: 'done', location: 'r:p/A.CR3', destination: 'r:p', variant: '' }).run();
+    db.insert(exportResults).values({ job_id: 2, file_rowid: id, exporter_id: 'vault', status: 'done', location: 'vault://A.CR3', destination: identityOf(instance('vault', 'vault'), reg), variant: '' }).run();
     await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
-    const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', { copy: '', size: 14, checksum: 'abc' });
-    expect(takenBy(await judged(rows, remote))).toEqual([]);
+    expect(takenBy(await judged(stepRows('DCIM/A.CR3', 'DCIM/A.xmp', { copy: '', size: 14, checksum: 'abc' }), keepers))).toEqual([]);
     expect(db.select().from(sidecarCopies).all()).toEqual([]);
-    expect(lines.some(([level, line]) => level === 'warn' && line.includes('cloud') && line.includes('DCIM/A.xmp'))).toBe(true);
+    expect(lines.some(([level, line]) => level === 'warn' && line.includes('vault') && line.includes('DCIM/A.xmp') && line.includes('cannot'))).toBe(true);
   });
 
   it('copies nothing when the sidecar changed in the drop folder since the job read it, or is gone', async () => {
@@ -218,20 +238,153 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
   });
 
-  it('claims the name for the job before it writes, and a name another job holds leaves the sidecar unproven', async () => {
+  it('claims the name for the job before it writes: a name another job holds leaves the sidecar unproven', async () => {
     const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'));
     await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
     const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip);
-    const asked: string[] = [];
     const keepers = keepersOf([folder()], plugins);
-    const xmp = path.join(nas, 'A.xmp');
-    const refuse = (location: string): Promise<boolean> => {
-      asked.push(location);
-      return Promise.resolve(location !== xmp);
-    };
-    expect(takenBy(await judged(rows, keepers, { claim: refuse }))).toEqual([]);
-    expect(asked).toEqual([path.join(nas, 'A.CR3'), xmp]);
+    const other = new AbortController().signal;
+    holdClaimsUntilJobEnds(other);
+    const keys = new ClaimKeys();
+    await keys.resolve(nas);
+    new DestinationClaims(keys.keyOf, other).tryClaim(path.join(nas, 'A.xmp'));
+    try {
+      expect(takenBy(await judged(rows, keepers, { signal: new AbortController().signal }))).toEqual([]);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('held by another import running now'))).toBe(true);
+    } finally {
+      releaseJobClaims(other);
+    }
     expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
-    expect(takenBy(await judged(rows, keepers, { claim: () => Promise.resolve(true) }))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+    expect(takenBy(await judged(rows, keepers, { signal: new AbortController().signal }))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+  });
+
+  it('places the sidecar at a Media server like a Folder: it declares the same placement', async () => {
+    const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'), 'plex');
+    await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+    const server = keepersOf([instance('plex', 'media_server', { server: 'plex', url: 'http://plex.lan:32400', api_key: 'k', library: '1', photos: true, sidecars: true, root: nas })], plugins);
+    expect(takenBy(await judged(stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip), server))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+    expect((await readdir(nas)).toSorted()).toEqual(['A.CR3', 'A.xmp']);
+  });
+
+  describe('the sidecar goes where the instance’s own placement would put it for the clip’s recorded copy (R909)', () => {
+    const SONY_CLIP = 'private/M4ROOT/CLIP/C0001.MP4';
+    const SONY_PROXY = 'private/M4ROOT/SUB/C0001S03.MP4';
+
+    it('keeps a sidecar’s own card folder under a {card_path} layout: a proxy in SUB lands in SUB, not beside the clip in CLIP', async () => {
+      const mirror = path.join(nas, '2026-11-11 card');
+      const clip = await earlierClip(SONY_CLIP, 'clip bytes', path.join(mirror, 'private', 'M4ROOT', 'CLIP', 'C0001.MP4'));
+      await put(path.join(drop, 'private', 'M4ROOT', 'SUB', 'C0001S03.MP4'), '12345', 7);
+      const keepers = keepersOf([folder(MIRROR)], plugins);
+      const handed = await judged(stepRows(SONY_CLIP, SONY_PROXY, clip), keepers);
+      expect(takenBy(handed)).toEqual([SONY_CLIP, SONY_PROXY]);
+      expect(await readFile(path.join(mirror, 'private', 'M4ROOT', 'SUB', 'C0001S03.MP4'), 'utf8')).toBe('12345');
+      expect((await readdir(path.join(mirror, 'private', 'M4ROOT', 'CLIP'))).toSorted()).toEqual(['C0001.MP4']);
+      expect(db.select().from(sidecarCopies).all().map((r) => r.location)).toEqual([path.join(mirror, 'private', 'M4ROOT', 'SUB', 'C0001S03.MP4')]);
+    });
+
+    it('puts a sidecar of the clip’s own folder beside the clip under a {card_path} layout, whatever folder above it', async () => {
+      const mirror = path.join(nas, 'a', 'b');
+      const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(mirror, 'DCIM', 'A.CR3'));
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const keepers = keepersOf([folder(MIRROR)], plugins);
+      expect(takenBy(await judged(stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip), keepers))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+      expect((await readdir(path.join(mirror, 'DCIM'))).toSorted()).toEqual(['A.CR3', 'A.xmp']);
+    });
+
+    it('puts it beside the clip under a layout that does not keep the card tree, even for a sidecar from another card folder', async () => {
+      const clip = await earlierClip(SONY_CLIP, 'clip bytes', path.join(nas, '2026', 'C0001.MP4'));
+      await put(path.join(drop, 'private', 'M4ROOT', 'SUB', 'C0001S03.MP4'), '12345', 7);
+      const handed = await judged(stepRows(SONY_CLIP, SONY_PROXY, clip));
+      expect(takenBy(handed)).toEqual([SONY_CLIP, SONY_PROXY]);
+      expect((await readdir(path.join(nas, '2026'))).toSorted()).toEqual(['C0001.MP4', 'C0001S03.MP4']);
+    });
+
+    it('refuses, and the group stays, when the recorded copy is not where the layout puts that clip’s card folders', async () => {
+      const clip = await earlierClip(SONY_CLIP, 'clip bytes', path.join(nas, 'elsewhere', 'C0001.MP4'));
+      await put(path.join(drop, 'private', 'M4ROOT', 'SUB', 'C0001S03.MP4'), '12345', 7);
+      const keepers = keepersOf([folder(MIRROR)], plugins);
+      expect(takenBy(await judged(stepRows(SONY_CLIP, SONY_PROXY, clip), keepers))).toEqual([]);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('C0001S03.MP4'))).toBe(true);
+    });
+  });
+
+  describe('an rclone destination (R908)', () => {
+    /** A stand-in rc API with the calls a sidecar copy makes: objects by "<fs>|<remote>", copy jobs that end at once. */
+    class Rc {
+      readonly objects = new Map<string, number>();
+      readonly copies: string[] = [];
+      error = '';
+      private readonly jobs = new Map<number, { dst: string; size: number }>();
+      private nextId = 1;
+      readonly ensure = vi.fn(async () => undefined);
+      readonly stat = vi.fn(async (fs: string, remote: string) => {
+        const size = this.objects.get(`${fs}|${remote}`);
+        return size === undefined ? null : { Size: size, ModTime: '2026-11-11T10:00:00Z', IsDir: false };
+      });
+      readonly copyFile = vi.fn(async (srcFs: string, srcRemote: string, dstFs: string, dstRemote: string) => {
+        const id = this.nextId++;
+        this.jobs.set(id, { dst: `${dstFs}|${dstRemote}`, size: statSync(path.join(srcFs, srcRemote)).size });
+        this.copies.push(dstRemote);
+        return id;
+      });
+      readonly jobStatus = vi.fn(async (id: number) => {
+        const job = this.jobs.get(id)!;
+        if (this.error !== '') return { finished: true, success: false, error: this.error };
+        this.objects.set(job.dst, job.size);
+        return { finished: true, success: true, error: '' };
+      });
+      readonly stopJob = vi.fn(async () => undefined);
+    }
+
+    const cloud = () => keepersOf([instance('cloud', 'rclone', { remote: 'r', path: 'p', sidecars: true })], plugins);
+
+    /** Job 2 put DCIM/A.CR3 at r:p/2026/A.CR3; job 3 (the step) found it already imported, with its .xmp in the drop folder. */
+    async function setup(): Promise<{ rc: Rc; rows: ReturnType<typeof stepRows> }> {
+      const rc = new Rc();
+      setRcdProvider(() => rc as unknown as RcClient);
+      const id = nextRow++;
+      db.insert(jobFiles).values({ id, job_id: 2, relpath: 'DCIM/A.CR3', size: 14, mtime: 100, status: 'imported', checksum: 'abc' }).run();
+      db.insert(exportResults).values({ job_id: 2, file_rowid: id, exporter_id: 'cloud', status: 'done', location: 'r:p/2026/A.CR3', destination: 'r:p', variant: '' }).run();
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      return { rc, rows: stepRows('DCIM/A.CR3', 'DCIM/A.xmp', { copy: '', size: 14, checksum: 'abc' }) };
+    }
+
+    it('places the missing owed sidecar beside the clip’s recorded copy through the exporter’s own runner, records its identity and location, and the pair goes', async () => {
+      const { rc, rows } = await setup();
+      const handed = await judged(rows, cloud(), { signal: new AbortController().signal });
+      expect(takenBy(handed)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+      expect(rc.copies).toEqual(['2026/A.xmp']);
+      expect(db.select().from(sidecarCopies).all()).toEqual([
+        { volume_id: VOLUME, relpath: 'DCIM/A.xmp', size: 5, mtime: 7, exporter_id: 'cloud', job_id: 3, copied_at: WHEN, location: 'r:p/2026/A.xmp', xxh128: null, destination: 'r:p' },
+      ]);
+      expect(lines.some(([level, line]) => level === 'info' && line.includes('DCIM/A.xmp') && line.includes('r:p/2026/A.xmp'))).toBe(true);
+    });
+
+    it('leaves the sidecar unproven and the group in place when the copy fails, and says why', async () => {
+      const { rc, rows } = await setup();
+      rc.error = 'boom: quota exceeded';
+      expect(takenBy(await judged(rows, cloud(), { signal: new AbortController().signal }))).toEqual([]);
+      expect(db.select().from(sidecarCopies).all()).toEqual([]);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('quota exceeded') && line.includes('stay in the drop folder'))).toBe(true);
+    });
+
+    it.each([
+      ['a file of another size', 99],
+      ['a file of the same size', 5],
+    ])('never goes over a name that is taken (%s): nothing is copied and the group stays', async (_label, size) => {
+      const { rc, rows } = await setup();
+      rc.objects.set('r:p|2026/A.xmp', size);
+      expect(takenBy(await judged(rows, cloud(), { signal: new AbortController().signal }))).toEqual([]);
+      expect(rc.copies).toEqual([]);
+      expect(db.select().from(sidecarCopies).all()).toEqual([]);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('DCIM/A.xmp') && line.includes('stay in the drop folder'))).toBe(true);
+    });
+
+    it('copies nothing when the clip’s copy is at another remote path than the instance has now', async () => {
+      const { rc, rows } = await setup();
+      const moved = keepersOf([instance('cloud', 'rclone', { remote: 'r', path: 'other', sidecars: true })], plugins);
+      expect(takenBy(await judged(rows, moved, { signal: new AbortController().signal }))).toEqual([]);
+      expect(rc.copies).toEqual([]);
+    });
   });
 });

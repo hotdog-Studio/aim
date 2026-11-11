@@ -3,7 +3,7 @@ import pLimit from 'p-limit';
 import type { LimitFunction } from 'p-limit';
 import { z } from 'zod';
 import { FolderLayoutSchema, keepsCardTree, refineLayout, resolvePath, validateLayout } from '@aim/core/layout';
-import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
+import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarBesideRequest, SidecarPlacement, TestResult } from '@aim/core/plugins';
 import { Arrivals } from '../arrivals.ts';
 import { messageOf } from '../errors.ts';
 import { RCLONE_FLAG_ALLOWLIST, isAllowedFlag, isDeniedFlag } from '../rclone/flags.ts';
@@ -13,7 +13,8 @@ import type { JobStatus, StatItem } from '../rclone/rcd.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { DestinationClaims, foldCase } from './claims.ts';
-import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources } from './sidecar-paths.ts';
+import { sidecarFolderSegments } from './sidecar-beside.ts';
+import { SIDECAR_SUFFIXES, collisionSuffix, existingSource, sidecarName, sidecarSources, suffixOfCopy } from './sidecar-paths.ts';
 import { withSuffix } from './folder.ts';
 
 /**
@@ -464,6 +465,29 @@ export class RcloneExport {
   }
 
   /**
+   * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909), through the same
+   * claim, probe and copy job as an in-job sidecar (cancel and polling included): in the folder the layout gives it for that clip, never over a name that is
+   * taken. Rejects with a `SidecarProblem` saying why when it was not placed.
+   */
+  async placeBeside(request: SidecarBesideRequest): Promise<SidecarPlacement> {
+    const { clip, sidecar } = request;
+    const prefix = this.dstFs.endsWith(':') || this.dstFs.endsWith('/') ? this.dstFs : `${this.dstFs}/`;
+    if (!clip.location.startsWith(prefix)) throw new SidecarProblem(`${clip.location} is not under ${this.dstFs}`);
+    const clipRemote = clip.location.slice(prefix.length);
+    const inside = path.posix.dirname(clipRemote);
+    const folder = sidecarFolderSegments(this.cfg, clip, sidecar.relpath, inside === '.' ? [] : inside.split('/'));
+    const named = path.posix.join(...folder, sidecarName(clip.relpath, sidecar.relpath, path.posix.basename(clipRemote), suffixOfCopy(clip.relpath, clipRemote)));
+    await this.rcd.ensure();
+    let landed = named;
+    const placed = await this.placeSidecar(named, sidecar.size, isEssentialSidecar(sidecar.relpath), sidecar.relpath, (dst) => {
+      landed = dst;
+      return this.copySidecarFile(sidecar.path, dst);
+    });
+    if (placed !== 'placed') throw new SidecarProblem(`${named} ${placed === 'held' ? HELD_ELSEWHERE : 'is already taken there'}; it is not overwritten`);
+    return { location: locationOf(this.dstFs, landed) };
+  }
+
+  /**
    * The claim on `name`: undefined when another sidecar of this run placed its bytes there, else the claim itself, taken synchronously. A claimant
    * still copying is waited for (said once in the log): if it fails the name is released and this one takes it (R787).
    */
@@ -623,6 +647,29 @@ export class RcloneExport {
   }
 }
 
+/** `placeSidecarBeside`: the sidecar is placed through a `RcloneExport` of its own, with the job's signal for its cancel and claims. */
+async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesideRequest): Promise<SidecarPlacement> {
+  const rcd = installedRcd();
+  if (rcd === undefined) throw new SidecarProblem(NO_RCD);
+  const ctx = {
+    log: request.log,
+    cancelled: () => request.signal?.aborted === true,
+    signal: request.signal,
+    progress: () => undefined,
+    tokenContext: () => {
+      throw new Error('a sidecar placed beside a clip renders no layout of its own');
+    },
+  } as unknown as ExportContext;
+  const run = new RcloneExport(cfg, ctx, rcd);
+  try {
+    return await run.placeBeside(request);
+  } catch (err) {
+    throw err instanceof SidecarProblem ? err : new SidecarProblem(rcError(err));
+  } finally {
+    await run.finish();
+  }
+}
+
 /** `results` until the job is cancelled: nothing more is yielded once `ctx.cancelled()` holds. */
 async function* untilCancelled(
   results: AsyncIterable<FileResult> | Iterable<FileResult>,
@@ -662,6 +709,7 @@ export const rcloneExporter: ExporterType<typeof RcloneConfigSchema> = {
   keepsBytes: true,
   // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` (D47).
   placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || config.sidecars,
+  placeSidecarBeside: placeSidecarBesideRclone,
   // A remote path takes any file the layout names, audio included.
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,

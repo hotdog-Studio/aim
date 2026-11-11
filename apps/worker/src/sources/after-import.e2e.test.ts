@@ -347,7 +347,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(await inFolder('sw-taken/')).toEqual(['sw-taken/REC001.MP4', 'sw-taken/REC001.xmp']);
     // The newcomer, which the job imported and linked into the destination, is gone; nothing went to the done folder.
     expect(await inFolder('.aim-done/sw-taken/')).toEqual([]);
-    expect(logOf(job.id).some((l) => l.includes('REC001.xmp was not copied to "nas"') && l.includes('already exists') && l.includes('stay in the drop folder'))).toBe(true);
+    expect(logOf(job.id).some((l) => l.includes('REC001.xmp was not copied to "nas"') && l.includes('already') && l.includes('stay in the drop folder'))).toBe(true);
     expect(logOf(job.id).some((l) => l.includes('2 kept (not at every destination)'))).toBe(true);
   });
 

@@ -313,6 +313,11 @@ export const mediaServerExporter: ExporterType<typeof MediaServerConfigSchema> =
   keepsBytes: true,
   // It copies through the Folder exporter, by the Folder options it keeps (D47).
   placesSidecar: (config, relpath) => folderExporter.placesSidecar?.(folderConfigOf(config), relpath) ?? false,
+  placeSidecarBeside: (config, request) => {
+    const place = folderExporter.placeSidecarBeside;
+    if (place === undefined) return Promise.reject(new Error('the Folder exporter cannot place a sidecar'));
+    return place(folderConfigOf(config), request);
+  },
   takes: kindsOf,
   supportsTest: true,
   validate: rootFieldProblems,

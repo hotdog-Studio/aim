@@ -5,10 +5,10 @@ import { exportResults, jobFiles, jobs, sidecarCopies } from '@aim/core/db';
 import type { Db, JobFileRow } from '@aim/core/db';
 import { mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
+import type { SidecarBesideRequest, SidecarPlacement } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
-import { sidecarName, suffixOfCopy } from '../exporters/sidecar-paths.ts';
-import { hashFile, hashingCopy, isDestinationTaken } from '../hash.ts';
+import { hashFile } from '../hash.ts';
 import type { PluginRegistry } from '../plugins/registry.ts';
 import { stemKey } from '../scan-pairing.ts';
 import { parentKeysOf } from '../sources/after-import.ts';
@@ -34,6 +34,11 @@ export interface Keepers {
   places(instanceId: string, relpath: string): boolean;
   destination(instanceId: string): Destination;
   nameOf?(instanceId: string): string;
+  /**
+   * Places a card sidecar for a clip the instance recorded a copy of, through the instance's type (`ExporterType.placeSidecarBeside`, D52, R908);
+   * undefined when the type cannot or its config cannot be read.
+   */
+  placeBeside?(instanceId: string, request: SidecarBesideRequest): Promise<SidecarPlacement> | undefined;
 }
 
 const MEDIA_KINDS: readonly MediaKind[] = ['photo', 'video', 'audio'];
@@ -62,6 +67,12 @@ export function keepersOf(instances: readonly ExporterInstance[], plugins: Plugi
       return instance === undefined ? { kind: 'identified', identity: undefined, dropIn: false } : destinationOf(instance, plugins);
     },
     nameOf: (instanceId) => byId.get(instanceId)?.name ?? instanceId,
+    placeBeside: (instanceId, request) => {
+      const instance = byId.get(instanceId);
+      const type = instance === undefined ? undefined : plugins.exporters.get(instance.type);
+      const config = type?.config.safeParse(instance?.config);
+      return config?.success === true ? type?.placeSidecarBeside?.(config.data, request) : undefined;
+    },
   };
 }
 
@@ -407,11 +418,11 @@ export class Landing {
 
   /**
    * Copies an OWED card sidecar to each capable instance that holds no standing record of it, beside the copy of the clip an earlier job placed
-   * there (D52, R889), so a clip imported before (or a duplicate of one) can leave the drop folder with its sidecars. Only a Folder or Media server
-   * has a folder to copy beside; any other destination, a clip whose own proof does not stand, a sidecar that changed or is gone, a name another job
-   * holds or one that is taken leaves the sidecar unproven, and the log says why. The copy never goes over an existing name; it is recorded in
-   * `sidecar_copies` with its location, size, hash and the job. Nothing is copied for a cancelled job, without the step's hook, or when no job signal
-   * is known (R893).
+   * there (D52, R889), so a clip imported before (or a duplicate of one) can leave the drop folder with its sidecars. The instance's type does the
+   * placing (R908: Folder, Media server and rclone; restic and Immich take no sidecars, D47) where its own export would (R909). A type that cannot,
+   * a clip whose own proof does not stand, a sidecar that changed or is gone, a name another job holds, one that is taken or a failed copy leaves the sidecar
+   * unproven, and the log says why. The copy never goes over an existing name; it is recorded in `sidecar_copies` with its location, the hash when the type
+   * gives one, the instance's identity (rclone) and the job. Nothing is copied for a cancelled job, without the step's hook, or when no job signal is known (R893).
    */
   async topUp(volumeId: string, f: LandingFile, clips: readonly ClipRef[], kinds: readonly MediaKind[]): Promise<void> {
     const recheck = this.recheck;
@@ -424,30 +435,32 @@ export class Landing {
     }
   }
 
-  /** One instance's part of `topUp`. */
+  /**
+   * One instance's part of `topUp`: the instance's own type places the sidecar beside the clip's recorded copy (`Keepers.placeBeside`; the step
+   * touches no destination itself, R908), and the placement is recorded.
+   */
   private async copyBeside(recheck: Recheck, top: TopUp, volumeId: string, f: LandingFile, clips: readonly ClipRef[], id: string): Promise<void> {
     const label = this.keepers.nameOf?.(id) ?? id;
     const skip = (why: string): void => top.log('warn', `${f.relpath} was not copied to "${label}": ${why}; the clip and its sidecars stay in the drop folder`);
-    if (this.keepers.destination(id).kind !== 'local') return skip('that destination has no folder to copy it into beside the clip');
     const beside = this.clipCopy(volumeId, clips, id);
     if (beside === undefined) return skip('the clip’s own copy there is not proven now');
     const from = top.fileOf(f.relpath);
     if (from === undefined || !(await this.isStillTheFile(from, f))) return skip('it is gone from the drop folder or changed since the job read it');
-    const to = path.join(path.dirname(beside.location), sidecarName(beside.clip.relpath, f.relpath, path.basename(beside.location), suffixOfCopy(beside.clip.relpath, beside.location)));
+    const request: SidecarBesideRequest = {
+      clip: { relpath: beside.clip.relpath, location: beside.location, kind: mediaKindOf(beside.clip.relpath) },
+      sidecar: { relpath: f.relpath, path: from, size: f.size, mtime: f.mtime },
+      signal: recheck.signal,
+      log: (level, line) => top.log(level, line),
+    };
     try {
-      if (recheck.claim !== undefined && !(await recheck.claim(to))) return skip(`${path.basename(to)} is held by another import running now`);
-      const hashes = await hashingCopy(from, to, {
-        mtime: f.mtime,
-        place: 'exclusive',
-        signal: recheck.signal,
-        verify: async (part, made) => {
-          if ((await hashFile(part)).xxh128 !== made.xxh128) throw new Error('checksum mismatch');
-        },
-      });
-      this.record(volumeId, f, id, top.now(), recheck.job, to, hashes.xxh128);
-      top.log('info', `Copied ${f.relpath} beside ${path.basename(beside.location)} at "${label}" (${to}), as the pair leaves the drop folder`);
+      const placing = this.keepers.placeBeside?.(id, request);
+      if (placing === undefined) return skip('that destination cannot place a sidecar beside a clip');
+      const placed = await placing;
+      const now = this.keepers.destination(id);
+      this.record(volumeId, f, id, top.now(), recheck.job, placed, now.kind === 'identified' ? (now.identity ?? null) : null);
+      top.log('info', `Copied ${f.relpath} beside ${path.basename(beside.location)} at "${label}" (${placed.location}), as the pair leaves the drop folder`);
     } catch (err) {
-      skip(isDestinationTaken(err) ? `${path.basename(to)} already exists there and is not overwritten` : messageOf(err));
+      skip(messageOf(err));
     }
   }
 
@@ -462,13 +475,14 @@ export class Landing {
   }
 
   /** Records a sidecar the step copied (the latest placement stands, as `recordSidecars` does for a job's own), and forgets what was known of it. */
-  private record(volumeId: string, f: LandingFile, id: string, at: string, job: number, location: string, xxh128: string): void {
+  private record(volumeId: string, f: LandingFile, id: string, at: string, job: number, placed: SidecarPlacement, destination: string | null): void {
+    const row = { job_id: job, copied_at: at, location: placed.location, xxh128: placed.xxh128 ?? null, destination };
     this.db
       .insert(sidecarCopies)
-      .values({ volume_id: volumeId, relpath: f.relpath, size: f.size, mtime: f.mtime, exporter_id: id, job_id: job, copied_at: at, location, xxh128, destination: null })
+      .values({ volume_id: volumeId, relpath: f.relpath, size: f.size, mtime: f.mtime, exporter_id: id, ...row })
       .onConflictDoUpdate({
         target: [sidecarCopies.volume_id, sidecarCopies.relpath, sidecarCopies.size, sidecarCopies.mtime, sidecarCopies.exporter_id],
-        set: { job_id: job, copied_at: at, location, xxh128, destination: null },
+        set: row,
       })
       .run();
     this.sidecars.delete(keyOf(volumeId, f));

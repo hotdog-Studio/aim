@@ -6,7 +6,7 @@ import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePa
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarPlacement, SourceConfigProblem, TestResult } from '@aim/core/plugins';
+import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarBesideRequest, SidecarPlacement, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { underConfigDir } from '../fsdirs.ts';
@@ -17,7 +17,8 @@ import { isEssentialSidecar } from '../scan-pairing.ts';
 import { ClaimKeys, DestinationClaims, foldCase } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
-import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
+import { sidecarFolderSegments } from './sidecar-beside.ts';
+import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources, suffixOfCopy } from './sidecar-paths.ts';
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const FolderConfigSchema = FolderLayoutSchema.extend({
@@ -437,6 +438,32 @@ async function firstFreeSidecarName(to: string, size: number, how: SidecarHow, n
   if (held === undefined) return { path: candidate, present: false };
   if (how.again && held.size === size) return { path: candidate, present: true };
   return firstFreeSidecarName(to, size, how, n + 1);
+}
+
+/**
+ * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909): in the folder the layout
+ * gives that sidecar for that clip (`sidecarFolderSegments`, the card's own folder under `{card_path}`), under the name the in-job placement gives it, by the
+ * in-job copy (`copySidecarFrom`: exclusive, so a name that is taken is refused and nothing is overwritten; read back and hashed). The name is claimed
+ * for the job first (R791), and the claim stays with the job. Rejects when it cannot place it.
+ */
+async function placeSidecarBesideFolder(cfg: FolderConfig, request: SidecarBesideRequest): Promise<SidecarPlacement> {
+  const { clip, sidecar } = request;
+  const root = rootFor(cfg, clip.kind);
+  const inside = path.relative(root, path.dirname(clip.location));
+  if (inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`${clip.location} is not under the folder ${root}`);
+  const folder = sidecarFolderSegments(cfg, clip, sidecar.relpath, inside === '' ? [] : inside.split(path.sep));
+  const to = path.join(root, ...folder, sidecarName(clip.relpath, sidecar.relpath, path.basename(clip.location), suffixOfCopy(clip.relpath, clip.location)));
+  const keys = new ClaimKeys();
+  await keys.resolve(path.dirname(to));
+  const claims = new DestinationClaims(keys.keyOf, request.signal);
+  try {
+    const essential = isEssentialSidecar(sidecar.relpath);
+    const how: SidecarHow = { place: 'exclusive', verify: true, again: false, essential, link: false, claim: (name) => claims.claimShared(name), earlier: () => false };
+    const placed = await copySidecarFrom(sidecar.path, to, how);
+    return placed.xxh128 === undefined ? { location: placed.path } : { location: placed.path, xxh128: placed.xxh128 };
+  } finally {
+    claims.release();
+  }
 }
 
 /** The result fields for the card sidecars an export placed: their relpaths and where each landed (`FileResult.sidecars`, `sidecarAt`; D1, R745, R869). */
@@ -1096,6 +1123,7 @@ export const folderExporter: ExporterType<typeof FolderConfigSchema> = {
   keepsBytes: true,
   // The sidecars `copySidecars` copies: the essential ones always, the rest with `sidecars` or `copy_all_files` (D47).
   placesSidecar: (config, relpath) => isEssentialSidecar(relpath) || copiesSidecars(config),
+  placeSidecarBeside: placeSidecarBesideFolder,
   takes: ['photo', 'video', 'audio'],
   supportsTest: true,
   validate: rootFieldProblems,

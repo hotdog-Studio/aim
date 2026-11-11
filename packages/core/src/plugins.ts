@@ -45,6 +45,17 @@ export interface MediaFile { path: string; sourcePath?: string; relpath: string;
  * exporter computed one. The after-import step looks at a Folder-like destination again with them before it takes the sidecar from the drop folder.
  */
 export interface SidecarPlacement { location: string; xxh128?: string }
+/**
+ * What the after-import step asks of an exporter to place a card sidecar a clip's earlier job never delivered (`ExporterType.placeSidecarBeside`, D52,
+ * R908). `clip`: the card path and kind of the clip, and where the exporter recorded its copy (a path for a Folder, `remote:path` for rclone).
+ * `sidecar`: the drop-folder file to copy, with the size and time the job read. `signal` is the job's: the exporter claims names and stops with it.
+ */
+export interface SidecarBesideRequest {
+  clip: { relpath: string; location: string; kind: MediaKind };
+  sidecar: { relpath: string; path: string; size: number; mtime: number };
+  signal?: AbortSignal;
+  log(level: 'info' | 'warn', line: string): void;
+}
 /** `sidecarAt` (R869): for each relpath in `sidecars`, where it was placed (and its hash when known). An exporter that reports `sidecars` should report where. */
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[]; sidecarAt?: Readonly<Record<string, SidecarPlacement>>; aborted?: true }
 /**
@@ -179,6 +190,13 @@ export interface ExporterType<C extends z.ZodType = z.ZodType> { pluginKind: 'ex
    */
   placesSidecar?(config: z.infer<C>, relpath: string): boolean;
   /**
+   * Places one card sidecar where this instance's own export would have put it for the clip it recorded at `request.clip.location` (D52, R908, R909: the
+   * same placement rules, a `{card_path}` layout keeps the sidecar's own card folder), never over an existing name. Declared by every type that declares
+   * `placesSidecar` (Folder, Media server, rclone). Used by the after-import step, which copies an owed sidecar a clip imported before never had. Resolves with
+   * where it landed; rejects, touching nothing that was there, when it cannot (a name taken, the destination unreachable, a cancel).
+   */
+  placeSidecarBeside?(config: z.infer<C>, request: SidecarBesideRequest): Promise<SidecarPlacement>;
+  /**
    * Set by a type that sends a transform's `.xmp` itself though it copies no sidecar files (Immich's `sidecarData`): the importer
    * then counts that sidecar once in the job's bytes and the free-space check (291).
    */
@@ -306,7 +324,7 @@ function isPluginOfKind(x: unknown, kind: string): boolean {
     && typeof o.create === 'function';
 }
 /** An exporter type may also have a `validate` hook, a function when present (R588), and a `hint`, a string when present (R596). */
-export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes') && hasOptionalFunction(x, 'placesSidecar'); }
+export function isExporterType(x: unknown): x is ExporterType { return isPluginOfKind(x, 'exporter') && hasOptionalFunction(x, 'validate') && hasOptionalString(x, 'hint') && hasOptionalBoolean(x, 'keepsBytes') && hasOptionalFunction(x, 'placesSidecar') && hasOptionalFunction(x, 'placeSidecarBeside'); }
 /** A transformer type may also have a `validate` hook, a function when present. */
 export function isTransformerType(x: unknown): x is TransformerType {
   return isPluginOfKind(x, 'transformer') && hasOptionalFunction(x, 'validate') && hasValidGroups(x);
