@@ -33,8 +33,9 @@ export interface MediaFile { path: string; sourcePath?: string; relpath: string;
 /**
  * `sidecars` (D1, R745): the relpaths, from the `MediaFile.sidecars` the exporter was given, whose bytes it itself placed at the destination
  * for this file. An exporter reports only what it placed: a sidecar it declined, could not copy, or found already there stays unlisted. The
- * after-import step takes a sidecar from a drop folder only when every enabled destination that keeps bytes listed it. An exporter that copies
- * no sidecar leaves the field out.
+ * after-import step takes a sidecar from a drop folder only when every enabled instance that keeps bytes, takes the clip's kind AND is capable
+ * of placing that sidecar under its config (`ExporterType.placesSidecar`, D47) listed it; an instance that cannot place it is not counted. An
+ * exporter that copies no sidecar leaves the field out.
  */
 export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[] }
 /**
