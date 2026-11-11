@@ -263,7 +263,10 @@ describe('the lane image', () => {
     });
 
     it('fails with the build’s exit code when the build fails, and with git’s message when a file is not in the tree', async () => {
-      const failing = fakeRunner((args) => (args[0] === 'image' && args[1] === 'inspect' ? { status: 1 } : args[0] === 'build' ? { code: 7 } : undefined));
+      const failing = fakeRunner((args) => {
+        if (args[0] === 'image' && args[1] === 'inspect') return { status: 1 };
+        return args[0] === 'build' ? { code: 7 } : undefined;
+      });
       await assert.rejects(ensureLaneImage({ runner: failing.runner, tree: 'TREE', log: () => undefined }), /docker build of aim-lane-test:[0-9a-f]+ failed with exit 7/);
       const runner = { runSync: () => ({ status: 128, stdout: '', stderr: 'fatal: path not in tree' }), run: () => Promise.resolve({ code: 0 }) };
       await assert.rejects(ensureLaneImage({ runner, tree: 'TREE', log: () => undefined }), /git show TREE:Dockerfile failed: fatal: path not in tree/);

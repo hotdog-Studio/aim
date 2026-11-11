@@ -38,7 +38,10 @@ export function checkTools(probes, runSync) {
     if (res.error !== undefined && res.error !== null) {
       return { name, ok: false, problem: `not found or cannot start (${res.error.code ?? res.error.message})` };
     }
-    if (!OK_EXITS.has(res.status)) return { name, ok: false, problem: `exited ${res.status ?? `by ${res.signal}`}` };
+    if (!OK_EXITS.has(res.status)) {
+      const how = res.status ?? 'by ' + String(res.signal);
+      return { name, ok: false, problem: `exited ${how}` };
+    }
     const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
     if (expect !== undefined && !expect(out)) {
       return { name, ok: false, problem: `answered something else than expected: ${out.trim().split('\n')[0]?.slice(0, 120) ?? ''}` };
