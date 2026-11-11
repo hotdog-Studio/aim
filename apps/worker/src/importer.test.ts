@@ -1927,7 +1927,19 @@ describe('an upload (R238–R255)', () => {
       expect(logOf(worker, jobId).filter((line) => line.includes('Sidecar'))).toEqual([]);
       const placed = worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.job_id, jobId)).all();
       expect(placed).toEqual([
-        { volume_id: VOLUME, relpath: 'Trip/IMG_0020.xmp', size: xmp.bytes.length, mtime: MTIME, exporter_id: 'nas', job_id: jobId, copied_at: expect.any(String) },
+        {
+          volume_id: VOLUME,
+          relpath: 'Trip/IMG_0020.xmp',
+          size: xmp.bytes.length,
+          mtime: MTIME,
+          exporter_id: 'nas',
+          job_id: jobId,
+          copied_at: expect.any(String),
+          // Where it was placed and the hash it was written with, so a later step can look again (R869); a Folder's identity is its location (R870).
+          location: path.join(root, copies[1]!),
+          xxh128: expect.stringMatching(/^[0-9a-f]{32}$/),
+          destination: null,
+        },
       ]);
     } finally {
       await restoreNas();
