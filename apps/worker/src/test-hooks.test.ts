@@ -8,14 +8,17 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import Fastify from 'fastify';
-import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles, jobLog, jobs, notifications, sidecarCopies, volumes } from '@aim/core/db';
+import { eq, getTableName } from 'drizzle-orm';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, notifications, sidecarCopies, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { DeviceView } from '@aim/core/events';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
-import { registerTestHooks } from './test-hooks.ts';
+import { Landing, NO_KEEPERS } from './importer/landing.ts';
+import { pruneJobLog } from './lifecycle.ts';
+import { pruneNotifications } from './notifiers/retention.ts';
+import { RESET_TABLES, registerTestHooks } from './test-hooks.ts';
 import type { TestHookDeps } from './test-hooks.ts';
 
 describe('POST /test/reset with a drop folder (R305, R311)', () => {
@@ -258,8 +261,10 @@ describe('POST /test/reset without AIM_FAKE_DEVICES (SH-05)', () => {
 // Task 178, D35, SH-07: history no test could produce without hundreds of real jobs, written at fixed timestamps taken from the body
 // (never from a clock, R501), so two seeds of one body give the same rows and a screenshot reads the same every run.
 describe('POST /test/seed (SH-07)', () => {
-  const AT = '2026-03-01T12:00:00.000Z';
   const MIN = 60_000;
+  const DAY = 24 * 60 * MIN;
+  // A whole minute two days before this run: the seed refuses a row the worker would prune (90 days), so the instant is counted from today.
+  const AT = new Date(Math.floor((Date.now() - 2 * DAY) / MIN) * MIN).toISOString();
   let worker: TestWorker;
 
   beforeEach(async () => {
@@ -312,6 +317,36 @@ describe('POST /test/seed (SH-07)', () => {
       ['seed-folder', 'done', 1],
     ]);
     expect(worker.db.select().from(jobLog).where(eq(jobLog.job_id, 1)).all().map((l) => l.ts)).toEqual([iso(-30 * MIN), iso(-28 * MIN)]);
+  });
+
+  // R953: a seed writes no landing proof. The dedupe index, the per-instance index and the sidecar copies stay empty, every result names
+  // the exporter "seed-folder" under /seed/, and no file row carries a checksum (the content-twin lookups read it).
+  it('writes no dedupe, per-instance or sidecar record, no checksum, and only results of "seed-folder" under /seed/ (R953)', async () => {
+    await seed({ at: AT, jobs: [{ volume: 'cardA', count: 3, files: 4, status: 'partial' }, { volume: 'cardA', status: 'success', files: 2 }] });
+    expect(worker.db.select().from(importedFiles).all()).toEqual([]);
+    expect(worker.db.select().from(importedFileExporters).all()).toEqual([]);
+    expect(worker.db.select().from(sidecarCopies).all()).toEqual([]);
+    const files = worker.db.select().from(jobFiles).all();
+    expect(files.length).toBeGreaterThan(0);
+    expect(files.filter((f) => f.checksum !== null)).toEqual([]);
+    const results = worker.db.select().from(exportResults).all();
+    expect(results.length).toBeGreaterThan(0);
+    expect(new Set(results.map((r) => r.exporter_id))).toEqual(new Set(['seed-folder']));
+    expect(results.filter((r) => r.status === 'done').map((r) => r.location!.startsWith('/seed/'))).not.toContain(false);
+    expect(results.filter((r) => r.destination !== null)).toEqual([]);
+  });
+
+  // The one question that matters for a drop folder: could a seeded row ever let the after-import step take a REAL file of the same volume?
+  // A seeded file's key (volume, relpath, size, mtime) is read back and asked as a real file of that card would be: with the stack's real
+  // instance as the keeper it has no proof; only an instance NAMED "seed-folder" would, which is why no stack names one.
+  it('never lets a real drop file go: a real keeper has no proof for a file of the seeded key (R953)', async () => {
+    await seed({ at: AT, jobs: [{ volume: 'drop-phone', files: 2 }] });
+    const [seeded] = worker.db.select().from(jobFiles).orderBy(jobFiles.id).all();
+    const file = { relpath: seeded!.relpath!, size: seeded!.size!, mtime: seeded!.mtime! };
+    const keepers = (id: string) => ({ ...NO_KEEPERS, kinds: new Map([['photo' as const, [id]]]) });
+    expect(new Landing(worker.db, keepers('nas')).original('drop-phone', file, 'photo')).toBe(false);
+    // The control: the question can be answered yes, by the one name the seed writes.
+    expect(new Landing(worker.db, keepers('seed-folder')).original('drop-phone', file, 'photo')).toBe(true);
   });
 
   it('gives each status the counters and file rows the app would have written', async () => {
@@ -392,6 +427,9 @@ describe('POST /test/seed (SH-07)', () => {
       jobs: jobRows(),
       files: worker.db.select().from(jobFiles).all(),
       notifications: worker.db.select().from(notifications).all(),
+      results: worker.db.select().from(exportResults).all(),
+      log: worker.db.select().from(jobLog).all(),
+      volumes: worker.db.select().from(volumes).all(),
     });
     await seed(body);
     const first = dump();
@@ -415,6 +453,11 @@ describe('POST /test/seed (SH-07)', () => {
     ['no volume for a job', { at: AT, jobs: [{ status: 'success' }] }, 'jobs.0.volume'],
     ['more than 2000 jobs', { at: AT, jobs: [{ volume: 'v', count: 1500 }, { volume: 'v', count: 501 }] }, 'jobs'],
     ['an unknown event', { at: AT, notifications: [{ event: 'job.nope' }] }, 'notifications.0.event'],
+    ['more notifications than the page keeps', { at: AT, notifications: [{ count: 600 }, { count: 601 }] }, 'notifications'],
+    ['more files than one transaction should write', { at: AT, jobs: [{ volume: 'v', count: 500, files: 50 }] }, 'jobs'],
+    ['a partial job of one file', { at: AT, jobs: [{ volume: 'v', status: 'partial', files: 1 }] }, 'jobs.0.files'],
+    ['an "at" older than the worker keeps rows', { at: new Date(Date.now() - 100 * DAY).toISOString(), jobs: [{ volume: 'v' }] }, 'at'],
+    ['rows that start more than 90 days back', { at: AT, step_min: 1440, jobs: [{ volume: 'v', count: 100 }] }, 'at'],
     ['a stray field', { at: AT, jobz: [] }, ''],
   ])('answers 400 for %s and writes nothing', async (_name, body, field) => {
     const res = await seed(body);
@@ -423,4 +466,48 @@ describe('POST /test/seed (SH-07)', () => {
     expect(jobRows()).toEqual([]);
     expect(worker.db.select().from(volumes).all()).toEqual([]);
   });
+
+  // What the worker deletes later (the docs block states it): every real event prunes notifications to 90 days and the newest 1000 (R321),
+  // and the job-log pruner drops the lines of jobs that finished more than 90 days ago while the jobs and their files stay.
+  describe('what the worker prunes after a seed', () => {
+    const at = (days: number): Date => new Date(Date.parse(AT) + days * DAY);
+
+    it('keeps every seeded notification within 90 days and loses them all once the worker is 90 days past the newest', async () => {
+      await seed({ at: AT, notifications: [{ count: 5 }] });
+      expect(pruneNotifications(worker.db, at(1))).toBe(0);
+      expect(worker.db.select().from(notifications).all()).toHaveLength(5);
+      expect(pruneNotifications(worker.db, at(91))).toBe(5);
+    });
+
+    it('keeps the newest 1000 of a full seed, which is the most the hook writes', async () => {
+      await seed({ at: AT, notifications: [{ count: 1000 }] });
+      expect(pruneNotifications(worker.db, at(1))).toBe(0);
+      worker.db.insert(notifications).values({ ts: iso(0), event: 'job.finished', level: 'info', title: 'a real one', body: '' }).run();
+      expect(pruneNotifications(worker.db, at(1))).toBe(1);
+      expect(worker.db.select().from(notifications).all()).toHaveLength(1000);
+      expect(worker.db.select().from(notifications).where(eq(notifications.title, 'Seeded notification 1')).all()).toEqual([]);
+    });
+
+    it('drops the job-log lines of seeded jobs after 90 days, and keeps the jobs and their files', async () => {
+      await seed({ at: AT, jobs: [{ volume: 'v', count: 2, files: 2 }] });
+      expect(pruneJobLog(worker.db, 90, at(1))).toBe(0);
+      expect(pruneJobLog(worker.db, 90, at(91))).toBe(4);
+      expect(worker.db.select().from(jobLog).all()).toEqual([]);
+      expect(jobRows()).toHaveLength(2);
+      expect(worker.db.select().from(jobFiles).all()).toHaveLength(4);
+    });
+  });
+});
+
+// A table the schema gains must join the reset list (sidecar_copies once did not, R950): the list is the database's own table list.
+describe('the reset hook empties every table (R950)', () => {
+  it('lists each table of the migrated database, and nothing else', async () => {
+    const worker = await startWorker({ sources: [], env: { AIM_TEST_HOOKS: '1' } });
+    try {
+      const names = (worker.db.sqlite.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%' and name not like '%migrations%'").all() as Array<{ name: string }>).map((r) => r.name);
+      expect(RESET_TABLES.map((t) => getTableName(t)).toSorted((a, b) => a.localeCompare(b))).toEqual(names.toSorted((a, b) => a.localeCompare(b)));
+    } finally {
+      await worker.stop();
+    }
+  }, 20_000);
 });

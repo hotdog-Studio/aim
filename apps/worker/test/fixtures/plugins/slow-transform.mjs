@@ -36,7 +36,8 @@ export default {
         ctx.progress(0, file.relpath);
         await pause(delayMs, ctx);
         if (ctx.cancelled()) return;
-        const { name, ext } = path.parse(file.path);
+        // Named by the card path, not the file name: two files of one name in different folders must not share a derived file (C4-02).
+        const { name, ext } = path.parse(file.relpath.replaceAll('/', '_'));
         const copy = path.join(ctx.workDir, `${name}.slow${ext}`);
         await copyFile(file.path, copy);
         // As the contract asks, the original comes back too; the stage ignores it and applies keep_original.

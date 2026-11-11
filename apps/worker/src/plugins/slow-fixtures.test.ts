@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { eq } from 'drizzle-orm';
 import { jobs, settings } from '@aim/core/db';
+import type { JobRow } from '@aim/core/db';
+import type { JobView } from '@aim/core/events';
 import type { ExporterType, FileResult, MediaFile, TransformerType } from '@aim/core/plugins';
 import { describeExporter } from '../../test/contract/describeExporter.ts';
 import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
@@ -97,7 +99,7 @@ describe('the slow-transform drop-in', () => {
       expect(Date.now() - started).toBeGreaterThanOrEqual(3 * 60 - 20);
       const derived = out.filter((f) => f.variant === 'slow');
       expect(out).toHaveLength(6);
-      expect(derived.map((f) => [f.relpath, path.basename(String(f.path))])).toEqual(NAMES.map((n) => [`DCIM/100MSDCF/${n}`, n.replace('.JPG', '.slow.JPG')]));
+      expect(derived.map((f) => [f.relpath, path.basename(String(f.path))])).toEqual(NAMES.map((n) => [`DCIM/100MSDCF/${n}`, `DCIM_100MSDCF_${n.replace('.JPG', '.slow.JPG')}`]));
       expect((await readFile(String(derived[0]!.path))).length).toBe(100);
     } finally {
       await fixture.teardown();
@@ -182,24 +184,29 @@ describe('a job held at a transient phase by the drop-ins', { timeout: 30_000 },
     worker.settings.reload();
   }
 
-  async function holds(phase: string): Promise<void> {
+  /** Starts a job, waits until it shows `phase`, cancels it and lets it end: what the job showed while held, and its row afterwards. */
+  async function holdThenCancel(phase: string): Promise<{ held: JobView | undefined; ended: JobRow | undefined }> {
     const id = await worker.queue.enqueue('fake-basic', 'manual', {});
     const snapshot = await worker.waitFor((s) => s.jobs.some((j) => j.id === id && j.phase === phase), 15_000);
-    expect(snapshot.jobs.find((j) => j.id === id)).toMatchObject({ status: 'running', phase });
+    const held = snapshot.jobs.find((j) => j.id === id);
     await worker.queue.cancel(id);
     await worker.queue.drain();
-    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ status: 'cancelled' });
+    return { held, ended: worker.db.select().from(jobs).where(eq(jobs.id, id)).get() };
   }
 
   it('holds "uploading" with the exporter that keeps no local copy', async () => {
     useSettings({ transforms: [] });
-    await holds('uploading');
+    const { held, ended } = await holdThenCancel('uploading');
+    expect(held).toMatchObject({ status: 'running', phase: 'uploading' });
+    expect(ended).toMatchObject({ status: 'cancelled' });
   });
 
   it('holds "transforming" with the slow transform', async () => {
     useSettings({
       transforms: [{ id: 'slow', type: 'slow-transform', name: 'Slow', enabled: true, order: 0, config: { delay_ms: 60_000 } }],
     });
-    await holds('transforming');
+    const { held, ended } = await holdThenCancel('transforming');
+    expect(held).toMatchObject({ status: 'running', phase: 'transforming' });
+    expect(ended).toMatchObject({ status: 'cancelled' });
   });
 });

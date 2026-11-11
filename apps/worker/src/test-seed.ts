@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobLog, jobs, notifications, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { NOTIFY_EVENTS } from '@aim/core/notifications';
+import { NOTIFICATION_KEEP_DAYS, NOTIFICATION_KEEP_MAX, NOTIFY_EVENTS } from '@aim/core/notifications';
 import type { NotifyEventName } from '@aim/core/notifications';
 import { z } from 'zod';
 import { counterColumns, countsFromRows } from './counters.ts';
@@ -14,10 +14,17 @@ import { INTERRUPTED } from './lifecycle.ts';
  * Every time is counted back from `at`, which the caller names, so the rows are the same on every run (R501).
  */
 
-/** The most jobs, and the most notifications, one seed writes. */
-const MAX_ROWS = 2000;
+/** The most jobs one seed writes. */
+const MAX_JOBS = 2000;
+/** The most notifications one seed writes: the notifications page keeps the newest this many (R321), so a seed of more would lose its oldest at the next real event. */
+const MAX_NOTIFICATIONS = NOTIFICATION_KEEP_MAX;
 /** The most files a seeded job lists. */
 const MAX_FILES = 50;
+/** The most file rows one seed writes (jobs times files): one transaction of more would hold the worker's event loop for seconds. */
+const MAX_FILE_ROWS = 20_000;
+/** How long the worker keeps what the seed writes: notifications by their time (every real event prunes), job-log lines by the job's end (start-up and daily). */
+const KEEP_DAYS = NOTIFICATION_KEEP_DAYS;
+const DAY_MS = 86_400_000;
 
 const MIN_MS = 60_000;
 /** A seeded job takes this long: it finishes two minutes after it starts. */
@@ -40,14 +47,14 @@ const SeedJobSchema = z.strictObject({
   /** `interrupted` is what a restart leaves: a failed job whose message says so. */
   status: z.enum(['success', 'partial', 'failed', 'cancelled', 'interrupted']).default('success'),
   /** How many jobs this entry stands for. */
-  count: z.number().int().min(1).max(MAX_ROWS).default(1),
+  count: z.number().int().min(1).max(MAX_JOBS).default(1),
   files: z.number().int().min(0).max(MAX_FILES).default(3),
   /** The failure text of a `failed` or `partial` job. */
   message: z.string().optional(),
 });
 
 const SeedNotificationSchema = z.strictObject({
-  count: z.number().int().min(1).max(MAX_ROWS).default(1),
+  count: z.number().int().min(1).max(MAX_NOTIFICATIONS).default(1),
   event: z.enum(NOTIFY_EVENTS).default('job.finished'),
   read: z.boolean().default(false),
   level: z.enum(['info', 'warn', 'error']).optional(),
@@ -67,10 +74,17 @@ export const SeedBodySchema = z
     notifications: z.array(SeedNotificationSchema).default([]),
   })
   .superRefine((body, ctx) => {
-    for (const key of ['jobs', 'notifications'] as const) {
-      const total = body[key].reduce((sum, spec) => sum + spec.count, 0);
-      if (total > MAX_ROWS) ctx.addIssue({ code: 'custom', path: [key], message: `At most ${MAX_ROWS} ${key} in one seed` });
+    const totals = { jobs: body.jobs.reduce((sum, spec) => sum + spec.count, 0), notifications: body.notifications.reduce((sum, spec) => sum + spec.count, 0) };
+    if (totals.jobs > MAX_JOBS) ctx.addIssue({ code: 'custom', path: ['jobs'], message: `At most ${MAX_JOBS} jobs in one seed` });
+    if (totals.notifications > MAX_NOTIFICATIONS) {
+      ctx.addIssue({ code: 'custom', path: ['notifications'], message: `At most ${MAX_NOTIFICATIONS} notifications in one seed: the notifications page keeps no more` });
     }
+    const fileRows = body.jobs.reduce((sum, spec) => sum + spec.count * spec.files, 0);
+    if (fileRows > MAX_FILE_ROWS) ctx.addIssue({ code: 'custom', path: ['jobs'], message: `At most ${MAX_FILE_ROWS} files in one seed (jobs times files)` });
+    body.jobs.forEach((job, i) => {
+      // A partial job has files that landed and files that did not; one file cannot be both.
+      if (job.status === 'partial' && job.files < 2) ctx.addIssue({ code: 'custom', path: ['jobs', i, 'files'], message: 'A partial job needs at least 2 files' });
+    });
   });
 
 type SeedBody = z.infer<typeof SeedBodySchema>;
@@ -92,11 +106,23 @@ export interface SeedResult {
   notifications: Written;
 }
 
-/** The body as zod parses it; anything it refuses is the usual 400 with its field paths. */
-export function parseSeedBody(body: unknown): SeedBody {
+/**
+ * The body as zod parses it; anything it refuses is the usual 400 with its field paths. Also refused (path `at`): a seed whose oldest
+ * row is more than `KEEP_DAYS` before `nowMs`. The worker prunes notifications older than that after every real event and job-log lines
+ * at start-up and daily, so such a row would be written and silently lost; a caller counts `at` back from today instead. `nowMs` is the
+ * clock of the check alone (a test injects one, R501): no time is written from it.
+ */
+export function parseSeedBody(body: unknown, nowMs: number = Date.now()): SeedBody {
   const parsed = SeedBodySchema.safeParse(body);
   if (!parsed.success) throw new ValidationError(fieldErrors(parsed.error.issues));
-  return parsed.data;
+  const seed = parsed.data;
+  const rows = Math.max(seed.jobs.reduce((sum, spec) => sum + spec.count, 0), seed.notifications.reduce((sum, spec) => sum + spec.count, 0));
+  const oldest = Date.parse(seed.at) - rows * seed.step_min * MIN_MS;
+  if (oldest < nowMs - KEEP_DAYS * DAY_MS) {
+    const message = `The oldest seeded row (${new Date(oldest).toISOString()}) is more than ${KEEP_DAYS} days old; the worker would prune it. Count "at" back from today`;
+    throw new ValidationError([{ path: 'at', message }]);
+  }
+  return seed;
 }
 
 /** How many of a job's files landed, and what the rest ended as. */

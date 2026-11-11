@@ -53,6 +53,8 @@ export interface TestHookDeps {
   env: NodeJS.ProcessEnv;
   /** The drop folder's source while AIM_DROP_DIR is set: a reset walks it before its poll (R305). */
   drop?: Pick<DropSource, 'walkNow'>;
+  /** The clock of the seed's "too old" check (epoch ms); default `Date.now`. No time is written from it. */
+  now?: () => number;
   /** Seams for the plug hook's rename retry; a test replaces them to fail the rename and skip the waits. */
   rename?: (from: string, to: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
@@ -89,7 +91,7 @@ function renameWithRetry(deps: TestHookDeps, from: string, to: string): Promise<
 const RESET = 'reset';
 
 /** Every table, children first, so deleting in this order never trips a foreign key. */
-const TABLES: SQLiteTable[] = [
+export const RESET_TABLES: SQLiteTable[] = [
   exportResults,
   jobLog,
   jobFiles,
@@ -166,7 +168,7 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   // since Task 137), so a folder still in it comes back as a first start sees it, a new card with a row under the seeded
   // settings, never as "Imported" from a fingerprint about to be deleted.
   db.transaction((tx) => {
-    for (const table of TABLES) tx.delete(table).run();
+    for (const table of RESET_TABLES) tx.delete(table).run();
   });
   deps.settings.reset();
   // Its cards are forgotten with the revisions they acted on (R305). Then a walk that began after
@@ -198,5 +200,5 @@ export function registerTestHooks(app: FastifyInstance, deps: TestHookDeps): voi
     return reply.code(204).send();
   });
 
-  app.post('/test/seed', async (request) => seedHistory(deps.db, parseSeedBody(request.body)));
+  app.post('/test/seed', async (request) => seedHistory(deps.db, parseSeedBody(request.body, (deps.now ?? Date.now)())));
 }
