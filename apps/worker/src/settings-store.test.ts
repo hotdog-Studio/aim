@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { migrateDb, openDb, settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { DEFAULT_EXTENSIONS, OLD_DEFAULT_EXTENSIONS } from '@aim/core/settings';
-import { SettingsStore } from './settings-store.ts';
+import { SettingsStore, describeRepair } from './settings-store.ts';
 
 let db: Db;
 let lines: string[];
@@ -278,16 +278,26 @@ describe('SettingsStore.repairs (SW-A-01)', () => {
     expect(store.repairs()).toEqual([]);
   });
 
-  it('says in short words which instance is not in use and which setting fell back to its default', () => {
-    writeRow({ version: 1, general: { poll_interval_s: 99 }, exporters: [{ id: 'bad', name: 'x' }] });
+  it('names the dropped instance by its stored name and type, and says a field fell back to its default', () => {
+    writeRow({ version: 1, general: { poll_interval_s: 99 }, exporters: [{ id: 'bad', name: 'NAS', type: 'folder', config: 'oops' }] });
     const store = new SettingsStore(db, {}, { log });
     store.load();
     const repairs = store.repairs();
     expect(repairs).toHaveLength(2);
-    expect(repairs.some((r) => r.startsWith('general.poll_interval_s: ') && r.endsWith('the default is used'))).toBe(true);
-    expect(repairs.some((r) => r.startsWith('exporters[0]: ') && r.endsWith('this one is not in use'))).toBe(true);
+    expect(repairs.some((r) => r.startsWith('general.poll_interval_s: ') && r.endsWith('; the default is used'))).toBe(true);
+    expect(repairs.some((r) => r.startsWith("Destination 'NAS' (folder) was not in use: "))).toBe(true);
     // The log keeps the full lines it always had.
     expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(2);
+  });
+
+  it('numbers an instance that has no name, and says it once when it failed the schema in several ways', () => {
+    writeRow({ version: 1, notifiers: [{ id: 5, name: 5 }] });
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    const repairs = store.repairs();
+    expect(repairs.length).toBeGreaterThan(0);
+    expect(new Set(repairs).size).toBe(repairs.length);
+    expect(repairs.every((r) => r.startsWith('Notifier number 1 was not in use: '))).toBe(true);
   });
 
   it('follows the stored document: a reload after the owner fixed it clears them', () => {
@@ -312,5 +322,19 @@ describe('SettingsStore.repairs (SW-A-01)', () => {
     const store = new SettingsStore(db, {}, { log });
     store.load();
     expect(store.repairs()).toEqual(['stored document is not valid JSON; using defaults']);
+  });
+});
+
+describe('describeRepair (SW-A-01)', () => {
+  it('words a structured repair without reading any log text', () => {
+    expect(describeRepair({ kind: 'instance_dropped', list: 'sources', index: 1, message: 'm', name: 'Cards', type: 'block' })).toBe("Source 'Cards' (block) was not in use: m");
+    expect(describeRepair({ kind: 'instance_dropped', list: 'transforms', index: 0, message: 'm' })).toBe('Transform number 1 was not in use: m');
+    expect(describeRepair({ kind: 'default_used', path: 'general.x', message: 'm' })).toBe('general.x: m; the default is used');
+    expect(describeRepair({ kind: 'unreadable', message: 'stored document is not valid JSON; using defaults' })).toBe('stored document is not valid JSON; using defaults');
+  });
+
+  it('clips a long stored name', () => {
+    const line = describeRepair({ kind: 'instance_dropped', list: 'exporters', index: 0, message: 'm', name: 'x'.repeat(100) });
+    expect(line).toBe(`Destination '${'x'.repeat(60)}...' was not in use: m`);
   });
 });

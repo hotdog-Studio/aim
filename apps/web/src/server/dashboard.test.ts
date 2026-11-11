@@ -3,7 +3,7 @@ import type { StateSnapshot } from '@aim/core/events';
 import { startStubWorker } from '../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../test/stub-worker.ts';
 import { emptyState } from '../hooks/applyEvent.ts';
-import { dashboardState, notifierHealth, settingsRepairs } from './dashboard.ts';
+import { dashboardState, notifierHealth, settingsHealth, settingsRepairs } from './dashboard.ts';
 import { resetWorkerClientForTests, workerToken } from './worker-client.ts';
 
 let stub: StubWorker | undefined;
@@ -125,5 +125,20 @@ describe('settingsRepairs (the Settings page, SW-A-01)', () => {
     expect(await settingsRepairs()).toEqual([]);
     await s.close();
     expect(await settingsRepairs()).toEqual([]);
+  });
+});
+
+describe('settingsHealth (the Settings page, one request)', () => {
+  it('reads the deliveries and the repairs from a single /state request', async () => {
+    const phone = { ok: true, at: '2026-10-28T09:15:02.000Z' };
+    const s = await start({ 'GET /state': () => ({ status: 200, body: { ...emptyState, health: { ...emptyState.health, notifiers: { phone }, settings_repairs: ['a'] } } }) });
+    expect(await settingsHealth()).toEqual({ deliveries: { phone }, repairs: ['a'] });
+    expect(s.calls.filter((c) => c.path === '/state')).toHaveLength(1);
+  });
+
+  it('is nothing to show when the worker is down', async () => {
+    const s = await start({ 'GET /state': () => ({ status: 500, body: { error: 'boom' } }) });
+    await s.close();
+    expect(await settingsHealth()).toEqual({ deliveries: undefined, repairs: [] });
   });
 });

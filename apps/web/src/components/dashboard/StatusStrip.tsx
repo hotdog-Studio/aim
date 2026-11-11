@@ -34,7 +34,8 @@ export function StatusStrip({
 }: Readonly<StatusStripProps>): ReactElement {
   const immich = Object.entries(health.immich);
   const roots = Object.entries(health.roots);
-  const repairs = health.settings_repairs;
+  // A frame from a worker that predates the field has none (R888); the type says it is always there.
+  const repairs: readonly string[] = (health as { settings_repairs?: string[] }).settings_repairs ?? [];
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 pb-2 dark:border-zinc-800">
       <span>

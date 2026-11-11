@@ -141,7 +141,7 @@ export function defaultSettings(): AppSettings {
 }
 
 const GENERAL_KEYS = new Set(Object.keys(GeneralSettingsSchema.shape));
-const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers', 'sources']);
+const INSTANCE_LISTS: ReadonlySet<string> = new Set<InstanceListName>(['exporters', 'transforms', 'notifiers', 'sources']);
 const MAX_REPAIR_ROUNDS = 10;
 
 type Json = Record<string, unknown>;
@@ -198,10 +198,28 @@ export function parseSettings(json: unknown): AppSettings {
   return AppSettingsSchema.parse(normalise(json));
 }
 
+/** The four instance lists of the document. */
+export type InstanceListName = 'exporters' | 'transforms' | 'notifiers' | 'sources';
+
+/**
+ * One repair of the lenient read, structured so a caller can word it (SW-A-01) without reading `replaced`. `message` is the schema's own
+ * wording of what was wrong, never the value: a config's secrets are not validated here, so none can be in it.
+ * - `instance_dropped`: the entry `index` of `list` failed the schema and is not in use. `name` and `type` are the raw entry's, when
+ *   they are text (neither is a secret); a wrong-typed one is left out.
+ * - `default_used`: the field at `path` (dotted) was invalid and its default applies.
+ * - `unreadable`: the whole document could not be read; the defaults apply.
+ */
+export type SettingsRepair =
+  | { kind: 'instance_dropped'; list: InstanceListName; index: number; message: string; name?: string; type?: string }
+  | { kind: 'default_used'; path: string; message: string }
+  | { kind: 'unreadable'; message: string };
+
 export interface NormalisedSettings {
   settings: AppSettings;
   /** One line per thing that was wrong with the document and what was used instead. */
   replaced: string[];
+  /** The same, structured, for what is a loss: every entry of `replaced` but the extensions migration (R661), which loses nothing. */
+  repairs: SettingsRepair[];
   /**
    * Set only when the stored list was a retired default and was replaced by the current one (R661): the stored document, as JSON
    * text, with just that list changed, for whoever owns the row to write back so the migration happens once. Nothing else of the
@@ -221,17 +239,17 @@ const EXTENSIONS_MIGRATED = 'general.extensions was the earlier default list; us
  * `input` is never changed, and nothing is written back: a migrated extensions list is reported in `migrated` for the caller to store.
  */
 export function normaliseSettings(input: unknown): NormalisedSettings {
-  if (input === undefined) return { settings: defaultSettings(), replaced: [] };
+  if (input === undefined) return { settings: defaultSettings(), replaced: [], repairs: [] };
   let json = input;
   if (typeof input === 'string') {
     try {
       json = JSON.parse(input);
     } catch {
-      return { settings: defaultSettings(), replaced: ['stored document is not valid JSON; using defaults'] };
+      return unreadable('stored document is not valid JSON; using defaults');
     }
   }
   if (!isObject(json)) {
-    return { settings: defaultSettings(), replaced: ['stored document is not an object; using defaults'] };
+    return unreadable('stored document is not an object; using defaults');
   }
   const lifted = liftGeneralKeys(json);
   const migrated = migrateExtensions(lifted);
@@ -243,24 +261,55 @@ export function normaliseSettings(input: unknown): NormalisedSettings {
   return result;
 }
 
+/** The defaults for a document that could not be read at all, with `message` as the one repair. */
+function unreadable(message: string): NormalisedSettings {
+  return { settings: defaultSettings(), replaced: [message], repairs: [{ kind: 'unreadable', message }] };
+}
+
+const textOf = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined);
+
+/** The instance-list entry a schema issue's path points into, if it points into one. */
+function instanceAt(path: string[]): { list: InstanceListName; index: number } | undefined {
+  const [top, second] = path;
+  if (top === undefined || second === undefined || !INSTANCE_LISTS.has(top) || !/^\d+$/.test(second)) return undefined;
+  return { list: top as InstanceListName, index: Number(second) };
+}
+
+/** What one schema issue is, read from `doc` before the issue is applied: the same split as `applyIssue`. */
+function repairOf(doc: Json, path: string[], message: string): SettingsRepair {
+  const at = instanceAt(path);
+  if (at !== undefined) {
+    const { list, index } = at;
+    const items = doc[list];
+    const raw: unknown = Array.isArray(items) ? items[index] : undefined;
+    const name = isObject(raw) ? textOf(raw.name) : undefined;
+    const type = isObject(raw) ? textOf(raw.type) : undefined;
+    return { kind: 'instance_dropped', list, index, message, ...(name === undefined ? {} : { name }), ...(type === undefined ? {} : { type }) };
+  }
+  return { kind: 'default_used', path: path.join('.'), message };
+}
+
 /** Parses `doc` (a copy: it is changed), removing what each round's issues point at. */
 function repair(doc: Json): NormalisedSettings {
   const replaced: string[] = [];
+  const repairs: SettingsRepair[] = [];
   for (let round = 0; round < MAX_REPAIR_ROUNDS; round++) {
     const result = AppSettingsSchema.safeParse(doc);
-    if (result.success) return { settings: result.data, replaced };
+    if (result.success) return { settings: result.data, replaced, repairs };
     const dropped = new Map<string, Set<number>>();
     let changed = false;
     for (const issue of result.error.issues) {
       const path = issue.path.map(String);
       replaced.push(`replaced ${path.join('.')} (${issue.message}) with default`);
+      repairs.push(repairOf(doc, path, issue.message));
       changed = applyIssue(doc, path, dropped) || changed;
     }
     dropFlagged(doc, dropped);
     if (!changed) break;
   }
   replaced.push('stored document could not be repaired; using defaults');
-  return { settings: defaultSettings(), replaced };
+  repairs.push({ kind: 'unreadable', message: 'stored document could not be repaired; using defaults' });
+  return { settings: defaultSettings(), replaced, repairs };
 }
 
 /**
@@ -273,10 +322,11 @@ function applyIssue(doc: Json, path: string[], dropped: Map<string, Set<number>>
   if (top === 'general' && second !== undefined && isObject(doc.general)) {
     return delete doc.general[second];
   }
-  if (INSTANCE_LISTS.has(top) && second !== undefined && /^\d+$/.test(second)) {
-    const set = dropped.get(top) ?? new Set<number>();
-    set.add(Number(second));
-    dropped.set(top, set);
+  const entry = instanceAt(path);
+  if (entry !== undefined) {
+    const set = dropped.get(entry.list) ?? new Set<number>();
+    set.add(entry.index);
+    dropped.set(entry.list, set);
     return true;
   }
   if (top in doc) {

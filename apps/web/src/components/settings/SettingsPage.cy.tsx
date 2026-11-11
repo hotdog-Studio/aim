@@ -107,17 +107,22 @@ describe('<SettingsPage>', () => {
 
   it('lists what the worker repaired in the stored settings above the sections (SW-A-01)', () => {
     mountWithRepairs(['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
-    cy.get('output').should('contain.text', 'could not be read').and('be.visible');
+    cy.get('output').should('contain.text', 'could not be used').and('contain.text', 'add a missing destination').and('be.visible');
     cy.get('output li')
       .then((items) => [...items].map((e) => e.textContent))
       .should('deep.equal', ['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
     cy.get('output').next().should('contain.text', 'Import behaviour');
   });
 
+  it('lists a repeated repair line once', () => {
+    mountWithRepairs(['Destination 1 was not in use: m', 'Destination 1 was not in use: m']);
+    cy.get('output li').should('have.length', 1);
+  });
+
   it('shows no repair banner when nothing was repaired', () => {
     mount();
     cy.contains('h1', 'Settings');
-    cy.contains('could not be read').should('not.exist');
+    cy.contains('could not be used').should('not.exist');
   });
 
   it('hands AIM_AUTH=off to the account section', () => {

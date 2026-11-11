@@ -72,6 +72,14 @@ describe('<StatusStrip>', () => {
     cy.contains('[data-tone="warn"]', 'Settings repaired').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings');
   });
 
+  it('reads a frame without settings_repairs (a worker older than the web) as nothing repaired (R888)', () => {
+    const older: Partial<HealthView> = health();
+    delete older.settings_repairs;
+    cy.mount(<StatusStrip health={older as HealthView} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+    cy.contains('Service').should('be.visible');
+    cy.contains('Settings repaired').should('not.exist');
+  });
+
   it('shows no repair warning while nothing was repaired', () => {
     cy.mount(<StatusStrip health={health()} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.contains('Service').should('be.visible');

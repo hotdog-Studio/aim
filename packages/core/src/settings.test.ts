@@ -282,6 +282,7 @@ describe('normaliseSettings', () => {
     expect(normaliseSettings('not json {')).toEqual({
       settings: defaultSettings(),
       replaced: ['stored document is not valid JSON; using defaults'],
+      repairs: [{ kind: 'unreadable', message: 'stored document is not valid JSON; using defaults' }],
     });
   });
 
@@ -290,12 +291,51 @@ describe('normaliseSettings', () => {
       expect(normaliseSettings(input)).toEqual({
         settings: defaultSettings(),
         replaced: ['stored document is not an object; using defaults'],
+        repairs: [{ kind: 'unreadable', message: 'stored document is not an object; using defaults' }],
       });
     }
   });
 
   it('answers the defaults with nothing reported when there is no document', () => {
-    expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [] });
+    expect(normaliseSettings(undefined)).toEqual({ settings: defaultSettings(), replaced: [], repairs: [] });
+  });
+
+  describe('repairs, structured (SW-A-01)', () => {
+    it('names a dropped instance by list, index, and its own name and type when they are text', () => {
+      const { repairs } = normaliseSettings({ version: 1, exporters: [{ id: 'nas', name: 'NAS', type: 'folder', config: 'oops' }, inst('ok')] });
+      expect(repairs).toEqual([{ kind: 'instance_dropped', list: 'exporters', index: 0, message: expect.any(String), name: 'NAS', type: 'folder' }]);
+    });
+
+    it('leaves out a name or type that is not text, and takes none from an entry that is not an object', () => {
+      const { repairs } = normaliseSettings({ version: 1, notifiers: [{ id: 'a', name: 5, type: { x: 1 } }, 'junk', { id: 'c', name: '', type: 'ntfy' }] });
+      expect(repairs.filter((r) => r.kind === 'instance_dropped' && r.index === 0)).not.toHaveLength(0);
+      for (const r of repairs) {
+        expect(r).toMatchObject({ kind: 'instance_dropped', list: 'notifiers' });
+        expect(r).not.toHaveProperty('name');
+        if (r.kind === 'instance_dropped' && r.index !== 2) expect(r).not.toHaveProperty('type');
+      }
+      expect(repairs.find((r) => r.kind === 'instance_dropped' && r.index === 2)).toMatchObject({ type: 'ntfy' });
+    });
+
+    it('is a default_used for a field of general, and for a list that is not a list', () => {
+      const { repairs } = normaliseSettings({ version: 1, general: { poll_interval_s: 99 }, exporters: 'nope' });
+      expect(repairs).toEqual([
+        { kind: 'default_used', path: 'general.poll_interval_s', message: expect.any(String) },
+        { kind: 'default_used', path: 'exporters', message: expect.any(String) },
+      ]);
+    });
+
+    it('does not list the extensions migration, which is in replaced and loses nothing', () => {
+      const { replaced, repairs, migrated } = normaliseSettings({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+      expect(migrated).toBeDefined();
+      expect(replaced).toHaveLength(1);
+      expect(repairs).toEqual([]);
+    });
+
+    it('has one repair for every line of replaced but the migration', () => {
+      const { replaced, repairs } = normaliseSettings({ version: 1, general: { poll_interval_s: 99 }, exporters: [{ id: 'x' }], transforms: [7] });
+      expect(repairs).toHaveLength(replaced.length);
+    });
   });
 });
 

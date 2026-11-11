@@ -282,7 +282,7 @@ function reportSettingsRepairs(repairs: readonly string[], notify: NotifyQueue):
   notify.dispatch({
     name: 'system.error',
     at: new Date().toISOString(),
-    message: `Settings were repaired when AIM started: ${first}${more}. Open Settings, check them and save.`,
+    message: `Settings were repaired when AIM started: ${first}${more}. Add anything dropped again in Settings; a save clears this warning.`,
   });
 }
 

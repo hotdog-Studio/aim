@@ -412,10 +412,9 @@ describe('createWorker settings repairs (SW-A-01)', { timeout: 20_000 }, () => {
     try {
       await worker.notify.drain();
       const [repair, ...otherRepairs] = (await healthOf(worker)).settings_repairs;
-      expect(repair?.startsWith('exporters[0]: ')).toBe(true);
-      expect(repair?.endsWith('; this one is not in use')).toBe(true);
+      expect(repair?.startsWith("Destination 'NAS' was not in use: ")).toBe(true);
       expect(otherRepairs).toEqual([]);
-      expect(systemErrors(worker)).toEqual([`Settings were repaired when AIM started: ${repair}. Open Settings, check them and save.`]);
+      expect(systemErrors(worker)).toEqual([`Settings were repaired when AIM started: ${repair}. Add anything dropped again in Settings; a save clears this warning.`]);
       // A reload (every Settings save) is not a start: no second alert, and the owner's fix clears the repairs.
       worker.settings.reload();
       await worker.notify.drain();
@@ -438,8 +437,8 @@ describe('createWorker settings repairs (SW-A-01)', { timeout: 20_000 }, () => {
     try {
       await worker.notify.drain();
       const [alert, ...others] = systemErrors(worker);
-      expect(alert?.startsWith('Settings were repaired when AIM started: exporters[0]: ')).toBe(true);
-      expect(alert?.endsWith('; this one is not in use (and 2 more). Open Settings, check them and save.')).toBe(true);
+      expect(alert?.startsWith('Settings were repaired when AIM started: Destination ')).toBe(true);
+      expect(alert?.endsWith(' (and 2 more). Add anything dropped again in Settings; a save clears this warning.')).toBe(true);
       expect(others).toEqual([]);
     } finally {
       await worker.stop();

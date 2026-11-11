@@ -396,10 +396,11 @@ export function SettingsPage({
       {repairs.length > 0 && (
         <output className="block space-y-1 rounded-sm border border-amber-700/40 px-2 py-1 dark:border-amber-400/40">
           <p>
-            Part of the stored settings could not be read, so AIM is not using it as saved. Check the sections below and save to fix it:
+            Part of the stored settings could not be used, so AIM runs without it. A save clears this warning but does not bring back
+            what was dropped: add a missing destination or other item again, then save.
           </p>
           <ul className="list-disc pl-5">
-            {repairs.map((line) => (
+            {[...new Set(repairs)].map((line) => (
               <li key={line}>{line}</li>
             ))}
           </ul>

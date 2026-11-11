@@ -3,7 +3,7 @@ import { connection } from 'next/server.js';
 import { AccountSection } from '../../../components/settings/AccountSection.tsx';
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
 import { envUserResets } from '../../../server/auth.ts';
-import { notifierHealth, settingsRepairs } from '../../../server/dashboard.ts';
+import { settingsHealth } from '../../../server/dashboard.ts';
 import { getDb } from '../../../server/db.ts';
 import { authDisabled, timeZone } from '../../../server/env.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
@@ -24,7 +24,7 @@ export default async function SettingsRoute() {
   const username = session.user.username;
   const envUser = envUserResets(username);
   const noLogin = authDisabled();
-  const [initial, deliveries, repairs] = await Promise.all([settingsForPage(getDb()), notifierHealth(), settingsRepairs()]);
+  const [initial, { deliveries, repairs }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
   if (initial === null) {
     return (
       <div className="space-y-6">

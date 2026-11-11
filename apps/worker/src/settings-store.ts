@@ -2,24 +2,24 @@ import { and, eq, sql } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
-import type { AppSettings, ExporterInstance } from '@aim/core/settings';
+import type { AppSettings, ExporterInstance, InstanceListName, SettingsRepair } from '@aim/core/settings';
 
 const KEY = 'app';
-const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers', 'sources']);
-const REPAIRED = /^replaced (\S+) \((.*)\) with default$/s;
+const LABELS: Record<InstanceListName, string> = { exporters: 'Destination', transforms: 'Transform', notifiers: 'Notifier', sources: 'Source' };
+const MAX_NAME = 60;
 
 /**
- * One repair line of the lenient read in short words for the owner (SW-A-01): an invalid instance of a list is not in use at all
- * ("exporters[0]: ... ; this one is not in use"), any other invalid field falls back to its default. Lines of another shape (the
- * whole document unreadable) are kept as they are.
+ * One repair of the lenient read in short words for the owner (SW-A-01), worded here from the structured repair, not from core's log
+ * line: an invalid instance is not in use at all ("Destination 'NAS' (folder) was not in use: ..."), any other invalid field falls
+ * back to its default. The stored name and type of an instance are text and no secret; the message is the schema's own.
  */
-export function shortRepair(line: string): string {
-  const found = REPAIRED.exec(line);
-  if (found === null) return line;
-  const [, where = '', why = ''] = found;
-  const [list = '', index = ''] = where.split('.');
-  if (INSTANCE_LISTS.has(list) && /^\d+$/.test(index)) return `${list}[${index}]: ${why}; this one is not in use`;
-  return `${where}: ${why}; the default is used`;
+export function describeRepair(repair: SettingsRepair): string {
+  if (repair.kind === 'unreadable') return repair.message;
+  if (repair.kind === 'default_used') return `${repair.path}: ${repair.message}; the default is used`;
+  const name = repair.name === undefined ? undefined : repair.name.slice(0, MAX_NAME) + (repair.name.length > MAX_NAME ? '...' : '');
+  const who = name === undefined ? `number ${repair.index + 1}` : `'${name}'`;
+  const type = repair.type === undefined ? '' : ` (${repair.type.slice(0, MAX_NAME)})`;
+  return `${LABELS[repair.list]} ${who}${type} was not in use: ${repair.message}`;
 }
 
 /**
@@ -127,10 +127,11 @@ export class SettingsStore {
    * line that says so is logged once and not at every start and every Settings save.
    */
   private parseStored(text: string): AppSettings {
-    const { settings: parsed, replaced, migrated } = normaliseSettings(text);
+    const { settings: parsed, replaced, repairs, migrated } = normaliseSettings(text);
     for (const line of replaced) this.log('settings: ' + line);
-    // The migration line, always first, is no loss and is written back below: it is not a repair the owner has to act on.
-    this.repaired = (migrated === undefined ? replaced : replaced.slice(1)).map(shortRepair);
+    // The extensions migration is in `replaced` but not in `repairs`: it loses nothing and is written back below. One instance can fail
+    // the schema in several ways with the same words; the owner reads each line once.
+    this.repaired = [...new Set(repairs.map(describeRepair))];
     if (migrated !== undefined) this.writeBack(text, migrated);
     return parsed;
   }
