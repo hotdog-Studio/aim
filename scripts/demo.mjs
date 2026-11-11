@@ -35,6 +35,20 @@ export const DROP_FOLDERS = ['inbox', 'moved'];
 export const DEFAULT_CAMERA_CARD = 'second-camera';
 export const CAMERA_STORE = 'store_00010001';
 
+const CARD_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/**
+ * A card or folder name as the commands take it: one plain path segment, letters, digits, ".", "_" and "-", not starting with a dot. Nothing
+ * that can leave the folder it is joined to gets through (".." a slash, a backslash, a drive or an absolute path), so "unplug .." cannot
+ * delete beyond ./demo/reader.
+ */
+export function cardName(name) {
+  if (typeof name !== 'string' || name.length > 100 || !CARD_NAME.test(name)) {
+    throw new Error(`"${String(name)}" is not a card name: letters, digits, ".", "_" and "-", not starting with a dot`);
+  }
+  return name;
+}
+
 export const COMMANDS = ['up', 'plug', 'unplug', 'camera', 'drop', 'remote', 'history', 'cards', 'down', 'reset', 'help'];
 
 /** `{ command, args, flags }` from the command line; throws on a command or flag it does not know. */
@@ -85,6 +99,7 @@ export async function knownCards(roots = cardRoots()) {
 
 /** The folder of card `name`, or an error that says what to build and which cards there are. */
 export async function findCard(name, roots = cardRoots()) {
+  cardName(name);
   const cards = await knownCards(roots);
   const dir = cards.get(name);
   if (dir !== undefined) return dir;
@@ -98,6 +113,7 @@ export async function findCard(name, roots = cardRoots()) {
  * times kept. Refuses a name that is already there. Resolves with the final path.
  */
 export async function copyStaged(src, parent, name) {
+  cardName(name);
   const to = path.join(parent, name);
   if (await stat(to).then(() => true, () => false)) throw new Error(`${to} is already there`);
   const staging = path.join(parent, `.plug-${name}`);
@@ -216,7 +232,7 @@ async function plug(args) {
 
 async function unplug(args) {
   const reader = path.join(ROOT, 'demo', 'reader');
-  const names = args.length > 0 ? args : (await readdir(reader, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+  const names = args.length > 0 ? args.map(cardName) : (await readdir(reader, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
   await Promise.all(names.map((name) => rm(path.join(reader, name), { recursive: true, force: true })));
   say(names.length === 0 ? 'the card reader is empty' : `took out: ${names.join(', ')}`);
 }
@@ -294,12 +310,37 @@ async function waitJob(env, session, volume, after, { limitS = 180, running = fa
   });
 }
 
+/** The job's live view while it runs (files done so far), from the state snapshot; undefined when none of the volume's newer jobs is running. */
+async function runningView(env, session, volume, after) {
+  const state = (await api(env, session, 'GET', '/api/state')).json;
+  return (state?.jobs ?? []).find((j) => j.volume_id === volume && j.id > after && j.status === 'running');
+}
+
+/**
+ * Waits until a job of `volume` newer than `after` is running and has done at least one file, so an interruption (a cancel, a pulled card, a
+ * restart) lands in the middle of it; or until the job has ended before that was seen (a poll is a second, a short card can be quicker).
+ * Resolves `{ midway, job }`: the live view when midway, else the ended job's row.
+ */
+async function waitMidway(env, session, volume, after) {
+  return until(`job for ${volume} to be running`, 180, async () => {
+    const live = await runningView(env, session, volume, after);
+    if (live !== undefined && live.files_done > 0) return { midway: true, job: live };
+    const ended = (await jobsOf(env, session)).find((j) => j.volume_id === volume && j.id > after && TERMINAL.has(j.status));
+    return ended === undefined ? undefined : { midway: false, job: ended };
+  });
+}
+
+/** Waits until the card `volume` has left the reader as AIM sees it. */
+async function waitGone(env, session, volume) {
+  await until(`${volume} to leave`, 60, async () => (((await api(env, session, 'GET', '/api/state')).json.devices ?? []).some((d) => d.id === volume) ? undefined : true));
+}
+
 const lastJobId = async (env, session) => (await jobsOf(env, session))[0]?.id ?? 0;
 
 /** The tour's steps: what each does and why it is worth seeing. Each resolves with a line about its outcome. */
 function tourSteps(ctx) {
   const { env, session, sh } = ctx;
-  const note = (job) => [`job ${job.id} ${job.status}`, job.files_done === undefined ? '' : `, ${job.files_done} files`].join('');
+  const note = (job) => [`job ${job.id} ${job.status}`, job.files_done === undefined ? '' : `, ${job.files_done} done`, job.files_skipped ? `, ${job.files_skipped} skipped` : ''].join('');
   const insert = async (name, volume) => {
     const after = await lastJobId(env, session);
     await plug([name]);
@@ -316,27 +357,27 @@ function tourSteps(ctx) {
   });
   return [
     ['a card with a RAW-less happy path (basic)', async () => note(await insert('basic'))],
-    ['the same card put in again: nothing new', async () => {
+    ['the same card put in again: a job that imports nothing new', async () => {
       await unplug(['basic']);
-      await sleep(4000); // NOSONAR the reader's poll is 3 s: the card has to be seen leaving
+      await waitGone(env, session, 'demo-basic');
       const after = await lastJobId(env, session);
       await plug(['basic']);
-      await sleep(8000); // NOSONAR the poll has to see it come back before the claim "no new job" means anything
-      return (await lastJobId(env, session)) === after ? 'no new job, as it should be' : 'a job started (unexpected)';
+      const job = await waitJob(env, session, 'demo-basic', after);
+      return `${note(job)}: every file is remembered, none is copied again`;
     }],
     ['holiday: 24 photos on two days, a RAW pair, HEIC, MPO, clips, a voice memo', async () => note(await insert('holiday'))],
     ['brackets: an HDR bracket, a panorama, a focus stack and a timelapse', async () => note(await insert('brackets'))],
-    ...['zoom-recorder', 'braw', 'p2', 'xdroot', 'red', 'canon-cinema', 'sony-xavc', 'avchd', 'action-cams'].map((name) => [`pro card ${name}`, async () => note(await insert(name))]),
-    ['a photo with no EXIF date (noexif) and duplicate names (dupes)', async () => `${note(await insert('noexif'))}; ${note(await insert('dupes'))}`],
+    ...['braw', 'p2', 'xdroot', 'red', 'canon-cinema', 'sony-xavc', 'avchd', 'action-cams'].map((name) => [`pro card ${name}`, async () => note(await insert(name))]),
+    ['a photo with no EXIF date (noexif)', async () => note(await insert('noexif'))],
     ['a USB stick with no camera folder (usb-stick): AIM leaves it alone', async () => {
       await plug(['usb-stick']);
       await until('usb-stick as not_camera', 30, async () => ((await api(env, session, 'GET', '/api/state')).json.devices ?? []).find((d) => d.id === 'demo-usb-stick' && d.state === 'not_camera'));
       return 'listed as not a camera, no job';
     }],
-    ['the backup destination that needs a mount: a partial job', async () => {
+    ['duplicate file names (dupes), and the backup destination that needs a mount: a partial job', async () => {
       await setBackup(true);
       try {
-        return note(await insert('second-camera', 'demo-second-camera'));
+        return note(await insert('dupes'));
       } finally {
         await setBackup(false);
       }
@@ -344,16 +385,18 @@ function tourSteps(ctx) {
     ['a big card cancelled while it runs (big)', async () => {
       const after = await lastJobId(env, session);
       await plug(['big']);
-      const job = await waitJob(env, session, 'demo-big', after, { running: true });
-      if (job.status === 'running') await api(env, session, 'POST', `/api/jobs/${job.id}/cancel`);
-      return note(await waitJob(env, session, 'demo-big', after));
+      const { midway, job } = await waitMidway(env, session, 'demo-big', after);
+      if (midway) await api(env, session, 'POST', `/api/jobs/${job.id}/cancel`);
+      const ended = await waitJob(env, session, 'demo-big', after);
+      return midway ? `cancelled after ${job.files_done} files: ${note(ended)}` : `finished before it could be cancelled: ${note(ended)}`;
     }],
     ['a card pulled out during its import (many)', async () => {
       const after = await lastJobId(env, session);
       await plug(['many']);
-      const job = await waitJob(env, session, 'demo-many', after, { running: true });
-      await unplug(['many']);
-      return `${note(job)} when it was pulled; ${note(await waitJob(env, session, 'demo-many', after))}`;
+      const { midway, job } = await waitMidway(env, session, 'demo-many', after);
+      if (midway) await unplug(['many']);
+      const ended = await waitJob(env, session, 'demo-many', after);
+      return midway ? `pulled after ${job.files_done} files: ${note(ended)}` : `finished before it could be pulled: ${note(ended)}`;
     }],
     ['a folder dropped into the drop inbox, and one moved aside after import', async () => {
       const after = await lastJobId(env, session);
@@ -364,22 +407,25 @@ function tourSteps(ctx) {
     }],
     ['a folder on the rclone remote', async () => {
       const after = await lastJobId(env, session);
-      await remote(['second-camera']);
-      return note(await waitJob(env, session, 'rclone-demo~local-second-camera', after, { limitS: 240 }));
+      await remote(['zoom-recorder']);
+      return note(await waitJob(env, session, 'rclone-demo~local-zoom-recorder', after, { limitS: 240 }));
     }],
     ['the worker restarted in the middle of an import: an interrupted job (big, again)', async () => {
       await unplug(['big']);
-      await sleep(4000); // NOSONAR the reader's poll is 3 s: the card has to be seen leaving
+      await waitGone(env, session, 'demo-big');
       const after = await lastJobId(env, session);
       await plug(['big']);
-      const job = await waitJob(env, session, 'demo-big', after, { running: true });
+      const { midway, job } = await waitMidway(env, session, 'demo-big', after);
+      if (!midway) return `finished before it could be interrupted: ${note(job)}`;
+      // The stop is a SIGTERM with a grace period: a job that can finish inside it does, so the outcome is read back and told as it is.
       await sh.exitCode('docker', composeArgs('restart', 'aim'), { env: stackEnvOf(env) });
-      await until('login after the restart', 90, () => logIn(env).catch(() => undefined));
-      return `${note(job)} when AIM was restarted; it reads as interrupted`;
+      const fresh = await until('login after the restart', 90, () => logIn(env).catch(() => undefined));
+      const row = (await api(env, fresh, 'GET', `/api/jobs/${job.id}`)).json;
+      return `restarted after ${job.files_done} files: job ${job.id} reads ${row?.status} (${row?.message ?? 'no message'})`;
     }],
     ['the camera', async () => {
       const after = await lastJobId(env, session);
-      await camera(['on']);
+      await camera(['on', 'second-camera']);
       const job = await waitJob(env, session, 'ptp-6012345', after);
       await camera(['off']);
       return note(job);

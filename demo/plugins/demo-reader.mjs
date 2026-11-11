@@ -53,24 +53,43 @@ async function isDirectory(abs) {
   }
 }
 
-/** True when `root` holds a camera folder at its top level, in any letter case, as the built-in readers' check finds one. */
-export async function hasCameraFolders(root) {
-  let names;
+const ROOTS = CAMERA_ROOTS.map((root) => root.toLowerCase().split('/'));
+
+/** The extension of a file name, lower case, as core's `extOf` reads it. */
+const extOf = (name) => (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
+
+/** Core's `isCameraPath` for a path of one or more segments below the card's root (`relpath` has no leading slash). */
+function isCameraPath(relpath) {
+  const segments = relpath.toLowerCase().split('/');
+  const first = segments[0] ?? '';
+  if (segments.length === 1) return extOf(first) === 'braw';
+  if (first.endsWith('.rdm')) return true;
+  return ROOTS.some((root) => segments.length > root.length && root.every((segment, i) => segments[i] === segment));
+}
+
+/** Whether a top-level entry is a camera's: a file or folder core's rule names, or a folder holding the second folder of a two-segment root. */
+async function isCameraEntry(root, name) {
+  if (!(await isDirectory(path.join(root, name)))) return isCameraPath(name);
+  if (isCameraPath(`${name}/x`)) return true;
   try {
-    names = await readdir(root);
+    const children = (await readdir(path.join(root, name))).filter((child) => isCameraPath(`${name}/${child}/x`));
+    return (await Promise.all(children.map((child) => isDirectory(path.join(root, name, child))))).some(Boolean);
   } catch {
     return false;
   }
-  const lower = new Map(names.map((n) => [n.toLowerCase(), n]));
-  for (const camera of CAMERA_ROOTS) {
-    const [first, second] = camera.toLowerCase().split('/');
-    const top = lower.get(first);
-    if (top === undefined || !(await isDirectory(path.join(root, top)))) continue;
-    if (second === undefined) return true;
-    const inner = (await readdir(path.join(root, top))).find((n) => n.toLowerCase() === second);
-    if (inner !== undefined && (await isDirectory(path.join(root, top, inner)))) return true;
+}
+
+/**
+ * True when `root` holds a camera folder: core's rule (`dirHasCameraFolders` of apps/worker/src/sources/dir-session.ts over
+ * `isCameraPath`), a camera root in any letter case, a RED `.RDM` folder or a Blackmagic `.braw` file at the top level.
+ * demo-reader.test.ts runs both over every fixture card and compares.
+ */
+export async function hasCameraFolders(root) {
+  try {
+    return (await Promise.all((await readdir(root)).map((name) => isCameraEntry(root, name)))).some(Boolean);
+  } catch {
+    return false;
   }
-  return false;
 }
 
 export default {

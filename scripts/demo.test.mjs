@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, parseArgs, withState } from './demo.mjs';
+import { cardName, composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, main, parseArgs, withState } from './demo.mjs';
 import { KEYS, PORTS, startServices } from './demo/services.mjs';
 import { parseArgs as parseCardArgs, staleCards } from './make-demo-cards.mjs';
 
@@ -46,6 +46,25 @@ describe('demo.mjs arguments', () => {
 
   it('names the demo project and file in every compose call', () => {
     assert.deepEqual(composeArgs('up', '-d'), ['compose', '-f', 'docker-compose.demo.yml', '-p', 'aim-demo', 'up', '-d']);
+  });
+});
+
+describe('card names (nothing leaves ./demo)', () => {
+  it('takes one plain segment', () => {
+    for (const ok of ['holiday', 'second-camera', 'zoom_recorder', 'a.b', '4k']) assert.equal(cardName(ok), ok);
+  });
+
+  it('refuses a dot name, a separator, a drive, an absolute path and anything that is not a name', () => {
+    const bad = ['..', '.', '../..', '../x', 'a/b', 'a\\b', '/etc', 'C:\\x', 'C:', '.hidden', '', ' ', 'a b', 'x'.repeat(101), undefined, 7];
+    for (const name of bad) assert.throws(() => cardName(name), /is not a card name/, String(name));
+  });
+
+  it('is checked before unplug removes anything, and before a card is looked up or copied', async () => {
+    await assert.rejects(main(['unplug', '..']), /is not a card name/);
+    await assert.rejects(main(['unplug', '../..']), /is not a card name/);
+    await assert.rejects(main(['unplug', 'basic', '../x']), /is not a card name/);
+    await assert.rejects(findCard('../cards'), /is not a card name/);
+    await assert.rejects(copyStaged(ROOT, tmpdir(), '..'), /is not a card name/);
   });
 });
 

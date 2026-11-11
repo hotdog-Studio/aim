@@ -68,12 +68,14 @@ a `usb-stick` with no camera folder (AIM leaves it alone: "not a camera"), `nodc
 
 ## The tour
 
-`node scripts/demo.mjs history` plugs cards in one after the other, waits for each job, and leaves: a plain success; the same card put in
-again with nothing new; `holiday` and `brackets` with every transform; each pro camera card; a photo with no EXIF date; duplicate
-names; a stick AIM ignores; a **partial** job (the `Backup (needs a mount)` destination is switched on for one import: its folder is not a
-mount point); a big card **cancelled** mid-import; a card **pulled out** mid-import; a folder dropped into the inbox and one moved aside
-after import; a folder on the rclone remote; a camera import; and an **interrupted** job (the AIM container is restarted in the middle of
-one). A step that cannot finish says so and the tour goes on. Browser upload is not scripted: use the Upload button on the Dashboard.
+`node scripts/demo.mjs history` plugs cards in one after the other, waits for each job, prints what happened to it, and leaves: a plain success;
+the same card put in again (AIM starts a job for it and it imports nothing: every file is remembered); `holiday` and `brackets` with every
+transform; each pro camera card; a photo with no EXIF date; duplicate names together with a **partial** job (the `Backup (needs a mount)`
+destination is switched on for one import: its folder is not a mount point); a stick AIM ignores; a big card **cancelled** and a card
+**pulled out**, each once it has copied its first files; a folder dropped into the inbox and one moved aside after import; a folder on the
+rclone remote; an **interrupted** job (the AIM container is restarted in the middle of an import: the stop gives a running job 30 seconds, so
+the step reads the job back and says what became of it); and a camera import. A step that cannot finish says so and the tour goes on;
+one that was too quick to interrupt says that. Browser upload is not scripted: use the Upload button on the Dashboard.
 
 ## What is real and what is faked
 
@@ -94,7 +96,7 @@ one). A step that cannot finish says so and the tour goes on. Browser upload is 
 ## Where things are set
 
 `demo/settings.json` is applied by `up` through the same API the Settings page uses; open Settings to see (and change) all of it. The
-login is `demo` / `demo-demo-1`. Sources: the demo reader, the camera, two drop folders, an rclone remote. Destinations: nine, in the
+login is `demo` / `demo-demo-1`. Sources: the demo reader, the camera, two drop folders, an rclone remote. Destinations: twelve are set up and nine are on (Emby, Plex and the backup destination are off), in the
 order the manifest, script and webhook (which list what the others did) come last. The notifiers (ntfy, Gotify, Webhook) hear all five
 events. To start again from a clean slate, `reset`, then `up`.
 

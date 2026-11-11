@@ -1,19 +1,22 @@
 import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CAMERA_ROOTS } from '@aim/core/media';
 import type { Source, SourceFile, SourceType } from '@aim/core/plugins';
 import { migrateDb, openDb, settings as settingsTable } from '@aim/core/db';
 import { TINY_JPEG } from '../../../../test/helpers/media.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
+import { dirHasCameraFolders } from '../sources/dir-session.ts';
 import { loadDropIns } from './load.ts';
 import { PluginRegistry } from './registry.ts';
 
 // The demo's card reader (Task 179, SH-12): a drop-in source, loaded the way the worker loads /config/plugins.
 const PLUGINS = fileURLToPath(new URL('../../../../demo/plugins', import.meta.url));
 const FILE = path.join(PLUGINS, 'demo-reader.mjs');
+const CARDS_DIR = fileURLToPath(new URL('../../../../test/fixtures/cards', import.meta.url));
+const DEMO_CARDS_DIR = fileURLToPath(new URL('../../../../test/fixtures/demo-cards', import.meta.url));
 
 async function readerType(): Promise<SourceType> {
   const reg = new PluginRegistry();
@@ -99,14 +102,41 @@ describe('the demo-reader drop-in, as a source type', () => {
     expect(await gate('half')).toBe(false);
   });
 
-  it('knows every camera root the importer does', async () => {
-    const roots = CAMERA_ROOTS;
-    const cards = roots.map((root, i) => ({ name: `c${i}`, root }));
-    await Promise.all(cards.map((c) => put(`${c.name}/${c.root}/f.dat`)));
-    const found = new Map((await source.poll()).map((d) => [d.label, d]));
-    for (const c of cards) {
-      expect(await (await source.open(found.get(c.name)!)).hasCameraFolders(), c.root).toBe(true);
+  it('lists the camera roots core lists, no more and no fewer', async () => {
+    const plugin = (await import(pathToFileURL(FILE).href)) as { CAMERA_ROOTS: string[] };
+    expect(plugin.CAMERA_ROOTS).toEqual(CAMERA_ROOTS);
+  });
+
+  // The reader's rule is core's rule: the answer of the built-in sources' `dirHasCameraFolders` for the same folder, in both
+  // directions, over every fixture card, every demo card that has been built, and the shapes only core's rule names.
+  it('answers as core does for every fixture card, every built demo card and the odd shapes', async () => {
+    const plugin = (await import(pathToFileURL(FILE).href)) as { hasCameraFolders(root: string): Promise<boolean> };
+    const odd = path.join(dir, 'odd');
+    await put('odd/top.BRAW', 'x');
+    await put('odd/A001.RDM/A001.RDC/clip.R3D', 'x');
+    await put('odd/b.rdm/x', 'x');
+    await mkdir(path.join(odd, 'dcim'), { recursive: true });
+    await put('odd/Music/a.mp3', 'x');
+    await put('odd/Backup/x.braw.txt', 'x');
+    await put('only-file/DCIM', 'a file named DCIM is no folder');
+    await put('private-only/PRIVATE/other/a.mp4', 'x');
+    await put('sony/PRIVATE/M4ROOT/CLIP/a.mp4', 'x');
+    const folders = [
+      ...(await Promise.all([CARDS_DIR, DEMO_CARDS_DIR].map(async (d) => (await readdir(d, { withFileTypes: true }).catch(() => [])).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => path.join(d, e.name))))).flat(),
+      ...['odd', 'only-file', 'private-only', 'sony'].map((n) => path.join(dir, n)),
+      path.join(dir, 'missing'),
+    ];
+    expect(folders.length).toBeGreaterThan(10);
+    const disagree: string[] = [];
+    for (const folder of folders) {
+      const [ours, core] = [await plugin.hasCameraFolders(folder), await dirHasCameraFolders(folder)]; // NOSONAR one folder at a time: the report names the first that differs
+      if (ours !== core) disagree.push(`${path.basename(folder)}: reader ${ours}, core ${core}`);
     }
+    expect(disagree).toEqual([]);
+    // The two layouts the roots list alone missed answer yes.
+    expect(await plugin.hasCameraFolders(path.join(CARDS_DIR, 'braw'))).toBe(true);
+    expect(await plugin.hasCameraFolders(path.join(CARDS_DIR, 'red'))).toBe(true);
+    expect(await plugin.hasCameraFolders(path.join(CARDS_DIR, 'usb-stick'))).toBe(false);
   });
 });
 
