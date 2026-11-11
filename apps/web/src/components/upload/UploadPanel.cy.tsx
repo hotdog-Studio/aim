@@ -249,8 +249,12 @@ describe('<UploadPanel>', () => {
     let secure: PropertyDescriptor | undefined;
     let picker: PropertyDescriptor | undefined;
     let pickerInherited: PropertyDescriptor | undefined;
+    /** The hint is for desktop Chromium: the spec says so itself, whatever browser runs it. */
+    const CHROME =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 
     beforeEach(() => {
+      Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: CHROME });
       secure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
       picker = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker');
       pickerInherited = Object.getOwnPropertyDescriptor(Window.prototype, 'showDirectoryPicker');
@@ -259,6 +263,7 @@ describe('<UploadPanel>', () => {
     });
 
     afterEach(() => {
+      Reflect.deleteProperty(window.navigator, 'userAgent');
       Reflect.deleteProperty(window, 'isSecureContext');
       if (secure !== undefined) Object.defineProperty(window, 'isSecureContext', secure);
       Reflect.deleteProperty(window, 'showDirectoryPicker');
@@ -290,6 +295,17 @@ describe('<UploadPanel>', () => {
       Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, writable: true, value: () => Promise.reject(new Error('unused')) });
       mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
       cy.contains('button', 'Keep a folder…').should('be.visible');
+      cy.contains(NEEDS).should('not.exist');
+    });
+
+    it('says nothing in a browser that is not desktop Chromium', () => {
+      insecure();
+      Object.defineProperty(window.navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0',
+      });
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.contains('button', 'Choose photos…').should('be.visible');
       cy.contains(NEEDS).should('not.exist');
     });
 

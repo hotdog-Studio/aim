@@ -32,6 +32,35 @@ const ENDED: Partial<Record<JobStatus, string>> = {
 
 const skippedNote = (k: number): string => `${filesWord(k)} could not be sent; the import goes on without ${k === 1 ? 'it' : 'them'}.`;
 
+/**
+ * POST finish, once more after RETRY_MS[0] when its answer is lost or a 5xx (R266). The call's refusal (undefined
+ * once answered) as `{ refusal }`, or undefined when `live()` went false meanwhile: the caller stops. The one copy
+ * for a transfer's own end and the engine's "Import what arrived", which differ only in what a refusal leads to.
+ */
+export async function finishWithRetry(
+  transport: UploadTransport,
+  jobId: number,
+  live: () => boolean,
+): Promise<{ refusal: unknown } | undefined> {
+  let refusal = await refusalOf(transport.finish(jobId));
+  if (refusal !== undefined && isTransient(refusal) && live()) {
+    await sleep(RETRY_MS[0]!);
+    if (!live()) return undefined;
+    refusal = await refusalOf(transport.finish(jobId));
+  }
+  return live() ? { refusal } : undefined;
+}
+
+/** The refusal of a call, or undefined once it is answered. */
+async function refusalOf(call: Promise<unknown>): Promise<unknown> {
+  try {
+    await call;
+    return undefined;
+  } catch (err) {
+    return err;
+  }
+}
+
 /** What a transfer needs of the engine that started it. */
 export interface TransferHost {
   readonly transport: UploadTransport;
@@ -355,30 +384,15 @@ export class Transfer {
    */
   private async finish(): Promise<void> {
     this.host.patch({ phase: 'finishing' });
-    let refusal = await this.postFinish();
-    if (refusal !== undefined && isTransient(refusal) && this.live()) {
-      await sleep(RETRY_MS[0]!);
-      if (!this.live()) return;
-      refusal = await this.postFinish();
-    }
-    if (!this.live()) return;
-    if (signedOut(refusal)) {
+    const sent = await finishWithRetry(this.host.transport, this.jobId, () => this.live());
+    if (sent === undefined) return;
+    if (signedOut(sent.refusal)) {
       this.halt();
       return;
     }
     this.halted = true;
     forgetJob(this.host.storage);
     this.host.patch({ phase: 'done', rateBps: 0 });
-  }
-
-  /** The finish call's refusal, or undefined once it is answered. */
-  private async postFinish(): Promise<unknown> {
-    try {
-      await this.host.transport.finish(this.jobId);
-      return undefined;
-    } catch (err) {
-      return err;
-    }
   }
 
   /** Signed out: phase paused, nothing more is sent; the job stays remembered for a page that signs in again. */

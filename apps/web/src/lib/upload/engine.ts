@@ -10,7 +10,7 @@ import type { KeptFolders } from './kept-folders.ts';
 import { deviceLabel } from './label.ts';
 import { awaitsRepick } from './state.ts';
 import type { EngineState, UploadCard } from './state.ts';
-import { QUEUE_POLL_MS, RETRY_MS, Transfer } from './transfer.ts';
+import { QUEUE_POLL_MS, Transfer, finishWithRetry } from './transfer.ts';
 import type { TransferHost } from './transfer.ts';
 import { SIGNED_OUT, UploadTransport, isTransient, messageOf, receiving, signedOut, waiting } from './transport.ts';
 import type { CreatedUpload, ManifestBody } from './transport.ts';
@@ -340,33 +340,17 @@ export class UploadEngine {
     if (jobId === undefined || !hasJob(this.current)) return;
     const run = this.restart();
     this.patch({ phase: 'finishing', message: undefined, rateBps: 0 });
-    let refusal = await this.postFinish(jobId);
-    if (refusal !== undefined && isTransient(refusal) && run === this.run) {
-      await sleep(RETRY_MS[0]!);
-      if (run === this.run) refusal = await this.postFinish(jobId);
-    }
-    if (run !== this.run) return; // Cancel or a new pick came first
-    if (signedOut(refusal)) {
-      this.patch({ phase: 'paused', message: SIGNED_OUT });
-      return;
-    }
-    if (refusal !== undefined && isTransient(refusal)) {
-      this.patch({ phase: 'paused', message: messageOf(refusal) });
+    const sent = await finishWithRetry(this.transport, jobId, () => run === this.run);
+    if (sent === undefined) return; // Cancel or a new pick came first
+    const { refusal } = sent;
+    if (signedOut(refusal) || (refusal !== undefined && isTransient(refusal))) {
+      this.patch({ phase: 'paused', message: signedOut(refusal) ? SIGNED_OUT : messageOf(refusal) });
+      this.watchWhileAwaitingRepick(); // a reloaded page is waiting for its photos again (R269)
       return;
     }
     this.from = undefined;
     forgetJob(this.storage);
     this.patch({ phase: 'done', message: undefined });
-  }
-
-  /** The finish call's refusal, or undefined once it is answered. */
-  private async postFinish(jobId: number): Promise<unknown> {
-    try {
-      await this.transport.finish(jobId);
-      return undefined;
-    } catch (err) {
-      return err;
-    }
   }
 
   private busy(): boolean {

@@ -146,7 +146,7 @@ function UploadArea({ exporters }: Readonly<{ exporters: ExporterRef[] }>): Reac
       <Button variant="primary" onClick={() => setOpen(true)}>
         Upload photos…
       </Button>
-      {waiting && !open && (
+      {waiting && closed && !open && (
         <p className={WARNING}>
           {'An upload is waiting — '}
           <button type="button" className={`underline ${LINK_BUTTON}`} aria-label="Open the waiting upload" onClick={() => setOpen(true)}>

@@ -305,6 +305,21 @@ describe('<Dashboard>', () => {
       });
     });
 
+    it('never shows the line, not even for a frame, on its way to opening the panel by itself', () => {
+      remember();
+      let seen = false;
+      const watcher = new MutationObserver((records) => {
+        if (records.some((r) => Array.from(r.addedNodes).some((n) => n.textContent?.includes('An upload is waiting')))) seen = true;
+      });
+      watcher.observe(document.body, { childList: true, subtree: true });
+      mountDashboard();
+      cy.contains(RESUME).should('be.visible');
+      cy.wrap(null).should(() => {
+        expect(seen, 'the line was in the page at some point').to.equal(false);
+      });
+      cy.then(() => watcher.disconnect());
+    });
+
     it('does not open the panel by itself on a later visit of the same session, and shows the line instead', () => {
       remember();
       sessionStorage.setItem(CLOSED, '1');

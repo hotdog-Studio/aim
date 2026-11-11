@@ -1277,6 +1277,7 @@ describe('UploadEngine: import what arrived (D13)', () => {
   }
 
   it('finishes the job with what arrived instead of cancelling it: the file in flight is aborted and left out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const storage = memoryStorage();
     const { aim, engine, started } = await receiving(storage);
     const inflight = aim.calls.find(isPut(0))!;
@@ -1290,7 +1291,7 @@ describe('UploadEngine: import what arrived (D13)', () => {
     expect(engine.state).toMatchObject({ phase: 'done', jobId: JOB, message: undefined });
     expect(rememberedJob(storage)).toBeUndefined();
     const calls = aim.calls.length;
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await vi.advanceTimersByTimeAsync(60_000); // every wait a stray step could be in
     expect(aim.calls).toHaveLength(calls); // nothing is sent after it, not even the other file's next chunk
   });
 
@@ -1324,6 +1325,39 @@ describe('UploadEngine: import what arrived (D13)', () => {
 
     expect(aim.log()).toEqual([OFFSETS, FINISH]);
     expect(engine.state.phase).toBe('done');
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('watches a reloaded page again after a failed press, so the job ending elsewhere is noticed (R269)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    // The first finish is slow enough that the first watch wakes meanwhile, sees the phase finishing and ends.
+    let answer: (() => void) | undefined;
+    aim.once.push({
+      when: isFinish,
+      answer: () =>
+        new Promise<Response>((resolve) => {
+          answer = () => resolve(reply(503, { error: 'Import service restarting' }));
+        }),
+    });
+    aim.once.push({ when: isFinish, answer: () => reply(503, { error: 'Import service restarting' }) });
+    const finishing = engine.importArrived();
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_MS + 1);
+    answer!();
+    await vi.advanceTimersByTimeAsync(RETRY_MS[0]! + 1);
+    await finishing;
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, picked: 0, message: 'Import service restarting' });
+
+    aim.movedOn = true; // "Go on without the rest" from another browser
+    await vi.advanceTimersByTimeAsync(2 * QUEUE_POLL_MS);
+
+    expect(engine.state.phase).toBe('idle');
+    expect(engine.state.jobId).toBeUndefined();
     expect(rememberedJob(storage)).toBeUndefined();
   });
 
