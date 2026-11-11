@@ -23,6 +23,8 @@ let clock: number;
 let patches: Array<[number, Partial<JobView>]>;
 let logs: string[];
 let jobLogs: Array<[number, string, string]>;
+/** The job log refuses the line (a database that is locked or full). */
+let jobLogFails = false;
 let registries: UploadRegistry[];
 let hashed = 0;
 
@@ -32,6 +34,7 @@ beforeEach(async () => {
   patches = [];
   logs = [];
   jobLogs = [];
+  jobLogFails = false;
   registries = [];
 });
 
@@ -53,7 +56,10 @@ function make(windowMs = WINDOW_MS, jobView: RegistryDeps['jobView'] = () => REC
     updateView: (id, patch) => patches.push([id, patch]),
     jobView,
     log: (line) => logs.push(line),
-    jobLog: (id, level, line) => jobLogs.push([id, level, line]),
+    jobLog: (id, level, line) => {
+      if (jobLogFails) throw new Error('database is locked');
+      jobLogs.push([id, level, line]);
+    },
   });
   registries.push(registry);
   return registry;
@@ -324,6 +330,22 @@ describe('UploadRegistry', () => {
     // The job page explains the files left out, not the worker's log alone (SW-B-12).
     expect(jobLogs).toEqual([[JOB, 'warn', 'No chunk for 3 min; going on without the files not received']]);
     await expect(registry.appendChunk(JOB, 1, range(0, 4, 5), body('world'))).rejects.toThrow('Upload is not receiving');
+  });
+
+  it('settles the files not received even when the job log refuses the give-up line (R904)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    jobLogFails = true;
+    const registry = make(150_000);
+    const manifest = await manifestOf([{ relpath: 'IMG_0001.JPG', bytes: 'hello' }]);
+    registry.register(VOLUME, manifest, [0]);
+    registry.bind(VOLUME, JOB);
+    const results = collect(registry.receive(JOB, new AbortController().signal));
+
+    // The patience timer's callback must not throw out of the timer, and must not leave the file unsettled.
+    await advance(150_000);
+
+    expect(await results).toEqual([{ n: 0, relpath: 'IMG_0001.JPG', error: 'not received' }]);
+    expect(logs.some((line) => line.includes('could not write the give-up line to the job log') && line.includes('database is locked'))).toBe(true);
   });
 
   it('finish() marks every file not done as not received at once and ends the receive', async () => {

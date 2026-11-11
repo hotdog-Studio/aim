@@ -989,6 +989,30 @@ describe('UploadEngine: sending', () => {
     });
   });
 
+  it('forgets the window of a timed-out chunk once a chunk of that file is accepted: a later 409 counts again (R907)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    const clock = { t: 0 }; // the engine's clock never moves: the window of the first timeout would hold for ever
+    aim.once.push({ when: isPut(0), answer: stalled });
+    const second = (c: Call): boolean => isPut(0)(c) && c.range === 'bytes 8388608-9437183/9437184';
+    for (let i = 0; i < 6; i++) aim.once.push({ when: second, answer: () => reply(409, { error: 'A chunk of big.mov is already arriving' }) });
+    const engine = engineOf(aim, memoryStorage(), { now: () => clock.t });
+    await engine.pick(picked([photo('big.mov', 9 * MiB)]));
+
+    const started = engine.start();
+    await until(() => aim.calls.some((c) => c.method === 'PUT'));
+    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(CHUNK_BYTES));
+    await vi.advanceTimersByTimeAsync(120_000);
+    await started;
+
+    // The first chunk was sent again and accepted, so the window is gone: the second chunk's 409s are counted, five skip the file.
+    expect(aim.ranges(0)).toEqual([
+      ...Array(2).fill('bytes 0-8388607/9437184'),
+      ...Array(5).fill('bytes 8388608-9437183/9437184'),
+    ]);
+    expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
+  });
+
   it('skips a file that can no longer be read after the pick instead of reconnecting for ever (SW-B-12)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();

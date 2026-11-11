@@ -1331,7 +1331,8 @@ describe('upload commands (R238, R244, R248a)', () => {
     const jobId = await createUpload(BROWSERS.giveup);
     await vi.waitFor(async () => expect((await offsetsOf(jobId)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
 
-    // The patience window ends (its real timer is 30 minutes): the registry the worker built gives up.
+    // The patience window ends (its real timer is 30 minutes; registry.test.ts:239-325 drives that timer with a fake clock):
+    // here the registry the worker built, with its real job log, is made to give up, which is what only this wiring test can see.
     const held = worker.uploads as unknown as { byJob: Map<number, { giveUp(): void }> };
     held.byJob.get(jobId)!.giveUp();
 

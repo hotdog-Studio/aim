@@ -273,9 +273,14 @@ export class Upload {
 
   private giveUp(): void {
     const minutes = Math.round(this.deps.resumeWindowMs() / 60_000);
-    this.deps.log(`Upload of job ${this.jobId}: no chunk for ${minutes} min; going on without the files not received`);
-    this.deps.jobLog(this.jobId, 'warn', `No chunk for ${minutes} min; going on without the files not received`);
+    // First: a log that throws (this runs in a timer callback) must not leave the files unsettled.
     this.giveUpRest();
+    this.deps.log(`Upload of job ${this.jobId}: no chunk for ${minutes} min; going on without the files not received`);
+    try {
+      this.deps.jobLog(this.jobId, 'warn', `No chunk for ${minutes} min; going on without the files not received`);
+    } catch (e) {
+      this.deps.log(`Upload of job ${this.jobId}: could not write the give-up line to the job log: ${messageOf(e)}`);
+    }
   }
 
   private giveUpRest(): void {
