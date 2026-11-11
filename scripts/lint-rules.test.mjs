@@ -4,7 +4,14 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import process from 'node:process';
 import { ESLint } from 'eslint';
+
+// typescript-eslint infers a "single run" from CI=true (Jenkins sets it) and then builds its TypeScript programs from the files ON DISK, so
+// `lintText` of a sample at the path of an existing file lints that file's own text, finds nothing, and every case below reads 0 messages.
+// The tests lint samples, not files: switch the inference off for this process, whatever CI says. (`corepack pnpm lint` is a genuine single
+// run and keeps the inference.)
+process.env.TSESTREE_SINGLE_RUN = 'false';
 
 const ROOT = join(import.meta.dirname, '..');
 const eslint = new ESLint({ cwd: ROOT });
@@ -84,5 +91,23 @@ describe('the Sonar rules that failed gates are lint errors', () => {
   it('keeps the test-only rules off product files', async () => {
     const messages = await lint("export const f = () => 1;\nit('x', () => {});\n", 'apps/worker/src/bus.ts');
     assert.deepEqual(messages.filter((m) => m.ruleId === 'sonarjs/assertions-in-tests'), []);
+  });
+});
+
+describe('the samples are linted whatever the environment says', () => {
+  it('reports a sample at the path of an existing file with CI=true, as Jenkins sets it, and without', async () => {
+    const sample = 'export const f = (a: number[]) => { const b = a.reverse(); return [a, b]; };\n';
+    const was = process.env.CI;
+    try {
+      for (const ci of ['true', undefined]) {
+        if (ci === undefined) delete process.env.CI;
+        else process.env.CI = ci;
+        const found = (await lint(sample, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === 'sonarjs/no-misleading-array-reverse');
+        assert.equal(found.length, 1, `CI=${String(ci)}`);
+      }
+    } finally {
+      if (was === undefined) delete process.env.CI;
+      else process.env.CI = was;
+    }
   });
 });
