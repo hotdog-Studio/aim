@@ -376,6 +376,15 @@ describe('<UploadPanel>', () => {
     cy.contains('sidecars of files already imported').should('not.exist');
   });
 
+  it('says a clip that needs a sidecar picked more than once under one path will fail without it', () => {
+    const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'same_path_essential' }] } });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains(
+      '1 ignored: hidden files, types the import list leaves out, or sidecars picked more than once under one path; a clip that needs one (a P2 audio channel) will fail without it',
+    ).should('be.visible');
+  });
+
   it('names both kinds of sidecar when the check answered both', () => {
     const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'sidecar' }, { n: 4, reason: 'same_path' }] } });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));

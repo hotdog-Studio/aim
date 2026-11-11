@@ -8,26 +8,32 @@ import { compareCodeUnits } from '../sources/walk.ts';
 
 /** What `unpairAmbiguous` found: the sidecar paths a clip lists twice, and which of them are essential. */
 export interface AmbiguousSidecars {
-  /** Every such path: none of them is sent. */
+  /** Every such path (its own, or its clip's, held more than once): none of them is sent. */
   paths: string[];
   /** Those the pairing table counts essential to their clip (a P2 audio channel): they stay listed, so the clip fails for want of them. */
   essential: string[];
 }
 
 /**
- * Takes back the sidecars whose path the pick holds more than once (R255: two picked files with one path, the second
- * `IMG_0001.xmp` of a flat pick from two folders). Everything after the pairing names a sidecar by its path, so such a pair
- * cannot be told apart, and the first clip would otherwise get the last one's bytes: they pair with no clip (their rows
+ * Takes back the sidecars that cannot be told apart (R255: two picked files with one path, the second `IMG_0001.xmp` of a
+ * flat pick from two folders): a sidecar whose own path the pick holds more than once, and every sidecar of a clip whose path
+ * it holds more than once (D50: the pairing gives them all to the first of the twin clips, which may be the wrong one).
+ * Everything after the pairing names a sidecar by its path, so the first clip would otherwise get the last one's bytes: they pair with no clip (their rows
  * stay `ignored` / `sidecar`) and are not sent (D50, R881). An ESSENTIAL one (a P2 audio channel, R860) stays listed once on
  * its clip, and on every clip of the same path, instead, though it is not sent: its exporter then finds no file and fails the clip with the essential error,
  * where dropping it from the list would import the clip without its audio.
  */
 export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecars {
+  const pending = new Map<string, number>();
+  for (const f of files) {
+    if (f.classification.status === 'pending') pending.set(f.relpath, (pending.get(f.relpath) ?? 0) + 1);
+  }
   const twice = new Set<string>();
   for (const f of files) {
     const once = new Set<string>();
+    const twin = (pending.get(f.relpath) ?? 0) > 1;
     for (const relpath of f.sidecars) {
-      if (once.has(relpath)) twice.add(relpath);
+      if (twin || once.has(relpath)) twice.add(relpath);
       once.add(relpath);
     }
   }
@@ -47,9 +53,9 @@ export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecar
   return { paths: [...twice], essential };
 }
 
-/** The reason the check gives for an ignored file: a sidecar whose path the pick holds twice has its own (D50). */
-function ignoredReason(reason: string, ambiguous: boolean): UploadCheck['ignored'][number]['reason'] {
-  if (reason === 'sidecar') return ambiguous ? 'same_path' : 'sidecar';
+/** The reason the check gives for an ignored file: a sidecar that cannot be told apart has its own (D50), and says if its clips will fail. */
+function ignoredReason(reason: string, ambiguous: boolean, essential: boolean): UploadCheck['ignored'][number]['reason'] {
+  if (reason === 'sidecar') return ambiguous ? (essential ? 'same_path_essential' : 'same_path') : 'sidecar';
   return reason === 'hidden' ? 'hidden' : 'file_type';
 }
 
@@ -75,7 +81,9 @@ export function classifyManifest(
   // In relpath order, as the job's scan lists them: the first pending file of a stem is the clip that owns a sidecar.
   const inOrder = entries.map((e) => e.scanned).sort((a, b) => compareCodeUnits(a.relpath, b.relpath));
   attachSidecars(inOrder, extensions, true);
-  const ambiguous = new Set(unpairAmbiguous(inOrder).paths);
+  const found = unpairAmbiguous(inOrder);
+  const ambiguous = new Set(found.paths);
+  const essential = new Set(found.essential);
   // The sidecars a pending clip lists: the job receives them with it, but not one whose path the pick holds twice.
   const travelling = new Set(inOrder.filter((f) => f.classification.status === 'pending').flatMap((f) => f.sidecars));
   for (const relpath of ambiguous) travelling.delete(relpath);
@@ -88,7 +96,7 @@ export function classifyManifest(
     } else if (c.status === 'skipped' && c.reason === 'already_imported') {
       check.skipped.push({ n: file.n, job_id: c.previousJobId });
     } else if (c.status === 'ignored') {
-      check.ignored.push({ n: file.n, reason: ignoredReason(c.reason, ambiguous.has(file.relpath)) });
+      check.ignored.push({ n: file.n, reason: ignoredReason(c.reason, ambiguous.has(file.relpath), essential.has(file.relpath)) });
     }
     // `failed` needs a read error, which a manifest entry never carries.
   }

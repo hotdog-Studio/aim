@@ -62,19 +62,38 @@ const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException |
 
 const taken = (dest: string, cause: unknown): Error => new Error(`${path.basename(dest)} is already beside the file`, { cause });
 
-/** The copy of `from` at `dest` when the file system has no hard links: exclusive, as large as the original, with its times. */
-async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<void> {
+/**
+ * The copy of `from` at `dest` when the file system has no hard links: exclusive, as large as the original, with its times.
+ * What AIM made at `dest` and cannot vouch for (a failed or short copy, a size that cannot be read) is removed again, the
+ * original left alone. A copy that is whole but whose times could not be set is in place: the answer says so.
+ */
+async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<string | undefined> {
+  const undo = (): Promise<void> => fs.rm(dest).catch(() => undefined);
   try {
     await fs.copyFile(from, dest, constants.COPYFILE_EXCL);
   } catch (e) {
-    throw codeOf(e) === 'EEXIST' ? taken(dest, e) : e;
+    if (codeOf(e) === 'EEXIST') throw taken(dest, e); // not ours: left alone
+    await undo();
+    throw e;
   }
-  const [original, copy] = await Promise.all([fs.stat(from), fs.stat(dest)]);
+  let sizes: [{ size: number; atime: Date; mtime: Date }, { size: number }];
+  try {
+    sizes = await Promise.all([fs.stat(from), fs.stat(dest)]);
+  } catch (e) {
+    await undo();
+    throw new Error(`the copy of ${path.basename(dest)} could not be verified: ${messageOf(e)}`, { cause: e });
+  }
+  const [original, copy] = sizes;
   if (copy.size !== original.size) {
-    await fs.rm(dest).catch(() => undefined);
+    await undo();
     throw new Error(`the copy of ${path.basename(dest)} is not whole`);
   }
-  await fs.utimes(dest, original.atime, original.mtime);
+  try {
+    await fs.utimes(dest, original.atime, original.mtime);
+    return undefined;
+  } catch (e) {
+    return `its times were not kept: ${messageOf(e)}`;
+  }
 }
 
 /**
@@ -85,7 +104,8 @@ async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<void
  * refused, the sidecar stays where it arrived, and it throws (R876). It throws too when the sidecar is not there.
  * The move is a hard link and the removal of the arrived name; on a file system without hard links (EPERM, ENOTSUP, EXDEV,
  * ENOSYS) it is an exclusive copy, checked for its size, and then the removal. The arrived file is removed only after the
- * sidecar is in place; when that removal fails the sidecar still is, and the answer says what was left.
+ * sidecar is in place; when that removal fails, or the copy's times could not be set, the sidecar still is, and the answer
+ * says what was left. A copy that cannot be verified is removed (it is AIM's own) and the call throws, the arrived file kept.
  */
 export async function placeBesideClip(
   arrivedAt: string,
@@ -96,20 +116,21 @@ export async function placeBesideClip(
   // An unmoved clip: its own folder first when the sidecar is beside it, the card's layout last: the last one is exact.
   const dest = sidecarSources(clip, sidecarRelpath).at(-1)!;
   await mkdir(path.dirname(dest), { recursive: true });
+  let notes: string | undefined;
   try {
     await fs.link(arrivedAt, dest); // refuses a name that is taken, which a rename would replace
   } catch (e) {
     const code = codeOf(e);
     if (code === 'EEXIST') throw taken(dest, e);
     if (code === undefined || !NO_LINKS.has(code)) throw e;
-    await copyBeside(fs, arrivedAt, dest);
+    notes = await copyBeside(fs, arrivedAt, dest);
   }
   try {
     await fs.rm(arrivedAt);
-    return undefined;
   } catch (e) {
-    return `the copy that arrived could not be removed: ${messageOf(e)}`;
+    notes = [notes, `the copy that arrived could not be removed: ${messageOf(e)}`].filter((n) => n !== undefined).join('; ');
   }
+  return notes;
 }
 
 /** An upload's card is never mounted, gated by camera folders or removed: its job ends it. */

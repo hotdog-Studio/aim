@@ -124,8 +124,27 @@ describe('classifyManifest', () => {
     expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({
       send: [0, 2],
       ignored: [
+        { n: 1, reason: 'same_path_essential' },
+        { n: 3, reason: 'same_path_essential' },
+      ],
+    });
+  });
+
+  it('does not send the one sidecar of two clips of one path either, nor the one essential channel, and says which fails its clips (D50)', () => {
+    const at = 1_800_000_000_000;
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'IMG_0010.CR2', size: 9, mtime: at, xxh128: 'a3'.repeat(16) },
+      { n: 1, relpath: 'IMG_0010.xmp', size: 4, mtime: at, xxh128: 'b3'.repeat(16) },
+      { n: 2, relpath: 'IMG_0010.CR2', size: 8, mtime: at + 1, xxh128: 'c3'.repeat(16) },
+      { n: 3, relpath: 'CONTENTS/VIDEO/0004AB.MXF', size: 7, mtime: at, xxh128: 'd3'.repeat(16) },
+      { n: 4, relpath: 'CONTENTS/AUDIO/0004AB00.MXF', size: 3, mtime: at, xxh128: 'e3'.repeat(16) },
+      { n: 5, relpath: 'CONTENTS/VIDEO/0004AB.MXF', size: 6, mtime: at + 1, xxh128: 'f3'.repeat(16) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({
+      send: [0, 2, 3, 5],
+      ignored: [
         { n: 1, reason: 'same_path' },
-        { n: 3, reason: 'same_path' },
+        { n: 4, reason: 'same_path_essential' },
       ],
     });
   });
@@ -151,6 +170,19 @@ describe('unpairAmbiguous', () => {
       essential: ['CONTENTS/AUDIO/0001AB00.MXF'],
     });
     expect(file.sidecars).toEqual(['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/ICON/0001AB.BMP']);
+  });
+
+  it('takes back the only sidecar of a clip whose path is held twice, and lists an essential one on both clips', () => {
+    const optional = clip(['Trip/IMG_1.xmp']);
+    const twin = clip([]);
+    optional.relpath = twin.relpath = 'Trip/IMG_1.CR2';
+    expect(unpairAmbiguous([optional, twin])).toEqual({ paths: ['Trip/IMG_1.xmp'], essential: [] });
+    expect(optional.sidecars).toEqual([]);
+
+    const owner = clip(['CONTENTS/AUDIO/0001AB00.MXF']);
+    const second = clip([]);
+    expect(unpairAmbiguous([owner, second])).toEqual({ paths: ['CONTENTS/AUDIO/0001AB00.MXF'], essential: ['CONTENTS/AUDIO/0001AB00.MXF'] });
+    expect([owner.sidecars, second.sidecars]).toEqual([['CONTENTS/AUDIO/0001AB00.MXF'], ['CONTENTS/AUDIO/0001AB00.MXF']]);
   });
 
   it('leaves a clip whose sidecars are each listed once as it is', () => {

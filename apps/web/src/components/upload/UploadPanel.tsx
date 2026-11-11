@@ -220,13 +220,19 @@ function Pickers({
   );
 }
 
-/** Why files are not sent: hidden ones, types the import list leaves out, sidecars of files already imported (D15), and sidecars picked more than once under one path (D50). */
+/**
+ * Why files are not sent: hidden ones, types the import list leaves out, sidecars of files already imported (D15), and
+ * sidecars that cannot be told apart because they or their file were picked more than once under one path (D50); when one of
+ * those is a clip's essential file (a P2 audio channel) the clip will fail without it, and the line says so.
+ */
 function ignoredHint(ignored: UploadCheck['ignored']): string {
   const reasons = new Set(ignored.map((f) => f.reason));
   const why = ['hidden files', 'types the import list leaves out'];
   if (reasons.has('sidecar')) why.push('sidecars of files already imported');
-  if (reasons.has('same_path')) why.push('sidecars picked more than once under one path');
-  return `${ignored.length} ignored: ${why.length === 2 ? why.join(', or ') : `${why.slice(0, -1).join(', ')}, or ${why.at(-1)}`}`;
+  const fails = reasons.has('same_path_essential');
+  if (reasons.has('same_path') || fails) why.push('sidecars picked more than once under one path');
+  const list = why.length === 2 ? why.join(', or ') : `${why.slice(0, -1).join(', ')}, or ${why.at(-1)}`;
+  return `${ignored.length} ignored: ${list}${fails ? '; a clip that needs one (a P2 audio channel) will fail without it' : ''}`;
 }
 
 /** What was picked, how far hashing is, and what the check found. */

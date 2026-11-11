@@ -310,7 +310,7 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     const { paths, essential } = unpairAmbiguous(listed);
     for (const relpath of paths) {
       const fails = essential.includes(relpath) ? ' and its clips fail without it' : '';
-      st.log('warn', `Sidecar ${relpath} was picked more than once; it is not sent${fails}`);
+      st.log('warn', `Sidecar ${relpath} or its file was picked more than once under one path; it is not sent${fails}`);
     }
   }
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);

@@ -2057,6 +2057,59 @@ describe('an upload (R238–R255)', () => {
     }
   });
 
+  it('sends no sidecar when only one of two clips of one path has one: it cannot be told whose it is (D50)', async () => {
+    const rawA = await photo('rawE.jpg', { DateTimeOriginal: '2026:11:01 09:00:00' });
+    const rawB = await photo('rawF.jpg', { DateTimeOriginal: '2026:11:01 09:00:01' });
+    const xmp = await text('E-IMG_0003.xmp', '<x:xmpmeta>edits of one of them</x:xmpmeta>');
+    const root = path.join(worker.configDir, 'nas-upload-one-sided');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId, check } = await create([
+        entry(0, 'IMG_0003.CR2', rawA, MTIME + 9_000_000),
+        entry(1, 'IMG_0003.xmp', xmp, MTIME + 9_000_000),
+        entry(2, 'IMG_0003.CR2', rawB, MTIME + 9_100_000),
+      ]);
+      expect(check.send).toEqual([0, 2]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 0, rawA), send(jobId, 2, rawB)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 2 });
+      expect((await tree(root)).filter((p) => p.endsWith('.xmp'))).toEqual([]);
+      expect(logOf(worker, jobId).some((line) => line.includes('IMG_0003.xmp') && line.includes('more than once'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  it('fails both clips of one path when only one of them has its essential audio channel: it cannot be told whose it is (R860, R881)', async () => {
+    const root = path.join(worker.configDir, 'nas-upload-p2-one-sided');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: false } }]);
+    try {
+      const clipA = await text('p2-one-a.MXF', 'video essence of the first card');
+      const clipB = await text('p2-one-b.MXF', 'video essence of the second card, longer');
+      const audioA = await text('p2-one-a00.MXF', 'audio channel of the first card');
+      const CLIP = 'CONTENTS/VIDEO/0003AB.MXF';
+      const AUDIO = 'CONTENTS/AUDIO/0003AB00.MXF';
+      const { jobId, check } = await create([
+        entry(0, CLIP, clipA, MTIME + 10_000_000),
+        entry(1, AUDIO, audioA, MTIME + 10_000_000),
+        entry(2, CLIP, clipB, MTIME + 11_000_000),
+      ]);
+      expect(check.send).toEqual([0, 2]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 0, clipA), send(jobId, 2, clipB)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'failed', files_done: 0, files_failed: 2 });
+      expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.error)).toEqual([
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+      ]);
+      expect(logOf(worker, jobId).some((line) => line.includes(AUDIO) && line.includes('its clips fail without it'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
   it('logs an optional sidecar that could not be placed and still imports its RAW (the placement’s catch path)', async () => {
     const raw = await photo('raw4.jpg', { DateTimeOriginal: '2026:10:30 09:00:00' });
     const xmp = await text('IMG_0030.xmp', '<x:xmpmeta/>');

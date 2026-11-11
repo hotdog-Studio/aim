@@ -232,6 +232,70 @@ describe('placeBesideClip (D15, R876)', () => {
     expect(existsSync(work('0', 'Trip', 'IMG_8.xmp'))).toBe(false);
   });
 
+  it('reports a copy whose times could not be set as in place, with a note, and removes the arrived file', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_10.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_10.xmp'), 'edits');
+
+    const left = await placeBesideClip(
+      arrived,
+      clip,
+      'Trip/IMG_10.xmp',
+      fsWith({ link: refusing('EPERM'), utimes: () => Promise.reject(new Error('EPERM: operation not permitted, utime')) }),
+    );
+
+    expect(left).toContain('times were not kept');
+    expect(await readFile(work('0', 'Trip', 'IMG_10.xmp'), 'utf8')).toBe('edits');
+    expect(existsSync(arrived)).toBe(false);
+  });
+
+  it('takes its own copy back, leaving the arrived file alone, when the copy cannot be verified', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_11.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_11.xmp'), 'edits');
+    let stats = 0;
+
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_11.xmp',
+        fsWith({
+          link: refusing('EPERM'),
+          stat: (file) => {
+            stats += 1;
+            return Promise.reject(new Error(`EIO: cannot stat ${file}`));
+          },
+        }),
+      ),
+    ).rejects.toThrow('could not be verified');
+
+    expect(stats).toBeGreaterThan(0);
+    expect(existsSync(work('0', 'Trip', 'IMG_11.xmp'))).toBe(false);
+    expect(await readFile(arrived, 'utf8')).toBe('edits');
+  });
+
+  it('takes back what a copy that failed half-way left, but never a file it did not make', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_12.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_12.xmp'), 'edits');
+
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_12.xmp',
+        fsWith({
+          link: refusing('EPERM'),
+          copyFile: async (_from, to) => {
+            await writeFile(to, 'ed');
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+          },
+        }),
+      ),
+    ).rejects.toThrow('ENOSPC');
+
+    expect(existsSync(work('0', 'Trip', 'IMG_12.xmp'))).toBe(false);
+    expect(await readFile(arrived, 'utf8')).toBe('edits');
+  });
+
   it('says what was left, and does not throw, when the sidecar is in place but the arrived file cannot be removed', async () => {
     const clip = await clipAt(0, 'Trip/IMG_9.CR2');
     const arrived = await put(work('1', 'Trip', 'IMG_9.xmp'), 'edits');
