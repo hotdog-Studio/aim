@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
-import { BEGIN, DOCKER_FAILED, END, extractReport, inContainer, ReportFilter, REPORT, runContainer, runLane } from './lane-run.mjs';
+import { BEGIN, DOCKER_FAILED, END, extractReport, inContainer, removeOnSignal, ReportFilter, REPORT, runContainer, runLane } from './lane-run.mjs';
 
 const XML = '<testsuites><testsuite name="a"><testcase classname="a.ts" name="x &gt; y"></testcase></testsuite></testsuites>\n';
 const block = (xml) => `\n${BEGIN}${Buffer.from(xml).toString('base64')}\n${END}\n`;
@@ -18,7 +18,7 @@ const block = (xml) => `\n${BEGIN}${Buffer.from(xml).toString('base64')}\n${END}
  * A `start` for runContainer: `git archive` is a child that emits the tree and exits 0; `docker run` is a child whose stdout, exit code
  * and stdin behaviour the test scripts. Returns what was started so a test can look at the argv.
  */
-function fakeStart({ stdout = '', code = 0, stdinError = false, archiveCode = 0 }) {
+function fakeStart({ stdout = '', code = 0, stdinError = false, archiveCode = 0, exitFirst = false }) {
   const started = [];
   const start = (cmd, args) => {
     const child = new EventEmitter();
@@ -36,9 +36,24 @@ function fakeStart({ stdout = '', code = 0, stdinError = false, archiveCode = 0 
       child.stdout = new PassThrough();
       setImmediate(() => {
         if (stdinError) child.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        if (exitFirst) {
+          // As on a loaded Linux box: the process has exited while its last output is still in the pipe. Only 'close' comes after it.
+          const cut = Math.floor(stdout.length / 2);
+          child.stdout.write(stdout.slice(0, cut));
+          child.emit('exit', code);
+          setImmediate(() => {
+            child.stdout.write(stdout.slice(cut));
+            child.stdout.end();
+            setImmediate(() => child.emit('close', code));
+          });
+          return;
+        }
         child.stdout.write(stdout);
         child.stdout.end();
-        setImmediate(() => child.emit('exit', code));
+        setImmediate(() => {
+          child.emit('exit', code);
+          child.emit('close', code);
+        });
       });
     }
     started.push({ cmd, args, child });
@@ -118,9 +133,28 @@ describe('runContainer', () => {
     assert.equal(out.code, 125);
   });
 
+  it('waits for the end of the container’s output, not for its exit: the report block is read whole when the process exits first', async () => {
+    const out = await run({ stdout: `tests done\n${block(XML)}`, code: 0, exitFirst: true });
+    assert.equal(out.code, 0);
+    assert.equal(extractReport(out.output), XML);
+    assert.equal(out.seen.join('').trimEnd(), 'tests done');
+  });
+
   it('kills docker when git archive fails', async () => {
     const out = await run({ code: 0, archiveCode: 128 });
     assert.equal(out.fake.started[1].child.killed, true);
+  });
+});
+
+describe('removeOnSignal', () => {
+  it('removes the container before the process ends with 128 plus the signal, for an interrupt and for a terminate', () => {
+    const proc = new EventEmitter();
+    const events = [];
+    removeOnSignal({ proc, remove: () => events.push('remove'), exit: (code) => events.push(`exit ${code}`) });
+    proc.emit('SIGINT');
+    proc.emit('SIGTERM');
+    assert.deepEqual(events, ['remove', 'exit 130', 'remove', 'exit 143']);
+    assert.equal(proc.listenerCount('SIGHUP'), 0);
   });
 });
 

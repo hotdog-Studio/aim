@@ -67,8 +67,9 @@ def runGated(String cmd) {
     }
 }
 
-// Does this branch release? scripts/ci-release.mjs --check decides (exit 0 for main and the current sprint's branch, 3 for any
-// other), the same call the Release stage makes. Any other exit (2: no VERSION, a crash) is neither answer: it fails the stage.
+// Does this branch release? scripts/ci-release.mjs --check decides: exit 0 for main and the current sprint's branch, 3 for any
+// other, the same call the Release stage makes.
+// Any other exit (2: no VERSION, a crash) is neither answer: it fails the stage.
 def releasingBranch(String version) {
     def status = sh(returnStatus: true, script: "VERSION='${version}' node scripts/ci-release.mjs --check")
     if (status == 0) { return true }

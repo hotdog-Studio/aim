@@ -102,11 +102,27 @@ export function runContainer({ start, tag, tree, name, suites = LANE_SUITES, wri
       console.error(`docker could not start: ${err.message}`);
       resolve({ code: 1, output: filter.text });
     });
-    docker.on('exit', (code) => {
+    // 'close', not 'exit': the report block is the last and largest thing the container writes, and the pipe can still hold part of it
+    // when the process has exited. 'close' follows the end of its stdio. (A promise settles once, so an 'error' before it stands.)
+    docker.on('close', (code) => {
       filter.finish();
       resolve({ code: code ?? 1, output: filter.text });
     });
   });
+}
+
+/**
+ * A stop (Jenkins' abort sends SIGTERM) removes the container first: `docker run` would otherwise leave it running, and the process
+ * ends with the conventional 128 + signal. `proc` is the process (an emitter in the tests), `remove` removes the container, `exit` ends
+ * the process.
+ */
+export function removeOnSignal({ proc, remove, exit }) {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    proc.on(signal, () => {
+      remove();
+      exit(code);
+    });
+  }
 }
 
 /**

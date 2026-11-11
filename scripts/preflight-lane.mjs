@@ -15,7 +15,7 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import process from 'node:process';
 import { ensureLaneImage } from './lane-image.mjs';
-import { runLane } from './lane-run.mjs';
+import { removeOnSignal, runLane } from './lane-run.mjs';
 import { runner } from './run.mjs';
 import { workingTree } from './working-tree.mjs';
 
@@ -26,13 +26,7 @@ const NAME = `aim-lane-run-${randomBytes(4).toString('hex')}`;
 /** Removes the run's container (also one that is still running); never throws. */
 const removeContainer = () => runSync('docker', ['rm', '-f', NAME], { stdio: 'ignore' });
 
-// A stop (Jenkins' abort sends SIGTERM) removes the container first: `docker run` would otherwise leave it running.
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => {
-    removeContainer();
-    process.exit(signal === 'SIGINT' ? 130 : 143);
-  });
-}
+removeOnSignal({ proc: process, remove: removeContainer, exit: (code) => process.exit(code) });
 
 async function lane() {
   const tree = workingTree(runSync, ROOT);
