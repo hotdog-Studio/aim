@@ -108,11 +108,28 @@ export async function findCard(name, roots = cardRoots()) {
   throw new Error(`No card "${name}"${hint}`);
 }
 
+/** The waits between a denied rename and its retries (the plug hook's: a Windows bind mount holds a folder for a moment after it was removed). */
+export const RENAME_BACKOFF_MS = [100, 200, 400, 800, 1600, 3200];
+const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
+
+/** Renames, retrying a denied rename with a growing wait; any other error, and the last denial, is thrown. */
+export async function renameWithRetry(from, to, { move = rename, wait = sleep } = {}) {
+  for (const ms of RENAME_BACKOFF_MS) {
+    try {
+      return await move(from, to); // NOSONAR a retry: each attempt follows the wait after the one before
+    } catch (e) {
+      if (!RENAME_RETRY_CODES.has(e?.code)) throw e;
+      await wait(ms); // NOSONAR
+    }
+  }
+  return move(from, to);
+}
+
 /**
  * Copies `src` to `<parent>/<name>` through `<parent>/.plug-<name>` and one rename, so a poll never sees half a card, with the file
- * times kept. Refuses a name that is already there. Resolves with the final path.
+ * times kept. Refuses a name that is already there. Resolves with the final path. `seams` replace the rename and its wait for a test.
  */
-export async function copyStaged(src, parent, name) {
+export async function copyStaged(src, parent, name, seams) {
   cardName(name);
   const to = path.join(parent, name);
   if (await stat(to).then(() => true, () => false)) throw new Error(`${to} is already there`);
@@ -120,7 +137,7 @@ export async function copyStaged(src, parent, name) {
   await rm(staging, { recursive: true, force: true });
   await mkdir(parent, { recursive: true });
   await cp(src, staging, { recursive: true, preserveTimestamps: true });
-  await rename(staging, to);
+  await renameWithRetry(staging, to, seams);
   return to;
 }
 
@@ -186,13 +203,13 @@ async function api(env, session, method, urlPath, body) {
   return { status: res.status, json: res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : undefined, text };
 }
 
-async function until(what, limitS, attempt) {
+async function until(what, limitS, attempt, intervalMs = 1000) {
   const deadline = Date.now() + limitS * 1000;
   for (;;) {
     const value = await attempt();
     if (value !== undefined) return value;
     if (Date.now() >= deadline) throw new Error(`no ${what} within ${limitS} s`);
-    await sleep(1000); // NOSONAR a poll, one second apart, is the point of this loop
+    await sleep(intervalMs); // NOSONAR a poll is the point of this loop
   }
 }
 
@@ -316,18 +333,22 @@ async function runningView(env, session, volume, after) {
   return (state?.jobs ?? []).find((j) => j.volume_id === volume && j.id > after && j.status === 'running');
 }
 
+/** The phases of the copy itself: after the scan and before the finish. */
+const COPY_PHASES = new Set(['transforming', 'copying', 'uploading']);
+
 /**
- * Waits until a job of `volume` newer than `after` is running and has done at least one file, so an interruption (a cancel, a pulled card, a
+ * Waits until a job of `volume` newer than `after` is running its copy, so an interruption (a cancel, a pulled card, a
  * restart) lands in the middle of it; or until the job has ended before that was seen (a poll is a second, a short card can be quicker).
  * Resolves `{ midway, job }`: the live view when midway, else the ended job's row.
  */
 async function waitMidway(env, session, volume, after) {
   return until(`job for ${volume} to be running`, 180, async () => {
     const live = await runningView(env, session, volume, after);
-    if (live !== undefined && live.files_done > 0) return { midway: true, job: live };
+    // Partway: in the copy (a file counts as done only when the last destination has it, so the count stays 0 for most of the copy), not in the scan before it or the finish after it.
+    if (live !== undefined && COPY_PHASES.has(live.phase)) return { midway: true, job: live };
     const ended = (await jobsOf(env, session)).find((j) => j.volume_id === volume && j.id > after && TERMINAL.has(j.status));
     return ended === undefined ? undefined : { midway: false, job: ended };
-  });
+  }, 300);
 }
 
 /** Waits until the card `volume` has left the reader as AIM sees it. */
@@ -388,7 +409,7 @@ function tourSteps(ctx) {
       const { midway, job } = await waitMidway(env, session, 'demo-big', after);
       if (midway) await api(env, session, 'POST', `/api/jobs/${job.id}/cancel`);
       const ended = await waitJob(env, session, 'demo-big', after);
-      return midway ? `cancelled after ${job.files_done} files: ${note(ended)}` : `finished before it could be cancelled: ${note(ended)}`;
+      return midway ? `cancelled while ${job.phase}: ${note(ended)}` : `finished before it could be cancelled: ${note(ended)}`;
     }],
     ['a card pulled out during its import (many)', async () => {
       const after = await lastJobId(env, session);
@@ -396,7 +417,7 @@ function tourSteps(ctx) {
       const { midway, job } = await waitMidway(env, session, 'demo-many', after);
       if (midway) await unplug(['many']);
       const ended = await waitJob(env, session, 'demo-many', after);
-      return midway ? `pulled after ${job.files_done} files: ${note(ended)}` : `finished before it could be pulled: ${note(ended)}`;
+      return midway ? `pulled while ${job.phase}: ${note(ended)}` : `finished before it could be pulled: ${note(ended)}`;
     }],
     ['a folder dropped into the drop inbox, and one moved aside after import', async () => {
       const after = await lastJobId(env, session);
@@ -411,8 +432,9 @@ function tourSteps(ctx) {
       return note(await waitJob(env, session, 'rclone-demo~local-zoom-recorder', after, { limitS: 240 }));
     }],
     ['the worker restarted in the middle of an import: an interrupted job (big, again)', async () => {
-      await unplug(['big']);
-      await waitGone(env, session, 'demo-big');
+      // Every card goes first: after a restart AIM meets each card in the reader as new and starts a job for it (nothing to copy, but a line each).
+      await unplug([]);
+      await until('the reader to be empty', 60, async () => (((await api(env, session, 'GET', '/api/state')).json.devices ?? []).some((d) => d.id.startsWith('demo-')) ? undefined : true));
       const after = await lastJobId(env, session);
       await plug(['big']);
       const { midway, job } = await waitMidway(env, session, 'demo-big', after);
@@ -421,7 +443,7 @@ function tourSteps(ctx) {
       await sh.exitCode('docker', composeArgs('restart', 'aim'), { env: stackEnvOf(env) });
       const fresh = await until('login after the restart', 90, () => logIn(env).catch(() => undefined));
       const row = (await api(env, fresh, 'GET', `/api/jobs/${job.id}`)).json;
-      return `restarted after ${job.files_done} files: job ${job.id} reads ${row?.status} (${row?.message ?? 'no message'})`;
+      return `restarted while ${job.phase}: job ${job.id} reads ${row?.status} (${row?.message ?? 'no message'})`;
     }],
     ['the camera', async () => {
       const after = await lastJobId(env, session);

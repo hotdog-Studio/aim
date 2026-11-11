@@ -2,11 +2,11 @@
 // container's server (scripts/demo/services.mjs, over the real MSW fakes of apps/worker/test/msw), the card builder's pure parts
 // and the rule that nothing of the demo is in the production image. Run by `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { cardName, composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, main, parseArgs, withState } from './demo.mjs';
+import { RENAME_BACKOFF_MS, cardName, composeArgs, copyStaged, demoCopies, demoEnv, findCard, knownCards, main, parseArgs, renameWithRetry, withState } from './demo.mjs';
 import { KEYS, PORTS, startServices } from './demo/services.mjs';
 import { parseArgs as parseCardArgs, staleCards } from './make-demo-cards.mjs';
 
@@ -113,6 +113,30 @@ describe('cards and the copy-and-rename', () => {
     const copied = await stat(path.join(to, 'DCIM', '100X', 'a.jpg'));
     assert.equal(copied.mtimeMs, when.getTime());
     assert.equal(await readFile(path.join(to, 'DCIM', '100X', 'a.jpg'), 'utf8'), 'src');
+  });
+
+  it('retries a rename the OS denies (a bind mount holding a removed folder) with a growing wait, and gives up on any other error', async () => {
+    await card(dir, 'src');
+    const waits = [];
+    let denied = 2;
+    const move = async (from, to) => {
+      if (denied-- > 0) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+      return rename(from, to);
+    };
+    const to = await copyStaged(path.join(dir, 'src'), path.join(dir, 'reader'), 'again', { move, wait: async (ms) => waits.push(ms) });
+    assert.deepEqual(waits, [100, 200]);
+    assert.deepEqual(await readdir(to), ['DCIM']);
+    const broken = async () => {
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+    };
+    await assert.rejects(renameWithRetry('a', 'b', { move: broken, wait: async (ms) => waits.push(ms) }), /ENOSPC/);
+    assert.deepEqual(waits, [100, 200]);
+    const always = async () => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    };
+    waits.length = 0;
+    await assert.rejects(renameWithRetry('a', 'b', { move: always, wait: async (ms) => waits.push(ms) }), /EACCES/);
+    assert.deepEqual(waits, RENAME_BACKOFF_MS);
   });
 
   it('refuses a card that is already there and leaves a stale staging folder out of the way', async () => {
