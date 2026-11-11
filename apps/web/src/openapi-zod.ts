@@ -24,6 +24,10 @@ import { TestCardBodySchema } from './server/test-hooks.ts';
  * `components.schemas` (D23, Task 175): one source of truth, so the documents cannot drift from the
  * code that parses a request. `openapi.test.ts` compares each entry with its component, and
  * `OPENAPI_UPDATE=1 corepack pnpm exec vitest run apps/web/src/openapi.test.ts` rewrites them.
+ *
+ * Do not hand-edit these components in the YAML (a `description` added to one is erased by the next
+ * update): put the prose on the operation or the parameter that uses them. The update runs while the
+ * test file is collected, before any case.
  */
 export const ZOD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   AppSettings: AppSettingsSchema,

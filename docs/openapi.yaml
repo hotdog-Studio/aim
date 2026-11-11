@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AIM web API
-  version: 1.17.3
+  version: '1.17'
   summary: The HTTP API of AIM's web app, the one its own pages use.
   description: |
     AIM (Automatic Import Machine) imports the cards and cameras plugged into a server to its
@@ -35,6 +35,10 @@ info:
     (the operation conflicts with a running job or the card's state), 413, 415, 429 on login, 503
     `Import service restarting` while the worker is down or too slow, and 500 `Internal error` for
     anything unexpected. A command the worker rejects is relayed with the worker's own status and body.
+
+    **Version.** `info.version` is the sprint's major.minor, as the root `package.json` carries it (the
+    patch is a git tag minted after a green build, `docs/versioning.md`); a test keeps the two equal. The
+    file shipped in a release is that release's contract.
 
     **Not in this document.** The pages themselves, and the secrets: a stored secret is returned as
     `"••••"` plus its last four characters and is kept when a saved document sends that mask back.
@@ -104,8 +108,10 @@ paths:
       tags: [Auth]
       summary: Sign in
       description: |
-        Starts a session. Failures are counted per client address and over all addresses; the fifth
-        failure within 15 minutes blocks that address with 429 and a `Retry-After` header.
+        Starts a session. Failures are counted per client address and over all addresses together. The fifth
+        failure within 15 minutes blocks that address with 429 and a `Retry-After` header; the fiftieth
+        failure from all addresses within 15 minutes blocks every address, the browser's included, until
+        the window passes. A successful login takes back its own failure.
       security: []
       requestBody:
         required: true
@@ -151,9 +157,10 @@ paths:
       tags: [Auth]
       summary: Sign out
       description: |
-        Ends this session, or every session of the user with `all=1`, and clears the cookie. Signing
-        out without a valid session is not an error and needs no CSRF token.
-      security: []
+        Ends this session, or every session of the user with `all=1`, and clears the cookie. With a
+        valid session the `X-AIM-CSRF` header is required (403 otherwise). Signing out without a valid
+        session is not an error and needs no CSRF token: 204, the cookie cleared.
+      security: [{}, {session: [], csrf: []}]
       parameters:
         - name: all
           in: query
@@ -227,6 +234,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/StateSnapshot'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/events:
     get:
@@ -246,6 +254,7 @@ paths:
                 type: string
                 description: 'Lines of `data: <AimEvent as JSON>` separated by blank lines.'
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/devices/{id}/import:
     parameters:
@@ -279,6 +288,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/devices/{id}/unmount:
     parameters:
@@ -295,6 +305,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/jobs:
     get:
@@ -378,6 +389,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/jobs/{id}/retry:
     parameters:
@@ -405,6 +417,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/jobs/{id}/files:
     parameters:
@@ -559,6 +572,7 @@ paths:
         '204': {description: The thumbnails were removed.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/volumes:
     get:
@@ -599,6 +613,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
     delete:
       operationId: deleteVolume
@@ -626,6 +641,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/volumes/{id}/history:
     parameters:
@@ -650,6 +666,7 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/settings:
     get:
@@ -664,6 +681,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/SettingsReply'}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
     put:
       operationId: putSettings
@@ -709,6 +727,7 @@ paths:
                   revision: {type: integer}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/plugins:
     get:
@@ -728,6 +747,7 @@ paths:
                   plugins: {type: array, items: {$ref: '#/components/schemas/PluginDescription'}}
                   errors: {type: array, items: {$ref: '#/components/schemas/PluginLoadError'}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/exporters/test:
     post:
@@ -753,6 +773,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/notifiers/test:
     post:
@@ -775,6 +796,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/notifications:
     get:
@@ -835,6 +857,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/fs/dirs:
     get:
@@ -856,6 +879,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/rclone/remotes:
     get:
@@ -874,6 +898,7 @@ paths:
                 properties:
                   remotes: {type: array, items: {type: string}}
         '401': {$ref: '#/components/responses/Unauthorized'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/layout/preview:
     post:
@@ -901,6 +926,7 @@ paths:
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/uploads/check:
     post:
@@ -929,6 +955,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/uploads:
     post:
@@ -961,6 +988,7 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/uploads/{job}:
     parameters:
@@ -978,6 +1006,7 @@ paths:
               schema: {$ref: '#/components/schemas/UploadOffsets'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/uploads/{job}/finish:
     parameters:
@@ -993,6 +1022,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/uploads/{job}/files/{n}:
     parameters:
@@ -1059,13 +1089,14 @@ paths:
                   error: {type: string}
                   offset: {type: integer, description: Where the file continues.}
         '499': {description: The browser went away mid-chunk; nobody reads this answer.}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/test/plug:
     post:
       operationId: testPlug
       tags: [Test hooks]
       summary: Plug a fixture card (tests only)
-      description: Copies the fixture card `name` into the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`.
+      description: Copies the fixture card `name` into the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on). 409 when `AIM_TEST_CARDS` or `AIM_FAKE_DEVICES` is not set, or the card is already plugged in; 404 for a card the test folder does not hold.
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -1078,13 +1109,15 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/test/unplug:
     post:
       operationId: testUnplug
       tags: [Test hooks]
       summary: Unplug a fixture card (tests only)
-      description: Removes the card `name` from the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`.
+      description: Removes the card `name` from the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on). 409 when `AIM_FAKE_DEVICES` is not set; 404 when the card is not plugged in.
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -1097,19 +1130,23 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
   /api/test/reset:
     post:
       operationId: testReset
       tags: [Test hooks]
       summary: Reset to a first start (tests only)
-      description: Stops running jobs, then deletes every job, card, user and other row and re-seeds the settings from the environment. 404 unless `AIM_TEST_HOOKS=1`.
+      description: Stops running jobs, then deletes every job, card, user and other row and re-seeds the settings from the environment. 409 when `AIM_FAKE_DEVICES` is not set. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on).
       security: [{session: [], csrf: []}]
       responses:
         '204': {description: Reset.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
 components:
   securitySchemes:
@@ -1191,6 +1228,11 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
     UnsupportedMedia:
       description: A body with bytes in it must be `application/json` (a chunk, `application/octet-stream`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    BadGateway:
+      description: The worker refused the token the web process read from its file (`Import service rejected the worker token`); restart both.
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}

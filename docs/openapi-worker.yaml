@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AIM worker API
-  version: 1.17.3
+  version: '1.17'
   summary: The loopback API the web app uses to command the worker.
   description: |
     The worker is the process that watches for cards, runs the import jobs and is the only writer of
@@ -15,8 +15,9 @@ info:
     routes the worker registers.
 
     **Authentication.** Every request, including the event stream, carries
-    `Authorization: Bearer <token>`. The token is 32 random bytes, hex encoded, generated at each
-    worker start and written to `<AIM_CONFIG_DIR>/worker.token` (readable by the web process only).
+    `Authorization: Bearer <token>`. The token is 32 random bytes, hex encoded, created when
+    `<AIM_CONFIG_DIR>/worker.token` does not exist and kept across restarts, so a web process that has
+    read it is not locked out by one (the file is mode 0600).
     A request without it, or with a wrong one, is 401 `{ "error": "unauthorized" }`. The web process
     reads the file again after a 401 and retries once. No example in this document shows a token.
 
@@ -25,6 +26,9 @@ info:
     path outside the allowed roots is 403; an oversize body or chunk is 413; anything unexpected is 500
     `{ "error": "Internal error" }`. A route that does not exist is 404 `Route <method> <url> not
     found`.
+
+    **Version.** `info.version` is the sprint's major.minor, as the root `package.json` carries it; a
+    test keeps the two equal. The file shipped in a release is that release's contract.
 
     **Shared shapes.** The request and response shapes are the ones in `openapi.yaml`'s
     `components.schemas`, referenced from there (`openapi.yaml#/components/schemas/...`), so there is
@@ -528,7 +532,7 @@ paths:
       operationId: testPlug
       tags: [Test hooks]
       summary: Plug a fixture card
-      description: Only routed when the worker has `AIM_TEST_HOOKS=1`.
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. 409 when `AIM_TEST_CARDS` or `AIM_FAKE_DEVICES` is not set, or the card is already plugged in; 404 for a card the test folder does not hold.
       requestBody:
         required: true
         content:
@@ -538,12 +542,14 @@ paths:
         '204': { description: The card is plugged. }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /test/unplug:
     post:
       operationId: testUnplug
       tags: [Test hooks]
       summary: Unplug a fixture card
-      description: Only routed when the worker has `AIM_TEST_HOOKS=1`.
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. 409 when `AIM_FAKE_DEVICES` is not set; 404 when the card is not plugged in.
       requestBody:
         required: true
         content:
@@ -552,15 +558,18 @@ paths:
       responses:
         '204': { description: The card is gone. }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /test/reset:
     post:
       operationId: testReset
       tags: [Test hooks]
       summary: Reset to a first start
-      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. Cancels running jobs, empties the tables and re-seeds the settings.
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. 409 when `AIM_FAKE_DEVICES` is not set. Cancels running jobs, empties the tables and re-seeds the settings.
       responses:
         '204': { description: Reset. }
+        '409': { $ref: '#/components/responses/Conflict' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 components:
   securitySchemes:

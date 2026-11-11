@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { FastifyServerOptions } from 'fastify';
 import { Validator } from '@seriousme/openapi-schema-validator';
 import { afterAll, describe, expect, it, vi } from 'vitest';
-import { parse } from 'yaml';
+import { WEB_DOC, WORKER_DOC, loadYaml, operationKeys, operationsOf, refsOf, resolveRef, sprintVersion } from '../../../test/helpers/openapi-docs.ts';
+import type { Json } from '../../../test/helpers/openapi-docs.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 
@@ -28,23 +26,8 @@ vi.mock('fastify', async (importOriginal) => {
   return { ...real, default: wrapped };
 });
 
-const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-const WORKER_DOC = path.join(repo, 'docs', 'openapi-worker.yaml');
-const WEB_DOC = path.join(repo, 'docs', 'openapi.yaml');
-const HTTP_METHODS = ['get', 'put', 'post', 'delete', 'patch'];
-
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- a parsed document, walked by key
-
-const load = (file: string): Json => parse(readFileSync(file, 'utf8')) as Json;
-
 /** `POST /devices/:id/import` -> `POST /devices/{id}/import`. */
 const templated = (key: string): string => key.replaceAll(/:(\w+)/g, '{$1}');
-
-function documented(doc: Json): string[] {
-  return Object.entries<Json>(doc.paths)
-    .flatMap(([url, item]) => HTTP_METHODS.filter((m) => item[m] !== undefined).map((m) => `${m.toUpperCase()} ${url}`))
-    .toSorted();
-}
 
 /**
  * The validator resolves internal references only: a copy of the document with the web document's schemas
@@ -56,21 +39,6 @@ function bundled(doc: Json, web: Json): Json {
   return copy;
 }
 
-function refsOf(node: unknown): string[] {
-  if (Array.isArray(node)) return node.flatMap(refsOf);
-  if (typeof node !== 'object' || node === null) return [];
-  return Object.entries(node).flatMap(([k, v]) => (k === '$ref' && typeof v === 'string' ? [v] : refsOf(v)));
-}
-
-function resolve(doc: Json, web: Json, ref: string): unknown {
-  const [file, pointer] = ref.split('#') as [string, string];
-  const target = file === '' ? doc : web;
-  return pointer
-    .slice(1)
-    .split('/')
-    .reduce<unknown>((node, part) => (node as Json | undefined)?.[part], target);
-}
-
 let worker: TestWorker | undefined;
 
 afterAll(async () => {
@@ -79,39 +47,39 @@ afterAll(async () => {
 
 describe('docs/openapi-worker.yaml', () => {
   it('is a valid OpenAPI 3.1 document', async () => {
-    const result = await new Validator().validate(bundled(load(WORKER_DOC), load(WEB_DOC)));
+    const result = await new Validator().validate(bundled(loadYaml(WORKER_DOC), loadYaml(WEB_DOC)));
     expect(result.valid, JSON.stringify(result, null, 1)).toBe(true);
   });
 
   it('documents every route the worker registers (test hooks on), and nothing that is gone', async () => {
     worker = await startWorker({ env: { AIM_TEST_HOOKS: '1' } });
     const inCode = [...new Set(registered.filter((r) => !r.startsWith('HEAD ')).map(templated))].toSorted();
-    const inDoc = documented(load(WORKER_DOC));
+    const inDoc = operationKeys(loadYaml(WORKER_DOC)).toSorted();
     expect(inCode.filter((r) => !inDoc.includes(r)), 'registered but not in docs/openapi-worker.yaml').toEqual([]);
     expect(inDoc.filter((r) => !inCode.includes(r)), 'in docs/openapi-worker.yaml but not registered').toEqual([]);
   }, 60_000);
 
+  it("carries the sprint's major.minor from the root package.json as info.version", () => {
+    expect(loadYaml(WORKER_DOC).info.version).toBe(sprintVersion());
+  });
+
   it('gives each operation an id, a summary, a tag and a response, and every operationId once', () => {
-    const operations = Object.entries<Json>(load(WORKER_DOC).paths).flatMap(([url, item]) =>
-      HTTP_METHODS.filter((m) => item[m] !== undefined).map((m) => ({ key: `${m.toUpperCase()} ${url}`, op: item[m] as Json })),
-    );
+    const operations = operationsOf(loadYaml(WORKER_DOC));
     const ids = operations.map((o) => o.op.operationId as string | undefined);
     expect(operations.filter((o) => !o.op.summary || !o.op.tags?.length || !Object.keys(o.op.responses ?? {}).length).map((o) => o.key)).toEqual([]);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
   it('resolves every $ref, in this file and into docs/openapi.yaml', () => {
-    const doc = load(WORKER_DOC);
-    const web = load(WEB_DOC);
-    const bad = refsOf(doc).filter((ref) => resolve(doc, web, ref) === undefined);
+    const doc = loadYaml(WORKER_DOC);
+    const web = loadYaml(WEB_DOC);
+    const bad = refsOf(doc).filter((ref) => resolveRef(doc, web, ref) === undefined);
     expect(bad).toEqual([]);
   });
 
   it('asks for the bearer token on every operation', () => {
-    const doc = load(WORKER_DOC);
-    const open = Object.entries<Json>(doc.paths).flatMap(([url, item]) =>
-      HTTP_METHODS.filter((m) => item[m]?.security !== undefined).map((m) => `${m.toUpperCase()} ${url}`),
-    );
+    const doc = loadYaml(WORKER_DOC);
+    const open = operationsOf(doc).filter((o) => o.op.security !== undefined).map((o) => o.key);
     expect(doc.security).toEqual([{ bearer: [] }]);
     expect(open).toEqual([]);
   });

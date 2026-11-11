@@ -16,7 +16,8 @@ for developers who change a route.
 The API serves AIM's own web UI, and it changes with it. It carries no version prefix and no
 compatibility promise between releases; a route or a field may change in any release. `openapi.yaml` is
 kept true by a test (`apps/web/src/openapi.test.ts`), so the file in the release you run is the
-contract for that release.
+contract for that release. The documents' `info.version` is the sprint's `major.minor` (`1.17`), the
+number the root `package.json` carries; the patch of a release is a git tag and is not in the file.
 
 ## Signing in
 
@@ -29,16 +30,18 @@ Every operation but four needs a session. There are two things to send:
    Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
    never needs it. A missing or wrong token is 403 `CSRF token mismatch`.
 
-The four operations that need no session are `GET /api/health`, `POST /api/auth/setup` (only while no
-account exists), `POST /api/auth/login` and `POST /api/auth/logout`.
+Three operations need no session: `GET /api/health`, `POST /api/auth/setup` (only while no account
+exists) and `POST /api/auth/login`. `POST /api/auth/logout` takes one if there is one: with a valid
+session it needs the CSRF header like any mutation (403 otherwise); without one it still answers 204.
 
 A request body is JSON and must say so: `Content-Type: application/json`, at most 1 MiB. Any other
 type is 415, so a page on another site cannot post a form to AIM. (The upload manifests allow
 4 MiB; an upload chunk is `application/octet-stream`.)
 
 Five failed logins within 15 minutes from one address block that address with 429 and a
-`Retry-After` header (and the count is also kept over all addresses). A successful login clears that
-address's count.
+`Retry-After` header. The failures of all addresses are also counted together: the fiftieth within 15
+minutes blocks every address, the browser's included, until the window passes, so a script must not
+retry a failing login in a loop. A successful login clears that address's count.
 
 ### With login off
 
@@ -57,8 +60,9 @@ line. The address is the host port of the README's compose example.
 ```sh
 BASE=http://localhost:8090
 
-# Sign in. The cookie is kept in a jar; the CSRF token is printed, so keep it in a variable.
-CSRF=$(printf '{"username":"%s","password":"%s"}' "$AIM_USERNAME" "$AIM_PASSWORD" |
+# Sign in. jq builds the JSON, so a quote or backslash in the password is escaped, and curl reads it
+# from stdin, so it is not on a command line. The cookie is kept in a jar; the CSRF token is printed.
+CSRF=$(jq -n --arg u "$AIM_USERNAME" --arg p "$AIM_PASSWORD" '{username: $u, password: $p}' |
   curl -sS -c jar.txt -H 'Content-Type: application/json' -d @- "$BASE/api/auth/login" | jq -r .csrf)
 
 # Read: the cookie is enough.
@@ -122,10 +126,11 @@ Every failure is JSON with an `error` text. The ones a client should expect:
 | 401 | No valid session. |
 | 403 | A wrong or missing CSRF token; with login off, a wrong `Origin` or `Host`; a folder outside the allowed roots. |
 | 404 | No such job, file, card, upload or thumbnail; a test hook while hooks are off. |
-| 409 | The request conflicts with the state: a card that is importing, ignored or still being detected; a job that cannot be retried (`Retried as #N`); a setup that already happened. |
+| 409 | The request conflicts with the state: a card that is importing, ignored or still being detected; a job that cannot be retried (`Retried as #N`); a job that is not running; a setup that already happened. |
 | 413, 415 | A body over its cap; a body that is not `application/json` (or a chunk that is not `application/octet-stream`). |
 | 429 | Too many failed logins; `Retry-After` says how long. |
 | 503 | `Import service restarting`: the worker is down or did not answer in time. Retry after a moment. |
+| 502 | `Import service rejected the worker token`: the web process and the worker disagree on the token in `worker.token`; restart both. |
 | 500 | `Internal error`: a bug; the cause is in the container log. |
 
 ## The operations
@@ -142,7 +147,7 @@ Sign in, sign out, first-run setup and the password.
 | --- | --- | --- |
 | `POST /api/auth/setup` | none | Create the first account |
 | `POST /api/auth/login` | none | Sign in |
-| `POST /api/auth/logout` | none (a session found is ended) | Sign out |
+| `POST /api/auth/logout` | none; with a session, CSRF too | Sign out |
 | `POST /api/auth/password` | session + CSRF | Change the password |
 
 ### State
@@ -238,7 +243,9 @@ Helpers for the settings forms.
 ### Test hooks
 
 Routes for the end-to-end suite; they answer 404 unless the web process has `AIM_TEST_HOOKS=1`. Never
-turn that on outside a test stack: `reset` deletes everything.
+turn that on outside a test stack: `reset` deletes everything. With hooks off the answer is 404 before
+any other check; `plug` and `unplug` answer 409 when the worker's test folders are not set, and `plug`
+when the card is already plugged in.
 
 | Operation | Needs | What it does |
 | --- | --- | --- |
