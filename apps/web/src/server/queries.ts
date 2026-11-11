@@ -13,6 +13,7 @@ import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { STRIP_PAGE_SIZE } from '../lib/thumb-strip.ts';
 import { splitVariant } from '../lib/variant.ts';
 import { localMidnightUtc, nextDate } from '../lib/zone.ts';
 
@@ -675,12 +676,21 @@ const THUMB_ROW_OF_F = `CASE
   WHEN f.thumb = 1 THEN f.id
 END`;
 
-/** The job's files for its thumbnail strip, by rowid: every one but the ignored ones, its kind from its relpath. */
-export function thumbStripFiles(db: Db, jobId: number): StripFile[] {
+/**
+ * A page of the job's files for its thumbnail strip, by rowid: the `limit` (the strip's page size
+ * by default) non-ignored files after the rowid `after` (R170), each with its kind from its
+ * relpath. The numbers go into the statement as integers, so the plan test below sees one binding.
+ */
+export function thumbStripFiles(
+  db: Db,
+  jobId: number,
+  { after = 0, limit = STRIP_PAGE_SIZE }: { after?: number; limit?: number } = {},
+): StripFile[] {
   const rows = db.sqlite
     .prepare(
       `SELECT f.id AS rowid, f.relpath, (${THUMB_ROW_OF_F}) IS NOT NULL AS thumb
-         FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' ORDER BY f.id`,
+         FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' AND f.id > ${Math.trunc(after)}
+         ORDER BY f.id LIMIT ${Math.trunc(limit)}`,
     )
     .all(jobId) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
   return rows.map((r) => ({
@@ -689,6 +699,14 @@ export function thumbStripFiles(db: Db, jobId: number): StripFile[] {
     kind: mediaKindOf(r.relpath ?? ''),
     thumb: r.thumb === 1,
   }));
+}
+
+/** How many files the job's thumbnail strip holds in all: every one but the ignored ones. */
+export function thumbStripTotal(db: Db, jobId: number): number {
+  const row = db.sqlite
+    .prepare("SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IS NOT 'ignored'")
+    .get(jobId) as { n: number };
+  return row.n;
 }
 
 /** The job and row whose thumbnail file a file shows (see THUMB_ROW_OF_F); null when it has none. */

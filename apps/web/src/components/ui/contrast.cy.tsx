@@ -112,7 +112,7 @@ const SAMPLES: readonly Sample[] = [
     min: 4.5,
     paint: 'text',
     pick: 'a',
-    node: <ThumbStrip jobId={1} files={[{ rowid: 1, relpath: 'DCIM/100MSDCF/DSC00003.ARW', kind: 'photo', thumb: false }]} />,
+    node: <ThumbStrip jobId={1} files={[{ rowid: 1, relpath: 'DCIM/100MSDCF/DSC00003.ARW', kind: 'photo', thumb: false }]} total={1} />,
   },
   { name: 'Text field', min: 4.5, paint: 'text', node: <input aria-label="Root" defaultValue="/import/nas" /> },
   {
@@ -315,7 +315,7 @@ describe('the copied samples, as their components write them', () => {
   it('draws the sampled ring at focus-visible on a button, a thumbnail tile and a token chip, and no other', () => {
     const owners: Array<[string, ReactElement, string]> = [
       ['Button', <Button key="b">Save</Button>, 'button'],
-      ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false }]} />, 'a'],
+      ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false }]} total={1} />, 'a'],
       ['TokenPalette', <TokenPalette key="p" onInsert={() => undefined} />, 'fieldset button'],
     ];
     for (const [owner, node, pick] of owners) {

@@ -31,33 +31,106 @@ function hasLoaded($img: JQuery): void {
   expect(($img[0] as HTMLImageElement).naturalWidth).to.be.greaterThan(0);
 }
 
+/** The route's answer for the page after the rowid `after`: up to `limit` tiles (fewer at the end), whatever `total` says. */
+const STRIP = { method: 'GET', pathname: '/api/jobs/7/strip' };
+function stripPages(total: number): void {
+  cy.intercept(STRIP, (req) => {
+    const after = Number(new URL(req.url).searchParams.get('after'));
+    const limit = Number(new URL(req.url).searchParams.get('limit'));
+    req.reply({ items: photos(Math.min(limit, total - after), after + 1), total });
+  }).as('strip');
+}
+
+/** An IntersectionObserver that never reports: only the "Load more" button loads (the real one would race it). */
+let realObserver: typeof IntersectionObserver | undefined;
+function silenceObserver(): void {
+  cy.window().then((win) => {
+    realObserver = win.IntersectionObserver;
+    win.IntersectionObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+      takeRecords(): IntersectionObserverEntry[] {
+        return [];
+      }
+    } as unknown as typeof IntersectionObserver;
+  });
+}
+
 describe('<ThumbStrip>', () => {
   beforeEach(() => {
     cy.intercept('GET', '/api/thumbs/*', IMAGE);
   });
 
-  it('shows the first 60 thumbnails, then all of them after "Show all (N)"', () => {
-    cy.mount(<ThumbStrip jobId={7} files={photos(70)} />);
-    cy.get('img').should('have.length', 60);
-    tile(60).find('img').should('exist');
-    tile(61).should('not.exist');
-    cy.contains('button', 'Show all (70)').click();
-    cy.get('img').should('have.length', 70);
-    tile(70).find('img').should('exist');
-    cy.contains('button', 'Show all').should('not.exist');
+  afterEach(() => {
+    cy.window().then((win) => {
+      if (realObserver !== undefined) win.IntersectionObserver = realObserver;
+    });
   });
 
-  it('gives the focus to the first tile "Show all" reveals, as the button goes', () => {
-    cy.mount(<ThumbStrip jobId={7} files={photos(70)} />);
-    cy.contains('button', 'Show all (70)').focus();
+  it('draws the 60 tiles it was given and says how many more there are, with a "Load more" button', () => {
+    silenceObserver();
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={150} />);
+    cy.get('img').should('have.length', 60);
+    tile(61).should('not.exist');
+    cy.contains('button', 'Load more (90 more)').should('be.visible');
+  });
+
+  it('"Load more" asks the route for the next 60 after the last tile held, adds them, and gives the focus to the first new tile', () => {
+    silenceObserver();
+    stripPages(150);
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={150} />);
+    cy.contains('button', 'Load more (90 more)').focus();
     cy.pressKey('Enter');
-    cy.contains('button', 'Show all').should('not.exist');
+    cy.wait('@strip').its('request.url').should('match', /\/api\/jobs\/7\/strip\?after=60&limit=60$/);
+    cy.get('a[href^="#file-"]').should('have.length', 120);
     cy.focused().should('have.attr', 'href', '#file-61');
+    cy.contains('button', 'Load more (30 more)').click();
+    cy.get('a[href^="#file-"]').should('have.length', 150);
+    cy.contains('button', 'Load more').should('not.exist');
+    tile(150).should('exist');
+  });
+
+  it('loads the next page by itself when the end of the grid scrolls into view (IntersectionObserver)', () => {
+    stripPages(1200);
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={1200} />);
+    cy.wait('@strip').its('request.url').should('match', /after=60&limit=60$/);
+    tile(61).should('exist');
+    // Further down than the viewport shows, nothing more is asked for until the end scrolls in.
+    cy.get('@strip.all').its('length').then((asked) => {
+      cy.get('[data-strip-end]').scrollIntoView();
+      cy.get('@strip.all').its('length').should('be.greaterThan', asked);
+    });
+    cy.get('a[href^="#file-"]').its('length').should('be.greaterThan', 120);
+  });
+
+  it('says it could not load more, stops asking, and "Load more" tries again', () => {
+    silenceObserver();
+    cy.intercept(STRIP, { statusCode: 502, body: { error: 'Import service restarting' } }).as('down');
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={90} />);
+    cy.contains('button', 'Load more').click();
+    cy.wait('@down');
+    cy.get('[role=alert]').should('contain.text', 'Import service restarting');
+    cy.get('a[href^="#file-"]').should('have.length', 60);
+    stripPages(90);
+    cy.contains('button', 'Load more (30 more)').click();
+    cy.get('a[href^="#file-"]').should('have.length', 90);
+    cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('keeps a tile once when a page repeats one (a job still adding rows)', () => {
+    silenceObserver();
+    cy.intercept(STRIP, { items: photos(3, 59), total: 62 }).as('strip');
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={62} />);
+    cy.contains('button', 'Load more').click();
+    cy.wait('@strip');
+    cy.get('a[href^="#file-"]').should('have.length', 61);
+    cy.contains('button', 'Load more').should('not.exist'); // a short page is the end
   });
 
   it("names each tile after its file's path: the thumbnail's alt text, or the plain tile's after its kind", () => {
     const clip: StripFile = { rowid: 32, relpath: 'DCIM/100TEST/MOV_32.MP4', kind: 'video', thumb: false };
-    cy.mount(<ThumbStrip jobId={7} files={[...photos(1, 31), clip]} />);
+    cy.mount(<ThumbStrip jobId={7} files={[...photos(1, 31), clip]} total={2} />);
     cy.get('img').should('have.length', 1).and('have.attr', 'alt', 'DCIM/100TEST/IMG_31.JPG');
     // The path is for screen readers; the tile shows the kind.
     tile(32)
@@ -66,15 +139,18 @@ describe('<ThumbStrip>', () => {
       .should('have.text', ' DCIM/100TEST/MOV_32.MP4');
   });
 
-  it('has no "Show all" for 60 files or fewer', () => {
-    cy.mount(<ThumbStrip jobId={7} files={photos(60)} />);
+  it('has no "Load more" and asks for nothing when the page holds every tile', () => {
+    cy.intercept(STRIP, cy.spy().as('asked'));
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={60} />);
     cy.get('img').should('have.length', 60);
-    cy.contains('button', 'Show all').should('not.exist');
+    cy.contains('button', 'Load more').should('not.exist');
+    cy.get('[data-strip-end]').should('not.exist');
+    cy.get('@asked').should('not.have.been.called');
   });
 
   it('draws each thumbnail lazily from /api/thumbs/<rowid> in a 96 px square tile', () => {
     // Rowids no other test loads, and no wait for a request: the image having loaded is what counts.
-    cy.mount(<ThumbStrip jobId={7} files={photos(2, 241)} />);
+    cy.mount(<ThumbStrip jobId={7} files={photos(2, 241)} total={2} />);
     cy.get('img').should(($imgs) => {
       expect([...$imgs].map((img) => [img.getAttribute('src'), img.getAttribute('loading')])).to.deep.equal([
         ['/api/thumbs/241', 'lazy'],
@@ -87,7 +163,7 @@ describe('<ThumbStrip>', () => {
   });
 
   it('shows a plain tile reading "audio" for a recording, which never has a thumbnail', () => {
-    cy.mount(<ThumbStrip jobId={7} files={[{ rowid: 8, relpath: 'FOLDER01/ZOOM0001.WAV', kind: 'audio', thumb: false }]} />);
+    cy.mount(<ThumbStrip jobId={7} files={[{ rowid: 8, relpath: 'FOLDER01/ZOOM0001.WAV', kind: 'audio', thumb: false }]} total={1} />);
     cy.get('a[href="#file-8"]').should('have.text', 'audio FOLDER01/ZOOM0001.WAV').and(isSquareTile);
   });
 
@@ -96,7 +172,7 @@ describe('<ThumbStrip>', () => {
       { rowid: 5, relpath: 'DCIM/100TEST/MOV_5.MP4', kind: 'video', thumb: false },
       { rowid: 6, relpath: 'DCIM/100TEST/IMG_6.JPG', kind: 'photo', thumb: false },
     ];
-    cy.mount(<ThumbStrip jobId={7} files={files} />);
+    cy.mount(<ThumbStrip jobId={7} files={files} total={2} />);
     cy.get('img').should('not.exist');
     tile(5).should('have.text', 'video DCIM/100TEST/MOV_5.MP4').and(isSquareTile);
     tile(6).should('have.text', 'photo DCIM/100TEST/IMG_6.JPG').and(isSquareTile);
@@ -113,7 +189,7 @@ describe('<ThumbStrip>', () => {
       { rowid: 108, relpath: 'DCIM/100TEST/MOV_108.MP4', kind: 'video', thumb: true },
       { rowid: 109, relpath: 'DCIM/100TEST/IMG_109.JPG', kind: 'photo', thumb: true },
     ];
-    cy.mount(<ThumbStrip jobId={7} files={files} />);
+    cy.mount(<ThumbStrip jobId={7} files={files} total={2} />);
     tile(108).should('have.text', 'video DCIM/100TEST/MOV_108.MP4'); // once the failed load has been reported
     cy.get('img').should('have.length', 1);
     tile(109).find('img').should('be.visible').and(hasLoaded);
@@ -121,7 +197,7 @@ describe('<ThumbStrip>', () => {
 
   it('jumps to the file’s row: a click sets location.hash to file-<rowid>', () => {
     const clip: StripFile = { rowid: 43, relpath: 'DCIM/100TEST/MOV_43.MP4', kind: 'video', thumb: false };
-    cy.mount(<ThumbStrip jobId={7} files={[...photos(2, 41), clip]} />);
+    cy.mount(<ThumbStrip jobId={7} files={[...photos(2, 41), clip]} total={3} />);
     tile(42).click();
     cy.location('hash').should('eq', '#file-42');
     tile(43).click();
@@ -133,7 +209,7 @@ describe('<ThumbStrip>', () => {
     const onShowFile = (event: Event): void => {
       asked.push((event as CustomEvent).detail);
     };
-    cy.mount(<ThumbStrip jobId={7} files={photos(2, 41)} />);
+    cy.mount(<ThumbStrip jobId={7} files={photos(2, 41)} total={2} />);
     cy.window().then((win) => win.addEventListener('aim:show-file', onShowFile));
     tile(42).click();
     tile(42).click();
@@ -146,7 +222,7 @@ describe('<ThumbStrip>', () => {
   it('renders nothing for a job without files', () => {
     cy.mount(
       <div data-testid="host">
-        <ThumbStrip jobId={7} files={[]} />
+        <ThumbStrip jobId={7} files={[]} total={0} />
       </div>,
     );
     cy.get('[data-testid=host]').should('be.empty');

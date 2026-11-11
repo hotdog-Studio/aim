@@ -26,6 +26,7 @@ import {
   recentJobs,
   thumbSource,
   thumbStripFiles,
+  thumbStripTotal,
 } from './queries.ts';
 import type { DestinationFolder, JobFileItem } from './queries.ts';
 
@@ -147,8 +148,8 @@ describe('listVolumes', () => {
         { volume_id: 'v1', relpath: 'c', size: 1, mtime: 1, exporter_id: 'cloud' },
         { volume_id: 'v1', relpath: 'a', size: 2, mtime: 1, exporter_id: 'nas' }, // another size is another file
         { volume_id: 'v2', relpath: 'z', size: 1, mtime: 1, exporter_id: 'nas' },
-      ])
         { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1, exporter_id: 'nas' }, // the same key on another card is its own file
+      ])
       .run();
     const counts = Object.fromEntries(listVolumes(db, defaultSettings()).map((v) => [v.id, v.file_count]));
     expect(counts).toEqual({ v1: 4, v2: 2, v3: 0 });
@@ -613,6 +614,37 @@ describe('thumbStripFiles', () => {
       { rowid: 65, relpath: 'DCIM/A.JPG', kind: 'photo' },
     ]);
     expect(thumbStripFiles(db, 99)).toEqual([]);
+  });
+
+  it('pages the strip by rowid: a limit, and the rows after a cursor, ignored ones never counted (R170)', () => {
+    db.insert(jobs).values({ id: 8, volume_id: 'v1', status: 'success', started_at: '2026-10-07T10:00:00Z' }).run();
+    db.insert(jobFiles)
+      .values(
+        Array.from({ length: 150 }, (_, i) => ({
+          id: 1000 + i,
+          job_id: 8,
+          relpath: `DCIM/IMG_${i}.JPG`,
+          size: i,
+          mtime: i,
+          // Every 10th file is ignored: it is neither in a page nor in the total.
+          status: i % 10 === 0 ? 'ignored' : 'imported',
+        })),
+      )
+      .run();
+    expect(thumbStripTotal(db, 8)).toBe(135);
+    const first = thumbStripFiles(db, 8, { limit: 60 });
+    expect(first).toHaveLength(60);
+    expect(first.some((f) => f.relpath === 'DCIM/IMG_10.JPG')).toBe(false);
+    const second = thumbStripFiles(db, 8, { after: first.at(-1)!.rowid, limit: 60 });
+    const third = thumbStripFiles(db, 8, { after: second.at(-1)!.rowid, limit: 60 });
+    expect([second.length, third.length]).toEqual([60, 15]);
+    const rowids = [...first, ...second, ...third].map((f) => f.rowid);
+    expect(rowids).toEqual(rowids.toSorted((a, b) => a - b)); // in order, none twice
+    expect(new Set(rowids).size).toBe(135);
+    expect(thumbStripFiles(db, 8, { after: third.at(-1)!.rowid })).toEqual([]);
+    expect(thumbStripFiles(db, 8)).toHaveLength(60); // the page size is the default
+    expect(thumbStripTotal(db, 6)).toBe(5);
+    expect(thumbStripTotal(db, 99)).toBe(0);
   });
 
   it('flags a thumbnail by the file’s own row, or for one skipped as already imported by the importing job’s matching row', () => {

@@ -1,5 +1,5 @@
 // The job page in the browser (Sprint 4 and 6 carry-overs): the thumbnail strip and its jumps to
-// the Files tab (R122), "Show all", a file's detail fetched on its first open, a derived file's
+// the Files tab (R122), the rest of a long strip loaded on scroll (R170), a file's detail fetched on its first open, a derived file's
 // result (R139), Retry when only a transform failed (R141), the page refreshing when its own job
 // ends (R132), and an id that is no job.
 import type { JobItem } from '../support/commands.ts';
@@ -110,24 +110,20 @@ describe('job page', () => {
       });
   });
 
-  it('shows the first 60 thumbnails, then every one after "Show all"', () => {
+  it('draws the first 60 thumbnails from the page and the rest through /api/jobs/:id/strip as the strip scrolls in (R170)', () => {
     const out = exportRoot('10-job-page-many');
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.plug('many');
     cy.waitForJob().as('job', { type: 'static' }).should('include', { status: 'success', files_done: 61 });
+    cy.intercept('GET', '/api/jobs/*/strip*').as('stripPage');
     cy.get<JobItem>('@job').then(visitJob);
 
-    cy.get('section[aria-label="Thumbnails"]').as('strip').find('li').should('have.length', 60);
-    cy.get('@strip').contains('button', 'Show all (61)').as('showAll').should('have.attr', 'aria-controls');
-    cy.get('@showAll').click();
+    cy.get('section[aria-label="Thumbnails"]').as('strip').find('li').should('have.length.at.least', 60);
+    // The end of the grid comes into view: the page after the 60th tile is fetched, the 61st tile added, nothing left to load.
+    cy.get('@strip').scrollIntoView();
+    cy.wait('@stripPage').its('request.url').should('match', /after=d+&limit=60$/);
     cy.get('@strip').find('li').should('have.length', 61);
     cy.get('@strip').find('button').should('not.exist');
-    // The button went; the focus went on to the tile it revealed, not back to the top of the page.
-    cy.get('@strip')
-      .find('li a')
-      .eq(60)
-      .invoke('attr', 'href')
-      .then((href) => cy.focused().should('have.attr', 'href', href));
   });
 
   it("fetches a file's detail on its first open only: capture date, camera, checksum and each result", () => {

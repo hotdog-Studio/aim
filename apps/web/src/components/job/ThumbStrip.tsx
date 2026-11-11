@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, Ref } from 'react';
+import { api, errorMessages } from '../../lib/api.ts';
+import { STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
-
-/** Tiles shown before "Show all". */
-const FIRST_TILES = 60;
+import { ERROR } from '../ui/text.ts';
 
 /** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
 export const SHOW_FILE_EVENT = 'aim:show-file';
@@ -53,33 +53,105 @@ function Tile({ file, ref }: Readonly<{ file: StripFile; ref?: Ref<HTMLAnchorEle
   );
 }
 
+/** The route's answer: the next tiles, and how many the job holds in all now. */
+interface StripPage {
+  items: StripFile[];
+  total: number;
+}
+
+/** `files` with `more` after them, a tile once however often the pages repeat it. */
+const appended = (files: readonly StripFile[], more: readonly StripFile[]): StripFile[] => {
+  const held = new Set(files.map((f) => f.rowid));
+  return [...files, ...more.filter((f) => !held.has(f.rowid))];
+};
+
 /**
- * The job's thumbnail strip, under the summary tiles: the first 60 tiles, then all of them after
- * "Show all (N)", which hands the focus to the first tile it reveals as it goes. A click sets
- * `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens the
- * page that holds the file's row and scrolls to it. Nothing for a job without files.
+ * The job's thumbnail strip, under the summary tiles. The page carries the first 60 tiles and the
+ * job's `total` (R170); the rest come from `GET /api/jobs/<id>/strip`, 60 at a time, when the end
+ * of the grid scrolls into view (an IntersectionObserver) or at "Load more (N more)", the keyboard's
+ * way, which hands the focus to the first tile it adds. A failed load says so, stops the automatic
+ * loading and leaves "Load more" to try again; a page shorter than asked for is the end. A click on
+ * a tile sets `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens
+ * the page that holds the file's row and scrolls to it. Nothing for a job without files.
  */
-export function ThumbStrip({ jobId, files }: Readonly<{ jobId: number; files: StripFile[] }>): ReactElement | null {
-  const [all, setAll] = useState(false);
-  const firstRevealed = useRef<HTMLAnchorElement>(null);
+export function ThumbStrip({
+  jobId,
+  files,
+  total: initialTotal,
+}: Readonly<{ jobId: number; files: StripFile[]; total: number }>): ReactElement | null {
+  const [tiles, setTiles] = useState(files);
+  const [total, setTotal] = useState(initialTotal);
+  const [finished, setFinished] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  /** The tile to focus once it is drawn: the first one a "Load more" click added. */
+  const [focusRowid, setFocusRowid] = useState<number>();
+  const busy = useRef(false);
+  const end = useRef<HTMLDivElement>(null);
+  const focusTile = useRef<HTMLAnchorElement>(null);
+
+  async function loadMore(keyboard: boolean): Promise<void> {
+    if (busy.current) return;
+    busy.current = true;
+    setLoading(true);
+    setError(undefined);
+    try {
+      const after = tiles.at(-1)?.rowid ?? 0;
+      const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${STRIP_PAGE_SIZE}`);
+      const next = appended(tiles, page.items);
+      if (keyboard && next.length > tiles.length) setFocusRowid(next[tiles.length]?.rowid);
+      setTiles(next);
+      setTotal(page.total);
+      if (page.items.length < STRIP_PAGE_SIZE) setFinished(true);
+    } catch (err) {
+      setError(errorMessages(err)[0]);
+    } finally {
+      busy.current = false;
+      setLoading(false);
+    }
+  }
+
+  const more = !finished && tiles.length < total;
+  const latest = useRef(loadMore);
+  latest.current = loadMore;
+  // Watched again after every page: an observer reports only a change, so one that already sees the
+  // end in view would never ask for the next page.
   useEffect(() => {
-    if (all) firstRevealed.current?.focus();
-  }, [all]);
-  if (files.length === 0) return null;
+    const node = end.current;
+    if (!more || error !== undefined || node === null || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) void latest.current(false);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [more, error, tiles.length]);
+  useEffect(() => {
+    if (focusRowid !== undefined) {
+      focusTile.current?.focus();
+      setFocusRowid(undefined);
+    }
+  }, [focusRowid]);
+
+  if (tiles.length === 0) return null;
   const listId = `job-${jobId}-thumbs`;
-  const shown = all ? files : files.slice(0, FIRST_TILES);
   return (
     <section aria-label="Thumbnails" className="mb-4">
       <ul id={listId} className="flex flex-wrap gap-1">
-        {shown.map((file, i) => (
+        {tiles.map((file) => (
           <li key={file.rowid}>
-            <Tile file={file} ref={i === FIRST_TILES ? firstRevealed : undefined} />
+            <Tile file={file} ref={file.rowid === focusRowid ? focusTile : undefined} />
           </li>
         ))}
       </ul>
-      {shown.length < files.length && (
-        <Button className="mt-1" aria-controls={listId} onClick={() => setAll(true)}>
-          {`Show all (${files.length})`}
+      {more && <div ref={end} data-strip-end aria-hidden="true" className="h-px" />}
+      {error !== undefined && (
+        <p role="alert" className={`mt-1 ${ERROR}`}>
+          Could not load more: {error}
+        </p>
+      )}
+      {more && (
+        <Button className="mt-1" aria-controls={listId} loading={loading} onClick={() => void loadMore(true)}>
+          {`Load more (${total - tiles.length} more)`}
         </Button>
       )}
     </section>

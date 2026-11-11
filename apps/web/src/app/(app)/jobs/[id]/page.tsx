@@ -12,9 +12,17 @@ import { ExporterChips } from '../../../../components/jobs/ExporterChips.tsx';
 import { StatusBadge } from '../../../../components/jobs/StatusBadge.tsx';
 import { Link } from '../../../../components/ui/Link.ts';
 import { formatCaptureRange, formatTimestamp } from '../../../../lib/format.ts';
+import { STRIP_PAGE_SIZE } from '../../../../lib/thumb-strip.ts';
 import { getDb } from '../../../../server/db.ts';
 import { timeZone } from '../../../../server/env.ts';
-import { destinationFolders, getJob, jobFileCounts, parseRowId, thumbStripFiles } from '../../../../server/queries.ts';
+import {
+  destinationFolders,
+  getJob,
+  jobFileCounts,
+  parseRowId,
+  thumbStripFiles,
+  thumbStripTotal,
+} from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
 
 type JobRoute = Readonly<{ params: Promise<{ id: string }> }>;
@@ -29,7 +37,7 @@ export async function generateMetadata({ params }: JobRoute): Promise<Metadata> 
 }
 
 /**
- * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file found on the
+ * Job detail (`/jobs/:id`): the summary, the thumbnail strip (its first 60 tiles; the rest through `/api/jobs/:id/strip`, R170), the settings it ran with, every file found on the
  * card, the log and the actions. An unknown id is a 404: `retry of #N` can name a deleted job.
  */
 export default async function JobPage({ params }: JobRoute) {
@@ -81,7 +89,11 @@ export default async function JobPage({ params }: JobRoute) {
         destinations={destinationFolders(db, job)}
       />
       <SummaryTiles job={job} />
-      <ThumbStrip jobId={job.id} files={thumbStripFiles(db, job.id)} />
+      <ThumbStrip
+        jobId={job.id}
+        files={thumbStripFiles(db, job.id, { limit: STRIP_PAGE_SIZE })}
+        total={thumbStripTotal(db, job.id)}
+      />
       <SettingsUsed snapshot={job.snapshot} />
       <FilesTab
         jobId={job.id}

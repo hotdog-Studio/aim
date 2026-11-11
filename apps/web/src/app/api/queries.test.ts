@@ -9,6 +9,7 @@ import { getDb, resetDbForTests } from '../../server/db.ts';
 import { listNotifications, unreadNotifications } from '../../server/queries.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
 import { GET as getFiles, runtime as filesRuntime } from './jobs/[id]/files/route.ts';
+import { GET as getStrip, runtime as stripRuntime } from './jobs/[id]/strip/route.ts';
 import { GET as getLog, runtime as logRuntime } from './jobs/[id]/log/route.ts';
 import { GET as getJob, runtime as jobRuntime } from './jobs/[id]/route.ts';
 import { GET as getJobs, runtime as jobsRuntime } from './jobs/route.ts';
@@ -54,8 +55,8 @@ afterEach(async () => {
 
 describe('query routes', () => {
   it('run on the nodejs runtime', () => {
-    expect([volumesRuntime, jobsRuntime, jobRuntime, filesRuntime, fileRuntime, logRuntime, notificationsRuntime]).toEqual(
-      Array(7).fill('nodejs'),
+    expect([volumesRuntime, jobsRuntime, jobRuntime, filesRuntime, fileRuntime, logRuntime, notificationsRuntime, stripRuntime]).toEqual(
+      Array(8).fill('nodejs'),
     );
   });
 
@@ -68,8 +69,9 @@ describe('query routes', () => {
       call(getFile, '/api/jobs/1/files/10', { id: '1', rowid: '10' }),
       call(getLog, '/api/jobs/1/log', { id: '1' }),
       call(getNotifications, '/api/notifications'),
+      call(getStrip, '/api/jobs/1/strip', { id: '1' }),
     ];
-    expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(7).fill(401));
+    expect((await Promise.all(calls)).map((r) => r.status)).toEqual(Array(8).fill(401));
   });
 
   describe('with auth off', () => {
@@ -83,6 +85,37 @@ describe('query routes', () => {
       const list = (await (await call(getJobs, '/api/jobs?status=success&per_page=5')).json()) as { total: number; per_page: number };
       expect(list).toMatchObject({ total: 1, per_page: 5 });
       expect((await call(getJobs, '/api/jobs?per_page=0')).status).toBe(400);
+    });
+
+    describe('the job page thumbnail strip (R170)', () => {
+      const strip = async (url: string, id = '1') => {
+        const res = await call(getStrip, url, { id });
+        return { status: res.status, body: (await res.json()) as { items: Array<{ rowid: number; relpath: string }>; total: number } };
+      };
+
+      it('answers a page of tiles after a cursor with the job total', async () => {
+        getDb()
+          .insert(jobFiles)
+          .values(Array.from({ length: 140 }, (_, i) => ({ id: 100 + i, job_id: 1, relpath: `DCIM/IMG_${i}.JPG`, size: i, status: 'imported' })))
+          .run();
+        const first = await strip('/api/jobs/1/strip?limit=60');
+        expect(first.status).toBe(200);
+        expect(first.body.total).toBe(142); // rows 10 and 11 from the fixture, and the 140 new ones
+        expect(first.body.items.map((f) => f.rowid).slice(0, 3)).toEqual([10, 11, 100]);
+        expect(first.body.items).toHaveLength(60);
+        const next = await strip(`/api/jobs/1/strip?after=${first.body.items.at(-1)!.rowid}&limit=60`);
+        expect(next.body.items[0]).toMatchObject({ rowid: first.body.items.at(-1)!.rowid + 1 });
+        expect(next.body.items).toHaveLength(60);
+        expect((await strip('/api/jobs/1/strip')).body.items).toHaveLength(60); // the page size by default
+      });
+
+      it('is 404 for an unknown job and 400 for a bad cursor or limit', async () => {
+        expect((await strip('/api/jobs/9/strip', '9')).status).toBe(404);
+        expect((await strip('/api/jobs/x/strip', 'x')).status).toBe(404);
+        for (const bad of ['after=-1', 'after=x', 'limit=0', 'limit=201']) {
+          expect((await strip(`/api/jobs/1/strip?${bad}`)).status, bad).toBe(400);
+        }
+      });
     });
 
     it('reports rules that name a deleted instance or override a key the exporter does not offer (R124)', async () => {
