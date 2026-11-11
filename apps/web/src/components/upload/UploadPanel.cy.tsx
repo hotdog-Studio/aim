@@ -365,7 +365,7 @@ describe('<UploadPanel>', () => {
     const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'sidecar' }] } });
     mountPanel(new UploadEngine({ fetch: aim.fetch }));
     pickFour();
-    cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars that travel with a clip').should('be.visible');
+    cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars of files already imported').should('be.visible');
   });
 
   it('shows the checked counts, the ignored hint, the exporters line and an enabled Start', () => {

@@ -33,6 +33,7 @@ import { failedResult, planRetry, retryInstances, retryInventory } from './retry
 import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession, placeBesideClip } from './sources/upload.ts';
+import { unpairAmbiguous } from './uploads/manifest.ts';
 import { runTransforms } from './transforms/stage.ts';
 import type { MergedMember } from './transforms/stage.ts';
 import { NOT_RECEIVED } from './uploads/upload.ts';
@@ -305,6 +306,9 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
+  if (card.session.kind === 'upload') {
+    for (const relpath of unpairAmbiguous(listed)) st.log('warn', `Sidecar ${relpath} was picked more than once; it is not paired with a clip`);
+  }
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
   const pending: PendingFile[] = [];
   let media = 0;
@@ -487,16 +491,16 @@ async function takeResult(
 }
 
 /**
- * An upload lands each file under its own number (R255), so a sidecar that arrived is moved beside the clip it travels with,
- * where the exporters look for it (D15): the clip's folder plus the sidecar's path relative to the clip's. One that cannot be
- * placed is logged and leaves its clip as it is, as a sidecar that was not downloaded does.
+ * Moves each sidecar that arrived beside its clip (D15, `placeBesideClip`), once the whole receive is in, so the order the
+ * two arrived in does not matter. One that cannot be placed is logged and leaves its clip as it is: an optional sidecar
+ * is missed, an essential one fails the clip at its exporter, as one that was not downloaded does (R860).
  */
 async function placeSidecars(st: JobState, sidecarOf: ReadonlyMap<SourceFile, PendingFile>, arrived: ReadonlyMap<SourceFile, string>): Promise<void> {
   for (const [sidecar, from] of arrived) {
     const clip = sidecarOf.get(sidecar);
     if (clip === undefined || clip.localPath === '') continue;
     try {
-      await placeBesideClip(from, { relpath: clip.scanned.relpath, path: clip.localPath }, sidecar.relpath);
+      await placeBesideClip(from, { relpath: clip.scanned.relpath, path: clip.localPath }, sidecar.relpath); // NOSONAR S9382 one move at a time: the sidecars of one upload share its work dir
     } catch (e) {
       st.log('warn', `Sidecar ${sidecar.relpath} not placed beside its file: ${messageOf(e)}`);
     }

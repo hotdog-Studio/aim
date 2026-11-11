@@ -1,4 +1,5 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -8,7 +9,7 @@ import type { UploadManifest } from '@aim/core/upload';
 import { NotFoundError } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { UploadRegistry } from '../uploads/registry.ts';
-import { UploadSession, UploadSource } from './upload.ts';
+import { UploadSession, UploadSource, placeBesideClip } from './upload.ts';
 
 const PHONE = uploadVolumeId('a'.repeat(32));
 const LAPTOP = uploadVolumeId('b'.repeat(32));
@@ -115,5 +116,64 @@ describe('UploadSession', () => {
     const next = results.next();
     controller.abort();
     expect((await next).done).toBe(true);
+  });
+});
+
+describe('placeBesideClip (D15, R862)', () => {
+  const work = (...segments: string[]): string => path.join(dir, 'place', ...segments);
+  const put = async (file: string, body: string): Promise<string> => {
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, body);
+    return file;
+  };
+  const clipAt = async (n: number, relpath: string): Promise<{ relpath: string; path: string }> => ({
+    relpath,
+    path: await put(work(String(n), ...relpath.split('/')), `clip ${n}`),
+  });
+
+  it('moves a sidecar of the clip’s folder beside the clip, leaving nothing where it arrived', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_1.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_1.xmp'), 'edits');
+
+    await placeBesideClip(arrived, clip, 'Trip/IMG_1.xmp');
+
+    expect(await readFile(work('0', 'Trip', 'IMG_1.xmp'), 'utf8')).toBe('edits');
+    expect(existsSync(arrived)).toBe(false);
+  });
+
+  it('keeps the card’s layout for a sidecar in another folder (P2: the audio channel beside CONTENTS/VIDEO)', async () => {
+    const clip = await clipAt(0, 'CONTENTS/VIDEO/0001AB.MXF');
+    const arrived = await put(work('1', 'CONTENTS', 'AUDIO', '0001AB00.MXF'), 'channel');
+
+    await placeBesideClip(arrived, clip, 'CONTENTS/AUDIO/0001AB00.MXF');
+
+    expect(await readFile(work('0', 'CONTENTS', 'AUDIO', '0001AB00.MXF'), 'utf8')).toBe('channel');
+  });
+
+  it('never leaves the clip’s own folder under the work dir, however far up the sidecar’s path climbs', async () => {
+    const clip = await clipAt(0, 'A/B/C/IMG_2.CR2');
+    const arrived = await put(work('1', 'X', 'IMG_2.xmp'), 'edits');
+
+    await placeBesideClip(arrived, clip, 'X/IMG_2.xmp');
+
+    expect(await readFile(work('0', 'X', 'IMG_2.xmp'), 'utf8')).toBe('edits');
+    const inside = path.relative(work('0'), work('0', 'X', 'IMG_2.xmp'));
+    expect(inside.startsWith('..')).toBe(false);
+  });
+
+  it('refuses a name that is taken: nothing is replaced, and the sidecar stays where it arrived', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_3.CR2');
+    const taken = await put(work('0', 'Trip', 'IMG_3.xmp'), 'the one already there');
+    const arrived = await put(work('1', 'Trip', 'IMG_3.xmp'), 'the newcomer');
+
+    await expect(placeBesideClip(arrived, clip, 'Trip/IMG_3.xmp')).rejects.toThrow('already beside the file');
+
+    expect(await readFile(taken, 'utf8')).toBe('the one already there');
+    expect(await readFile(arrived, 'utf8')).toBe('the newcomer');
+  });
+
+  it('rejects when the sidecar is not there to move', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_4.CR2');
+    await expect(placeBesideClip(work('1', 'Trip', 'IMG_4.xmp'), clip, 'Trip/IMG_4.xmp')).rejects.toThrow(/ENOENT/);
   });
 });

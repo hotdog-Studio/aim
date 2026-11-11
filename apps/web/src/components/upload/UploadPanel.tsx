@@ -220,10 +220,10 @@ function Pickers({
   );
 }
 
-/** Why files are not sent: hidden ones, types the import list leaves out, and (M12) sidecars that travel with their clip. */
+/** Why files are not sent: hidden ones, types the import list leaves out, and (D15) sidecars of files already imported. */
 function ignoredHint(ignored: UploadCheck['ignored']): string {
   const sidecars = ignored.some((f) => f.reason === 'sidecar');
-  const why = sidecars ? 'hidden files, types the import list leaves out, or sidecars that travel with a clip' : 'hidden files, or types the import list leaves out';
+  const why = sidecars ? 'hidden files, types the import list leaves out, or sidecars of files already imported' : 'hidden files, or types the import list leaves out';
   return `${ignored.length} ignored: ${why}`;
 }
 

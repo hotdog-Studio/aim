@@ -1,4 +1,4 @@
-import { mkdir, rename } from 'node:fs/promises';
+import { link, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { NotFoundError } from '../errors.ts';
@@ -46,13 +46,21 @@ async function* materialized(
 /**
  * An upload lands each file under its own number (`<work>/<n>/<relpath>`, R255), so a sidecar that arrived is moved beside the
  * clip it travels with (D15): where the exporters look for it, the clip's folder plus the sidecar's path relative to the
- * clip's, as a camera download keeps the card's folders. `clip.path` is the clip's received copy. Throws when it cannot be moved.
+ * clip's, as a camera download keeps the card's folders. `clip.path` is the clip's received copy. It never leaves the clip's
+ * `<work>/<n>` folder (both paths are root-relative and validated) and never replaces a file: a name that is taken is
+ * refused, the sidecar stays where it arrived, and it throws (R862). It throws too when the sidecar is not there.
  */
 export async function placeBesideClip(arrivedAt: string, clip: { relpath: string; path: string }, sidecarRelpath: string): Promise<void> {
   // An unmoved clip: its own folder first when the sidecar is beside it, the card's layout last: the last one is exact.
   const dest = sidecarSources(clip, sidecarRelpath).at(-1)!;
   await mkdir(path.dirname(dest), { recursive: true });
-  await rename(arrivedAt, dest);
+  try {
+    await link(arrivedAt, dest); // refuses a name that is taken, which a rename would replace
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${path.basename(dest)} is already beside the file`, { cause: e });
+    throw e;
+  }
+  await rm(arrivedAt);
 }
 
 /** An upload's card is never mounted, gated by camera folders or removed: its job ends it. */

@@ -383,8 +383,8 @@ function sidecarParents(files: ScannedFile[], extensions: Set<string>): Map<stri
  * Whether `f` can pair at all: an ignored file of a paired extension when the `sidecars` option is on, or a pending
  * one (an importable extension) whatever the option says, whose rule says it is still a sidecar (`alsoMedia`): a voice
  * memo beside its photo, a camera proxy beside its clip, is never imported as a file of its own. A rule that is
- * `essential` (a P2 audio channel) pairs a pending file only when `attach` is on: an upload lists none, and the channel
- * would be lost, so there it stays a media file.
+ * `essential` (a P2 audio channel) pairs a pending file only when `attach` is on: with the clip not listing it, the
+ * channel would be lost, so it stays a media file. Every source attaches, an upload's too (D15); the case is for a caller that does not.
  */
 function rulesFor(f: ScannedFile, attach: boolean): readonly PairingRule[] {
   const c = f.classification;
@@ -493,7 +493,7 @@ export async function scanVolume(
     warn?: (line: string) => void;
     /**
      * Set to mark the support files (R482): the job's instances with `copy_all_files`, possibly none. Unset (an upload
-     * sends one file at a time and has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
+     * has no camera folders), a file under a camera root that nothing claimed stays `file_type`.
      */
     supportInstances?: readonly string[];
     /**

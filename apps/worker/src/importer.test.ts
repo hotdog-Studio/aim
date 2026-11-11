@@ -1916,7 +1916,9 @@ describe('an upload (R238–R255)', () => {
       expect((await readFile(path.join(root, copies[1]!))).equals(xmp.bytes)).toBe(true);
       expect(logOf(worker, jobId).filter((line) => line.includes('Sidecar'))).toEqual([]);
       const placed = worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.job_id, jobId)).all();
-      expect(placed.map((r) => r.relpath)).toEqual(['Trip/IMG_0020.xmp']);
+      expect(placed).toEqual([
+        { volume_id: VOLUME, relpath: 'Trip/IMG_0020.xmp', size: xmp.bytes.length, mtime: MTIME, exporter_id: 'nas', job_id: jobId, copied_at: expect.any(String) },
+      ]);
     } finally {
       await restoreNas();
     }
@@ -1948,6 +1950,155 @@ describe('an upload (R238–R255)', () => {
       expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1 });
       expect((await tree(root)).map((p) => path.posix.basename(p))).toEqual(['IMG_0022.CR2']);
       expect(logOf(worker, jobId).some((line) => line.includes('Sidecar IMG_0022.xmp not downloaded'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  /** The work dir of an upload's job, where each file lands under its own number (R255). */
+  const workOf = (jobId: number, n: number, ...segments: string[]): string => path.join(worker.configDir, 'work', String(jobId), String(n), ...segments);
+
+  describe('a P2 clip with its essential audio channel (R860, R861)', { timeout: 30_000 }, () => {
+    const CLIP = 'CONTENTS/VIDEO/0001AB.MXF';
+    const AUDIO = 'CONTENTS/AUDIO/0001AB00.MXF';
+    const root = (): string => path.join(worker.configDir, 'nas-upload-p2');
+    let clip: Photo;
+    let channel: Photo;
+    let n = 0;
+
+    /** A fresh clip and channel per case: the card knows the earlier cases' bytes by their hash. */
+    const p2 = async (): Promise<ManifestFile[]> => {
+      n += 1;
+      clip = await text(`0001AB-${n}.MXF`, `video essence of clip ${n}`);
+      channel = await text(`0001AB00-${n}.MXF`, `audio channel 1 of clip ${n}`);
+      return [entry(0, CLIP, clip, MTIME + n * 60_000), entry(1, AUDIO, channel, MTIME + n * 60_000)];
+    };
+
+    beforeEach(() => configure(worker, [{ ...folder('nas', root()), config: { root: root(), sidecars: false } }]));
+    afterEach(async () => {
+      await rm(root(), { recursive: true, force: true });
+      await restoreNas();
+    });
+
+    it('sends the audio channel with the clip and copies it with the option off, as a card’s is', async () => {
+      const { jobId, check } = await create(await p2());
+      expect(check.send).toEqual([0, 1]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 1, channel), send(jobId, 0, clip)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1, files_failed: 0 });
+      expect((await tree(root())).map((p) => path.posix.basename(p))).toEqual(['0001AB.MXF', '0001AB00.MXF']);
+    });
+
+    it('fails the clip, never a success, when the channel did not arrive: the browser finished without it', async () => {
+      const { jobId } = await create(await p2());
+      await receivingStarts(jobId);
+      await send(jobId, 0, clip);
+      worker.uploads.finish(jobId);
+
+      const job = await worker.finishedJob(VOLUME);
+      expect(job).toMatchObject({ id: jobId, status: 'failed', files_done: 0, files_failed: 1 });
+      expect(rowsOf(jobId).find((r) => r.relpath === CLIP)).toMatchObject({ status: 'failed' });
+      expect(rowsOf(jobId).find((r) => r.relpath === AUDIO)).toMatchObject({ status: 'ignored', reason: 'sidecar' });
+      expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.error)).toEqual([
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+      ]);
+      expect(logOf(worker, jobId).some((line) => line.includes('Sidecar 0001AB00.MXF') || line.includes(`Sidecar ${AUDIO} not downloaded`))).toBe(true);
+    });
+
+    it('fails the clip the same way when the channel arrived but could not be placed beside it', async () => {
+      const { jobId } = await create(await p2());
+      await receivingStarts(jobId);
+      // Its place is taken by a folder: the move is refused and logged, and the exporter finds no file there.
+      await mkdir(workOf(jobId, 0, ...AUDIO.split('/')), { recursive: true });
+      await Promise.all([send(jobId, 1, channel), send(jobId, 0, clip)]);
+
+      const job = await worker.finishedJob(VOLUME);
+      expect(job).toMatchObject({ id: jobId, status: 'failed', files_done: 0, files_failed: 1 });
+      expect(rowsOf(jobId).find((r) => r.relpath === CLIP)).toMatchObject({ status: 'failed' });
+      expect(rowsOf(jobId).find((r) => r.relpath === AUDIO)).toMatchObject({ status: 'ignored', reason: 'sidecar' });
+      expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.error)).toEqual([
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+      ]);
+      expect(logOf(worker, jobId).some((line) => line.startsWith('warn: Sidecar') && line.includes('not placed beside its file'))).toBe(true);
+    });
+  });
+
+  it('logs an optional sidecar that could not be placed and still imports its RAW (the placement’s catch path)', async () => {
+    const raw = await photo('raw4.jpg', { DateTimeOriginal: '2026:10:30 09:00:00' });
+    const xmp = await text('IMG_0030.xmp', '<x:xmpmeta/>');
+    const root = path.join(worker.configDir, 'nas-upload-sidecar-blocked');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId } = await create([entry(0, 'IMG_0030.CR2', raw), entry(1, 'IMG_0030.xmp', xmp)]);
+      await receivingStarts(jobId);
+      await mkdir(workOf(jobId, 0, 'IMG_0030.xmp'), { recursive: true });
+      await Promise.all([send(jobId, 1, xmp), send(jobId, 0, raw)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1, files_failed: 0 });
+      expect((await tree(root)).map((p) => path.posix.basename(p))).toEqual(['IMG_0030.CR2']);
+      expect(logOf(worker, jobId).some((line) => line.startsWith('warn: Sidecar IMG_0030.xmp not placed beside its file'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  it('gives each of two same-named RAW + XMP pairs from different folders its own sidecar (R255)', async () => {
+    const rawA = await photo('rawA.jpg', { DateTimeOriginal: '2026:10:31 09:00:00' });
+    const rawB = await photo('rawB.jpg', { DateTimeOriginal: '2026:10:31 09:00:01' });
+    const xmpA = await text('A-IMG_0001.xmp', '<x:xmpmeta>edits of A</x:xmpmeta>');
+    const xmpB = await text('B-IMG_0001.xmp', '<x:xmpmeta>edits of B, longer</x:xmpmeta>');
+    const root = path.join(worker.configDir, 'nas-upload-pairs');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId, check } = await create([
+        entry(0, 'A/IMG_0001.CR2', rawA),
+        entry(1, 'A/IMG_0001.xmp', xmpA),
+        entry(2, 'B/IMG_0001.CR2', rawB),
+        entry(3, 'B/IMG_0001.xmp', xmpB),
+      ]);
+      expect(check.send).toEqual([0, 1, 2, 3]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 3, xmpB), send(jobId, 1, xmpA), send(jobId, 2, rawB), send(jobId, 0, rawA)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 2 });
+      const copies = await tree(root);
+      expect(copies).toHaveLength(4);
+      // Each RAW's copy has the sidecar of its own name beside it (the second pair takes `_1`), holding its own bytes.
+      const raws = copies.filter((p) => p.endsWith('.CR2'));
+      expect(raws).toHaveLength(2);
+      for (const p of raws) {
+        const mine = (await readFile(path.join(root, p))).equals(rawA.bytes) ? xmpA : xmpB;
+        const beside = p.replace(/\.CR2$/, '.xmp');
+        expect(copies).toContain(beside);
+        expect((await readFile(path.join(root, beside))).equals(mine.bytes)).toBe(true);
+      }
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  it('pairs no sidecar when two picked files have the same path: it cannot be told which clip is whose, and says so', async () => {
+    const rawA = await photo('rawC.jpg', { DateTimeOriginal: '2026:10:31 10:00:00' });
+    const rawB = await photo('rawD.jpg', { DateTimeOriginal: '2026:10:31 10:00:01' });
+    const xmpA = await text('C-IMG_0002.xmp', '<x:xmpmeta>edits of the first</x:xmpmeta>');
+    const xmpB = await text('D-IMG_0002.xmp', '<x:xmpmeta>edits of the second, longer</x:xmpmeta>');
+    const root = path.join(worker.configDir, 'nas-upload-same-path');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId, check } = await create([
+        entry(0, 'IMG_0002.CR2', rawA),
+        entry(1, 'IMG_0002.xmp', xmpA, MTIME + 1000),
+        entry(2, 'IMG_0002.CR2', rawB, MTIME + 2000),
+        entry(3, 'IMG_0002.xmp', xmpB, MTIME + 3000),
+      ]);
+      expect(check.send).toEqual([0, 2]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 0, rawA), send(jobId, 2, rawB)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 2 });
+      expect((await tree(root)).filter((p) => p.endsWith('.xmp'))).toEqual([]);
+      expect(logOf(worker, jobId).some((line) => line.includes('IMG_0002.xmp') && line.includes('more than once'))).toBe(true);
     } finally {
       await restoreNas();
     }
