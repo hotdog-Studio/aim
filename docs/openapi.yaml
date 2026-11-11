@@ -1138,14 +1138,37 @@ paths:
       operationId: testReset
       tags: [Test hooks]
       summary: Reset to a first start (tests only)
-      description: Stops running jobs, then deletes every job, card, user and other row and re-seeds the settings from the environment. 409 when `AIM_FAKE_DEVICES` is not set. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on).
+      description: Stops running jobs, then deletes every job, card, user and other row and re-seeds the settings from the environment. It works without `AIM_FAKE_DEVICES`; the fake devices folder is emptied only when that is set. The worker also forgets the drop folder's cards and walks the folder again, and empties its thumbnails and work folders; the web process forgets every failed login. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on).
       security: [{session: [], csrf: []}]
       responses:
         '204': {description: Reset.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '502': {$ref: '#/components/responses/BadGateway'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/test/seed:
+    post:
+      operationId: testSeed
+      tags: [Test hooks]
+      summary: Write finished history (tests only)
+      description: Writes finished jobs (each with its files, export results and log lines), volumes and notifications at fixed times counted back from `at`, so a test gets hundreds of jobs without running them. The web forwards the body to the worker whole; the worker validates it against `TestSeedBody` and answers 400 with the field paths (an unknown field is refused). All of it is written in one transaction or none of it. Also refused, with path `at`, a seed whose oldest row is more than 90 days before now, which the worker would prune. It works without `AIM_FAKE_DEVICES`. 404 unless `AIM_TEST_HOOKS=1`, before any other check (even with no session, so 401 and 403 mean hooks are on).
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TestSeedBody'}
+      responses:
+        '200':
+          description: The ids written.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TestSeedResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '502': {$ref: '#/components/responses/BadGateway'}
         '503': {$ref: '#/components/responses/WorkerDown'}
 components:
@@ -2253,6 +2276,86 @@ components:
           type: string
       required:
         - name
+    TestSeedBody:
+      description: >-
+        Not generated from a zod schema (the schema lives in the worker, `apps/worker/src/test-seed.ts`, which the web does not import);
+        keep it equal to `SeedBodySchema` by hand. Every time is counted back from `at`: job i of n starts at `at` minus (n - i) times `step_min`
+        minutes and takes two minutes; notifications are spaced the same way. At most 2000 jobs, 1000 notifications and 20000 job files
+        (jobs times files) in one seed.
+      type: object
+      required: [at]
+      additionalProperties: false
+      properties:
+        at:
+          type: string
+          format: date-time
+          description: The instant everything is counted back from, a UTC ISO-8601 time ending in Z.
+        step_min:
+          type: integer
+          minimum: 1
+          maximum: 1440
+          default: 10
+          description: The minutes between two seeded jobs, and between two notifications.
+        volumes:
+          type: array
+          default: []
+          description: Volumes to write. A volume that a seeded job names and this list does not is written with its id as its label. An existing volume row is left alone.
+          items:
+            type: object
+            required: [id]
+            additionalProperties: false
+            properties:
+              id: {type: string, minLength: 1}
+              label: {type: string}
+              nickname: {type: string}
+              vendor: {type: string}
+              model: {type: string}
+              fstype: {type: string}
+              size: {type: integer, minimum: 0}
+        jobs:
+          type: array
+          default: []
+          items:
+            type: object
+            required: [volume]
+            additionalProperties: false
+            properties:
+              volume: {type: string, minLength: 1}
+              status:
+                type: string
+                enum: [success, partial, failed, cancelled, interrupted]
+                default: success
+                description: 'The value `interrupted` is what a restart leaves, a failed job whose message says so.'
+              count: {type: integer, minimum: 1, maximum: 2000, default: 1, description: How many jobs this entry stands for.}
+              files: {type: integer, minimum: 0, maximum: 50, default: 3, description: The files each job lists. A `partial` job needs at least 2.}
+              message: {type: string, description: The failure text of a `failed` or `partial` job.}
+        notifications:
+          type: array
+          default: []
+          items:
+            type: object
+            additionalProperties: false
+            properties:
+              count: {type: integer, minimum: 1, maximum: 1000, default: 1}
+              event: {$ref: '#/components/schemas/NotifyEvent'}
+              read: {type: boolean, default: false}
+              level: {type: string, enum: [info, warn, error]}
+              title: {type: string}
+              body: {type: string}
+              job_id: {type: integer}
+    TestSeedResult:
+      type: object
+      required: [jobs, notifications]
+      properties:
+        jobs: {$ref: '#/components/schemas/TestSeedWritten'}
+        notifications: {$ref: '#/components/schemas/TestSeedWritten'}
+    TestSeedWritten:
+      type: object
+      required: [count]
+      properties:
+        count: {type: integer, description: How many rows were written.}
+        first_id: {type: integer, description: The id of the first row written; absent when none was.}
+        last_id: {type: integer, description: The id of the last row written; absent when none was.}
     UploadManifest:
       type: object
       properties:

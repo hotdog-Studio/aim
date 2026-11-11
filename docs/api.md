@@ -245,14 +245,18 @@ Helpers for the settings forms.
 
 Routes for the end-to-end suite; they answer 404 unless the web process has `AIM_TEST_HOOKS=1`. Never
 turn that on outside a test stack: `reset` deletes everything. With hooks off the answer is 404 before
-any other check; `plug`, `unplug` and `reset` answer 409 when the worker's test folders are not set, and `plug`
-when the card is already plugged in.
+any other check. `plug` answers 409 when `AIM_TEST_CARDS` or `AIM_FAKE_DEVICES` is not set, or when the card is
+already plugged in; `unplug` answers 409 when `AIM_FAKE_DEVICES` is not set. `reset` and `seed` work without
+`AIM_FAKE_DEVICES` (a reset empties the fake devices folder only when it is set). `seed` writes finished jobs,
+volumes and notifications at fixed times counted back from the `at` in its body and answers 200 with the ids it wrote;
+the worker validates the body and answers 400 with the field paths.
 
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `POST /api/test/plug` | session + CSRF | Plug a fixture card (tests only) |
 | `POST /api/test/unplug` | session + CSRF | Unplug a fixture card (tests only) |
 | `POST /api/test/reset` | session + CSRF | Reset to a first start (tests only) |
+| `POST /api/test/seed` | session + CSRF | Write finished history (tests only) |
 
 ## For developers
 
@@ -266,6 +270,8 @@ when the card is already plugged in.
   commit the rewritten `docs/openapi.yaml`. The schemas for login, setup and the password, and the
   shapes of the answers (which are TypeScript types, not zod), are written by hand; the test checks
   that the row-shaped ones name every database column and that the enumerations equal the code's.
+  One zod body is also written by hand: `TestSeedBody` (`POST /api/test/seed`), because its schema lives in
+  the worker (`apps/worker/src/test-seed.ts`) and the web does not import the worker. Change the two together.
 - The worker's routes are checked the same way by `apps/worker/src/openapi.test.ts` against
   `openapi-worker.yaml`; the shapes it shares with the web API are referenced from `openapi.yaml`.
 - Keep examples free of anything that looks like a credential. Describe the token and the cookie; do
