@@ -319,9 +319,9 @@ describe('POST /test/seed (SH-07)', () => {
     expect(worker.db.select().from(jobLog).where(eq(jobLog.job_id, 1)).all().map((l) => l.ts)).toEqual([iso(-30 * MIN), iso(-28 * MIN)]);
   });
 
-  // R953: a seed writes no landing proof. The dedupe index, the per-instance index and the sidecar copies stay empty, every result names
+  // Task 178 ruling: a seed writes no landing proof. The dedupe index, the per-instance index and the sidecar copies stay empty, every result names
   // the exporter "seed-folder" under /seed/, and no file row carries a checksum (the content-twin lookups read it).
-  it('writes no dedupe, per-instance or sidecar record, no checksum, and only results of "seed-folder" under /seed/ (R953)', async () => {
+  it('writes no dedupe, per-instance or sidecar record, no checksum, and only results of "seed-folder" under /seed/', async () => {
     await seed({ at: AT, jobs: [{ volume: 'cardA', count: 3, files: 4, status: 'partial' }, { volume: 'cardA', status: 'success', files: 2 }] });
     expect(worker.db.select().from(importedFiles).all()).toEqual([]);
     expect(worker.db.select().from(importedFileExporters).all()).toEqual([]);
@@ -339,7 +339,7 @@ describe('POST /test/seed (SH-07)', () => {
   // The one question that matters for a drop folder: could a seeded row ever let the after-import step take a REAL file of the same volume?
   // A seeded file's key (volume, relpath, size, mtime) is read back and asked as a real file of that card would be: with the stack's real
   // instance as the keeper it has no proof; only an instance NAMED "seed-folder" would, which is why no stack names one.
-  it('never lets a real drop file go: a real keeper has no proof for a file of the seeded key (R953)', async () => {
+  it('never lets a real drop file go: a real keeper has no proof for a file of the seeded key', async () => {
     await seed({ at: AT, jobs: [{ volume: 'drop-phone', files: 2 }] });
     const [seeded] = worker.db.select().from(jobFiles).orderBy(jobFiles.id).all();
     const file = { relpath: seeded!.relpath!, size: seeded!.size!, mtime: seeded!.mtime! };
@@ -499,8 +499,8 @@ describe('POST /test/seed (SH-07)', () => {
   });
 });
 
-// A table the schema gains must join the reset list (sidecar_copies once did not, R950): the list is the database's own table list.
-describe('the reset hook empties every table (R950)', () => {
+// A table the schema gains must join the reset list (sidecar_copies once did not): the list is the database's own table list.
+describe('the reset hook empties every table', () => {
   it('lists each table of the migrated database, and nothing else', async () => {
     const worker = await startWorker({ sources: [], env: { AIM_TEST_HOOKS: '1' } });
     try {
