@@ -538,6 +538,9 @@ describe('an earlier job’s proof is looked at again where a later job may have
       // Neither moved nor deleted: the file in the folder is the new one, byte for byte, and no After import line was written.
       expect(await readFile(clip)).toEqual(grown);
       expect(stepLine(retried.id)).toBeUndefined();
+      // The changed card is a new revision that the folder would import on its own; take it away so no later case meets that job.
+      await rm(path.join(dropDir, 'changed-after'), { recursive: true, force: true });
+      await walk();
     });
   });
 
