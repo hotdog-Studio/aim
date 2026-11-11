@@ -8,7 +8,7 @@ import type { DeviceInfo, Source } from '@aim/core/plugins';
 import { parseRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import type { Device } from './devices.ts';
-import { withLanding } from './importer/landing.ts';
+import { withVerifiedLanding } from './importer/landing.ts';
 import type { Keepers } from './importer/landing.ts';
 import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
@@ -410,7 +410,8 @@ export class DropFolders {
     try {
       const jobRows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
       // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
-      const rows = withLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules));
+      // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).
+      const rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId });
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
       if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;

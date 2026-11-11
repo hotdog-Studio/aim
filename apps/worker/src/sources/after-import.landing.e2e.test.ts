@@ -471,6 +471,76 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(await left('retried')).toEqual([]);
   });
 
+describe('an earlier job’s proof is looked at again where a later job may have replaced the file (R794 1, R799)', () => {
+    /** A card whose job is `partial` (the `flaky` destination refuses it) with the Folder at `root`, collision overwrite: the original stays for a Retry. */
+    async function partial(name: string, root: string): Promise<{ id: string; job: JobRow }> {
+      configure([folder('ow', root, { collision: 'overwrite' }), instance('shaky', 'flaky', 1)]);
+      down = true;
+      try {
+        const done = await imported(name);
+        expect(done.job.status).toBe('partial');
+        expect(await left(name)).toEqual([`${name}/REC001.MP4`]);
+        return done;
+      } finally {
+        down = false;
+      }
+    }
+
+    it('takes the file after a Retry when the destination still holds its bytes', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'ow-kept-root');
+      const { id, job } = await partial('ow-kept', root);
+      expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
+      expect(await worker.finishedJob(id, 2)).toMatchObject({ status: 'success' });
+      expect(await left('ow-kept')).toEqual([]);
+    });
+
+    it('keeps the file after a Retry when a later job replaced the destination under collision overwrite', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'ow-replaced-root');
+      const first = await partial('ow-first', root);
+      // Another card renders the same path: the first job has ended, so its claim is gone and overwrite replaces the file.
+      const second = await partial('ow-second', root);
+      const day = path.join(root, '2026', '2026-10-23');
+      expect(await tree(day)).toEqual(['REC001.MP4']);
+      expect((await readFile(path.join(day, 'REC001.MP4'))).length).toBe((await stat(path.join(dropDir, 'ow-second', 'REC001.MP4'))).size);
+      expect(second.job.status).toBe('partial');
+      configure([folder('ow', root, { collision: 'overwrite' }), instance('shaky', 'flaky', 1)]);
+      expect((await worker.send('POST', `/jobs/${first.job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(first.id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      // The first card's file is NOT at the destination any more (the second card's bytes are): it stays, and the log says why.
+      expect(await left('ow-first')).toEqual(['ow-first/REC001.MP4']);
+      expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
+    });
+  });
+
+  describe('a Retry after the drop file changed never takes the changed file on the old proof (R799)', () => {
+    it('fails the file as missing from the card and leaves it, with its new bytes, in the drop folder', { timeout: 60_000 }, async () => {
+      configure([folder('nas', nas), instance('shaky', 'flaky', 1)]);
+      down = true;
+      let id: string;
+      let job: JobRow;
+      try {
+        ({ id, job } = await imported('changed-after'));
+      } finally {
+        down = false;
+      }
+      expect(job.status).toBe('partial');
+      const clip = path.join(dropDir, 'changed-after', 'REC001.MP4');
+      // The camera sends the reused name again: other bytes, another time.
+      await appendFile(clip, Buffer.from('a longer take'));
+      await utimes(clip, new Date(NEWCOMER_AT.getTime() + 60_000), new Date(NEWCOMER_AT.getTime() + 60_000));
+      const grown = await readFile(clip);
+      expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(id, 2);
+      expect(retried.status).toBe('failed');
+      const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, retried.id)).all();
+      expect(rows.map((r) => `${r.relpath}:${r.status}:${r.error}`)).toEqual(['REC001.MP4:failed:missing from card']);
+      // Neither moved nor deleted: the file in the folder is the new one, byte for byte, and no After import line was written.
+      expect(await readFile(clip)).toEqual(grown);
+      expect(stepLine(retried.id)).toBeUndefined();
+    });
+  });
+
   it('C1-05: an Import ▾ to one of two destinations takes nothing, and does not link the file away; the other destination completes it', { timeout: 60_000 }, async () => {
     configure([folder('nas', nas), folder('backup', backup, {}, 1)]);
     cards += 1;
