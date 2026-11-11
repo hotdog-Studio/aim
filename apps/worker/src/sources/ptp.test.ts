@@ -1751,6 +1751,36 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
     }
   });
 
+  it('is plugged, unplugged and made busy at run time by its state file (GPHOTO2_STATE_FILE, the e2e stack camera)', async () => {
+    const cameraDir = path.join(tmp, 'switched-camera');
+    const state = path.join(cameraDir, '.state');
+    await mkdir(cameraDir, { recursive: true });
+    const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir, GPHOTO2_STATE_FILE: state });
+    try {
+      const source = new PtpSource({ run });
+      // No store folder: the camera is not listed, and a session on its port finds none.
+      expect(await source.poll()).toEqual([]);
+      await expect(run('gphoto2', ['--port', PORT, '--summary'], { allowNonZero: true })).resolves.toMatchObject({ code: 1 });
+
+      await mkdir(path.join(cameraDir, 'store_00010001', 'DCIM', '100NIKON'), { recursive: true });
+      expect(await source.poll()).toEqual([CAMERA]);
+
+      // The file's keys are data: BUSY and the maker/model/serial/port change the answer, nothing is evaluated.
+      await writeFile(state, 'BUSY=1\n');
+      await expect(source.open(CAMERA)).rejects.toBeInstanceOf(BusyError);
+      await writeFile(state, 'MAKER=Google\nMODEL=Pixel 8\nSERIAL=$(touch pwned)\n');
+      const summary = await run('gphoto2', ['--summary'], { allowNonZero: true });
+      expect(summary.stdout).toContain('Manufacturer: Google\nModel: Pixel 8\n');
+      expect(summary.stdout).toContain('Serial Number: $(touch pwned)\n');
+      expect(existsSync(path.join(process.cwd(), 'pwned'))).toBe(false);
+
+      await rm(path.join(cameraDir, 'store_00010001'), { recursive: true });
+      expect(await source.poll()).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
   it('imports through the worker with AIM_PTP=1: downloading, success, then every file skipped', async () => {
     const cameraDir = path.join(tmp, 'basic-camera');
     await copyCard(fixtureCard('basic'), path.join(cameraDir, 'store_00010001'));

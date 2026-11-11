@@ -112,6 +112,30 @@ export interface DropFile {
   as?: string;
 }
 
+/** A fixture card's files, copied into the fake camera's store under `to` (a relative folder; the store's top level when left out). */
+export interface CameraPart {
+  card: string;
+  to?: string;
+}
+
+/**
+ * The fake camera plugged in (Task 172): one store (`store_00010001`) holding every part, in one
+ * rename, so the worker's poll sees all of it or none. The identity keys are what the fake gphoto2
+ * answers (test/fixtures/bin/gphoto2: `MAKER` Nikon Corporation, `MODEL` Nikon Z 6_2, `SERIAL`
+ * 6012345, `PORT` usb:001,004 when left out). Plugging replaces the camera's state.
+ */
+export interface CameraPlug {
+  parts: CameraPart[];
+  maker?: string;
+  model?: string;
+  serial?: string;
+  port?: string;
+  /** Seconds each file takes to download, so a spec can watch the `downloading` phase. */
+  delay?: number;
+  /** Another program holds the camera from its first poll (the row reads "Camera busy or locked" until `cameraBusy(false)`). */
+  busy?: boolean;
+}
+
 // A type, not an interface: Cypress's task map wants the index signature only a type literal has.
 export type E2eTasks = {
   /** Every file under `dir`, as sorted POSIX paths relative to it; none when `dir` does not exist. */
@@ -160,6 +184,16 @@ export type E2eTasks = {
    * worker wrote there (the done folder of an after-import move) is root-owned and removed inside the stack.
    */
   dropClear(): Promise<null>;
+  /**
+   * Plugs the fake camera in (docker-compose.e2e.yml): fixture cards copied into its store, the mtimes
+   * kept, inside the stack and staged under a hidden name, so the poll never sees half a camera. A
+   * camera already plugged is an error (unplug it first).
+   */
+  cameraPlug(camera: CameraPlug): Promise<null>;
+  /** Pulls the fake camera out: its store and state gone. None plugged is fine. */
+  cameraUnplug(): Promise<null>;
+  /** Another program holds the camera (`true`: the fake answers as gphoto2 does when it cannot claim it) or lets go (`false`). */
+  cameraBusy(busy: boolean): Promise<null>;
 };
 
 const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
@@ -171,6 +205,44 @@ const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed'
  * name it.
  */
 const composeProject = (): string => process.env.AIM_E2E_ALIAS ?? 'aim-e2e';
+
+/** Where the stack mounts the fake camera's storage and the fixture cards (docker-compose.e2e.yml). */
+const CAMERA_DIR = '/camera';
+const CARDS_DIR = '/cards';
+/** The folder the fake camera's one store is called (what a Nikon reports for its first slot). */
+const CAMERA_STORE = 'store_00010001';
+/** A fake camera's identity value: printable, one line, no shell or path syntax (the fake reads it as data anyway). */
+const IDENTITY = /^[\w .:,-]+$/;
+
+// The camera tasks run these inside the stack, as `sh -c <script> sh /camera /cards <args>` (the container
+// writes /camera as root, so no runner has to own the folder). $1 is the camera's storage, $2 the cards.
+/** Args: the number n of state lines, the n lines, then (card, to) pairs. The store appears in the last rename. */
+const SH_PLUG = `cam=$1; cards=$2; n=$3; shift 3
+[ ! -e "$cam/${CAMERA_STORE}" ] || { echo 'the fake camera is plugged already' >&2; exit 1; }
+rm -rf "$cam/.stage" "$cam/.state.new" && mkdir "$cam/.stage" || exit 1
+: > "$cam/.state.new"
+while [ "$n" -gt 0 ]; do printf '%s\\n' "$1" >> "$cam/.state.new"; shift; n=$((n - 1)); done
+while [ $# -gt 0 ]; do
+  mkdir -p "$cam/.stage/$2" && cp -a "$cards/$1/." "$cam/.stage/$2/" || exit 1
+  shift 2
+done
+mv "$cam/.state.new" "$cam/.state" && mv "$cam/.stage" "$cam/${CAMERA_STORE}"`;
+const SH_UNPLUG = 'cam=$1; rm -rf "$cam"/store_* "$cam/.stage" "$cam/.state" "$cam/.state.new"';
+/** Args: `on` or `off`. */
+const SH_BUSY = `cam=$1; state="$cam/.state"
+{ grep -v '^BUSY=' "$state" 2>/dev/null; [ "$3" != on ] || echo BUSY=1; true; } > "$state.new" && mv "$state.new" "$state"`;
+
+/** Runs a camera script in the stack with its arguments (after the camera and cards folders). */
+export type InCamera = (script: string, args: string[]) => Promise<unknown>;
+
+const runInCamera: InCamera = (script, args) =>
+  execFileAsync('docker', ['compose', '-p', composeProject(), 'exec', '-T', 'aim', 'sh', '-c', script, 'sh', CAMERA_DIR, CARDS_DIR, ...args]);
+
+/** A `to` folder as the plug script takes it: relative, plain segments (`.` for the store's top level). */
+function partFolder(to: string | undefined): string {
+  if (to === undefined || to === '') return '.';
+  return to.split('/').map((segment) => nameOf(segment, 'camera folder')).join('/');
+}
 
 /** The nightly Immich's first admin. */
 const IMMICH_ADMIN = { email: 'admin@aim.test', password: 'aim-e2e-admin', name: 'AIM e2e' };
@@ -314,7 +386,12 @@ const removeInStack = (name: string): Promise<unknown> =>
 const isDenied = (e: unknown): boolean => ['EACCES', 'EPERM'].includes((e as NodeJS.ErrnoException).code ?? '');
 
 /** `inStack` removes an entry of the drop folder the runner may not (the worker's done folder); the default asks the stack's container. */
-export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: string) => Promise<unknown> = removeInStack): E2eTasks {
+export function e2eTasks(
+  repoRoot: string,
+  baseUrl: string,
+  inStack: (name: string) => Promise<unknown> = removeInStack,
+  inCamera: InCamera = runInCamera,
+): E2eTasks {
   const e2eDir = path.join(repoRoot, 'e2e');
   const resolve = (p: string): string => {
     const abs = path.resolve(repoRoot, p);
@@ -324,6 +401,7 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
     return abs;
   };
   const dropDir = resolve(path.join('e2e', 'drop'));
+  const cameraDir = resolve(path.join('e2e', 'camera'));
   const staging = path.join(dropDir, STAGING);
   /** Fixture card `name`'s folder: outside e2e/, read only, so the name is checked instead. */
   const cardDir = (name: string): string => path.join(repoRoot, 'test', 'fixtures', 'cards', nameOf(name, 'fixture card'));
@@ -350,6 +428,17 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
     if (marker !== undefined) await writeFile(path.join(staged, marker), '');
     await rename(stagedHead, head);
     await rm(staging, RM);
+  }
+
+  /** Whether the fake camera's storage holds nothing to pull (no store, state or staging), as the runner sees the bind. */
+  async function cameraIdle(): Promise<boolean> {
+    try {
+      const names = await readdir(cameraDir);
+      return !names.some((name) => name.startsWith('store_') || name.startsWith('.state') || name === '.stage');
+    } catch (e) {
+      if (isNotFound(e)) return true;
+      throw e;
+    }
   }
 
   function ask(method: 'GET' | 'POST', route: string, { cookie, csrf }: StackSession): Promise<StackAnswer> {
@@ -472,6 +561,31 @@ export function e2eTasks(repoRoot: string, baseUrl: string, inStack: (name: stri
     },
     async dropRemove({ folder }) {
       await rm(dropFolder(folder), RM);
+      return null;
+    },
+    async cameraPlug({ parts, maker, model, serial, port, delay, busy }) {
+      if (parts.length === 0) throw new Error('A fake camera needs at least one part');
+      const identity = Object.entries({ MAKER: maker, MODEL: model, SERIAL: serial, PORT: port }).flatMap(([key, value]) => {
+        if (value === undefined) return [];
+        if (!IDENTITY.test(value)) throw new Error(`The fake camera's ${key} is plain text on one line: "${value}"`);
+        return [`${key}=${value}`];
+      });
+      if (delay !== undefined) {
+        if (!(delay >= 0 && delay <= 60)) throw new Error(`The fake camera's delay is 0 to 60 seconds: ${delay}`);
+        identity.push(`DELAY=${delay}`);
+      }
+      if (busy === true) identity.push('BUSY=1');
+      const copies = parts.flatMap(({ card, to }) => [nameOf(card, 'fixture card'), partFolder(to)]);
+      await inCamera(SH_PLUG, [String(identity.length), ...identity, ...copies]);
+      return null;
+    },
+    async cameraUnplug() {
+      // Every spec's reset pulls the camera, so skip the trip into the stack when nothing is plugged.
+      if (!(await cameraIdle())) await inCamera(SH_UNPLUG, []);
+      return null;
+    },
+    async cameraBusy(busy) {
+      await inCamera(SH_BUSY, [busy ? 'on' : 'off']);
       return null;
     },
     async dropClear() {

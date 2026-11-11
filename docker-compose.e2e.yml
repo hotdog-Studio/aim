@@ -34,6 +34,13 @@ services:
       - AIM_TEST_CARDS=/cards
       - AIM_ALLOWED_ROOTS=/import
       - AIM_DROP_DIR=/drop
+      # A camera beside the fake cards (D27, SC-03): the fake gphoto2 below stands for it. It lists a
+      # camera only while /camera holds a store_* folder and reads /camera/.state for BUSY, MODEL, ...
+      # at each run (test/fixtures/bin/gphoto2), so the Cypress camera tasks plug, unplug and busy it
+      # without a restart; nothing is plugged at start.
+      - AIM_PTP=1
+      - GPHOTO2_FIXTURE_DIR=/camera
+      - GPHOTO2_STATE_FILE=/camera/.state
     volumes:
       - ${AIM_E2E_ROOT:-.}/e2e/config:/config
       - ${AIM_E2E_ROOT:-.}/e2e/fake:/fake
@@ -44,6 +51,11 @@ services:
       # is root-owned, so the `dropClear` task removes it inside the container.
       - ${AIM_E2E_ROOT:-.}/e2e/drop:/drop
       - ${AIM_E2E_ROOT:-.}/test/fixtures/cards:/cards:ro
+      # The fake gphoto2, ahead of the image's own on PATH (/usr/local/bin comes first). The camera's
+      # storage is ./e2e/camera: the Cypress camera tasks change it through the stack (docker compose
+      # exec), because the container writes it as root, so no runner has to make the folder first.
+      - ${AIM_E2E_ROOT:-.}/test/fixtures/bin/gphoto2:/usr/local/bin/gphoto2:ro
+      - ${AIM_E2E_ROOT:-.}/e2e/camera:/camera
       # A drop-in transform in /config/plugins, loaded at the worker's start, which the smoke
       # test enables (only the image can show a drop-in resolving `zod` through the app's modules).
       - ${AIM_E2E_ROOT:-.}/apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro

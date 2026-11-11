@@ -1,12 +1,14 @@
 // The e2e suite's node side outside Cypress (R182): every path a spec hands a `cy.task` resolves
 // against the repo root and must stay under e2e/. Vitest runs this file in the web project
 // (vitest.config.ts lifts the default exclude of cypress/ there); the Cypress specs are *.cy.ts.
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { e2eTasks } from './tasks.ts';
-import type { DropCard, DropFile, E2eTasks } from './tasks.ts';
+import type { DropCard, DropFile, E2eTasks, InCamera } from './tasks.ts';
 
 let repoRoot: string;
 
@@ -176,5 +178,111 @@ describe('readTree order (SW-A-10)', () => {
       'b/A.txt',
       'b/z.txt',
     ]);
+  });
+});
+
+describe('the fake camera (Task 172, D27)', () => {
+  const OCT_23 = new Date('2026-10-23T10:00:00Z');
+  /** Every script the tasks ran, with its arguments (the camera and cards folders left out). */
+  let ran: Array<{ script: string; args: string[] }>;
+  let tasks: E2eTasks;
+
+  /** A file of fixture card `card` at `relpath`, with `mtime`. */
+  async function cardFile(card: string, relpath: string, mtime: Date): Promise<void> {
+    const file = path.join(repoRoot, 'test', 'fixtures', 'cards', card, ...relpath.split('/'));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, relpath);
+    await utimes(file, mtime, mtime);
+  }
+
+  beforeEach(async () => {
+    await cardFile('basic', 'DCIM/100MSDCF/DSC00001.JPG', OCT_23);
+    await cardFile('nodcim', 'REC001.MP4', OCT_23);
+    ran = [];
+    tasks = e2eTasks(repoRoot, '', undefined, (script, args) => Promise.resolve(ran.push({ script, args })));
+  });
+
+  it('hands the plug script the identity lines, then each card with its folder in the store', async () => {
+    await expect(
+      tasks.cameraPlug({
+        maker: 'Google',
+        model: 'Pixel 8',
+        delay: 1.5,
+        busy: true,
+        parts: [{ card: 'basic', to: 'DCIM/Camera' }, { card: 'nodcim' }],
+      }),
+    ).resolves.toBeNull();
+    expect(ran.map((r) => r.args)).toEqual([
+      ['4', 'MAKER=Google', 'MODEL=Pixel 8', 'DELAY=1.5', 'BUSY=1', 'basic', 'DCIM/Camera', 'nodcim', '.'],
+    ]);
+  });
+
+  it.each([
+    [{ parts: [] }, 'at least one part'],
+    [{ parts: [{ card: 'basic', to: '../x' }] }, 'is letters, digits'],
+    [{ parts: [{ card: 'basic', to: '.hidden' }] }, 'is letters, digits'],
+    [{ parts: [{ card: 'a/b' }] }, 'is letters, digits'],
+    [{ parts: [{ card: 'basic' }], model: 'Pixel\nBUSY=1' }, 'plain text on one line'],
+    [{ parts: [{ card: 'basic' }], serial: '$(id)' }, 'plain text on one line'],
+    [{ parts: [{ card: 'basic' }], delay: 600 }, '0 to 60 seconds'],
+  ])('refuses %j', async (camera, message) => {
+    await expect(tasks.cameraPlug(camera)).rejects.toThrow(message);
+    expect(ran).toEqual([]);
+  });
+
+  it('asks the stack to pull the camera only when something is plugged (every reset calls it)', async () => {
+    await tasks.cameraUnplug();
+    expect(ran).toEqual([]);
+    await mkdir(path.join(repoRoot, 'e2e', 'camera'), { recursive: true });
+    await tasks.cameraUnplug();
+    expect(ran).toEqual([]);
+    await writeFile(path.join(repoRoot, 'e2e', 'camera', '.state'), 'BUSY=1\n');
+    await tasks.cameraUnplug();
+    expect(ran.map((r) => r.args)).toEqual([[]]);
+  });
+
+  it('turns busy on and off', async () => {
+    await tasks.cameraBusy(true);
+    await tasks.cameraBusy(false);
+    expect(ran.map((r) => r.args)).toEqual([['on'], ['off']]);
+  });
+
+  // The scripts are POSIX sh, run inside the stack; the Linux lane runs them here for real.
+  describe.skipIf(process.platform === 'win32')('the scripts', () => {
+    let camera: string;
+
+    const inLocalShell: InCamera = async (script, args) => {
+      await promisify(execFile)('sh', ['-c', script, 'sh', camera, path.join(repoRoot, 'test', 'fixtures', 'cards'), ...args]);
+    };
+
+    beforeEach(async () => {
+      camera = path.join(repoRoot, 'e2e', 'camera');
+      await mkdir(camera, { recursive: true });
+      tasks = e2eTasks(repoRoot, '', undefined, inLocalShell);
+    });
+
+    it('plugs the cards into one store with their mtimes, writes the state, and refuses a second plug', async () => {
+      await tasks.cameraPlug({ model: 'Pixel 8', parts: [{ card: 'basic', to: 'DCIM/Camera' }, { card: 'nodcim', to: 'Download' }] });
+      expect(await tasks.readTree('e2e/camera')).toEqual([
+        '.state',
+        'store_00010001/DCIM/Camera/DCIM/100MSDCF/DSC00001.JPG',
+        'store_00010001/Download/REC001.MP4',
+      ]);
+      expect(await readFile(path.join(camera, '.state'), 'utf8')).toBe('MODEL=Pixel 8\n');
+      expect((await stat(path.join(camera, 'store_00010001', 'Download', 'REC001.MP4'))).mtimeMs).toBe(OCT_23.getTime());
+      await expect(tasks.cameraPlug({ parts: [{ card: 'nodcim' }] })).rejects.toThrow('plugged already');
+    });
+
+    it('switches busy without touching the identity, and unplugs everything', async () => {
+      await tasks.cameraPlug({ model: 'Pixel 8', parts: [{ card: 'nodcim' }] });
+      await tasks.cameraBusy(true);
+      await tasks.cameraBusy(true);
+      expect(await readFile(path.join(camera, '.state'), 'utf8')).toBe('MODEL=Pixel 8\nBUSY=1\n');
+      await tasks.cameraBusy(false);
+      expect(await readFile(path.join(camera, '.state'), 'utf8')).toBe('MODEL=Pixel 8\n');
+
+      await tasks.cameraUnplug();
+      expect(await readdir(camera)).toEqual([]);
+    });
   });
 });

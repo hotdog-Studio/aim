@@ -7,7 +7,7 @@
 // (cypress/tasks.ts, R207): the browser never waits a fixed time.
 import type { FolderLayout } from '@aim/core/layout';
 import type { AppSettings } from '@aim/core/settings';
-import type { DropCard, DropFile, JobItem, StackAnswer, StackSession } from '../tasks.ts';
+import type { CameraPlug, DropCard, DropFile, JobItem, StackAnswer, StackSession } from '../tasks.ts';
 import { PASSWORD, USERNAME, csrfHeaders, taskTimeout } from './stack.ts';
 
 export type { JobItem } from '../tasks.ts';
@@ -37,7 +37,7 @@ declare global {
     interface Chainable {
       /**
        * Back to a first start (no user, session, job, card or settings row; R178): the drop folder
-       * emptied (R291), then log in and reset, waiting up to 30 s for a worker that is still starting.
+       * emptied (R291) and the fake camera pulled out, then log in and reset, waiting up to 30 s for a worker that is still starting.
        */
       resetAim(): Chainable<void>;
       /** `/api/auth/setup` (a 409 once a user exists is fine), then a login whose session the other commands use. */
@@ -50,6 +50,15 @@ declare global {
       plug(name: string): Chainable<void>;
       /** Removes the fake card `<name>`, as pulling it out would. */
       unplug(name: string): Chainable<void>;
+      /**
+       * Plugs the fake camera in (D27): fixture cards copied into its store, then its row appears after the
+       * worker's next poll. Needs the e2e stack's fake gphoto2; `cy.resetAim()` pulls it out again.
+       */
+      plugCamera(camera: CameraPlug): Chainable<void>;
+      /** Pulls the fake camera out, as unplugging the cable would. */
+      unplugCamera(): Chainable<void>;
+      /** Another program holds the fake camera (`true`), or lets go of it (`false`). */
+      busyCamera(busy: boolean): Chainable<void>;
       /**
        * Copies the fixture card `test/fixtures/cards/<name>` into the stack's drop folder as
        * `<folder>` (`e2e/drop/<folder>`, its `/drop/<folder>`) in one rename, the mtimes kept.
@@ -159,6 +168,8 @@ Cypress.Commands.add('resetAim', () => {
   // (whose rows hold no fingerprint any more), so it goes first; the reset's walk then sees the
   // folder empty (R291, R305).
   cy.task('dropClear', undefined, { log: false });
+  // A camera a failed spec left plugged would show as a device in every later one.
+  cy.task('cameraUnplug', undefined, { log: false });
   cy.setupAndLogin();
   // /api/health turns 200 once the worker has migrated the database, a moment before the worker
   // listens; a spec run straight after `up --wait` can get the web's 503 for the hook meanwhile,
@@ -184,6 +195,18 @@ Cypress.Commands.add('plug', (name) => {
 
 Cypress.Commands.add('unplug', (name) => {
   cy.testHook('unplug', { name });
+});
+
+Cypress.Commands.add('plugCamera', (camera) => {
+  cy.task('cameraPlug', camera);
+});
+
+Cypress.Commands.add('unplugCamera', () => {
+  cy.task('cameraUnplug');
+});
+
+Cypress.Commands.add('busyCamera', (busy) => {
+  cy.task('cameraBusy', busy);
 });
 
 Cypress.Commands.add('dropCard', (card) => {

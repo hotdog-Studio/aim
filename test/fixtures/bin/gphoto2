@@ -11,6 +11,19 @@
 #                        makes the fake a network camera, reachable at that address only
 #   GPHOTO2_AUTODETECT=0 --auto-detect lists no row, as the real one never lists a PTP/IP camera
 #   GPHOTO2_SERIAL       default 6012345; GPHOTO2_NO_SERIAL=1 prints no serial number
+#   GPHOTO2_MAKER        the --summary's Manufacturer, default "Nikon Corporation"
+#   GPHOTO2_DELAY        seconds (digits, may hold a dot) each --get-file waits before it copies, so a
+#                        spec can watch a download; default none
+#
+# A running container cannot change its environment, so the e2e stack drives the camera through a
+# state file instead (Task 172, D27, SC-03, SH-04):
+#
+#   GPHOTO2_STATE_FILE   opt-in. The camera is present only while GPHOTO2_FIXTURE_DIR holds a store_*
+#                        folder (plug = copy one in, unplug = remove it); an absent camera is not listed
+#                        and every other action fails as with no camera. The file is read at each run
+#                        as KEY=VALUE lines (never evaluated): BUSY (1 = as GPHOTO2_BUSY), MODEL, MAKER,
+#                        PORT, SERIAL and DELAY override the variables above. A missing file changes nothing.
+#                        It may sit inside the fixture dir: the listing skips dot files.
 #
 # Options are applied in argument order, as gphoto2 does: --auto-detect, --port P, --summary,
 # --list-files, --folder F, --filename PATTERN (%f, %C and %%), --force-overwrite and
@@ -23,10 +36,37 @@ LC_ALL=C
 export LC_ALL
 
 MODEL=${GPHOTO2_MODEL:-Nikon Z 6_2}
+MAKER=${GPHOTO2_MAKER:-Nikon Corporation}
 PORT=${GPHOTO2_PORT:-usb:001,004}
 SERIAL=${GPHOTO2_SERIAL:-6012345}
+BUSY_NOW=${GPHOTO2_BUSY:-}
+DELAY=${GPHOTO2_DELAY:-}
 FIXTURE=${GPHOTO2_FIXTURE_DIR:-}
 FIXTURE=${FIXTURE%/}
+STATE=${GPHOTO2_STATE_FILE:-}
+
+# The state file's keys, read as data (a value is never evaluated).
+if [ -n "$STATE" ] && [ -f "$STATE" ]; then
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    case $key in
+      BUSY) BUSY_NOW=$value ;;
+      MODEL) MODEL=$value ;;
+      MAKER) MAKER=$value ;;
+      PORT) PORT=$value ;;
+      SERIAL) SERIAL=$value ;;
+      DELAY) DELAY=$value ;;
+    esac
+  done < "$STATE"
+fi
+
+# Without a state file the camera is always there; with one, only while the fixture dir holds a store.
+present() {
+  [ -z "$STATE" ] && return 0
+  for store in "$FIXTURE"/store_*; do
+    [ -d "$store" ] && return 0
+  done
+  return 1
+}
 
 refuse() {
   echo "*** fake gphoto2: refused $1 ***" >&2
@@ -52,7 +92,8 @@ EOF
 }
 
 if_busy() {
-  if [ "${GPHOTO2_BUSY:-}" = 1 ]; then busy; fi
+  present || fail 'No camera found'
+  if [ "$BUSY_NOW" = 1 ]; then busy; fi
 }
 
 for arg in "$@"; do
@@ -70,12 +111,12 @@ done
 auto_detect() {
   printf '%-31s%-16s\n' 'Model' 'Port'
   echo '----------------------------------------------------------'
-  if [ "${GPHOTO2_AUTODETECT:-}" != 0 ]; then printf '%-31s%-16s\n' "$MODEL" "$PORT"; fi
+  if [ "${GPHOTO2_AUTODETECT:-}" != 0 ] && present; then printf '%-31s%-16s\n' "$MODEL" "$PORT"; fi
 }
 
 summary() {
   if_busy
-  printf 'Camera summary:\nManufacturer: Nikon Corporation\nModel: %s\n  Version: V1.40\n' "$MODEL"
+  printf 'Camera summary:\nManufacturer: %s\nModel: %s\n  Version: V1.40\n' "$MAKER" "$MODEL"
   if [ "${GPHOTO2_NO_SERIAL:-}" != 1 ]; then printf '  Serial Number: %s\n' "$SERIAL"; fi
   cat <<'EOF'
 Vendor Extension ID: 0xa (1.0)
@@ -147,6 +188,11 @@ expand() {
 get_file() {
   if_busy
   [ -n "$filename" ] || fail '--get-file needs --filename first'
+  case $DELAY in
+    '') ;;
+    *[!0-9.]*) fail "DELAY is seconds: $DELAY" ;;
+    *) sleep "$DELAY" ;;
+  esac
   dir=$FIXTURE${folder%/}
   i=0
   for f in "$dir"/*; do
