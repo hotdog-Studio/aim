@@ -449,7 +449,7 @@ export function e2eTasks(
   async function cameraIdle(): Promise<boolean> {
     try {
       const names = await readdir(cameraDir);
-      return !names.some((name) => name.startsWith('store_') || name.startsWith('.state') || name === '.stage' || name === '.calls');
+      return !names.some((name) => name.startsWith('store_') || name.startsWith('.state') || name === '.stage');
     } catch (e) {
       if (isNotFound(e)) return true;
       throw e;
@@ -595,7 +595,8 @@ export function e2eTasks(
       return null;
     },
     async cameraUnplug() {
-      // Every spec's reset pulls the camera, so skip the trip into the stack when nothing is plugged.
+      // Every spec's reset pulls the camera, so skip the trip into the stack when nothing is plugged. The call
+      // log is no sign of one (the fake keeps it for the life of the stack); a plug and an unplug both remove it.
       if (!(await cameraIdle())) await inCamera(SH_UNPLUG, []);
       return null;
     },

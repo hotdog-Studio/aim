@@ -40,6 +40,8 @@ describe('the first destination', () => {
       .should('include', { root: `${out.stack}/nas` });
 
     cy.visit('/');
+    // The dashboard has rendered (its empty state shows) before the banner's absence means anything.
+    cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     cy.contains('output', 'Imports are paused').should('not.exist');
     cy.plug('basic');
     cy.contains('li', 'basic').contains('[data-tone="ok"]', 'Safe to remove', { timeout: 30_000 }).should('be.visible');

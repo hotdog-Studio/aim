@@ -6,11 +6,12 @@
 import type { StackSqlResult } from '../tasks.ts';
 import { exportRoot } from '../support/stack.ts';
 
-const out = exportRoot('19-next-job');
 const SLOW_MS = 500;
 /** `copying · 3/20 · …`, once at least one file is done: the job is running. */
 const COPYING = /^copying · [1-9]\d*\/20 · /;
 const YEAR_MONTH = '{YYYY}/{MM}';
+/** The Folder's layout at the job's start, set explicitly so the snapshot has a value to compare. */
+const YEAR_DATE = '{YYYY}/{YYYY}-{MM}-{DD}';
 
 /** The exporters of job `id`'s settings snapshot: id, whether enabled and the Folder's template. */
 interface SnapshotExporter {
@@ -37,9 +38,10 @@ describe('settings and the running job', () => {
   });
 
   it('leaves a running job as it started and applies a saved change to the next one', () => {
+    const out = exportRoot('19-next-job');
     // Slow first, so the 20 files take about ten seconds before the Folder destination starts.
     cy.addExporter('slow-exporter', 'slow', { root: `${out.stack}/slow`, delay_ms: SLOW_MS });
-    cy.addFolderExporter('nas', `${out.stack}/nas`);
+    cy.addFolderExporter('nas', `${out.stack}/nas`, { folder_template: YEAR_DATE });
     cy.visit('/');
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     cy.plug('big');
@@ -57,6 +59,12 @@ describe('settings and the running job', () => {
       });
     });
 
+    // The save returned while the job was still copying, so what follows is a job that went on after it.
+    cy.jobs().should(($jobs) => {
+      expect($jobs[0]?.status).to.equal('running');
+      expect($jobs[0]?.files_done).to.be.lessThan(20);
+    });
+
     cy.waitForJob({ timeout: 90_000 }).as('first', { type: 'static' }).should('include', { status: 'success', files_total: 20, files_done: 20 });
     // The running job went on with both destinations and the layout it started with.
     cy.task<string[]>('readTree', `${out.repo}/slow`).should('have.length', 20);
@@ -66,7 +74,7 @@ describe('settings and the running job', () => {
     cy.get<{ id: number }>('@first').then(({ id }) => {
       snapshotOf(id).should(($exporters) => {
         expect($exporters.filter((e) => e.enabled).map((e) => e.id)).to.deep.equal(['slow', 'nas']);
-        expect($exporters.find((e) => e.id === 'nas')?.folder_template).not.to.equal(YEAR_MONTH);
+        expect($exporters.find((e) => e.id === 'nas')?.folder_template).to.equal(YEAR_DATE);
       });
       // The next job: only the Folder destination, by the new layout.
       cy.plug('second-camera');

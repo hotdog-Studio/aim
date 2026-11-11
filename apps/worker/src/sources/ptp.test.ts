@@ -1775,11 +1775,27 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       expect(summary.stdout).toContain('Manufacturer: Google\nModel: Pixel 8\n');
       expect(summary.stdout).toContain('Serial Number: $(touch pwned)\n');
       expect(existsSync(path.join(process.cwd(), 'pwned'))).toBe(false);
-      // Every run is logged beside the state, for a spec that must wait for a poll.
-      expect((await readFile(path.join(cameraDir, '.calls'), 'utf8')).split('\n')).toContain('--auto-detect');
+      // Every run but the poll's --auto-detect is logged beside the state, for a spec that must wait for a probe.
+      const logged = (await readFile(path.join(cameraDir, '.calls'), 'utf8')).split('\n');
+      expect(logged.filter((line) => line.includes('--summary')).length).toBeGreaterThan(0);
+      expect(logged.filter((line) => line.includes('--auto-detect'))).toEqual([]);
 
       await rm(path.join(cameraDir, 'store_00010001'), { recursive: true });
       expect(await source.poll()).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
+
+  it.each(['1.2.3', 'abc', '.5', '1.', '1e2', '1;touch pwned'])('refuses a download DELAY of %s in its state file instead of sleeping', async (delay) => {
+    const cameraDir = path.join(tmp, 'delayed-camera');
+    await mkdir(path.join(cameraDir, 'store_00010001', 'DCIM', '100NIKON'), { recursive: true });
+    await writeFile(path.join(cameraDir, '.state'), `DELAY=${delay}\n`);
+    const restore = setEnv({ GPHOTO2_FIXTURE_DIR: cameraDir, GPHOTO2_STATE_FILE: path.join(cameraDir, '.state') });
+    try {
+      const res = await run('gphoto2', ['--port', PORT, '--folder', '/', '--filename', '%f.%C', '--get-file', '1'], { allowNonZero: true });
+      expect([res.code, res.stderr.trim()]).toEqual([1, `*** fake gphoto2: DELAY is seconds: ${delay} ***`]);
+      expect(existsSync(path.join(process.cwd(), 'pwned'))).toBe(false);
     } finally {
       restore();
     }

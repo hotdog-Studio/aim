@@ -26,7 +26,8 @@
 #                        as KEY=VALUE lines (never evaluated): BUSY (1 = as GPHOTO2_BUSY), MODEL, MAKER,
 #                        PORT, SERIAL, LISTED and DELAY override the variables above. A missing file changes
 #                        nothing. It may sit inside the fixture dir: the listing skips dot files. Each run
-#                        also appends its arguments to $GPHOTO2_FIXTURE_DIR/.calls, so a spec can wait for a poll.
+#                        but --auto-detect (one per poll, for the life of the stack) also appends its
+#                        arguments to $GPHOTO2_FIXTURE_DIR/.calls, so a spec can wait for a probe.
 #
 # Options are applied in argument order, as gphoto2 does: --auto-detect, --port P, --summary,
 # --list-files, --folder F, --filename PATTERN (%f, %C and %%), --force-overwrite and
@@ -213,7 +214,12 @@ get_file() {
   fail "no file $1 in folder $folder"
 }
 
-if [ -n "$STATE" ]; then printf '%s\n' "$*" >> "$FIXTURE/.calls" 2>/dev/null || true; fi
+if [ -n "$STATE" ]; then
+  case " $* " in
+    *" --auto-detect "*) ;;
+    *) printf '%s\n' "$*" >> "$FIXTURE/.calls" 2>/dev/null || true ;;
+  esac
+fi
 [ $# -gt 0 ] || fail 'no action given'
 folder=/
 filename=

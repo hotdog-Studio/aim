@@ -251,9 +251,9 @@ describe('the fake camera (Task 172, D27)', () => {
     await writeFile(calls, '--auto-detect\n--port usb:001,004 --summary\n--summary\n');
     await expect(tasks.cameraSummaries(poll)).resolves.toBe(2);
     await expect(tasks.cameraSummaries({ ...poll, atLeast: 3 })).rejects.toThrow('asked for its summary 2 times, not 3');
-    // A call log alone means a camera was plugged: the reset pulls it.
+    // The log alone is no sign of a camera (the fake keeps it for the life of the stack): the reset makes no trip.
     await tasks.cameraUnplug();
-    expect(ran.map((r) => r.args)).toEqual([[]]);
+    expect(ran).toEqual([]);
   });
 
   it('turns busy on and off', async () => {
