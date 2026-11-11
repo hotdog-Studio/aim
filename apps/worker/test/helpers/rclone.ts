@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,13 +10,29 @@ import { startOnFreePort, startOrStop } from './net.ts';
 const START_TIMEOUT_MS = 15_000;
 
 /**
+ * An ed25519 host key (PKCS8 PEM, the format rclone reads) written to `file`. Without `--key`, `rclone serve sftp` looks for
+ * three host keys in the shared `~/.cache/rclone/serve-sftp/` and generates each missing one (a 2048-bit RSA among them) with no
+ * lock, so servers started together by parallel suites all generate and overwrite the same files; under the Linux lane's load
+ * that doubled start-up (measured: 6 s cold against 3 s warm for 24 starts on 2 CPUs) and a server of a suite waits on it.
+ * A key of our own is read at once and touches no shared cache.
+ */
+export async function writeHostKey(file: string): Promise<void> {
+  const { privateKey } = generateKeyPairSync('ed25519');
+  await writeFile(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+}
+
+/**
  * `rclone serve sftp` of `root` on a free loopback port, as user u, password p. `extraArgs` go before the root
  * (a suite that changes the tree while serving it passes `--dir-cache-time`, whose 5 min default hides new files).
+ * Port 0 is a port the OS gives, so none is ever taken; a start that fails (a bad flag, a key that does not parse) exits
+ * and rejects at once with rclone's own output, and one that stays silent is killed after the start-up bound.
  */
 export async function serveSftp(root: string, config: string, extraArgs: string[] = []): Promise<{ port: number; stop(): Promise<void> }> {
+  const hostKey = `${config}.hostkey`;
+  await writeHostKey(hostKey);
   const child = spawn(
     'rclone',
-    ['serve', 'sftp', '--addr', '127.0.0.1:0', '--user', 'u', '--pass', 'p', '--config', config, ...extraArgs, root],
+    ['serve', 'sftp', '--addr', '127.0.0.1:0', '--user', 'u', '--pass', 'p', '--key', hostKey, '--config', config, ...extraArgs, root],
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },
   );
   child.stderr.setEncoding('utf8');
