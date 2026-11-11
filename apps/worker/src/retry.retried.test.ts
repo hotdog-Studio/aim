@@ -1,15 +1,26 @@
 import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobs, migrateDb, openDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { ConflictError } from './errors.ts';
 import { planRetry, requestRetry, retriedAs } from './retry.ts';
 
 /** D7, C1-09, R823: a Retry of a job that already has a retry is refused, naming the latest retry of its chain, whatever its outcome. */
 
+/** The instances the stored settings enable, in this order (a retry's owed instances are the enabled ones, R838). */
+const INSTANCES = ['nas', 'backup', 'cloud'];
+
+/** Stores settings in which exactly `enabled` of the instances are enabled. */
+function enable(db: Db, enabled: string[]): void {
+  const exporters = INSTANCES.map((id, order) => ({ id, type: 'stub', name: id, order, enabled: enabled.includes(id), config: {} }));
+  db.delete(settings).run();
+  db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+}
+
 function memoryDb(): Db {
   const db = openDb(':memory:');
   migrateDb(db);
   db.insert(volumes).values({ id: 'v1' }).run();
+  enable(db, INSTANCES);
   return db;
 }
 
@@ -192,6 +203,35 @@ describe('the files a cut retry never reached (R838)', () => {
     expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([['A.JPG', ['cloud']]]);
     await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
     await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+  });
+
+  it('plans only the instance whose derived outputs were cut: one that did all of them is not run again (a row with two outputs)', () => {
+    const db = memoryDb();
+    const { retry } = halfDone(db, {});
+    const row = db.select().from(jobFiles).where(eq(jobFiles.job_id, retry)).get()!;
+    // backup did the original and its proxy; cloud did the original and was cut before the proxy.
+    db.insert(exportResults).values([
+      { job_id: retry, file_rowid: row.id, exporter_id: 'backup', status: 'done', variant: '' },
+      { job_id: retry, file_rowid: row.id, exporter_id: 'backup', status: 'done', variant: 'proxy' },
+      { job_id: retry, file_rowid: row.id, exporter_id: 'cloud', status: 'done', variant: '' },
+    ]).run();
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([['A.JPG', ['cloud']]]);
+  });
+
+  it('owes nothing when the only instance left to run was disabled since the cut: the row is not retryable, and the chain offers no Retry', async () => {
+    const db = memoryDb();
+    const { original, retry } = halfDone(db, { backup: 'done' });
+    // The cut retry planned backup and cloud; backup landed the file, cloud was never reached, and cloud is now disabled.
+    enable(db, ['nas', 'backup']);
+    expect(planRetry(db, retry).files).toEqual([]);
+    await expect(requestRetry(deps(db), retry)).rejects.toThrow('Nothing to retry');
+    await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+  });
+
+  it('plans a row the cut reached no instance of for everything its retry planned, nothing having landed it', () => {
+    const db = memoryDb();
+    const { retry } = halfDone(db, {});
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([['A.JPG', ['backup', 'cloud']]]);
   });
 
   it('offers Retry on the cut retry, and its older job still answers "Retried as #N"', async () => {

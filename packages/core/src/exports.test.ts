@@ -31,7 +31,7 @@ function runtimeImports(entry: string): string[] {
 
 test('package.json exports the full barrel and every subpath entry', () => {
   expect(Object.keys(exportsMap).sort()).toEqual(
-    ['.', './db', './drop', './events', './layout', './media', './notifications', './plugins', './rules', './secrets', './settings', './upload'],
+    ['.', './db', './drop', './events', './layout', './media', './notifications', './plugins', './retry', './rules', './secrets', './settings', './upload'],
   );
   for (const target of Object.values(exportsMap)) expect(fs.existsSync(path.resolve(pkgDir, target))).toBe(true);
   expect(pkg.sideEffects).toBe(false);

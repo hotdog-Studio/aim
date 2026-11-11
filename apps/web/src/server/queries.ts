@@ -9,7 +9,8 @@ import { mediaKindOf } from '@aim/core/media';
 import type { MediaKind } from '@aim/core/media';
 import { notificationHref } from '@aim/core/notifications';
 import type { NotificationDelivery, NotificationLevel, NotificationView, NotifyEventName } from '@aim/core/notifications';
-import { CardRulesSchema, validateRules } from '@aim/core/rules';
+import { retryableCount } from '@aim/core/retry';
+import { CardRulesSchema, resolveSettings, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -161,20 +162,21 @@ function countVerifiedFiles(db: Db, jobId: number): number {
 }
 
 /**
- * The job's files a retry would take, by the worker's own rule (`retryableRows`, apps/worker/src/retry.ts):
+ * The job's files a retry would take, by the worker's own rule (`retryRows` in `@aim/core/retry`, which the worker plans from):
  * `partial`, and `failed` with no reason (a support file whose copy failed keeps the reason `support`), and in a retry job the
- * files left `cancelled` (R838). A card read error (`failed`/`read_error`) is never retried (R141).
+ * files its cut left `cancelled` that still owe an instance that is enabled now (R838). A card read error (`failed`/`read_error`)
+ * is never retried (R141).
  */
 export function countRetryableFiles(db: Db, jobId: number): number {
-  // In a retry job, the files a Cancel or a restart cut off (left `cancelled`) are retryable too (R838), as in the worker.
+  return retryableCount(db, jobId, () => enabledInstanceIds(db, jobId));
+}
+
+/** The ids of the instances enabled for the job's card now, in run order: the stored settings under the card's rules, as the worker resolves them. */
+function enabledInstanceIds(db: Db, jobId: number): string[] {
   const row = db.sqlite
-    .prepare(
-      `SELECT COUNT(*) AS n FROM job_files f WHERE f.job_id = ?
-          AND ((f.status IN ('partial', 'failed') AND (f.reason IS NULL OR f.reason = 'support'))
-            OR (f.status = 'cancelled' AND f.reason IS NULL AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = f.job_id AND j.retry_of IS NOT NULL)))`,
-    )
-    .get(jobId) as { n: number };
-  return row.n;
+    .prepare('SELECT v.rules AS rules FROM jobs j LEFT JOIN volumes v ON v.id = j.volume_id WHERE j.id = ?')
+    .get(jobId) as { rules: string | null } | undefined;
+  return resolveSettings(readStoredSettings(db), parseCardRules(row?.rules ?? null)).exporters.map((i) => i.id);
 }
 
 /**

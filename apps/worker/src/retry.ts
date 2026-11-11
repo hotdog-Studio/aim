@@ -2,6 +2,8 @@ import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-
 import { exportResults, importedFileExporters, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
+import { fileKey, retryRows } from '@aim/core/retry';
+import type { RetryRow } from '@aim/core/retry';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { isUploadVolume } from '@aim/core/upload';
@@ -23,30 +25,14 @@ type PlannedFile = RetryPlan['files'][number];
 /** A planned file the card no longer holds as the same file. */
 const MISSING_FROM_CARD = 'missing from card';
 
-/** Whether `jobId` is itself a retry. */
-function isRetryJob(db: Db, jobId: number): boolean {
-  return typeof db.select({ of: jobs.retry_of }).from(jobs).where(eq(jobs.id, jobId)).get()?.of === 'number';
-}
-
 /**
- * Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable); a support file keeps its reason `support`.
- * In a RETRY job, a row left `cancelled` too (R838): a Cancel or a restart cut the retry, and these are the files it never reached; a
- * chain whose latest job was cut would otherwise offer Retry nowhere (R823). Any other job's cancelled rows are not retryable: a plain
- * Import lists them again.
+ * The rows a retry of `jobId` takes, each with the instances it is owed to (`retryRows` in core, which the web app's Retry button
+ * also asks): `partial`, and `failed` with no reason, and in a retry job the files its cut left `cancelled` that still owe an
+ * enabled instance (R838). `app` defaults to the stored settings.
  */
-function retryableRows(db: Db, jobId: number): JobFileRow[] {
-  const cut = isRetryJob(db, jobId) ? and(eq(jobFiles.status, 'cancelled'), isNull(jobFiles.reason)) : undefined;
-  return db
-    .select()
-    .from(jobFiles)
-    .where(
-      and(
-        eq(jobFiles.job_id, jobId),
-        or(and(inArray(jobFiles.status, ['partial', 'failed']), or(isNull(jobFiles.reason), eq(jobFiles.reason, 'support'))), cut),
-      ),
-    )
-    .orderBy(jobFiles.id)
-    .all();
+function retryTargets(db: Db, jobId: number, app?: AppSettings): RetryRow[] {
+  let enabled: string[] | undefined;
+  return retryRows(db, jobId, () => (enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db))));
 }
 
 /** Adds `id` to the ids listed under `key`, once. */
@@ -55,51 +41,6 @@ function addOnce<K>(map: Map<K, string[]>, key: K, id: string): void {
   if (!ids.includes(id)) ids.push(id);
   map.set(key, ids);
 }
-
-/** Each file's failed instances in the job, in the order they were recorded. */
-function failedInstances(db: Db, jobId: number): Map<number, string[]> {
-  const rows = db
-    .select({ file: exportResults.file_rowid, instance: exportResults.exporter_id })
-    .from(exportResults)
-    .where(and(eq(exportResults.job_id, jobId), eq(exportResults.status, 'failed')))
-    .orderBy(sql`rowid`)
-    .all();
-  const byFile = new Map<number, string[]>();
-  for (const { file, instance } of rows) {
-    if (file !== null && instance !== null) addOnce(byFile, file, instance);
-  }
-  return byFile;
-}
-
-/**
- * The instances a cut retry's cancelled row is planned for (R838): those the retry planned for the file, less those that already did
- * or skipped it in the retry, plus those that failed it there. When that leaves none the planned ones stand; undefined when the
- * retry's plan does not know the file and nothing failed it, so the caller falls back to the enabled instances.
- */
-function owedAfterCut(planned: string[] | undefined, done: ReadonlySet<string> | undefined, failed: string[] | undefined): string[] | undefined {
-  const owed = [...new Set([...(planned ?? []).filter((id) => done?.has(id) !== true), ...(failed ?? [])])];
-  if (owed.length > 0) return owed;
-  return planned === undefined ? undefined : [...planned];
-}
-
-/** Each file's instances that did or skipped it in the job itself, by row id: what a cut retry had already landed. */
-function landedInJob(db: Db, jobId: number): Map<number, Set<string>> {
-  const rows = db
-    .select({ file: exportResults.file_rowid, instance: exportResults.exporter_id })
-    .from(exportResults)
-    .where(and(eq(exportResults.job_id, jobId), ne(exportResults.status, 'failed')))
-    .all();
-  const byFile = new Map<number, Set<string>>();
-  for (const { file, instance } of rows) {
-    if (file === null || instance === null) continue;
-    byFile.set(file, (byFile.get(file) ?? new Set()).add(instance));
-  }
-  return byFile;
-}
-
-/** A file as a job and its retries all know it (each job has its own rows): its relpath, size and mtime. */
-const fileKey = (relpath: string | null, size: number | null, mtime: number | null): string =>
-  `${relpath ?? ''}\0${size ?? 0}\0${mtime ?? 0}`;
 
 /** `jobId` and the jobs it retries, back to the first import. */
 function retryChain(db: Db, jobId: number): number[] {
@@ -343,13 +284,6 @@ function plannedFile(
   };
 }
 
-/** The instances the plan of the job `jobId` retries gave each file, by key: what a retry cut short had meant for the files it left. */
-function plannedInstances(db: Db, jobId: number, app: AppSettings | undefined): Map<string, string[]> {
-  const of = db.select({ of: jobs.retry_of }).from(jobs).where(eq(jobs.id, jobId)).get()?.of;
-  const plan = typeof of === 'number' ? planRetry(db, of, app) : { files: [] };
-  return new Map(plan.files.map((f) => [fileKey(f.relpath, f.size, f.mtime), f.instances]));
-}
-
 /**
  * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
  * every instance now enabled for the card when none was recorded (the job never got to it), and
@@ -362,28 +296,18 @@ function plannedInstances(db: Db, jobId: number, app: AppSettings | undefined): 
  * chain is marked (`members`, which may be 0, or `memberOf`), so none of them is grouped again.
  */
 export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
-  const rows = retryableRows(db, jobId);
-  if (rows.length === 0) return { files: [] };
-  const failed = failedInstances(db, jobId);
+  const targets = retryTargets(db, jobId, app);
+  if (targets.length === 0) return { files: [] };
+  const rows = targets.map((t) => t.row);
+  const owed = new Map(targets.map((t) => [t.row.id, t.instances]));
   // One query for the instances and the results alike (R636).
   // The chain is walked once for the results, the records and the merge members.
   const chain = retryChain(db, jobId);
   const landedAll = landedRows(db, jobId, chain);
   const landed = { instances: landedInstances(db, jobId, landedAll, chain), results: landedResults(db, jobId, landedAll) };
   let enabled: string[] | undefined;
-  let meant: Map<string, string[]> | undefined;
-  let landedHere: Map<number, Set<string>> | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
-    const recorded = failed.get(row.id);
-    if (row.status === 'cancelled') {
-      // A file the cut retry never reached (R838): the instances that retry planned it for (the chain's failures for its key), less
-      // those that already did or skipped it in this job, plus the ones that failed it here. Both halves of a partly done row count:
-      // an instance that failed it is retried, one that was cut off is run, one that landed it is not run again.
-      meant ??= plannedInstances(db, jobId, app);
-      landedHere ??= landedInJob(db, jobId);
-      const owed = owedAfterCut(meant.get(rowKey(row)), landedHere.get(row.id), recorded);
-      if (owed !== undefined) return owed;
-    }
+    const recorded = owed.get(row.id);
     if (recorded !== undefined) return [...recorded];
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
@@ -455,7 +379,7 @@ export async function requestRetry(
   if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
   if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.
-  if (retryableRows(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');
+  if (retryTargets(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');
   const id = await deps.queue.enqueue(volumeId, 'manual', { retryOf: jobId });
   // The card tracks auto imports by itself; tracking this one too cancels it if the card is pulled.
   deps.devices.jobStarted(volumeId, id);

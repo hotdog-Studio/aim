@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest';
+import { exportResults, jobFiles, jobs, migrateDb, openDb, volumes } from './db/index.ts';
+import type { Db } from './db/index.ts';
+import { fileKey, retryRows, retryableCount } from './retry.ts';
+
+/** `retryRows`: which files a Retry takes and for which instances, as the worker plans it and the web counts it (R838, R823). */
+
+const ENABLED = ['nas', 'backup', 'cloud'];
+const enabled = (): string[] => ENABLED;
+
+function memoryDb(): Db {
+  const db = openDb(':memory:');
+  migrateDb(db);
+  db.insert(volumes).values({ id: 'v1' }).run();
+  return db;
+}
+
+const jobOf = (db: Db, status: string, retryOf?: number): number =>
+  db.insert(jobs).values({ volume_id: 'v1', status, retry_of: retryOf }).returning({ id: jobs.id }).get().id;
+
+/** A row of `jobId` for file `name`, ending `status` (with `reason`), and the results given as `[instance, status, variant?]`. */
+function row(db: Db, jobId: number, name: string, status: string, results: Array<[string, string, string?]> = [], reason?: string): number {
+  const id = db.insert(jobFiles).values({ job_id: jobId, relpath: name, size: 5, mtime: 7, status, reason }).returning({ id: jobFiles.id }).get().id;
+  for (const [exporter_id, outcome, variant] of results) {
+    db.insert(exportResults).values({ job_id: jobId, file_rowid: id, exporter_id, status: outcome, variant: variant ?? '' }).run();
+  }
+  return id;
+}
+
+const planOf = (db: Db, jobId: number, ids: string[] = ENABLED): Array<[string, string[] | undefined]> =>
+  retryRows(db, jobId, () => ids).map((r) => [r.row.relpath ?? '', r.instances]);
+
+describe('fileKey', () => {
+  it('joins relpath, size and mtime, and reads a missing one as empty or zero', () => {
+    expect(fileKey('A', 5, 7)).toBe('A\u00005\u00007');
+    expect(fileKey(null, null, null)).toBe('\u00000\u00000');
+  });
+});
+
+describe('retryRows in a job that is not a retry', () => {
+  it('takes partial and failed rows with their recorded failures, each instance once, and an undefined list for a failure nobody recorded', () => {
+    const db = memoryDb();
+    const id = jobOf(db, 'partial');
+    row(db, id, 'A', 'partial', [['nas', 'done'], ['backup', 'failed'], ['backup', 'failed', 'proxy']]);
+    row(db, id, 'B', 'failed');
+    row(db, id, 'C', 'failed', [], 'read_error');
+    row(db, id, 'D', 'imported');
+    row(db, id, 'E', 'failed', [], 'support');
+    row(db, id, 'F', 'cancelled');
+    expect(planOf(db, id)).toEqual([['A', ['backup']], ['B', undefined], ['E', undefined]]);
+    expect(retryableCount(db, id, enabled)).toBe(3);
+  });
+});
+
+describe('retryRows in a retry that was cut short (R838)', () => {
+  /** Job 1 landed A at nas and failed it at backup and cloud; its retry (cancelled) has `results` for A, left cancelled. */
+  function cut(results: Array<[string, string, string?]>): { original: number; retry: number } {
+    const original = jobOf(db, 'partial');
+    row(db, original, 'A', 'partial', [['nas', 'done'], ['backup', 'failed'], ['cloud', 'failed']]);
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'A', 'cancelled', results);
+    return { original, retry };
+  }
+  let db: Db;
+  const fresh = (): void => {
+    db = memoryDb();
+  };
+
+  it('owes what the retry planned: both instances when it reached neither', () => {
+    fresh();
+    const { retry } = cut([]);
+    expect(planOf(db, retry)).toEqual([['A', ['backup', 'cloud']]]);
+  });
+
+  it('owes the instance that failed the row in the retry and the one that was cut off, not one that landed it', () => {
+    fresh();
+    expect(planOf(db, cut([['backup', 'failed']]).retry)).toEqual([['A', ['backup', 'cloud']]]);
+    fresh();
+    expect(planOf(db, cut([['backup', 'done']]).retry)).toEqual([['A', ['cloud']]]);
+    fresh();
+    expect(planOf(db, cut([['backup', 'skipped']]).retry)).toEqual([['A', ['cloud']]]);
+  });
+
+  it('counts an instance as having landed a row only when it reported every output of it', () => {
+    fresh();
+    const { retry } = cut([['backup', 'done'], ['backup', 'done', 'proxy'], ['cloud', 'done']]);
+    expect(planOf(db, retry)).toEqual([['A', ['cloud']]]);
+  });
+
+  it('owes nothing, and is not retryable, when the instances it owed are disabled now', () => {
+    fresh();
+    const { retry } = cut([['backup', 'done']]);
+    expect(planOf(db, retry, ['nas', 'backup'])).toEqual([]);
+    expect(retryableCount(db, retry, () => ['nas', 'backup'])).toBe(0);
+  });
+
+  it('leaves an instance that was disabled out of what the row owes', () => {
+    fresh();
+    expect(planOf(db, cut([]).retry, ['nas', 'cloud'])).toEqual([['A', ['cloud']]]);
+  });
+
+  it('does not know a file its parent plan left out: only what failed it in the retry is owed', () => {
+    fresh();
+    const original = jobOf(db, 'partial');
+    row(db, original, 'A', 'partial', [['nas', 'done'], ['backup', 'failed']]);
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'Z', 'cancelled', [['cloud', 'failed']]);
+    row(db, retry, 'Y', 'cancelled');
+    expect(planOf(db, retry)).toEqual([['Z', ['cloud']]]);
+  });
+
+  it('reads a file of a job that failed before any instance ran as owed to every enabled instance, and follows a chain of cut retries', () => {
+    fresh();
+    const original = jobOf(db, 'failed');
+    row(db, original, 'A', 'failed');
+    const first = jobOf(db, 'cancelled', original);
+    row(db, first, 'A', 'cancelled', [['nas', 'done']]);
+    const second = jobOf(db, 'cancelled', first);
+    row(db, second, 'A', 'cancelled', [['backup', 'done']]);
+    // The original owes every enabled instance; the first retry landed nas; the second landed backup: cloud is left.
+    expect(planOf(db, original)).toEqual([['A', undefined]]);
+    expect(planOf(db, first)).toEqual([['A', ['backup', 'cloud']]]);
+    expect(planOf(db, second)).toEqual([['A', ['cloud']]]);
+  });
+
+  it('keeps the rows that ended partial or failed beside the cancelled ones, in row order', () => {
+    fresh();
+    const original = jobOf(db, 'partial');
+    row(db, original, 'A', 'partial', [['backup', 'failed']]);
+    row(db, original, 'B', 'partial', [['backup', 'failed']]);
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'A', 'failed', [['backup', 'failed']]);
+    row(db, retry, 'B', 'cancelled');
+    expect(planOf(db, retry)).toEqual([['A', ['backup']], ['B', ['backup']]]);
+  });
+});

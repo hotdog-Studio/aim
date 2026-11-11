@@ -414,14 +414,22 @@ describe('countRetryableFiles (R141)', () => {
     expect(getJob(db, 1)!.files_retryable).toBe(0);
   });
 
-  it('counts the files a cut retry never reached, cancelled, in a retry job only (R838)', () => {
-    // Job 3 is no retry: its cancelled row stays uncounted. Job 4 retries it and was cut off: its cancelled rows count.
+  it('counts the files a cut retry never reached that still owe an enabled instance, in a retry job only (R838)', () => {
+    const store = (enabled: boolean): void => {
+      const exporters = [{ id: 'nas', type: 'stub', name: 'NAS', order: 0, enabled, config: {} }];
+      db.delete(settings).run();
+      db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+    };
+    store(true);
+    // Job 3 is no retry: its cancelled row stays uncounted. Job 4 retries it and was cut off.
     db.insert(jobFiles).values({ id: 16, job_id: 3, relpath: 'A.ARW', size: 1, status: 'cancelled' }).run();
+    db.insert(exportResults).values({ job_id: 3, file_rowid: 15, exporter_id: 'nas', status: 'failed' }).run();
     expect(countRetryableFiles(db, 3)).toBe(1);
     db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
     db.insert(jobFiles)
       .values([
-        { id: 40, job_id: 4, relpath: 'A.ARW', size: 1, status: 'imported' },
+        // The file job 3 failed at nas, which the cut retry never reached; a file job 3 did not plan; and a read error.
+        { id: 40, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
         { id: 41, job_id: 4, relpath: 'B.ARW', size: 1, status: 'cancelled' },
         { id: 42, job_id: 4, relpath: 'C.ARW', size: 1, status: 'cancelled', reason: 'read_error' },
       ])
@@ -429,6 +437,19 @@ describe('countRetryableFiles (R141)', () => {
     expect(countRetryableFiles(db, 4)).toBe(1);
     expect(getJob(db, 4)!.files_retryable).toBe(1);
     expect(getJob(db, 3)!.retried_as).toBe(4);
+    // Instance nas disabled since: the retry owes nothing to an enabled instance, as the worker's plan says.
+    store(false);
+    expect(countRetryableFiles(db, 4)).toBe(0);
+  });
+
+  it("does not count a cut retry's file an instance landed in the retry already", () => {
+    const exporters = [{ id: 'nas', type: 'stub', name: 'NAS', order: 0, enabled: true, config: {} }];
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+    db.insert(exportResults).values({ job_id: 3, file_rowid: 15, exporter_id: 'nas', status: 'failed' }).run();
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
+    db.insert(jobFiles).values({ id: 40, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' }).run();
+    db.insert(exportResults).values({ job_id: 4, file_rowid: 40, exporter_id: 'nas', status: 'done' }).run();
+    expect(countRetryableFiles(db, 4)).toBe(0);
   });
 
   it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
