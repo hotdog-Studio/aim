@@ -717,7 +717,10 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
 
   it('creates one album when two jobs on one server reach their album step together', async () => {
     state.albumListDelayMs = 40; // both lists are answered before either job has created anything
-    const [first, second] = await Promise.all([taken(2), taken(3)]);
+    // One after the other: both write DSC00001.JPG under the same dir, and a write that truncates it while the other's stat runs gives a size of 0
+    // (the job then refuses the file as grown since the scan, and its album is never made).
+    const first = await taken(2);
+    const second = await taken(3);
 
     await Promise.all([run(first, { album_template: '{import_date}' }), run(second, { album_template: '{import_date}' })]);
 
@@ -741,7 +744,8 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
 
   it('lets two jobs of different albums on one server both create theirs', async () => {
     state.albumListDelayMs = 20;
-    const [first, second] = await Promise.all([taken(1), taken(2)]);
+    const first = await taken(1); // not Promise.all: see the first test of this block
+    const second = await taken(2);
 
     await Promise.all([run(first, { album_template: 'Shoot one' }), run(second, { album_template: 'Shoot two' })]);
 
