@@ -101,7 +101,9 @@ def reportLane(String lane, String compose) {
 
 // A lane that hangs (a stack that never gets healthy, a Cypress spec stuck on a request) must not hold
 // the agent and the loop host for ever: each lane's work gets this long. A timeout is a failure of
-// that lane under catchError, so the other lane still runs; a user's abort still aborts.
+// that lane under catchError, so the other lane still runs. catchError also catches a manual abort during a lane
+// (catchInterruptions defaults to true), so the lane ends FAILURE and the build moves on; how the final result then
+// reads (FAILURE or ABORTED) is unverified.
 def timedLane(Closure body) {
     catchError(buildResult: 'FAILURE', stageResult: 'FAILURE') {
         timeout(time: 60, unit: 'MINUTES') {
@@ -111,20 +113,13 @@ def timedLane(Closure body) {
 }
 
 // The loop host is exclusive: the loop suite and the loop e2e spec both attach loop devices, which a second run on
-// the same Docker host (the push job's loop stage) would trip over. No plugin, so a flock on a fixed file under the
-// Jenkins home: `cmd` runs once the lock is held, waiting at most 20 minutes (inside the lane's 60-minute timeout)
-// for the other run; then the step FAILS with a message instead of hanging. flock missing (util-linux) fails the
-// step at once and says so. The kernel drops the lock when the process ends, so an aborted build leaves none behind.
-// It holds for builds that share this agent's filesystem. Jenkins runs sh with -e, hence the `|| rc=$?`; 75 is the
-// lock wait running out.
+// the same Docker host (the push job's loop stage) would trip over. scripts/with-loop-lock.sh runs `cmd` under an
+// exclusive flock on aim-loop.lock (no plugin; it needs flock from util-linux and says so when it is missing), waits up
+// to 20 minutes for the other run, then fails with exit 213 instead of hanging, and logs the host and the lock file it
+// took. It separates only runs that see the same file, i.e. builds on one agent filesystem. Tested in
+// scripts/with-loop-lock.test.mjs.
 def loopHostLocked(String cmd) {
-    def lockFile = "${env.JENKINS_HOME ?: '/tmp'}/aim-loop.lock"
-    runGated("""command -v flock >/dev/null 2>&1 || { echo 'flock (util-linux) is missing on this agent: cannot take the loop host lock' >&2; exit 2; }
-rc=0
-flock -w 1200 -E 75 '${lockFile}' ${cmd} || rc=\$?
-[ \$rc -ne 75 ] || echo 'the loop host stayed locked by another loop run for 20 minutes: this lane fails instead of waiting longer' >&2
-exit \$rc
-""")
+    runGated("sh scripts/with-loop-lock.sh ${cmd}")
 }
 
 // One build at a time, the nightly trigger and a build discarder (fourteen nights; each build archives

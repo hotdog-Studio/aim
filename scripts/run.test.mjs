@@ -20,7 +20,7 @@ afterEach(async () => {
 describe('run.mjs run()', () => {
   it('settles once when a child reports both an error and an exit (the log file is closed once)', async () => {
     const child = Object.assign(new EventEmitter(), { stdout: null });
-    const { run } = runner(dir, {}, { spawn: () => child });
+    const { run } = runner(dir, {}, { spawn: () => child, log: () => undefined });
     const log = join(dir, 'out.log');
 
     const pending = run('aim-no-such-command', [], { toFile: log });
@@ -33,8 +33,11 @@ describe('run.mjs run()', () => {
   });
 
   it('resolves with code 1 when the command cannot start', async () => {
-    const { run } = runner(dir, process.env);
+    const lines = [];
+    const { run } = runner(dir, process.env, { log: (line) => lines.push(line) });
     assert.equal((await run('aim-no-such-command', [], { toFile: join(dir, 'out.log') })).code, 1);
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].startsWith('aim-no-such-command could not start: '), lines[0]);
   });
 
   it('writes both streams to the file and resolves with the exit code', async () => {

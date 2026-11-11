@@ -107,8 +107,9 @@ const IN_CONTAINER = [
   'mkdir -p "$TMPDIR" /w && cd /w && tar -xf -',
   'corepack enable && corepack prepare --activate',
   'CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile',
-  // In the background, so a signal reaches the traps while the suite runs. The root config passes
-  // with no test files; here a SUITE that has moved must fail the run, not pass having tested nothing.
+  // In the background, so a signal reaches the traps while the suite runs. A SUITE that has moved must
+  // fail the run, not pass having tested nothing: the explicit flag says so even if the root config
+  // ever sets passWithNoTests again.
   `pnpm exec vitest run --project worker ${SUITE} --passWithNoTests=false --reporter=default --reporter=junit --outputFile.junit=${RESULTS}/test-results.xml &`,
   'wait $!',
 ].join('\n');

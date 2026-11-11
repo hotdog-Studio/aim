@@ -12,9 +12,9 @@ import { closeSync, openSync } from 'node:fs';
  * over `baseEnv`. `exitCode` resolves with the code alone. For a caller that pipes one command into
  * another or signals it, `start` hands back the child process itself; `runSync` waits for the command
  * and returns spawnSync's result, its output as text. Both take `stdio` as spawn does. The third argument
- * is for the tests: `{ spawn }` replaces child_process.spawn.
+ * is for the tests: `{ spawn, log }` replace child_process.spawn and console.error.
  */
-export function runner(cwd, baseEnv, { spawn: spawnChild = spawn } = {}) {
+export function runner(cwd, baseEnv, { spawn: spawnChild = spawn, log = console.error } = {}) {
   const start = (command, args, { env = {}, stdio } = {}) =>
     spawnChild(command, args, { cwd, env: { ...baseEnv, ...env }, stdio });
   const runSync = (command, args, { env = {}, stdio } = {}) =>
@@ -35,7 +35,7 @@ export function runner(cwd, baseEnv, { spawn: spawnChild = spawn } = {}) {
         resolve({ code, output: Buffer.concat(chunks).toString().trim() });
       };
       child.on('error', (err) => {
-        console.error(`${command} could not start: ${err.message}`);
+        log(`${command} could not start: ${err.message}`);
         done(1);
       });
       child.on('exit', (code) => done(code ?? 1));
