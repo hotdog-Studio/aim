@@ -265,6 +265,54 @@ describe('the files a cut retry never reached (R838)', () => {
     await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
   });
 
+  it("keeps a member that has a row of its own in the chain to its own instances when a later retry is cut (O10)", () => {
+    const db = memoryDb();
+    // Job 1 failed H at backup and merged M on it; its retry failed H at backup again and M, exported as its own original, at cloud.
+    const { retry: first } = cutMerge(db, []);
+    db.update(jobs).set({ status: 'partial' }).where(eq(jobs.id, first)).run();
+    db.update(jobFiles).set({ status: 'partial' }).where(eq(jobFiles.job_id, first)).run();
+    const [h, m] = db.select({ id: jobFiles.id }).from(jobFiles).where(eq(jobFiles.job_id, first)).orderBy(jobFiles.id).all();
+    db.insert(exportResults).values([
+      { job_id: first, file_rowid: h!.id, exporter_id: 'backup', status: 'failed', error: 'disk full' },
+      { job_id: first, file_rowid: m!.id, exporter_id: 'cloud', status: 'failed', error: 'offline' },
+    ]).run();
+    expect(planRetry(db, first).files.map((f) => [f.relpath, f.instances, f.memberOf])).toEqual([
+      ['H.JPG', ['backup'], undefined],
+      ['M.JPG', ['cloud'], 'H.JPG'],
+    ]);
+    // The second retry was cut before either file: each still owes what the first retry planned for it.
+    const second = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled', retry_of: first }).returning({ id: jobs.id }).get().id;
+    db.insert(jobFiles).values([
+      { job_id: second, relpath: 'H.JPG', size: 5, mtime: 7, status: 'cancelled' },
+      { job_id: second, relpath: 'M.JPG', size: 5, mtime: 7, status: 'cancelled' },
+    ]).run();
+    expect(planRetry(db, second).files.map((f) => [f.relpath, f.instances, f.memberOf])).toEqual([
+      ['H.JPG', ['backup'], undefined],
+      ['M.JPG', ['cloud'], 'H.JPG'],
+    ]);
+  });
+
+  it("plans both of two mirrored rows (a camera's two slots holding one file) for what either was planned for, as the web counts them", () => {
+    const db = memoryDb();
+    const original = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+    for (const instance of ['backup', 'cloud']) {
+      const slot = db.insert(jobFiles).values({ job_id: original, relpath: 'A.JPG', size: 5, mtime: 7, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+      db.insert(exportResults).values({ job_id: original, file_rowid: slot, exporter_id: instance, status: 'failed', error: 'x' }).run();
+    }
+    // The original's plan: one row per slot, each for the instance that failed it.
+    expect(planRetry(db, original).files.map((f) => f.instances)).toEqual([['backup'], ['cloud']]);
+    const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled', retry_of: original }).returning({ id: jobs.id }).get().id;
+    db.insert(jobFiles).values([
+      { job_id: retry, relpath: 'A.JPG', size: 5, mtime: 7, status: 'cancelled' },
+      { job_id: retry, relpath: 'A.JPG', size: 5, mtime: 7, status: 'cancelled' },
+    ]).run();
+    // One key, so neither cut row can be told from the other: both owe both, and none is dropped.
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([
+      ['A.JPG', ['backup', 'cloud']],
+      ['A.JPG', ['backup', 'cloud']],
+    ]);
+  });
+
   it('plans a row the cut reached no instance of for everything its retry planned, nothing having landed it', () => {
     const db = memoryDb();
     const { retry } = halfDone(db, {});

@@ -471,6 +471,31 @@ describe('countRetryableFiles (R141)', () => {
     expect(getJob(db, 4)!.files_retryable).toBe(2);
   });
 
+  it("counts both of a cut retry's two mirrored rows (a camera's two slots holding one file), each owing what either slot was planned for", () => {
+    const exporters = ['nas', 'cloud'].map((id, order) => ({ id, type: 'stub', name: id, order, enabled: true, config: {} }));
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+    // Job 3's two slots hold one file: slot 1 (row 15) failed at nas, slot 2 at cloud. Retry 4 was cut before either.
+    db.insert(jobFiles).values({ id: 16, job_id: 3, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'failed' }).run();
+    db.insert(exportResults)
+      .values([
+        { job_id: 3, file_rowid: 15, exporter_id: 'nas', status: 'failed' },
+        { job_id: 3, file_rowid: 16, exporter_id: 'cloud', status: 'failed' },
+      ])
+      .run();
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
+    db.insert(jobFiles)
+      .values([
+        { id: 40, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
+        { id: 41, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
+      ])
+      .run();
+    expect(countRetryableFiles(db, 4)).toBe(2);
+    // With cloud disabled, each row still owes nas, which slot 1 was planned for: one key cannot tell the rows apart, so neither is dropped.
+    db.delete(settings).run();
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters: [exporters[0]] }) }).run();
+    expect(countRetryableFiles(db, 4)).toBe(2);
+  });
+
   it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
     db.insert(jobFiles)
       .values([

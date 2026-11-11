@@ -90,23 +90,35 @@ function retryOf(db: Db, jobId: number): number | undefined {
   return typeof of === 'number' ? of : undefined;
 }
 
-/** `jobId` and the jobs it retries, back to the first import (a chain that loops back on itself ends where it repeats). */
-function chainOf(db: Db, jobId: number): number[] {
+/**
+ * `jobId` and the jobs it retries, back to the first import. A `retry_of` that loops back to a job already in the chain ends it there
+ * (none is written: a retry names an older job, but a damaged database must not hang a request).
+ */
+export function chainOf(db: Db, jobId: number): number[] {
   const chain = [jobId];
   for (let of = retryOf(db, jobId); of !== undefined && !chain.includes(of); of = retryOf(db, of)) chain.push(of);
   return chain;
 }
 
+/** Adds `ids` to the ids listed under `key`, each once, in a list of its own. */
+function addAll(map: Map<string, string[]>, key: string, ids: string[]): void {
+  const listed = map.get(key) ?? [];
+  for (const id of ids) if (!listed.includes(id)) listed.push(id);
+  map.set(key, listed);
+}
+
 /**
- * What a Retry of `jobId` plans for each file, by `fileKey`, as the worker's `planRetry` lists it: each of its `rows` (`retryRows`)
- * with the instances it is owed to (every enabled one, `now`, when none was recorded), and after a merge's first file the members that
- * merge settled `skipped` / `merged` on it (O10, by `merged_head`) with the first file's instances. A member with a row of its own in the
- * chain is not planned as one (the worker's `planMembers`), and when two rows share the first file's relpath (a camera's two slots) the
- * first takes the members. The retry gives every planned file a row, members included, so a cut retry's member row is known here (N4).
+ * What a Retry of `chain[0]` (`chain` is its `chainOf`) plans for each file, by `fileKey`, as the worker's `planRetry` lists it: each of
+ * its `rows` (`retryRows`) with the instances it is owed to (every enabled one, `now`, when none was recorded), and after a merge's first
+ * file the members that merge settled `skipped` / `merged` on it (O10, by `merged_head`) with the first file's instances. A member with a
+ * row of its own in the chain is not planned as one (the worker's `planMembers`): it keeps its own row's instances. When two rows share
+ * the first file's relpath (a camera's two slots) the first takes the members. The retry gives every planned file a row, members
+ * included, so a cut retry's member row is known here (N4). Two planned files with one key (two slots holding the very same file) are
+ * listed together, owed what either was: their rows in the retry cannot be told apart, and neither may be dropped.
  */
-function plannedByKey(db: Db, jobId: number, rows: RetryRow[], now: string[]): Map<string, string[]> {
-  const planned = new Map(rows.map((p) => [keyOf(p.row), p.instances ?? now]));
-  const chain = chainOf(db, jobId);
+function plannedByKey(db: Db, chain: number[], rows: RetryRow[], now: string[]): Map<string, string[]> {
+  const planned = new Map<string, string[]>();
+  for (const p of rows) addAll(planned, keyOf(p.row), p.instances ?? now);
   const members = db
     .select()
     .from(jobFiles)
@@ -130,7 +142,7 @@ function plannedByKey(db: Db, jobId: number, rows: RetryRow[], now: string[]): M
   for (const member of members) {
     // `merged_head` is not null: the query selects only rows that have one.
     const instances = byHead.get(member.merged_head!);
-    if (instances !== undefined && !own.has(keyOf(member))) planned.set(keyOf(member), instances);
+    if (instances !== undefined && !own.has(keyOf(member))) addAll(planned, keyOf(member), instances);
   }
   return planned;
 }
@@ -144,10 +156,18 @@ function plannedByKey(db: Db, jobId: number, rows: RetryRow[], now: string[]): M
  * instances enabled for the job's card, in run order.
  */
 export function retryRows(db: Db, jobId: number, enabled: () => string[]): RetryRow[] {
-  const parent = retryOf(db, jobId);
+  return rowsAt(db, chainOf(db, jobId), 0, enabled);
+}
+
+/** `retryRows` of `chain[at]`, planning a cut retry from `chain[at + 1]`, so the recursion ends with the chain (a loop included). */
+function rowsAt(db: Db, chain: number[], at: number, enabled: () => string[]): RetryRow[] {
+  const jobId = chain[at]!;
+  const above = chain.slice(at + 1);
+  // The last job of a chain that looped back is a retry too; its cancelled rows are planned from nothing (owed only what failed them).
+  const isRetry = above.length > 0 || retryOf(db, jobId) !== undefined;
   const failed = failedInstances(db, jobId);
   const selectable = and(inArray(jobFiles.status, ['partial', 'failed']), or(isNull(jobFiles.reason), eq(jobFiles.reason, 'support')));
-  const cut = parent === undefined ? undefined : and(eq(jobFiles.status, 'cancelled'), isNull(jobFiles.reason));
+  const cut = isRetry ? and(eq(jobFiles.status, 'cancelled'), isNull(jobFiles.reason)) : undefined;
   const rows = db
     .select()
     .from(jobFiles)
@@ -156,8 +176,7 @@ export function retryRows(db: Db, jobId: number, enabled: () => string[]): Retry
     .all();
   if (!rows.some((r) => r.status === 'cancelled')) return rows.map((row) => ({ row, instances: failed.get(row.id) }));
   const now = enabled();
-  // `parent` is set: only a retry job selects cancelled rows.
-  const planned = plannedByKey(db, parent!, retryRows(db, parent!, enabled), now);
+  const planned = above.length === 0 ? new Map<string, string[]>() : plannedByKey(db, above, rowsAt(db, chain, at + 1, enabled), now);
   const results = resultsByRow(db, jobId);
   return rows.flatMap((row): RetryRow[] => {
     if (row.status !== 'cancelled') return [{ row, instances: failed.get(row.id) }];

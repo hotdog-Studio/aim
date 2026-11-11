@@ -1,7 +1,8 @@
+import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { exportResults, jobFiles, jobs, migrateDb, openDb, volumes } from './db/index.ts';
 import type { Db } from './db/index.ts';
-import { fileKey, retryRows, retryableCount } from './retry.ts';
+import { chainOf, fileKey, retryRows, retryableCount } from './retry.ts';
 
 /** `retryRows`: which files a Retry takes and for which instances, as the worker plans it and the web counts it (R838, R823). */
 
@@ -169,6 +170,35 @@ describe('retryRows in a retry that was cut short (R838)', () => {
     expect(planOf(db, retry)).toEqual([['M.JPG', ['backup']]]);
   });
 
+  it('keeps a member that has a row of its own in the chain to its own instances, not its first file\'s', () => {
+    fresh();
+    // Job 1 failed H at backup and merged M on it; its retry failed H at backup again and M (exported as its own original) at cloud.
+    const original = jobOf(db, 'partial');
+    row(db, original, 'H.JPG', 'partial', [['backup', 'failed']]);
+    db.insert(jobFiles).values({ job_id: original, relpath: 'M.JPG', size: 5, mtime: 7, status: 'skipped', reason: 'merged', merged_head: 'H.JPG' }).run();
+    const first = jobOf(db, 'partial', original);
+    row(db, first, 'H.JPG', 'partial', [['backup', 'failed']]);
+    row(db, first, 'M.JPG', 'partial', [['cloud', 'failed']]);
+    // The second retry was cut before either file.
+    const second = jobOf(db, 'cancelled', first);
+    row(db, second, 'H.JPG', 'cancelled');
+    row(db, second, 'M.JPG', 'cancelled');
+    expect(planOf(db, second)).toEqual([['H.JPG', ['backup']], ['M.JPG', ['cloud']]]);
+  });
+
+  it("owes each of two mirrored rows (a camera's two slots holding one file: one key) what either was planned for", () => {
+    fresh();
+    const original = jobOf(db, 'partial');
+    row(db, original, 'A', 'partial', [['backup', 'failed']]);
+    row(db, original, 'A', 'partial', [['cloud', 'failed']]);
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'A', 'cancelled');
+    row(db, retry, 'A', 'cancelled');
+    // The two rows share their key, so neither can be told from the other: both owe both instances, and neither is dropped.
+    expect(planOf(db, retry)).toEqual([['A', ['backup', 'cloud']], ['A', ['backup', 'cloud']]]);
+    expect(retryableCount(db, retry, enabled)).toBe(2);
+  });
+
   it('keeps the rows that ended partial or failed beside the cancelled ones, in row order', () => {
     fresh();
     const original = jobOf(db, 'partial');
@@ -178,5 +208,31 @@ describe('retryRows in a retry that was cut short (R838)', () => {
     row(db, retry, 'A', 'failed', [['backup', 'failed']]);
     row(db, retry, 'B', 'cancelled');
     expect(planOf(db, retry)).toEqual([['A', ['backup']], ['B', ['backup']]]);
+  });
+});
+
+describe('a retry_of that loops back on itself (none is written: a retry names an older job)', () => {
+  /** Jobs 1 and 2 retry each other, each with a cancelled row, so planning one plans the other's plan. */
+  function cycle(): { a: number; b: number; db: Db } {
+    const db = memoryDb();
+    const a = jobOf(db, 'cancelled');
+    const b = jobOf(db, 'cancelled', a);
+    db.update(jobs).set({ retry_of: b }).where(eq(jobs.id, a)).run();
+    row(db, a, 'A', 'cancelled', [['cloud', 'failed']]);
+    row(db, b, 'A', 'cancelled', [['backup', 'failed']]);
+    db.insert(jobFiles).values({ job_id: b, relpath: 'M', size: 5, mtime: 7, status: 'skipped', reason: 'merged', merged_head: 'A' }).run();
+    return { a, b, db };
+  }
+
+  it('walks the chain once and stops where it repeats', () => {
+    const { a, b, db } = cycle();
+    expect(chainOf(db, a)).toEqual([a, b]);
+    expect(chainOf(db, b)).toEqual([b, a]);
+  });
+
+  it('plans each job of the loop and returns', () => {
+    const { a, b, db } = cycle();
+    expect(planOf(db, a)).toEqual([['A', ['backup', 'cloud']]]);
+    expect(planOf(db, b)).toEqual([['A', ['backup', 'cloud']]]);
   });
 });
