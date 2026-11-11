@@ -11,7 +11,7 @@ import { git } from './git.mjs';
 const SKIPPED_NAMES = new Set(['.git', 'node_modules', '.aim', '.next', 'dist', 'coverage', 'results', '.superpowers', '.scannerwork', '.claude']);
 
 /** Directories skipped by their path from the root (the .gitignore entries that name a place). */
-const SKIPPED_PATHS = new Set(['config', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos', 'test/fixtures/cards']);
+const SKIPPED_PATHS = new Set(['config', 'e2e/camera', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos', 'test/fixtures/cards']);
 
 /** Every file under `root` as a posix path relative to it, sorted, without the ignored directories. */
 export function walkFiles(root) {
@@ -27,7 +27,8 @@ export function walkFiles(root) {
     }
   };
   visit('');
-  return found.toSorted();
+  // Code-unit order, as git ls-files lists paths (not the locale's).
+  return found.toSorted((a, b) => (a < b ? -1 : Number(a > b)));
 }
 
 /** The tracked files of the checkout at `root`, or, with no `.git` there, the files found by walking it. */
