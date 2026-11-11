@@ -195,30 +195,35 @@ describe('the accessibility commands', () => {
 
   describe('the media emulation', () => {
     const REDUCE = '(prefers-reduced-motion: reduce)';
-    /** What the browser says before any emulation, read by the first test: the one the pair below compares with. */
+    /** What the browser says before any emulation, read at the start of the tests below. */
     let ownMotion: boolean | undefined;
 
-    it('emulateReducedMotion turns reduced motion on, and restoreMotion gives the browser its own back', () => {
-      visitSetup();
+    /** Reads the browser's own value, then emulates the opposite one: the change a restore must be seen to undo. */
+    function emulateOpposite(): void {
       cy.window().then((win) => {
         ownMotion = win.matchMedia(REDUCE).matches;
       });
-      cy.emulateReducedMotion();
-      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'emulated').to.equal(true));
+      cy.then(() => cy.emulateReducedMotion(ownMotion ? 'no-preference' : 'reduce'));
+      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'emulated').to.equal(!ownMotion));
+    }
+
+    it('emulateReducedMotion changes the browser’s value, and restoreMotion gives its own back', () => {
+      visitSetup();
+      emulateOpposite();
       cy.restoreMotion();
       cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'restored').to.equal(ownMotion));
     });
 
     // The afterEach in a11y.ts is untested by one test alone: these two are a pair. The first ends with
-    // reduced motion emulated, and the second asks the browser what it has once the afterEach has run.
-    it('(1 of 2) ends with reduced motion emulated', () => {
+    // the opposite of the browser's own value emulated (so the clean-up is seen whichever it is, also on a
+    // machine that asks for less motion), and the second asks the browser what it has once the afterEach has run.
+    it('(1 of 2) ends with the opposite of the browser’s own reduced motion emulated', () => {
       visitSetup();
-      cy.emulateReducedMotion();
-      cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'emulated').to.equal(true));
+      emulateOpposite();
     });
 
     it('(2 of 2) starts on the browser’s own reduced motion: the afterEach cleared the emulation', () => {
-      expect(ownMotion, 'read by the first test of the group').to.be.a('boolean');
+      expect(ownMotion, 'read by the first test of the pair').to.be.a('boolean');
       visitSetup();
       cy.window().should((win) => expect(win.matchMedia(REDUCE).matches, 'after the afterEach').to.equal(ownMotion));
     });

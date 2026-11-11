@@ -93,7 +93,8 @@ def reportLane(String lane, String compose) {
     sh 'mkdir -p results'   // not there yet when the stack never came up for Cypress to write to it
     sh "${compose} logs --no-color > results/nightly-${lane}-stack.log 2>&1 || true"
     sh "${compose} down -v --remove-orphans || true"
-    sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e'
+    // `|| true`: the steps after this one (the listing, the archive, the removal) run whatever happened.
+    sh 'docker run --rm --pull never --entrypoint chown -v "${AIM_E2E_ROOT:-$PWD}/e2e:/e2e" "$APP_IMAGE" -R "$(id -u):$(id -g)" /e2e || true'
     sh "ls -lR e2e/import > results/nightly-${lane}-import.txt 2>&1 || true"
     archiveArtifacts artifacts: "results/nightly-${lane}-*", allowEmptyArchive: true
     sh 'rm -rf e2e results/cypress-e2e apps/web/cypress/screenshots'

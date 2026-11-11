@@ -28,10 +28,10 @@ declare global {
        */
       emulateColorScheme(scheme: ColorScheme): Chainable<void>;
       /**
-       * Emulates `prefers-reduced-motion: reduce` for the rest of the test, as emulateColorScheme
-       * does the scheme (Chromium and Electron only).
+       * Emulates `prefers-reduced-motion: reduce` (or, given, `no-preference`) for the rest of the test, as
+       * emulateColorScheme does the scheme (Chromium and Electron only).
        */
-      emulateReducedMotion(): Chainable<void>;
+      emulateReducedMotion(value?: 'reduce' | 'no-preference'): Chainable<void>;
       /**
        * Gives the browser its own `prefers-reduced-motion` back, for a test that emulated it only to
        * read what moves (the afterEach does the same at the end of every test).
@@ -151,7 +151,7 @@ function emulateFeature(name: string, value: string): void {
 
 Cypress.Commands.add('emulateColorScheme', (scheme) => emulateFeature('prefers-color-scheme', scheme));
 
-Cypress.Commands.add('emulateReducedMotion', () => emulateFeature('prefers-reduced-motion', 'reduce'));
+Cypress.Commands.add('emulateReducedMotion', (value = 'reduce') => emulateFeature('prefers-reduced-motion', value));
 
 Cypress.Commands.add('restoreMotion', () => {
   cy.then(() => {
@@ -196,11 +196,15 @@ function styleOf(el: Element): CSSStyleDeclaration {
 }
 
 /**
- * A colour as the browser computes it that paints nothing: `rgba(r, g, b, 0)`, or the keyword. A
- * `2px solid transparent` outline is the forced-colors idiom, not a ring a person can see.
+ * A colour as the browser computes it that paints nothing: the keyword, `rgba(r, g, b, 0)`, or any colour
+ * function whose alpha after the slash is 0 (`lab(... / 0)`, `oklch(... / 0)`, what a Tailwind `/0` modifier
+ * computes to). A `2px solid transparent` outline is the forced-colors idiom, not a ring a person can see.
+ * The comma form is only `rgba(`: an `rgb(255, 255, 0)` ends in ", 0)" too and is yellow.
  */
 const isTransparent = (color: string): boolean =>
-  color === 'transparent' || (color.startsWith('rgba(') && color.endsWith(', 0)'));
+  color === 'transparent' ||
+  (color.startsWith('rgba(') && color.endsWith(', 0)')) ||
+  color.endsWith('/ 0)');
 
 /**
  * An element's focus ring as computed: its outline (none when it draws nothing, in no style, no

@@ -38,10 +38,15 @@ describe('first run', () => {
   describe('the login rate limit', () => {
     // The lockout is per address and only a reset lifts it (R179): a failure between the fifth wrong
     // password and the test's own reset must not leave every later spec's login at 429. A cookie in the
-    // jar means setupAndLogin got in, so the reset has its session and its CSRF token.
+    // jar means setupAndLogin got in, so the reset has its session and its CSRF token. The test says when
+    // it has reset itself, so a passing run does not reset twice.
+    let lockedOut = false;
+    beforeEach(() => {
+      lockedOut = false;
+    });
     afterEach(() => {
       cy.getCookie('aim_session', { log: false }).then((cookie) => {
-        if (cookie !== null) cy.testHook('reset');
+        if (cookie !== null && lockedOut) cy.testHook('reset');
       });
     });
 
@@ -49,6 +54,9 @@ describe('first run', () => {
       // The session the reset at the end needs: once locked out, no login could get one. /login
       // still shows its form to a signed-in browser.
       cy.setupAndLogin();
+      cy.then(() => {
+        lockedOut = true; // from the first wrong password on
+      });
       cy.intercept('POST', '/api/auth/login').as('login');
       cy.visit('/login');
       cy.get('input[name=username]').type(USERNAME);
@@ -64,6 +72,9 @@ describe('first run', () => {
 
       // The reset forgets every failed login, so the next login (this spec's and the next spec's) gets in.
       cy.testHook('reset');
+      cy.then(() => {
+        lockedOut = false;
+      });
       cy.setupAndLogin();
       cy.visit('/');
       signedIn();
