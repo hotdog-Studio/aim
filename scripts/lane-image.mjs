@@ -3,7 +3,8 @@
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
 // Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests): a bump of any pin or dependency builds a
-// new image, anything else finds the old one, and the three newest tags are kept so the Docker host's disk does not fill.
+// new image, anything else finds the old one, and the three newest tags are kept (older ones go after a week) so the Docker host's disk does not fill. The repo's Dockerfile enters the
+// image only as its version pins (`pinsDockerfile`), so an edit elsewhere in it rebuilds nothing.
 //
 // The pure parts (the Dockerfile, the tag, which tags are stale) are exported for scripts/lane-image.test.mjs; `ensureLaneImage` is the
 // docker side, used by scripts/preflight-lane.mjs (Jenkins' "Run Real-Tool Tests", `corepack pnpm preflight:lane`).
@@ -17,6 +18,8 @@ import { ascmhlVersion, toolSteps } from './lane-tools.mjs';
 export const LANE_REPO = 'aim-lane-test';
 /** How many lane images stay on the Docker host (the newest). */
 export const KEEP_TAGS = 3;
+/** An image outside the newest three is removed only when it is older than this: a build that just found it cached is still starting. */
+export const MIN_AGE_MS = 7 * 24 * 3600 * 1000;
 
 /** The files the image is built from, read from the tree the run tests, relative to the repo root. */
 export const CONTEXT_FILES = [
@@ -56,6 +59,17 @@ export function laneDockerfile(ascmhlPin) {
   ].join('\n');
 }
 
+const PIN_LINES = ['ARG RCLONE_VERSION=', 'ARG DNGLAB_VERSION=', 'ARG DNGLAB_SHA256_', 'ARG RESTIC_VERSION=', 'ARG RESTIC_SHA256_', 'ARG IMMICH_CLI_VERSION='];
+
+/**
+ * The repo Dockerfile reduced to the version pins the install steps read (their `ARG` lines). The lane image is keyed by, and built
+ * from, this excerpt: an edit anywhere else in the Dockerfile (the web build, a comment) is not a reason to rebuild 0.75 GB.
+ */
+export function pinsDockerfile(dockerfile) {
+  const pins = dockerfile.split('\n').filter((line) => PIN_LINES.some((prefix) => line.startsWith(prefix)));
+  return `${pins.join('\n')}\n`;
+}
+
 /** `aim-lane-test:<12 hex>`: a hash of the lane Dockerfile and of every context file's content (a Map of path to text). */
 export function laneTag(dockerfile, files) {
   const hash = createHash('sha256');
@@ -64,20 +78,32 @@ export function laneTag(dockerfile, files) {
   return `${LANE_REPO}:${hash.digest('hex').slice(0, 12)}`;
 }
 
-/** The tags to remove, given `docker image ls` output (one `repo:tag` per line, newest first): all but the newest `keep` lane tags. */
-export function staleTags(listing, keep = KEEP_TAGS) {
-  const tags = listing
+/** Epoch ms of docker's `CreatedAt` ("2026-11-11 13:54:30 +0000 GMT"), or NaN when it reads otherwise. */
+export function createdAtMs(text) {
+  const [day, time, offset] = text.trim().split(' ');
+  if (day === undefined || time === undefined || offset === undefined || offset.length !== 5) return Number.NaN;
+  return Date.parse(`${day}T${time}${offset.slice(0, 3)}:${offset.slice(3)}`);
+}
+
+/**
+ * The tags to remove, given `docker image ls --format '{{.Repository}}:{{.Tag}}<TAB>{{.CreatedAt}}'` (newest first): the lane tags past
+ * the newest `keep` that are also older than `minAgeMs` at `now`. A tag whose date cannot be read is kept.
+ */
+export function staleTags(listing, keep = KEEP_TAGS, now = Date.now(), minAgeMs = MIN_AGE_MS) {
+  return listing
     .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.startsWith(`${LANE_REPO}:`) && !l.endsWith(':<none>'));
-  return tags.slice(keep);
+    .map((l) => l.split('\t'))
+    .filter(([tag]) => tag.trim().startsWith(`${LANE_REPO}:`) && !tag.trim().endsWith(':<none>'))
+    .slice(keep)
+    .filter(([, created = '']) => now - createdAtMs(created) > minAgeMs)
+    .map(([tag]) => tag.trim());
 }
 
 /**
  * Makes sure the lane image for the git tree `tree` (scripts/working-tree.mjs) exists, building it when it does not; resolves with its tag. `runner` is
  * scripts/run.mjs's (`runSync`, `run`). Throws when git, docker or the build fails.
  */
-export async function ensureLaneImage({ runner, tree, log = console.log }) {
+export async function ensureLaneImage({ runner, tree, log = console.log, now = Date.now() }) {
   const { runSync, run } = runner;
   const files = new Map();
   for (const file of CONTEXT_FILES) {
@@ -85,6 +111,7 @@ export async function ensureLaneImage({ runner, tree, log = console.log }) {
     if (shown.status !== 0) throw new Error(`git show ${tree}:${file} failed: ${shown.stderr || shown.error?.message}`);
     files.set(file, shown.stdout);
   }
+  files.set('Dockerfile', pinsDockerfile(files.get('Dockerfile')));
   const pin = ascmhlVersion(files.get('scripts/ascmhl-requirements.txt'));
   if (pin === undefined) throw new Error('scripts/ascmhl-requirements.txt has no `ascmhl==<version>` pin');
   const dockerfile = laneDockerfile(pin);
@@ -95,10 +122,12 @@ export async function ensureLaneImage({ runner, tree, log = console.log }) {
     log(`lane image ${tag} is not here: building it (the tools download once; later runs find it cached)`);
     const ctx = await mkdtemp(path.join(tmpdir(), 'aim-lane-ctx-'));
     try {
-      for (const [file, text] of files) {
-        await mkdir(path.join(ctx, path.dirname(file)), { recursive: true });
-        await writeFile(path.join(ctx, file), text);
-      }
+      await Promise.all(
+        [...files].map(async ([file, text]) => {
+          await mkdir(path.join(ctx, path.dirname(file)), { recursive: true });
+          await writeFile(path.join(ctx, file), text);
+        }),
+      );
       await writeFile(path.join(ctx, 'lane.Dockerfile'), dockerfile);
       const { code } = await run('docker', ['build', '-t', tag, '-f', path.join(ctx, 'lane.Dockerfile'), ctx]);
       if (code !== 0) throw new Error(`docker build of ${tag} failed with exit ${code}`);
@@ -106,9 +135,10 @@ export async function ensureLaneImage({ runner, tree, log = console.log }) {
       await rm(ctx, { recursive: true, force: true });
     }
   }
-  // An image a running container uses cannot be removed, so another build's run on this host is safe from this.
-  const listed = runSync('docker', ['image', 'ls', LANE_REPO, '--format', '{{.Repository}}:{{.Tag}}']);
-  for (const old of staleTags(listed.stdout ?? '').filter((t) => t !== tag)) {
+  // An image a container uses cannot be removed, and one outside the newest three goes only after a week (MIN_AGE_MS), so another
+  // build's run on this host is safe from this.
+  const listed = runSync('docker', ['image', 'ls', LANE_REPO, '--format', '{{.Repository}}:{{.Tag}}\t{{.CreatedAt}}']);
+  for (const old of staleTags(listed.stdout ?? '', KEEP_TAGS, now).filter((t) => t !== tag)) {
     if (runSync('docker', ['image', 'rm', old], { stdio: 'ignore' }).status === 0) log(`removed the old lane image ${old}`);
   }
   return tag;

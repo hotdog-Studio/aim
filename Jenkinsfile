@@ -68,9 +68,12 @@ def runGated(String cmd) {
 }
 
 // Does this branch release? scripts/ci-release.mjs --check decides (exit 0 for main and the current sprint's branch, 3 for any
-// other), the same call the Release stage makes.
+// other), the same call the Release stage makes. Any other exit (2: no VERSION, a crash) is neither answer: it fails the stage.
 def releasingBranch(String version) {
-    return sh(returnStatus: true, script: "VERSION='${version}' node scripts/ci-release.mjs --check") == 0
+    def status = sh(returnStatus: true, script: "VERSION='${version}' node scripts/ci-release.mjs --check")
+    if (status == 0) { return true }
+    if (status == 3) { return false }
+    error "scripts/ci-release.mjs --check failed (exit ${status})"
 }
 
 def stopIfFailed(String what) {
@@ -179,7 +182,7 @@ node {
         // (aim-lane-test:<hash of the lane Dockerfile + lockfile>; the first build downloads the tools, later builds find it) as the
         // unprivileged node user, and FAILS, never skips: scripts/assert-lane-tools.mjs asks every tool for its pinned version before a
         // suite starts, and scripts/junit-skips.mjs --lane fails the run when a suite skipped a case it should have run (R534, D25). The
-        // tree goes in over stdin and the report comes back with docker cp, so no bind mount needs a host path on this DooD agent.
+        // tree goes in over stdin and the report comes back on its stdout (the container runs with --rm), so no bind mount needs a host path on this DooD agent and no stopped container waits for another build's prune.
         // The stage binds no loop device, so it takes no loop lock.
         timeout(time: 60, unit: 'MINUTES') {
             runGated('node scripts/preflight-lane.mjs')
@@ -214,7 +217,7 @@ node {
             // The suite passed, so its report must be there: a missing one fails this step (exit 2) and so the stage.
             def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml').trim()
             if (skippedCases) {
-                def lines = skippedCases.split('\n')
+                def lines = skippedCases.readLines()
                 loopSkipped = "${lines.size()} case(s) skipped by the suite itself, such as ${lines[0]}"
             }
         } else {

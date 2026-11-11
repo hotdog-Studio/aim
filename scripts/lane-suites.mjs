@@ -29,19 +29,19 @@ export const LANE_SUITES = [
 
 /**
  * Test files that call `commandExists(` and are NOT lane suites, with the reason: they test the lookup itself or only stub it.
- * (apps/worker/src/transforms/preview-jpeg.lane.test.ts runs on the owner's own RAW files, which a clean checkout does not have.)
+ * (apps/worker/src/transforms/preview-jpeg.lane.test.ts runs only on the owner's own RAW and 3D files, which a clean checkout does not have, so it is not a lane suite at all.)
  */
 export const NOT_LANE_SUITES = {
   'apps/worker/src/sys.test.ts': 'tests commandExists itself',
 };
 
 /**
- * Cases the lane may skip on purpose: they need the owner's own camera files (test/fixtures/media, never committed) or a machine
- * the lane is not. Each is matched against "<file> <case name>". Anything else skipped in the lane is a red build.
+ * Cases the lane may skip on purpose: they need the owner's own camera files (test/fixtures/media, never committed). Each is matched
+ * against "<file> <case name>" and must match a title in a LANE_SUITES file (lane-suites.test.mjs), so an entry cannot outlive its test.
+ * Anything else skipped in the lane is a red build.
  */
 export const LANE_ALLOWED_SKIPS = [
   /the owner's RAW files/,
-  /the owner's 3D photos/,
   /converts the phone HEIC with its capture time and camera/,
   /converts or passes through the camera HIF, with its capture time when converted/,
 ];

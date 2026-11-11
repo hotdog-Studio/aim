@@ -199,6 +199,12 @@ node {
                 }
             }
             junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            // A case the suite skipped itself (HFS+ without mkfs.hfsplus or a kernel driver, R771) is as much a hole in the lane as a
+            // skipped lane. `|| true`: a failed suite leaves no report, and that lane is already red.
+            def skippedCases = sh(returnStdout: true, script: 'node scripts/junit-skips.mjs results/vitest-loop/test-results.xml || true').trim()
+            if (skippedCases) {
+                unstable("loop lane: ${skippedCases.readLines().size()} case(s) skipped by the suite itself, such as ${skippedCases.readLines()[0]}")
+            }
             withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
                 timedLane {
                     if (stackUp(loopCompose)) {

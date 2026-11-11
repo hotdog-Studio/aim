@@ -116,7 +116,15 @@ export function toolSteps(ascmhlPin) {
  */
 export function probesFor(pins) {
   const has = (text) => (out) => out.includes(text);
-  const pinned = (pin, prefix) => (out) => pin !== undefined && out.startsWith(`${prefix}${pin}`);
+  // A version is the pin and not a longer one (1.75.2 is not 1.75.20 or 1.75.2.1): what follows it is not part of a version number.
+  const versionEnds = (out, at) => at >= out.length || !/[\w.]/.test(out[at]);
+  const pinned = (pin, prefix) => (out) => pin !== undefined && out.startsWith(`${prefix}${pin}`) && versionEnds(out, prefix.length + pin.length);
+  const mentions = (pin) => (out) => {
+    for (let at = out.indexOf(pin); at !== -1; at = out.indexOf(pin, at + 1)) {
+      if ((at === 0 || !/[\w.]/.test(out[at - 1])) && versionEnds(out, at + pin.length)) return true;
+    }
+    return false;
+  };
   const tool = (name, cmd, args, expect) => ({ name, cmd, args, expect });
   return [
     tool('rclone', 'rclone', ['version'], pinned(pins.rclone, 'rclone v')),
@@ -137,7 +145,7 @@ export function probesFor(pins) {
     tool('pano_modify', 'pano_modify', ['-h'], has('pano_modify: change output parameters')),
     // hugin_executor exits 255 for its help (it wants a project): only that it starts is asked.
     tool('hugin_executor', 'hugin_executor', ['--help'], undefined),
-    tool('ascmhl', 'ascmhl', ['--version'], (out) => pins.ascmhl !== undefined && out.includes(pins.ascmhl)),
+    tool('ascmhl', 'ascmhl', ['--version'], (out) => pins.ascmhl !== undefined && mentions(pins.ascmhl)(out)),
     tool('ascmhl-debug', 'ascmhl-debug', ['verify', '--help'], undefined),
   ];
 }

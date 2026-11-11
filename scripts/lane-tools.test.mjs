@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
-import { CONTEXT_FILES, KEEP_TAGS, laneDockerfile, laneTag, staleTags } from './lane-image.mjs';
+import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
 import { ascmhlVersion, dockerfilePin, probesFor, toolSteps } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -97,6 +97,18 @@ describe('assert-lane-tools (R534: a missing tool is a red build, never a skip)'
     assert.match(crashing.find((r) => r.name === 'ffmpeg').problem, /exited 1/);
   });
 
+  it('takes the pinned release and not a longer version that starts with it', () => {
+    const only = (cmd, out) => checkTools(probesFor(PINS), (c) => (c === cmd ? answers(out) : healthy(c))).filter((r) => !r.ok).map((r) => r.name);
+    assert.deepEqual(only('rclone', `rclone v${PINS.rclone}0\n`), ['rclone']);
+    assert.deepEqual(only('rclone', `rclone v${PINS.rclone}.1\n`), ['rclone']);
+    assert.deepEqual(only('rclone', `rclone v${PINS.rclone}`), []);
+    assert.deepEqual(only('restic', `restic ${PINS.restic}0 compiled`), ['restic']);
+    assert.deepEqual(only('dnglab', `dnglab ${PINS.dnglab}1`), ['dnglab']);
+    assert.deepEqual(only('ascmhl', `ascmhl, version ${PINS.ascmhl}.3\n`), ['ascmhl']);
+    assert.deepEqual(only('ascmhl', `ascmhl, version 1${PINS.ascmhl}\n`), ['ascmhl']);
+    assert.deepEqual(only('ascmhl', `ascmhl, version ${PINS.ascmhl}\n`), []);
+  });
+
   it('fails a probe whose pin is not there instead of passing it', () => {
     const noPins = checkTools(probesFor({}), (cmd) => healthy(cmd));
     assert.deepEqual(
@@ -158,12 +170,104 @@ describe('the lane image', () => {
     assert.equal(laneTag(docker, files({ 'README.md': 'unrelated' })), base);
   });
 
-  it('removes all but the newest tags of its own repository, and no other image', () => {
-    const listing = ['aim-lane-test:d', 'aim:latest', 'aim-lane-test:c', 'aim-lane-test:b', 'aim-lane-test:a', 'aim-lane-test:<none>', ''].join('\n');
-    assert.equal(KEEP_TAGS, 3);
-    assert.deepEqual(staleTags(listing), ['aim-lane-test:a']);
-    assert.deepEqual(staleTags(listing, 1), ['aim-lane-test:c', 'aim-lane-test:b', 'aim-lane-test:a']);
-    assert.deepEqual(staleTags('aim:latest\n'), []);
+  describe('removing old images', () => {
+    const NOW = Date.parse('2026-11-20T12:00:00Z');
+    const at = (tag, created) => `${tag}\t${created}`;
+    const OLD = '2026-11-01 10:00:00 +0000 GMT';
+    const FRESH = '2026-11-19 10:00:00 +0000 GMT';
+    const listing = [
+      at('aim-lane-test:d', FRESH),
+      at('aim:latest', OLD),
+      at('aim-lane-test:c', FRESH),
+      at('aim-lane-test:b', OLD),
+      at('aim-lane-test:a', OLD),
+      at('aim-lane-test:<none>', OLD),
+      '',
+    ].join('\n');
+
+    it('removes the old tags past the newest three of its own repository, and no other image', () => {
+      assert.equal(KEEP_TAGS, 3);
+      assert.deepEqual(staleTags(listing, KEEP_TAGS, NOW), ['aim-lane-test:a']);
+      assert.deepEqual(staleTags(listing, 1, NOW), ['aim-lane-test:b', 'aim-lane-test:a']);
+      assert.deepEqual(staleTags('aim:latest\n', KEEP_TAGS, NOW), []);
+    });
+
+    it('keeps an image younger than a week even outside the newest three (a build may have just found it cached), and one whose date it cannot read', () => {
+      const young = [at('aim-lane-test:d', FRESH), at('aim-lane-test:c', FRESH), at('aim-lane-test:b', FRESH), at('aim-lane-test:a', FRESH)].join('\n');
+      assert.deepEqual(staleTags(young, KEEP_TAGS, NOW), []);
+      assert.deepEqual(staleTags(young, KEEP_TAGS, NOW + MIN_AGE_MS), ['aim-lane-test:a']);
+      assert.deepEqual(staleTags(['aim-lane-test:b', 'aim-lane-test:a'].join('\n'), 1, NOW), []);
+      assert.ok(Number.isNaN(createdAtMs('yesterday')));
+      assert.equal(createdAtMs('2026-11-11 13:54:30 +0000 GMT'), Date.parse('2026-11-11T13:54:30Z'));
+    });
+  });
+
+  it('puts only the version pins of the repo Dockerfile into the image, so an edit elsewhere in it rebuilds nothing', () => {
+    const excerpt = pinsDockerfile(dockerfile);
+    assert.ok(excerpt.includes('ARG IMMICH_CLI_VERSION='));
+    assert.ok(excerpt.includes('ARG DNGLAB_SHA256_ARM64='));
+    assert.ok(!excerpt.includes('FROM '));
+    for (const name of ['RCLONE_VERSION', 'DNGLAB_VERSION', 'RESTIC_VERSION', 'IMMICH_CLI_VERSION']) assert.equal(dockerfilePin(excerpt, name), PINS[name.split('_')[0].toLowerCase()]);
+    assert.equal(pinsDockerfile(`${dockerfile}\n# a new comment\nRUN echo hi\n`), excerpt);
+    assert.notEqual(pinsDockerfile(dockerfile.replace('ARG RCLONE_VERSION=', 'ARG RCLONE_VERSION=9')), excerpt);
+  });
+
+  describe('ensureLaneImage with a runner of its own', () => {
+    const ASC = 'ascmhl==1.2 --hash=sha256:00\n';
+    /** git shows a file per path; docker answers what `docker` is told to by `dockerAnswers`. */
+    function fakeRunner(dockerAnswers) {
+      const calls = [];
+      const runSync = (cmd, args) => {
+        calls.push([cmd, ...args]);
+        if (cmd === 'git') return { status: 0, stdout: args[1].endsWith('ascmhl-requirements.txt') ? ASC : `text of ${args[1]}\nARG RCLONE_VERSION=1\n` };
+        return dockerAnswers(args) ?? { status: 0, stdout: '' };
+      };
+      const run = (cmd, args) => {
+        calls.push([cmd, ...args]);
+        return Promise.resolve({ code: dockerAnswers(['build']) ?.code ?? 0, output: '' });
+      };
+      return { calls, runner: { runSync, run } };
+    }
+    const NOW = Date.parse('2026-12-31T00:00:00Z');
+    const dockerCalls = (calls, verb) => calls.filter(([cmd, v]) => cmd === 'docker' && v === verb);
+
+    it('builds nothing when the image for the tree is there, and says which', async () => {
+      const { calls, runner } = fakeRunner(() => undefined);
+      const lines = [];
+      const tag = await ensureLaneImage({ runner, tree: 'TREE', log: (l) => lines.push(l), now: NOW });
+      assert.match(tag, /^aim-lane-test:[0-9a-f]{12}$/);
+      assert.equal(dockerCalls(calls, 'build').length, 0);
+      assert.ok(lines[0].includes('is cached'));
+      assert.ok(calls.some((c) => c[0] === 'git' && c[2] === `TREE:Dockerfile`));
+    });
+
+    it('builds it from a context of the tree files when it is not there, then removes the old images and only those', async () => {
+      const listing = [
+        'aim-lane-test:new\t2026-12-30 00:00:00 +0000 GMT',
+        'aim-lane-test:b\t2026-12-29 00:00:00 +0000 GMT',
+        'aim-lane-test:a\t2026-12-28 00:00:00 +0000 GMT',
+        'aim-lane-test:old\t2026-01-01 00:00:00 +0000 GMT',
+      ].join('\n');
+      const { calls, runner } = fakeRunner((args) => {
+        if (args[0] === 'image' && args[1] === 'inspect') return { status: 1, stdout: '' };
+        if (args[0] === 'image' && args[1] === 'ls') return { status: 0, stdout: listing };
+        return undefined;
+      });
+      const tag = await ensureLaneImage({ runner, tree: 'TREE', log: () => undefined, now: NOW });
+      const [build] = dockerCalls(calls, 'build');
+      assert.deepEqual(build.slice(1, 4), ['build', '-t', tag]);
+      assert.deepEqual(
+        dockerCalls(calls, 'image').filter((c) => c[2] === 'rm').map((c) => c[3]),
+        ['aim-lane-test:old'],
+      );
+    });
+
+    it('fails with the build’s exit code when the build fails, and with git’s message when a file is not in the tree', async () => {
+      const failing = fakeRunner((args) => (args[0] === 'image' && args[1] === 'inspect' ? { status: 1 } : args[0] === 'build' ? { code: 7 } : undefined));
+      await assert.rejects(ensureLaneImage({ runner: failing.runner, tree: 'TREE', log: () => undefined }), /docker build of aim-lane-test:[0-9a-f]+ failed with exit 7/);
+      const runner = { runSync: () => ({ status: 128, stdout: '', stderr: 'fatal: path not in tree' }), run: () => Promise.resolve({ code: 0 }) };
+      await assert.rejects(ensureLaneImage({ runner, tree: 'TREE', log: () => undefined }), /git show TREE:Dockerfile failed: fatal: path not in tree/);
+    });
   });
 
   it('reads the ASC MHL pin like the lane always did', () => {

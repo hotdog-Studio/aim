@@ -64,10 +64,11 @@ export function testCases(xml) {
     let next = openEnd;
     if (!tag.endsWith('/')) {
       const close = xml.indexOf('</testcase>', openEnd);
-      skipped = xml.slice(openEnd, close).includes('<skipped');
+      skipped = xml.slice(openEnd, close === -1 ? xml.length : close).includes('<skipped');
       next = close;
     }
     cases.push({ file: attribute(tag, 'classname'), name: attribute(tag, 'name'), skipped });
+    if (next === -1) break; // a truncated report: the last case has no end, and there is nothing after it
     at = xml.indexOf('<testcase ', next);
   }
   return cases;

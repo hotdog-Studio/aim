@@ -47,6 +47,17 @@ describe('testCases', () => {
   });
 });
 
+describe('a truncated report', () => {
+  it('ends instead of looping, with the cases it has (a testcase with no end, or cut inside its tag)', () => {
+    const cut = '<testcase classname="a.ts" name="one"/>\n<testcase classname="b.ts" name="two"><skipped/>';
+    assert.deepEqual(
+      testCases(cut).map((c) => [c.name, c.skipped]),
+      [['one', false], ['two', true]],
+    );
+    assert.deepEqual(testCases('<testcase classname="a.ts" name="th').map((c) => c.skipped), [false]);
+  });
+});
+
 describe('laneProblems', () => {
   const suites = ['src/a.lane.test.ts', 'src/b.test.ts'];
   const allowed = [/the owner's files/];

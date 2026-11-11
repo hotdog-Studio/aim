@@ -33,9 +33,23 @@ describe('the real-tool lane suites', () => {
     assert.deepEqual(missing, [], 'add these to LANE_SUITES in scripts/lane-suites.mjs (or to NOT_LANE_SUITES with the reason)');
   });
 
-  it('lets only the owner-fixture cases skip, as patterns that match their titles', () => {
+  it('lets only the owner-fixture cases skip, each as a pattern that still matches a title in a lane suite', () => {
     assert.ok(LANE_ALLOWED_SKIPS.every((re) => re instanceof RegExp));
-    assert.ok(LANE_ALLOWED_SKIPS.some((re) => re.test("apps/worker/src/transforms/preview-jpeg.lane.test.ts the owner's RAW files > x")));
+    assert.ok(LANE_ALLOWED_SKIPS.some((re) => re.test("apps/worker/src/transforms/dng.lane.test.ts the owner's RAW files > x")));
     assert.ok(!LANE_ALLOWED_SKIPS.some((re) => re.test('apps/worker/src/exporters/restic.lane.test.ts is the release the Dockerfile pins')));
+    // Titles are written in the source with an escaped apostrophe: the JUnit name has the plain one.
+    const sources = LANE_SUITES.map((suite) => readFileSync(join(ROOT, suite), 'utf8').replaceAll(String.raw`\'`, "'"));
+    for (const re of LANE_ALLOWED_SKIPS) {
+      assert.ok(
+        sources.some((source) => re.test(source)),
+        `no lane suite holds a title for the allowed skip ${re}`,
+      );
+    }
+  });
+
+  it('has no runtime skip in a lane suite, which vitest does not write as a skipped case (a skipIf or runIf is what the lane sees)', () => {
+    const runtimeSkip = /(?:ctx|context|task|t)\.skip\(|\b(?:it|test|describe)\.skip\(/;
+    const found = LANE_SUITES.filter((suite) => runtimeSkip.test(readFileSync(join(ROOT, suite), 'utf8')));
+    assert.deepEqual(found, [], 'a runtime ctx.skip() is invisible to scripts/junit-skips.mjs --lane: use skipIf/runIf');
   });
 });
