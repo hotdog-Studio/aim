@@ -2481,8 +2481,9 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
   camera card while "Only camera folders" is on.
 - A Tascam DR card (DR-05, DR-40) keeps its takes in `MUSIC`, which is not a known camera folder: every phone, USB
   stick and MP3 player has one, and its music library would import under the defaults (`mp3` and `m4a` are default
-  types). Turn "Only camera folders" off for that card, in its rules on the Cards page, and the whole card is read;
-  the same goes for any recorder that writes elsewhere.
+  types). Press **Import ▾** on its Dashboard row (it reads `No camera folders`) to read the whole card once: a manual
+  import of such a card runs with "Only camera folders" off. To have every import read the whole card, turn that rule
+  off for the card in its rules on the Cards page; the same goes for any recorder that writes elsewhere.
 - `wav`, `bwf`, `flac`, `mp3` and `m4a` import by default. A Broadcast Wave is dated from its `bext`
   origination date and time; any other audio file takes its modified time. An m4a carries a zoneless QuickTime date,
   which is UTC: AIM reads it as UTC and shows it in the worker's time zone, as a video's is (ExifTool gives the date no
@@ -2669,8 +2670,12 @@ on; the sections it links to hold the detail: [Pro cameras](#pro-cameras-sidecar
   `error` with the message `APFS is not supported`. Format the drive as exFAT in the recorder or camera, which AIM
   reads everywhere, or copy its files over by another route. AIM never formats a drive.
 - A drive whose root holds none of the [known camera folders](../README.md#first-run) reads `No camera folders`
-  while "Only camera folders" is on. A recorder or SSD that writes its clips to the top level of the drive needs that
-  setting off for it, in its rules on the Cards page.
+  while "Only camera folders" is on. It is left alone: auto-import never starts on it. **Import ▾** on its Dashboard row
+  imports everything on the drive, once: that one manual import runs with "Only camera folders" off (the job log says
+  `Camera-folders rule off for this manual import (D54)`, and the job's **Settings used** shows the rule off), and the
+  card's own rules are not changed. A **Retry** of that job reads the drive as it did. A recorder or SSD that always
+  writes its clips to the top level of the drive needs the setting off for it, in its rules on the Cards page, so its
+  imports start by themselves.
 - AIM admits a drive as a card when `lsblk` reports it with a `usb` transport, as hotplug, or as removable. A
   Thunderbolt or PCIe card reader may report none of the three; the first hardware check below settles what to do about
   that. To see what a reader reports, run `lsblk -o NAME,TRAN,HOTPLUG,RM` on the host with a card in it.

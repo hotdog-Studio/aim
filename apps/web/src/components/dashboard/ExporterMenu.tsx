@@ -9,6 +9,8 @@ export interface ExporterMenuProps {
   /** No argument: every enabled exporter, as the worker would choose. Otherwise the ids to narrow to. */
   onImport(exporters?: string[]): void;
   busy?: boolean;
+  /** The id of text that explains what this Import does (the row of a card without camera folders): the button is described by it. */
+  describedBy?: string;
 }
 
 /**
@@ -17,7 +19,7 @@ export interface ExporterMenuProps {
  * override. Disabled exporters are not offered: the worker never runs them, and an override
  * naming one is ignored. With none enabled, the panel points to Settings instead.
  */
-export function ExporterMenu({ exporters, onImport, busy = false }: Readonly<ExporterMenuProps>): ReactElement {
+export function ExporterMenu({ exporters, onImport, busy = false, describedBy }: Readonly<ExporterMenuProps>): ReactElement {
   const [open, setOpen] = useState(false);
 
   function confirm(ids: string[] | undefined): void {
@@ -28,7 +30,7 @@ export function ExporterMenu({ exporters, onImport, busy = false }: Readonly<Exp
 
   return (
     <div className="flex flex-col items-end gap-1">
-      <Button size="sm" loading={busy} aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Button size="sm" loading={busy} aria-expanded={open} aria-describedby={describedBy} onClick={() => setOpen(!open)}>
         Import ▾
       </Button>
       {/* Each opening starts from the full set. */}

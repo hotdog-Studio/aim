@@ -478,6 +478,15 @@ describe('<Dashboard>', () => {
     cy.wait('@ignore').its('request.body').should('deep.equal', { ignored: true });
   });
 
+  it('imports a "No camera folders" card by hand through the same route as a camera card (D54)', () => {
+    cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 202, body: { job_id: 13 } }).as('import');
+    mountDashboard({ initial: state({ devices: [{ ...card, state: 'not_camera' }] }) });
+    cy.contains('A manual Import imports everything on this card').should('be.visible');
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('button', /^Import$/).click();
+    cy.wait('@import').its('request.body').should('deep.equal', {});
+  });
+
   it('sends an exporter override and shows a refusal inline', () => {
     const photos: ExporterRef = { id: 'photos', type: 'immich', name: 'Immich', enabled: true, order: 1 };
     cy.intercept('POST', '/api/devices/SONY-1/import', { statusCode: 409, body: { error: 'Already importing' } }).as('import');

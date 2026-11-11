@@ -1,13 +1,13 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
-import { exportResults, jobFiles, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import type { Materialized, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import { parseRules, resolveSettings, snapshotSettings } from '@aim/core/rules';
-import type { PluginSchemaLookup, ResolvedSettings } from '@aim/core/rules';
+import type { PluginSchemaLookup, ResolvedSettings, SettingsSnapshot } from '@aim/core/rules';
 import { jobLogger } from './context.ts';
 import { readDates } from './dates.ts';
 import type { FileDates } from './dates.ts';
@@ -85,6 +85,37 @@ async function ruleForStore(resolved: ResolvedSettings, session: SourceSession, 
   return { ...resolved, general: { ...resolved.general, require_dcim: false } };
 }
 
+/** Whether job `jobId` read its card with "Only camera folders" off: its settings snapshot holds the rule it ran with. */
+function ruleWasOff(db: Db, jobId: number): boolean {
+  const snapshot = db.select({ json: jobs.settings_snapshot }).from(jobs).where(eq(jobs.id, jobId)).get()?.json;
+  if (snapshot === null || snapshot === undefined) return false;
+  try {
+    return (JSON.parse(snapshot) as Partial<SettingsSnapshot>).general?.require_dcim === false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * D54 (makes D42 true): a card the Dashboard shows as "No camera folders" is imported by hand as a whole. That one job runs with "Only camera
+ * folders" off, and its settings snapshot and log say so; the card's own rules and every automatic import keep the rule. A Retry reads the card
+ * as the job it retries did: the files it plans are that job's, whatever the rule says now.
+ */
+function cameraRuleFor(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
+  const { job, deps } = st;
+  if (!resolved.general.require_dcim) return resolved;
+  const off = { ...resolved, general: { ...resolved.general, require_dcim: false } };
+  if (job.cameraRuleOff === true) {
+    st.log('info', 'Camera-folders rule off for this manual import (D54)');
+    return off;
+  }
+  if (job.retryOf !== undefined && ruleWasOff(deps.db, job.retryOf)) {
+    st.log('info', `Camera-folders rule off for this retry, as it was for job #${job.retryOf} (D54)`);
+    return off;
+  }
+  return resolved;
+}
+
 async function mountPhase(st: JobState): Promise<MountedCard> {
   const { deps, job } = st;
   deps.devices.jobStarted(job.volumeId, job.id);
@@ -93,7 +124,7 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const volume = deps.db.select().from(volumes).where(eq(volumes.id, job.volumeId)).get();
   if (volume === undefined) throw new Error(`Unknown card ${job.volumeId}`);
   const app = deps.settings.get();
-  const resolved = resolveSettings(app, parseRules(volume.rules));
+  const resolved = cameraRuleFor(st, resolveSettings(app, parseRules(volume.rules)));
   // A retry plans again from its original job, whose rows are the source of truth.
   const retry = job.retryOf === undefined ? undefined : planRetry(deps.db, job.retryOf, app);
   const picked = pickInstances(resolved.exporters, job.exporters, (line) => st.log('warn', line));

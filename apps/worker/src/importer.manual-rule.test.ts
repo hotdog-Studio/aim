@@ -1,0 +1,133 @@
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
+import type { DeviceState, StateSnapshot } from '@aim/core/events';
+import type { ExporterType } from '@aim/core/plugins';
+import type { SettingsSnapshot } from '@aim/core/rules';
+import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
+import { writeTinyJpeg } from '../../../test/helpers/media.ts';
+import { startWorker } from '../test/harness.ts';
+import type { TestWorker } from '../test/harness.ts';
+import { requestRetry } from './retry.ts';
+
+/**
+ * D54 (makes D42 true): a MANUAL Import of a card the Dashboard shows as "No camera folders" scans that one job with "Only camera
+ * folders" off. An automatic import, a camera card and a Retry of an ordinary job keep the rule; a Retry of such an import reads the
+ * card as its original did.
+ */
+
+const D54_LINE = 'Camera-folders rule off for this manual import (D54)';
+
+/** Fails the picture named in `failing.relpath` while it is set, and takes every other file. */
+const failing = { relpath: undefined as string | undefined };
+const flaky: ExporterType = {
+  pluginKind: 'exporter',
+  typeId: 'flaky-d54',
+  displayName: 'flaky-d54',
+  config: z.object({}),
+  create: () => ({
+    validate: async () => [],
+    export: async function* (files) {
+      for (const f of files) {
+        if (f.relpath === failing.relpath) yield { file: f, status: 'failed' as const, error: 'refused' };
+        else yield { file: f, status: 'done' as const, location: `flaky/${f.relpath}` };
+      }
+    },
+  }),
+};
+
+describe('D54: a manual Import of a "No camera folders" card', () => {
+  let worker: TestWorker;
+
+  const stateOf = (s: StateSnapshot, id: string) => s.devices.find((d) => d.id === id);
+  const logOf = (jobId: number): string[] =>
+    worker.db.select({ line: jobLog.line }).from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '');
+  const filesOf = (jobId: number): Record<string, string> =>
+    Object.fromEntries(
+      worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all().map((r) => [r.relpath!, [r.status, r.reason].filter(Boolean).join('/')]),
+    );
+  const snapshotOf = (jobId: number): SettingsSnapshot =>
+    JSON.parse(worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()!.settings_snapshot!) as SettingsSnapshot;
+  const jobsOf = (volumeId: string) => worker.db.select().from(jobs).where(eq(jobs.volume_id, volumeId)).all();
+
+  async function plug(name: string, fixture: string, state: DeviceState): Promise<void> {
+    await copyCard(fixtureCard(fixture), path.join(worker.fakeDir, name), { staged: true });
+    await worker.waitFor((s) => stateOf(s, `fake-${name}`)?.state === state, 15_000);
+  }
+
+  async function importByHand(volumeId: string): Promise<number> {
+    const res = await worker.post(`/devices/${volumeId}/import`, {});
+    expect(res.status, await res.clone().text()).toBe(202);
+    return ((await res.json()) as { job_id: number }).job_id;
+  }
+
+  beforeAll(async () => {
+    worker = await startWorker();
+    worker.plugins.register(flaky);
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: true, ask_on_new_card: true, poll_interval_s: 1, thumbnails: false },
+      exporters: [
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(worker.configDir, 'nas') } },
+        { id: 'flaky', type: 'flaky-d54', name: 'Flaky', order: 1, enabled: true, config: {} },
+      ],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('imports the files on the card, and says so in the job log and the settings snapshot', { timeout: 30_000 }, async () => {
+    await plug('recorder', 'nodcim', 'not_camera');
+    const id = await importByHand('fake-recorder');
+    const job = await worker.finishedJob('fake-recorder');
+    expect(job).toMatchObject({ id, status: 'success', trigger: 'manual', files_total: 1, files_done: 1 });
+    expect(filesOf(id)).toEqual({ 'REC001.MP4': 'imported' });
+    expect(logOf(id)).toContain(D54_LINE);
+    expect(snapshotOf(id).general.require_dcim).toBe(false);
+    // One job only: the card's own rules are not changed.
+    expect(worker.db.select().from(volumes).where(eq(volumes.id, 'fake-recorder')).get()?.rules).toBeNull();
+  });
+
+  it('keeps the rule for an automatic import: the card is left alone and an auto job finds nothing', { timeout: 30_000 }, async () => {
+    await plug('recorder-auto', 'nodcim', 'not_camera');
+    expect(jobsOf('fake-recorder-auto')).toEqual([]);
+    const id = await worker.queue.enqueue('fake-recorder-auto', 'auto', {});
+    await worker.queue.drain();
+    const job = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    expect(job).toMatchObject({ status: 'success', trigger: 'auto', files_total: 0, files_done: 0 });
+    expect(logOf(id)).not.toContain(D54_LINE);
+    expect(snapshotOf(id).general.require_dcim).toBe(true);
+  });
+
+  it('leaves a camera card as it was: a manual Import keeps the rule and says nothing about it', { timeout: 30_000 }, async () => {
+    await plug('camera', 'basic', 'waiting');
+    const id = await importByHand('fake-camera');
+    const job = await worker.finishedJob('fake-camera');
+    expect(job).toMatchObject({ id, status: 'success', trigger: 'manual', files_done: 5 });
+    expect(logOf(id)).not.toContain(D54_LINE);
+    expect(snapshotOf(id).general.require_dcim).toBe(true);
+  });
+
+  it('retries such an import as the original read the card', { timeout: 40_000 }, async () => {
+    await plug('stick', 'nodcim', 'not_camera');
+    await writeTinyJpeg(path.join(worker.fakeDir, 'stick', 'PHOTO2.JPG'), { DateTimeOriginal: '2025:11:09 10:00:02' });
+    await writeFile(path.join(worker.fakeDir, 'stick', 'NOTES.TXT'), 'a note');
+    failing.relpath = 'PHOTO2.JPG';
+    const first = await importByHand('fake-stick');
+    const original = await worker.finishedJob('fake-stick');
+    failing.relpath = undefined;
+    expect(original).toMatchObject({ id: first, status: 'partial' });
+    expect(filesOf(first)).toMatchObject({ 'PHOTO2.JPG': 'partial', 'REC001.MP4': 'imported' });
+
+    const retryId = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, first);
+    await worker.queue.drain();
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get()).toMatchObject({ status: 'success', retry_of: first });
+    expect(filesOf(retryId)).toEqual({ 'PHOTO2.JPG': 'imported' });
+    expect(snapshotOf(retryId).general.require_dcim).toBe(false);
+    expect(logOf(retryId).some((l) => l.includes(`for this retry, as it was for job #${first}`))).toBe(true);
+  });
+});

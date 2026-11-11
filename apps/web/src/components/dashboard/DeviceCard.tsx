@@ -43,7 +43,11 @@ const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
 /** An upload whose browser has sent nothing for a while (R248c). */
 const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
 
-const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error']);
+// `not_camera` too: a manual Import of a card without camera folders imports everything on it, once (D54, makes D42 true).
+const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error', 'not_camera']);
+
+/** What a manual Import does on a card shown as "No camera folders": the card's folders do not matter for it. */
+const NOT_CAMERA_IMPORT = 'A manual Import imports everything on this card, whatever its folders. Auto-import still skips it.';
 
 /** The one source kind the web still names: the browser upload, whose row is the sending browser (R470). */
 const UPLOAD_KIND = 'upload';
@@ -159,6 +163,7 @@ export function DeviceCard({
   const [confirmFor, setConfirmFor] = useState<number>();
   const confirmCancel = confirmFor !== undefined && confirmFor === device.jobId;
   const promptId = useId();
+  const notCameraId = useId();
   const cancelButton = useRef<HTMLButtonElement>(null);
   const noButton = useRef<HTMLButtonElement>(null);
   /** The prompt was open: once it closes, Cancel takes the focus back. */
@@ -190,6 +195,7 @@ export function DeviceCard({
   }
 
   const importing = device.state === 'importing';
+  const notCamera = device.state === 'not_camera';
   // The source says whether there is anything to unplug (its capabilities), not its kind's name (R470).
   const removable = device.capabilities.removable;
   // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
@@ -230,6 +236,7 @@ export function DeviceCard({
             <ExporterMenu
               exporters={exporters}
               busy={busy === 'import'}
+              describedBy={notCamera ? notCameraId : undefined}
               onImport={(ids) => void run('import', () => (ids ? onImport(ids) : onImport()))}
             />
           )}
@@ -297,6 +304,11 @@ export function DeviceCard({
       {importing && job && <Progress job={job} name={name} quiet={quiet} />}
       {!importing && device.newFiles !== undefined && (
         <p>{`${device.newFiles} new ${device.newFiles === 1 ? 'file' : 'files'}`}</p>
+      )}
+      {notCamera && !upload && (
+        <p id={notCameraId} className="text-zinc-600 dark:text-zinc-400">
+          {NOT_CAMERA_IMPORT}
+        </p>
       )}
       {device.warning && <p className="text-amber-700 dark:text-amber-400">{device.warning}</p>}
       {note && <p className="text-zinc-600 dark:text-zinc-400">{note}</p>}

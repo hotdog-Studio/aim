@@ -14,6 +14,8 @@ export interface QueuedJob {
   trigger: 'auto' | 'manual';
   exporters?: string[];
   retryOf?: number;
+  /** A manual Import of a card shown as "No camera folders": its scan runs with "Only camera folders" off for this one job (D54, makes D42 true). */
+  cameraRuleOff?: boolean;
 }
 
 export interface JobQueueDeps {
@@ -136,7 +138,7 @@ export class JobQueue {
   async enqueue(
     volumeId: string,
     trigger: 'auto' | 'manual',
-    opts: { exporters?: string[]; retryOf?: number } = {},
+    opts: { exporters?: string[]; retryOf?: number; cameraRuleOff?: boolean } = {},
   ): Promise<number> {
     if (this.stopped) throw new ConflictError('Worker is stopping');
     if (this.isBusy(volumeId)) throw new ConflictError(JOB_BUSY_MESSAGE);
@@ -155,6 +157,7 @@ export class JobQueue {
     const job: QueuedJob = { id: row.id, volumeId, trigger };
     if (opts.exporters) job.exporters = opts.exporters;
     if (opts.retryOf !== undefined) job.retryOf = opts.retryOf;
+    if (opts.cameraRuleOff === true) job.cameraRuleOff = true;
     this.waiting.push(job);
     const view: JobView = {
       id: job.id,

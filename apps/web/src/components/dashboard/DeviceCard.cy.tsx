@@ -76,7 +76,7 @@ describe('<DeviceCard> states', () => {
   const full = ['Import ▾', 'Unmount', 'Ignore'];
   const cases: Array<{ state: DeviceState; text: string; tone: Tone; buttons: string[]; extra?: Partial<DeviceView> }> = [
     { state: 'detected', text: 'Detected', tone: 'muted', buttons: full },
-    { state: 'not_camera', text: 'No camera folders (DCIM, PRIVATE/M4ROOT, …)', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
+    { state: 'not_camera', text: 'No camera folders (DCIM, PRIVATE/M4ROOT, …)', tone: 'muted', buttons: full },
     { state: 'ignored', text: 'Ignored', tone: 'muted', buttons: ['Unmount', 'Ignore'] },
     { state: 'waiting', text: 'Waiting', tone: 'info', buttons: full },
     { state: 'importing', text: 'Importing', tone: 'info', buttons: ['Cancel'], extra: { jobId: 12 } },
@@ -99,6 +99,51 @@ describe('<DeviceCard> states', () => {
     mountCard({ device: device({ state: 'error' }) });
     badgeShouldBe('Error', 'fail');
     cy.contains('[data-tone]', 'Error').should('be.visible');
+  });
+});
+
+describe('<DeviceCard> a card without camera folders (D54)', () => {
+  const notCamera = (o: Partial<DeviceView> = {}): DeviceView => device({ state: 'not_camera', ...o });
+
+  it('offers Import ▾, named by its text and described by the explanation under it', () => {
+    mountCard({ device: notCamera() });
+    cy.contains('p', 'A manual Import imports everything on this card, whatever its folders.')
+      .should('be.visible')
+      .invoke('attr', 'id')
+      .then((id) => {
+        cy.contains('button', 'Import ▾').should('have.attr', 'aria-describedby', id);
+      });
+    cy.get('button[aria-describedby]').should('have.length', 1);
+  });
+
+  it('says that auto-import still skips it', () => {
+    mountCard({ device: notCamera() });
+    cy.contains('Auto-import still skips it.').should('be.visible');
+  });
+
+  it('sends the same import as a camera card: no override from the plain panel, the narrowed ids when one is unchecked', () => {
+    mountCard({ device: notCamera() });
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('button', /^Import$/).click();
+    cy.get('@import').should('have.been.calledOnceWithExactly');
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('label', 'Immich').find('input').uncheck();
+    cy.contains('button', /^Import$/).click();
+    cy.get('@import').should('have.been.calledTwice').and('have.been.calledWithExactly', ['nas']);
+  });
+
+  it('shows the explanation, and the button description, on no other state', () => {
+    mountCard({ device: device({ state: 'waiting' }) });
+    cy.contains('A manual Import imports everything').should('not.exist');
+    cy.contains('button', 'Import ▾').should('not.have.attr', 'aria-describedby');
+  });
+
+  it('keeps Unmount and Ignore beside it, and shows an error from the worker below', () => {
+    mountCard({ device: notCamera(), onImport: cy.stub().as('import').rejects(new ApiError(409, 'Card is still being detected')) });
+    cy.contains('button', 'Import ▾').click();
+    cy.contains('button', /^Import$/).click();
+    cy.contains('[role=alert]', 'Card is still being detected');
+    buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
   });
 });
 
