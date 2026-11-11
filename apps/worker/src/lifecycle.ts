@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs, notificationLog } from '@aim/core/db';
-import type { Db } from '@aim/core/db';
+import { exportResults, jobFiles, jobs, notificationLog, sidecarCopies } from '@aim/core/db';
+import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir } from './fsutil.ts';
@@ -17,19 +17,42 @@ export const INTERRUPTED = 'interrupted';
 /** The database or a transaction on it. */
 type Queries = Pick<Db, 'select' | 'update'>;
 
+/** The sizes of the sidecars the job placed, each once however many instances placed it (the table's key without the exporter). */
+function sidecarBytesPlaced(db: Queries, jobId: number): number {
+  const rows = db.select().from(sidecarCopies).where(eq(sidecarCopies.job_id, jobId)).all();
+  const once = new Map(rows.map((r) => [JSON.stringify([r.relpath, r.size, r.mtime]), r.size]));
+  return [...once.values()].reduce((sum, size) => sum + size, 0);
+}
+
 /**
  * An interrupted job's files still `pending` never got their results: they end `cancelled`. The
  * counters and capture range are then derived from the rows, which already hold every file the
- * job finished (R23), as the importer's own finish would have (R40).
+ * job finished (R23), as the importer's own finish would have (R40). What the rows do not hold stays, as the finish adds
+ * it (C1-08): the skipped count the scan stored for a drop folder's already-imported files, which have no rows (R285), and
+ * the bytes of the support files that landed and of the sidecars the instances placed (`movedExtraBytes`).
  */
 function settleInterrupted(db: Queries, jobId: number): void {
+  const unlisted = db.select({ skipped: jobs.files_skipped }).from(jobs).where(eq(jobs.id, jobId)).get()?.skipped ?? 0;
   db.update(jobFiles)
     .set({ status: 'cancelled' })
     .where(and(eq(jobFiles.job_id, jobId), eq(jobFiles.status, 'pending')))
     .run();
   const rows = db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
   const results = db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all();
-  db.update(jobs).set(counterColumns(countsFromRows(rows, results), rows)).where(eq(jobs.id, jobId)).run();
+  const counts = countsFromRows(rows, results);
+  counts.skipped += unlisted;
+  counts.bytes += supportBytes(rows, results) + sidecarBytesPlaced(db, jobId);
+  db.update(jobs).set(counterColumns(counts, rows)).where(eq(jobs.id, jobId)).run();
+}
+
+/**
+ * The sizes of the support files that landed, as the finish counts them (`movedExtraBytes`): the inventory row's marker tells a support
+ * file without any run state (M7). It ends `ignored` whether an instance copied it or found it already at the destination, so a copy
+ * is told by a `done` result; a `partial` one landed somewhere too.
+ */
+function supportBytes(rows: JobFileRow[], results: ExportResultRow[]): number {
+  const copied = new Set(results.filter((r) => r.status === 'done').map((r) => r.file_rowid));
+  return rows.filter((r) => r.support === 1 && (r.status === 'partial' || copied.has(r.id))).reduce((sum, r) => sum + (r.size ?? 0), 0);
 }
 
 /**
@@ -64,6 +87,31 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number[] {
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
 export function cleanWorkDirs(configDir: string): Promise<void> {
   return emptyDir(path.join(configDir, 'work'));
+}
+
+/** The marker `failRunning` leaves in the config dir: a job was cut off while it may have had a copy in flight (C1-06). */
+const DIRTY_MARKER = '.dirty-shutdown';
+
+/**
+ * Called when a forced shutdown or a crash fails running jobs: the `.part` copies those jobs had in flight may still be on disk, and
+ * the next start finds no `running` row to tell it so (`failUnfinished` already marked them). Written synchronously, as the process
+ * is about to exit; a failure to write it is not worth stopping the shutdown for.
+ */
+export function markDirtyShutdown(configDir: string): void {
+  try {
+    fs.writeFileSync(path.join(configDir, DIRTY_MARKER), `${new Date().toISOString()}
+`);
+  } catch {
+    // The sweep then runs only for a job a crash left `running`, as before.
+  }
+}
+
+/** Whether the last shutdown of this config dir was forced or a crash (the marker is there). */
+export const hasDirtyShutdown = (configDir: string): boolean => fs.existsSync(path.join(configDir, DIRTY_MARKER));
+
+/** Removes the marker once the start-up sweep has run; none there is fine. */
+export function clearDirtyShutdown(configDir: string): void {
+  fs.rmSync(path.join(configDir, DIRTY_MARKER), { force: true });
 }
 
 /** The file operations the case probe uses; a test replaces them to make each outcome happen. */

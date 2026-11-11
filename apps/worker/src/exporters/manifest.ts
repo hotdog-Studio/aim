@@ -53,6 +53,17 @@ export const ManifestConfigSchema = z.object({
 });
 export type ManifestConfig = z.infer<typeof ManifestConfigSchema>;
 
+/** The roots of the enabled Manifest instances, each once: its `.part` files are swept at the next start after a crash (C3-04). */
+export function manifestRoots(instances: ReadonlyArray<{ type: string; enabled: boolean; config: unknown }>): string[] {
+  const roots = instances
+    .filter((i) => i.enabled && i.type === 'manifest')
+    .flatMap((i) => {
+      const parsed = ManifestConfigSchema.safeParse(i.config);
+      return parsed.success ? [parsed.data.root] : [];
+    });
+  return [...new Set(roots)];
+}
+
 /** The manifest on disk as far as this exporter relies on it: its job and its entries, read by the second export. */
 const StoredFileSchema = z.looseObject({
   relpath: z.string().min(1),

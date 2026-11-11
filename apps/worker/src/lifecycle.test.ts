@@ -3,10 +3,13 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { jobFiles, jobLog, jobs, migrateDb, notificationLog, openDb, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, openDb, sidecarCopies, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import {
   cleanWorkDirs,
+  clearDirtyShutdown,
+  hasDirtyShutdown,
+  markDirtyShutdown,
   sweepAliasFolders,
   detectWorkDirCase,
   failUnfinished,
@@ -91,6 +94,69 @@ describe('failUnfinished and a card-mirror job (M7)', () => {
     failUnfinished(db, 'interrupted', NOW, [jobId]);
 
     expect(db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({ photos: 1, videos: 0, audio: 0, files_failed: 1, bytes_done: 10 });
+  });
+});
+
+describe('failUnfinished and an interrupted drop job (C1-08)', () => {
+  it('keeps the skipped files the scan counted without rows, and the bytes of the support files and sidecars that landed', () => {
+    const db = memoryDb();
+    // The scan stored the folder's 7 already-imported files, which have no rows (R285).
+    const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'running', files_skipped: 7 }).returning({ id: jobs.id }).get().id;
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'A.MP4', status: 'imported', size: 10, taken_at: '2026-10-23T14:30:01' }).run();
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'B.MP4', status: 'skipped', size: 5 }).run();
+    db.insert(jobFiles).values({ job_id: jobId, relpath: 'C.MP4', status: 'pending', size: 8 }).run();
+    // A support file ends `ignored` whether it was copied (a `done` result) or found at the destination (`skipped`).
+    const notes = db.insert(jobFiles).values({ job_id: jobId, relpath: 'NOTES.TXT', status: 'ignored', reason: 'support', size: 20, support: 1 }).returning({ id: jobFiles.id }).get().id;
+    const found = db.insert(jobFiles).values({ job_id: jobId, relpath: 'LAST.TXT', status: 'ignored', reason: 'support', size: 50, support: 1 }).returning({ id: jobFiles.id }).get().id;
+    db.insert(exportResults)
+      .values([
+        { job_id: jobId, file_rowid: notes, exporter_id: 'nas', status: 'done' },
+        { job_id: jobId, file_rowid: found, exporter_id: 'nas', status: 'skipped' },
+      ])
+      .run();
+    // A.XMP went to two instances: its bytes count once.
+    db.insert(sidecarCopies)
+      .values([
+        { volume_id: 'v1', relpath: 'A.XMP', size: 3, mtime: 1, exporter_id: 'nas', job_id: jobId },
+        { volume_id: 'v1', relpath: 'A.XMP', size: 3, mtime: 1, exporter_id: 'backup', job_id: jobId },
+        { volume_id: 'v1', relpath: 'A.WAV', size: 4, mtime: 1, exporter_id: 'nas', job_id: jobId },
+        { volume_id: 'v1', relpath: 'OLD.XMP', size: 100, mtime: 1, exporter_id: 'nas', job_id: jobId + 1 },
+      ])
+      .run();
+
+    failUnfinished(db, 'interrupted', NOW, [jobId]);
+
+    expect(db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({
+      status: 'failed',
+      files_done: 1,
+      files_skipped: 8,
+      bytes_done: 10 + 20 + 3 + 4,
+    });
+  });
+
+  it('settles a job that never scanned with nothing added', () => {
+    const db = memoryDb();
+    const jobId = db.insert(jobs).values({ volume_id: 'v1', status: 'queued' }).returning({ id: jobs.id }).get().id;
+    failUnfinished(db, 'interrupted', NOW, [jobId]);
+    expect(db.select().from(jobs).where(eq(jobs.id, jobId)).get()).toMatchObject({ files_skipped: 0, bytes_done: 0 });
+  });
+});
+
+describe('the dirty-shutdown marker (C1-06)', () => {
+  it('is absent until a forced shutdown marks it, and is gone once cleared', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-dirty-'));
+    try {
+      expect(hasDirtyShutdown(dir)).toBe(false);
+      markDirtyShutdown(dir);
+      expect(hasDirtyShutdown(dir)).toBe(true);
+      clearDirtyShutdown(dir);
+      expect(hasDirtyShutdown(dir)).toBe(false);
+      // Clearing what is not there is fine.
+      clearDirtyShutdown(dir);
+      expect(hasDirtyShutdown(dir)).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

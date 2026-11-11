@@ -11,6 +11,7 @@ import { messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { cancelOutcome } from '../jobs.ts';
 import { sidecarCounter } from './export.ts';
+import { releaseCard } from './release.ts';
 import { countedFiles, indexImported, instanceIdsFor, isSupport, notifyJob, recordInstanceHas, resultsOwed, setPhase, settleFile, updateJob } from './state.ts';
 import type { JobState, PendingFile } from './state.ts';
 
@@ -218,6 +219,8 @@ export async function finishPhase(st: JobState): Promise<JobStatus> {
   // R120: every file has settled, so the outcome is fixed before the after-export step; a cancel
   // or a pulled card while it runs stops it and leaves the job as its files determined.
   await runAfterExport(st);
+  // The finish phase's reads (checksums, thumbnails) are over: only now may a pull of the card stop mattering to the job (C1-07).
+  if (st.card !== undefined) releaseCard(st, st.card, true);
   // The shutdown may have failed the job while the step ran (R224); this read and the write below
   // run with no await between them.
   const endedMeanwhile = storedEnd(st);

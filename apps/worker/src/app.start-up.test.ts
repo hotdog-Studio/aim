@@ -1,10 +1,17 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { settings } from '@aim/core/db';
+import type { Db } from '@aim/core/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrateDb, notificationLog, notifications, openDb } from '@aim/core/db';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { createWorker } from './app.ts';
+import { partPathFor } from './hash.ts';
+import { hasDirtyShutdown, markDirtyShutdown } from './lifecycle.ts';
 import { isWorkDirCaseInsensitive } from './transforms/paths.ts';
 
 /**
@@ -83,4 +90,68 @@ describe('start-up recovery of the work dir', () => {
     expect(isWorkDirCaseInsensitive()).toBe(actual);
     expect(lines.filter((line) => line.includes('case'))).toEqual([]);
   }, 20_000);
+});
+
+describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04)', () => {
+  const MEDIA = { server: 'jellyfin', url: 'http://jellyfin.lan:8096', api_key: 'k', library: 'Home' };
+
+  /** A worker on `configDir` with no sources, started and stopped cleanly; `lines` collects its log. */
+  async function startStop(configDir: string, lines: string[], configure?: (db: Db) => void): Promise<void> {
+    const handle = await createWorker({ configDir, port: 0, log: (line) => lines.push(line), env: { TZ: 'UTC' }, sources: [] });
+    configure?.(handle.db);
+    await handle.stop(1000);
+  }
+
+  it('sweeps the Folder, Media server and Manifest roots when the last shutdown was forced, clears the marker, and sweeps nothing after a clean one', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'aim-crash-'));
+    try {
+      const configDir = path.join(base, 'config');
+      const roots = [path.join(base, 'nas'), path.join(base, 'lib'), path.join(base, 'manifests')];
+      const doc = {
+        version: 1,
+        general: { auto_import: false },
+        exporters: [
+          { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: roots[0] } },
+          { id: 'lib', type: 'media_server', name: 'Lib', order: 1, enabled: true, config: { ...MEDIA, root: roots[1] } },
+          { id: 'man', type: 'manifest', name: 'Man', order: 2, enabled: true, config: { root: roots[2] } },
+        ],
+      };
+      // The first start stores the settings; it ends cleanly, so it leaves no marker.
+      await startStop(configDir, [], (db) => {
+        db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+      });
+      expect(hasDirtyShutdown(configDir)).toBe(false);
+      const leave = async (): Promise<string[]> => {
+        const parts = roots.map((root) => partPathFor(path.join(root, 'sub', 'clip.mp4')));
+        await Promise.all(parts.map(async (part) => {
+          await mkdir(path.dirname(part), { recursive: true });
+          await writeFile(part, 'half');
+        }));
+        return parts;
+      };
+      const remaining = async (): Promise<number> => (await Promise.all(roots.map((root) => readdir(path.join(root, 'sub'))))).flat().length;
+
+      // No running job at the last stop and no marker: R131's rule, nothing is walked.
+      await leave();
+      const quiet: string[] = [];
+      await startStop(configDir, quiet);
+      expect(await remaining()).toBe(3);
+      expect(quiet.filter((line) => line.includes('stale partial copy'))).toEqual([]);
+
+      // A forced shutdown or a crash marked the data dir: the next start sweeps, whatever its jobs table says.
+      markDirtyShutdown(configDir);
+      const lines: string[] = [];
+      await startStop(configDir, lines);
+      expect(await remaining()).toBe(0);
+      expect(lines.filter((line) => line.startsWith('Removed a stale partial copy'))).toHaveLength(3);
+      expect(hasDirtyShutdown(configDir)).toBe(false);
+
+      // The marker was spent: a leftover now stays until another forced end.
+      await leave();
+      await startStop(configDir, []);
+      expect(await remaining()).toBe(3);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

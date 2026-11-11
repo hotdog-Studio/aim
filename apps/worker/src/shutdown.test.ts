@@ -23,7 +23,7 @@ import type { FolderConfigSchema } from './exporters/folder.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { CancelToken } from './jobs.ts';
-import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
+import { INTERRUPTED, failUnfinished, hasDirtyShutdown } from './lifecycle.ts';
 import { UploadSource } from './sources/upload.ts';
 
 const DCIM = path.join('DCIM', '100MSDCF');
@@ -155,6 +155,8 @@ describe('stop() with a job running', () => {
       db.sqlite.close();
     }
     expect(existsSync(path.join(configDir, 'work', String(jobId)))).toBe(false);
+    // The job ended at a file boundary inside the grace: no copy was cut off, so nothing marks the shutdown (C1-06).
+    expect(hasDirtyShutdown(configDir)).toBe(false);
   }, 60_000);
 });
 
@@ -233,6 +235,8 @@ describe('stop() with a job that outlives the grace', () => {
     // return, and the case's own bound ends it). No wall-clock figure: it would only measure the box.
     expect(terminal.map((v) => v.status)).toEqual(['failed']);
     const rowAtStop = readJob(configDir, jobId);
+    // failRunning cut a job off mid-copy: the next start sweeps the partial copies it may have left (C1-06).
+    expect(hasDirtyShutdown(configDir)).toBe(true);
     // The run, released, has ended too: the queue holds nothing.
     await worker.queue.drain();
 

@@ -11,6 +11,7 @@ import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { hasAfterImport } from '../sources/after-import.ts';
+import { releaseCard } from './release.ts';
 import {
   cardName,
   landed,
@@ -172,36 +173,13 @@ export async function exportPhase(st: JobState, card: MountedCard): Promise<void
  */
 async function runInOrder(st: JobState, card: MountedCard, prepared: Prepared[]): Promise<void> {
   let recheck = false;
-  let released = false;
   for (const next of prepared) {
     if (st.token.cancelled) return;
     // In turn by design, so S9382 (await in a loop) is waived: one that ran may have filled a disk the next shares.
     await runInstance(st, card, next, recheck); // NOSONAR
     recheck ||= typeof next.ready !== 'string';
-    released ||= releaseCard(st, card);
+    releaseCard(st, card);
   }
-}
-
-/** Whether `file` is `root` or lies below it. */
-function isUnder(root: string, file: string): boolean {
-  const rel = path.relative(root, file);
-  return !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
-}
-
-/**
- * Tells the device manager that the job reads nothing more from the mounted card (R6): every file
- * not settled yet, and each file derived from it, is read from outside the card's root (a local
- * copy an earlier instance made). Pulling the card then lets the job finish. A camera (no root)
- * is released once its downloads end instead. True when released.
- */
-function releaseCard(st: JobState, card: MountedCard): boolean {
-  const { root } = card.session;
-  if (root === undefined) return false;
-  const readsCard = (p: PendingFile): boolean =>
-    [p.media, ...(p.outputs ?? [])].some((f) => f !== undefined && isUnder(root, f.path));
-  if (st.pending.some((p) => p.final === undefined && readsCard(p))) return false;
-  st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
-  return true;
 }
 
 /**

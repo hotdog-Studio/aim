@@ -38,6 +38,8 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
 export type FolderConfig = z.infer<typeof FolderConfigSchema>;
 
 const FOLDER_TYPE = 'folder';
+/** The Media server type copies through the Folder exporter's code, into roots of the same three fields (`media-server.ts`). */
+const MEDIA_SERVER_TYPE = 'media_server';
 const MANIFEST = '.aim-manifest.xxh128';
 /** Where the name starts on a manifest line: 32 hex digits and two spaces. */
 const MANIFEST_NAME_AT = 34;
@@ -111,10 +113,13 @@ export function rootFieldProblems(cfg: Pick<FolderConfig, 'root' | 'videos_root'
   return fields.flatMap(([field, value]) => (value !== undefined && insideConfigDir(value) ? [{ path: field, message: CONFIG_DIR_REFUSED }] : []));
 }
 
-/** The roots (videos and audio roots included) of the enabled folder instances, each once; a config that does not parse has none. */
+/**
+ * The roots (videos and audio roots included) of the enabled Folder and Media server instances, each once: both write `.part` files
+ * there, which the start-up sweep removes after a crash (C3-04). A config that does not parse as a Folder config has none.
+ */
 export function folderRoots(instances: ExporterInstance[]): string[] {
   const roots = instances
-    .filter((i) => i.enabled && i.type === FOLDER_TYPE)
+    .filter((i) => i.enabled && (i.type === FOLDER_TYPE || i.type === MEDIA_SERVER_TYPE))
     .flatMap((i) => {
       const parsed = FolderConfigSchema.safeParse(i.config);
       return parsed.success ? rootsOf(parsed.data) : [];

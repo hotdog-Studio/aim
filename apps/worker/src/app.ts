@@ -18,7 +18,7 @@ import { endExiftool } from './dates.ts';
 import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
 import { storedDropStates } from './drop-state.ts';
 import { messageOf } from './errors.ts';
-import { folderRoots } from './exporters/folder.ts';
+import { partSweepRoots } from './exporters/sweep-roots.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
@@ -29,7 +29,10 @@ import type { QueuedJob } from './jobs.ts';
 import {
   INTERRUPTED,
   cleanWorkDirs,
+  clearDirtyShutdown,
   detectWorkDirCase,
+  hasDirtyShutdown,
+  markDirtyShutdown,
   sweepAliasFolders,
   failUnfinished,
   markInterruptedJobs,
@@ -216,10 +219,12 @@ async function recover(
   report: (message: string) => void,
 ): Promise<number[]> {
   const interrupted = markInterruptedJobs(db);
-  if (interrupted.length > 0) {
-    log(`${interrupted.length} interrupted jobs marked failed`);
-    // Only a job that was running can have had a copy in flight (R131).
-    await sweepPartFiles(folderRoots(app.exporters), log);
+  if (interrupted.length > 0) log(`${interrupted.length} interrupted jobs marked failed`);
+  // Only a job that was running can have had a copy in flight (R131): one found running now, or one a forced shutdown or a crash
+  // already marked failed before this start, which left the dirty marker (C1-06). The marker is cleared once the sweep has run.
+  if (interrupted.length > 0 || hasDirtyShutdown(configDir)) {
+    await sweepPartFiles(partSweepRoots(app.exporters), log);
+    clearDirtyShutdown(configDir);
   }
   await cleanWorkDirs(configDir);
   await detectWorkDirCase(configDir, log);
@@ -554,6 +559,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         const now = new Date();
         const views = queue.running();
         const ids = failUnfinished(db, message, now, views.map((v) => v.id));
+        // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06).
+        if (ids.length > 0) markDirtyShutdown(configDir);
         // These runs may still end late: the queue forgets them, so failRunning's frame is their
         // one terminal event and its job.problem their one notification (R209).
         queue.abandon(ids);
