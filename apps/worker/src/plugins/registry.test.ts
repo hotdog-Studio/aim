@@ -324,7 +324,7 @@ describe('loadDropIns', () => {
     await loadDropIns(dir, reg);
     expect(reg.exporters.get('good-drop-in')?.displayName).toBe('Good drop-in');
     expect(reg.describe().find((d) => d.typeId === 'good-drop-in')?.builtin).toBe(false);
-    expect([...reg.transformers.keys()]).toEqual(['flaky-transform', 'proxy-transform']);
+    expect([...reg.transformers.keys()]).toEqual(['flaky-transform', 'proxy-transform', 'slow-transform']);
     expect([...reg.sources.keys()]).toEqual(['dir-source']);
     expect(reg.sources.get('dir-source')?.capabilities).toEqual({ mounts: false, camera: false, cameraFolders: false, removable: false });
     expect(reg.errors).toHaveLength(2);

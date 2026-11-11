@@ -13,6 +13,7 @@ import { resetWorkerClientForTests } from '../../../server/worker-client.ts';
 import * as loginRoute from '../auth/login/route.ts';
 import * as plugRoute from './plug/route.ts';
 import * as resetRoute from './reset/route.ts';
+import * as seedRoute from './seed/route.ts';
 import * as unplugRoute from './unplug/route.ts';
 
 let stub: StubWorker | undefined;
@@ -47,10 +48,13 @@ function post(route: RouteHandler, o: CallOpts = {}): Promise<Response> {
   return route(new Request('http://localhost/api/test/x', init), { params: Promise.resolve({}) });
 }
 
+const SEED_BODY = { at: '2026-03-01T12:00:00.000Z', step_min: 5, jobs: [{ volume: 'v1', count: 2, status: 'partial' }], notifications: [{ count: 3 }] };
+
 const HOOKS = [
   { name: 'POST /api/test/plug', route: plugRoute.POST, worker: 'POST /test/plug', body: { name: 'basic' } },
   { name: 'POST /api/test/unplug', route: unplugRoute.POST, worker: 'POST /test/unplug', body: { name: 'basic' } },
   { name: 'POST /api/test/reset', route: resetRoute.POST, worker: 'POST /test/reset', body: undefined },
+  { name: 'POST /api/test/seed', route: seedRoute.POST, worker: 'POST /test/seed', body: SEED_BODY },
 ];
 
 beforeEach(async () => {
@@ -79,7 +83,7 @@ afterEach(async () => {
 
 describe('test-hook routes (AIM_TEST_HOOKS, R153)', () => {
   it('run on the nodejs runtime', () => {
-    expect([plugRoute, unplugRoute, resetRoute].map((r) => r.runtime)).toEqual(['nodejs', 'nodejs', 'nodejs']);
+    expect([plugRoute, unplugRoute, resetRoute, seedRoute].map((r) => r.runtime)).toEqual(['nodejs', 'nodejs', 'nodejs', 'nodejs']);
   });
 
   it.each(HOOKS)('$name answers 404 unless AIM_TEST_HOOKS is 1, and never calls the worker', async ({ route, worker, body }) => {
@@ -147,6 +151,27 @@ describe('test-hook routes (AIM_TEST_HOOKS, R153)', () => {
     const unplugged = await post(unplugRoute.POST, { body: { name: 'gone' } });
     expect(unplugged.status).toBe(404);
     expect(await unplugged.json()).toEqual({ error: 'Card "gone" is not plugged in' });
+  });
+});
+
+describe('POST /api/test/seed (SH-07)', () => {
+  it('forwards the whole body and relays the 200 of the worker with its ids', async () => {
+    vi.stubEnv('AIM_TEST_HOOKS', '1');
+    const written = { jobs: { count: 2, first_id: 1, last_id: 2 }, notifications: { count: 3, first_id: 1, last_id: 3 } };
+    const s = await startStub({ 'POST /test/seed': () => ({ status: 200, body: written }) });
+    const res = await post(seedRoute.POST, { body: SEED_BODY });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual(written);
+    expect(s.calls).toEqual([{ method: 'POST', path: '/test/seed', body: SEED_BODY }]);
+  });
+
+  it('relays the 400 of the worker with its field paths', async () => {
+    vi.stubEnv('AIM_TEST_HOOKS', '1');
+    const errors = [{ path: 'jobs.0.status', message: 'Invalid option' }];
+    await startStub({ 'POST /test/seed': () => ({ status: 400, body: { errors } }) });
+    const res = await post(seedRoute.POST, { body: { at: 'x' } });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ errors });
   });
 });
 

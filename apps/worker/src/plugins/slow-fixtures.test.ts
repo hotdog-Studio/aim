@@ -1,0 +1,205 @@
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { eq } from 'drizzle-orm';
+import { jobs, settings } from '@aim/core/db';
+import type { ExporterType, FileResult, MediaFile, TransformerType } from '@aim/core/plugins';
+import { describeExporter } from '../../test/contract/describeExporter.ts';
+import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
+import { describeTransformer } from '../../test/contract/describeTransformer.ts';
+import type { TransformerFixture } from '../../test/contract/describeTransformer.ts';
+import { makeTestContext } from '../../test/helpers/context.ts';
+import { startWorker } from '../../test/harness.ts';
+import type { TestWorker } from '../../test/harness.ts';
+import { loadDropIns } from './load.ts';
+import { PluginRegistry } from './registry.ts';
+
+// The two drop-ins that hold a transient phase (Task 178, SH-07): `slow-transform` holds `transforming`, `slow-upload-exporter`
+// (no local copy) holds `uploading`. slow-exporter.test.ts covers `copying`.
+const PLUGINS = fileURLToPath(new URL('../../test/fixtures/plugins', import.meta.url));
+const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
+
+async function loaded(): Promise<PluginRegistry> {
+  const reg = new PluginRegistry();
+  await loadDropIns(PLUGINS, reg);
+  return reg;
+}
+
+async function slowTransform(): Promise<TransformerType> {
+  const type = (await loaded()).transformers.get('slow-transform');
+  if (type === undefined) throw new Error('slow-transform.mjs did not load as a drop-in transformer');
+  return type;
+}
+
+async function slowUpload(): Promise<ExporterType> {
+  const type = (await loaded()).exporters.get('slow-upload-exporter');
+  if (type === undefined) throw new Error('slow-upload-exporter.mjs did not load as a drop-in exporter');
+  return type;
+}
+
+/** Three photo files in a temp card, readable until a test breaks one. */
+async function cardFiles(): Promise<{ card: string; files: MediaFile[] }> {
+  const card = await mkdtemp(path.join(tmpdir(), 'aim-slow-fixture-card-'));
+  const files: MediaFile[] = await Promise.all(
+    NAMES.map(async (name, i) => {
+      const relpath = `DCIM/100MSDCF/${name}`;
+      const file = path.join(card, ...relpath.split('/'));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, Buffer.alloc(100 + i, i));
+      return { path: file, relpath, size: (await stat(file)).size, mtime: 0, kind: 'photo', fileRowId: i + 1 };
+    }),
+  );
+  return { card, files };
+}
+
+async function transformFixture(delayMs: number): Promise<TransformerFixture> {
+  const { card, files } = await cardFiles();
+  const ctx = makeTestContext();
+  return {
+    type: await slowTransform(),
+    config: { delay_ms: delayMs },
+    files,
+    ctx,
+    teardown: async () => {
+      await Promise.all([rm(card, { recursive: true, force: true }), ctx.cleanup()]);
+    },
+    breakFile: (f) => rm(f.path, { force: true }),
+  };
+}
+
+async function uploadFixture(delayMs: number): Promise<ExporterFixture> {
+  const { card, files } = await cardFiles();
+  const ctx = makeTestContext();
+  return {
+    type: await slowUpload(),
+    config: { delay_ms: delayMs },
+    files,
+    ctx,
+    teardown: async () => {
+      await Promise.all([rm(card, { recursive: true, force: true }), ctx.cleanup()]);
+    },
+    breakFile: (f) => rm(f.path, { force: true }),
+  };
+}
+
+describeTransformer('slow-transform (the demo drop-in fixture)', () => transformFixture(5));
+describeExporter('slow-upload-exporter (the demo drop-in fixture)', () => uploadFixture(5));
+
+describe('the slow-transform drop-in', () => {
+  it('waits delay_ms before each file and yields it, then a copy as the "slow" variant in the work dir', async () => {
+    const fixture = await transformFixture(60);
+    try {
+      const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
+      const started = Date.now();
+      const out: Array<Partial<MediaFile>> = [];
+      for await (const f of transformer.transform(fixture.files, fixture.ctx)) out.push(f as Partial<MediaFile>);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(3 * 60 - 20);
+      const derived = out.filter((f) => f.variant === 'slow');
+      expect(out).toHaveLength(6);
+      expect(derived.map((f) => [f.relpath, path.basename(String(f.path))])).toEqual(NAMES.map((n) => [`DCIM/100MSDCF/${n}`, n.replace('.JPG', '.slow.JPG')]));
+      expect((await readFile(String(derived[0]!.path))).length).toBe(100);
+    } finally {
+      await fixture.teardown();
+    }
+  });
+
+  it('ends its wait as soon as the job is cancelled, and yields nothing', async () => {
+    const fixture = await transformFixture(10_000);
+    try {
+      const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
+      const started = Date.now();
+      setTimeout(() => fixture.ctx.cancel(), 50);
+      const out: unknown[] = [];
+      for await (const f of transformer.transform(fixture.files, fixture.ctx)) out.push(f);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(out).toEqual([]);
+    } finally {
+      await fixture.teardown();
+    }
+  });
+
+  it('holds a minute by default', async () => {
+    expect((await slowTransform()).config.parse({})).toEqual({ delay_ms: 60_000 });
+  });
+});
+
+describe('the slow-upload-exporter drop-in', () => {
+  it('declares no local copy, waits delay_ms before each file and reports it done at a slow-upload:// address', async () => {
+    const fixture = await uploadFixture(60);
+    try {
+      expect((fixture.type as ExporterType).producesLocalCopy).toBeUndefined();
+      const exporter = fixture.type.create('up1', fixture.type.config.parse(fixture.config));
+      const started = Date.now();
+      const results: FileResult[] = [];
+      for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(3 * 60 - 20);
+      expect(results.map((r) => [r.status, r.location])).toEqual(NAMES.map((n) => ['done', `slow-upload://up1/original/DCIM/100MSDCF/${n}`]));
+    } finally {
+      await fixture.teardown();
+    }
+  });
+
+  it('ends its wait as soon as the job is cancelled, and reports nothing', async () => {
+    const fixture = await uploadFixture(10_000);
+    try {
+      const exporter = fixture.type.create('up1', fixture.type.config.parse(fixture.config));
+      const started = Date.now();
+      setTimeout(() => fixture.ctx.cancel(), 50);
+      const results: FileResult[] = [];
+      for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(results).toEqual([]);
+    } finally {
+      await fixture.teardown();
+    }
+  });
+});
+
+// A real job through the worker: the phase the fixture holds is the phase the snapshot shows until the job is cancelled.
+describe('a job held at a transient phase by the drop-ins', { timeout: 30_000 }, () => {
+  let worker: TestWorker;
+
+  beforeEach(async () => {
+    worker = await startWorker({ fixtureCards: ['basic'], env: { AIM_TEST_HOOKS: '1' } });
+    const reg = await loaded();
+    worker.plugins.register(reg.transformers.get('slow-transform')!);
+    worker.plugins.register(reg.exporters.get('slow-upload-exporter')!);
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'fake-basic' && d.state === 'waiting'), 15_000);
+  }, 60_000);
+  afterEach(async () => {
+    await worker?.stop();
+  });
+
+  function useSettings(extra: { transforms: unknown[] }): void {
+    const doc = {
+      version: 1,
+      general: { auto_import: false, thumbnails: false },
+      exporters: [{ id: 'up', type: 'slow-upload-exporter', name: 'Up', enabled: true, order: 0, config: { delay_ms: 60_000 } }],
+      ...extra,
+    };
+    worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
+    worker.settings.reload();
+  }
+
+  async function holds(phase: string): Promise<void> {
+    const id = await worker.queue.enqueue('fake-basic', 'manual', {});
+    const snapshot = await worker.waitFor((s) => s.jobs.some((j) => j.id === id && j.phase === phase), 15_000);
+    expect(snapshot.jobs.find((j) => j.id === id)).toMatchObject({ status: 'running', phase });
+    await worker.queue.cancel(id);
+    await worker.queue.drain();
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ status: 'cancelled' });
+  }
+
+  it('holds "uploading" with the exporter that keeps no local copy', async () => {
+    useSettings({ transforms: [] });
+    await holds('uploading');
+  });
+
+  it('holds "transforming" with the slow transform', async () => {
+    useSettings({
+      transforms: [{ id: 'slow', type: 'slow-transform', name: 'Slow', enabled: true, order: 0, config: { delay_ms: 60_000 } }],
+    });
+    await holds('transforming');
+  });
+});

@@ -15,6 +15,7 @@ import {
   notifications,
   sessions,
   settings,
+  sidecarCopies,
   users,
   volumes,
 } from '@aim/core/db';
@@ -22,6 +23,7 @@ import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
+import { parseSeedBody, seedHistory } from './test-seed.ts';
 import { workRootOf } from './work-dir.ts';
 import type { JobQueue } from './jobs.ts';
 import type { SettingsStore } from './settings-store.ts';
@@ -35,8 +37,12 @@ import type { DropSource } from './sources/drop.ts';
  *                               row and re-seeds settings from env, then forgets the drop cards
  *                               and walks the drop folder before its poll, so every card goes and
  *                               a drop folder still present is admitted again as a new card
- *                               (R305, R311); empties thumbs/ and work/
- * Each answers 204 once the device poll has seen the change.
+ *                               (R305, R311); empties thumbs/ and work/. It works without
+ *                               AIM_FAKE_DEVICES (the fake folder is emptied only when set, SH-05).
+ *   POST /test/seed { at, ... } writes finished jobs (with files, results and log), volumes and
+ *                               notifications at fixed times counted back from `at`; answers 200
+ *                               with the ids it wrote (SH-07, D35; test-seed.ts)
+ * The others answer 204 once the device poll has seen the change.
  */
 export interface TestHookDeps {
   db: Db;
@@ -90,6 +96,7 @@ const TABLES: SQLiteTable[] = [
   jobs,
   importedFiles,
   importedFileExporters,
+  sidecarCopies,
   notificationLog,
   notifications,
   sessions,
@@ -148,12 +155,12 @@ async function unplugCard(deps: TestHookDeps, name: string): Promise<void> {
 /** Back to a first start: no jobs, no cards, no rows, settings seeded from env, no thumbs or work dirs. */
 async function resetWorker(deps: TestHookDeps): Promise<void> {
   const { db, devices, queue } = deps;
-  const fake = folderOf(deps.env, 'AIM_FAKE_DEVICES');
   const ids = [...queue.queued(), ...queue.running().map((j) => j.id)];
   // A job may end between the listing and its cancel; that one needs nothing more.
   await Promise.all(ids.map((id) => queue.cancel(id, RESET).catch(() => undefined)));
   await queue.drain();
-  await emptyDir(fake);
+  // Plug and unplug need the fake folder; a stack with the stored sources and no fake devices has none to empty (SH-05).
+  if (deps.env.AIM_FAKE_DEVICES) await emptyDir(deps.env.AIM_FAKE_DEVICES);
   // The rows and the settings go before the poll (R311): the drop folder is not emptied here (the e2e
   // runner empties it before the hook, R291; production mounts it read-only by default and the e2e stack has mounted it read-write
   // since Task 137), so a folder still in it comes back as a first start sees it, a new card with a row under the seeded
@@ -190,4 +197,6 @@ export function registerTestHooks(app: FastifyInstance, deps: TestHookDeps): voi
     await resetWorker(deps);
     return reply.code(204).send();
   });
+
+  app.post('/test/seed', async (request) => seedHistory(deps.db, parseSeedBody(request.body)));
 }
