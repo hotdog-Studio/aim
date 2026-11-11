@@ -44,4 +44,39 @@ describe('upload', () => {
     cy.get('@panel').contains('button', 'Start upload').should('be.disabled');
     cy.get('@panel').contains('Nothing new to upload').should('be.visible');
   });
+
+  // SC-09: the upload goes on sending while the user moves between pages. The engine lives in the app layout, so a client-side
+  // navigation (no reload) keeps it; the status line under the top bar follows to the other page.
+  it('SC-09: keeps sending across a client-side navigation to Jobs: the status line reads Uploading there, and the job finishes while on Jobs', () => {
+    const pages = exportRoot('14-upload-pages');
+    cy.holdUpload();
+    cy.addFolderExporter('nas', `${pages.stack}/nas`);
+    cy.visit('/');
+
+    cy.contains('button', 'Upload photos…').click();
+    cy.contains('h2', 'Upload photos').closest('section').as('panel');
+    cy.uploadFiles(BASIC_PICK);
+    cy.get('@panel').contains('p', /^5 new · 0 already imported · /).should('be.visible');
+    cy.get('@panel').contains('button', 'Start upload').should('be.enabled').click();
+    cy.contains('li span', /^Upload$/).closest('li').should('be.visible');
+    cy.contains('a', /^Uploading · 0\/5 · /).should('be.visible');
+
+    // A mark on this window: a full page load would lose it, a client-side navigation keeps it.
+    cy.window().then((win) => {
+      (win as unknown as { __aimSameDocument: boolean }).__aimSameDocument = true;
+    });
+    cy.contains('header nav a', 'Jobs').click();
+    cy.location('pathname').should('eq', '/jobs');
+    cy.window().should((win) => {
+      expect((win as unknown as { __aimSameDocument?: boolean }).__aimSameDocument).to.eq(true);
+    });
+    // The upload is still receiving, and says so on the other page too.
+    cy.contains('a', /^Uploading · 0\/5 · /).should('be.visible');
+
+    cy.releaseUpload();
+    cy.waitForJob().should('include', { status: 'success', files_done: 5, files_ignored: 2 });
+    cy.location('pathname').should('eq', '/jobs');
+    cy.contains('a', /^Uploading/).should('not.exist');
+    cy.task('readTree', `${pages.repo}/nas`).should('deep.equal', BASIC_DATED);
+  });
 });
