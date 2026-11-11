@@ -511,23 +511,82 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(await left('ow-first')).toEqual(['ow-first/REC001.MP4']);
       expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
     });
+
+    /** The Folder and `flaky` as a Retry's settings; `ow` goes to `root` under `collision`. */
+    const settingsAt = (root: string, collision: string) => [folder('ow', root, { collision }), instance('shaky', 'flaky', 1)];
+
+    it('R868: keeps the file after a Retry when the instance was switched from overwrite to suffix after a later job replaced the destination', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'ow-switched-root');
+      const first = await partial('ow-sw-first', root);
+      await partial('ow-sw-second', root);
+      // The rule in force at the replace is gone from the settings: the destination is looked at all the same.
+      configure(settingsAt(root, 'suffix'));
+      expect((await worker.send('POST', `/jobs/${first.job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(first.id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      expect(await left('ow-sw-first')).toEqual(['ow-sw-first/REC001.MP4']);
+      expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
+    });
+
+    it('R868: keeps the file when ANOTHER instance on the same root replaced it, though the instance that landed it never overwrites', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'ow-two-root');
+      const both = [folder('plain', root, { collision: 'suffix' }), folder('replacing', root, { collision: 'overwrite' }, 1), instance('shaky', 'flaky', 2)];
+      configure(both);
+      down = true;
+      let first: { id: string; job: JobRow };
+      try {
+        // The first card goes to `plain` and `shaky`; `shaky` refuses, so its job is partial and the original stays.
+        first = await imported('ow-two-first', undefined, { exporters: ['plain', 'shaky'] });
+      } finally {
+        down = false;
+      }
+      expect(first.job.status).toBe('partial');
+      // The second card goes to `replacing` alone and overwrites the first card's file at the same path.
+      const second = await imported('ow-two-second', undefined, { exporters: ['replacing'] });
+      expect(second.job.status).toBe('success');
+      const day = path.join(root, '2026', '2026-10-23');
+      expect(await tree(day)).toEqual(['REC001.MP4']);
+      expect((await readFile(path.join(day, 'REC001.MP4'))).length).toBe((await stat(path.join(dropDir, 'ow-two-first', 'REC001.MP4'))).size + 1);
+      expect((await worker.send('POST', `/jobs/${first.job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(first.id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      expect(await left('ow-two-first')).toEqual(['ow-two-first/REC001.MP4']);
+      expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
+    });
+
+    it('D49: keeps the file after a Retry when the instance now goes to another root, though the copy at the old root is intact', { timeout: 60_000 }, async () => {
+      const [a, b] = [path.join(worker.configDir, 'rc-a-root'), path.join(worker.configDir, 'rc-b-root')];
+      const first = await partial('rc-first', a);
+      expect(await tree(a)).toEqual(['2026/2026-10-23/REC001.MP4']);
+      configure(settingsAt(b, 'suffix'));
+      expect((await worker.send('POST', `/jobs/${first.job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(first.id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      expect(await left('rc-first')).toEqual(['rc-first/REC001.MP4']);
+      expect(stepLine(retried.id)).toContain('1 kept (not at every destination)');
+    });
   });
 
   describe('a Retry after the drop file changed never takes the changed file on the old proof (R799)', () => {
-    it('fails the file as missing from the card and leaves it, with its new bytes, in the drop folder', { timeout: 60_000 }, async () => {
+    it.each([
+      ['grew and has a newer time', true],
+      ['has the same size and a newer time', false],
+    ])('fails the file as missing from the card and leaves it, with its new bytes, in the drop folder when it %s', { timeout: 60_000 }, async (_what, grows) => {
+      const name = grows ? 'changed-after' : 'changed-same-size';
       configure([folder('nas', nas), instance('shaky', 'flaky', 1)]);
       down = true;
       let id: string;
       let job: JobRow;
       try {
-        ({ id, job } = await imported('changed-after'));
+        ({ id, job } = await imported(name));
       } finally {
         down = false;
       }
       expect(job.status).toBe('partial');
-      const clip = path.join(dropDir, 'changed-after', 'REC001.MP4');
-      // The camera sends the reused name again: other bytes, another time.
-      await appendFile(clip, Buffer.from('a longer take'));
+      const clip = path.join(dropDir, name, 'REC001.MP4');
+      // The camera sends the reused name again: other bytes, another time (the same size too, for the second case: the time alone says it changed).
+      if (grows) await appendFile(clip, Buffer.from('a longer take'));
+      else await writeFile(clip, Buffer.alloc((await stat(clip)).size, 0x42));
       await utimes(clip, new Date(NEWCOMER_AT.getTime() + 60_000), new Date(NEWCOMER_AT.getTime() + 60_000));
       const grown = await readFile(clip);
       expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
@@ -539,7 +598,7 @@ describe('an earlier job’s proof is looked at again where a later job may have
       expect(await readFile(clip)).toEqual(grown);
       expect(stepLine(retried.id)).toBeUndefined();
       // The changed card is a new revision that the folder would import on its own; take it away so no later case meets that job.
-      await rm(path.join(dropDir, 'changed-after'), { recursive: true, force: true });
+      await rm(path.join(dropDir, name), { recursive: true, force: true });
       await walk();
     });
   });

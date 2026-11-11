@@ -2229,6 +2229,9 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       // The name stays, with what was written; the file is failed, so the step never takes it.
       expect(await text(src)).toBe('RAW BYTES');
       expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
+      // The name the job linked is its own and goes: no later edit of the drop file may reach a destination, and a Retry lands a verified copy (R872).
+      expect(existsSync(dated('DSC04512.ARW'))).toBe(false);
+      expect(await readdir(dated())).toEqual([]);
     });
 
     it('keeps the name and fails the file when only the time changed (the same inode touched)', async () => {
@@ -2240,6 +2243,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(result).toMatchObject({ status: 'failed' });
       expect(result?.error).toMatch(/changed in the drop folder/);
       expect(existsSync(src)).toBe(true);
+      expect(existsSync(dated('DSC04512.ARW'))).toBe(false);
     });
 
     it('still removes the name of an unchanged file', async () => {
@@ -2284,7 +2288,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(existsSync(file.sourcePath!)).toBe(false);
       expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
       expect(await text(xmp.path)).toBe('<XMP/>');
-      expect(await readdir(dated())).toEqual(['DSC04512.ARW', 'DSC04512.xmp']);
+      expect((await readdir(dated())).toSorted((a, b) => a.localeCompare(b))).toEqual(['DSC04512.ARW', 'DSC04512.xmp']);
     });
 
     it('keeps the sidecar names, and gives their destinations files of their own, when another file holds the clip’s name by then', async () => {
@@ -2567,18 +2571,27 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
         }) as never);
       }
 
-      it.each([
-        ['has the size and mtime the job read', 0, false],
-        ['has another mtime', 60_000, true],
-      ])('removes the name only when it %s', async (_what, shiftMs, kept) => {
+      it('removes the name when it has the size and mtime the job read', async () => {
         devices(false);
         const file = await dropFile(ARW, 'raw bytes');
         const src = file.path;
         const dest = dated('DSC04512.ARW');
-        noInodes(src, dest, shiftMs);
+        noInodes(src, dest, 0);
         const [result] = await runExport({}, [file], dropCtx('move'));
         expect(result).toMatchObject({ status: 'done', location: dest });
-        expect(existsSync(src)).toBe(kept);
+        expect(existsSync(src)).toBe(false);
+      });
+
+      it('keeps the name AND fails the file when its mtime moved: with no inode nothing says it is not the rewritten file (R873)', async () => {
+        devices(false);
+        const file = await dropFile(ARW, 'raw bytes');
+        const src = file.path;
+        const dest = dated('DSC04512.ARW');
+        noInodes(src, dest, 60_000);
+        const [result] = await runExport({}, [file], dropCtx('move'));
+        expect(result).toMatchObject({ status: 'failed', location: dest });
+        expect(result?.error).toMatch(/^DSC04512.ARW changed in the drop folder while it was being exported/);
+        expect(existsSync(src)).toBe(true);
       });
     });
 
