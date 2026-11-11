@@ -7,16 +7,21 @@
 // (`docs/superpowers/plans/rulings-register.md`, headings `### R<n> — <area> — <STATUS>`) has no entry for it, or the entry's status
 // is SUPERSEDED or LOST: cite the ruling that replaced it, or write the missing entry. A line that cites a superseded ruling beside
 // its replacement ("R703, which amends R699") is fine. `corepack pnpm test:scripts` runs it through `check-rulings.test.mjs`.
+//
+// Reads the tracked sources (a directory walk with the same exclusions where there is no `.git`, as in `preflight:linux`'s archive tree).
+// Docs are not read: the spec and the plan are area D's. A quoted camera model on a line that names `camera` or `model` (Canon's
+// 'R5') is not a ruling.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { git } from './git.mjs';
+import { listFiles } from './list-files.mjs';
 
 export const REGISTER = 'docs/superpowers/plans/rulings-register.md';
 
 /** Tracked files that count as "code or tests": sources, scripts, pipeline and container files. The register, the plan and other docs are not. */
-const SOURCE = /(?:\.(?:ts|tsx|js|mjs|cjs|sh|ya?ml)|(?:^|\/)(?:Jenkinsfile[^/]*|Dockerfile[^/]*))$/;
+const EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.cjs', '.sh', '.yml', '.yaml'];
+const SOURCE = { test: (file) => EXTENSIONS.some((e) => file.endsWith(e)) || /(?:^|\/)(?:Jenkinsfile|Dockerfile)/.test(file) };
 const SKIPPED = /^(?:docs\/|test\/fixtures\/|\.superpowers\/|pnpm-lock\.yaml$)/;
 
 // `R12` as a word (R3D, HDR2 and R2_BUCKET are other tokens). There is no R0.
@@ -24,6 +29,7 @@ const CITE = /(?<!\w)R([1-9]\d{0,3})(?!\w)/g;
 // Not rulings: Canon's "EOS R5" and the camera string 'R5', which the transform and PTP tests use as a model name.
 const MODEL_BEFORE = 'EOS ';
 const QUOTES = new Set(['"', "'", '`']);
+const NAMES_A_MODEL = /\b(?:camera|model)\b/i;
 
 /** The register's entries: Map<number, status> from the `### R<n> — <area> — <STATUS…>` headings. */
 export function parseRegister(text) {
@@ -55,7 +61,7 @@ export function citations(text) {
     for (const m of content.matchAll(CITE)) {
       const before = content.slice(0, m.index);
       const after = content[m.index + m[0].length];
-      if (before.endsWith(MODEL_BEFORE) || (QUOTES.has(content[m.index - 1] ?? '') && content[m.index - 1] === after)) continue;
+      if (before.endsWith(MODEL_BEFORE) || (QUOTES.has(content[m.index - 1] ?? '') && content[m.index - 1] === after && NAMES_A_MODEL.test(content))) continue;
       found.push({ line: i + 1, n: Number(m[1]), content });
     }
   }
@@ -83,9 +89,8 @@ export function check(entries, files) {
 /** Reads the register and the tracked sources of the checkout at `root`. */
 export function load(root) {
   const entries = parseRegister(readFileSync(path.join(root, REGISTER), 'utf8').replaceAll('\r\n', '\n'));
-  const tracked = git(root, ['ls-files', '-z'])
-    .split('\0')
-    .filter((f) => f !== '' && SOURCE.test(f) && !SKIPPED.test(f) && !f.startsWith('scripts/check-rulings'));
+  const tracked = listFiles(root)
+    .filter((f) => SOURCE.test(f) && !SKIPPED.test(f) && !f.startsWith('scripts/check-rulings'));
   const files = tracked.map((file) => ({ file, text: readFileSync(path.join(root, file), 'utf8') }));
   return { entries, files };
 }

@@ -1,0 +1,37 @@
+// list-files.mjs — the files of a checkout, as the repo's check scripts (check-rulings, check-state-fetches) read them.
+//
+// In a git checkout (a `.git` at the root) it is `git ls-files`: exactly the tracked files. Anywhere else, such as the `git archive` tree
+// `preflight:linux` runs `test:scripts` in, or a release tarball, it walks the directory and leaves out what .gitignore keeps out of a
+// checkout (node_modules, build output, generated cards and results), so the two give the same files for a clean tree.
+import { existsSync, readdirSync } from 'node:fs';
+import path from 'node:path';
+import { git } from './git.mjs';
+
+/** Directory names skipped at any depth (the .gitignore entries that are bare names, plus `.git` itself). */
+const SKIPPED_NAMES = new Set(['.git', 'node_modules', '.aim', '.next', 'dist', 'coverage', 'results', '.superpowers', '.scannerwork', '.claude']);
+
+/** Directories skipped by their path from the root (the .gitignore entries that name a place). */
+const SKIPPED_PATHS = new Set(['config', 'e2e/config', 'e2e/drop', 'e2e/fake', 'e2e/import', 'apps/web/cypress/screenshots', 'apps/web/cypress/videos', 'test/fixtures/cards']);
+
+/** Every file under `root` as a posix path relative to it, sorted, without the ignored directories. */
+export function walkFiles(root) {
+  const found = [];
+  const visit = (relDir) => {
+    for (const entry of readdirSync(path.join(root, relDir), { withFileTypes: true })) {
+      const rel = relDir === '' ? entry.name : `${relDir}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!SKIPPED_NAMES.has(entry.name) && !SKIPPED_PATHS.has(rel)) visit(rel);
+      } else if (entry.isFile()) {
+        found.push(rel);
+      }
+    }
+  };
+  visit('');
+  return found.toSorted();
+}
+
+/** The tracked files of the checkout at `root`, or, with no `.git` there, the files found by walking it. */
+export function listFiles(root) {
+  if (!existsSync(path.join(root, '.git'))) return walkFiles(root);
+  return git(root, ['ls-files', '-z']).split('\0').filter(Boolean);
+}

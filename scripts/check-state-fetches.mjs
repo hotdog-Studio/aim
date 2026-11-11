@@ -6,11 +6,15 @@
 // for 1. `holdStateFetches()` (apps/web/cypress/support/fake-event-source.ts) waits for each case's fetches to be answered. A spec
 // "counts" when it intercepts `/api/state` under an alias and reads that alias's `.all` (`cy.get('@state.all')`). `corepack pnpm
 // test:scripts` runs this through `check-state-fetches.test.mjs`.
+//
+// Limits: the check is per file, so a spec with two `describe`s of which one holds passes; a `holdStateFetches()` in a comment counts;
+// an alias created in a shared support helper is not seen. Without a `.git` (the archive tree of `preflight:linux`) the specs are found
+// by walking the directory.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { git } from './git.mjs';
+import { listFiles } from './list-files.mjs';
 
 const STATE_URL = /['"`]\/api\/state['"`]/g;
 const ALIAS = /\.as\(\s*['"]([\w-]+)['"]\s*\)/;
@@ -40,9 +44,8 @@ export const offenders = (files) => files.filter(({ text }) => countsStateFetche
 
 /** The tracked `*.cy.tsx` component specs of the checkout at `root`. */
 export function loadSpecs(root) {
-  return git(root, ['ls-files', '-z', '--', '*.cy.tsx'])
-    .split('\0')
-    .filter(Boolean)
+  return listFiles(root)
+    .filter((file) => file.endsWith('.cy.tsx'))
     .map((file) => ({ file, text: readFileSync(path.join(root, file), 'utf8') }));
 }
 
