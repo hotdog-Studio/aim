@@ -13,6 +13,7 @@ const sonarRules = {
   'sonarjs/no-nested-template-literals': 'error', // S4624
   'sonarjs/no-misleading-array-reverse': 'error', // S4043
   'sonarjs/no-os-command-from-path': 'error', // S4036
+  'sonarjs/os-command': 'error', // S4721 (a shell string)
   'sonarjs/no-redundant-optional': 'error', // S4782
   'sonarjs/slow-regex': 'error', // S5852
   'sonarjs/super-linear-regex': 'error', // S8786

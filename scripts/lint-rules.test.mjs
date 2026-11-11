@@ -48,6 +48,7 @@ const SONAR_RULES = [
   ['S4624', 'sonarjs/no-nested-template-literals', 'export const f = (a: string, b: string) => `${a}${b ? `/${b}` : \'\'}`;\n', 'export const f = (a: string, b: string) => [a, b].filter(Boolean).join(\'/\');\n'],
   ['S4043', 'sonarjs/no-misleading-array-reverse', 'export const f = (a: number[]) => { const b = a.reverse(); return [a, b]; };\n', 'export const f = (a: number[]) => a.toReversed();\n'],
   ['S4036', 'sonarjs/no-os-command-from-path', "import { execFileSync } from 'node:child_process';\nexport const f = () => execFileSync('git', ['status']);\n", "import { execFileSync } from 'node:child_process';\nexport const f = () => execFileSync('/usr/bin/git', ['status']);\n"],
+  ['S4721', 'sonarjs/os-command', "import { exec } from 'node:child_process';\nexport const f = (dir: string) => exec('ls ' + dir);\n", "import { execFile } from 'node:child_process';\nexport const f = (dir: string) => execFile('/bin/ls', [dir]);\n"],
   ['S4782', 'sonarjs/no-redundant-optional', 'export interface A { x?: string | undefined }\n', 'export interface A { x?: string }\n'],
   ['S5852', 'sonarjs/super-linear-regex', 'export const trim = (s: string) => s.replace(/^-+|-+$/g, \'\');\n', 'export const trim = (s: string) => s.trim();\n'],
   ['S7747', 'unicorn/no-useless-spread', 'export const f = (s: Set<number>) => { let n = 0; for (const x of [...s]) n += x; return n; };\n', 'export const f = (s: Set<number>) => { let n = 0; for (const x of s) n += x; return n; };\n'],
