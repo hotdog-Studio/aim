@@ -118,6 +118,7 @@ runs as an anonymous user, which suits a home network only. To have a login, eit
 so the first visit opens `/setup`, which creates it (a username and a password of 8 characters or
 more), or set `AIM_USERNAME` to a name and uncomment `AIM_PASSWORD` in the compose file. That user is
 created, or its password reset, at every start, and `/setup` stays closed. A password changed in Settings for that user lasts until the next restart.
+The password is changed, and every session ended, under Settings → Account and storage; see [Account and storage](docs/operations.md#account-and-storage).
 
 Nothing is imported until a destination is set up:
 
@@ -125,7 +126,8 @@ Nothing is imported until a destination is set up:
    default) and press Save.
 2. Plug in a card. The dashboard shows it importing, with live progress, then `Safe to remove`.
 3. `/jobs` lists every import with its counts and per-destination results. `/cards` lists every card
-   AIM has seen, with its nickname and any rules of its own.
+   AIM has seen, with its nickname and any rules of its own (which destinations, which transforms, a folder template, a clock
+   offset and more; see [A card's rules](docs/operations.md#a-cards-rules)).
 
 By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
 unmounted when its import ends. Settings changes these under Import behaviour. A Tascam DR recorder keeps its
@@ -138,13 +140,29 @@ Gotify, Apprise or a webhook) are added under Notifications. Without one, finish
 system errors still appear on the Notifications page, as a toast, on the bell's count and as a red
 dot on the browser tab's icon; the same section chooses which events the page keeps.
 
+## Ways in
+
+Every way in ends in the same kind of job, with the same destinations, history and notifications.
+
+- **A card in a reader.** AIM mounts it read-only and imports the files under its camera folders (above).
+- **A camera or a phone** over USB in PTP/MTP mode, or a network camera (PTP/IP); see [Cameras in PTP/MTP mode](#cameras-in-ptpmtp-mode).
+- **A drop folder.** Syncthing, an SMB share, rsync, a script or an FTP-push camera fills a folder; each folder in it is a card,
+  imported in place once it has stopped changing. See [Drop folder](docs/operations.md#drop-folder).
+- **A server or a cloud folder** (SFTP, FTP, SMB, WebDAV, a HyperDeck, a camera-upload folder) through an rclone remote; see
+  [rclone remote as a source](docs/operations.md#rclone-remote-as-a-source).
+- **A browser upload.** "Upload photos…" on the Dashboard takes photos, videos, audio and `.xmp` sidecars, or a whole folder, from any
+  browser, a phone's included, by choosing them or dragging them in. The browser hashes each file, AIM checks them against that
+  browser's history, and only the new ones are sent, in chunks, so a lost connection resumes where it stopped. Each browser is a
+  card of its own, with a nickname, rules and history. A kept folder and the screen wake lock need HTTPS (see
+  [Reverse proxy](#reverse-proxy)). See [Browser uploads](docs/operations.md#browser-uploads).
+
 ## Destinations
 
 Each destination is an exporter in Settings → Pipeline. You can add several, of any type, such as a
 NAS folder plus Immich, or two folders on different disks. They run in the order listed. A file is
 recorded per exporter once that exporter has copied it or found it already there, and counts as
 imported once every exporter its job ran has. A card plugged in again runs a known file only for the
-exporters with no record of it, so an exporter added later, or one a manual import left out, gets
+exporters with no record of it, so an exporter added later, or one a manual import left out (see [Importing by hand](docs/operations.md#importing-by-hand-and-cancel)), gets
 the earlier files on the next insert. "Retry failed" on a job re-runs only the exporters that failed.
 
 ### Folder
@@ -153,7 +171,8 @@ The `Folder` exporter copies into a folder inside the container, `/import` by de
 compose file binds to a host folder or to a NAS share mounted on the host.
 
 - Files land in `{YYYY}/{YYYY}-{MM}-{DD}/` by capture date, such as `2026/2026-10-23/DSC00001.JPG`.
-  Settings has presets and a template editor with a live preview.
+  Settings has presets and a template editor with a live preview; the presets, tokens, filters and date rules are in
+  [Destination layout](docs/operations.md#destination-layout).
 - Each copy is written to a hidden `.part` file and renamed into place once complete, with the card's
   file time. `verify: reread` also reads every copy back and compares its hash.
 - A file already at the destination with the same size and hash is skipped (under `verify: off`, the
@@ -251,6 +270,29 @@ The `Restic` exporter backs a job's files up into a [restic](https://restic.net)
   card's name, and grouped by card. Each file is `done` when restic stored it and `skipped` when it was already unchanged in the
   card's last snapshot. Details are in [docs/operations.md](docs/operations.md#restic).
 
+## Transforms
+
+A transform runs before the destinations and makes another file from an original. Each is off until you add it under Settings →
+Pipeline, which is one ordered list: the transforms in the order you give them, then the destinations. The original goes on to the
+destinations beside the new file unless the transform's **Keep original** is off; the card is never touched. The ten that ship:
+
+| Transform | What it makes |
+| --- | --- |
+| [Video proxy / compatible MP4](docs/operations.md#video-proxy-and-compatible-mp4) | A small H.264 proxy of each video, or a full-resolution MP4 of a file browsers will not play (AVCHD `.MTS`, `.3GP`) |
+| [HEIC/HEIF to JPEG](docs/operations.md#heic-and-heif-to-jpeg) | A JPEG of each phone `.heic` and `.heif` photo and each `.hif` still |
+| [RAW/MPO to JPEG](docs/operations.md#raw-and-mpo-to-jpeg) | The JPEG a RAW file (or a 3DS `.mpo`) already holds |
+| [Share copy](docs/operations.md#share-copy) | A smaller, upright sRGB JPEG to send to other people, without where it was taken |
+| [Metadata stamp](docs/operations.md#metadata-stamp) | The photographer, rights notice and keywords, and a position from a GPX track, as an XMP sidecar or written into a copy |
+| [DNG conversion](docs/operations.md#dng-conversion) | An Adobe DNG beside each camera RAW |
+| [Timelapse](docs/operations.md#timelapse) | One MP4 from a run of interval shots |
+| [HDR merge](docs/operations.md#hdr-merge) | One picture from an exposure bracket |
+| [Panorama](docs/operations.md#panorama) | One wide picture stitched from overlapping shots |
+| [Focus stacking](docs/operations.md#focus-stacking) | One picture that is sharp all through, from a focus bracket |
+
+The tools they use are in the image. Derived files wait in `/config/work/<job id>` until the exports end, so `/config` needs room
+for them; when it has not, the job skips its transforms, exports the originals and says so. How to write your own is in
+[docs/plugins.md](docs/plugins.md).
+
 ## Cameras in PTP/MTP mode
 
 AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
@@ -282,7 +324,8 @@ includes. Nothing has to be turned on.
 ## Supported devices
 
 AIM does not look at a camera's make. It looks for the folders a maker writes, pairs each clip with the files that
-belong to it, and imports the types in `AIM_EXTENSIONS` (the list is in the environment reference below). The table is
+belong to it, and imports the file types on the Extensions list (Settings → Import behaviour; a card's rules can set its own list; the default list is the
+`AIM_EXTENSIONS` row of the environment reference below). The table is
 what each family brings, with the setting that turns each extra on. Every row is covered by fixture cards or fake
 devices in the test suite, laid out from the makers' manuals where they could be found and from forum descriptions of
 the format otherwise; **none of these families has been verified on hardware yet**. The owner's hardware checks are
@@ -368,7 +411,7 @@ These are read at every start, and nothing in the UI changes them.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `TZ` | UTC | The time zone, as an IANA name. The UI shows times in it, the `/jobs` date filters are days in it, and `{mtime}` and the import date render in it. The Immich exporter reads camera clocks in it. EXIF capture dates are never converted. |
+| `TZ` | UTC | The time zone, as an IANA name. The UI shows times in it, the `/jobs` date filters are days in it, and the import date and a date taken from a file's modified time render in it (there is no `{mtime}` layout token). The Immich exporter reads camera clocks in it. EXIF capture dates are never converted. |
 | `AIM_USERNAME`, `AIM_PASSWORD` | unset | With both set and a password of 8 characters or more, that user is created, or its password reset, at every start, and `/setup` is closed. A shorter password changes nothing and is logged. |
 | `AIM_AUTH` | on | `off` turns login off: every request runs as an anonymous user. Any Host is accepted unless `AIM_PUBLIC_URL` is set; a change needs a same-origin `Origin`. No protection against DNS rebinding while `AIM_PUBLIC_URL` is unset: a DNS-rebinding page opened in a browser that can reach AIM can change things. Set `AIM_PUBLIC_URL` (a full address with its scheme) or turn the login on. |
 | `AIM_PUBLIC_URL` | unset | The address AIM is reached at, such as `https://aim.example.com`. Notifications link to the job there (the `{job_url}` token). With login off, setting it restricts AIM to that address, so opening AIM by any other host answers 403 "Host not allowed". It must be a full address with its scheme: a value without one (`aim.lan:8090`), or one with a user name or password, is ignored with a warning in the logs (never repeating it), as if unset. Links built from it use the address as AIM reads it (`HTTP:Aim.Lan/aim/` becomes `http://aim.lan/aim`); when it is ignored they are empty. |
@@ -387,6 +430,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_START_WEB_BACKOFF_MS` | `1000` | The supervisor's first wait before it restarts a web process that died; each next try waits twice as long. Same rule for the value as above. Its tests only. |
 | `AIM_START_WEB_BACKOFF_MAX_MS` | `30000` | The longest wait between web restarts. Same rule for the value. Its tests only. |
 | `AIM_START_WEB_STABLE_MS` | `60000` | How long a web must stay up before the restart wait starts over. Same rule for the value. Its tests only. |
+| `AIM_DEV_CMDS`, `AIM_DEV_KILL_AFTER_MS` | the worker and `next dev`, `10000` | `corepack pnpm dev` only (`scripts/dev.mjs`), not the container: the commands it runs as a JSON list of `{argv, cwd}` (the first is the worker), and how long a stop waits before it kills what is left. Its tests only. |
 
 ### Settings seeds
 
@@ -414,6 +458,19 @@ which means the first start; after that Settings wins and they are ignored. Bool
 The variables only the test runners read (`AIM_E2E_*`, `AIM_LOOP_SKIP` and the like) are in
 [docs/testing.md](docs/testing.md#variables-the-test-runners-read). What each setting does at its
 edges is in [docs/operations.md](docs/operations.md).
+
+## Run it locally
+
+For development, without Docker or a card reader (Node 24.2 or later, on Linux, macOS or WSL):
+
+```sh
+corepack pnpm install
+corepack pnpm dev
+```
+
+`corepack pnpm dev` starts the worker and the web app together at `http://localhost:3000`, with fake devices (folders you copy a card
+into) and a throwaway config folder under `.aim/dev/`; Ctrl-C stops both. The steps, the variables it sets and how to plug in a
+fixture card are in [Run it locally](docs/operations.md#run-it-locally).
 
 ## Hardened compose variant
 

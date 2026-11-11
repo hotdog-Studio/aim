@@ -92,7 +92,7 @@ scripts/start.mjs            # container entrypoint: runs both, restarts a dead 
 - **Migrations:** the worker runs them at startup. Web's `/api/health` reports unhealthy until the schema version matches.
 - **Web runtime:** a normal Next app, with no `instrumentation.ts` background work. Route handlers use the nodejs runtime. `serverExternalPackages`: `better-sqlite3`, `@node-rs/argon2`. Set `transpilePackages: ['@aim/core']`.
 - **Hardware:** only the worker calls the system, always via `sys.ts` (`execFile`, never a shell string).
-- **Dev:** `pnpm dev` runs `node --watch` for the worker and `next dev` for the web app. Editing UI code never interrupts an import.
+- **Dev:** `pnpm dev` (`scripts/dev.mjs`) runs `node --watch` for the worker and `next dev` for the web app, with fake devices and a throwaway config folder under `.aim/dev/` unless the environment names them; Ctrl-C stops both. Editing UI code never interrupts an import.
 - **Container supervision:** `tini` runs `scripts/start.mjs`, which spawns both processes and forwards signals. A web process that dies is restarted with a back-off (1 s doubling to 30 s) without stopping the worker or a running import; if the worker dies it stops the web and exits non-zero so Docker's restart policy recovers. On SIGTERM the worker gets 30 s to finish the current file; anything still running is marked `failed (interrupted)`.
 
 ## Device detection and mounting
@@ -305,6 +305,7 @@ Every output is an exporter plugin behind one interface. v1 shipped three: Folde
 
 ```ts
 export interface ExporterType<C extends z.ZodType = z.ZodType> {
+  pluginKind: 'exporter';            // the loader routes a drop-in by this (docs/plugins.md)
   typeId: string;                    // 'folder', 'immich'
   displayName: string;               // 'Folder', 'Immich'
   config: C;                         // zod schema -> validation + UI form (z.toJSONSchema)
@@ -387,7 +388,7 @@ Ships in v1 alongside Folder and Immich. One exporter reaches every rclone backe
   - `layout`: the same folder and filename templates as the Folder exporter (see Destination layout), including `sidecars`: after a clip lands, each sidecar is copied to beside it with `operations/copyfile` (named as the Folder exporter names it; a different file under that name is left alone, an unreadable or failed one is a warning, never a failed clip).
   - `transfers` (default 4), `checksum` (bool, default on), `bwlimit` (e.g. `20M`, or a timetable like `08:00,5M 23:00,off`).
   - `extra_flags`: allowlisted flags only, e.g. `--s3-storage-class`, `--drive-chunk-size`.
-- Config file: mount yours at `/config/rclone/rclone.conf` (`RCLONE_CONFIG` points there). Mount it read-only if you'd rather AIM never touch it. Remotes with OAuth tokens that refresh need a writable file.
+- Config file: mount yours at `/config/rclone/rclone.conf` (AIM starts rcd with `--config` pointing there, so a `RCLONE_CONFIG` in the environment has no effect). Mount it read-only if you'd rather AIM never touch it. Remotes with OAuth tokens that refresh need a writable file.
 - Engine: AIM starts `rclone rcd --rc-addr 127.0.0.1:5572 --rc-no-auth` as a child process on first use, then drives it over its HTTP API instead of parsing CLI output:
   - `operations/copyfile` per file (`srcFs` = the local dir, `dstFs` = `remote:` + rendered dir), run with `_async: true` under a `p-limit` of `transfers`.
   - `job/status` gives the per-file result, and `core/stats` (polled about 1 s) gives byte progress and the current file for the UI.
@@ -431,7 +432,7 @@ A second plugin type runs *before* the exporters and turns files into other file
 
 ```ts
 export interface TransformerType<C extends z.ZodType = z.ZodType> {
-  typeId: string; displayName: string; config: C;
+  pluginKind: 'transformer'; typeId: string; displayName: string; config: C;
   create(instanceId: string, config: z.infer<C>): Transformer;
   // optional, at save time, after the schema: problems with the config against the whole settings document
   validate?(config: z.infer<C>, settings: AppSettings): Problem[] | Promise<Problem[]>;
@@ -504,7 +505,7 @@ Any card can override the global pipeline. A camera card can go to Immich plus t
 | Setting | Example |
 | --- | --- |
 | Exporters and transforms to run | Only Folder and rclone for this card |
-| Per-exporter layout | Folder template `Drone/{YYYY}/{date}` |
+| Per-exporter layout | Folder template `Drone/{YYYY}/{date}`, for a Folder or a Media server destination |
 | Per-exporter Immich album template | `{date} DJI` |
 | Per-exporter rclone destination path | `b2:photos/drone` |
 | Auto-import | Off: always wait for a manual import |
@@ -526,7 +527,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 
 - `root`: any path inside the container, normally a bind mount such as `/import` or `/backup`.
 - Directory picker in the UI: `GET /api/fs/dirs?path=` lists subfolders, restricted to the paths in `AIM_ALLOWED_ROOTS` (default `/import`).
-- Options: create if missing; warn below N GB free; refuse to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk.
+- Options: `create_root` (create if missing); `min_free_gb`, a refusal floor (shown as "Refuse below (GB free)"): a job whose root has less free space than that, or than the job's own size, is refused for that destination, and the status strip's low-disk alert is a separate fixed 5 GiB; `require_mountpoint`, which refuses to run if the root is not a mountpoint. That last one catches a NAS that failed to mount and stops files filling the container's disk; the hourly health check raises the same fault as a `system.error` ("Destination not mounted"), once an hour per root, without waiting for a job.
 - `videos_root` (optional): send videos to a different root, e.g. a faster disk for editing.
 - `audio_root` (optional): send audio to a different root. With none, audio goes under `root`, in an `Audio/` folder when `split_kind` is on.
 
@@ -613,7 +614,7 @@ Notifiers use the same plugin pattern as exporters: a `Notifier` base class with
 | `job.problem` | on | Status is `partial` or `failed` |
 | `card.removable` | off | All exporters done and unmounted ("safe to remove"); never for a drop folder or an upload |
 | `card.detected` | off | A camera card is detected, or a new or changed drop folder has settled |
-| `system.error` | on | Destination not mounted, disk nearly full, plugin failed to load |
+| `system.error` | on | Destination not mounted (a `require_mountpoint` root that is not a mountpoint), disk nearly full (under 5 GiB free), plugin failed to load |
 
 - Each notifier instance chooses which events it receives.
 - Message templates use the token engine plus job tokens: `{card} {status} {files_done} {files_failed} {size} {duration} {date_range} {job_url}`.
@@ -882,6 +883,7 @@ Old-school dev-tool style: dense, plain, fast. Think a tidy Jenkins or router ad
 
 - Tailwind CSS only. A handful of hand-written primitives live in `components/ui/`: Button, Badge, Table, Details, Field, ProgressBar.
 - Top bar, one line: "AIM" on the left, text links `Dashboard · Jobs · Cards · Settings` (active one bold), and on the right the username, a bell with its unread count and a Log out icon button, each with a text name and a tooltip ("Notifications, 3 unread", "Log out"). The bell is a link to the Notifications page, with a red count that is hidden at zero and reads "99+" above 99. The four sections stay text links: no sidebar, no icon-only nav, no hamburger; the bar never wraps: on a phone (below `sm`) the "AIM" wordmark shows as its icon alone (still named "AIM" in text) and the username is hidden (Log out's tooltip and description still name the user), the pills tighten (12 px text, 2 px side padding, no gap) so that all four fit the 328 px of bar that a 375 px screen leaves after the page gutter and a classic scrollbar, with login on and an unread count, and a 15 % wider font still fits, and where they still do not fit the links scroll sideways in their own row so the bell and Log out stay beside them.
+- Footer: a muted `v<version>` at the foot of every signed-in page, the running build (`NEXT_PUBLIC_APP_VERSION`), hidden for a build with no version or `dev`.
 - Type: the system UI font at 14px for text, and `font-mono` for paths, filenames, sizes, hashes, IDs and log lines.
 - Colour: neutral `zinc` greys, 1px borders, `rounded-sm` corners. No shadows, gradients or decorative animation; the progress bar is the only motion. One accent (blue) for links and primary buttons; red marks only the unread count, the red dot on the tab icon and the error level of a toast, a notification and a failed badge, and never alone (the count is a number, the level a word).
 - Status colour only on badges: green ok or safe to remove, amber partial or skipped, red failed, grey ignored.
@@ -975,11 +977,16 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `extensions` | string | see Import pipeline | Comma-separated, case-insensitive. A stored copy of the previous default reads as the current one; Settings offers to add the default types a customised list leaves out |
 | `poll_interval_s` | int | `3` | 1–30 |
 | `max_concurrent_jobs` | int | `2` | 1–4 |
+| `ask_on_new_card` | bool | `false` | Hold a never-seen card in `waiting` until it is imported or its rules are set (see Per-card rules) |
+| `thumbnails` | bool | `true` | Keep small previews of imported photos for the job page |
+| `thumb_size` | int | `160` | 64–512, in pixels |
 | `drop_settle_s` | int | `60` | 5–3600. A drop folder is offered once its fingerprint has held this long |
 | `drop_rescan_s` | int | `300` | 30–86400. How often an imported drop folder is re-walked for new files |
 | `upload_resume_window_s` | int | `1800` | 60–86400. How long a receiving upload waits for a quiet browser before going on without the rest |
 | `exporters` | list | none | Ordered instances `{id, type, name, enabled, order, config}` |
-| folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, audio_root, folder_template, filename_template, split_kind, raw_subfolder, sidecars, copy_all_files, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest, asc_mhl` |
+| `transforms` | list | none | Ordered instances `{id, type, name, enabled, order, config, apply_to, keep_original, group}` of a transform type; run before the exporters |
+| folder `config` | object | root `/import`, preset Year / Date, verify `stream` | `root, videos_root, audio_root, create_root` (on), `require_mountpoint` (off), `min_free_gb` (0; a job-start refusal floor, shown as "Refuse below (GB free)"), `preset, folder_template, filename_template, split_kind, raw_subfolder, sidecars, copy_all_files, lowercase_ext, date_source, unknown_date_folder, collision, verify, write_manifest, asc_mhl` |
+| rclone `config` | object | none | `remote, path, transfers` (4), `checksum` (on), `bwlimit, extra_flags`, and the layout fields |
 | immich `config` | object | none | `url, api_key, album_template, concurrency, visibility` |
 | `sources` | list | `block` "Card reader" and `ptp` "Camera", both on | Instances `{id, type, name, enabled, config}` of a source type (`block`, `ptp`, `drop`, `rclone` or a drop-in); no `order` |
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
@@ -989,7 +996,7 @@ Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM
 
 ## Deployment
 
-The image is Node only, built in stages: the Next standalone output for web, and a single bundled file for the worker. Expect roughly 250–300 MB, mostly Debian, Perl for exiftool, rclone and the native modules.
+The image is Node only, built in stages: the Next standalone output for web, and a single bundled file for the worker. Measured on 2026-11-08 (amd64): a 413 MB download (compressed) and about 1.26 GB unpacked, mostly Debian, ffmpeg, Perl for exiftool, rclone, restic, dnglab, Hugin and the native modules (docs/deploy.md has the breakdown).
 
 ```dockerfile
 FROM node:24-bookworm-slim AS deps
@@ -1034,6 +1041,7 @@ services:
     container_name: aim
     privileged: true                # required for mount
     restart: unless-stopped
+    stop_grace_period: 40s          # past the worker's 30 s grace, so a running import can finish its file
     ports: ["8090:8000"]
     environment:
       - TZ=Europe/London
@@ -1149,11 +1157,11 @@ There are four layers. Vitest (one workspace config across core, worker and web)
   - A privileged runner with loop devices instead of fake devices.
 - Phone viewport (`cy.viewport('iphone-x')`) runs for the dashboard, job detail and the upload panel. The accessibility suite covers the panel and the drop-folder and upload rows.
 
-**CI (GitHub Actions)**
+**CI (Jenkins)** — the repo's `Jenkinsfile`; there is no GitHub Actions workflow (docs/testing.md has the stages)
 
-- Every push: lint and typecheck, then Vitest unit and integration (including the Linux loop suite with `sudo`), then the Docker build, then Cypress component and e2e (core).
-- Nightly: e2e against real Immich, and the loop-device e2e.
-- Coverage gates on `src/server/` only (about 80% lines). UI coverage comes from the component layer.
+- Every push: lint and typecheck, Vitest unit and integration, the real-tool tests (rclone, restic, ffmpeg and the rest in a cached image; they fail rather than skip when a tool is missing), the Linux loop suite in a privileged container on an agent that allows one (a releasing build that skipped it is UNSTABLE and does not release), the Docker build, a smoke test of the image, Cypress component and e2e (core, with a fake camera), then the SonarQube gate.
+- Nightly (`Jenkinsfile.nightly`): e2e against real Immich, and the loop-device e2e.
+- Coverage gate: SonarQube's new-code coverage (80% of new lines, from the Vitest report) and no new issues. UI coverage comes from the component layer.
 - Tests the existing repos already have (auth, sessions, form helpers) drop straight into layers 1 and 2 if they're Vitest or Jest. Vitest runs most Jest suites with `globals: true`.
 
 ## Edge cases, risks and future ideas

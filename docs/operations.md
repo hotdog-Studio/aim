@@ -17,8 +17,10 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 - The `from` and `to` date filters on `/jobs` are whole calendar days in `TZ`.
 - EXIF capture dates are shown as the camera wrote them. They are never converted to or from
   `TZ`.
-- Folder and rclone layouts render capture-date tokens as the camera wrote them. `{mtime}` and the
-  import date render in `TZ`.
+- Folder and rclone layouts render capture-date tokens as the camera wrote them. A date taken from the
+  file's modified time (a file with no capture date, or **Date source** `mtime`), a QuickTime video's or an m4a's
+  capture time (stored in UTC) and the import date render in `TZ`. There is no `{mtime}` token; see
+  [Destination layout](#destination-layout).
 - The Immich exporter reads the camera's capture clock in `TZ` to give Immich an instant. A wrong
   `TZ` shifts every photo in Immich's timeline by the difference.
 - A file without a capture date goes to Immich at its file time. A file time before 1990, as a
@@ -83,6 +85,26 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   (`proxy_set_header Host $host;`); `X-Forwarded-Host` is not read.
 - In every mode AIM sends `Content-Security-Policy: frame-ancestors 'none'` and
   `X-Frame-Options: DENY`, so no other site can frame it.
+
+## Account and storage
+
+The last section of the Settings page. It has no Save button: each action runs when you press it, and the two that
+delete something ask first, inline, on the same line.
+
+- **Signed in as** names the account. With the login off (`AIM_AUTH=off`, or `AIM_USERNAME` set empty) the section says
+  `Login is disabled (AIM_AUTH=off).` and offers only Clear thumbnails.
+- An account created from `AIM_USERNAME` carries a warning: a password changed here is reset at the next restart (see
+  [Login and sessions](#login-and-sessions)).
+- **Change password** asks for the current password, then the new one twice. The new one needs 8 characters or more; the
+  form says `Use at least 8 characters` or `The passwords do not match` before it sends anything, and the server answers
+  `Current password is wrong` for a wrong current one. Changing the password ends no session: the other browsers stay
+  signed in. To end them, use the next button.
+- **Log out everywhere** (`Log out on every device, this one too?`) deletes every session of the account, this browser's
+  included, and goes to the login page. Open event streams end with their sessions (see
+  [Login and sessions](#login-and-sessions)).
+- **Clear thumbnails** deletes every stored thumbnail; past jobs show none afterwards (see [Thumbnails](#thumbnails)).
+- Every signed-in page ends with a muted `v<version>` line (`v1.17.3`), the build that is running, for a bug report. A
+  build made without a version (a local `corepack pnpm dev`) shows nothing. `GET /api/health` answers the same `version`.
 
 ## Immich
 
@@ -620,6 +642,52 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   the Gotify instance) gives any of `job.finished`, `job.problem`, `card.removable`, `card.detected` and `system.error` a
   priority of its own, over those two levels; an event left empty keeps its level.
 
+### Notifier settings
+
+Every instance (Settings, Notifications) has a name, an enabled switch, the **Events** it receives, a **Title** and a **Body**, then the
+fields of its type. **Send test** sends a fixed test message and shows the answer.
+
+- The **Title** and **Body** are templates. Their tokens, each empty when the event has no value for it:
+
+  | Token | Value |
+  | --- | --- |
+  | `{card}` | The card's nickname, else its label, else its id |
+  | `{label}` | The card's filesystem label |
+  | `{job}` | The job number |
+  | `{status}` | The job's status (`success`, `partial`, `failed`) |
+  | `{files_done}`, `{files_failed}` | The job's counts of imported and of failed files |
+  | `{size}` | The bytes imported, in decimal units (`6.4 GB`) |
+  | `{duration}` | The job's run time (`4 min 12 s`) |
+  | `{date_range}` | The capture days of the files, cut and never converted (`2026-10-01 – 2026-10-03`) |
+  | `{job_url}` | A link to the job page; empty unless `AIM_PUBLIC_URL` is set |
+  | `{message}` | The text of a `system.error`; empty for other events |
+  | `{event}` | The event's name (`job.finished`) |
+
+  A name that is not on the list stays as written, and the filters of a layout (`{card|upper}`) work. The defaults are the title
+  `AIM: {card} imported` and the body `{files_done} files ({size}) in {duration}. {files_failed} failed.`; the other events
+  use their own while an instance keeps them (see above).
+- **ntfy** takes `server` (the server's root; `https://ntfy.sh` unless you run your own), `topic` (required) and an optional `token`,
+  sent as a bearer token for a protected topic. The rendered title goes in the `Title` header (text with accents or an en dash is
+  sent as an encoded word, which ntfy decodes), the body is the message, `Priority` is `high` for `job.problem` and `default`
+  otherwise, and `Click` is the job link when `AIM_PUBLIC_URL` is set.
+- **Gotify** takes `server`, the application's `app_token`, `priority_default` (5), `priority_problem` (8) and **Priority per
+  event**; see above.
+- **Webhook** takes `url`, `method` (`POST`, or `PUT`), `headers` (extra request headers, such as an `Authorization` for a
+  bridge; a secret, so Settings shows only the last four characters of each value) and `raw_json` (off). It sends JSON, and it is
+  for Home Assistant, a Discord bridge or any server that takes a JSON body. Any 2xx answer is delivered. The body is a summary:
+
+  ```json
+  { "title": "AIM: Card A imported",
+    "body": "118 files (6.4 GB) in 4 min 12 s. 0 failed.",
+    "event": "job.finished",
+    "job_url": "https://aim.example.com/jobs/42",
+    "job": { "id": 42, "status": "success", "files_done": 118, "files_failed": 0 } }
+  ```
+
+  `job_url` is `null` without `AIM_PUBLIC_URL`, and `job` is `null` for an event with no job (`card.detected`, `system.error`). With
+  `raw_json` on, the body is the event itself instead: `name`, `at` (an ISO time), then `job` (the job's row without its settings
+  snapshot), `volume` (the card's row) and `message` where the event has them, so a receiver gets every count and time.
+
 ### Apprise
 
 - The `Apprise` notifier posts to an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches the 100-odd
@@ -860,6 +928,100 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - The worker migrates the database at start.
 - Until it has, `/api/health` answers 503 with `"status": "migrating"`, so the image's Docker health
   check fails.
+
+### The Jobs page and a job's page
+
+**Jobs** (`/jobs`) lists every import, newest first, 50 to a page.
+
+- The filters at the top are a plain form: **Status** (`queued`, `running`, `success`, `partial`, `failed`, `cancelled`), **Card**,
+  **Exporter**, **From** and **To** (whole days in `TZ`) and **Filename** (jobs with a file whose path contains the text). **Apply**
+  starts again at page 1 and **Reset** clears them. The address holds the filters, so a filtered list can be bookmarked.
+- A row shows the start time (the link to the job), the card (`retry of #N` under it for a retry), the destinations as chips, the
+  status, **Files** as `to import / imported / skipped / ignored / failed` (`340 / 118 / 210 / 12 / 0`), the size, the capture range
+  and the run time. The list reloads itself when a job it shows as queued or running ends. The Dashboard's **Recent jobs** is the
+  last few rows of the same list, with a link to it.
+
+A job's page (`/jobs/<n>`) reads from the top:
+
+- The header: the job's number, its card, its status, one chip per destination, when it started and finished (in `TZ`), the range of
+  capture days, `retry of #N`, and the job's message (a failure's reason, a count of transform failures or of suspicious dates).
+- **Retry failed** (see [Jobs and retries](#jobs-and-retries)) and, for each Folder destination that wrote files, **Open destination
+  folder**. A browser cannot open a folder on the server, so the button shows the path that holds everything the destination wrote, to copy.
+- The summary tiles: **Files to import**, **Imported**, **Skipped**, **Ignored**, **Failed**, **Verified** (files verified at a
+  destination, each counted once however many destinations verified it), **Bytes**, **Photos / videos / audio**, **Duration** and
+  **Average speed**. Under them, in amber, the suspicious-dates note (see [Dates in a layout](#dates-in-a-layout)).
+- The thumbnail strip: the first 60 tiles, then the rest as you scroll to its end or press **Load more**. A tile is a link to its
+  file's row below.
+- **Settings used**: the settings the job ran with, one row per key (`general`, `exporters`, `transforms`, `extensions`,
+  `clockOffsetMs`, `rules`), as they were when it started. Secrets are masked.
+- **Files**: every file the scan found. The links above the list filter by state and show their counts (`All 340 · Imported 118 ·
+  Skipped 210 · Ignored 12 · Failed 0`); Partial and Skipped appear only when above 0. A drop folder's job reads **Listed** for All
+  while some of its already imported files have no row. **Filename contains** searches, **List** and **Tree** switch the view (the
+  tree shows the folders of every match), and **Download CSV** saves the list under the filter in force. The list pages 200 at a
+  time. A row is the path, size, state and reason, and **See details…** opens the capture date, camera, checksum, and for each
+  destination the result: its status, the location (an Immich asset is a link to its page in Immich), whether it was verified and
+  its error.
+- The log: one line per step with its time and level, live while the job runs, and **Download log** for the whole text.
+
+The state and the reason of a file:
+
+| State | Reason | Meaning |
+| --- | --- | --- |
+| `imported` | | A new file that every destination of the job took (or found already in place). |
+| `partial` | | A new file that at least one destination failed. Retryable. |
+| `failed` | | Every destination failed it. Retryable. |
+| `failed` | `read_error` | The card could not be read. Not retryable. |
+| `failed` | `not_received` | An upload the browser never sent in time; the next upload from that card sends it. |
+| `skipped` | `already_imported` | An earlier job imported it (the row links to that job). |
+| `skipped` | `at_destination` | An identical file was already at every destination. |
+| `skipped` | `duplicate` | Its content is identical to a file already imported from the same camera body (a second card slot's copy). The row names the twin. |
+| `skipped` | `not_taken` | No destination of the job takes this kind of file (Immich takes no audio). Never a failure. |
+| `ignored` | `file_type` | An extension that is not in the import list, or a file outside the camera folders. |
+| `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
+| `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
+| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`). |
+| `skipped` | `merged` | A transform with **Keep original** off replaced the file with a merged one; the row names it (`Merged into …`). |
+| `cancelled` | | Not reached before the job was cancelled. |
+
+### The Dashboard's card rows
+
+Each card, camera, drop folder and upload that AIM knows of is a row on the Dashboard: its name (the nickname, else the label, else the
+id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its size, and a badge for its state.
+
+| Badge | The card is |
+| --- | --- |
+| `Detected` | Being opened and checked, or a drop folder still settling |
+| `No camera folders (DCIM, PRIVATE/M4ROOT, …)` | Mounted but holds none of the known camera folders while **Only camera folders** is on. It is left alone and unmounted |
+| `Ignored` | Marked Ignored on Cards |
+| `Waiting` | Ready but not importing: auto-import is off (`Auto-import is off`), it is new and **Ask on new card** is on, or no destination is enabled (`No exporters enabled`) |
+| `Importing` | Running a job, with its progress |
+| `Safe to remove` | Done, and unmounted or a camera; `Imported` for a drop folder or an upload, which are not removed |
+| the error, in red | Its source could not open it (`Camera busy or locked`, an unsupported filesystem) |
+
+- A note under the name says more when there is more (`Unmounted`, `Settling…`). After a job the row says `N new files`: how many files that
+  job's scan found to import.
+- The buttons: **Import ▾** (see below), **Set rules first** (a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
+  idle), **Ignore**, and **Cancel** while it imports.
+
+### Importing by hand, and Cancel
+
+- A card's Dashboard row shows **Import ▾** while the card waits, is done or has failed (a card still being detected answers `Card is still being detected`). It opens a panel on the
+  same line: an **Import** button, then one tick box for each enabled destination, all ticked. Import with all ticked runs the
+  destinations the card has (its rules apply); untick some and only the ticked ones run for this job. A disabled destination is
+  not offered, and with none enabled the panel points to Settings.
+- Over the API this is `POST /api/devices/<card id>/import` with `{"exporters": ["nas"]}`; no body, or no `exporters`, runs them all. An
+  id that is not an enabled destination of the card is ignored, with a warning in the job log.
+- A destination left out of a manual import has no record of those files, so the next insert of the card (or the next Import ▾)
+  runs them for it, as for a destination added later. A file counts as fully imported once every destination its job ran has it
+  (see the README's [Destinations](../README.md#destinations)); a drop folder's After import keeps a file until every enabled destination that
+  copies its kind holds it (see [After import](#after-import-move-or-delete)).
+- **Cancel** is on the row of a running import. It asks `Cancel this import?`; **Yes, cancel** stops the job, **No** keeps it
+  running. The importer looks at the flag between files (and a running tool such as `gphoto2`, `rclone` or `ffmpeg` is stopped at once).
+- A cancelled job keeps what it completed. Every file that finished before the cancel stays at its destinations and is recorded as
+  imported, so the next insert does not copy it again. A file in the middle of a copy is dropped (a Folder copy is a hidden `.part`
+  file, removed), and the files not reached are `cancelled` and recorded nowhere: the next insert, or Import ▾, copies them. The job
+  ends `cancelled`, offers no Retry for them, makes no thumbnails and writes no ASC MHL generation, and sends no notification.
+- Cancel on an upload discards what had arrived; see [Browser uploads](#browser-uploads).
 
 ### Jobs and retries
 
@@ -1110,9 +1272,9 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   card's name in the Jobs list and the rest of the app while the card exists), its rules (the per-card overrides of the
   settings), an Ignored box (AIM then leaves the card alone) and two red buttons, Forget history and
   Delete card. Each takes an inline confirmation; none opens a dialog.
-- A card's rules may override one setting per destination type: the Folder's and the Media server's **Folder template**, an
-  Immich destination's **Album template**, and an rclone destination's **Path**. Nothing else of a destination (a root, an
-  address, a key) is a card's to change; Cards refuses it with `Override "<key>" is not allowed for exporter "<id>"`.
+- Under a card's row, **History** lists its latest 20 imports (date, status, files, size), each linking to the job, and a link to all of
+  them on the Jobs page filtered to the card.
+- A card's rules are what it overrides of the settings: see [A card's rules](#a-cards-rules).
 - Delete card, Forget history and Clear thumbnails (Settings, Account and storage) wait up to 30 seconds for the import service
   (other calls to it wait 10).
 - Forget history drops the card's record of what it imported, so the next import takes every file again. It keeps the
@@ -1132,6 +1294,121 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   next upload.
 - Over the API this is `DELETE /api/volumes/{id}`; it answers `200 {"deleted": {"files": n}}`, `n` the number of files on
   the card's index, or 404 for an unknown card.
+
+### A card's rules
+
+Open **Rules** under a card's row on the Cards page. A rule overrides one global setting for that card. A field left on
+`inherits` (or blank) follows Settings, and a form with nothing set stores no rules. A card with rules carries a `rules` tag, on
+Cards and on the Dashboard. A job's **Settings used** shows the rules it ran with.
+
+| Rule | In the form | What it does |
+| --- | --- | --- |
+| `exporters` | Exporters | Run only the ticked destinations for this card. None ticked runs every enabled one. A disabled destination is listed as `(disabled)`: a rule that names one is kept for when it is enabled again. |
+| `transforms` | Transforms | The same for transforms; the box shows only when transforms exist. |
+| `exporter_overrides` | Per-exporter overrides | One setting for a destination of these types, with the global value as the placeholder: **Folder template** for a Folder or a Media server, **Album template** for Immich and Immich (CLI), **Path** for rclone. Nothing else of a destination (a root, an address, a key) is a card's to change: `Override "<key>" is not allowed for exporter "<id>"`. A drop-in destination type offers none. A template that cannot render is refused as it is in Settings. |
+| `auto_import` | Auto-import | `on` or `off` for this card. Off, the card waits (`Auto-import is off`) until you press Import ▾. |
+| `require_dcim` | Only camera folders | `on` or `off` for this card. Off is how a Tascam recorder's takes in `MUSIC`, or a stick with none of the known camera folders, are imported (see [Audio recorders](#audio-recorders)). |
+| `extensions` | Extensions | The comma-separated list of file types for this card, instead of Settings'. It is not updated when the default list grows, and has no hint about it. |
+| `clock_offset` | Clock offset | `+1h`, `-30m` or `+90s` (a sign, up to three digits, then `h`, `m` or `s`). It moves the capture date AIM works out for every file of the card, for a camera whose clock is wrong: the dated folders, and the capture time the destinations get, follow. The copied files are not changed. |
+| `after_import` | After import | A drop folder's card only; see [After import: move or delete](#after-import-move-or-delete). |
+
+- With **Ask on new card** on (Settings, Import behaviour), a card AIM has never seen waits with `New card: set rules or import`.
+  Its Dashboard row offers **Import ▾** (import with the defaults) and a **Set rules first** link to Cards. Saving the rules
+  starts the import if they allow it.
+- A rule that names a destination or transform since deleted shows in the form as `removed on save`, and the card is
+  flagged `rules invalid` with `Exporter "<id>" no longer exists`; the card imports to the destinations of its list that
+  remain, and waits with `No exporters enabled` when none does. A save drops the dead names.
+- A card judged "No camera folders" has no Import ▾ on the Dashboard (only Unmount and Ignore). The worker still takes an
+  import sent for it over the API, but that job applies the same **Only camera folders** rule and finds nothing, so it ends
+  `success` with no files. The way past the rule for one card is to turn it off in the card's rules.
+
+## Destination layout
+
+The Folder, Media server and rclone destinations name every copy from two templates, set under Settings, Pipeline, in
+the instance's **Folder layout** box. The **Preview** under it lays six sample files out with your settings as you type;
+a template that cannot render is refused at Save with the reason under the field. A card can swap in a template of its
+own (see [A card's rules](#a-cards-rules)). Immich's **Album template** uses the same tokens and filters.
+
+- **Folder template** is the folders above the file, separated by `/`: `{YYYY}/{YYYY}-{MM}-{DD}`. A level that renders
+  empty (`{camera}` for a file with no camera model) is left out, so the other levels move up; `{camera|default:Unknown}`
+  gives it a name instead. Empty gives no folders at all.
+- **Filename template** is the file's name, `{filename}` by default (the name it has on the card). It must contain
+  `{filename}`, `{stem}` or `{seq}`, else Save says `Filename template must contain {filename}, {stem} or {seq}`.
+  `{stem}_{seq}.{ext}` gives `DSC04512_0001.ARW`. A name stays one name: a `/` in it is dropped, not a folder.
+- **Preset** fills in the folder template. Edit the template by hand and the preset reads **Custom**.
+
+| Preset | Folder template | A photo taken 2026-10-23 with an X-T4, card `Card A`, imported 2026-10-25 |
+| --- | --- | --- |
+| Flat | empty | `DSC04512.ARW` in the root |
+| Year / Month | `{YYYY}/{MM}` | `2026/10/` |
+| Year / Month name | `{YYYY}/{MM} {MMMM}` | `2026/10 October/` |
+| Month-Year | `{MM}-{YY}` | `10-26/` |
+| Year / Date (the default) | `{YYYY}/{YYYY}-{MM}-{DD}` | `2026/2026-10-23/` |
+| Year / Month / Day | `{YYYY}/{MM}/{DD}` | `2026/10/23/` |
+| Camera / Year / Month | `{camera}/{YYYY}/{MM}` | `X-T4/2026/10/` |
+| Card / Date | `{card}/{date}` | `Card A/2026-10-23/` |
+| Import batch | `{import_date} {card}` | `2026-10-25 Card A/` |
+| Card mirror | `{import_date} {card}/{card_path}` | `2026-10-25 Card A/DCIM/100MSDCF/`; see [the card mirror](#the-card-mirror-a-cards-whole-tree) |
+| Custom | your own | |
+
+### Tokens
+
+A token is a name in braces. The Settings page lists them as buttons that insert one at the cursor.
+
+| Group | Tokens |
+| --- | --- |
+| Date, from the capture date (see [Dates](#dates-in-a-layout)) | `{YYYY}` 2026, `{YY}` 26, `{MM}` 10 (two digits), `{M}` 10 (3 for March), `{MMM}` Oct, `{MMMM}` October, `{DD}` 23, `{D}` 23 (3 for the 3rd), `{ddd}` Fri, `{dddd}` Friday, `{HH}` 14, `{mm}` 30, `{ss}` 12 (hours, minutes and seconds), `{date}` 2026-10-23, `{week}` 43 (the ISO week, two digits), `{quarter}` Q4 |
+| Import, the job's start in `TZ` | `{import_date}` 2026-10-25, `{import_YYYY}`, `{import_MM}`, `{import_DD}` |
+| Source | `{camera}` the camera model from the file's EXIF (empty when it has none), `{make}` the maker (empty likewise), `{card}` the card's nickname, else its label, else its id, `{label}` the filesystem label (empty when it has none), `{job}` the job number |
+| File | `{filename}` `DSC04512.ARW`, `{stem}` `DSC04512`, `{ext}` `ARW` as the card spells it, `{EXT}` upper case, `{kind}` `photos`, `videos` or `audio`, `{seq}` the file's place in the job, four digits (`0001`), `{variant}` empty for an original and `proxy`, `mp4` and so on for a file a transform made (see [Transforms](#transforms)), `{card_path}` the file's folder on the card, each of its folders a level of its own |
+
+- There is no `{mtime}` token. A name that is not on the list is refused: `Unknown token {mtime}`.
+- A date token in the **Filename template** never fails: a file with no capture date uses its modified time there.
+- **Filters** go after a pipe, one per token: `{camera|slug}`. `lower` and `upper` change the case; `slug` lower-cases and turns
+  every run of anything but `a` to `z` and `0` to `9` into one `-`, trimming the dashes at the ends (`iPhone 15 Pro`
+  becomes `iphone-15-pro`; a letter outside ASCII becomes a dash); `default:text` gives `text` when the value is empty. On
+  `{card_path}` a filter applies to each folder in turn, and `default` to the whole path. Another filter name is refused:
+  `Unknown filter "x"`.
+- **`{{` and `}}`** write a literal `{` and `}`. A lone brace is refused: `Unbalanced or malformed token near "…"`.
+
+### Making the names safe
+
+Every rendered level and the file name are made safe as one path segment. AIM drops `/`, `\`, `:`, `<`, `>`, `"`, `|`,
+`?`, `*` and control characters, cuts what is left at 240 bytes of UTF-8 (never in the middle of a character), strips
+spaces at the start and dots and spaces at the end, and writes `_` for a name with nothing left (`.` and `..` included).
+A path that would leave the root is refused. Within one job two files never get one name; the second takes `_1` (see
+[Destinations](#destinations)).
+
+### Dates in a layout
+
+- The **capture date** is the first of the file's EXIF `DateTimeOriginal`, `CreateDate` and `MediaCreateDate` that is a date
+  and time, as the camera wrote it, plus the card's **Clock offset** (see [A card's rules](#a-cards-rules)). A QuickTime
+  video, and an m4a, store it in UTC; AIM shows it in `TZ`. A file with no capture date uses its modified time, in
+  `TZ`.
+- **Date source** picks the date the date tokens use. `capture` (the default) is the capture date, else the modified
+  time. `mtime` is always the modified time. `import` is the job's start.
+- **No usable date** means no capture date and a modified time before 1990, such as a camera whose clock was never set.
+  Under `capture`, such a file goes into the **Unknown date folder** (`Unsorted` by default) instead of the folder
+  template, when that template holds a date token. A template with no date token (`{camera}/{card}`) is laid out as written.
+  Under `mtime` a 1970 file lands under 1970.
+- A **suspicious date** is a capture date before 2001, or none. The file imports where its date puts it, and the job is
+  flagged: `N of M files have a suspicious or missing capture date` in the job log, the job's message (`1 file has a suspicious date`, `3 files have suspicious dates`),
+  shown in amber on the job page. The flag asks you to check the camera's clock.
+
+### The options beside the templates
+
+| Setting (key) | What it does |
+| --- | --- |
+| Photos, videos and audio in separate folders (`split_kind`) | Adds `Photos/`, `Videos/` or `Audio/` after the folder template. |
+| RAW subfolder (`raw_subfolder`) | A RAW file (`dng cr2 cr3 nef arw raf orf rw2 gpr iiq 3fr fff pef nrw srw rwl x3f`) goes into this subfolder, after the kind folder. A JPEG of the same shot stays beside the others. Empty keeps them together. |
+| Copy sidecar files (`sidecars`) | A clip's sidecars (an `.xmp`, a voice memo, a camera's proxy) go beside it. See [Pro cameras](#pro-cameras-sidecars-and-proxies). |
+| Lowercase extensions (`lowercase_ext`) | Writes `.arw` for `.ARW`. |
+| Date source (`date_source`) | `capture`, `mtime` or `import`, above. |
+| Unknown date folder (`unknown_date_folder`) | The folder for a file with no usable date, `Unsorted`. |
+
+The Card mirror preset copies the card's tree whole: `split_kind`, `raw_subfolder` and the videos and audio roots do not apply to it.
+The rclone destination has a **Path** under its remote where the Folder has a root, and the Media server has the Folder's options except
+`write_manifest`, `asc_mhl` and `copy_all_files`.
 
 ## Destinations
 
@@ -1230,6 +1507,46 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   `Root is not a mountpoint: <root>` at job start, and the health check (every minute) raises `Destination not mounted: <root> is not a
   mountpoint`, at most once an hour per root, without waiting for a job. Pointing `root` at a folder that exists only on the share with `create_root` off also
   works (`Root does not exist: <root>`), but raises no alert until a job runs.
+
+### Destination fields
+
+Every field of the three built-in copy destinations, with its default. The Webhook, Script, Manifest, Media server and Restic
+destinations have their own sections.
+
+**Folder** (`folder`; the Media server has the same fields except `write_manifest`, `asc_mhl` and `copy_all_files`)
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `root`, `videos_root`, `audio_root` | `/import`, none, none | Where files land; the last two send videos and audio elsewhere (above). |
+| `create_root` | on | Creates a missing root (above). |
+| `require_mountpoint` | off | Refuses a root that is not a mountpoint (above). |
+| `min_free_gb` | 0 | **Refuse below (GB free)**: a floor checked at job start (above). |
+| `collision` | `suffix` | What happens when a different file has the name (above). |
+| `verify` | `stream` | `off` copies without a check and treats a file of the same size as the same file. `stream` hashes (XXH3-128) while it copies. `reread` also reads the copy back and compares. A destination of the same name is judged by size and hash. |
+| `write_manifest` | off | Keeps a `.aim-manifest.xxh128` in each folder a file lands in: one line per file, the hash, two spaces, the name, the layout `xxhsum` writes. A file replaced under `collision: overwrite` has its line replaced. |
+| `asc_mhl` | off | An ASC MHL history; see [ASC MHL manifests](#asc-mhl-manifests). |
+| `copy_all_files` | off | Every file of the card, not only the media; see [the card mirror](#the-card-mirror-a-cards-whole-tree). |
+| the layout | | `preset`, `folder_template`, `filename_template`, `split_kind`, `raw_subfolder`, `sidecars`, `lowercase_ext`, `date_source`, `unknown_date_folder`; see [Destination layout](#destination-layout). |
+
+**rclone** (`rclone`)
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `remote` | | The remote's name, picked from the list AIM reads out of `rclone.conf` (see [Remotes](#remotes)). |
+| `path` | empty | The folder under the remote that the layout starts in, as rclone reads `remote:path` (`photos/inbox`). Empty is the remote's default folder, `/` is its root, a leading `/` matters, and trailing slashes are ignored. |
+| `transfers` | 4 | How many files copy at once, 1 to 32. |
+| `checksum` | on | rclone checks each copy against the remote's checksum when the remote has one, and the result counts as verified. Off skips the check (`--ignore-checksum`); a remote with no checksums is never verified. |
+| `bwlimit`, `extra_flags` | none | Shared by every rclone instance; see [`extra_flags`](#extra_flags) and [`bwlimit`](#bwlimit). |
+| the layout | | As for the Folder, less the folder-only fields. |
+
+**Immich** (`immich`, and `immich-cli`, which takes the same fields)
+
+| Field | Default | What it does |
+| --- | --- | --- |
+| `url`, `api_key` | | The server's root and an API key (see [API keys](#api-keys)). The key is a secret and never reaches the browser. |
+| `album_template` | empty | An album per file, in the layout's tokens (`{date}`); empty puts files in no album (see [Albums](#albums)). |
+| `concurrency` | 4 | How many files are read and uploaded at once, 1 to 16 (the CLI's `--concurrency`). |
+| `visibility` | `timeline` | Where an uploaded asset shows in Immich: `timeline`, or `archive` to keep it out of the timeline (the CLI's `--visibility`). |
 
 ### ASC MHL manifests
 
@@ -3001,6 +3318,39 @@ the check records.
   stats group is forgotten when its job ends.
 
 ## Developing AIM
+
+### Run it locally
+
+You need Node 24.2 or later and corepack (`corepack enable`). On Linux, macOS or WSL:
+
+```sh
+corepack pnpm install
+node scripts/make-fixture-cards.mjs basic   # one fake card under test/fixtures/cards/ (the test suites build all of them)
+corepack pnpm dev
+```
+
+- `corepack pnpm dev` (`scripts/dev.mjs`) starts the worker (`node --watch`, which restarts it when its source or `@aim/core`
+  changes) and the web app (`next dev`, at `http://localhost:3000`; `PORT=3100 corepack pnpm dev` moves it) together. The worker's API is
+  on `127.0.0.1:8001`. Ctrl-C stops both; if the worker ends, the web app is stopped with it, and a web app that dies is started again.
+  Editing web code never interrupts an import, because the worker is its own process; a change to the worker's source restarts it,
+  which interrupts a running import (see [Shutdown](#shutdown)).
+- It sets three variables for you unless you have, all under `.aim/dev/` in the checkout (gitignored): `AIM_CONFIG_DIR`
+  (`.aim/dev/config`: the database, the settings and the worker token), `AIM_FAKE_DEVICES` (`.aim/dev/devices`) and
+  `AIM_ALLOWED_ROOTS` (`.aim/dev/import`). The first line it prints names them. Any other variable of the
+  [environment reference](../README.md#environment-reference) works as in the image, `AIM_AUTH=off` for one.
+- The first visit opens `/setup`, which creates the login. Under Settings, Pipeline, add a **Folder** destination whose root is the
+  `.aim/dev/import` path from the first line.
+- A card is a subfolder of the fake devices folder, with a known camera folder such as `DCIM` inside:
+  `cp -r test/fixtures/cards/basic .aim/dev/devices/basic`. It appears on the Dashboard within a poll and imports as a real card
+  would; delete the folder to unplug it. A large card copied in place can be seen half copied: copy it beside the folder and `mv`
+  it in.
+- There are no block devices, no mounting and no `gphoto2` camera in this mode (`AIM_FAKE_DEVICES` is set; `AIM_PTP=1` keeps the cameras on).
+  `docker compose up --build` runs the real thing; see [deploy.md](deploy.md).
+- The `dev` script is `node scripts/dev.mjs`; its test is `scripts/dev.test.mjs`, part of `corepack pnpm test:scripts`.
+- `corepack pnpm build` builds what the image holds: the web app (`next build`, its standalone output) and the worker (`tsup`, to
+  `apps/worker/dist/main.mjs`). The `Dockerfile` runs the same two builds; run the result with `docker compose up --build`.
+
+### Tests and lanes
 
 - How to run each test suite, and what each preflight and CI lane proves, is in
   [testing.md](testing.md).

@@ -1,5 +1,6 @@
-# AIM on a home server (docs/deploy.md). `docker compose up -d --build`, then open
-# http://<host>:8090 and create the login on /setup (or set AIM_USERNAME/AIM_PASSWORD below).
+# AIM on a home server (docs/deploy.md). `docker compose up -d --build`, then open http://<host>:8090.
+# As shipped the login is off (AIM_USERNAME= below): delete that line to create the login on /setup,
+# or set AIM_USERNAME and AIM_PASSWORD.
 services:
   aim:
     build: .

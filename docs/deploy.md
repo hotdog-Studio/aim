@@ -217,7 +217,7 @@ Fujifilm, [X-H2 manual, FTP upload](https://fujifilm-dsc.com/en/manual/x-h2_conn
 - A continuous folder is walked whole every interval, and an FTP folder is never pruned by AIM, so
   the walk grows with the pictures. See [operations.md](operations.md#folders-that-keep-receiving-files).
 - The card reads "Receiving — N ready, M settling" while files are still arriving, and a batch is
-  one job in the Activity list. [operations.md](operations.md#folders-that-keep-receiving-files)
+  one job on the Jobs page. [operations.md](operations.md#folders-that-keep-receiving-files)
   has the details.
 
 ## Stopping

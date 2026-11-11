@@ -418,8 +418,8 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   `tokenContext(file).imported` is the job's start as a clock time in `tz`.
 - An exporter whose destination wants an instant (as Immich's `fileCreatedAt` does) reads those in
   `tz`. `mtime` is already an instant, in epoch milliseconds.
-- Templates need nothing from `tz`: `render()` shows capture times as written and `{mtime}` in
-  `tz`.
+- Templates need nothing from `tz`: `render()` shows capture times as written, and a date taken from the
+  file's modified time, a QuickTime video's capture time and the import date in `tz`.
 
 ### Transforms
 
