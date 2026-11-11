@@ -55,7 +55,12 @@ export interface DropMemory {
    * settling (`holdsAuto`, D6, R806). A manual job (Import ▾ during "Settling…") and a retry are never this one and import at once.
    */
   autoJob?: number;
+  /** The auto job whose first hold wrote its job-log line (once per job). */
+  heldLogged?: number;
 }
+
+/** The job-log line of an auto job's first hold: why it is not starting (R829's companion, the review's Minor 3). */
+export const HELD_LOG_LINE = 'Waiting for the drop folder to settle';
 
 /** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries; `jobId`, the job that ended (its rows say which files landed). */
 export interface DropJobEnd {
@@ -138,9 +143,19 @@ export class DropFolders {
    */
   holdsAuto(device: Device, jobId: number): boolean {
     if (device.drop?.autoJob !== jobId || device.jobId !== jobId || device.info.settling !== true) return false;
-    if (device.message !== SETTLING_MESSAGE) {
-      device.message = SETTLING_MESSAGE;
-      this.host.emit(device);
+    // The hold is decided first: telling the dashboard and the job's log is best effort, so a failure there never lets the job start (R829).
+    try {
+      if (device.message !== SETTLING_MESSAGE) {
+        device.message = SETTLING_MESSAGE;
+        this.host.emit(device);
+      }
+      const memory = this.memoryOf(device);
+      if (memory.heldLogged !== jobId) {
+        memory.heldLogged = jobId;
+        this.host.log(jobId, 'info', HELD_LOG_LINE);
+      }
+    } catch (e) {
+      this.host.log(jobId, 'warn', `Could not show that the job waits for its folder (${messageOf(e)}); it stays queued`);
     }
     return true;
   }

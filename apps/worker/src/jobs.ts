@@ -119,6 +119,8 @@ export class JobQueue {
   private readonly active = new Map<number, RunningEntry>();
   private readonly views = new Map<number, JobView>();
   private idleWaiters: Array<() => void> = [];
+  /** The queued jobs whose `held` hook threw, so the warning is written once per job. */
+  private readonly hookFailed = new Set<number>();
   private stopped = false;
 
   constructor(deps: JobQueueDeps) {
@@ -286,13 +288,21 @@ export class JobQueue {
     this.pump();
   }
 
-  /** Whether the `held` hook keeps `job` waiting; a hook that throws holds nothing, so it never stalls the queue. */
+  /**
+   * Whether the `held` hook keeps `job` waiting. A hook that throws fails CLOSED (R829): the job stays queued, so it never scans a
+   * folder that may still be growing; the next pump or `wake()` asks again, and one warning says so in the job's log.
+   */
   private isHeld(job: QueuedJob): boolean {
     try {
-      return this.deps.held?.(job) === true;
+      const held = this.deps.held?.(job) === true;
+      if (!held) this.hookFailed.delete(job.id);
+      return held;
     } catch (e) {
-      this.deps.bus.log(job.id, 'warn', `Cannot tell whether the job must wait (${messageOf(e)}); starting it`);
-      return false;
+      if (!this.hookFailed.has(job.id)) {
+        this.hookFailed.add(job.id);
+        this.deps.bus.log(job.id, 'warn', `Cannot tell whether the job must wait (${messageOf(e)}); keeping it queued`);
+      }
+      return true;
     }
   }
 

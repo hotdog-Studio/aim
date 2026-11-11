@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { jobLog, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent, JobStatus, JobView } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
@@ -229,10 +229,10 @@ describe('an unmount while the gate opens the card releases the session (C2-07)'
   const ID = 'slow';
   /** A source whose open, and then its camera-folders check, wait until the test settles them. */
   function slow(closed: string[]) {
-    const gates = { open: () => {}, check: () => {}, opening: false, checking: false };
+    const gates = { open: () => {}, check: () => {}, opening: false, checking: false, present: true };
     const src: Source = {
       kind: 'fake',
-      poll: async (): Promise<DeviceInfo[]> => [{ id: ID, sourceKind: 'fake', sourceInstance: 'fake' }],
+      poll: async (): Promise<DeviceInfo[]> => (gates.present ? [{ id: ID, sourceKind: 'fake', sourceInstance: 'fake' }] : []),
       open: () => {
         gates.opening = true;
         return new Promise<SourceSession>((resolve) => {
@@ -269,7 +269,7 @@ describe('an unmount while the gate opens the card releases the session (C2-07)'
     expect(enqueued).toEqual([]);
   });
 
-  it('closes the session when the unmount lands during the camera-folders check', async () => {
+  it('closes the session once, not twice, when the unmount lands during the camera-folders check', async () => {
     const closed: string[] = [];
     const { src, gates } = slow(closed);
     const dm = make([src]);
@@ -277,12 +277,65 @@ describe('an unmount while the gate opens the card releases the session (C2-07)'
     await until(() => gates.opening);
     gates.open();
     await until(() => gates.checking);
+    // The open has resolved and its session is kept, so the unmount closes it itself; the gate has nothing left to release.
     await dm.unmount(ID);
-    // The unmount closed the session it found (none yet is false here: the open had resolved and was kept).
     gates.check();
     await ticking;
     expect(closed).toEqual([ID]);
     expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Unmounted' });
+    expect(enqueued).toEqual([]);
+  });
+
+  it('releases the session when something else takes the card from the gate during the camera-folders check (C2-07)', async () => {
+    const closed: string[] = [];
+    const { src, gates } = slow(closed);
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await until(() => gates.opening);
+    gates.open();
+    await until(() => gates.checking);
+    // A state change that closes nothing: the gate loses the card with its session still in place.
+    dm.setState(ID, 'done', 'Unmounted');
+    expect(dm.get(ID)?.session).toBeDefined();
+    gates.check();
+    await ticking;
+    expect(closed).toEqual([ID]);
+    expect(dm.get(ID)?.session).toBeUndefined();
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Unmounted' });
+    expect(enqueued).toEqual([]);
+  });
+
+  it('closes a card pulled during the camera-folders check once: the pull closed it, the gate adds nothing', async () => {
+    const closed: string[] = [];
+    const { src, gates } = slow(closed);
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await until(() => gates.opening);
+    gates.open();
+    await until(() => gates.checking);
+    gates.present = false;
+    await dm.tick();
+    expect(dm.get(ID)).toBeUndefined();
+    gates.check();
+    await ticking;
+    expect(closed).toEqual([ID]);
+    expect(enqueued).toEqual([]);
+  });
+
+  it('leaves the session of a card the gate loses to stop() alone', async () => {
+    const closed: string[] = [];
+    const { src, gates } = slow(closed);
+    const dm = make([src]);
+    const ticking = dm.tick();
+    await until(() => gates.opening);
+    gates.open();
+    await until(() => gates.checking);
+    const stopping = dm.stop();
+    gates.check();
+    await Promise.all([ticking, stopping]);
+    expect(closed).toEqual([]);
+    expect(dm.get(ID)).toMatchObject({ state: 'detected' });
+    expect(dm.get(ID)?.session).toBeDefined();
     expect(enqueued).toEqual([]);
   });
 
@@ -395,7 +448,11 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
       bus,
       maxConcurrent: () => 1,
       run: (job) => new Promise<JobStatus>((resolve) => started.push({ job, end: resolve })),
-      onFinished: async () => {},
+      // As the app's `reportToDevice`: the card hears of its own job's end, with the job row's message.
+      onFinished: async (job, status) => {
+        const row = db.select({ message: jobs.message }).from(jobs).where(eq(jobs.id, job.id)).get();
+        if (manager().get(job.volumeId)?.jobId === job.id) await manager().jobFinished(job.volumeId, status, row?.message ?? undefined);
+      },
       held: (job) => manager().holdsJob(job.volumeId, job.id),
     });
     const dm = make(sources, {
@@ -423,7 +480,7 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
     const { src, dm, woken } = await queuedThenChanging();
     expect(dm.holdsJob(ID, 1)).toBe(true);
     expect(dm.get(ID)).toMatchObject({ state: 'importing', message: 'Settling…', jobId: 1 });
-    expect(events.at(-1)).toMatchObject({ type: 'device', device: { id: ID, state: 'importing', message: 'Settling…' } });
+    expect(events.filter((e) => e.type === 'device').at(-1)).toMatchObject({ type: 'device', device: { id: ID, state: 'importing', message: 'Settling…' } });
     // Another job of the folder (a manual one, a retry) is never held.
     expect(dm.holdsJob(ID, 99)).toBe(false);
     // Still settling at the next poll: still held, the queue is not woken.
@@ -505,6 +562,8 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
     expect(queue.queued()).toEqual([2]);
     await queue.cancel(2);
     // (The stand-in `run` writes no row for job 1, which the importer would.)
+    // The row leaves "Settling…": the card reads done, Cancelled, as after any cancel.
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: 'Cancelled', jobId: undefined });
     expect(queue.queued()).toEqual([]);
     expect(ids()).toEqual([1]);
     expect(
@@ -519,8 +578,9 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
     ]);
   });
 
-  it('starts a job whose hold hook throws, so a broken hook never stalls the queue', async () => {
+  it('keeps a job held when its hold hook throws (fails closed, R829), logging one warning and trying again at the next wake', async () => {
     const started: number[] = [];
+    let broken = true;
     const queue = new JobQueue({
       db,
       bus,
@@ -531,13 +591,89 @@ describe('an auto drop job waits, queued, for its folder to settle at start (C2-
       },
       onFinished: async () => {},
       held: () => {
-        throw new Error('hook broke');
+        if (broken) throw new Error('hook broke');
+        return false;
       },
     });
     db.insert(volumes).values({ id: 'blocker' }).run();
     await queue.enqueue('blocker', 'manual');
+    await turn();
+    queue.wake();
+    await turn();
+    expect(started).toEqual([]);
+    expect(queue.queued()).toEqual([1]);
+    const warned = (): unknown[] => events.filter((e) => e.type === 'log' && e.level === 'warn');
+    expect(warned()).toEqual([expect.objectContaining({ job_id: 1, line: 'Cannot tell whether the job must wait (hook broke); keeping it queued' })]);
+    // The hook works again: the next wake starts it.
+    broken = false;
+    queue.wake();
     await queue.drain();
     expect(started).toEqual([1]);
+  });
+
+  it('keeps the hold, and the held job queued, when the device event cannot be emitted (R829)', async () => {
+    const src = drop(folder(A));
+    const { queue, dm, started, ids } = wired([src]);
+    await queue.enqueue('blocker', 'manual');
+    await turn();
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    // The next device frame fails (a DB error while the view is built), as the hold is decided.
+    db.sqlite.exec('ALTER TABLE volumes RENAME TO volumes_gone');
+    try {
+      expect(dm.holdsJob(ID, 2)).toBe(true);
+    } finally {
+      db.sqlite.exec('ALTER TABLE volumes_gone RENAME TO volumes');
+    }
+    started[0]?.end('success');
+    await turn();
+    await turn();
+    expect(ids()).toEqual([1]);
+    expect(queue.queued()).toEqual([2]);
+  });
+
+  it('writes one job-log line the first time the job is held, saying why it waits', async () => {
+    const src = drop(folder(A));
+    const { queue, dm, started } = wired([src]);
+    await queue.enqueue('blocker', 'manual');
+    await turn();
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    started[0]?.end('success');
+    await turn();
+    await turn();
+    queue.wake();
+    queue.wake();
+    const lines = (): unknown[] => events.filter((e) => e.type === 'log' && e.job_id === 2);
+    expect(lines()).toEqual([expect.objectContaining({ level: 'info', line: 'Waiting for the drop folder to settle' })]);
+    expect(
+      db
+        .select({ line: jobLog.line })
+        .from(jobLog)
+        .where(eq(jobLog.job_id, 2))
+        .all(),
+    ).toEqual([{ line: 'Waiting for the drop folder to settle' }]);
+  });
+
+  it('leaves a held job queued when the queue stops accepting, and starts nothing after', async () => {
+    const src = drop(folder(A));
+    const { queue, dm, started, ids } = wired([src]);
+    await queue.enqueue('blocker', 'manual');
+    await turn();
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    queue.stopAccepting();
+    // Shutdown does not wait for a job that is only queued.
+    started[0]?.end('success');
+    await queue.drain();
+    src.info = folder(B);
+    await dm.tick();
+    await turn();
+    expect(ids()).toEqual([1]);
+    expect(db.select().from(jobs).where(eq(jobs.id, 2)).get()?.status).toBe('queued');
   });
 
   it('runs a manual job of a settling folder at once', async () => {
