@@ -106,6 +106,25 @@ describe('the slow-transform drop-in', () => {
     }
   });
 
+  // Two files of one name in different folders (every camera repeats IMG_0001) must not share a derived file, or the second overwrites the
+  // first's (the C4-02 shape): the derived file is named by the card path.
+  it('keeps the derived files of two files with one name in different folders apart', async () => {
+    const fixture = await transformFixture(0);
+    try {
+      const [a, b] = fixture.files.slice(0, 2).map((f, i) => ({ ...f, relpath: `DCIM/10${i}CANON/IMG_0001.JPG` }));
+      const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
+      const derived: Array<Partial<MediaFile>> = [];
+      for await (const f of transformer.transform([a!, b!], fixture.ctx)) if ((f as Partial<MediaFile>).variant === 'slow') derived.push(f as Partial<MediaFile>);
+      expect(derived.map((f) => f.relpath)).toEqual(['DCIM/100CANON/IMG_0001.JPG', 'DCIM/101CANON/IMG_0001.JPG']);
+      const paths = derived.map((f) => String(f.path));
+      expect(new Set(paths).size).toBe(2);
+      expect(paths.map((f) => path.basename(f))).toEqual(['DCIM_100CANON_IMG_0001.slow.JPG', 'DCIM_101CANON_IMG_0001.slow.JPG']);
+      expect(await Promise.all(paths.map((f) => readFile(f)))).toHaveLength(2);
+    } finally {
+      await fixture.teardown();
+    }
+  });
+
   it('ends its wait as soon as the job is cancelled, and yields nothing', async () => {
     const fixture = await transformFixture(10_000);
     try {
