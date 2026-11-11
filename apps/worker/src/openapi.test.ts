@@ -5,8 +5,8 @@ import { z } from 'zod';
 import { WEB_DOC, WORKER_DOC, loadYaml, operationKeys, operationsOf, refsOf, resolveRef, sprintVersion } from '../../../test/helpers/openapi-docs.ts';
 import type { Json } from '../../../test/helpers/openapi-docs.ts';
 import { startWorker } from '../test/harness.ts';
-import { SeedBodySchema } from './test-seed.ts';
 import type { TestWorker } from '../test/harness.ts';
+import { SeedBodySchema } from './test-seed.ts';
 
 // docs/openapi-worker.yaml is the worker's loopback API (D23, Task 175). Every route the worker
 // registers, with the test hooks on, must be in the document and the other way round. The routes
