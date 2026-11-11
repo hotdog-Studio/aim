@@ -1,0 +1,189 @@
+// Tests for the development runner (scripts/dev.mjs, the root `pnpm dev`; D23, G-003). The commands and the defaults
+// are checked as plain values; the wiring is checked with real child processes standing in for the worker and the web
+// app (AIM_DEV_CMDS), because starting `next dev` here would compile the web app. The case that sends Ctrl-C runs on
+// POSIX only: Windows has no catchable SIGINT for a child process.
+// Run with `node --test scripts/dev.test.mjs` (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import process from 'node:process';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { devCommands, devDefaults } from './dev.mjs';
+
+const DEV = join(import.meta.dirname, 'dev.mjs');
+const ROOT = resolve(import.meta.dirname, '..');
+const POSIX_ONLY = process.platform === 'win32' && 'Windows has no catchable SIGINT';
+
+// Writes `<marker>.ready` with its environment once its handlers are in place, then waits. On SIGINT or SIGTERM it
+// writes `<marker>` with the signal and exits 0. It also exits once its test's directory is gone, so a failing test
+// leaves nothing running.
+const STANDIN = `
+import { existsSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+const [marker] = process.argv.slice(2);
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.on(signal, () => {
+    writeFileSync(marker, signal);
+    process.exit(0);
+  });
+}
+const keys = ['AIM_CONFIG_DIR', 'AIM_FAKE_DEVICES', 'AIM_ALLOWED_ROOTS'];
+writeFileSync(marker + '.ready', JSON.stringify({ pid: process.pid, cwd: process.cwd(), env: Object.fromEntries(keys.map((k) => [k, process.env[k]])) }));
+setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
+`;
+
+let dir;
+const runs = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'aim-dev-'));
+  await writeFile(join(dir, 'standin.mjs'), STANDIN);
+});
+
+// A failed test leaves its runner and the stand-ins up, and `node --test` would wait for them: kill the runner, then the
+// directory goes, which ends the stand-ins.
+afterEach(async () => {
+  const started = runs.splice(0);
+  for (const { child } of started) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    child.stderr.destroy();
+  }
+  await Promise.all(started.map(({ exited }) => exited.catch(() => undefined)));
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+const standin = (name) => ({ argv: [process.execPath, join(dir, 'standin.mjs'), join(dir, name)], cwd: dir });
+
+/** Starts dev.mjs with these commands; `exited` resolves with its code and stderr. */
+function startDev(commands, env = {}) {
+  const child = spawn(process.execPath, [DEV], {
+    cwd: ROOT,
+    env: {
+      ...process.env,
+      AIM_CONFIG_DIR: join(dir, 'config'),
+      AIM_FAKE_DEVICES: join(dir, 'devices'),
+      AIM_ALLOWED_ROOTS: join(dir, 'import'),
+      ...env,
+      AIM_DEV_CMDS: JSON.stringify(commands),
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const exited = new Promise((resolveExit, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => resolveExit({ code, signal, stderr }));
+  });
+  runs.push({ child, exited });
+  return { child, exited, stderr: () => stderr };
+}
+
+async function waitFor(file, ms = 8000) {
+  const deadline = Date.now() + ms;
+  while (!existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
+    await sleep(20);
+  }
+}
+
+const readyOf = async (name) => JSON.parse(await readFile(join(dir, `${name}.ready`), 'utf8'));
+
+describe('devCommands', () => {
+  it('lists the worker first, then the web app, each with its package folder as the working directory', () => {
+    const [worker, web] = devCommands(ROOT);
+    assert.deepEqual(worker, { argv: [process.execPath, '--watch', 'src/main.ts'], cwd: join(ROOT, 'apps', 'worker') });
+    assert.equal(web.argv[0], process.execPath);
+    assert.equal(web.argv[2], 'dev');
+    assert.equal(web.cwd, join(ROOT, 'apps', 'web'));
+  });
+
+  it('points at files that exist: the worker’s entry point and Next’s own program', () => {
+    const [worker, web] = devCommands(ROOT);
+    assert.ok(existsSync(join(worker.cwd, worker.argv[2])), 'apps/worker/src/main.ts');
+    assert.ok(existsSync(web.argv[1]), web.argv[1]);
+  });
+
+  it('is what the root package.json dev script runs', async () => {
+    const pkg = JSON.parse(await readFile(join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts.dev, 'node scripts/dev.mjs');
+  });
+});
+
+describe('devDefaults', () => {
+  it('puts the config folder, the fake devices and the picker’s roots under .aim/dev', () => {
+    assert.deepEqual(devDefaults({}, '/repo'), {
+      AIM_CONFIG_DIR: join('/repo', '.aim', 'dev', 'config'),
+      AIM_FAKE_DEVICES: join('/repo', '.aim', 'dev', 'devices'),
+      AIM_ALLOWED_ROOTS: join('/repo', '.aim', 'dev', 'import'),
+    });
+  });
+
+  it('keeps every variable that is set, and fills in an empty one', () => {
+    const defaults = devDefaults({ AIM_CONFIG_DIR: '/mine', AIM_FAKE_DEVICES: '' }, '/repo');
+    assert.deepEqual(Object.keys(defaults).toSorted(), ['AIM_ALLOWED_ROOTS', 'AIM_FAKE_DEVICES']);
+  });
+});
+
+describe('dev.mjs', () => {
+  it('starts the worker and the web app together, in their folders, with the environment a fake-device run needs', { timeout: 15_000 }, async () => {
+    startDev([standin('worker'), standin('web')]);
+    await waitFor(join(dir, 'worker.ready'));
+    await waitFor(join(dir, 'web.ready'));
+
+    for (const name of ['worker', 'web']) {
+      const ready = await readyOf(name);
+      assert.equal(ready.env.AIM_CONFIG_DIR, join(dir, 'config'));
+      assert.equal(ready.env.AIM_FAKE_DEVICES, join(dir, 'devices'));
+      assert.equal(ready.env.AIM_ALLOWED_ROOTS, join(dir, 'import'));
+    }
+    assert.notEqual((await readyOf('worker')).pid, (await readyOf('web')).pid);
+  });
+
+  it('makes the folders it defaults and leaves a named one alone', { timeout: 15_000 }, async () => {
+    const root = join(dir, 'named');
+    startDev([standin('worker'), standin('web')], { AIM_CONFIG_DIR: root, AIM_FAKE_DEVICES: join(dir, 'f'), AIM_ALLOWED_ROOTS: join(dir, 'r') });
+    await waitFor(join(dir, 'worker.ready'));
+    assert.equal(existsSync(root), false, 'a folder you name is yours to create');
+    assert.equal((await readyOf('worker')).env.AIM_CONFIG_DIR, root);
+  });
+
+  it('ends with the worker, stopping the web app', { timeout: 15_000 }, async () => {
+    const crash = { argv: [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(join(dir, 'crashed'))}, '1'); process.exit(37)`], cwd: dir };
+    const { exited } = startDev([crash, standin('web')]);
+    const result = await exited;
+    assert.equal(result.code, 37);
+    assert.ok(result.stderr.includes('exited with 37; stopping the rest'), result.stderr);
+  });
+
+  it('stops both on Ctrl-C (SIGINT) and exits 0', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {
+    const { child, exited } = startDev([standin('worker'), standin('web')]);
+    await waitFor(join(dir, 'worker.ready'));
+    await waitFor(join(dir, 'web.ready'));
+    const pids = [(await readyOf('worker')).pid, (await readyOf('web')).pid];
+
+    child.kill('SIGINT');
+    const result = await exited;
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readFile(join(dir, 'worker'), 'utf8'), 'SIGINT');
+    assert.equal(await readFile(join(dir, 'web'), 'utf8'), 'SIGINT');
+    for (const pid of pids) assert.throws(() => process.kill(pid, 0), 'the stand-in is gone');
+  });
+
+  it('stops both on SIGTERM too', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {
+    const { child, exited } = startDev([standin('worker'), standin('web')]);
+    await waitFor(join(dir, 'worker.ready'));
+    await waitFor(join(dir, 'web.ready'));
+
+    child.kill('SIGTERM');
+    const result = await exited;
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(await readFile(join(dir, 'worker'), 'utf8'), 'SIGTERM');
+    assert.equal(await readFile(join(dir, 'web'), 'utf8'), 'SIGTERM');
+  });
+});

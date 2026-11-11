@@ -8,7 +8,7 @@
     "node": ">=24.2"
   },
   "scripts": {
-    "dev": "pnpm --filter @aim/worker dev",
+    "dev": "node scripts/dev.mjs",
     "build": "corepack pnpm --filter @aim/web build && corepack pnpm --filter @aim/worker build",
     "test": "vitest run",
     "test:unit": "vitest run",
