@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -10,6 +10,7 @@ import { NotFoundError } from '../errors.ts';
 import { hashFile } from '../hash.ts';
 import { UploadRegistry } from '../uploads/registry.ts';
 import { UploadSession, UploadSource, placeBesideClip } from './upload.ts';
+import type { PlaceFs } from './upload.ts';
 
 const PHONE = uploadVolumeId('a'.repeat(32));
 const LAPTOP = uploadVolumeId('b'.repeat(32));
@@ -119,7 +120,7 @@ describe('UploadSession', () => {
   });
 });
 
-describe('placeBesideClip (D15, R862)', () => {
+describe('placeBesideClip (D15, R876)', () => {
   const work = (...segments: string[]): string => path.join(dir, 'place', ...segments);
   const put = async (file: string, body: string): Promise<string> => {
     await mkdir(path.dirname(file), { recursive: true });
@@ -170,6 +171,76 @@ describe('placeBesideClip (D15, R862)', () => {
 
     expect(await readFile(taken, 'utf8')).toBe('the one already there');
     expect(await readFile(arrived, 'utf8')).toBe('the newcomer');
+  });
+
+  /** The real file operations, `over` replacing some: a file system without hard links answers `link` with an error. */
+  const fsWith = (over: Partial<PlaceFs>): PlaceFs => ({ link, copyFile, stat, utimes, rm: (file) => rm(file), ...over });
+  const refusing = (code: string) => (): Promise<void> => Promise.reject(Object.assign(new Error(`${code}: no hard links here`), { code }));
+
+  it.each(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS'])('copies the sidecar when the file system answers %s to a hard link, then removes the arrived file', async (code) => {
+    const clip = await clipAt(0, 'Trip/IMG_5.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_5.xmp'), 'edits');
+    await utimes(arrived, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+
+    const left = await placeBesideClip(arrived, clip, 'Trip/IMG_5.xmp', fsWith({ link: refusing(code) }));
+
+    expect(left).toBeUndefined();
+    expect(await readFile(work('0', 'Trip', 'IMG_5.xmp'), 'utf8')).toBe('edits');
+    expect(Math.round((await stat(work('0', 'Trip', 'IMG_5.xmp'))).mtimeMs)).toBe(1_700_000_000_000);
+    expect(existsSync(arrived)).toBe(false);
+  });
+
+  it('refuses a taken name on the copy path as well, replacing nothing and keeping the arrived file', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_6.CR2');
+    const taken = await put(work('0', 'Trip', 'IMG_6.xmp'), 'the one already there');
+    const arrived = await put(work('1', 'Trip', 'IMG_6.xmp'), 'the newcomer');
+
+    await expect(placeBesideClip(arrived, clip, 'Trip/IMG_6.xmp', fsWith({ link: refusing('EPERM') }))).rejects.toThrow('already beside the file');
+
+    expect(await readFile(taken, 'utf8')).toBe('the one already there');
+    expect(await readFile(arrived, 'utf8')).toBe('the newcomer');
+  });
+
+  it('rethrows any other link error, copies nothing and removes nothing', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_7.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_7.xmp'), 'edits');
+    const copies: string[] = [];
+
+    await expect(
+      placeBesideClip(arrived, clip, 'Trip/IMG_7.xmp', fsWith({ link: refusing('EACCES'), copyFile: (from) => (copies.push(from), Promise.resolve()) })),
+    ).rejects.toThrow('EACCES');
+
+    expect(copies).toEqual([]);
+    expect(await readFile(arrived, 'utf8')).toBe('edits');
+    expect(existsSync(work('0', 'Trip', 'IMG_7.xmp'))).toBe(false);
+  });
+
+  it('keeps the arrived file and takes a short copy back when the copy is not whole', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_8.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_8.xmp'), 'edits that are long');
+
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_8.xmp',
+        fsWith({ link: refusing('EPERM'), copyFile: async (_from, to) => writeFile(to, 'edi') }),
+      ),
+    ).rejects.toThrow('is not whole');
+
+    expect(await readFile(arrived, 'utf8')).toBe('edits that are long');
+    expect(existsSync(work('0', 'Trip', 'IMG_8.xmp'))).toBe(false);
+  });
+
+  it('says what was left, and does not throw, when the sidecar is in place but the arrived file cannot be removed', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_9.CR2');
+    const arrived = await put(work('1', 'Trip', 'IMG_9.xmp'), 'edits');
+
+    const left = await placeBesideClip(arrived, clip, 'Trip/IMG_9.xmp', fsWith({ rm: () => Promise.reject(new Error('EBUSY: resource busy')) }));
+
+    expect(left).toContain('could not be removed');
+    expect(left).toContain('EBUSY');
+    expect(await readFile(work('0', 'Trip', 'IMG_9.xmp'), 'utf8')).toBe('edits');
   });
 
   it('rejects when the sidecar is not there to move', async () => {

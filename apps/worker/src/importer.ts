@@ -307,7 +307,11 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     instances: card.instances.map((i) => i.id),
   });
   if (card.session.kind === 'upload') {
-    for (const relpath of unpairAmbiguous(listed)) st.log('warn', `Sidecar ${relpath} was picked more than once; it is not paired with a clip`);
+    const { paths, essential } = unpairAmbiguous(listed);
+    for (const relpath of paths) {
+      const fails = essential.includes(relpath) ? ' and its clips fail without it' : '';
+      st.log('warn', `Sidecar ${relpath} was picked more than once; it is not sent${fails}`);
+    }
   }
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
   const pending: PendingFile[] = [];
@@ -500,7 +504,8 @@ async function placeSidecars(st: JobState, sidecarOf: ReadonlyMap<SourceFile, Pe
     const clip = sidecarOf.get(sidecar);
     if (clip === undefined || clip.localPath === '') continue;
     try {
-      await placeBesideClip(from, { relpath: clip.scanned.relpath, path: clip.localPath }, sidecar.relpath); // NOSONAR S9382 one move at a time: the sidecars of one upload share its work dir
+      const left = await placeBesideClip(from, { relpath: clip.scanned.relpath, path: clip.localPath }, sidecar.relpath); // NOSONAR S9382 one move at a time: the sidecars of one upload share its work dir
+      if (left !== undefined) st.log('warn', `Sidecar ${sidecar.relpath} is beside its file, but ${left}`);
     } catch (e) {
       st.log('warn', `Sidecar ${sidecar.relpath} not placed beside its file: ${messageOf(e)}`);
     }

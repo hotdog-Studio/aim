@@ -4,7 +4,8 @@ import { DEFAULT_EXTENSIONS, parseExtensions } from '@aim/core/settings';
 import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile } from '@aim/core/upload';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { classifyManifest } from './manifest.ts';
+import type { ScannedFile } from '../scan.ts';
+import { classifyManifest, unpairAmbiguous } from './manifest.ts';
 
 const VOLUME = uploadVolumeId('0123456789abcdef0123456789abcdef');
 const H = 'a'.repeat(32);
@@ -93,6 +94,42 @@ describe('classifyManifest', () => {
     });
   });
 
+  it('does not send a sidecar whose path the pick holds twice, and answers it with a reason of its own (D50, R881)', () => {
+    const at = 1_800_000_000_000;
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'IMG_0009.CR2', size: 9, mtime: at, xxh128: 'a1'.repeat(16) },
+      { n: 1, relpath: 'IMG_0009.xmp', size: 4, mtime: at, xxh128: 'b1'.repeat(16) },
+      { n: 2, relpath: 'IMG_0009.CR2', size: 8, mtime: at + 1, xxh128: 'c1'.repeat(16) },
+      { n: 3, relpath: 'IMG_0009.xmp', size: 5, mtime: at + 1, xxh128: 'd1'.repeat(16) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({
+      send: [0, 2],
+      skipped: [],
+      ignored: [
+        { n: 1, reason: 'same_path' },
+        { n: 3, reason: 'same_path' },
+      ],
+      bytes_to_send: 17,
+    });
+  });
+
+  it('does not send an essential audio channel whose path the pick holds twice either: its clips are to fail for want of it (R860, R881)', () => {
+    const at = 1_800_000_000_000;
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'CONTENTS/VIDEO/0001AB.MXF', size: 9, mtime: at, xxh128: 'a2'.repeat(16) },
+      { n: 1, relpath: 'CONTENTS/AUDIO/0001AB00.MXF', size: 4, mtime: at, xxh128: 'b2'.repeat(16) },
+      { n: 2, relpath: 'CONTENTS/VIDEO/0001AB.MXF', size: 8, mtime: at + 1, xxh128: 'c2'.repeat(16) },
+      { n: 3, relpath: 'CONTENTS/AUDIO/0001AB00.MXF', size: 5, mtime: at + 1, xxh128: 'd2'.repeat(16) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({
+      send: [0, 2],
+      ignored: [
+        { n: 1, reason: 'same_path' },
+        { n: 3, reason: 'same_path' },
+      ],
+    });
+  });
+
   it('sends the known hash too when an exporter in play has no record of it, and writes no row', () => {
     const check = classifyManifest(db, VOLUME, MANIFEST, extensions, ['nas', 'immich']);
     expect(check.send).toEqual([0, 3]);
@@ -100,5 +137,25 @@ describe('classifyManifest', () => {
     expect(check.bytes_to_send).toBe(8);
     expect(db.select().from(jobs).all()).toHaveLength(1);
     expect(db.select().from(jobFiles).all()).toHaveLength(1);
+  });
+});
+
+describe('unpairAmbiguous', () => {
+  const clip = (sidecars: string[]): ScannedFile =>
+    ({ relpath: 'CONTENTS/VIDEO/0001AB.MXF', size: 1, mtime: 1, classification: { status: 'pending' }, ext: 'mxf', kind: 'video', sidecars }) as ScannedFile;
+
+  it('takes back a path a clip lists twice, but keeps an essential one listed once so its exporter fails the clip', () => {
+    const file = clip(['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP']);
+    expect(unpairAmbiguous([file])).toEqual({
+      paths: ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML'],
+      essential: ['CONTENTS/AUDIO/0001AB00.MXF'],
+    });
+    expect(file.sidecars).toEqual(['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/ICON/0001AB.BMP']);
+  });
+
+  it('leaves a clip whose sidecars are each listed once as it is', () => {
+    const file = clip(['CONTENTS/AUDIO/0001AB00.MXF']);
+    expect(unpairAmbiguous([file])).toEqual({ paths: [], essential: [] });
+    expect(file.sidecars).toEqual(['CONTENTS/AUDIO/0001AB00.MXF']);
   });
 });

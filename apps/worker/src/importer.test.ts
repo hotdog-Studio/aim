@@ -2024,6 +2024,39 @@ describe('an upload (R238–R255)', () => {
     });
   });
 
+  it('fails two P2 clips of one path, never imports them without their audio, when the channels share a path too (R860, R881)', async () => {
+    const root = path.join(worker.configDir, 'nas-upload-p2-same-path');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: false } }]);
+    try {
+      const clipA = await text('p2-same-a.MXF', 'video essence of the first card');
+      const clipB = await text('p2-same-b.MXF', 'video essence of the second card, longer');
+      const audioA = await text('p2-same-a00.MXF', 'audio channel of the first card');
+      const audioB = await text('p2-same-b00.MXF', 'audio channel of the second card, longer');
+      const CLIP = 'CONTENTS/VIDEO/0002AB.MXF';
+      const AUDIO = 'CONTENTS/AUDIO/0002AB00.MXF';
+      const { jobId, check } = await create([
+        entry(0, CLIP, clipA, MTIME + 7_000_000),
+        entry(1, AUDIO, audioA, MTIME + 7_000_000),
+        entry(2, CLIP, clipB, MTIME + 8_000_000),
+        entry(3, AUDIO, audioB, MTIME + 8_000_000),
+      ]);
+      expect(check.send).toEqual([0, 2]);
+      await receivingStarts(jobId);
+      await Promise.all([send(jobId, 0, clipA), send(jobId, 2, clipB)]);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'failed', files_done: 0, files_failed: 2 });
+      expect(rowsOf(jobId).filter((r) => r.status === 'failed').map((r) => r.relpath)).toEqual([CLIP, CLIP]);
+      expect(rowsOf(jobId).filter((r) => r.relpath === AUDIO).map((r) => r.status)).toEqual(['ignored', 'ignored']);
+      expect(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.error)).toEqual([
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+        expect.stringContaining(`Sidecar ${AUDIO} not copied`),
+      ]);
+      expect(logOf(worker, jobId).some((line) => line.includes(AUDIO) && line.includes('more than once') && line.includes('its clips fail without it'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
   it('logs an optional sidecar that could not be placed and still imports its RAW (the placement’s catch path)', async () => {
     const raw = await photo('raw4.jpg', { DateTimeOriginal: '2026:10:30 09:00:00' });
     const xmp = await text('IMG_0030.xmp', '<x:xmpmeta/>');

@@ -368,6 +368,23 @@ describe('<UploadPanel>', () => {
     cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars of files already imported').should('be.visible');
   });
 
+  it('says of a sidecar picked more than once under one path that it is not sent, not that its file was imported (D50)', () => {
+    const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'same_path' }] } });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains('1 ignored: hidden files, types the import list leaves out, or sidecars picked more than once under one path').should('be.visible');
+    cy.contains('sidecars of files already imported').should('not.exist');
+  });
+
+  it('names both kinds of sidecar when the check answered both', () => {
+    const aim = stubAim({ check: { ...CHECKED, ignored: [{ n: 3, reason: 'sidecar' }, { n: 4, reason: 'same_path' }] } });
+    mountPanel(new UploadEngine({ fetch: aim.fetch }));
+    pickFour();
+    cy.contains(
+      '2 ignored: hidden files, types the import list leaves out, sidecars of files already imported, or sidecars picked more than once under one path',
+    ).should('be.visible');
+  });
+
   it('shows the checked counts, the ignored hint, the exporters line and an enabled Start', () => {
     const aim = stubAim();
     mountPanel(new UploadEngine({ fetch: aim.fetch }));

@@ -220,11 +220,13 @@ function Pickers({
   );
 }
 
-/** Why files are not sent: hidden ones, types the import list leaves out, and (D15) sidecars of files already imported. */
+/** Why files are not sent: hidden ones, types the import list leaves out, sidecars of files already imported (D15), and sidecars picked more than once under one path (D50). */
 function ignoredHint(ignored: UploadCheck['ignored']): string {
-  const sidecars = ignored.some((f) => f.reason === 'sidecar');
-  const why = sidecars ? 'hidden files, types the import list leaves out, or sidecars of files already imported' : 'hidden files, or types the import list leaves out';
-  return `${ignored.length} ignored: ${why}`;
+  const reasons = new Set(ignored.map((f) => f.reason));
+  const why = ['hidden files', 'types the import list leaves out'];
+  if (reasons.has('sidecar')) why.push('sidecars of files already imported');
+  if (reasons.has('same_path')) why.push('sidecars picked more than once under one path');
+  return `${ignored.length} ignored: ${why.length === 2 ? why.join(', or ') : `${why.slice(0, -1).join(', ')}, or ${why.at(-1)}`}`;
 }
 
 /** What was picked, how far hashing is, and what the check found. */

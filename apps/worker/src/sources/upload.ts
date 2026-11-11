@@ -1,7 +1,8 @@
-import { link, mkdir, rm } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { copyFile, link, mkdir, rm, stat, utimes } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
-import { NotFoundError } from '../errors.ts';
+import { NotFoundError, messageOf } from '../errors.ts';
 import { sidecarSources } from '../exporters/sidecar-paths.ts';
 import type { UploadRegistry } from '../uploads/registry.ts';
 import type { Received, UploadEntry } from '../uploads/types.ts';
@@ -43,24 +44,72 @@ async function* materialized(
   }
 }
 
+/** The file operations `placeBesideClip` uses, so a test can make one fail as a file system without hard links does. */
+export interface PlaceFs {
+  link(from: string, to: string): Promise<void>;
+  copyFile(from: string, to: string, mode: number): Promise<void>;
+  stat(file: string): Promise<{ size: number; atime: Date; mtime: Date }>;
+  utimes(file: string, atime: Date, mtime: Date): Promise<void>;
+  rm(file: string): Promise<void>;
+}
+
+const realFs: PlaceFs = { link, copyFile, stat, utimes, rm: (file) => rm(file) };
+
+/** What a file system without hard links answers `link` with: the sidecar is then copied instead. */
+const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS']);
+
+const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
+
+const taken = (dest: string, cause: unknown): Error => new Error(`${path.basename(dest)} is already beside the file`, { cause });
+
+/** The copy of `from` at `dest` when the file system has no hard links: exclusive, as large as the original, with its times. */
+async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<void> {
+  try {
+    await fs.copyFile(from, dest, constants.COPYFILE_EXCL);
+  } catch (e) {
+    throw codeOf(e) === 'EEXIST' ? taken(dest, e) : e;
+  }
+  const [original, copy] = await Promise.all([fs.stat(from), fs.stat(dest)]);
+  if (copy.size !== original.size) {
+    await fs.rm(dest).catch(() => undefined);
+    throw new Error(`the copy of ${path.basename(dest)} is not whole`);
+  }
+  await fs.utimes(dest, original.atime, original.mtime);
+}
+
 /**
  * An upload lands each file under its own number (`<work>/<n>/<relpath>`, R255), so a sidecar that arrived is moved beside the
  * clip it travels with (D15): where the exporters look for it, the clip's folder plus the sidecar's path relative to the
  * clip's, as a camera download keeps the card's folders. `clip.path` is the clip's received copy. It never leaves the clip's
  * `<work>/<n>` folder (both paths are root-relative and validated) and never replaces a file: a name that is taken is
- * refused, the sidecar stays where it arrived, and it throws (R862). It throws too when the sidecar is not there.
+ * refused, the sidecar stays where it arrived, and it throws (R876). It throws too when the sidecar is not there.
+ * The move is a hard link and the removal of the arrived name; on a file system without hard links (EPERM, ENOTSUP, EXDEV,
+ * ENOSYS) it is an exclusive copy, checked for its size, and then the removal. The arrived file is removed only after the
+ * sidecar is in place; when that removal fails the sidecar still is, and the answer says what was left.
  */
-export async function placeBesideClip(arrivedAt: string, clip: { relpath: string; path: string }, sidecarRelpath: string): Promise<void> {
+export async function placeBesideClip(
+  arrivedAt: string,
+  clip: { relpath: string; path: string },
+  sidecarRelpath: string,
+  fs: PlaceFs = realFs,
+): Promise<string | undefined> {
   // An unmoved clip: its own folder first when the sidecar is beside it, the card's layout last: the last one is exact.
   const dest = sidecarSources(clip, sidecarRelpath).at(-1)!;
   await mkdir(path.dirname(dest), { recursive: true });
   try {
-    await link(arrivedAt, dest); // refuses a name that is taken, which a rename would replace
+    await fs.link(arrivedAt, dest); // refuses a name that is taken, which a rename would replace
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`${path.basename(dest)} is already beside the file`, { cause: e });
-    throw e;
+    const code = codeOf(e);
+    if (code === 'EEXIST') throw taken(dest, e);
+    if (code === undefined || !NO_LINKS.has(code)) throw e;
+    await copyBeside(fs, arrivedAt, dest);
   }
-  await rm(arrivedAt);
+  try {
+    await fs.rm(arrivedAt);
+    return undefined;
+  } catch (e) {
+    return `the copy that arrived could not be removed: ${messageOf(e)}`;
+  }
 }
 
 /** An upload's card is never mounted, gated by camera folders or removed: its job ends it. */
