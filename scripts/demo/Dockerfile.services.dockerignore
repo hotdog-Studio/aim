@@ -1,0 +1,6 @@
+# The services image takes two things from the repo root: the MSW fakes and the server script (scripts/demo/Dockerfile.services).
+# This file, named for the Dockerfile, replaces the root .dockerignore for that build only; the root one still keeps demo/ and scripts/demo/
+# out of the AIM image build.
+*
+!apps/worker/test/msw
+!scripts/demo/services.mjs

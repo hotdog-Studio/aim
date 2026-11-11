@@ -4,6 +4,12 @@ import type { AddressInfo } from 'node:net';
 import { getResponse } from 'msw';
 import type { RequestHandler } from 'msw';
 
+/** Where to listen: the loopback and any free port by default; the demo's services container (Task 179) asks for `0.0.0.0` and a fixed port. */
+export interface ServeOptions {
+  host?: string;
+  port?: number;
+}
+
 export interface ServedHandlers {
   /** `http://127.0.0.1:<port>`: the origin the handlers answer at. */
   url: string;
@@ -23,7 +29,7 @@ async function bodyOf(req: IncomingMessage): Promise<Buffer> {
  * child process (the real `immich` CLI, which the lane test runs) can talk to the same fake the in-process tests use. A request
  * no handler answers gets a 404 and is listed in `unhandled`; the lane test asserts that list is empty.
  */
-export async function serveHandlers(handlers: RequestHandler[]): Promise<ServedHandlers> {
+export async function serveHandlers(handlers: RequestHandler[], listen: ServeOptions = {}): Promise<ServedHandlers> {
   const unhandled: string[] = [];
   const server: Server = createServer((req, res) => {
     void (async () => {
@@ -47,7 +53,7 @@ export async function serveHandlers(handlers: RequestHandler[]): Promise<ServedH
       res.writeHead(500).end(e instanceof Error ? e.message : String(e));
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => server.listen(listen.port ?? 0, listen.host ?? '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   return {
     url: `http://127.0.0.1:${port}`,

@@ -21,3 +21,7 @@ apps/web/cypress/videos
 **/.env.*
 config
 **/*.log
+demo
+test/fixtures/demo-cards
+scripts/demo
+docker-compose.demo*.yml

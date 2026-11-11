@@ -1,0 +1,83 @@
+# The AIM demo (Task 179, D30, D34): the built image with a stand-in card reader, a fake camera, a drop folder, an rclone source and
+# the services AIM exports to and notifies (fake Immich, Jellyfin, Emby, Plex and Gotify, a webhook sink, a real ntfy), so AIM can be
+# seen working with no USB hardware, on any OS Docker Desktop runs on. Drive it with scripts/demo.mjs (docs/demo.md):
+#
+#   node scripts/demo.mjs up        # builds the image if it is missing, makes the cards, starts the stack, applies demo/settings.json
+#   node scripts/demo.mjs plug holiday
+#   node scripts/demo.mjs down
+#
+# Nothing here is in the production image: the Dockerfile copies nothing from demo/ or scripts/demo/ (scripts/demo.test.mjs checks it),
+# and this container is not privileged and has no /dev. AIM_DEMO_IMAGE names the image (default `aim`; `up` builds it when missing);
+# AIM_DEMO_PORT the port on 127.0.0.1 (default 8090). The login is `demo` / `demo-demo-1`. AIM_DEMO_ROOT is the checkout's path as the
+# Docker daemon sees it (default `.`), the pattern of docker-compose.e2e.yml.
+#
+# ./demo/{config,import,drop,reader,remote,camera} are gitignored and outlive `down` (bind mounts). `demo.mjs up` makes them as you
+# first, so Docker does not create them root-owned (R290); the container runs as root, so what it writes there is root-owned, and
+# `demo.mjs down --clean` / `reset` empty them through the image.
+services:
+  aim:
+    image: ${AIM_DEMO_IMAGE:-aim}
+    # Docker's 10 s default would SIGKILL the worker inside its 30 s grace.
+    stop_grace_period: 40s
+    ports: ["127.0.0.1:${AIM_DEMO_PORT:-8090}:8000"]
+    environment:
+      - TZ=${AIM_DEMO_TZ:-UTC}
+      # The login is created at every start; /setup is closed (README, "Environment").
+      - AIM_USERNAME=demo
+      - AIM_PASSWORD=demo-demo-1
+      - AIM_ALLOWED_ROOTS=/import:/drop
+      - AIM_PUBLIC_URL=http://127.0.0.1:${AIM_DEMO_PORT:-8090}
+      # No AIM_FAKE_DEVICES: it would replace every stored source (the drop folders, the rclone remote, a network camera). The card
+      # reader is a drop-in source (demo/plugins/demo-reader.mjs) over /reader instead.
+      # The camera: the fake gphoto2 below stands for it. It lists one while /camera holds a store_* folder and reads /camera/.state
+      # (BUSY, MODEL, ...) at each run (test/fixtures/bin/gphoto2, Task 172), so `demo.mjs camera on|off|busy` needs no restart.
+      - AIM_PTP=1
+      - GPHOTO2_FIXTURE_DIR=/camera
+      - GPHOTO2_STATE_FILE=/camera/.state
+    volumes:
+      - ${AIM_DEMO_ROOT:-.}/demo/config:/config
+      - ${AIM_DEMO_ROOT:-.}/demo/import:/import
+      # Read-write: the "moved after import" source writes into its folder.
+      - ${AIM_DEMO_ROOT:-.}/demo/drop:/drop
+      - ${AIM_DEMO_ROOT:-.}/demo/reader:/reader
+      - ${AIM_DEMO_ROOT:-.}/demo/remote:/remote
+      - ${AIM_DEMO_ROOT:-.}/demo/camera:/camera
+      # The fake gphoto2, ahead of the image's own on PATH (/usr/local/bin comes first), as the e2e stack mounts it.
+      - ${AIM_DEMO_ROOT:-.}/test/fixtures/bin/gphoto2:/usr/local/bin/gphoto2:ro
+      - ${AIM_DEMO_ROOT:-.}/demo/plugins/demo-reader.mjs:/config/plugins/demo-reader.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/demo/rclone.conf:/config/rclone/rclone.conf:ro
+      - ${AIM_DEMO_ROOT:-.}/demo/scripts:/config/scripts:ro
+    depends_on:
+      demo-services:
+        condition: service_healthy
+      ntfy:
+        condition: service_healthy
+    # The image's own check keeps Docker's 30 s interval; `up --wait` should return as soon as /api/health answers.
+    healthcheck:
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  # The test suite's MSW fakes behind real listeners (scripts/demo/services.mjs): Immich :2283, Jellyfin :8096, Emby :8097, Plex :32400,
+  # Gotify :8080 and the webhook sink :8092. Only the sink is published, so a person can read what AIM sent it.
+  demo-services:
+    build:
+      context: ${AIM_DEMO_ROOT:-.}
+      dockerfile: scripts/demo/Dockerfile.services
+    ports: ["127.0.0.1:${AIM_DEMO_SINK_PORT:-8092}:8092"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8092/requests').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # ntfy's own server (the version docker-compose.e2e.immich.yml pins), read in its web UI at http://127.0.0.1:8091/aim-demo.
+  ntfy:
+    image: binwiederhier/ntfy:v2.37.2
+    command: serve
+    ports: ["127.0.0.1:${AIM_DEMO_NTFY_PORT:-8091}:80"]
+    healthcheck:
+      test: wget -q --tries=1 -O - http://localhost:80/v1/health | grep -q '"healthy":true'
+      interval: 2s
+      timeout: 5s
+      retries: 30

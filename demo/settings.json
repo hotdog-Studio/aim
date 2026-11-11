@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "general": {
+    "auto_import": true,
+    "require_dcim": true,
+    "unmount_when_done": true,
+    "poll_interval_s": 3,
+    "max_concurrent_jobs": 2,
+    "ask_on_new_card": false,
+    "thumbnails": true,
+    "drop_settle_s": 5,
+    "drop_rescan_s": 30,
+    "inbox_events": [
+      "job.finished",
+      "job.problem",
+      "card.removable",
+      "card.detected",
+      "system.error"
+    ]
+  },
+  "sources": [
+    {
+      "id": "block",
+      "type": "block",
+      "name": "Card reader (USB)",
+      "enabled": false,
+      "config": {}
+    },
+    {
+      "id": "reader",
+      "type": "demo-reader",
+      "name": "Demo card reader",
+      "enabled": true,
+      "config": {
+        "dir": "/reader"
+      }
+    },
+    {
+      "id": "camera",
+      "type": "ptp",
+      "name": "Camera",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "id": "inbox",
+      "type": "drop",
+      "name": "Drop inbox",
+      "enabled": true,
+      "config": {
+        "dir": "/drop/inbox",
+        "continuous": true,
+        "continuous_interval_s": 30,
+        "after_import": "keep"
+      }
+    },
+    {
+      "id": "moved",
+      "type": "drop",
+      "name": "Drop (moved after import)",
+      "enabled": true,
+      "config": {
+        "dir": "/drop/moved",
+        "continuous": false,
+        "after_import": "move",
+        "done_dir": ".aim-done"
+      }
+    },
+    {
+      "id": "remote",
+      "type": "rclone",
+      "name": "Remote folder (rclone)",
+      "enabled": true,
+      "config": {
+        "remote": "demo-local",
+        "path": "/remote",
+        "cards": "folders",
+        "settle_s": 10
+      }
+    }
+  ],
+  "exporters": [
+    {
+      "id": "photos",
+      "type": "folder",
+      "name": "Photos (Year / Date)",
+      "enabled": true,
+      "order": 0,
+      "config": {
+        "sidecars": true,
+        "preset": "year_date",
+        "root": "/import/photos"
+      }
+    },
+    {
+      "id": "mirror",
+      "type": "folder",
+      "name": "Card mirror (with ASC MHL)",
+      "enabled": true,
+      "order": 1,
+      "config": {
+        "preset": "card_mirror",
+        "root": "/import/mirror",
+        "asc_mhl": true
+      }
+    },
+    {
+      "id": "cloud",
+      "type": "rclone",
+      "name": "rclone (local remote)",
+      "enabled": true,
+      "order": 2,
+      "config": {
+        "preset": "year_date",
+        "remote": "demo-local",
+        "path": "/import/rclone"
+      }
+    },
+    {
+      "id": "restic",
+      "type": "restic",
+      "name": "Restic repository",
+      "enabled": true,
+      "order": 3,
+      "config": {
+        "repository": "/import/restic",
+        "password": "demo-restic-password",
+        "init_if_missing": true
+      }
+    },
+    {
+      "id": "jellyfin",
+      "type": "media_server",
+      "name": "Jellyfin (fake)",
+      "enabled": true,
+      "order": 4,
+      "config": {
+        "server": "jellyfin",
+        "url": "http://demo-services:8096",
+        "api_key": "demo-jellyfin-key",
+        "library": "photos",
+        "photos": true,
+        "root": "/import/jellyfin"
+      }
+    },
+    {
+      "id": "emby",
+      "type": "media_server",
+      "name": "Emby (fake)",
+      "enabled": false,
+      "order": 5,
+      "config": {
+        "server": "emby",
+        "url": "http://demo-services:8097",
+        "api_key": "demo-emby-key",
+        "library": "photos",
+        "photos": true,
+        "root": "/import/emby"
+      }
+    },
+    {
+      "id": "plex",
+      "type": "media_server",
+      "name": "Plex (fake)",
+      "enabled": false,
+      "order": 6,
+      "config": {
+        "server": "plex",
+        "url": "http://demo-services:32400",
+        "api_key": "demo-plex-key",
+        "library": "1",
+        "photos": true,
+        "root": "/import/plex"
+      }
+    },
+    {
+      "id": "immich",
+      "type": "immich",
+      "name": "Immich (fake)",
+      "enabled": true,
+      "order": 7,
+      "config": {
+        "url": "http://demo-services:2283",
+        "api_key": "demo-immich-key",
+        "album_template": "{card}"
+      }
+    },
+    {
+      "id": "backup",
+      "type": "folder",
+      "name": "Backup (needs a mount)",
+      "enabled": false,
+      "order": 8,
+      "config": {
+        "preset": "year_date",
+        "root": "/import/backup",
+        "require_mountpoint": true
+      }
+    },
+    {
+      "id": "manifest",
+      "type": "manifest",
+      "name": "Job manifest",
+      "enabled": true,
+      "order": 9,
+      "config": {
+        "root": "/import/manifests",
+        "format": "both"
+      }
+    },
+    {
+      "id": "hook",
+      "type": "script",
+      "name": "Script (demo hook)",
+      "enabled": true,
+      "order": 10,
+      "config": {
+        "script": "demo-hook.mjs"
+      }
+    },
+    {
+      "id": "sink",
+      "type": "webhook",
+      "name": "Webhook (job manifest)",
+      "enabled": true,
+      "order": 11,
+      "config": {
+        "url": "http://demo-services:8092/job"
+      }
+    }
+  ],
+  "transforms": [
+    {
+      "id": "proxy",
+      "type": "video",
+      "name": "Video proxy",
+      "enabled": true,
+      "order": 0,
+      "apply_to": {
+        "kinds": [
+          "video"
+        ],
+        "extensions": [
+          "mp4",
+          "mov",
+          "mts",
+          "avi"
+        ]
+      }
+    },
+    {
+      "id": "heif",
+      "type": "heif",
+      "name": "HEIC to JPEG",
+      "enabled": true,
+      "order": 1,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ]
+      }
+    },
+    {
+      "id": "preview",
+      "type": "preview-jpeg",
+      "name": "MPO to JPEG",
+      "enabled": true,
+      "order": 2,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ],
+        "extensions": [
+          "mpo"
+        ]
+      }
+    },
+    {
+      "id": "share",
+      "type": "share",
+      "name": "Share copy (HEIC)",
+      "enabled": true,
+      "order": 3,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ],
+        "extensions": [
+          "heic"
+        ]
+      }
+    },
+    {
+      "id": "stamp",
+      "type": "metadata",
+      "name": "Metadata stamp",
+      "enabled": true,
+      "order": 4,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ],
+        "extensions": [
+          "jpg"
+        ]
+      },
+      "config": {
+        "write": "sidecar",
+        "artist": "Demo Photographer",
+        "copyright": "(c) 2026 Demo Photographer"
+      }
+    },
+    {
+      "id": "dng",
+      "type": "dng",
+      "name": "DNG (off: no RAW can be made)",
+      "enabled": false,
+      "order": 5,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ]
+      }
+    },
+    {
+      "id": "timelapse",
+      "type": "timelapse",
+      "name": "Timelapse",
+      "enabled": true,
+      "order": 6,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ]
+      }
+    },
+    {
+      "id": "hdr",
+      "type": "hdr",
+      "name": "HDR merge",
+      "enabled": true,
+      "order": 7,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ]
+      }
+    },
+    {
+      "id": "panorama",
+      "type": "panorama",
+      "name": "Panorama",
+      "enabled": true,
+      "order": 8,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ],
+        "extensions": [
+          "jpg"
+        ]
+      },
+      "group": {
+        "max_gap_s": 1
+      }
+    },
+    {
+      "id": "focus",
+      "type": "focus-stack",
+      "name": "Focus stacking",
+      "enabled": true,
+      "order": 9,
+      "apply_to": {
+        "kinds": [
+          "photo"
+        ],
+        "extensions": [
+          "jpeg"
+        ]
+      },
+      "group": {
+        "by": "sequence",
+        "max_gap_s": 3,
+        "min_files": 4
+      }
+    }
+  ],
+  "notifiers": [
+    {
+      "id": "ntfy",
+      "type": "ntfy",
+      "name": "ntfy (demo)",
+      "enabled": true,
+      "events": [
+        "job.finished",
+        "job.problem",
+        "card.removable",
+        "card.detected",
+        "system.error"
+      ],
+      "config": {
+        "server": "http://ntfy:80",
+        "topic": "aim-demo"
+      }
+    },
+    {
+      "id": "gotify",
+      "type": "gotify",
+      "name": "Gotify (fake)",
+      "enabled": true,
+      "events": [
+        "job.finished",
+        "job.problem",
+        "card.removable",
+        "card.detected",
+        "system.error"
+      ],
+      "config": {
+        "server": "http://demo-services:8080",
+        "app_token": "demo-gotify-key",
+        "priority_by_event": {
+          "job.problem": 9,
+          "system.error": 10
+        }
+      }
+    },
+    {
+      "id": "hook-notify",
+      "type": "webhook",
+      "name": "Webhook (sink)",
+      "enabled": true,
+      "events": [
+        "job.finished",
+        "job.problem",
+        "card.removable",
+        "card.detected",
+        "system.error"
+      ],
+      "config": {
+        "url": "http://demo-services:8092/notify"
+      }
+    }
+  ]
+}

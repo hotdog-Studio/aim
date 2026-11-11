@@ -1,0 +1,15 @@
+# The demo's services container (Task 179, SH-09): the test suite's MSW fakes of Immich, Jellyfin, Emby, Plex and Gotify, and the webhook
+# sink, behind real listeners (scripts/demo/services.mjs). Built by docker-compose.demo.yml with the repo root as the context. It is
+# no part of the AIM image (the Dockerfile at the root copies nothing from demo/ or scripts/demo/; scripts/demo.test.mjs checks it).
+#
+# msw is pinned to the version pnpm-lock.yaml holds (scripts/demo.test.mjs checks that too). Node 24 strips the types of the handler
+# files it is given, so they are copied in as they are.
+FROM node:24-bookworm-slim
+WORKDIR /app
+RUN npm install --no-save --no-audit --no-fund --no-package-lock msw@2.15.0 \
+ && npm cache clean --force
+COPY apps/worker/test/msw/ /app/msw/
+COPY scripts/demo/services.mjs /app/services.mjs
+USER node
+EXPOSE 2283 8096 8097 32400 8080 8092
+CMD ["node", "services.mjs"]

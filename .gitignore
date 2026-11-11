@@ -24,3 +24,11 @@ apps/web/cypress/screenshots/
 apps/web/cypress/videos/
 .superpowers/
 .scannerwork/
+# The demo (docker-compose.demo.yml): what its stack mounts and the cards it builds
+demo/config/
+demo/import/
+demo/drop/
+demo/reader/
+demo/remote/
+demo/camera/
+test/fixtures/demo-cards/
