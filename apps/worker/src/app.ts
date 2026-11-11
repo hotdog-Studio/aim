@@ -271,6 +271,21 @@ function reportInterrupted(db: Db, ids: readonly number[], notify: NotifyQueue):
   }
 }
 
+/**
+ * One `system.error` for the start when the stored settings needed repairs (SW-A-01): a dropped exporter instance means jobs run
+ * without a destination the owner configured, so it is said once here as well as shown in `/state` `health` until it is fixed.
+ */
+function reportSettingsRepairs(repairs: readonly string[], notify: NotifyQueue): void {
+  const [first, ...rest] = repairs;
+  if (first === undefined) return;
+  const more = rest.length === 0 ? '' : ` (and ${rest.length} more)`;
+  notify.dispatch({
+    name: 'system.error',
+    at: new Date().toISOString(),
+    message: `Settings were repaired when AIM started: ${first}${more}. Open Settings, check them and save.`,
+  });
+}
+
 /** An environment variable in either letter case (`HTTP_PROXY`, `http_proxy`); "set" means not empty. */
 function envEither(env: NodeJS.ProcessEnv, name: string): string {
   return [env[name], env[name.toLowerCase()]].find((v) => v !== undefined && v.trim() !== '')?.trim() ?? '';
@@ -395,6 +410,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       log,
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
+    reportSettingsRepairs(settings.repairs(), notify);
     reportSourceProblem = (message) => notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message });
     for (const message of earlyProblems) reportSourceProblem(message);
     reportInterrupted(db, interrupted, notify);
@@ -412,6 +428,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       schema: schemaVersion(db),
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
+      repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
       daily: () => {
         try {

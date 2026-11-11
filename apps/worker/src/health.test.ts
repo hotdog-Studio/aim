@@ -114,8 +114,41 @@ describe('HealthMonitor', () => {
       immich: {},
       roots: {},
       notifiers: { phone: { ok: true, at: iso(T0) } },
+      settings_repairs: [],
     });
     expect(tested).toEqual([]);
+  });
+
+  describe('the settings repairs (SW-A-01)', () => {
+    it('are the settings store’s, read at every view(); none without a source of them', () => {
+      expect(monitorWith([]).view().settings_repairs).toEqual([]);
+      let repairs = ['exporters[0]: Invalid input; this one is not in use'];
+      const m = monitorWith([], { repairs: () => repairs });
+      expect(m.view().settings_repairs).toEqual(repairs);
+      repairs = [];
+      expect(m.view().settings_repairs).toEqual([]);
+    });
+
+    it('show ten at most, then how many more there are', () => {
+      const many = Array.from({ length: 13 }, (_, i) => `exporters[${i}]: Invalid input; this one is not in use`);
+      const shown = monitorWith([], { repairs: () => many }).view().settings_repairs;
+      expect(shown).toEqual([...many.slice(0, 10), 'and 3 more']);
+    });
+
+    it('push a state frame when they change, and not again while they stay', async () => {
+      let repairs: string[] = [];
+      const changes: HealthView[] = [];
+      const m = monitorWith([], { repairs: () => repairs, onChange: (v) => changes.push(v) });
+      await m.check();
+      expect(changes).toEqual([]);
+      repairs = ['exporters[0]: Invalid input; this one is not in use'];
+      await m.check();
+      await m.check();
+      expect(changes.map((v) => v.settings_repairs)).toEqual([repairs]);
+      repairs = [];
+      await m.check();
+      expect(changes.map((v) => v.settings_repairs)).toEqual([['exporters[0]: Invalid input; this one is not in use'], []]);
+    });
   });
 
   it('tests each enabled Immich instance; a disabled one is left out', async () => {

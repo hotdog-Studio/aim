@@ -29,6 +29,8 @@ export interface HealthMonitorDeps {
   isMountpoint?: (p: string) => Promise<boolean>;
   /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune (GC8). */
   daily?: () => void | Promise<void>;
+  /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs` (SW-A-01). Default none. */
+  repairs?: () => readonly string[];
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -63,6 +65,14 @@ const ALERT_GAP_MS = 60 * 60_000;
 const DAILY_GAP_MS = 24 * ALERT_GAP_MS;
 const IMMICH = 'immich';
 const FOLDER = 'folder';
+/** How many repair lines `/state` carries; the rest is counted (SW-A-01). */
+const MAX_REPAIRS = 10;
+
+/** The first `MAX_REPAIRS` lines, then how many more there are. */
+function shownRepairs(lines: readonly string[]): string[] {
+  if (lines.length <= MAX_REPAIRS) return [...lines];
+  return [...lines.slice(0, MAX_REPAIRS), `and ${lines.length - MAX_REPAIRS} more`];
+}
 
 /** The instance's type and its config parsed by that type's schema; throws the reason when either fails. */
 function parseConfig(registry: PluginRegistry, instance: ExporterInstance): { type: ExporterType; config: unknown } {
@@ -190,6 +200,7 @@ export class HealthMonitor {
       immich: this.last.immich,
       roots: this.last.roots,
       notifiers: notify.lastResults(),
+      settings_repairs: shownRepairs(this.deps.repairs?.() ?? []),
     };
   }
 

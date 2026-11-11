@@ -5,7 +5,7 @@ export const emptyState: StateSnapshot = Object.freeze({
   jobs: [],
   queue: [],
   paused: false,
-  health: { worker_version: '', schema: 0, immich: {}, roots: {}, notifiers: {} },
+  health: { worker_version: '', schema: 0, immich: {}, roots: {}, notifiers: {}, settings_repairs: [] },
   unread_notifications: 0,
 });
 

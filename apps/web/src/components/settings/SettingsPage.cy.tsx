@@ -50,6 +50,10 @@ function mount(): void {
   cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} tz="UTC" />);
 }
 
+function mountWithRepairs(repairs: string[]): void {
+  cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} tz="UTC" repairs={repairs} />);
+}
+
 /** A section by its heading, as a selector, so every assertion starts at `cy` (Sonar S2699 reads only those). */
 const section = (title: string): string => `section:has(h2:contains("${title}"))`;
 
@@ -99,6 +103,21 @@ describe('<SettingsPage>', () => {
     }
     cy.get(section('Notifications')).should('contain.text', 'No notifiers yet.');
     cy.get(section('Pipeline')).find('li[aria-label="Old"]').should('contain.text', 'Unknown exporter type "gone"');
+  });
+
+  it('lists what the worker repaired in the stored settings above the sections (SW-A-01)', () => {
+    mountWithRepairs(['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
+    cy.get('output').should('contain.text', 'could not be read').and('be.visible');
+    cy.get('output li')
+      .then((items) => [...items].map((e) => e.textContent))
+      .should('deep.equal', ['exporters[0]: Invalid input; this one is not in use', 'and 3 more']);
+    cy.get('output').next().should('contain.text', 'Import behaviour');
+  });
+
+  it('shows no repair banner when nothing was repaired', () => {
+    mount();
+    cy.contains('h1', 'Settings');
+    cy.contains('could not be read').should('not.exist');
   });
 
   it('hands AIM_AUTH=off to the account section', () => {

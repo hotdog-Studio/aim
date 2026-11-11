@@ -65,6 +65,19 @@ describe('<StatusStrip>', () => {
     cy.contains('not mounted').should('not.exist');
   });
 
+  it('warns that settings were repaired, naming each repair in the title and linking to Settings (SW-A-01)', () => {
+    const repairs = ['exporters[0]: Invalid input; this one is not in use', 'general.poll_interval_s: Too big; the default is used'];
+    cy.mount(<StatusStrip health={health({ settings_repairs: repairs })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+    cy.contains('[data-tone="warn"]', 'Settings repaired').parent().should('have.attr', 'title').and('include', repairs[0]).and('include', repairs[1]);
+    cy.contains('[data-tone="warn"]', 'Settings repaired').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings');
+  });
+
+  it('shows no repair warning while nothing was repaired', () => {
+    cy.mount(<StatusStrip health={health()} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+    cy.contains('Service').should('be.visible');
+    cy.contains('Settings repaired').should('not.exist');
+  });
+
   it('shows an Immich badge and a free-space badge from the health the worker reports', () => {
     // As the worker fills it: immich and roots keyed by exporter id, and the notifiers, which the strip does not show.
     const reported: HealthView = {
@@ -73,6 +86,7 @@ describe('<StatusStrip>', () => {
       immich: { photos: { ok: false, message: 'Invalid API key', checked_at } },
       roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
       notifiers: { phone: { ok: false, error: 'HTTP 502', at: checked_at } },
+      settings_repairs: [],
     };
     cy.mount(<StatusStrip health={reported} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.get('[data-tone]')

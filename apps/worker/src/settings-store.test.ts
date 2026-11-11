@@ -267,3 +267,50 @@ describe('SettingsStore', () => {
     expect(store.enabledExporters()).not.toBe(list);
   });
 });
+
+describe('SettingsStore.repairs (SW-A-01)', () => {
+  it('is empty for a document that needed no repair, and for a first run', () => {
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    expect(store.repairs()).toEqual([]);
+    writeRow({ version: 1, exporters: [exporter('nas', { config: { root: '/mnt/nas' } })] });
+    store.reload();
+    expect(store.repairs()).toEqual([]);
+  });
+
+  it('says in short words which instance is not in use and which setting fell back to its default', () => {
+    writeRow({ version: 1, general: { poll_interval_s: 99 }, exporters: [{ id: 'bad', name: 'x' }] });
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    const repairs = store.repairs();
+    expect(repairs).toHaveLength(2);
+    expect(repairs.some((r) => r.startsWith('general.poll_interval_s: ') && r.endsWith('the default is used'))).toBe(true);
+    expect(repairs.some((r) => r.startsWith('exporters[0]: ') && r.endsWith('this one is not in use'))).toBe(true);
+    // The log keeps the full lines it always had.
+    expect(lines.filter((l) => l.includes('replaced'))).toHaveLength(2);
+  });
+
+  it('follows the stored document: a reload after the owner fixed it clears them', () => {
+    writeRow({ version: 1, exporters: [{ id: 'bad', name: 'x' }] });
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    expect(store.repairs()).toHaveLength(1);
+    writeRow({ version: 1, exporters: [] });
+    store.reload();
+    expect(store.repairs()).toEqual([]);
+  });
+
+  it('does not count the earlier-default extensions migration, which loses nothing and is written back', () => {
+    writeRow({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } });
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    expect(store.repairs()).toEqual([]);
+  });
+
+  it('says so when the whole document could not be read and the defaults are in use', () => {
+    writeRow('{not json');
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    expect(store.repairs()).toEqual(['stored document is not valid JSON; using defaults']);
+  });
+});

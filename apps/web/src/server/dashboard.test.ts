@@ -3,7 +3,7 @@ import type { StateSnapshot } from '@aim/core/events';
 import { startStubWorker } from '../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../test/stub-worker.ts';
 import { emptyState } from '../hooks/applyEvent.ts';
-import { dashboardState, notifierHealth } from './dashboard.ts';
+import { dashboardState, notifierHealth, settingsRepairs } from './dashboard.ts';
 import { resetWorkerClientForTests, workerToken } from './worker-client.ts';
 
 let stub: StubWorker | undefined;
@@ -93,5 +93,37 @@ describe('notifierHealth (the Settings page, R117)', () => {
     expect(await notifierHealth()).toBeUndefined();
     await s.close();
     expect(await notifierHealth()).toBeUndefined();
+  });
+});
+
+describe('settingsRepairs (the Settings page, SW-A-01)', () => {
+  const stateWith = (settings_repairs: unknown) => ({ ...emptyState, health: { ...emptyState.health, settings_repairs } });
+  const line = 'exporters[0]: Invalid input; this one is not in use';
+
+  it("is the worker's repair lines", async () => {
+    await start({ 'GET /state': () => ({ status: 200, body: stateWith([line, 'and 3 more']) }) });
+    expect(await settingsRepairs()).toEqual([line, 'and 3 more']);
+  });
+
+  it.each([
+    { what: 'an empty body', body: undefined },
+    { what: 'no health', body: { devices: [] } },
+    { what: 'a health without them (an older worker)', body: { health: { notifiers: {} } } },
+    { what: 'repairs that are not a list', body: { health: { settings_repairs: line } } },
+  ])('is empty, so the page still renders, for a malformed /state body: $what', async ({ body }) => {
+    await start({ 'GET /state': () => ({ status: 200, body }) });
+    expect(await settingsRepairs()).toEqual([]);
+  });
+
+  it('keeps only the lines that are text', async () => {
+    await start({ 'GET /state': () => ({ status: 200, body: stateWith([line, 4, null, { x: 1 }]) }) });
+    expect(await settingsRepairs()).toEqual([line]);
+  });
+
+  it('is empty when the worker is down or answers an error', async () => {
+    const s = await start({ 'GET /state': () => ({ status: 500, body: { error: 'boom' } }) });
+    expect(await settingsRepairs()).toEqual([]);
+    await s.close();
+    expect(await settingsRepairs()).toEqual([]);
   });
 });

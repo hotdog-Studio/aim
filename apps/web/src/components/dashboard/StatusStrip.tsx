@@ -2,6 +2,7 @@ import type { ReactElement } from 'react';
 import type { HealthView } from '@aim/core/events';
 import { formatBytes } from '../../lib/format.ts';
 import { Badge } from '../ui/Badge.tsx';
+import { Link } from '../ui/Link.ts';
 
 export interface StatusStripProps {
   health: HealthView;
@@ -20,7 +21,9 @@ function rootText(root: HealthView['roots'][string]): string {
 
 /**
  * One wrapping line: the import service, each Immich instance, the free space of each
- * destination root, and the auto-import toggle on the right.
+ * destination root, a warning while the stored settings needed repairs (SW-A-01: an instance
+ * the worker dropped is not in use; the title and the Settings page say which), and the
+ * auto-import toggle on the right.
  */
 export function StatusStrip({
   health,
@@ -31,6 +34,7 @@ export function StatusStrip({
 }: Readonly<StatusStripProps>): ReactElement {
   const immich = Object.entries(health.immich);
   const roots = Object.entries(health.roots);
+  const repairs = health.settings_repairs;
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 pb-2 dark:border-zinc-800">
       <span>
@@ -48,6 +52,11 @@ export function StatusStrip({
           <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
         </span>
       ))}
+      {repairs.length > 0 && (
+        <span title={repairs.join('\n')}>
+          <Badge tone="warn">Settings repaired</Badge> <Link href="/settings">see Settings</Link>
+        </span>
+      )}
       <label className="ml-auto flex items-center gap-1.5">
         <input
           type="checkbox"

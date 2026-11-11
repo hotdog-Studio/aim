@@ -5,6 +5,22 @@ import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/co
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 
 const KEY = 'app';
+const INSTANCE_LISTS = new Set(['exporters', 'transforms', 'notifiers', 'sources']);
+const REPAIRED = /^replaced (\S+) \((.*)\) with default$/s;
+
+/**
+ * One repair line of the lenient read in short words for the owner (SW-A-01): an invalid instance of a list is not in use at all
+ * ("exporters[0]: ... ; this one is not in use"), any other invalid field falls back to its default. Lines of another shape (the
+ * whole document unreadable) are kept as they are.
+ */
+export function shortRepair(line: string): string {
+  const found = REPAIRED.exec(line);
+  if (found === null) return line;
+  const [, where = '', why = ''] = found;
+  const [list = '', index = ''] = where.split('.');
+  if (INSTANCE_LISTS.has(list) && /^\d+$/.test(index)) return `${list}[${index}]: ${why}; this one is not in use`;
+  return `${where}: ${why}; the default is used`;
+}
 
 /**
  * Settings are one JSON document in the `settings` table; the web app is its
@@ -15,6 +31,7 @@ const KEY = 'app';
  */
 export class SettingsStore {
   private current: AppSettings | undefined;
+  private repaired: string[] = [];
   private readonly listeners = new Set<(s: AppSettings) => void>();
   private readonly db: Db;
   private readonly env: NodeJS.ProcessEnv;
@@ -63,6 +80,16 @@ export class SettingsStore {
     };
   }
 
+  /**
+   * What the lenient read of the stored document repaired, in short words (SW-A-01): an instance it dropped is not in use, so a job
+   * can run without a destination the owner configured. The repairs are not written back, so they stay until the owner saves the
+   * document again; a reload recomputes them. The earlier-default extensions list is not among them (it loses nothing, R661).
+   */
+  repairs(): string[] {
+    this.load();
+    return [...this.repaired];
+  }
+
   enabledExporters(): ExporterInstance[] {
     return this.get()
       .exporters.filter((e) => e.enabled)
@@ -102,6 +129,8 @@ export class SettingsStore {
   private parseStored(text: string): AppSettings {
     const { settings: parsed, replaced, migrated } = normaliseSettings(text);
     for (const line of replaced) this.log('settings: ' + line);
+    // The migration line, always first, is no loss and is written back below: it is not a repair the owner has to act on.
+    this.repaired = (migrated === undefined ? replaced : replaced.slice(1)).map(shortRepair);
     if (migrated !== undefined) this.writeBack(text, migrated);
     return parsed;
   }

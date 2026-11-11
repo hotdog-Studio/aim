@@ -25,6 +25,19 @@ const isDelivery = (v: unknown): v is Delivery =>
   isRecord(v) && typeof v['ok'] === 'boolean' && typeof v['at'] === 'string' && (v['error'] === undefined || typeof v['error'] === 'string');
 
 /**
+ * What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`, SW-A-01), for the Settings page;
+ * empty when the worker cannot say or answers a body without them. Entries that are not text are left out. Any other failure
+ * propagates.
+ */
+export async function settingsRepairs(): Promise<string[]> {
+  const { state, serviceOk } = await dashboardState();
+  const health: unknown = isRecord(state) ? state['health'] : undefined;
+  const repairs: unknown = isRecord(health) ? health['settings_repairs'] : undefined;
+  if (!serviceOk || !Array.isArray(repairs)) return [];
+  return repairs.filter((line): line is string => typeof line === 'string');
+}
+
+/**
  * The worker's last delivery per notifier (`/state` `health.notifiers`, R117), for the Settings
  * page; undefined when the worker cannot say (down, an error answer, as `dashboardState`) or
  * answers a body without them, so the page renders with no notifier flagged. An entry that is

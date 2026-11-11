@@ -151,6 +151,7 @@ describe('health and state', () => {
       immich: {},
       roots: {},
       notifiers: {},
+      settings_repairs: [],
     });
   });
 

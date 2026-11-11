@@ -389,3 +389,71 @@ describe('createWorker sources', { timeout: 20_000 }, () => {
     }
   });
 });
+
+describe('createWorker settings repairs (SW-A-01)', { timeout: 20_000 }, () => {
+  /** A configuration folder whose stored settings hold an exporter instance the lenient read has to drop. */
+  function seedDamaged(): void {
+    const db = openDb(path.join(configDir, 'aim.db'));
+    migrateDb(db);
+    db.insert(settingsTable).values({ key: 'app', value: JSON.stringify({ version: 1, exporters: [{ id: 'nas', name: 'NAS' }] }) }).run();
+    db.sqlite.close();
+  }
+  /** The start's own repair alerts; a worker on a bare machine raises other system errors (a missing tool, say). */
+  const systemErrors = (worker: Awaited<ReturnType<typeof createWorker>>): string[] =>
+    worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error' && e.body?.startsWith('Settings were repaired')).map((e) => e.body ?? '');
+  const healthOf = async (worker: Awaited<ReturnType<typeof createWorker>>): Promise<{ settings_repairs: string[] }> => {
+    const res = await fetch(`http://127.0.0.1:${worker.port}/state`, { headers: { Authorization: `Bearer ${worker.token}` } });
+    return ((await res.json()) as { health: { settings_repairs: string[] } }).health;
+  };
+
+  it('shows the repairs in /state health and raises one system.error for the start', async () => {
+    seedDamaged();
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      await worker.notify.drain();
+      const [repair, ...otherRepairs] = (await healthOf(worker)).settings_repairs;
+      expect(repair?.startsWith('exporters[0]: ')).toBe(true);
+      expect(repair?.endsWith('; this one is not in use')).toBe(true);
+      expect(otherRepairs).toEqual([]);
+      expect(systemErrors(worker)).toEqual([`Settings were repaired when AIM started: ${repair}. Open Settings, check them and save.`]);
+      // A reload (every Settings save) is not a start: no second alert, and the owner's fix clears the repairs.
+      worker.settings.reload();
+      await worker.notify.drain();
+      expect(systemErrors(worker)).toHaveLength(1);
+      worker.db.update(settingsTable).set({ value: JSON.stringify({ version: 1, exporters: [] }) }).where(eq(settingsTable.key, 'app')).run();
+      worker.settings.reload();
+      // The reload re-checks health at once; no interval needs to pass.
+      await vi.waitFor(async () => expect((await healthOf(worker)).settings_repairs).toEqual([]));
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('names how many more when several were repaired', async () => {
+    const db = openDb(path.join(configDir, 'aim.db'));
+    migrateDb(db);
+    db.insert(settingsTable).values({ key: 'app', value: JSON.stringify({ version: 1, exporters: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }, { id: 'c', name: 'C' }] }) }).run();
+    db.sqlite.close();
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      await worker.notify.drain();
+      const [alert, ...others] = systemErrors(worker);
+      expect(alert?.startsWith('Settings were repaired when AIM started: exporters[0]: ')).toBe(true);
+      expect(alert?.endsWith('; this one is not in use (and 2 more). Open Settings, check them and save.')).toBe(true);
+      expect(others).toEqual([]);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('raises nothing for settings that needed no repair', async () => {
+    const worker = await createWorker(options({ env: {} }));
+    try {
+      await worker.notify.drain();
+      expect((await healthOf(worker)).settings_repairs).toEqual([]);
+      expect(systemErrors(worker)).toEqual([]);
+    } finally {
+      await worker.stop();
+    }
+  });
+});

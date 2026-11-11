@@ -210,11 +210,14 @@ export interface SettingsPageProps {
   authDisabled?: boolean;
   /** The worker's last delivery per notifier id (`/state` `health.notifiers`, R117), as at page load; none when the worker could not say. */
   notifierHealth?: HealthView['notifiers'];
+  /** What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`, SW-A-01), as at page load; none when nothing was or the worker could not say. */
+  repairs?: readonly string[];
   /** The container's zone, in which a last delivery's time shows (R78). */
   tz: string;
 }
 
 const NO_DELIVERIES: HealthView['notifiers'] = {};
+const NO_REPAIRS: readonly string[] = [];
 
 /**
  * Settings (`/settings`): Import behaviour, the sources, the pipeline, notifications, each saved on its own,
@@ -226,7 +229,8 @@ const NO_DELIVERIES: HealthView['notifiers'] = {};
  * API) it answers 409 with the current document: nothing is saved, every section reloads with the
  * user's unsaved edits kept where the server did not change the same key, and the section saved
  * says "Settings changed elsewhere; reloaded" (Task 134b). A notifier whose last
- * delivery failed is flagged; that shows as the page loaded, with no live updates.
+ * delivery failed is flagged; that shows as the page loaded, with no live updates. So do the repairs the worker made reading the stored
+ * settings: an instance it dropped is not in use, and a banner at the top says which (SW-A-01).
  */
 export function SettingsPage({
   initial,
@@ -234,6 +238,7 @@ export function SettingsPage({
   envUser,
   authDisabled = false,
   notifierHealth = NO_DELIVERIES,
+  repairs = NO_REPAIRS,
   tz,
 }: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
@@ -388,6 +393,18 @@ export function SettingsPage({
         <h1 className="font-semibold">Settings</h1>
         <p className={MUTED}>Changes apply to the next job.</p>
       </div>
+      {repairs.length > 0 && (
+        <output className="block space-y-1 rounded-sm border border-amber-700/40 px-2 py-1 dark:border-amber-400/40">
+          <p>
+            Part of the stored settings could not be read, so AIM is not using it as saved. Check the sections below and save to fix it:
+          </p>
+          <ul className="list-disc pl-5">
+            {repairs.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </output>
+      )}
       <SettingsSection
         title="Import behaviour"
         {...sectionProps('general', !sameJson(general, generalFormOf(doc.general)))}

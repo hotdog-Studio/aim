@@ -159,6 +159,7 @@ const health: HealthView = {
   immich: { photos: { ok: true, message: 'Immich v1.135.3', checked_at: '2026-10-29T10:00:00.000Z' } },
   roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
   notifiers: { phone: { ok: true, at: '2026-10-29T09:58:00.000Z' } },
+  settings_repairs: [],
 };
 
 describe('<Dashboard>', () => {
