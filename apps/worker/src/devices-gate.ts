@@ -7,9 +7,13 @@ import type { AppSettings } from '@aim/core/settings';
 import type { LogLevel } from './bus.ts';
 import type { DropFolders } from './devices-drop.ts';
 import type { Device } from './devices.ts';
-import { messageOf } from './errors.ts';
+import { ConflictError, messageOf } from './errors.ts';
+import { JOB_BUSY_MESSAGE } from './jobs.ts';
 import { isoAt } from './timing.ts';
 import { parseRules, volumeRow } from './volume-rows.ts';
+
+/** What a card shows while its volume's last job still runs: it starts when that job ends (C2-04). */
+export const PREVIOUS_JOB_MESSAGE = 'Waiting for the previous job';
 
 /** What the add-time gate shows on a card that shares a connected card's id. */
 export const DUPLICATE_ID_WARNING = 'Another connected card has the same ID';
@@ -188,7 +192,7 @@ export class AdmissionGate {
       if (this.stillGating(key, device)) this.host.fail(device, openFailure(e));
       return;
     }
-    if (!this.stillGating(key, device)) return;
+    if (!this.stillGating(key, device)) return this.releaseDismissed(key, device);
     const requireDcim = resolveSettings(this.host.settings(), parseRules(rowNow().rules)).general
       .require_dcim;
     let camera: boolean;
@@ -197,12 +201,12 @@ export class AdmissionGate {
       camera = !requireDcim || !device.entry.capabilities.cameraFolders || (await session.hasCameraFolders());
     } catch (e) {
       // A camera lists its files to answer; one that cannot is released, not left half-admitted.
-      if (!this.stillGating(key, device)) return;
+      if (!this.stillGating(key, device)) return this.releaseDismissed(key, device);
       this.host.fail(device, openFailure(e));
       await this.release(device);
       return;
     }
-    if (!this.stillGating(key, device)) return;
+    if (!this.stillGating(key, device)) return this.releaseDismissed(key, device);
 
     // `reevaluate` leaves a card in the gate to this call, so a settings reload or a PATCH during
     // the open or the camera-folders check is only seen here.
@@ -225,6 +229,18 @@ export class AdmissionGate {
     }
     this.host.notify?.({ name: 'card.detected', at: isoAt(this.host.now()), volume: current });
     await this.startOrWait(device, current);
+  }
+
+  /**
+   * The gate lost the card while it awaited the open or the camera-folders check: an unmount or any other
+   * change left it holding a session nothing will close (C2-07). A card a job holds, one pulled (the open
+   * already undid its mount), one still `detected` (`stop()` began) keep theirs; any other releases it, so
+   * the row never stays open while it reads Unmounted.
+   */
+  private async releaseDismissed(key: string, device: Device): Promise<void> {
+    if (this.host.devices.get(key) !== device || device.jobId !== undefined) return;
+    if (device.state === 'importing' || device.state === 'detected') return;
+    await this.release(device);
   }
 
   /**
@@ -258,10 +274,15 @@ export class AdmissionGate {
     } else if (resolved.general.auto_import) {
       try {
         device.jobId = await this.host.enqueue(device.info.id, 'auto');
+        // The job's own open waits for a drop folder still settling (D6); a manual job has no such mark and imports at once.
+        if (device.drop !== undefined) device.drop.autoJob = device.jobId;
         device.state = 'importing';
         this.host.emit(device);
       } catch (e) {
-        this.host.fail(device, messageOf(e));
+        // The volume's previous job still runs (a re-plugged camera whose uploads go on, a card re-seated while its cancelled job winds
+        // down): the card waits and starts when that job ends (`DeviceManager`), instead of ending in error (C2-04).
+        if (e instanceof ConflictError && e.message === JOB_BUSY_MESSAGE) this.wait(device, PREVIOUS_JOB_MESSAGE);
+        else this.host.fail(device, messageOf(e));
       }
     } else {
       this.wait(device, 'Auto-import is off');

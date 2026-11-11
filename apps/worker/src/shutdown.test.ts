@@ -627,10 +627,12 @@ describe('a drop folder across a restart (review focus 2)', () => {
 describe('stop() and the event stream', () => {
   it('closes /events before it resolves', async () => {
     const worker = await startWorker();
+    // The device manager listens for a card's last job to end (Task 158): the stream is the one more.
+    const before = worker.bus.listenerCount();
     const res = await worker.get('/events');
     const reader = res.body!.getReader();
     await reader.read();
-    expect(worker.bus.listenerCount()).toBe(1);
+    expect(worker.bus.listenerCount()).toBe(before + 1);
 
     await worker.stop();
 

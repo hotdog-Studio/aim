@@ -11,8 +11,8 @@ import { jobLogger } from './context.ts';
 import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
-import { AdmissionGate, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
-import { SessionOpener, keyOf } from './devices-session.ts';
+import { AdmissionGate, PREVIOUS_JOB_MESSAGE, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
+import { DEVICE_REMOVED, SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { NO_KEEPERS } from './importer/landing.ts';
 import type { Keepers } from './importer/landing.ts';
@@ -86,13 +86,22 @@ const realTimer: PollTimer = (fn, ms) => {
  */
 export const POLL_DEADLINE_MS = 90_000;
 
+/**
+ * How long `stop()` waits for the poll and the admissions in progress (C2-08): well inside Docker's 40 s grace, as the drop
+ * walker's stop is (R353). A camera listing a phone, or a mount still pending, may take longer than that and is left behind.
+ */
+export const DEVICES_STOP_CAP_MS = 10_000;
+
 export { ConflictError } from './errors.ts';
-export { showsSettling } from './devices-drop.ts';
+export { SETTLE_CANCELLED, showsSettling } from './devices-drop.ts';
 export { DEVICE_REMOVED } from './devices-session.ts';
 export { parseRules } from './volume-rows.ts';
 
 /** What an upload's row says until its job starts, when a poll finds it before it was attached. */
 const UPLOAD_MESSAGE = 'Upload';
+
+/** The statuses a job's last event carries. */
+const ENDED: ReadonlySet<JobStatus> = new Set<JobStatus>(['success', 'partial', 'failed', 'cancelled']);
 
 /** A device seen in this poll, with the source that reported it. */
 interface PolledDevice {
@@ -155,6 +164,8 @@ export class DeviceManager {
   /** The drop folders' part of the manager: how a folder settles, is gated and remembers its jobs. */
   private readonly drops: DropFolders;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** Ends the listener for the volume's last job (C2-04); set by the constructor, called by `stop()`. */
+  private readonly unlisten: () => void;
   private inflight: Tick | null = null;
   /** Set by `stop()` for good: nothing is polled, mounted or enqueued after it. */
   private stopped = false;
@@ -192,6 +203,18 @@ export class DeviceManager {
       gate: this.gate,
       keepers: (rules) => deps.keepers?.(rules) ?? NO_KEEPERS,
     });
+    // A card waiting for its volume's previous job starts when that job's terminal event comes: the queue has taken it off its
+    // running list by then (C2-04).
+    this.unlisten = deps.bus.on((e) => {
+      if (e.type === 'job' && ENDED.has(e.job.status)) this.previousJobEnded(e.job.volume_id);
+    });
+  }
+
+  /** A job of `volumeId` ended: a card of that volume waiting for it is gated again, and starts if the volume is free. */
+  private previousJobEnded(volumeId: string): void {
+    const device = this.get(volumeId);
+    if (device?.state !== 'waiting' || device.message !== PREVIOUS_JOB_MESSAGE) return;
+    this.gate.reevaluateOne(keyOf(device.info), device).catch((e: unknown) => this.log('error', `starting ${volumeId} after its previous job failed: ${messageOf(e)}`));
   }
 
   /**
@@ -488,6 +511,8 @@ export class DeviceManager {
       this.deps.onDeviceRemoved(device.jobId);
     }
     const { source } = device.entry;
+    // An auto job still waiting for the folder to settle ends with it.
+    this.drops.gone(device);
     // The mount point is keyed by volume id. A card that never had a session while another
     // card with its id is connected (a held duplicate) does not own it, so it is left alone.
     const hadSession = device.session !== undefined;
@@ -531,8 +556,19 @@ export class DeviceManager {
   async stop(): Promise<void> {
     this.stopped = true;
     this.clearTimer();
+    this.unlisten();
+    let cancel: () => void = () => {};
+    const late = new Promise<false>((resolve) => {
+      cancel = this.pollTimer(() => resolve(false), DEVICES_STOP_CAP_MS, 'the shutdown of the devices');
+    });
+    const ended = await Promise.race([this.settled().then(() => true), late]).finally(() => cancel());
+    if (!ended) this.log('warn', `devices: admissions still running after ${DEVICES_STOP_CAP_MS / 1000} s, shutting down anyway`);
+  }
+
+  /** The poll in progress, then the admissions queued so far, have ended; never rejects. */
+  private async settled(): Promise<void> {
     await this.inflight?.poll;
-    await this.gate.admitted();
+    await this.gate.admitted().catch(() => undefined);
   }
 
   private clearTimer(): void {
@@ -566,9 +602,14 @@ export class DeviceManager {
    * opens its card here, so a drop folder's revision is taken now (R278): what lands later is
    * the next walk's change.
    */
-  async openSession(id: string): Promise<SourceSession> {
+  async openSession(id: string, opts: { signal?: AbortSignal } = {}): Promise<SourceSession> {
     const device = this.require(id);
-    if (device.entry.flow === 'drop') this.drops.opened(device);
+    if (device.entry.flow === 'drop') {
+      // An auto job waits here for its folder to settle (D6, C2-05); a folder removed meanwhile is a different device now.
+      await this.drops.untilSettled(device, opts.signal);
+      if (!this.sessions.isConnected(device)) throw new Error(DEVICE_REMOVED);
+      this.drops.opened(device);
+    }
     if (device.session) return device.session;
     try {
       return await this.sessions.openOnce(device, device.entry.source);

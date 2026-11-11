@@ -458,14 +458,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     undo.push(() => sourceSet.stop());
     devices.start(settings.get().general.poll_interval_s * 1000);
     // One poll now, so a card that is already plugged in shows up without waiting an interval.
-    const firstTick = devices.tick().catch((e: unknown) => {
+    devices.tick().catch((e: unknown) => {
       log(`device tick failed: ${e instanceof Error ? e.message : String(e)}`);
     });
     undo.push(
-      async () => {
-        await devices.stop();
-        await firstTick;
-      },
+      // Bounded (C2-08): `stop()` waits for the first poll and every admission with it, so the first tick is not awaited on its own.
+      () => devices.stop(),
       settings.onChange((s) => {
         devices.start(s.general.poll_interval_s * 1000);
         rcd.refresh();

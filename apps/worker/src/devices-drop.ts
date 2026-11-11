@@ -13,6 +13,7 @@ import type { DropDeviceInfo } from './sources/drop.ts';
 import type { SourceEntry } from './sources/entries.ts';
 import { parseDropState } from './drop-state.ts';
 import type { LogLevel } from './bus.ts';
+import { DEVICE_REMOVED } from './devices-session.ts';
 import { messageOf } from './errors.ts';
 import { USER_CANCEL } from './jobs.ts';
 import { hasAfterImport } from './sources/after-import.ts';
@@ -50,7 +51,15 @@ export interface DropMemory {
    * 0 ready, 2 settling"): the message the note replaced, given back when the note ends.
    */
   annotated?: { message?: string };
+  /**
+   * The job the gate enqueued for the folder as an auto import (D6): its open waits until the folder has settled
+   * (`untilSettled`). A manual job (Import ▾ during "Settling…") and a retry are never this one and import at once.
+   */
+  autoJob?: number;
 }
+
+/** Why an auto job's wait for its folder to settle ended without it: the job was cancelled meanwhile (the importer reads it as the cancel). */
+export const SETTLE_CANCELLED = 'Cancelled while the folder was settling';
 
 /** How a drop folder's job ended: the device's new state and the job's message; `retried`, the job a retry retries; `jobId`, the job that ended (its rows say which files landed). */
 export interface DropJobEnd {
@@ -107,6 +116,8 @@ const shownOf = (device: Device): string => `${device.state}\n${device.message ?
  */
 export class DropFolders {
   private readonly host: DropHost;
+  /** The auto jobs holding their open until their folder has settled, by folder (D6). */
+  private readonly settleWaiters = new Map<Device, Array<{ resolve: () => void; reject: (e: Error) => void }>>();
 
   constructor(host: DropHost) {
     this.host = host;
@@ -121,6 +132,66 @@ export class DropFolders {
   /** A job opens the folder (R278): the revision it opens at is the fingerprint its finish stores. */
   opened(device: Device): void {
     this.memoryOf(device).jobRevision = device.info.revision;
+  }
+
+  /**
+   * An AUTO job's open (D6): it waits here while its folder reads settling, so it never scans a folder that is still being written
+   * (C2-05); the row reads "Settling…" meanwhile. The next poll that finds the folder settled ends the wait, and the job opens it
+   * at that revision (`opened`). Any other job (a manual Import ▾, a retry) does not wait. `signal` is the job's cancel: it ends
+   * the wait with `SETTLE_CANCELLED`; the folder's removal ends it as `DEVICE_REMOVED`.
+   */
+  async untilSettled(device: Device, signal?: AbortSignal): Promise<void> {
+    if (this.memoryOf(device).autoJob !== device.jobId || device.jobId === undefined || device.info.settling !== true) return;
+    device.message = SETTLING_MESSAGE;
+    this.host.emit(device);
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = (): void => {
+        const rest = (this.settleWaiters.get(device) ?? []).filter((w) => w !== waiter);
+        if (rest.length > 0) this.settleWaiters.set(device, rest);
+        else this.settleWaiters.delete(device);
+        this.clearSettling(device);
+        reject(new Error(SETTLE_CANCELLED));
+      };
+      const waiter = {
+        resolve: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+        reject: (e: Error) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(e);
+        },
+      };
+      if (signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.settleWaiters.set(device, [...(this.settleWaiters.get(device) ?? []), waiter]);
+    });
+  }
+
+  /** Gives back the note a waiting job put on the row. */
+  private clearSettling(device: Device): void {
+    if (device.message !== SETTLING_MESSAGE) return;
+    device.message = undefined;
+    this.host.emit(device);
+  }
+
+  /** A poll found the folder settled: the auto jobs waiting for it go on. */
+  private wake(device: Device): void {
+    const waiters = this.settleWaiters.get(device);
+    if (waiters === undefined || device.info.settling === true) return;
+    this.settleWaiters.delete(device);
+    this.clearSettling(device);
+    for (const waiter of waiters) waiter.resolve();
+  }
+
+  /** The folder is gone: the auto jobs waiting for it fail as removed. */
+  gone(device: Device): void {
+    const waiters = this.settleWaiters.get(device);
+    this.settleWaiters.delete(device);
+    for (const waiter of waiters ?? []) waiter.reject(new Error(DEVICE_REMOVED));
   }
 
   /** A job of the folder has started: what it showed before it began to settle again is no longer to be restored. */
@@ -157,6 +228,7 @@ export class DropFolders {
     const shown = shownOf(device);
     device.info = info;
     device.seenAt = this.host.now();
+    this.wake(device);
     const admission = this.follow(key, device, source);
     if (admission === undefined && shownOf(device) !== shown) this.host.emit(device);
     return admission;

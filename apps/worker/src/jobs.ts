@@ -29,6 +29,9 @@ export interface JobQueueDeps {
 /** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
 export const USER_CANCEL = 'Cancelled';
 
+/** What `enqueue` refuses with while the card's volume has a job queued or running: the device gate waits on it (C2-04). */
+export const JOB_BUSY_MESSAGE = 'A job for this card is already queued or running';
+
 /** `NotifyEvent.job` never carries the settings snapshot. */
 function withoutSnapshot(row: JobRow): Omit<JobRow, 'settings_snapshot'> {
   const job: Partial<JobRow> = { ...row };
@@ -128,7 +131,7 @@ export class JobQueue {
     opts: { exporters?: string[]; retryOf?: number } = {},
   ): Promise<number> {
     if (this.stopped) throw new ConflictError('Worker is stopping');
-    if (this.isBusy(volumeId)) throw new ConflictError('A job for this card is already queued or running');
+    if (this.isBusy(volumeId)) throw new ConflictError(JOB_BUSY_MESSAGE);
     const row = this.deps.db
       .insert(jobs)
       .values({
