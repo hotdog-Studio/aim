@@ -91,7 +91,8 @@ async function readUpload(request: Request): Promise<ImmichUpload | undefined> {
   return {
     checksum: request.headers.get('x-immich-checksum'),
     sha1: sha1Of(await data.arrayBuffer()),
-    filename: text(form, 'filename'),
+    // The SDK sends a `filename` field; the real CLI sends none, and the server takes the name of the file part.
+    filename: text(form, 'filename') ?? (data instanceof File ? data.name : undefined),
     fileCreatedAt: text(form, 'fileCreatedAt'),
     fileModifiedAt: text(form, 'fileModifiedAt'),
     visibility: text(form, 'visibility'),
