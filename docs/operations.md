@@ -2557,7 +2557,7 @@ the check records.
   same name, size and modified time in two folders (two camera bodies with a reset counter) is taken for a move. A file taken for
   a copy by its name alone is not handed to After import under any policy: it stays in its card folder, so under `move` or
   `delete` a folder holding one is not emptied or removed until you clear it. A copy proven equal by its contents is handed
-  over only when a file with those bytes landed at every destination that keeps a copy (After import, below).
+  over only when a file with those bytes is recorded as copied at every destination that keeps a copy (After import, below).
 
 ### After import: move or delete
 
@@ -2572,7 +2572,7 @@ the check records.
   folder.
 - The step runs when a job ends in success or partial, and when a retry ends. It takes a file out of the drop folder only
   when AIM has a record that a copy of the file's own bytes completed at every enabled destination of the card that keeps a
-  copy and takes that kind of file (the record may come from any earlier job of the card). The step does not look at the destinations again: a file removed or replaced there afterwards is not noticed, and a later job set to `collision: overwrite` may replace the destination file after the record was made. Checking an overwrite-mode destination again is planned for a later 1.17 release (Task 151b, R794).
+  copy and takes that kind of file (the record may come from any earlier job of the same card that ran the same destination instance). The step does not look at the destinations again: a file removed or replaced there afterwards is not noticed, and a later job set to `collision: overwrite` may replace the destination file after the record was made. Checking an overwrite-mode destination again is planned for a later 1.17 release (Task 151b, R794).
   Destinations that keep a copy are Folder, Media server, rclone, Restic, Immich and Immich (CLI); Manifest, Webhook (job
   manifest) and Script keep none of the file and never count (a Manifest, Webhook or Script instance records or reports the
   job; it is not a place the file is safe), and neither does a destination you disabled or one whose type is not installed.
@@ -2590,24 +2590,26 @@ the check records.
   A failed or cancelled job runs nothing.
 - A sidecar (`.xmp`, `.wav`, `.AAE`, `.SRT`, ...) goes only with its clip, and only when every enabled destination that
   keeps a copy of the clip and can place that sidecar did place it. Folder, Media server and rclone always place a clip's
-  essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on (the Folder and Media server also with "Copy every file
-  of the card" on), which is off by default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
-  place a card's sidecars and do not count for them. With no destination able to place the sidecar it stays. A sidecar that a
-  metadata transform also wrote to the same destination name is not counted as copied: it stays. A sidecar that pairs with
+  essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on (the Folder also with "Copy every file of the card" on), which
+  is off by default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
+  place a card's sidecars and do not count for them. With no destination able to place the sidecar it stays. A card sidecar whose destination name
+  a metadata transform's sidecar also took is not counted as copied: it stays. A sidecar that pairs with
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
   that takes only the other kind (videos only, say) never receives it, and the sidecar stays when no destination that takes
-  the clip's kind can place it. When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination, the
-  transform's sidecar wins and the card's is not counted as copied: it stays in the drop folder. On rclone the first to claim the
-  name keeps it; the other waits for the outcome and is left out if the first was copied, or takes the name if the first
-  failed. When another file of a different size already holds the name, a clip's essential files (a P2 clip's audio channels)
-  take the next free `_n` name instead of overwriting it; a file of the same size there refuses the copy on a first run, and
-  under `collision: overwrite` the name is replaced. While another running job holds a card sidecar's name at a destination, an
+  the clip's kind can place it. When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,
+  which of the two keeps the name depends on which was placed first: if the transform's did (or it came in the same file's
+  export), the card's is not counted as copied and stays in the drop folder; if an earlier file's card sidecar did, the
+  transform's is left out and the card's counts. On rclone the first to claim the name keeps it; the other waits for the
+  outcome and is left out if the first was copied, or takes the name if the first failed. At a Folder or Media server
+  destination, when another file of a different size already holds the name, a clip's essential files (a P2 clip's audio
+  channels) take the next free `_n` name instead of overwriting it; a file of the same size there refuses the copy on a first
+  run, and under `collision: overwrite` the name is replaced. rclone has no `collision` and leaves a same-size file as it is. While another running job holds a card sidecar's name at a destination, an
   optional sidecar is not written there, so it records no placement and stays in its drop folder. A sidecar counts as placed
   only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A sidecar stays
   while any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted by no
   exporter). The sidecar of a file imported before, or of a duplicate of one, therefore stays.
 - A duplicate, and a renamed copy of an imported file whose contents match it exactly, are taken when a file with those bytes
-  landed everywhere by this rule; a file matched only by its name stays. Files that stay are counted in the job's log: `After
+  recorded as copied everywhere by this rule; a file matched only by its name stays. Files that stay are counted in the job's log: `After
   import: 3 files deleted; 2 kept (not at every destination)`. A file that fails the proof in a later job is not listed again:
   only the job that first kept it logs "N kept (not at every destination)", so look there; files whose export records come from before v1.16 (they have no variant) stay too. A folder whose files all stay is not removed.
 - A card set to `move` or `delete` has its earlier files taken too, because its job lists them (see
