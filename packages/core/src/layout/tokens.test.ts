@@ -73,11 +73,28 @@ test('strict mode throws bad_template for unknown filters', () => {
   expect(() => renderTemplate('{camera|slugg}', ctx)).toThrow(expect.objectContaining({ code: 'bad_template' }));
 });
 test('wall clock is never shifted by process TZ', () => {
-  process.env.TZ = 'UTC';
-  expect(renderTemplate('{DD} {HH}', { ...ctx, taken: { ...ctx.taken!, hour: 23, minute: 30 } })).toBe('23 23');
+  try {
+    // A zone 13 hours ahead of UTC, so a render that went through a Date would show another hour and day.
+    vi.stubEnv('TZ', 'Pacific/Auckland');
+    expect(renderTemplate('{DD} {HH}', { ...ctx, taken: { ...ctx.taken!, hour: 23, minute: 30 } })).toBe('23 23');
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 test('wallClockFromEpoch honours the given zone', () =>
   expect(wallClockFromEpoch(Date.UTC(2026, 9, 23, 23, 30), 'Europe/London')).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 30, second: 0 }));
+test('wallClockFromEpoch reads midnight as hour 0 of the new day, never 24 of the old one', () =>
+  expect(wallClockFromEpoch(Date.UTC(2026, 9, 23, 23, 0), 'Europe/London')).toEqual({ year: 2026, month: 10, day: 24, hour: 0, minute: 0, second: 0 }));
+test('wallClockFromEpoch without a zone reads the process zone, TZ included', () => {
+  try {
+    vi.stubEnv('TZ', 'America/New_York');
+    expect(wallClockFromEpoch(Date.UTC(2026, 9, 23, 3, 30))).toEqual({ year: 2026, month: 10, day: 22, hour: 23, minute: 30, second: 0 });
+    vi.stubEnv('TZ', 'Pacific/Auckland');
+    expect(wallClockFromEpoch(Date.UTC(2026, 9, 23, 3, 30))).toEqual({ year: 2026, month: 10, day: 23, hour: 16, minute: 30, second: 0 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 test('wallClockToIso, weekdayOf, isoWeek and listTokens', () => {
   expect(wallClockToIso({ ...same, hour: 4 })).toBe('2026-10-23T04:30:12');
   expect(weekdayOf(same)).toBe(5);

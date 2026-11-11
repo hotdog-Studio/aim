@@ -157,6 +157,20 @@ describe('classifyFile', () => {
     });
   });
 
+  it('calls a hidden file that cannot be read hidden, not failed: nobody asked for it', () => {
+    expect(classifyFile(f('DCIM/100/._DSC.JPG', 0, 0, 'EACCES'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
+  });
+
+  it('fails a file of a type nobody lists when it cannot be read, as it fails any other: the read error comes before the type', () => {
+    expect(classifyFile(f('DCIM/100/GOPR0001.LRV', 0, 0, 'EIO'), opts)).toEqual({ status: 'failed', reason: 'read_error', error: 'EIO' });
+  });
+
+  it('takes a file of size 0 and mtime 0 as a file with that key: pending, then already imported', () => {
+    expect(classifyFile(f('DCIM/100/Z.JPG', 0, 0), opts)).toEqual({ status: 'pending' });
+    const imported = new Map([[dedupeKey('vol', 'DCIM/100/Z.JPG', 0, 0), { jobId: 3, exporters: 'all' as const }]]);
+    expect(classifyFile(f('DCIM/100/Z.JPG', 0, 0), { ...opts, imported })).toEqual({ status: 'skipped', reason: 'already_imported', previousJobId: 3 });
+  });
+
   it('fails an unreadable directory entry whatever its name', () => {
     expect(classifyFile(f('DCIM/101X', 0, 0, 'EACCES'), opts)).toEqual({
       status: 'failed',
@@ -266,6 +280,16 @@ describe('scanVolume', () => {
   it('requireDcim true leaves out media outside the camera roots', async () => {
     const out = await scanVolume(stub([f('Backup/IMG_1.JPG'), f('PRIVATE/OTHER/A.MP4'), f('REC001.MP4')]), base);
     expect(out).toEqual([]);
+  });
+
+  it('requireDcim true leaves out a DCIM folder that is not at the top of the card', async () => {
+    const out = await scanVolume(stub([f('MISC/DCIM/x.jpg'), f('Backup/dcim/y.jpg'), f('DCIM/100/A.JPG')]), base);
+    expect(out.map((x) => x.relpath)).toEqual(['DCIM/100/A.JPG']);
+  });
+
+  it('finds nothing on an empty volume, whether or not it needs DCIM', async () => {
+    expect(await scanVolume(stub([]), base)).toEqual([]);
+    expect(await scanVolume(stub([]), { ...base, requireDcim: false })).toEqual([]);
   });
 
   it('requireDcim true inventories an unreadable camera root as failed', async () => {

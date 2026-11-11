@@ -51,6 +51,32 @@ describe('resolveSettings', () => {
   it('clock offset is parsed', () => {
     expect(resolveSettings(makeApp(), { clock_offset: '+1h' }).clockOffsetMs).toBe(3600000);
   });
+  it('a transforms filter keeps only the listed ids, and an empty list keeps none', () => {
+    const app = makeApp();
+    app.transforms.push({ id: 'raw', type: 'convert', name: 'RAW', enabled: true, order: 0, config: {}, apply_to: { kinds: ['photo'] }, keep_original: true });
+    expect(resolveSettings(app, { transforms: ['jpg'] }).transforms.map((t) => t.id)).toEqual(['jpg']);
+    expect(resolveSettings(app, { transforms: [] }).transforms).toEqual([]);
+    expect(resolveSettings(app, null).transforms.map((t) => t.id)).toEqual(['raw', 'jpg']);
+  });
+  it('an override for an exporter the rules do not keep is ignored', () => {
+    const r = resolveSettings(makeApp(), { exporters: ['nas'], exporter_overrides: { local: { folder_template: 'X' }, gone: { folder_template: 'Y' } } });
+    expect(r.exporters.map((e) => e.id)).toEqual(['nas']);
+    expect(r.exporters[0]!.config).toEqual({ folder_template: '{YYYY}', root: '/nas' });
+  });
+  it('a require_dcim override applies to general only, and leaves app alone', () => {
+    const app = makeApp();
+    expect(resolveSettings(app, { require_dcim: false }).general.require_dcim).toBe(false);
+    expect(resolveSettings(app, {}).general.require_dcim).toBe(true);
+    expect(app.general.require_dcim).toBe(true);
+  });
+  it('general is a copy: changing the result leaves app alone', () => {
+    const app = makeApp();
+    resolveSettings(app, null).general.auto_import = false;
+    expect(app.general.auto_import).toBe(true);
+  });
+  it('an invalid clock offset that gets past the schema throws a RangeError', () => {
+    expect(() => resolveSettings(makeApp(), { clock_offset: '1h' })).toThrow(RangeError);
+  });
 });
 
 describe('snapshotSettings', () => {
@@ -155,6 +181,11 @@ describe('validateRules', () => {
     ]);
   });
 
+  it('names a missing instance once, whether the rules list it or override it, and in the order found', () => {
+    const rules = { exporters: ['gone', 'gone'], exporter_overrides: { gone: {} }, transforms: ['x', 'x'] };
+    expect(validateRules(rules, makeApp())).toEqual(['Exporter "gone" no longer exists', 'Transform "x" no longer exists']);
+  });
+
   it('does not flag rules that name a disabled instance (R82)', () => {
     expect(validateRules({ exporters: ['off'], exporter_overrides: { off: { folder_template: '{YYYY}' } } }, makeApp())).toEqual([]);
   });
@@ -171,6 +202,15 @@ describe('parseClockOffset', () => {
   });
   it('throws on garbage', () => {
     expect(() => parseClockOffset('1h')).toThrow(RangeError);
+  });
+  it('takes the widest and the narrowest offsets the schema allows, and a zero as a zero', () => {
+    expect(parseClockOffset('+999h')).toBe(999 * 3600000);
+    expect(parseClockOffset('-999h')).toBe(-999 * 3600000);
+    expect(parseClockOffset('+0h')).toBe(0);
+    expect(parseClockOffset('+1s')).toBe(1000);
+  });
+  it('refuses an offset of four digits, one without a sign or a unit, and one with a fraction', () => {
+    for (const bad of ['+1000h', '+1', '+1d', '+1.5h', ' +1h', '+h']) expect(() => parseClockOffset(bad), bad).toThrow(RangeError);
   });
 });
 
@@ -192,6 +232,10 @@ describe('schemas', () => {
     const r = resolveSettings(makeApp(), { after_import: 'delete' });
     expect(r.rules).toEqual({ after_import: 'delete' });
     expect(Object.keys(r.general)).not.toContain('after_import');
+  });
+  it('volume patch strips a key it does not know, where the rules refuse one', () => {
+    expect(VolumePatchSchema.parse({ nickname: 'Drone', bogus: 1 })).toEqual({ nickname: 'Drone' });
+    expect(VolumePatchSchema.safeParse({ rules: { bogus: 1 } }).success).toBe(false);
   });
   it('volume patch accepts nulls', () => {
     expect(VolumePatchSchema.safeParse({ nickname: null, clock_offset: null, rules: null }).success).toBe(true);

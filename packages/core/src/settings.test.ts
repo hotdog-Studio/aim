@@ -10,11 +10,25 @@ import {
   defaultSettings,
   missingDefaultExtensions,
   normaliseSettings,
+  parseEnvBool,
   parseExtensions,
   parseSettings,
   settingsFromEnv,
   settingsFromEnvReport,
 } from './settings.ts';
+
+test('parseEnvBool reads true, 1, on and yes, and false, 0, off and no, in any case and with spaces; anything else is no answer', () => {
+  for (const v of ['true', '1', 'on', 'yes', 'TRUE', ' On ', 'Yes']) expect(parseEnvBool(v), v).toBe(true);
+  for (const v of ['false', '0', 'off', 'no', 'FALSE', ' Off ', 'No']) expect(parseEnvBool(v), v).toBe(false);
+  for (const v of ['', ' ', 'maybe', '2', 'y', 'enabled']) expect(parseEnvBool(v), v).toBeUndefined();
+  expect(parseEnvBool(undefined)).toBeUndefined();
+});
+
+test('settingsFromEnv drops a number that is not one (NaN, a fraction, a unit) and keeps the others', () => {
+  const env = { AIM_POLL_INTERVAL_S: 'NaN', AIM_THUMB_SIZE: '160.5', AIM_MAX_CONCURRENT_JOBS: '3s', AIM_DROP_SETTLE_S: '90' };
+  expect(settingsFromEnv(env)).toEqual({ drop_settle_s: 90 });
+  expect(settingsFromEnvReport(env).rejected.map((r) => r.env).sort()).toEqual(['AIM_MAX_CONCURRENT_JOBS', 'AIM_POLL_INTERVAL_S', 'AIM_THUMB_SIZE']);
+});
 
 test('defaults match the spec table', () => {
   const s = defaultSettings();

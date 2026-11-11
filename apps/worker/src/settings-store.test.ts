@@ -209,6 +209,15 @@ describe('SettingsStore', () => {
     expect(rowText()).toBe('not json {');
   });
 
+  it.each(['[]', 'null', '42', '"text"', 'true'])('loads defaults from row text that is JSON but no document (%s), and leaves the row as it is', (text) => {
+    writeRow(text);
+    const store = new SettingsStore(db, {}, { log });
+    expect(store.load().general.poll_interval_s).toBe(3);
+    expect(store.load().exporters).toEqual([]);
+    expect(lines.some((l) => l.includes('is not an object'))).toBe(true);
+    expect(rowText()).toBe(text);
+  });
+
   it('a row written after the first read wins over the seed', () => {
     const store = new SettingsStore(db, { AIM_AUTO_IMPORT: 'false' }, { log });
     const web = JSON.stringify({ version: 1, general: { auto_import: true, thumb_size: 300 } });

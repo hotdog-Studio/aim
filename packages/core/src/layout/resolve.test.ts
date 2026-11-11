@@ -168,6 +168,22 @@ test('date_source import uses the import date', () => {
   expect(resolvePath('/import', l, ctx, 'ARW')).toBe('/import/2026/2026-10-25/DSC04512.ARW');
 });
 
+test('date_source mtime uses the mtime even when the file has a capture time', () => {
+  const l = layout({ date_source: 'mtime' });
+  const mtime = { ...taken, year: 2019, month: 3, day: 4 };
+  expect(pickDate(l, { ...ctx, mtime })).toBe(mtime);
+  expect(resolvePath('/import', l, { ...ctx, mtime }, 'ARW')).toBe('/import/2019/2019-03-04/DSC04512.ARW');
+});
+
+test('date_source capture falls back to the mtime from 1990 on, and files an earlier mtime under the unknown date folder', () => {
+  const l = layout();
+  const undated = (year: number): TokenContext => ({ ...ctx, taken: undefined, mtime: { ...taken, year, month: 1, day: 1 } });
+  expect(pickDate(l, undated(1990))).toMatchObject({ year: 1990 });
+  expect(resolvePath('/import', l, undated(1990), 'ARW')).toBe('/import/1990/1990-01-01/DSC04512.ARW');
+  expect(pickDate(l, undated(1989))).toBeUndefined();
+  expect(resolvePath('/import', l, undated(1989), 'ARW')).toBe('/import/Unsorted/DSC04512.ARW');
+});
+
 test('file without a usable date lands in the unknown date folder', () => {
   const noexif = SAMPLE_FILES.find((s) => s.filename === 'NOEXIF.JPG')!;
   expect(resolvePath('/import', layout(), noexif, 'JPG')).toBe('/import/Unsorted/NOEXIF.JPG');
@@ -242,6 +258,12 @@ test('previewLayout builds paths and a counted tree', () => {
   expect(names).toContain('2026');
   expect(tree.children!.find((c) => c.name === '2026')!.count).toBe(4);
   expect(tree.children!.find((c) => c.name === 'Unsorted')!.children![0]).toEqual({ name: 'NOEXIF.JPG' });
+});
+
+test('previewLayout keeps a file named like a folder apart from it, and lists identical file names once each (preview only)', () => {
+  const { paths, tree } = previewLayout(layout({ folder_template: '{YYYY}', filename_template: '{YYYY}' }), [ctx, ctx]);
+  expect(paths).toEqual(['/2026/2026', '/2026/2026']);
+  expect(tree.children).toEqual([{ name: '2026', count: 2, children: [{ name: '2026' }, { name: '2026' }] }]);
 });
 
 test('previewLayout under a nested root builds the tree relative to that root', () => {

@@ -27,6 +27,8 @@ import { INTERRUPTED, failUnfinished } from './lifecycle.ts';
 import { UploadSource } from './sources/upload.ts';
 
 const DCIM = path.join('DCIM', '100MSDCF');
+/** What the stuck file of the grace test has moved when the worker stops. */
+const PARTIAL_BYTES = 40;
 
 /** The folder exporter, slowed down so a test can stop the worker while a job is part way. */
 const slowFolder: ExporterType<typeof FolderConfigSchema> = {
@@ -168,8 +170,10 @@ describe('stop() with a job that outlives the grace', () => {
       config: z.object({}),
       create: () => ({
         validate: async () => [],
-        export: async function* (files) {
+        export: async function* (files, ctx) {
           for (const file of files) {
+            // Some of the stuck file's bytes have moved: the live view shows them, the rows (which hold no finished file yet) do not.
+            ctx.progress(PARTIAL_BYTES);
             stuck = true;
             await new Promise<void>((resolve) => {
               release = resolve;
@@ -185,8 +189,15 @@ describe('stop() with a job that outlives the grace', () => {
     await writeTinyJpeg(path.join(fakeDir, 'card', DCIM, 'DSC01.JPG'), { DateTimeOriginal: '2026:10:23 14:30:01' });
     const worker = await startRaw(configDir, { AIM_FAKE_DEVICES: fakeDir });
     worker.plugins.register(deaf);
-    // A notifier that takes 300 ms, so its delivery needs the drain after failRunning (R223).
-    worker.plugins.register(notifierType('slow', () => delay(300)));
+    // A notifier that answers once the released run has written its late end (its files_done), so its delivery needs the drain after
+    // failRunning (R223) and the late write is sure to come before the database closes, however slow the box is.
+    let lateJob = 0;
+    const lateEndWritten = (): boolean => worker.db.select().from(jobs).where(eq(jobs.id, lateJob)).get()?.files_done === 1;
+    worker.plugins.register(
+      notifierType('slow', async () => {
+        while (!lateEndWritten()) await delay(10);
+      }),
+    );
     await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
     const doc = {
       version: 1,
@@ -197,6 +208,7 @@ describe('stop() with a job that outlives the grace', () => {
     worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
     worker.settings.reload();
     const jobId = await worker.queue.enqueue('fake-card', 'manual');
+    lateJob = jobId;
     await until(worker, () => stuck);
     // Progress frames are `job` events too: only the frames a job ends with count. The first
     // one is failRunning's: the row as it wrote it is kept, and the stuck file is let go, so the
@@ -234,8 +246,8 @@ describe('stop() with a job that outlives the grace', () => {
     ]);
     expect(failedRow).toMatchObject({ status: 'failed', message: 'interrupted', files_done: 0, bytes_done: 0 });
     expect(failedRow?.finished_at).toBeTruthy();
-    // The frame is the live view; its counters are the ones failRunning recomputed from the rows.
-    expect(terminal[0]).toMatchObject({ files_done: failedRow?.files_done, bytes_done: failedRow?.bytes_done });
+    // The frame is the live view the queue held, not the row's recomputed counters: the stuck file's moved bytes are in it, and failRunning's row counts only what landed.
+    expect(terminal[0]).toMatchObject({ files_done: 0, bytes_done: PARTIAL_BYTES });
     // Its late end rewrites the counters only: status, message, phase and finished_at stay as
     // failRunning wrote them. The stuck file, let go, landed after failRunning; the counters follow it.
     const row = readJob(configDir, jobId);
@@ -422,6 +434,16 @@ describe('start-up recovery', () => {
     expect(sent.map((n) => [n.event, n.job_id])).toEqual([
       ['job.problem', running],
       ['job.problem', queued],
+    ]);
+    // To the notifier the settings name, each failing at once as the comment above says (R329) ...
+    expect(sent).toMatchObject([
+      { notifier_id: 'phone', ok: 0, error: expect.any(String) },
+      { notifier_id: 'phone', ok: 0, error: expect.any(String) },
+    ]);
+    // ... and each with its entry in the inbox, whose counters are the ones recomputed from the rows (the duration depends on the clock, so it is left out).
+    expect(second.db.select().from(notifications).orderBy(notifications.id).all()).toMatchObject([
+      { event: 'job.problem', level: 'error', job_id: running, volume_id: 'v1', body: expect.stringMatching(/^Interrupted\. 2 files \(300 B\) in /) },
+      { event: 'job.problem', level: 'error', job_id: queued, volume_id: 'v1', body: expect.stringMatching(/^Interrupted\. 0 files \(0 B\) in /) },
     ]);
     for (const id of [running, queued]) {
       expect(second.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({

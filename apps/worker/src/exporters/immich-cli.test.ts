@@ -661,6 +661,29 @@ describe('a file whose mtime is no usable date (R150)', () => {
     expect(existsSync(rowOf(undated))).toBe(false);
   });
 
+  it('reports a staged copy the CLI found a duplicate, alone in its chunk, as its file skipped at the asset id, and removes the copy', async () => {
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 1);
+    stubCli(() => Promise.resolve({ ...OK, stdout: uploadStdout([], [{ id: 'asset-dup', filepath: asCli(stagedAt(undated)) }]) }));
+
+    const results = await exportAll([undated]);
+
+    expect(outcomes(results)).toEqual([[undated.relpath, 'skipped', 'asset-dup']]);
+    expect(ctx.progressCalls).toEqual([[undated.size, undated.relpath]]);
+    expect(existsSync(rowOf(undated))).toBe(false);
+  });
+
+  it('reports a staged copy whose upload failed, alone in its chunk, as its file failed with the CLI’s line, and removes the copy', async () => {
+    const undated = await onDisk('NOCLOCK.JPG', OLD_CLOCK, 1);
+    const refusal = 'Error: {"message":"boom","statusCode":500}';
+    stubCli(() => Promise.resolve({ ...OK, stdout: uploadStdout([], [], [[asCli(stagedAt(undated)), refusal]]) }));
+
+    const results = await exportAll([undated]);
+
+    expect(outcomes(results)).toEqual([[undated.relpath, 'failed', refusal]]);
+    expect(ctx.progressCalls).toEqual([]);
+    expect(existsSync(rowOf(undated))).toBe(false);
+  });
+
   it('fails only a file whose copy cannot read the card, as a read error, and uploads the rest of its chunk', async () => {
     const lost = await onDisk('LOST.JPG', OLD_CLOCK, 1);
     await rm(lost.path);

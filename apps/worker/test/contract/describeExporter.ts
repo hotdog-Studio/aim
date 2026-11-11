@@ -38,8 +38,11 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
   describe(`${name} exporter contract`, () => {
     let fixture: ExporterFixture;
     let exporter: Exporter;
+    /** The bound each case below actually runs under, by its name: what vitest gave the case, not what this file passed. */
+    const boundOf = new Map<string, number>();
 
-    beforeEach(async () => {
+    beforeEach(async ({ task }) => {
+      boundOf.set(task.name, task.timeout);
       fixture = await setup();
       exporter = fixture.type.create('contract', fixture.type.config.parse(fixture.config));
     }, bound);
@@ -47,12 +50,6 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
     afterEach(async () => {
       await fixture.teardown();
     }, bound);
-
-    if (bound !== undefined) {
-      it('runs its cases under the child-process bound', ({ task }) => {
-        expect(task.timeout).toBe(CHILD_PROCESS_TIMEOUT_MS);
-      }, bound);
-    }
 
     it('has a stable validate()', async () => {
       const first = await exporter.validate(fixture.ctx);
@@ -111,5 +108,14 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
         expect(r.location).toBeTruthy();
       }
     }, bound);
+
+    // Last, so it reads what every case above ran under (vitest runs a file's cases in order).
+    if (bound !== undefined) {
+      it('ran every case above under the child-process bound', ({ task }) => {
+        const others = [...boundOf].filter(([name]) => name !== task.name);
+        expect(others).toHaveLength(6);
+        expect(others.filter(([, timeout]) => timeout !== CHILD_PROCESS_TIMEOUT_MS)).toEqual([]);
+      }, bound);
+    }
   });
 }

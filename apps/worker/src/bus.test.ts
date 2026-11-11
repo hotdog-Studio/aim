@@ -122,6 +122,44 @@ describe('Bus', () => {
     expect(bus.listenerCount()).toBe(0);
   });
 
+  it('sends no trailing flush when the leading edge was the only progress', () => {
+    const bus = new Bus();
+    const seen = collect(bus);
+    bus.emitProgress(job(1, 1));
+    vi.advanceTimersByTime(5000);
+    expect(seen.map(filesDone)).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('the trailing flush carries the latest view, and a flush with nothing newer is not repeated', () => {
+    const bus = new Bus();
+    const seen = collect(bus);
+    bus.emitProgress(job(1, 1));
+    bus.emitProgress(job(1, 2));
+    bus.emitProgress(job(1, 3));
+    vi.advanceTimersByTime(500);
+    expect(seen.map(filesDone)).toEqual([1, 3]);
+    vi.advanceTimersByTime(5000);
+    expect(seen.map(filesDone)).toEqual([1, 3]);
+  });
+
+  it('a listener removed during delivery still gets that event, and one added during it waits for the next', () => {
+    const bus = new Bus();
+    const calls: string[] = [];
+    let offSecond = (): void => {};
+    bus.on(() => {
+      calls.push('first');
+      offSecond();
+      bus.on(() => calls.push('late'));
+    });
+    offSecond = bus.on(() => calls.push('second'));
+    bus.log(1, 'info', 'one');
+    expect(calls).toEqual(['first', 'second']);
+    calls.length = 0;
+    bus.log(1, 'info', 'two');
+    expect(calls).toEqual(['first', 'late']);
+  });
+
   it('a throwing listener does not block the others', () => {
     const bus = new Bus();
     const err = vi.spyOn(console, 'error').mockImplementation(() => {});

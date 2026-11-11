@@ -81,6 +81,15 @@ describe('BlockSource.poll', () => {
     expect(devs[0]!.id).toBe(devs[0]!.uuid);
   });
 
+  it('lists a loop device only when the source is told to allow them (AIM_ALLOW_LOOP)', async () => {
+    const { runner } = recorder(fixtureText('loop-device'));
+    expect(await new BlockSource({ run: runner, mountRoot }).poll()).toEqual([]);
+    const devs = await new BlockSource({ run: runner, mountRoot, allowLoop: true }).poll();
+    expect(devs).toHaveLength(1);
+    expect(devs[0]).toMatchObject({ sourceKind: 'block' });
+    expect(devs[0]!.devPath?.startsWith('/dev/loop')).toBe(true);
+  });
+
   it('falls back to blkid for a uuid-less candidate and merges the result', async () => {
     const { calls, runner } = recorder(fixtureText('unpartitioned-card'));
     const devs = await new BlockSource({ run: runner, mountRoot }).poll();
@@ -593,6 +602,12 @@ describe('BlockSource.forceUnmount', () => {
     expect(calls).toEqual([
       { cmd: 'umount', args: ['-l', path.join(mountRoot, 'ABCD-1234')], allowNonZero: true },
     ]);
+  });
+
+  it('answers the same when umount succeeds', async () => {
+    const { calls, runner } = recorder('');
+    await expect(new BlockSource({ run: runner, mountRoot }).forceUnmount('ABCD-1234')).resolves.toBeUndefined();
+    expect(calls).toEqual([{ cmd: 'umount', args: ['-l', path.join(mountRoot, 'ABCD-1234')], allowNonZero: true }]);
   });
 });
 

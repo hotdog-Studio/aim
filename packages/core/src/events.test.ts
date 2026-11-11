@@ -6,6 +6,8 @@ import {
   JobFilesQuerySchema,
   MarkReadBodySchema,
   NotificationsQuerySchema,
+  ImportCommandSchema,
+  LayoutPreviewBodySchema,
   PluginTestBodySchema,
   HttpError,
 } from './events.ts';
@@ -51,6 +53,25 @@ describe('request schemas', () => {
   });
   it('PluginTestBodySchema validates kind', () => {
     expect(PluginTestBodySchema.safeParse({ kind: 'transformer', type: 'a', config: {} }).success).toBe(false);
+  });
+  it('PluginTestBodySchema takes an exporter or a notifier with its type and a config object, and nothing less', () => {
+    expect(PluginTestBodySchema.parse({ kind: 'exporter', type: 'folder', config: { root: '/nas' } })).toEqual({ kind: 'exporter', type: 'folder', config: { root: '/nas' } });
+    expect(PluginTestBodySchema.parse({ kind: 'notifier', type: 'ntfy', config: {} }).kind).toBe('notifier');
+    for (const bad of [{ kind: 'exporter', type: 'folder' }, { kind: 'exporter', config: {} }, { kind: 'exporter', type: 'folder', config: [] }, { type: 'folder', config: {} }]) {
+      expect(PluginTestBodySchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+  it('ImportCommandSchema takes no body, or the ids of the exporters to run, and refuses a list of anything else', () => {
+    expect(ImportCommandSchema.parse({})).toEqual({});
+    expect(ImportCommandSchema.parse({ exporters: [] })).toEqual({ exporters: [] });
+    expect(ImportCommandSchema.parse({ exporters: ['nas', 'backup'] })).toEqual({ exporters: ['nas', 'backup'] });
+    expect(ImportCommandSchema.safeParse({ exporters: 'nas' }).success).toBe(false);
+    expect(ImportCommandSchema.safeParse({ exporters: [1] }).success).toBe(false);
+  });
+  it('LayoutPreviewBodySchema needs a layout key (any value, the resolver judges it) and takes an optional root string', () => {
+    expect(LayoutPreviewBodySchema.parse({ layout: { preset: 'year_date' }, root: '/photos' })).toEqual({ layout: { preset: 'year_date' }, root: '/photos' });
+    expect(LayoutPreviewBodySchema.parse({ layout: null })).toEqual({ layout: null });
+    expect(LayoutPreviewBodySchema.safeParse({ layout: {}, root: 7 }).success).toBe(false);
   });
   it('NotificationsQuerySchema shows the unread entries, 50 a page, by default', () => {
     expect(NotificationsQuerySchema.parse({})).toEqual({ show: 'unread', page: 1, per_page: 50 });
