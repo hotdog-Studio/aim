@@ -1,0 +1,40 @@
+name: Feature request
+description: Something AIM could do that it does not
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Say what you want to get done, before how. Look through the README and docs/operations.md first: AIM may already do it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation, the camera or card or destination involved, and what you do today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like AIM to do?
+      description: How it would look in Settings or on a page, if you have a picture of it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: A workaround, a drop-in plugin, or another tool.
+  - type: dropdown
+    id: plugin
+    attributes:
+      label: Could it be a plugin?
+      description: An exporter, a transform, a notifier or a source can be a single file in /config/plugins (docs/plugins.md).
+      options:
+        - I do not know
+        - Yes, and I might write it
+        - Yes, but I would need help
+        - No, it changes AIM itself
+    validations:
+      required: true

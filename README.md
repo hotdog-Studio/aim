@@ -534,3 +534,17 @@ wide and at 200 % zoom, found fourteen problems on 2026-11-04, all fixed.
 [docs/accessibility.md](docs/accessibility.md) lists them, with the few known exceptions and why.
 Dark mode follows the OS unless the theme toggle under the top bar says otherwise: System, Light
 or Dark, remembered per browser.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setting up, the tests and which lane runs what, the
+conventions and the pull request checklist; [docs/architecture.md](docs/architecture.md) shows how the worker, the web app and the shared core fit
+together; [CHANGELOG.md](CHANGELOG.md) lists what each release changed. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+A security problem is reported privately, as [SECURITY.md](SECURITY.md) describes.
+
+## License
+
+AIM is released under the [MIT licence](LICENSE), copyright 2026 Thomas Southcott. Its dependencies keep their own licences. The worker imports
+`@immich/sdk`, which is AGPL-3.0, and `eslint-plugin-sonarjs`, a development dependency that is not shipped, is LGPL-3.0-only.
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every package in the production dependency tree with its licence. The image also installs
+programs of its own (ffmpeg, rclone, restic and others), each under its licence.

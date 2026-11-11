@@ -1,0 +1,62 @@
+name: Bug report
+description: Something AIM does that it should not, or does not do that it should
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A security problem does not belong here: use "Report a vulnerability" on the Security tab (see SECURITY.md).
+        Remove anything private from logs and settings before you paste them: they hold file names, paths and addresses.
+  - type: input
+    id: version
+    attributes:
+      label: AIM version
+      description: The footer of any page, or the "version" in /api/health.
+      placeholder: v1.17.3
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - A card reader or a drive (block device)
+        - A camera over USB (PTP/MTP) or Wi-Fi (PTP/IP)
+        - The drop folder, FTP push or an rclone remote as a source
+        - A browser upload
+        - A destination (Folder, Immich, rclone, Restic, Media server, Manifest, Webhook, Script)
+        - A transform
+        - A notification
+        - The web app (a page, the login, Settings)
+        - The container, the image or the compose file
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you saw and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of steps that shows it. For a card, say the make and model of the camera, the filesystem and how it was plugged in.
+      placeholder: |
+        1. Plug in a card ...
+        2. ...
+  - type: textarea
+    id: log
+    attributes:
+      label: The job's log
+      description: The job page has the log and a download. Paste the lines around the problem.
+      render: text
+  - type: textarea
+    id: setup
+    attributes:
+      label: How AIM runs
+      description: The Docker and host versions, the compose file with secrets removed, and whether the login is on.
+      render: yaml

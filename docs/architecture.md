@@ -1,0 +1,241 @@
+# Architecture
+
+How AIM is built, for someone who is about to change it. For what each setting does see [operations.md](operations.md); for writing a plugin see
+[plugins.md](plugins.md); for the test layers see [testing.md](testing.md). This page describes the code as it stands in this repository.
+
+## The parts
+
+AIM is one Docker image that runs two Node processes under a small supervisor, and shares one SQLite file between them.
+
+```mermaid
+flowchart LR
+  browser["Browser"] -->|"HTTP :8000, cookie session"| web
+  subgraph container["AIM container"]
+    sup["start.mjs (supervisor, under tini)"] -. starts and restarts .-> web
+    sup -. starts .-> worker
+    web["web: Next.js app<br/>apps/web"]
+    worker["worker: Fastify on 127.0.0.1:8001<br/>apps/worker"]
+    db[("aim.db (SQLite, WAL)<br/>/config")]
+    web -->|"Bearer token, REST and SSE"| worker
+    web <-->|"reads the catalogue,<br/>writes users, sessions, settings"| db
+    worker <-->|"sole writer of the import tables"| db
+  end
+  worker --> sources["Sources<br/>card readers, cameras, drop folder,<br/>rclone remote, browser upload"]
+  worker --> dests["Destinations<br/>Folder, Immich, rclone, Restic,<br/>Media server, Webhook, Script, Manifest"]
+  worker --> notif["Notifiers<br/>ntfy, Gotify, Apprise, webhook"]
+```
+
+| Package | Path | Role |
+| --- | --- | --- |
+| `@aim/core` | `packages/core` | Shared, side-effect-free code: the SQLite schema and migrations, the zod schemas of settings and card rules, the plugin and event contracts, the layout (destination path) engine, notification text. Both processes import it. |
+| `@aim/worker` | `apps/worker` | The long-running process. Detects cards, runs imports, writes the files, sends notifications. Its API listens on `127.0.0.1:8001` only. |
+| `@aim/web` | `apps/web` | The Next.js app (App Router, `output: 'standalone'`). Login and sessions, the pages, the HTTP API the browser calls, and a relay of the worker's event stream. |
+
+`scripts/start.mjs` is the container's entry (`tini -- node start.mjs`). It starts the worker first and the web second. A web process that dies is
+started again with a back-off, and the worker is untouched, so a running import survives a web crash. The worker dying stops the web and ends
+the container, so Docker's restart policy brings both back. On SIGTERM the supervisor forwards the signal; the worker gives running jobs 30
+seconds to reach a file boundary.
+
+### Who writes what
+
+The two processes open `<AIM_CONFIG_DIR>/aim.db` (WAL mode, a 5 s busy timeout), with a split of ownership that keeps writes simple:
+
+- The **worker** is the only writer of `volumes`, `jobs`, `job_files`, `export_results`, `imported_files`, `imported_file_exporters`,
+  `sidecar_copies`, `job_log`, `notifications` and `notification_log`, and runs the migrations. It also writes the settings row back once, to
+  migrate a retired default extensions list.
+- The **web app** writes `users`, `sessions` and `settings` only. After a settings save it calls the worker's `POST /settings/reload`.
+- The web app **reads** the catalogue (jobs, files, cards, notifications) straight from SQLite for its pages, and asks the worker for everything live:
+  the device list, a running job, a command.
+- `/api/health` of the web app answers 503 until the schema version the worker migrated to matches.
+
+The schema is in `packages/core/src/db/schema.ts` (drizzle); each change is a numbered SQL file in `packages/core/migrations`.
+
+## The worker
+
+`apps/worker/src/main.ts` calls `createWorker` in `app.ts`, which wires everything and returns a handle that `lifecycle.ts` stops on SIGTERM.
+The wiring order is the way to read it:
+
+| Piece | Files | What it does |
+| --- | --- | --- |
+| Settings | `settings-store.ts` | Loads the one settings document (first run: seeded from `AIM_*` variables), repairs what it can, and tells listeners when `reload()` changes it |
+| Plugins | `plugins/load.ts`, `plugins/registry.ts` | A registry of exporter, transform, notifier and source types: the built-ins, then the `.mjs` drop-ins in `/config/plugins` |
+| Sources | `sources/*` | `block` (card readers), `ptp` (cameras through gphoto2), `drop` (watched folders), `rclone` (a remote as a source), `upload` (browser uploads), and `fake` (a folder standing in for cards). `SourceSet` builds an instance of each from the settings |
+| Devices | `devices.ts`, `devices-gate.ts`, `devices-session.ts`, `devices-drop.ts` | The `DeviceManager` polls the sources, keeps one `Device` per card, applies the per-card rules and decides whether an import starts |
+| Job queue | `jobs.ts` | Runs jobs: one per card, at most `max_concurrent_jobs` at once, PTP one at a time; handles Cancel |
+| Importer | `importer.ts`, `importer/*` | One job from mount to finish; see "The import pipeline" |
+| Exporters | `exporters/*` | The destinations; each is a plugin with `validate`, `test` and an `export` generator |
+| Transforms | `transforms/*` | Plugins that make derived files before export (proxies, JPEG previews, merges) |
+| Notifiers | `notifiers/*` | A queue with retries that delivers events to ntfy, Gotify, Apprise or a webhook, and keeps every event in the `notifications` table for the web app |
+| Bus and API | `bus.ts`, `api.ts`, `commands.ts` | An in-process event bus, and the Fastify API with a bearer-token check on every request |
+| Health | `health.ts` | Every minute: Immich reachable, folder roots mounted and with free space; also the daily job-log prune |
+| Thumbnails | `thumbs.ts`, `previews.ts` | 160 px WebP thumbnails, made after the files are exported |
+| System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing |
+
+### The worker API
+
+Every route needs `Authorization: Bearer <token>`. The token is 32 random bytes in hex, written at start to `<config>/worker.token` with mode 0600, which
+is how the web process learns it. The routes are few: `GET /health`, `/state` and `/events`; commands (`POST /devices/:id/import`, `/devices/:id/unmount`,
+`/jobs/:id/cancel`, `/jobs/:id/retry`, `PATCH /volumes/:id`, `DELETE /volumes/:id/history`); `POST /settings/reload` and `/settings/validate`; `GET /plugins`;
+`POST /plugins/test`; `GET /fs/dirs`; `GET /rclone/remotes`; the upload routes; `POST /thumbs/clear`; and the test routes (`/test/plug`, `/test/unplug`, `/test/reset`)
+that exist only with `AIM_TEST_HOOKS=1`. [api.md](api.md) lists the web app's side of the same operations.
+
+### The event stream
+
+State reaches browsers as a stream of events, so a page never polls for a job's progress.
+
+```mermaid
+sequenceDiagram
+  participant W as Worker (Bus)
+  participant R as Web: /api/events
+  participant B as Browser (EventsProvider)
+  B->>R: GET /api/events (session cookie)
+  R->>W: GET /events (bearer token)
+  W-->>R: data: state snapshot
+  W-->>R: device, job, log, notification events
+  R-->>B: the same bytes
+  W-->>R: ": ping" every 15 s
+  Note over R: every 15 s the relay checks that the session still exists,<br/>and ends the stream when it was revoked or expired
+```
+
+The worker's `Bus` throttles a job's progress to two events a second. Event types (`packages/core/src/events.ts`): `state` (the whole picture, sent first on
+every connection and when health or "paused" changes), `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read`. In the browser one
+`EventsProvider` per tab owns the connection and `applyEvent` folds each event into the state that components read through `useEvents`. When the
+connection drops it reconnects and fetches `/api/state` again to resync.
+
+## From a plugged card to a finished job
+
+```mermaid
+sequenceDiagram
+  participant S as Source (poll)
+  participant D as DeviceManager
+  participant Q as JobQueue
+  participant I as Importer
+  participant E as Exporters
+  participant N as NotifyQueue
+  S->>D: DeviceInfo list, every poll_interval_s
+  D->>D: new card? rules, auto-import, camera folders, gate
+  D->>Q: enqueue(volume, auto or manual)
+  Q->>I: runImport(job)
+  I->>E: files, instance by instance
+  I->>D: jobFinished (card is "Safe to remove", or error; a drop folder's after-import step runs here)
+  I->>N: job.finished or job.problem
+```
+
+- A **source** answers `poll()` with the devices it can see and `open()` with a session that lists files and makes each readable on disk (`materialize`). A
+  block source mounts the partition read-only; a camera downloads into the work folder; a drop folder is read in place.
+- The **DeviceManager** gives each card a state (`detected`, `not_camera`, `ignored`, `waiting`, `importing`, `done`, `error`). It applies the card's own rules
+  merged over the settings, holds a new card that is waiting for a decision, and refuses to start a job while the exporters are all disabled. A drop folder
+  waits until it has stopped changing for `drop_settle_s` before an automatic job starts.
+- The **JobQueue** keeps one job per card at a time, runs up to `max_concurrent_jobs`, and cancels a job when its card is pulled.
+
+## The import pipeline
+
+`runImport` in `apps/worker/src/importer.ts` runs the phases in order, each as a function of the job's state. A cancel is checked between phases and between files; a
+fatal error ends the job `failed`; neither stops the finish phase.
+
+```mermaid
+flowchart TD
+  mount["mounting<br/>open the card, read the card's rules,<br/>pick the exporter instances"] --> scan
+  scan["scanning<br/>list files, classify each:<br/>pending, skipped, ignored, failed;<br/>write the inventory (job_files)"] --> download
+  download["receiving / downloading<br/>make each file readable on disk<br/>(PTP and uploads: into the work folder)"] --> dates
+  dates["reading_dates<br/>exiftool: capture date, camera, body"] --> dup
+  dup["duplicates<br/>skip a file whose content equals one already<br/>imported from the same camera body"] --> transform
+  transform["transforming<br/>transform instances make derived files;<br/>groups merge (timelapse, HDR, panorama)"] --> export
+  export["copying / uploading<br/>each exporter instance in turn,<br/>a result per file"] --> finish
+  finish["finishing<br/>settle statuses, update the dedupe index,<br/>checksums, thumbnails,<br/>the job row and the notification"]
+```
+
+1. **Mounting.** The job loads the card's row and merges its rules over the settings (`resolveSettings`). It keeps a masked snapshot of the result in the job
+   row, so the job page can say which settings it ran with. It picks the enabled exporter instances (or the ones a manual "Import ▾" named, or the ones a Retry
+   needs) and opens a session on the source.
+2. **Scanning.** The session lists the card. Each file is classified against the extension list and the rules (`file_type`, `hidden`, `sidecar`, `support` and so
+   on); files already imported (by the dedupe key `(volume_id, relpath, size, mtime)`) are `skipped` as `already_imported`, unless an exporter instance has no record
+   of them, in which case they run for that instance only. Every listed file becomes a `job_files` row. A Retry plans from its original job's rows instead of scanning.
+3. **Downloading or receiving.** A directory session reads in place and this phase only shows progress. A camera's files, and an upload's, are brought into
+   `<config>/work/<job id>` first; the folder is checked for room, and when the transforms will not fit they are skipped with one warning.
+4. **Reading dates.** exiftool (four processes) gives each file its capture date, camera and body serial. A date that is missing or implausible
+   falls back to the file's time and is counted as suspicious.
+5. **Duplicates.** A dual-slot camera may write each shot to both cards. A file whose xxh128 equals one already imported from the same body is skipped as
+   `duplicate`, before any transform or exporter.
+6. **Transforming.** Each enabled transform instance turns a file (or a group of files) into derived files, which carry a `variant` name and ride on the original's row. A
+   transform that fails leaves the file to go on as it was.
+7. **Exporting.** The exporter instances run one after another in the order of the list. Each gets the files it takes (by media kind) and yields a result per file:
+   `done`, `skipped` or `failed`, with a location. Later instances can see the earlier ones' results (the manifest and webhook use this). A folder-like instance is
+   shown as `copying`, a network one as `uploading`.
+8. **Finishing.** Remaining files are settled as cancelled or failed. A file enters the dedupe index (`imported_files`) only after every enabled instance returned
+   `done` or `skipped` for it; each instance's own record goes to `imported_file_exporters`, which is how an exporter added later still receives earlier files. The
+   counters and the job status (`success`, `partial`, `failed`, `cancelled`) are derived from the rows. Thumbnails are made, the card is released, the terminal row is written,
+   and `job.finished` or `job.problem` is sent.
+
+### Plugins in the pipeline
+
+Four plugin kinds, all defined in `packages/core/src/plugins.ts`: an `ExporterType`, a `TransformerType`, a `NotifierType` and a `SourceType`. A type has a zod `config` schema
+and a `create()`; the Settings form, the save-time validation, the Test button and the masking of secrets are all driven from that schema, so a new type needs no
+UI code. The registry holds the built-ins and the drop-ins; a drop-in that fails to load is shown in Settings and sent as a `system.error`, and never stops the worker.
+The contract suites `describeExporter` and `describeTransformer` (`apps/worker/test/contract`) hold every type to the same behaviour.
+
+### The after-import step
+
+A **drop folder** can be told to move imported files to a done folder, or to delete them (`after_import`), which is the one case where AIM writes to a source. It runs when a drop
+folder's job ends `success` or `partial` (`DropFolders.finish` in `devices-drop.ts`), and it is built so that a file never leaves without a record that its own bytes arrived.
+
+```mermaid
+flowchart TD
+  end1["job ends success or partial"] --> rows["read the job's job_files rows,<br/>plus the sidecars of the clips it may take"]
+  rows --> keepers["keepersOf: the card's enabled exporter instances<br/>that keep bytes, per media kind<br/>(Manifest, Webhook, Script never count)"]
+  keepers --> proof["Landing: for each file, a done result for its own bytes<br/>at every such instance; an earlier job's proof is checked<br/>against the destination again"]
+  proof --> group["judge each clip and its sidecars as one group;<br/>a file not proven, or a group with a member that stays, stays"]
+  group --> act["source.afterImport: move to the done folder, or delete;<br/>remove the card folder when only the marker is left"]
+  act --> log["one line in the job log: handled, kept and why"]
+```
+
+The proof lives in `importer/landing.ts` and is read from the database (`export_results`, `sidecar_copies`); the file operations are in `sources/after-import.ts`. The default is to
+keep: a file with no proof, a group with an unproven sidecar, a file that changed since the job read it, or an error at any step, all leave the file where it is.
+
+## The web app
+
+| Area | Where | Notes |
+| --- | --- | --- |
+| Pages | `apps/web/src/app/(app)/` | Dashboard, Jobs, a job, Cards, Notifications, Settings: server components that read SQLite, with client components for the live parts |
+| Login and setup | `apps/web/src/app/(auth)/` | `/login` and `/setup` |
+| API routes | `apps/web/src/app/api/**/route.ts` | Each route is a `handle(...)` wrapper that checks the session and the CSRF header, parses the body with zod and either reads SQLite or forwards to the worker |
+| Server code | `apps/web/src/server/` | `auth.ts` (argon2id passwords, hashed session tokens, CSRF, the login-off Host and Origin guard), `rate-limit.ts`, `queries.ts` (the catalogue), `settings.ts` (masked read, validated save with a revision), `worker-client.ts` (the bearer token and the time-outs), `event-guard.ts` |
+| Request gate | `apps/web/src/proxy.ts` | A cookie check that sends a signed-out page request to `/login` (the API answers 401 itself) |
+| Components and hooks | `apps/web/src/components/`, `src/hooks/` | UI primitives, the live state (`EventsProvider`, `useEvents`) and the upload client (`src/lib/upload`: hashing in the browser, chunked sends) |
+
+A mutating route needs a valid session, the `X-AIM-CSRF` header and a JSON body; with the login off the request must carry the app's own `Origin`. Secrets
+cross the API masked (`••••` and the last four characters), and a masked value sent back keeps the stored one. The browser never sees the worker's address or token.
+
+### Settings
+
+Settings are one JSON document in the `settings` table, validated by the zod schemas in `packages/core/src/settings.ts` (exporter, transform, notifier and source
+instances each carry a `type` and a `config` checked against that type's schema). The page loads the document, edits a copy and saves it with the revision it
+read; the save is refused when another save got in first. After a write the web app tells the worker to reload, and the worker applies the change to the next job: a
+running job keeps the settings it started with.
+
+## Where to start for a change
+
+| You want to... | Start here |
+| --- | --- |
+| Add a destination | A type in `apps/worker/src/exporters/`, registered in `exporters/index.ts`, with a contract test; [plugins.md](plugins.md) |
+| Add a transform, notifier or source | The matching folder under `apps/worker/src/`, the `index.ts` list beside it, a contract or unit test |
+| Add or change a setting | The zod schema in `packages/core/src/settings.ts` (or the plugin's `config`); the form renders from the schema: `.meta({ title, description })` gives the label and help text, `widget`, `options` and `secret` choose the control |
+| Change the database | `packages/core/src/db/schema.ts`, then generate a migration with drizzle-kit (`packages/core/drizzle.config.ts`) into `packages/core/migrations`; the worker runs it at start |
+| Add a page or an API route | `apps/web/src/app/`; read through `server/queries.ts`, write only users, sessions and settings from the web, and ask the worker for the rest |
+| Change how a file is placed | The layout engine in `packages/core/src/layout` and the Folder exporter in `apps/worker/src/exporters/folder.ts` |
+| Add a worker command | `commands.ts` and a route in `api.ts`, then a forwarding route in the web app |
+| Support a new camera or card layout | The scan's folder and sidecar rules in `apps/worker/src/scan.ts` and `scan-pairing.ts`, and a fixture card in `test/fixtures/cards.ts` |
+
+Run the tests that sit beside the code you change, then the whole set in [CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request).
+
+## Invariants
+
+The following hold everywhere, and the code is arranged around them.
+
+1. **A card is never written to.** Block devices are set read-only (`blockdev --setro`) and mounted `-o ro`, for the allowlisted filesystems only; gphoto2 is never given a
+   delete, set-config or capture flag. The one writer of a source is the drop folder's after-import step.
+2. **A file is recorded as imported only once every enabled destination has it.** The dedupe index and the after-import step both read per-file records, never an assumption.
+3. **Commands run through `sys.ts`.** `execFile`, an argument array, a time-out, and no shell.
+4. **One writer per table.** The worker for the import tables, the web for users, sessions and settings.
+5. **Secrets are masked** at every boundary that leaves the worker, and never leave for a host the owner did not name.
+6. **Paths are made safe** before they are used: each rendered segment loses separators and control characters and is cut to a bound, and the result must stay under the root.
