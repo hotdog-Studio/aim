@@ -73,6 +73,20 @@ describe('api', () => {
     expect(err).toMatchObject({ status: 502, message: 'Bad Gateway' });
     expect((err as ApiError).errors).toBeUndefined();
   });
+
+  it('says "AIM answered <status>" when a non-JSON error has no status text, as over HTTP/2 (C5-06)', async () => {
+    stubFetch(reply(502, '<html>bad gateway</html>'));
+    const err = await api('/api/x').catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 502, message: 'AIM answered 502' });
+    expect(errorMessages(err)).toEqual(['AIM answered 502']);
+  });
+
+  it('says it too for a JSON error whose error is not text, and for apiRaw (C5-06)', async () => {
+    stubFetch(reply(520, { error: 7 }));
+    expect(await api('/api/x').catch((e: unknown) => e)).toMatchObject({ message: 'AIM answered 520' });
+    stubFetch(reply(504, 'gateway timeout'));
+    expect(await apiRaw('/api/y', { method: 'PUT' }).catch((e: unknown) => e)).toMatchObject({ message: 'AIM answered 504' });
+  });
 });
 
 describe('csrfToken', () => {

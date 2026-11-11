@@ -290,6 +290,17 @@ describe('<NotificationList>', () => {
       cy.contains('button', 'Mark read').should('not.exist');
     });
 
+    it('"Mark all read" under an event filter posts the event with the newest id (C5-04, D11)', () => {
+      cy.intercept(READ, { body: { unread: 5 } }).as('read');
+      mountList(
+        [entry(40, { event: 'job.problem' }), entry(12, { event: 'job.problem' })],
+        query({ event: 'job.problem' }),
+      );
+      cy.contains('button', 'Mark all read').click();
+      cy.wait('@read').its('request.body').should('deep.equal', { up_to: 40, event: 'job.problem' });
+      cy.contains('button', 'Mark all read').should('not.exist');
+    });
+
     it('"Mark all read" is not offered when everything shown is read', () => {
       mountList([entry(2, { read: true }), entry(1, { read: true })]);
       cy.contains('li', 'Card 2 imported').should('be.visible');

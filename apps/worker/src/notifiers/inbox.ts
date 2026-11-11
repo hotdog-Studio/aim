@@ -127,15 +127,18 @@ export function notificationView(db: Db, id: number, notifiers: readonly Notifie
 }
 
 /**
- * Marks unread entries read: the listed `ids`, or everything up to `up_to` (R319). An entry read
- * already keeps its time. The ids go in as one JSON parameter, so a long list meets no SQLite
+ * Marks unread entries read: the listed `ids`, or everything up to `up_to` (R319), of one event only
+ * when `event` is given (C5-04, D11). An entry read already keeps its time. The ids go in as one JSON parameter, so a long list meets no SQLite
  * variable limit. Answers how many are unread now.
  */
 export function markRead(db: Db, body: MarkReadBody, now: Date): { unread: number } {
   const chosen =
     'ids' in body
       ? sql`${notifications.id} in (select value from json_each(${JSON.stringify(body.ids)}))`
-      : lte(notifications.id, body.up_to);
+      : and(
+          lte(notifications.id, body.up_to),
+          body.event === undefined ? undefined : eq(notifications.event, body.event),
+        );
   db.update(notifications)
     .set({ read_at: now.toISOString() })
     .where(and(isNull(notifications.read_at), chosen))

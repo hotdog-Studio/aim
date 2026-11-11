@@ -6,7 +6,7 @@ import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, noti
 import { AppSettingsSchema, defaultSettings } from '@aim/core/settings';
 import { firstMigrations } from '@test/helpers/migrations.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
-import { unreadNotifications } from '../../server/queries.ts';
+import { listNotifications, unreadNotifications } from '../../server/queries.ts';
 import { GET as getFile, runtime as fileRuntime } from './jobs/[id]/files/[rowid]/route.ts';
 import { GET as getFiles, runtime as filesRuntime } from './jobs/[id]/files/route.ts';
 import { GET as getLog, runtime as logRuntime } from './jobs/[id]/log/route.ts';
@@ -440,6 +440,32 @@ describe('query routes', () => {
           resetDbForTests();
           await rm(old, { recursive: true, force: true });
         }
+      });
+
+      it('lists none, without throwing, until migration 0005 has made the table; then lists the entries (R464, D33)', async () => {
+        resetDbForTests();
+        const old = await mkdtemp(path.join(tmpdir(), 'aim-web-list-before-0005-'));
+        try {
+          vi.stubEnv('AIM_CONFIG_DIR', old);
+          const db = getDb();
+          migrateDb(db, { migrationsFolder: firstMigrations(5, old) });
+          const query = { show: 'all', page: 2, per_page: 50 } as const;
+          expect(listNotifications(db, query)).toEqual({ items: [], total: 0, page: 2, per_page: 50 });
+          migrateDb(db);
+          db.insert(notifications)
+            .values({ ts: '2026-10-01T10:00:00Z', event: 'job.finished', level: 'info', title: 'T', body: '' })
+            .run();
+          expect(listNotifications(db, { ...query, page: 1 })).toMatchObject({ total: 1, items: [{ title: 'T' }] });
+        } finally {
+          resetDbForTests();
+          await rm(old, { recursive: true, force: true });
+        }
+      });
+
+      it('lets any other database error through a listing too', () => {
+        const db = getDb();
+        db.sqlite.exec('ALTER TABLE notifications RENAME COLUMN read_at TO seen_at');
+        expect(() => listNotifications(db, { show: 'unread', page: 1, per_page: 50 })).toThrow(/no such column/);
       });
 
       it('lets any other database error through', () => {

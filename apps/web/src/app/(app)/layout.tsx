@@ -4,6 +4,7 @@ import { TabIcon } from '../../components/TabIcon.tsx';
 import { ThemeToggle } from '../../components/ThemeToggle.tsx';
 import { Toasts } from '../../components/Toasts.tsx';
 import { TopBar } from '../../components/TopBar.tsx';
+import { VersionFooter } from '../../components/VersionFooter.tsx';
 import { UploadProvider } from '../../components/upload/UploadProvider.tsx';
 import { UploadStatusLine } from '../../components/upload/UploadStatusLine.tsx';
 import { EventsProvider } from '../../hooks/EventsProvider.tsx';
@@ -20,7 +21,8 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
  * moving between pages never interrupts an upload (R237); its status line sits under the top bar.
  * The tab's one event stream lives here too (R322): the provider gets the unread count read now, so
  * the first render has it, and every page and the bell read the same stream. The toasts and the tab
- * icon's red dot read it too; the toast region is fixed-positioned, so it comes last.
+ * icon's red dot read it too; the toast region is fixed-positioned, so it comes last. A muted
+ * `v<version>` closes the page when the build carries one (G-002).
  */
 export default async function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
   await connection(); // never prerendered: sessions live in SQLite
@@ -39,6 +41,8 @@ export default async function AppLayout({ children }: Readonly<{ children: React
           <main id="main" className="py-4">
             {children}
           </main>
+          {/* Inlined at build time; "dev" or none shows no footer (G-002). */}
+          <VersionFooter version={process.env.NEXT_PUBLIC_APP_VERSION} />
         </UploadProvider>
         <Toasts />
         <TabIcon />

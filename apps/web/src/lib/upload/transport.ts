@@ -1,5 +1,5 @@
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
-import { ApiError, csrfToken, errorMessages } from '../api.ts';
+import { ApiError, csrfToken, errorMessages, refusalText } from '../api.ts';
 import type { FieldError } from '../api.ts';
 import { ignore } from './util.ts';
 
@@ -67,8 +67,7 @@ async function answerOf<T>(res: Response): Promise<T> {
   if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
   const body: unknown = await res.json().catch(ignore);
   const { error, errors, ...details }: Record<string, unknown> = isRecord(body) ? body : {};
-  const message = typeof error === 'string' ? error : res.statusText;
-  throw new ApiError(res.status, message, errors as FieldError[] | undefined, details);
+  throw new ApiError(res.status, refusalText(error, res), errors as FieldError[] | undefined, details);
 }
 
 /**

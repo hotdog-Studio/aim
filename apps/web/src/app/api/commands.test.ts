@@ -454,10 +454,14 @@ describe('worker timeouts (R64)', () => {
     { url: '/api/exporters/test', route: exportersTest.POST, upstream: 'POST /plugins/test', body: { type: 'immich', config: {} } },
     { url: '/api/notifiers/test', route: notifiersTest.POST, upstream: 'POST /plugins/test', body: { type: 'ntfy', config: {} } },
     { url: '/api/devices/fake-basic/unmount', route: unmountRoute.POST, upstream: 'POST /devices/fake-basic/unmount', params: { id: 'fake-basic' } },
-  ])('$url gives the worker 30 s', async ({ url, route, upstream, body, params }) => {
+    // C5-05: the worker answers after rm -r thumbs/ and an UPDATE over every row, or a card's rows are deleted.
+    { url: '/api/thumbs/clear', route: thumbsClear.POST, upstream: 'POST /thumbs/clear' },
+    { url: '/api/volumes/v1', route: volume.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1', params: { id: 'v1' } },
+    { url: '/api/volumes/v1/history', route: volumeHistory.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1/history', params: { id: 'v1' } },
+  ])('$url gives the worker 30 s', async ({ url, route, upstream, body, params, method }) => {
     await startStub({ [upstream]: () => ({ status: 200, body: { ok: true, message: 'Connected' } }) });
     const timeout = vi.spyOn(AbortSignal, 'timeout');
-    const res = await call(route, 'POST', url, { body, params });
+    const res = await call(route, method ?? 'POST', url, { body, params });
     expect(res.status).toBe(200);
     expect(timeout.mock.calls).toEqual([[30_000]]);
   });

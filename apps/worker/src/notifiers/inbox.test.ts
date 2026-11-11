@@ -228,6 +228,20 @@ describe('markRead', () => {
     expect(readAt().map((r) => r.read_at)).toEqual([LATER, LATER, LATER, null]);
   });
 
+  it('with an event marks only that event up to the id and leaves the other events unread (C5-04, D11)', () => {
+    db.insert(notifications)
+      .values([
+        { ...entry, event: 'job.problem' },
+        { ...entry, event: 'card.removable' },
+        { ...entry, event: 'job.finished' },
+        { ...entry, event: 'job.problem' },
+        { ...entry, event: 'job.problem' },
+      ])
+      .run();
+    expect(markRead(db, { up_to: 4, event: 'job.problem' }, new Date(LATER))).toEqual({ unread: 3 });
+    expect(readAt().map((r) => r.read_at)).toEqual([LATER, null, null, LATER, null]);
+  });
+
   it('touches unread entries only: an entry read earlier keeps its time', () => {
     keep(2);
     markRead(db, { ids: [1] }, new Date(AT));

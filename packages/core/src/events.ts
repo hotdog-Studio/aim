@@ -82,10 +82,13 @@ export const NotificationsQuerySchema = z.object({
 });
 export type NotificationsQuery = z.infer<typeof NotificationsQuerySchema>;
 
-/** `POST /api/notifications/read` and the worker's `/notifications/read`: some entries, or every one up to an id (R319, R333). */
+/**
+ * `POST /api/notifications/read` and the worker's `/notifications/read`: some entries, or every one up to an id (R319, R333);
+ * with `event`, only that event's entries up to the id (C5-04, D11: "Mark all read" under an event filter).
+ */
 export const MarkReadBodySchema = z.union([
   z.object({ ids: z.array(z.number().int().positive()).min(1) }),
-  z.object({ up_to: z.number().int().positive() }),
+  z.object({ up_to: z.number().int().positive(), event: z.enum(NOTIFY_EVENTS).optional() }),
 ]);
 export type MarkReadBody = z.infer<typeof MarkReadBodySchema>;
 

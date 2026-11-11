@@ -359,15 +359,28 @@ function deliveriesOf(db: Db, entryIds: number[]): Map<number, NotificationDeliv
   return byEntry;
 }
 
+type NotificationsPage = { items: NotificationView[]; total: number; page: number; per_page: number };
+
+/** The `notifications` table is not there yet: an existing install between the container start and migration 0005. */
+const noNotificationsTable = (error: unknown): boolean =>
+  error instanceof Error && /no such table: notifications/.test(error.message);
+
 /**
  * A page of the Notifications page's entries, newest first, as the live `notification` frame gives
  * them (`NotificationView`), each with its deliveries and its relative link (R331). `show=unread`
- * lists the entries with no `read_at`.
+ * lists the entries with no `read_at`. An empty page while migration 0005 has not made the table:
+ * the page is guarded like the shell (R464, D33), and the stream fills it once the worker is up.
  */
-export function listNotifications(
-  db: Db,
-  q: NotificationsQuery,
-): { items: NotificationView[]; total: number; page: number; per_page: number } {
+export function listNotifications(db: Db, q: NotificationsQuery): NotificationsPage {
+  try {
+    return readNotifications(db, q);
+  } catch (error) {
+    if (noNotificationsTable(error)) return { items: [], total: 0, page: q.page, per_page: q.per_page };
+    throw error;
+  }
+}
+
+function readNotifications(db: Db, q: NotificationsQuery): NotificationsPage {
   const clauses: string[] = [];
   const params: Param[] = [];
   if (q.show === 'unread') clauses.push('read_at IS NULL');
@@ -408,7 +421,7 @@ export function unreadNotifications(db: Db): number {
   try {
     return (db.sqlite.prepare('SELECT COUNT(*) AS n FROM notifications WHERE read_at IS NULL').get() as { n: number }).n;
   } catch (error) {
-    if (error instanceof Error && /no such table: notifications/.test(error.message)) return 0;
+    if (noNotificationsTable(error)) return 0;
     throw error;
   }
 }

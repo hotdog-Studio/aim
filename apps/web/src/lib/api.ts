@@ -35,12 +35,21 @@ function withCsrf(init: HeadersInit | undefined): Headers {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** A refusal as ApiError: the body's `error` (else the status text), its field `errors`, any other fields on `details`. */
+/**
+ * What a refusal says: the body's `error` when it is text, else the status text, else "AIM answered <status>"
+ * (HTTP/2 has no reason phrase, so a proxy's HTML 502 would otherwise read as an empty message; C5-06).
+ */
+export function refusalText(error: unknown, res: Response): string {
+  const text = typeof error === 'string' ? error : res.statusText;
+  return text || `AIM answered ${res.status}`;
+}
+
+/** A refusal as ApiError: the body's `error` (else the status text or "AIM answered <status>"), its field `errors`, any other fields on `details`. */
 async function refusalOf(res: Response): Promise<ApiError> {
   const body: unknown = await res.json().catch(() => undefined);
   const fields: Record<string, unknown> = isRecord(body) ? body : {};
   const { error, errors, ...details } = fields;
-  const message = typeof error === 'string' ? error : res.statusText;
+  const message = refusalText(error, res);
   return new ApiError(res.status, message, errors as FieldError[] | undefined, Object.keys(details).length > 0 ? details : undefined);
 }
 

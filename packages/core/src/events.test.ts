@@ -73,6 +73,11 @@ describe('request schemas', () => {
       expect(MarkReadBodySchema.safeParse(bad).success).toBe(false);
     }
   });
+  it('MarkReadBodySchema takes an optional event with up_to, and refuses an unknown one (C5-04, D11)', () => {
+    expect(MarkReadBodySchema.parse({ up_to: 57, event: 'job.problem' })).toEqual({ up_to: 57, event: 'job.problem' });
+    expect(MarkReadBodySchema.safeParse({ up_to: 57, event: 'job.exploded' }).success).toBe(false);
+    expect(MarkReadBodySchema.parse({ ids: [3], event: 'job.problem' })).toEqual({ ids: [3] });
+  });
   it('MarkReadBodySchema is the non-strict union: ids win over up_to, and extra keys are stripped, not refused (R406)', () => {
     expect(MarkReadBodySchema.parse({ ids: [3, 5], up_to: 57 })).toEqual({ ids: [3, 5] });
     expect(MarkReadBodySchema.parse({ up_to: 57, ids: [] })).toEqual({ up_to: 57 });

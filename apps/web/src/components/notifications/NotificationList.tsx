@@ -18,7 +18,7 @@ import { Button } from '../ui/Button.tsx';
 import { ERROR, MUTED } from '../ui/text.ts';
 import { NotificationEntry } from './NotificationEntry.tsx';
 
-type MarkBody = { ids: number[] } | { up_to: number };
+type MarkBody = { ids: number[] } | { up_to: number; event?: NotificationsQuery['event'] };
 
 /** `POST /api/notifications/read`: the answer's unread count reaches the bell through the `notifications_read` frame. */
 const sendRead = (body: MarkBody): Promise<{ unread: number }> =>
@@ -31,7 +31,8 @@ const sendRead = (body: MarkBody): Promise<{ unread: number }> =>
  * outcome updates the entry's deliveries. After the stream reconnects the list is fetched again,
  * since the frames of the gap are lost. "Mark read" and "Mark all read" grey entries here through
  * their own answers; another tab's marking changes the bell's count but not this list until the next
- * reconnect or reload. "Mark all read" sends the newest id shown (R319). The page keys this
+ * reconnect or reload. "Mark all read" sends the newest id shown (R319), and under an event filter
+ * the event too, so only that event's entries are marked (C5-04, D11). The page keys this
  * component by its query, so a filter or page change starts from the new server list.
  */
 export function NotificationList({
@@ -96,7 +97,11 @@ export function NotificationList({
             size="sm"
             loading={working.has('all')}
             onClick={() =>
-              void mark('all', { up_to: newest }, (list) => markedRead(list, { upTo: newest }))
+              void mark(
+                'all',
+                { up_to: newest, ...(query.event === undefined ? {} : { event: query.event }) },
+                (list) => markedRead(list, { upTo: newest }),
+              )
             }
           >
             Mark all read
