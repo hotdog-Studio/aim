@@ -9,6 +9,16 @@ describe('isRecord', () => {
     for (const v of [null, undefined, [], [1], 'x', 3, true, () => 1]) expect(isRecord(v)).toBe(false);
   });
 
+  it('accepts a class instance and a null-prototype object, and rejects every array (the predicate the six copies shared)', () => {
+    class Point {
+      x = 1;
+    }
+    expect(isRecord(new Point())).toBe(true);
+    expect(isRecord(Object.create(null))).toBe(true);
+    expect(isRecord(new Date())).toBe(true);
+    for (const v of [[], [{}], new Array(3), null]) expect(isRecord(v)).toBe(false);
+  });
+
   it('narrows to a record so a key can be read without a cast', () => {
     const v: unknown = { name: 'x' };
     const name = isRecord(v) ? v['name'] : undefined;

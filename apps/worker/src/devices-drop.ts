@@ -5,6 +5,7 @@ import { parseRevision, revisionOf } from '@aim/core/drop';
 import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
+import { parseRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import type { Device } from './devices.ts';
 import { withLanding } from './importer/landing.ts';
@@ -18,7 +19,7 @@ import { USER_CANCEL } from './jobs.ts';
 import { hasAfterImport } from './sources/after-import.ts';
 import type { AfterImportOutcome } from './sources/after-import.ts';
 import { isoAt } from './timing.ts';
-import { parseRules, volumeRow } from './volume-rows.ts';
+import { volumeRow } from './volume-rows.ts';
 
 /** What a drop folder's row says while its fingerprint has not held for `drop_settle_s` (spec: Drop source). */
 export const SETTLING_MESSAGE = 'Settling…';

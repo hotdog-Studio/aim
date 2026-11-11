@@ -10,7 +10,7 @@ import { messageOf } from './errors.ts';
 import { emptyDir, isMountpoint } from './fsutil.ts';
 import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
-import { workRootOf } from './importer/work-dir.ts';
+import { workRootOf } from './work-dir.ts';
 import { DAY_MS, trueWithin } from './timing.ts';
 
 export const INTERRUPTED = 'interrupted';

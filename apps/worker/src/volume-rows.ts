@@ -3,9 +3,6 @@ import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceInfo } from '@aim/core/plugins';
 
-// The one parser of `volumes.rules` lives in core (the web reads it too); the worker's callers keep this import path.
-export { parseRules } from '@aim/core/rules';
-
 /** The card's row as it is now, or undefined when it has none. */
 export function volumeRow(db: Db, volumeId: string): VolumeRow | undefined {
   return db.select().from(volumes).where(eq(volumes.id, volumeId)).get();

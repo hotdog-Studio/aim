@@ -2,7 +2,7 @@ import type { Db, VolumeRow } from '@aim/core/db';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { BusyError, CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
-import { resolveSettings } from '@aim/core/rules';
+import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { LogLevel } from './bus.ts';
 import type { DropFolders } from './devices-drop.ts';
@@ -10,7 +10,7 @@ import type { Device } from './devices.ts';
 import { ConflictError, messageOf } from './errors.ts';
 import { JOB_BUSY_MESSAGE } from './jobs.ts';
 import { isoAt } from './timing.ts';
-import { parseRules, volumeRow } from './volume-rows.ts';
+import { volumeRow } from './volume-rows.ts';
 
 /** What a card shows while its volume's last job still runs: it starts when that job ends (C2-04). */
 export const PREVIOUS_JOB_MESSAGE = 'Waiting for the previous job';

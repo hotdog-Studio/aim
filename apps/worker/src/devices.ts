@@ -3,7 +3,7 @@ import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
 import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
-import { resolveSettings } from '@aim/core/rules';
+import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import type { Bus, LogLevel } from './bus.ts';
@@ -20,7 +20,7 @@ import { entryOf, isEntry } from './sources/entries.ts';
 import { hooksOf } from './sources/hooks.ts';
 import type { SourceEntry, SourceList } from './sources/entries.ts';
 import { isoAt } from './timing.ts';
-import { parseRules, volumeRow, writeVolume } from './volume-rows.ts';
+import { volumeRow, writeVolume } from './volume-rows.ts';
 
 export interface Device {
   info: DeviceInfo;
@@ -97,7 +97,6 @@ export const DEVICES_STOP_CAP_MS = 10_000;
 export { ConflictError } from './errors.ts';
 export { showsSettling } from './devices-drop.ts';
 export { DEVICE_REMOVED } from './devices-session.ts';
-export { parseRules } from './volume-rows.ts';
 
 /** What an upload's row says until its job starts, when a poll finds it before it was attached. */
 const UPLOAD_MESSAGE = 'Upload';

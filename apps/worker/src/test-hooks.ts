@@ -22,7 +22,7 @@ import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
-import { workRootOf } from './importer/work-dir.ts';
+import { workRootOf } from './work-dir.ts';
 import type { JobQueue } from './jobs.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { DropSource } from './sources/drop.ts';

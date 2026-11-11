@@ -25,7 +25,7 @@ import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { keepersOf } from './importer/landing.ts';
-import { workDirOf } from './importer/work-dir.ts';
+import { workDirOf } from './work-dir.ts';
 import { JobQueue, jobEvent } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import {

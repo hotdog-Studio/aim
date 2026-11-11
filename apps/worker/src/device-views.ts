@@ -3,7 +3,7 @@ import { volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { DeviceView } from '@aim/core/events';
 import type { Device } from './devices.ts';
-import { parseRules } from './volume-rows.ts';
+import { parseRules } from '@aim/core/rules';
 
 /** The dashboard's views of `devices`; nickname and rules come fresh from the DB, which the web app edits. */
 export function deviceViews(db: Db, devices: Device[]): DeviceView[] {
