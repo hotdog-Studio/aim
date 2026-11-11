@@ -643,6 +643,10 @@ describe('thumbStripFiles', () => {
     expect(new Set(rowids).size).toBe(135);
     expect(thumbStripFiles(db, 8, { after: third.at(-1)!.rowid })).toEqual([]);
     expect(thumbStripFiles(db, 8)).toHaveLength(60); // the page size is the default
+    // The page function guards its own numbers: a NaN, negative or oversized one means the defaults, never a failed statement.
+    expect(thumbStripFiles(db, 8, { after: Number.NaN, limit: Number.NaN })).toHaveLength(60);
+    expect(thumbStripFiles(db, 8, { after: -5, limit: 0 })).toHaveLength(60);
+    expect(thumbStripFiles(db, 8, { limit: 100_000 })).toHaveLength(135);
     expect(thumbStripTotal(db, 6)).toBe(5);
     expect(thumbStripTotal(db, 99)).toBe(0);
   });
@@ -676,8 +680,10 @@ describe('thumbStripFiles', () => {
     const statements = prepare.mock.calls.map(([sql]) => sql);
     prepare.mockRestore();
     expect(statements).toHaveLength(2);
-    for (const sql of statements) {
-      const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(6) as Array<{ detail: string }>).map((r) => r.detail);
+    // thumbStripFiles binds the job, the cursor and the limit; thumbSource its one rowid.
+    for (const [i, sql] of statements.entries()) {
+      const bindings = i === 0 ? [6, 0, 60] : [6];
+      const plan = (db.sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings) as Array<{ detail: string }>).map((r) => r.detail);
       expect(plan.filter((d) => /\bp\b/.test(d)), sql).toEqual([
         'SEARCH p USING INDEX ix_job_files_relpath_job (relpath=? AND job_id=?)',
       ]);

@@ -13,7 +13,7 @@ import { CardRulesSchema, validateRules } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
-import { STRIP_PAGE_SIZE } from '../lib/thumb-strip.ts';
+import { STRIP_MAX_LIMIT, STRIP_PAGE_SIZE } from '../lib/thumb-strip.ts';
 import { splitVariant } from '../lib/variant.ts';
 import { localMidnightUtc, nextDate } from '../lib/zone.ts';
 
@@ -678,21 +678,24 @@ END`;
 
 /**
  * A page of the job's files for its thumbnail strip, by rowid: the `limit` (the strip's page size
- * by default) non-ignored files after the rowid `after` (R170), each with its kind from its
- * relpath. The numbers go into the statement as integers, so the plan test below sees one binding.
+ * by default, at most STRIP_MAX_LIMIT) non-ignored files after the rowid `after` (R170), each with
+ * its kind from its relpath. A cursor or limit that is not a usable whole number means the
+ * defaults, so no caller can fail the statement.
  */
 export function thumbStripFiles(
   db: Db,
   jobId: number,
   { after = 0, limit = STRIP_PAGE_SIZE }: { after?: number; limit?: number } = {},
 ): StripFile[] {
+  const from = Number.isSafeInteger(after) && after > 0 ? after : 0;
+  const count = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, STRIP_MAX_LIMIT) : STRIP_PAGE_SIZE;
   const rows = db.sqlite
     .prepare(
       `SELECT f.id AS rowid, f.relpath, (${THUMB_ROW_OF_F}) IS NOT NULL AS thumb
-         FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' AND f.id > ${Math.trunc(after)}
-         ORDER BY f.id LIMIT ${Math.trunc(limit)}`,
+         FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' AND f.id > ?
+         ORDER BY f.id LIMIT ?`,
     )
-    .all(jobId) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
+    .all(jobId, from, count) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
   return rows.map((r) => ({
     rowid: r.rowid,
     relpath: r.relpath ?? '',

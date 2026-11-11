@@ -115,15 +115,19 @@ describe('job page', () => {
     cy.addFolderExporter('nas', `${out.stack}/nas`);
     cy.plug('many');
     cy.waitForJob().as('job', { type: 'static' }).should('include', { status: 'success', files_done: 61 });
-    cy.intercept('GET', '/api/jobs/*/strip*').as('stripPage');
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/*/strip' }).as('stripPage');
     cy.get<JobItem>('@job').then(visitJob);
 
     cy.get('section[aria-label="Thumbnails"]').as('strip').find('li').should('have.length.at.least', 60);
-    // The end of the grid comes into view: the page after the 60th tile is fetched, the 61st tile added, nothing left to load.
-    cy.get('@strip').scrollIntoView();
-    cy.wait('@stripPage').its('request.url').should('match', /after=d+&limit=60$/);
+    // Whether the strip's end was already in view at load or comes into view with the scroll, the one
+    // page after the 60th tile is fetched (the alias was set before the visit, so a request that
+    // went out first is still waited for), and its single tile is added.
+    cy.get('@strip').find('li').eq(59).scrollIntoView();
+    cy.wait('@stripPage').its('request.url').should('match', /after=\d+&limit=60$/);
     cy.get('@strip').find('li').should('have.length', 61);
+    // 61 of 61 held: no button and no end-of-grid marker are left.
     cy.get('@strip').find('button').should('not.exist');
+    cy.get('@strip').find('[data-strip-end]').should('not.exist');
   });
 
   it("fetches a file's detail on its first open only: capture date, camera, checksum and each result", () => {

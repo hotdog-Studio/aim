@@ -96,7 +96,7 @@ export const CARDS: Record<string, CardSpec> = {
     files: Array.from({ length: 20 }, (_, i) => bigFile(i + 1)),
   },
   many: {
-    purpose: 'Sixty-one tiny JPEGs: one more than the job page shows thumbnails of before "Show all".',
+    purpose: 'Sixty-one tiny JPEGs: one more than the job page thumbnail strip carries in its first 60, so the last tile loads through the strip route.',
     files: Array.from({ length: 61 }, (_, i) => manyFile(i + 1)),
   },
   'pair-sidecar': {

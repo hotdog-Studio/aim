@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { StripFile } from '../../server/queries.ts';
 import { ThumbStrip } from './ThumbStrip.tsx';
 
@@ -116,6 +117,85 @@ describe('<ThumbStrip>', () => {
     cy.contains('button', 'Load more (30 more)').click();
     cy.get('a[href^="#file-"]').should('have.length', 90);
     cy.get('[role=alert]').should('not.exist');
+  });
+
+  it('follows the page when it refreshes in place: new tiles, thumbnails and total replace what it held (R132)', () => {
+    silenceObserver();
+    const plain = (count: number): StripFile[] => photos(count).map((f) => ({ ...f, thumb: false }));
+    function Refreshing() {
+      const [ended, setEnded] = useState(false);
+      return (
+        <>
+          <button onClick={() => setEnded(true)}>The job ends</button>
+          <ThumbStrip jobId={7} files={ended ? photos(60) : plain(2)} total={ended ? 90 : 2} />
+        </>
+      );
+    }
+    cy.mount(<Refreshing />);
+    cy.get('img').should('not.exist');
+    tile(2).should('contain.text', 'photo');
+    cy.contains('button', 'Load more').should('not.exist');
+    cy.contains('button', 'The job ends').click();
+    cy.get('img').should('have.length', 60);
+    cy.contains('button', 'Load more (30 more)').should('be.visible');
+  });
+
+  it('shows a strip that was empty when the job was opened once its page refreshes with files', () => {
+    function Refreshing() {
+      const [ended, setEnded] = useState(false);
+      return (
+        <>
+          <button onClick={() => setEnded(true)}>The job ends</button>
+          <ThumbStrip jobId={7} files={ended ? photos(3) : []} total={ended ? 3 : 0} />
+        </>
+      );
+    }
+    cy.mount(<Refreshing />);
+    cy.get('a[href^="#file-"]').should('not.exist');
+    cy.contains('button', 'The job ends').click();
+    cy.get('a[href^="#file-"]').should('have.length', 3);
+  });
+
+  it('does not reset a strip that re-renders with the same files (loaded pages stay)', () => {
+    silenceObserver();
+    stripPages(150);
+    function Rerendering() {
+      const [n, setN] = useState(0);
+      return (
+        <>
+          <button onClick={() => setN(n + 1)}>Re-render {n}</button>
+          <ThumbStrip jobId={7} files={photos(60)} total={150} />
+        </>
+      );
+    }
+    cy.mount(<Rerendering />);
+    cy.contains('button', 'Load more').click();
+    cy.get('a[href^="#file-"]').should('have.length', 120);
+    cy.contains('button', 'Re-render 0').click();
+    cy.contains('button', 'Re-render 1').should('be.visible');
+    cy.get('a[href^="#file-"]').should('have.length', 120);
+  });
+
+  it('keeps the focus on "Load more" after a failed keyboard load, once the button works again', () => {
+    silenceObserver();
+    cy.intercept(STRIP, { statusCode: 502, body: { error: 'Import service restarting' } }).as('down');
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={90} />);
+    cy.contains('button', 'Load more').focus();
+    cy.pressKey('Enter');
+    cy.wait('@down');
+    cy.get('[role=alert]').should('be.visible');
+    cy.focused().should('have.text', 'Load more (30 more)');
+  });
+
+  it('puts the focus on the last tile when a keyboard load adds nothing and ends the strip', () => {
+    silenceObserver();
+    cy.intercept(STRIP, { items: photos(2, 59), total: 62 }).as('strip'); // both already held
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={62} />);
+    cy.contains('button', 'Load more').focus();
+    cy.pressKey('Enter');
+    cy.wait('@strip');
+    cy.contains('button', 'Load more').should('not.exist');
+    cy.focused().should('have.attr', 'href', '#file-60');
   });
 
   it('keeps a tile once when a page repeats one (a job still adding rows)', () => {

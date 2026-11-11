@@ -84,11 +84,27 @@ export function ThumbStrip({
   const [finished, setFinished] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  /** The tile to focus once it is drawn: the first one a "Load more" click added. */
+  /** The tile to focus once it is drawn: the first one a "Load more" click added, or the last when it added none. */
   const [focusRowid, setFocusRowid] = useState<number>();
+  /** The button had the focus when a load began and is disabled until it ends: it takes the focus back. */
+  const [refocusButton, setRefocusButton] = useState(false);
   const busy = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const focusTile = useRef<HTMLAnchorElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+
+  // The page refreshes in place when its job ends (R132) and Next keeps this state across it, so
+  // what the server now sends replaces what is held, loaded pages included; the same files again
+  // (any other re-render) change nothing.
+  const signature = `${initialTotal}|${files.map((f) => `${f.rowid}${f.thumb ? 't' : ''}`).join(',')}`;
+  const [seen, setSeen] = useState(signature);
+  if (seen !== signature) {
+    setSeen(signature);
+    setTiles(files);
+    setTotal(initialTotal);
+    setFinished(false);
+    setError(undefined);
+  }
 
   async function loadMore(keyboard: boolean): Promise<void> {
     if (busy.current) return;
@@ -99,12 +115,18 @@ export function ThumbStrip({
       const after = tiles.at(-1)?.rowid ?? 0;
       const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${STRIP_PAGE_SIZE}`);
       const next = appended(tiles, page.items);
-      if (keyboard && next.length > tiles.length) setFocusRowid(next[tiles.length]?.rowid);
+      const ends = page.items.length < STRIP_PAGE_SIZE;
+      if (keyboard) {
+        if (next.length > tiles.length) setFocusRowid(next[tiles.length]?.rowid);
+        else if (ends) setFocusRowid(tiles.at(-1)?.rowid); // the button goes with the end of the strip
+        else setRefocusButton(true);
+      }
       setTiles(next);
       setTotal(page.total);
-      if (page.items.length < STRIP_PAGE_SIZE) setFinished(true);
+      if (ends) setFinished(true);
     } catch (err) {
       setError(errorMessages(err)[0]);
+      if (keyboard) setRefocusButton(true);
     } finally {
       busy.current = false;
       setLoading(false);
@@ -125,6 +147,12 @@ export function ThumbStrip({
     observer.observe(node);
     return () => observer.disconnect();
   }, [more, error, tiles.length]);
+  useEffect(() => {
+    if (refocusButton && !loading) {
+      button.current?.focus();
+      setRefocusButton(false);
+    }
+  }, [refocusButton, loading]);
   useEffect(() => {
     if (focusRowid !== undefined) {
       focusTile.current?.focus();
@@ -150,7 +178,7 @@ export function ThumbStrip({
         </p>
       )}
       {more && (
-        <Button className="mt-1" aria-controls={listId} loading={loading} onClick={() => void loadMore(true)}>
+        <Button ref={button} className="mt-1" aria-controls={listId} loading={loading} onClick={() => void loadMore(true)}>
           {`Load more (${total - tiles.length} more)`}
         </Button>
       )}

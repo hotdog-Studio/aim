@@ -37,8 +37,10 @@ export async function generateMetadata({ params }: JobRoute): Promise<Metadata> 
 }
 
 /**
- * Job detail (`/jobs/:id`): the summary, the thumbnail strip (its first 60 tiles; the rest through `/api/jobs/:id/strip`, R170), the settings it ran with, every file found on the
- * card, the log and the actions. An unknown id is a 404: `retry of #N` can name a deleted job.
+ * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file
+ * found on the card, the log and the actions. The strip carries its first 60 tiles and a count; the
+ * rest come from `/api/jobs/:id/strip` as it scrolls (R170). An unknown id is a 404: `retry of #N`
+ * can name a deleted job.
  */
 export default async function JobPage({ params }: JobRoute) {
   await connection(); // never prerendered: reads SQLite
