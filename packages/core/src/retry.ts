@@ -37,8 +37,9 @@ function failedInstances(db: Db, jobId: number): Map<number, string[]> {
   return byFile;
 }
 
-/** What a job's instances reported for one row: results per instance (any status), the ones that failed, the variants seen. */
+/** What a job's instances reported for one row (its `fileKey`): results per instance (any status), the ones that failed, the variants seen. */
 interface RowResults {
+  key: string;
   counts: Map<string, number>;
   failed: Set<string>;
   variants: Set<string>;
@@ -46,14 +47,23 @@ interface RowResults {
 
 function resultsByRow(db: Db, jobId: number): Map<number, RowResults> {
   const rows = db
-    .select({ file: exportResults.file_rowid, instance: exportResults.exporter_id, status: exportResults.status, variant: exportResults.variant })
+    .select({
+      file: exportResults.file_rowid,
+      instance: exportResults.exporter_id,
+      status: exportResults.status,
+      variant: exportResults.variant,
+      relpath: jobFiles.relpath,
+      size: jobFiles.size,
+      mtime: jobFiles.mtime,
+    })
     .from(exportResults)
+    .innerJoin(jobFiles, eq(jobFiles.id, exportResults.file_rowid))
     .where(eq(exportResults.job_id, jobId))
     .all();
   const byRow = new Map<number, RowResults>();
-  for (const { file, instance, status, variant } of rows) {
+  for (const { file, instance, status, variant, relpath, size, mtime } of rows) {
     if (file === null || instance === null) continue;
-    const seen = byRow.get(file) ?? { counts: new Map(), failed: new Set(), variants: new Set() };
+    const seen = byRow.get(file) ?? { key: fileKey(relpath, size, mtime), counts: new Map(), failed: new Set(), variants: new Set() };
     seen.counts.set(instance, (seen.counts.get(instance) ?? 0) + 1);
     if (status === 'failed') seen.failed.add(instance);
     seen.variants.add(variant ?? '');
@@ -67,20 +77,33 @@ function resultsByRow(db: Db, jobId: number): Map<number, RowResults> {
  * the importer's `fileStatusFrom` counts them) and none of them failed. How many files the row has is read off what the instances
  * reported: the most results any instance gave it, or the distinct variants seen, and at least one.
  */
-function landedBy(seen: RowResults | undefined): Set<string> {
-  if (seen === undefined) return new Set();
+function landedBy(seen: RowResults): string[] {
   const expected = Math.max(1, seen.variants.size, ...seen.counts.values());
-  return new Set([...seen.counts].filter(([id, count]) => count >= expected && !seen.failed.has(id)).map(([id]) => id));
+  return [...seen.counts].filter(([id, count]) => count >= expected && !seen.failed.has(id)).map(([id]) => id);
+}
+
+/**
+ * The instances that landed each file in the job (`landedBy`), by `fileKey`. A row's landing counts for every row of the job with its
+ * key, two slots holding the very same file (R874): the instance holds those bytes, and copying them again would only add a duplicate.
+ */
+function landedByKey(db: Db, jobId: number): Map<string, Set<string>> {
+  const byKey = new Map<string, Set<string>>();
+  for (const seen of resultsByRow(db, jobId).values()) {
+    const done = byKey.get(seen.key) ?? new Set<string>();
+    for (const id of landedBy(seen)) done.add(id);
+    byKey.set(seen.key, done);
+  }
+  return byKey;
 }
 
 /**
  * What a retry job that was cut short (a Cancel, a restart) still owes a row it left `cancelled` (R838): the instances the retry
- * planned for the file, less those that landed it in the retry, plus those that failed it there, of the instances enabled now. None:
- * the row owes nothing and is not retryable (the plan drifted since the cut, say an instance was disabled).
+ * planned for the file, less those that landed it (`done`, any row of the retry with its key), plus those that failed the row there,
+ * of the instances enabled now. None: the row owes nothing and is not retryable (the plan drifted since the cut, say an instance was
+ * disabled).
  */
-function owedAfterCut(planned: string[], seen: RowResults | undefined, recorded: string[] | undefined, enabled: string[]): string[] {
-  const done = landedBy(seen);
-  const owed = new Set([...planned.filter((id) => !done.has(id)), ...(recorded ?? [])]);
+function owedAfterCut(planned: string[], done: ReadonlySet<string> | undefined, recorded: string[] | undefined, enabled: string[]): string[] {
+  const owed = new Set([...planned.filter((id) => done?.has(id) !== true), ...(recorded ?? [])]);
   return enabled.filter((id) => owed.has(id));
 }
 
@@ -177,10 +200,10 @@ function rowsAt(db: Db, chain: number[], at: number, enabled: () => string[]): R
   if (!rows.some((r) => r.status === 'cancelled')) return rows.map((row) => ({ row, instances: failed.get(row.id) }));
   const now = enabled();
   const planned = above.length === 0 ? new Map<string, string[]>() : plannedByKey(db, above, rowsAt(db, chain, at + 1, enabled), now);
-  const results = resultsByRow(db, jobId);
+  const landed = landedByKey(db, jobId);
   return rows.flatMap((row): RetryRow[] => {
     if (row.status !== 'cancelled') return [{ row, instances: failed.get(row.id) }];
-    const owed = owedAfterCut(planned.get(keyOf(row)) ?? [], results.get(row.id), failed.get(row.id), now);
+    const owed = owedAfterCut(planned.get(keyOf(row)) ?? [], landed.get(keyOf(row)), failed.get(row.id), now);
     return owed.length === 0 ? [] : [{ row, instances: owed }];
   });
 }

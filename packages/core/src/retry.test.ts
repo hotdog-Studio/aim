@@ -199,6 +199,18 @@ describe('retryRows in a retry that was cut short (R838)', () => {
     expect(retryableCount(db, retry, enabled)).toBe(2);
   });
 
+  it("counts a mirrored twin's landing in the cut retry for both rows: neither owes that instance again", () => {
+    fresh();
+    const original = jobOf(db, 'partial');
+    row(db, original, 'A', 'partial', [['backup', 'failed']]);
+    row(db, original, 'A', 'partial', [['cloud', 'failed']]);
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'A', 'cancelled', [['backup', 'done']]);
+    row(db, retry, 'A', 'cancelled');
+    // Row 1 put the file's bytes at backup; row 2 holds the same bytes, so a second copy there would only be a duplicate.
+    expect(planOf(db, retry)).toEqual([['A', ['cloud']], ['A', ['cloud']]]);
+  });
+
   it('keeps the rows that ended partial or failed beside the cancelled ones, in row order', () => {
     fresh();
     const original = jobOf(db, 'partial');

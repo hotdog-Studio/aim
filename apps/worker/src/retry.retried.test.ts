@@ -313,6 +313,25 @@ describe('the files a cut retry never reached (R838)', () => {
     ]);
   });
 
+  it("does not plan a mirrored row for an instance its twin landed in the cut retry: the same bytes are there", () => {
+    const db = memoryDb();
+    const original = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+    for (const instance of ['backup', 'cloud']) {
+      const slot = db.insert(jobFiles).values({ job_id: original, relpath: 'A.JPG', size: 5, mtime: 7, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+      db.insert(exportResults).values({ job_id: original, file_rowid: slot, exporter_id: instance, status: 'failed', error: 'x' }).run();
+    }
+    const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled', retry_of: original }).returning({ id: jobs.id }).get().id;
+    const [first] = db.insert(jobFiles).values([
+      { job_id: retry, relpath: 'A.JPG', size: 5, mtime: 7, status: 'cancelled' },
+      { job_id: retry, relpath: 'A.JPG', size: 5, mtime: 7, status: 'cancelled' },
+    ]).returning({ id: jobFiles.id }).all();
+    db.insert(exportResults).values({ job_id: retry, file_rowid: first!.id, exporter_id: 'backup', status: 'done' }).run();
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([
+      ['A.JPG', ['cloud']],
+      ['A.JPG', ['cloud']],
+    ]);
+  });
+
   it('plans a row the cut reached no instance of for everything its retry planned, nothing having landed it', () => {
     const db = memoryDb();
     const { retry } = halfDone(db, {});
