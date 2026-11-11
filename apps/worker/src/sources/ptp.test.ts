@@ -1018,6 +1018,38 @@ describe('PtpSource.open', () => {
     }
   });
 
+  it('starts the busy ladder over once the last busy listing is older than twice its top rung (SW-B-07)', async () => {
+    const { clock, source, summaries, listBusy } = listingCamera(() => BUSY);
+    await source.poll();
+    // Four busy listings in a row climb to the 300 s rung.
+    for (const wait of [30_000, 60_000, 120_000]) {
+      await listBusy();
+      clock.now += wait;
+      await source.poll();
+    }
+    await listBusy();
+    // Just inside twice the top rung (600 s): the streak still counts, so the next busy listing waits 300 s.
+    clock.now += 600_000;
+    await source.poll();
+    await listBusy();
+    let listedAt = clock.now;
+    clock.now = listedAt + 299_999;
+    expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
+    clock.now = listedAt + 300_000;
+    await source.poll();
+    // Past twice the top rung since that listing: the camera has been quiet, so the ladder starts at 30 s again.
+    clock.now += 600_001;
+    await listBusy();
+    listedAt = clock.now;
+    const asked = summaries();
+    clock.now = listedAt + 29_999;
+    expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
+    expect(summaries()).toBe(asked);
+    clock.now = listedAt + 30_000;
+    expect(await source.poll()).toEqual([CAMERA]);
+    expect(summaries()).toBe(asked + 1);
+  });
+
   it('never holds a camera that answers within the back-off; a listing that works starts the back-off over at 30 s (R149)', async () => {
     let listing: Answer = BUSY;
     const { clock, source, summaries, listBusy } = listingCamera(() => listing);

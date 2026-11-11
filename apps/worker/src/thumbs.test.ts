@@ -728,6 +728,51 @@ describe('thumbsForJob', () => {
     ]);
   });
 
+  describe('when the card is pulled meanwhile (SW-B-05)', () => {
+    const cardFiles = (db: ReturnType<typeof memoryDb>['db'], jobId: number, n: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        rowid: addRow(db, jobId, `${i}.JPG`),
+        relpath: `DCIM/100X/${i}.JPG`,
+        path: path.join(dir, 'card', 'DCIM', '100X', `${i}.JPG`),
+        kind: 'photo' as const,
+        ext: 'jpg',
+      }));
+    /** A makeThumb that fails as a read of a vanished card does, once its reason is asked for. */
+    const unreadable = (): typeof makeThumb => async (_input, _out, _size, warn) => {
+      warn?.("ENOENT: no such file or directory, open '/card'");
+      return false;
+    };
+
+    it('logs one line, not one per file, and starts no further thumbnail once the card is gone', async () => {
+      const { db, jobId } = memoryDb();
+      const files = cardFiles(db, jobId, 6);
+      let calls = 0;
+      const make = unreadable();
+      const counting: typeof makeThumb = (...args) => {
+        calls++;
+        return make(...args);
+      };
+      // The card's folders are not there: it was pulled.
+      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
+      expect(made).toBe(0);
+      expect(calls).toBe(1);
+      expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 6 made)']);
+    });
+
+    it('still warns per file for a file that is missing from a card that is there', async () => {
+      const { db, jobId } = memoryDb();
+      const files = cardFiles(db, jobId, 2);
+      await mkdir(path.join(dir, 'card', 'DCIM', '100X'), { recursive: true });
+      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: unreadable() }, jobId, files);
+      expect(made).toBe(0);
+      expect(linesOf(db, jobId)).toEqual([
+        "warn: No thumbnail for DCIM/100X/0.JPG: ENOENT: no such file or directory, open '/card'",
+        "warn: No thumbnail for DCIM/100X/1.JPG: ENOENT: no such file or directory, open '/card'",
+        'info: Made 0 of 2 thumbnails',
+      ]);
+    });
+  });
+
   it('starts no thumbnail once the signal aborts; the one under way still lands', async () => {
     const { db, jobId } = memoryDb();
     const controller = new AbortController();

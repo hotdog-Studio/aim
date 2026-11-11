@@ -1429,6 +1429,17 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(await tree(root)).toEqual(['2026/2026-10-23/IMG_0001.JPG', '2026/2026-10-25/IMG_0003.JPG']);
   });
 
+  it('logs a camera sidecar that could not be downloaded once, not again when the exporter finds it missing (SW-B-06)', async () => {
+    await sidecarsOn('nas-sidecar-once');
+    cam.fail = 'IMG_0001.XMP';
+    const { row } = await withSidecar(() => importAgain()).finally(() => {
+      cam.fail = undefined;
+    });
+    const about = logOf(worker, row.id).filter((line) => line.includes('IMG_0001.XMP') && line.startsWith('warn'));
+    expect(about).toHaveLength(1);
+    expect(about[0]).toContain('not downloaded');
+  });
+
   it("counts a sidecar in the work dir's space check (DO5)", async () => {
     await sidecarsOn('nas-sidecar-space');
     const { row, calls } = await withSidecar(() => importAgain({ freeBytes: async () => 3 * LISTED_SIZE }));

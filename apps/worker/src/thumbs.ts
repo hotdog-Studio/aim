@@ -1,4 +1,4 @@
-import { mkdir, open, readFile, rm } from 'node:fs/promises';
+import { mkdir, open, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import pLimit from 'p-limit';
@@ -201,6 +201,19 @@ export async function makeThumb(
 }
 
 /**
+ * Whether the folder the file sits in is gone: a card pulled while its job's thumbnails were made, or a share that dropped. One file
+ * missing from a folder that is there is no such thing, so a read error that names it keeps its own line.
+ */
+async function folderGone(file: string): Promise<boolean> {
+  try {
+    await stat(path.dirname(file));
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * Thumbnails for a job's landed files, `concurrency` at a time; each one made sets its row's
  * `job_files.thumb`, and each one that could not be made or flagged is a warn line. Stops
  * starting new ones once `signal` aborts. Resolves with how many were made once every one
@@ -215,6 +228,8 @@ export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: Th
   const log = jobLogger(deps.db, deps.bus, jobId);
   let made = 0;
   let stopped = false;
+  /** The card was pulled under the thumbnails (SW-B-05): one line says so, and no further file is tried. */
+  let vanished = false;
   const ended = await Promise.allSettled(
     files.map((file) =>
       limit(async () => {
@@ -222,8 +237,14 @@ export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: Th
           stopped = true;
           return;
         }
-        const warn = (reason: string): void => log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
-        if (!(await make(file, thumbPath(deps.configDir, jobId, file.rowid), deps.size, warn))) return;
+        if (vanished) return;
+        let reason: string | undefined;
+        if (!(await make(file, thumbPath(deps.configDir, jobId, file.rowid), deps.size, (r) => (reason = r)))) {
+          if (reason === undefined) return;
+          if (await folderGone(file.path)) vanished = true;
+          else log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
+          return;
+        }
         deps.db.update(jobFiles).set({ thumb: 1 }).where(eq(jobFiles.id, file.rowid)).run();
         made++;
       }),
@@ -232,7 +253,8 @@ export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: Th
   ended.forEach((result, i) => {
     if (result.status === 'rejected') log('warn', `Thumbnail of ${files[i]!.relpath} failed: ${reasonOf(result.reason)}`);
   });
-  if (stopped) log('info', `Thumbnails stopped by the cancel: ${made} of ${files.length} made`);
+  if (vanished) log('warn', `Thumbnails stopped: the card was removed (${made} of ${files.length} made)`);
+  else if (stopped) log('info', `Thumbnails stopped by the cancel: ${made} of ${files.length} made`);
   else log('info', `Made ${made} of ${files.length} thumbnails`);
   return made;
 }

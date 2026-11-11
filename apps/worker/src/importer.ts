@@ -25,6 +25,7 @@ import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
 import { estimateOutputBytes } from './importer/space.ts';
 import { countedFiles, instanceIdsFor, isSupport, keepSidecarSources, landed, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { isEssentialSidecar } from './scan-pairing.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
@@ -456,6 +457,17 @@ function sidecarsOf(st: JobState, p: PendingFile, sidecarOf: Map<SourceFile, Pen
 }
 
 /**
+ * A camera sidecar that could not be downloaded is logged here, with the camera's reason, and a clip's optional sidecar is then taken
+ * off the clip, so the exporters do not look for a file that is not there and log the same loss again (SW-B-06). An essential one
+ * stays: its clip fails at the exporter, which says why.
+ */
+function lostSidecar(st: JobState, parent: PendingFile | undefined, relpath: string, error: string): void {
+  st.log('warn', `Sidecar ${relpath} not downloaded: ${error}`);
+  if (parent === undefined || isEssentialSidecar(relpath)) return;
+  parent.scanned.sidecars = parent.scanned.sidecars.filter((r) => r !== relpath);
+}
+
+/**
  * One result: a file gets its local path, or its read error, and a download's progress. A sidecar
  * is auxiliary: one that cannot be downloaded is logged and leaves its file as it is.
  */
@@ -467,7 +479,7 @@ async function takeResult(
   downloads: boolean,
 ): Promise<void> {
   if (sidecarOf.has(result.file)) {
-    if ('error' in result) st.log('warn', `Sidecar ${result.file.relpath} not downloaded: ${result.error}`);
+    if ('error' in result) lostSidecar(st, sidecarOf.get(result.file), result.file.relpath, result.error);
     return;
   }
   const p = todo.get(result.file);

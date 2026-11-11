@@ -59,6 +59,12 @@ const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
  */
 const DEFAULT_REPROBE_S = (BUSY_LISTING_BACKOFF_MS.at(-1) ?? 300_000) / 1000;
 
+/**
+ * A busy listing that is older than this when the next one comes no longer counts toward the streak (SW-B-07): a camera that was busy
+ * once an hour ago starts at the first rung, not at the 300 s one an earlier evening's streak left. Twice the top rung.
+ */
+const BUSY_LISTING_DECAY_MS = 2 * (BUSY_LISTING_BACKOFF_MS.at(-1) ?? 300_000);
+
 /** The wait after the `attempts`-th failure in a row (1-based): the ladder's entry, the last one repeating. */
 const backoffMs = (attempts: number): number => BUSY_LISTING_BACKOFF_MS[Math.min(attempts - 1, BUSY_LISTING_BACKOFF_MS.length - 1)];
 /** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
@@ -472,8 +478,9 @@ export class PtpSource implements Source, ManagerHooks {
   private listedBusy(model: string, port: string): void {
     this.markStale(port);
     const last = this.busyListings.get(port);
-    const attempts = last?.model === model ? last.attempts : 0;
-    this.busyListings.set(port, { model, at: this.now(), attempts: attempts + 1 });
+    const now = this.now();
+    const counting = last?.model === model && now - last.at <= BUSY_LISTING_DECAY_MS;
+    this.busyListings.set(port, { model, at: now, attempts: (counting ? last.attempts : 0) + 1 });
   }
 
   /** The camera on `port` was found busy: its cached summary no longer stands for it. */
