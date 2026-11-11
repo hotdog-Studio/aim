@@ -208,7 +208,11 @@ export function listVolumes(db: Db, settings: AppSettings): VolumeListItem[] {
     .prepare(
       `SELECT v.*,
               (SELECT COUNT(*) FROM jobs j WHERE j.volume_id = v.id) AS job_count,
-              (SELECT COUNT(*) FROM imported_files i WHERE i.volume_id = v.id) AS file_count,
+              (SELECT COUNT(*) FROM (
+                SELECT relpath, size, mtime FROM imported_files WHERE volume_id = v.id
+                UNION
+                SELECT relpath, size, mtime FROM imported_file_exporters WHERE volume_id = v.id
+              )) AS file_count,
               (SELECT MAX(j.started_at) FROM jobs j WHERE j.volume_id = v.id) AS last_job_at
          FROM volumes v ORDER BY v.last_seen DESC`,
     )

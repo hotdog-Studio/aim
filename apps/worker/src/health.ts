@@ -202,7 +202,7 @@ export class HealthMonitor {
   /**
    * Free space of the instance's root, and whether it sits on a mounted filesystem other than the
    * root one (R114, R117: not the folder exporter's literal `require_mountpoint`); a root that
-   * cannot be read is empty and unmounted and raises no alert. A folder instance whose config
+   * cannot be read is empty and unmounted and raises no alert (`exists: false` when it is not there yet, SW-A-16). A folder instance whose config
    * does not parse is left out.
    */
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
@@ -212,8 +212,10 @@ export class HealthMonitor {
     try {
       const [free, mounted] = await Promise.all([this.freeBytes(root), onMountedFilesystem(root)]);
       health = { path: root, free_bytes: free, mounted };
-    } catch {
-      return { path: root, free_bytes: 0, mounted: false };
+    } catch (e) {
+      // A root that is not there yet is not an alarm: the Folder exporter creates it on the first copy (SW-A-16).
+      const missing = (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+      return { path: root, free_bytes: 0, mounted: false, ...(missing ? { exists: false as const } : {}) };
     }
     this.warnLowDisk(instance.id, root, health.free_bytes);
     return health;

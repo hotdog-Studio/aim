@@ -183,11 +183,22 @@ describe('HealthMonitor', () => {
     expect(m.view().roots).toEqual({ nas: { path: top, free_bytes: expect.any(Number), mounted: false } });
   });
 
-  it('a root that cannot be read is free_bytes 0 and unmounted, and raises no alert', async () => {
+  it('a root that does not exist yet is free_bytes 0, unmounted and exists false, and raises no alert (SW-A-16)', async () => {
     const missing = path.join(dir, 'missing');
     const m = monitorWith([nas(missing)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
     await m.check();
-    expect(m.view().roots).toEqual({ nas: { path: missing, free_bytes: 0, mounted: false } });
+    expect(m.view().roots).toEqual({ nas: { path: missing, free_bytes: 0, mounted: false, exists: false } });
+    expect(dispatched).toEqual([]);
+  });
+
+  it('a root that exists but cannot be read is free_bytes 0 and unmounted with no exists flag, and raises no alert', async () => {
+    const denied = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    const m = monitorWith([nas(dir)], {
+      lowDiskBytes: Number.MAX_SAFE_INTEGER,
+      freeBytes: () => Promise.reject(denied),
+    });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: dir, free_bytes: 0, mounted: false } });
     expect(dispatched).toEqual([]);
   });
 
@@ -534,7 +545,7 @@ describe('health in the worker', () => {
       // No reload and no paused flip: only a health check can push the next frame.
       await rm(root, { recursive: true });
       const state = await stateWhere(stream, (s) => s.health.roots.nas?.free_bytes === 0);
-      expect(state.health.roots.nas).toEqual({ path: root, free_bytes: 0, mounted: false });
+      expect(state.health.roots.nas).toEqual({ path: root, free_bytes: 0, mounted: false, exists: false });
     } finally {
       await stream.return?.();
     }

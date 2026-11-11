@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { exportResults, importedFiles, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
 import { defaultSettings } from '@aim/core/settings';
@@ -138,6 +138,21 @@ describe('readStoredSettings', () => {
 });
 
 describe('listVolumes', () => {
+  it('counts a file only a subset of the instances covered once, and a file in both tables once (SW-B-01)', () => {
+    db.insert(importedFileExporters)
+      .values([
+        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 1, exporter_id: 'nas' }, // also in imported_files
+        { volume_id: 'v1', relpath: 'a', size: 1, mtime: 1, exporter_id: 'cloud' },
+        { volume_id: 'v1', relpath: 'c', size: 1, mtime: 1, exporter_id: 'nas' }, // a subset-covered file: no imported_files row
+        { volume_id: 'v1', relpath: 'c', size: 1, mtime: 1, exporter_id: 'cloud' },
+        { volume_id: 'v1', relpath: 'a', size: 2, mtime: 1, exporter_id: 'nas' }, // another size is another file
+        { volume_id: 'v2', relpath: 'z', size: 1, mtime: 1, exporter_id: 'nas' },
+      ])
+      .run();
+    const counts = Object.fromEntries(listVolumes(db, defaultSettings()).map((v) => [v.id, v.file_count]));
+    expect(counts).toEqual({ v1: 4, v2: 1, v3: 0 });
+  });
+
   it('counts jobs and files and reports rule errors', () => {
     const list = listVolumes(db, defaultSettings());
     expect(list.map((v) => v.id)).toEqual(['v1', 'v2', 'v3']);

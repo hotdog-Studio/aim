@@ -54,6 +54,17 @@ describe('<StatusStrip>', () => {
       .and('have.attr', 'data-tone', 'warn');
   });
 
+  it('says "folder not created yet" for a root that does not exist, not "0 B free · not mounted" (SW-A-16)', () => {
+    const roots = { nas: { path: '/mnt/nas/AIM', free_bytes: 0, mounted: false, exists: false as const } };
+    cy.mount(<StatusStrip health={health({ roots })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+    cy.contains('.font-mono', '/mnt/nas/AIM')
+      .parent()
+      .find('[data-tone]')
+      .should('have.text', 'folder not created yet')
+      .and('have.attr', 'data-tone', 'warn');
+    cy.contains('not mounted').should('not.exist');
+  });
+
   it('shows an Immich badge and a free-space badge from the health the worker reports', () => {
     // As the worker fills it: immich and roots keyed by exporter id, and the notifiers, which the strip does not show.
     const reported: HealthView = {

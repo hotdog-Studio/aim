@@ -12,6 +12,12 @@ export interface StatusStripProps {
   serviceOk: boolean;
 }
 
+/** A root's badge: free space and whether it is mounted, or that its folder is not there yet (SW-A-16). */
+function rootText(root: HealthView['roots'][string]): string {
+  if (root.exists === false) return 'folder not created yet';
+  return `${formatBytes(root.free_bytes)} free${root.mounted ? '' : ' · not mounted'}`;
+}
+
 /**
  * One wrapping line: the import service, each Immich instance, the free space of each
  * destination root, and the auto-import toggle on the right.
@@ -39,9 +45,7 @@ export function StatusStrip({
       {roots.map(([id, root]) => (
         <span key={id}>
           <span className="font-mono">{root.path}</span>{' '}
-          <Badge tone={root.mounted ? 'muted' : 'warn'}>
-            {`${formatBytes(root.free_bytes)} free${root.mounted ? '' : ' · not mounted'}`}
-          </Badge>
+          <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
         </span>
       ))}
       <label className="ml-auto flex items-center gap-1.5">

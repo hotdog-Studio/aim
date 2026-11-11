@@ -29,7 +29,7 @@ export interface DeviceView { id: string; state: DeviceState; message?: string; 
 export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
 /** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
 export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }
-export interface HealthView { worker_version: string; schema: number; immich: Record<string, { ok: boolean; message: string; checked_at: string }>; roots: Record<string, { path: string; free_bytes: number; mounted: boolean }>; notifiers: Record<string, { ok: boolean; error?: string; at: string }> }
+export interface HealthView { worker_version: string; schema: number; immich: Record<string, { ok: boolean; message: string; checked_at: string }>; roots: Record<string, { path: string; free_bytes: number; mounted: boolean; /** `false` when the root does not exist yet (the Folder exporter creates it on its first copy); absent otherwise (SW-A-16). */ exists?: false }>; notifiers: Record<string, { ok: boolean; error?: string; at: string }> }
 /** `unread_notifications`: how many kept notifications are unread (the bell's count). */
 export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: number[]; paused: boolean; health: HealthView; unread_notifications: number }
 /**
