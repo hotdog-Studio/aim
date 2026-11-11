@@ -7,6 +7,7 @@
 // import nothing from here (it registers the commands); looks.ts holds what they share.
 import 'cypress-axe';
 import type { NodeResult, Result } from 'axe-core';
+import { isTransparent } from './transparent.ts';
 
 export type ColorScheme = 'light' | 'dark';
 
@@ -194,17 +195,6 @@ function styleOf(el: Element): CSSStyleDeclaration {
   if (win === null) throw new Error('The element is in no window');
   return win.getComputedStyle(el);
 }
-
-/**
- * A colour as the browser computes it that paints nothing: the keyword, `rgba(r, g, b, 0)`, or any colour
- * function whose alpha after the slash is 0 (`lab(... / 0)`, `oklch(... / 0)`, what a Tailwind `/0` modifier
- * computes to). A `2px solid transparent` outline is the forced-colors idiom, not a ring a person can see.
- * The comma form is only `rgba(`: an `rgb(255, 255, 0)` ends in ", 0)" too and is yellow.
- */
-const isTransparent = (color: string): boolean =>
-  color === 'transparent' ||
-  (color.startsWith('rgba(') && color.endsWith(', 0)')) ||
-  color.endsWith('/ 0)');
 
 /**
  * An element's focus ring as computed: its outline (none when it draws nothing, in no style, no
