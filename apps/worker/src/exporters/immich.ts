@@ -359,11 +359,11 @@ const albumSteps = new Map<string, Promise<unknown>>();
 const noop = (): undefined => undefined;
 
 /**
- * Runs `step` after every album step already queued for `key`. Immich allows two albums of one name, so two concurrent jobs that
+ * Runs `step` after every album step already queued for `key` (exported for its test). Immich allows two albums of one name, so two concurrent jobs that
  * each listed the albums, found none and created it would split a shoot over two; one after the other, the second job's list holds
  * the first's album. The map keeps only the tail.
  */
-async function inAlbumQueue<T>(key: string, step: () => Promise<T>): Promise<T> {
+export async function inAlbumQueue<T>(key: string, step: () => Promise<T>): Promise<T> {
   const run = (albumSteps.get(key) ?? Promise.resolve()).then(step);
   const tail = run.then(noop, noop); // the caller sees a failure of its own step; the next in line only waits for it to end
   albumSteps.set(key, tail);
@@ -409,7 +409,7 @@ class ImmichExport {
    * fails every file, before any is read; a refused key fails every file left.
    */
   async *results(files: MediaFile[]): AsyncGenerator<FileResult> {
-    const unfit = await this.versionProblem();
+    const unfit = files.length === 0 ? undefined : await this.versionProblem();
     if (unfit !== undefined) {
       yield* files.map((file) => failure(file, unfit));
       return;
@@ -428,7 +428,10 @@ class ImmichExport {
     if (this.stopped()) return undefined;
     try {
       const { major } = await getServerVersion(this.opts);
-      return major === IMMICH_SDK_MAJOR ? undefined : majorMismatch(major);
+      if (major === IMMICH_SDK_MAJOR) return undefined;
+      const message = majorMismatch(major);
+      this.ctx.log('warn', message); // the files fail one by one: the job log says why once
+      return message;
     } catch (err) {
       return describeError(err);
     }
@@ -609,8 +612,8 @@ class ImmichExport {
    */
   private async fillAlbums(): Promise<void> {
     if (this.albums.size === 0) return;
-    const key = `${this.albumOpts.baseUrl}
-${this.cfg.api_key}`;
+    // A URL holds no space, so the key reads one way.
+    const key = `${this.albumOpts.baseUrl} ${this.cfg.api_key}`;
     const ids = await inAlbumQueue(key, () => this.albumIds());
     if (ids === undefined) return;
     for (const [name, assets] of this.albums) {

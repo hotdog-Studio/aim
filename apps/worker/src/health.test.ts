@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { http, HttpResponse } from 'msw';
+import { setupServer } from 'msw/node';
 import { z } from 'zod';
 import { migrateDb, openDb, settings as settingsTable } from '@aim/core/db';
 import type { AimEvent, HealthView, StateSnapshot } from '@aim/core/events';
@@ -14,6 +16,7 @@ import type { AppSettings } from '@aim/core/settings';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { folderExporter } from './exporters/folder.ts';
+import { IMMICH_SDK_MAJOR, immichExporter } from './exporters/immich.ts';
 import { HealthMonitor } from './health.ts';
 import type { HealthMonitorDeps } from './health.ts';
 import { PluginRegistry } from './plugins/registry.ts';
@@ -536,4 +539,32 @@ describe('health in the worker', () => {
       await stream.return?.();
     }
   }, 15_000);
+});
+
+describe('the Immich check against a server of another major (R819)', () => {
+  const mock = setupServer();
+  beforeAll(() => mock.listen({ onUnhandledRequest: 'error' }));
+  afterAll(() => mock.close());
+
+  it('records the mismatch as not ok with the job’s sentence, and raises no system.error', async () => {
+    const other = IMMICH_SDK_MAJOR + 1;
+    mock.use(
+      http.get('*/api/server/version', () => HttpResponse.json({ major: other, minor: 0, patch: 0 })),
+      http.get('*/api/users/me', () => HttpResponse.json({ id: 'u', name: 'tom', email: 'tom@example.com' })),
+    );
+    registry = new PluginRegistry(); // the real type, not the stub the other cases use
+    registry.register(immichExporter);
+    const m = monitorWith([immich({ config: { url: 'http://immich.test', api_key: 'k' } })]);
+
+    await m.check();
+
+    expect(m.view().immich).toEqual({
+      im1: {
+        ok: false,
+        message: `Immich server major ${other} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`,
+        checked_at: iso(T0),
+      },
+    });
+    expect(dispatched.filter((ev) => ev.name === 'system.error')).toEqual([]);
+  });
 });

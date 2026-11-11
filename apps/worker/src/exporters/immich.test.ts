@@ -24,6 +24,7 @@ import {
   fileCreatedAt,
   fileModifiedAt,
   immichExporter,
+  inAlbumQueue,
   majorOf,
   mapBulkCheck,
 } from './immich.ts';
@@ -608,6 +609,14 @@ describe('the server version at job start (D19, G-001)', () => {
     expect(state.uploads).toEqual([]);
     expect(state.versionCalls).toBe(1);
     expect(state.albumCreates).toEqual([]);
+    // One line for the instance, whatever the file count: the job log says why (the files fail one by one).
+    expect(ctx.logs).toEqual([`warn: ${MESSAGE}`]);
+  });
+
+  it('asks nothing of the server for a call with no files', async () => {
+    expect((await run([])).size).toBe(0);
+    expect(state.versionCalls).toBe(0);
+    expect(ctx.logs).toEqual([]);
   });
 
   it('asks the server once per job however many batches the files make', async () => {
@@ -663,7 +672,7 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
     expect(state.albumAdds.map((a) => a.albumId)).toEqual([album[0]!.id, album[0]!.id]);
   });
 
-  it('creates one album per instance on servers told apart by key, and again once the album is gone', async () => {
+  it('creates the album again once it is gone from Immich', async () => {
     state.albumListDelayMs = 10;
     const files = await taken(1);
     await run(files, { album_template: 'Shoot' });
@@ -672,6 +681,17 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
 
     expect(state.albumCreates).toEqual(['Shoot', 'Shoot']);
     expect(state.albums.get('Shoot')!.assetIds).toHaveLength(1);
+  });
+
+  it('lets two jobs of different albums on one server both create theirs', async () => {
+    state.albumListDelayMs = 20;
+    const [first, second] = await Promise.all([taken(1), taken(2)]);
+
+    await Promise.all([run(first, { album_template: 'Shoot one' }), run(second, { album_template: 'Shoot two' })]);
+
+    expect(state.albumCreates.toSorted()).toEqual(['Shoot one', 'Shoot two']);
+    expect(state.albums.get('Shoot one')!.assetIds.length).toBeGreaterThan(0);
+    expect(state.albums.get('Shoot two')!.assetIds.length).toBeGreaterThan(0);
   });
 
   it('lets a job go on after another job’s album step failed', async () => {
@@ -683,6 +703,44 @@ describe('albums shared by concurrent jobs (C3-06)', () => {
     const next = await run(await taken(1), { album_template: 'Shoot' });
     expect([...next.values()].map((r) => r.status)).toEqual(['skipped']);
     expect(state.albums.get('Shoot')!.assetIds).toHaveLength(1);
+  });
+});
+
+describe('the album queue (C3-06, R818)', () => {
+  it('runs steps of one server and key one after the other, in the order asked', async () => {
+    const events: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const first = inAlbumQueue('server key', async () => {
+      events.push('first starts');
+      await gate.promise;
+      events.push('first ends');
+    });
+    const second = inAlbumQueue('server key', () => {
+      events.push('second starts');
+      return Promise.resolve();
+    });
+    await Promise.resolve();
+    expect(events).toEqual(['first starts']);
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(events).toEqual(['first starts', 'first ends', 'second starts']);
+  });
+
+  it('does not make a step of another key wait for a step in flight', async () => {
+    const gate = Promise.withResolvers<void>();
+    const held = inAlbumQueue('server one key', () => gate.promise);
+    const other = await inAlbumQueue('server one other key', () => Promise.resolve('ran'));
+    expect(other).toBe('ran');
+    gate.resolve();
+    await held;
+  });
+
+  it('is released by a step that rejects: the next step runs, and the caller sees the failure', async () => {
+    const failing = inAlbumQueue('k', () => Promise.reject(new Error('step failed')));
+    const next = inAlbumQueue('k', () => Promise.resolve('ran'));
+    await expect(failing).rejects.toThrow('step failed');
+    expect(await next).toBe('ran');
+    expect(await inAlbumQueue('k', () => Promise.resolve('after'))).toBe('after');
   });
 });
 
