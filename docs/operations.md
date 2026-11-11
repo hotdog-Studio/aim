@@ -1068,8 +1068,9 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   Folder instance of the job placed takes `_n` too, under every `collision` rule, `skip` included: when two Folder
   destinations of one card share a root, the second's file takes the next free `_n`, and `overwrite` only replaces files that
   were there before the job. A claim lasts until the job has ended, its After import step included, not until one
-  destination has finished: another import running at the same time never overwrites the names this one has written,
-  whatever `collision` says. Its file of the same name gets the next free `_n`, and its sidecar of the same name is not
+  destination has finished: another import running at the same time never overwrites the names this one has written, through
+  the same path spelling and whatever `collision` says; a symbolic link, or a differently normalised name, to the same folder is
+  not recognised (planned, Task 151b, R794). Its file of the same name gets the next free `_n`, and its sidecar of the same name is not
   copied (a P2 audio channel takes `_n`). Once the first import has finished, `overwrite` replaces as usual.
 - A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
   `delete` is not copied when the drop folder and the destination folder are on one device, this is
@@ -1087,10 +1088,13 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   and removed the same way) only after that, so a clip that stays keeps its sidecars' names, and a crash or a
   failure at any earlier point leaves the original where it was. If the name has to stay all the same (it cannot be
   removed, or the clip failed for a missing essential file and is kept for a Retry), the destination is given a file of
-  its own, so a later rewrite of the file in the drop folder never changes the copy. That copy is checked against the
-  file the job read; if the file in the drop folder changed meanwhile, the file fails (the folder keeps it) and a Retry
-  reads it again. If the copy itself cannot be made (no space, say), the file stays `done` and keeps sharing its bytes
-  with the name in the drop folder until the After import step removes that name; the job log warns. The result is
+  its own, so that a later rewrite of the file in the drop folder does not change the copy, once the copy is made and
+  checked. That copy is checked against the file the job read; if the file in the drop folder changed meanwhile, the file
+  fails (the folder keeps it) and a Retry reads it again. If the copy itself cannot be made (no space, say), the file stays
+  `done` and keeps sharing its bytes with the name in the drop folder, and the job log warns; a Retry never turns such a link
+  into a copy later. The sharing lasts for as long as the drop name stays: the After import step removes it only once the
+  file's bytes are recorded as copied at every destination, and keeps it otherwise. A rewrite in place in the milliseconds
+  between the link and the removal is not detected (planned, Task 151b, R799). The result is
   `done` at the destination, and the instances after this one copy from there. Everything else copies as before:
   `keep`, a card that is no drop folder, a file another destination also takes, a second Folder instance, a file that
   changed since the job read it, and any destination where the link is refused (another device or a
@@ -1100,7 +1104,7 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
   `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
   `_n` copies of one name makes each new copy read them all first.
-- Names that differ only in case (`IMG_0001.JPG` and `IMG_0001.jpg`) count as one name within a job on every system,
+- Destination paths that differ only in case (`IMG_0001.JPG` and `IMG_0001.jpg`, or `DCIM/` and `dcim/` folders) count as one path within a job on every system,
   because the destination may ignore case (an exFAT or NTFS drive, an SMB share): the second file gets `_1`, whatever
   `collision` says. The same holds for rclone.
 - Against a file that was already at the destination before the job, AIM compares names case-sensitively on Linux. A
@@ -2517,10 +2521,11 @@ the check records.
   roll of 20,000 photos is not listed again on every burst. A card whose After import is `move` or `delete` when its
   job starts is the exception (see [After import](#after-import-move-or-delete)), because the step takes only
   files that have rows: its job also lists a file it skipped as already imported when an earlier job of the card
-  imported it under the same path, size and modified time (or skipped it as a duplicate whose twin landed), and
+  imported it under the same path, size and modified time (or skipped it as a duplicate whose twin landed) and whose
+  own bytes were recorded as copied at every destination that keeps a copy, and
   lists a sidecar an earlier job listed again when the clip it belongs to is imported anew. A file taken for a
   renamed copy of an imported one by its name alone (below) is never listed, under any policy; one proven by its content is
-  listed only when a file with its bytes landed at every destination (see [After import](#after-import-move-or-delete)). Forget history on a drop card starts that count over: the
+  listed, under `move` or `delete` only, when a file with its bytes was recorded as copied at every destination that keeps a copy (see [After import](#after-import-move-or-delete)). Forget history on a drop card starts that count over: the
   next job lists the folder's ignored files again, as the card's first job did, and the job after
   it lists them no more.
 - Skipped counts the files already imported and the ignored files listed before, which have no
@@ -2566,7 +2571,8 @@ the check records.
   at this level (a card's rule can still say move); use a source instance to set it for the whole
   folder.
 - The step runs when a job ends in success or partial, and when a retry ends. It takes a file out of the drop folder only
-  when its own bytes are at every enabled destination of the card that keeps a copy and takes that kind of file.
+  when AIM has a record that a copy of the file's own bytes completed at every enabled destination of the card that keeps a
+  copy and takes that kind of file (the record may come from any earlier job of the card). The step does not look at the destinations again: a file removed or replaced there afterwards is not noticed, and a later job set to `collision: overwrite` may replace the destination file after the record was made. Checking an overwrite-mode destination again is planned for a later 1.17 release (Task 151b, R794).
   Destinations that keep a copy are Folder, Media server, rclone, Restic, Immich and Immich (CLI); Manifest, Webhook (job
   manifest) and Script keep none of the file and never count (a Manifest, Webhook or Script instance records or reports the
   job; it is not a place the file is safe), and neither does a destination you disabled or one whose type is not installed.
@@ -2584,16 +2590,18 @@ the check records.
   A failed or cancelled job runs nothing.
 - A sidecar (`.xmp`, `.wav`, `.AAE`, `.SRT`, ...) goes only with its clip, and only when every enabled destination that
   keeps a copy of the clip and can place that sidecar did place it. Folder, Media server and rclone always place a clip's
-  essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on, which is off by
-  default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
+  essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on (the Folder and Media server also with "Copy every file
+  of the card" on), which is off by default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
   place a card's sidecars and do not count for them. With no destination able to place the sidecar it stays. A sidecar that a
   metadata transform also wrote to the same destination name is not counted as copied: it stays. A sidecar that pairs with
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
   that takes only the other kind (videos only, say) never receives it, and the sidecar stays when no destination that takes
-  the clip's kind can place it. When two sidecars (the card's and one a metadata transform wrote) would take the same name at a
-  destination, the first to claim the name keeps it; the other waits for the outcome and is left out if the first was copied,
-  or takes the name if the first failed. A clip's essential files (a P2 clip's audio channels) never overwrite another
-  sidecar: they take the next free `_n` name. While another running job holds a card sidecar's name at a destination, an
+  the clip's kind can place it. When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination, the
+  transform's sidecar wins and the card's is not counted as copied: it stays in the drop folder. On rclone the first to claim the
+  name keeps it; the other waits for the outcome and is left out if the first was copied, or takes the name if the first
+  failed. When another file of a different size already holds the name, a clip's essential files (a P2 clip's audio channels)
+  take the next free `_n` name instead of overwriting it; a file of the same size there refuses the copy on a first run, and
+  under `collision: overwrite` the name is replaced. While another running job holds a card sidecar's name at a destination, an
   optional sidecar is not written there, so it records no placement and stays in its drop folder. A sidecar counts as placed
   only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A sidecar stays
   while any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted by no
@@ -2601,8 +2609,7 @@ the check records.
 - A duplicate, and a renamed copy of an imported file whose contents match it exactly, are taken when a file with those bytes
   landed everywhere by this rule; a file matched only by its name stays. Files that stay are counted in the job's log: `After
   import: 3 files deleted; 2 kept (not at every destination)`. A file that fails the proof in a later job is not listed again:
-  only the job that first kept it logs "N kept (not at every destination)", so look there; files imported before this check
-  was added stay too. A folder whose files all stay is not removed.
+  only the job that first kept it logs "N kept (not at every destination)", so look there; files whose export records come from before v1.16 (they have no variant) stay too. A folder whose files all stay is not removed.
 - A card set to `move` or `delete` has its earlier files taken too, because its job lists them (see
   [Rescans and new files](#rescans-and-new-files)): a file delivered again, and the leftovers of a folder
   imported under `keep` once its card is switched. The card's next job takes them, not a job already

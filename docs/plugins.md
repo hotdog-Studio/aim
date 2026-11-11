@@ -350,7 +350,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   Restic, Immich and Immich (CLI) declare it.
 - `placesSidecar(config, relpath)`: declare it if your type copies the card's sidecars next to the clip (the `relpath`s in
   `file.sidecars`), and return whether THIS instance, by its config, copies THIS one (the Folder returns false for an optional
-  sidecar when its Sidecars option is off). A type that does not declare it never counts for sidecars, so After import leaves a
+  sidecar when its Sidecars option and "Copy every file of the card" are both off). A type that does not declare it never counts for sidecars, so After import leaves a
   sidecar in the drop folder unless another destination placed it.
 - `FileResult.sidecars`: an exporter that copies the card's sidecars lists, in each result, the relpaths (from `file.sidecars`)
   it actually placed; list only what this run copied (not one it declined, could not copy, or found already there). A type
