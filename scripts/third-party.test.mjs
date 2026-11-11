@@ -10,6 +10,7 @@ import {
   current,
   generate,
   homepageOf,
+  imageInstalls,
   installedPackage,
   licenseOf,
   missingFrom,
@@ -126,6 +127,16 @@ describe('what the image loads', () => {
   });
 });
 
+describe('what the Dockerfile installs', () => {
+  it('reads the Immich CLI pin', () => {
+    assert.deepEqual(imageInstalls('FROM x\nARG IMMICH_CLI_VERSION=3.3.5\nRUN y\n'), ['@immich/cli@3.3.5']);
+  });
+
+  it('refuses a Dockerfile with no pin', () => {
+    assert.throws(() => imageInstalls('FROM x\nARG OTHER=1\n'), /IMMICH_CLI_VERSION/);
+  });
+});
+
 describe('licence and home page of a package.json', () => {
   it('reads a string, an old object and a list, and falls back to the repository for the home page', () => {
     assert.deepEqual([licenseOf({ license: 'MIT' }), licenseOf({ license: { type: 'ISC' } }), licenseOf({ licenses: [{ type: 'MIT' }, 'ISC'] }), licenseOf({})], ['MIT', 'ISC', 'MIT OR ISC', 'UNKNOWN']);
@@ -205,6 +216,13 @@ describe('THIRD-PARTY-NOTICES.md of this checkout', () => {
     }
     assert.ok(ids.some((i) => i.startsWith('@next/swc-linux-x64-gnu@')) && ids.some((i) => i.startsWith('@node-rs/argon2-linux-arm64-gnu@')));
     assert.ok(ids.some((i) => i.startsWith('@immich/sdk@')));
+  });
+
+  it('has a licence entry for the Immich CLI at the version the Dockerfile pins (change the pin, then run --refresh)', () => {
+    const [cli] = imageInstalls(readFileSync(path.join(root, 'Dockerfile'), 'utf8'));
+    assert.ok(ids.includes(cli), cli);
+    assert.notEqual(map[cli]?.license, undefined, cli);
+    assert.ok(current(root).includes(`| @immich/cli | ${cli.split('@').at(-1)} |`), cli);
   });
 
   it('puts the AGPL package and the LGPL libvips builds in the copyleft table', () => {

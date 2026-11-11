@@ -47,6 +47,10 @@
     "license": "Apache-2.0",
     "homepage": "https://sharp.pixelplumbing.com"
   },
+  "@immich/cli@3.3.5": {
+    "license": "GNU Affero General Public License version 3",
+    "homepage": "https://github.com/immich-app/immich"
+  },
   "@immich/sdk@3.3.5": {
     "license": "GNU Affero General Public License version 3",
     "homepage": "https://github.com/immich-app/immich"

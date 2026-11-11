@@ -545,7 +545,7 @@ A security problem is reported privately, as [SECURITY.md](SECURITY.md) describe
 ## License
 
 AIM is released under the [MIT licence](LICENSE), copyright 2026 Thomas Southcott. Its dependencies keep their own licences. The worker imports
-`@immich/sdk`, which is AGPL-3.0, and `eslint-plugin-sonarjs`, a development dependency that is not shipped, is LGPL-3.0-only.
+`@immich/sdk`, which is AGPL-3.0, and the image installs the Immich CLI, which is AGPL-3.0 too. `eslint-plugin-sonarjs`, a development dependency that is not shipped, is LGPL-3.0-only.
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every package the image ships, the Linux x64 and arm64 builds of its native libraries included (the
 libvips that `sharp` uses is LGPL-3.0-or-later), with its licence. The image also installs programs of its own (ffmpeg, rclone, restic and others), each under
 its licence, which that file does not list.

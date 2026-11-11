@@ -237,7 +237,8 @@ The following hold everywhere, and the code is arranged around them.
 2. **A file is recorded as imported only once every exporter instance that ran for it did it or skipped it** (`settleFile` and `runsFor` in `importer/state.ts`). Which instances ran for a
    file is not always every enabled one: an instance whose type does not take the file's kind is left out; a manual "Import ▾" runs only the instances it named; a Retry runs only the
    ones that failed; and a file already imported runs only for the instances with no record of it. Each instance's own record goes to `imported_file_exporters`, so an exporter added later,
-   or one an Import ▾ left out, still gets the earlier files on the next insert. The dedupe index is written from the run's results and read by the next scan. The after-import step
+   or one an Import ▾ left out, still gets the earlier files: the next job for that card (a card plugged in again, or a manual Import) finds a known file and runs it for the instances
+   with no record of it only (`only` in the scan). The dedupe index is written from the run's results and read by the next scan. The after-import step
    asks for more than the index does, and reads per-file records of what landed where; its rule is in [operations.md](operations.md#after-import-move-or-delete).
 3. **Commands run through `sys.ts`.** `execFile`, an argument array, a time-out, and no shell.
 4. **One writer per table.** The worker for the import tables, the web for users, sessions and settings.

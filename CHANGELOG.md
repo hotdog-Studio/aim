@@ -56,6 +56,7 @@ Sprint 17, hardening from a full review of the project. Waves 1 and 2 are tagged
 - The settings AIM repaired at start are visible in the status strip and on the Settings page.
 - The web process restarts on its own with a back-off, without stopping an import.
 - A `v<version>` footer (hidden for a development build), and the job log is pruned daily as well as at start.
+- Migrations 0015 (`sidecar_copies`, the record of which destination placed which sidecar) and 0016 (the sidecar copy's location, hash and destination, and a destination on `export_results`).
 
 ### Changed
 
