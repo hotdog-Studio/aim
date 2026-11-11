@@ -65,6 +65,9 @@ const EMPTY = 'Plug in a camera or card reader, or upload photos.';
 const RESUME = 'Pick the same photos again to resume; what already arrived is kept.';
 /** The engine's storage key: this browser's id, its card and a remembered upload (R250). */
 const KEY = 'aim.upload';
+/** The session flag a Close of the upload panel leaves (D14). */
+const CLOSED = 'aim.upload.closed';
+const WAITING = 'An upload is waiting — Open';
 const KITCHEN = 'b'.repeat(32);
 const PIXEL = 'c'.repeat(32);
 
@@ -164,6 +167,7 @@ describe('<Dashboard>', () => {
 
   beforeEach(() => {
     localStorage.removeItem(KEY);
+    sessionStorage.removeItem(CLOSED);
     cy.intercept('GET', '/api/volumes', { body: VOLUMES }).as('volumes');
   });
 
@@ -275,6 +279,85 @@ describe('<Dashboard>', () => {
     cy.contains('button', 'Close').click();
     cy.contains(RESUME).should('not.exist');
     cy.contains('button', 'Upload photos…').should('be.visible');
+  });
+
+  describe('a Close that sticks for the browser session (D14)', () => {
+    const remember = (): void =>
+      localStorage.setItem(KEY, JSON.stringify({ id: KITCHEN, cardId: KITCHEN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
+
+    it('shows one line, "An upload is waiting — Open", after the Close, and Open brings the panel back with the resume prompt', () => {
+      remember();
+      mountDashboard();
+      cy.contains(RESUME).should('be.visible');
+      cy.contains(WAITING).should('not.exist'); // open: no line
+      cy.contains('button', 'Close').click();
+      cy.contains(RESUME).should('not.exist');
+      cy.contains('p', WAITING).should('be.visible').find('button').should('have.text', 'Open').and('have.length', 1);
+      cy.contains('p', WAITING).should('have.length', 1);
+      cy.wrap(null).should(() => {
+        expect(sessionStorage.getItem(CLOSED)).to.equal('1');
+      });
+      cy.contains('button', 'Open').click();
+      cy.contains(RESUME).should('be.visible');
+      cy.contains(WAITING).should('not.exist');
+      cy.wrap(null).should(() => {
+        expect(sessionStorage.getItem(CLOSED)).to.equal(null);
+      });
+    });
+
+    it('does not open the panel by itself on a later visit of the same session, and shows the line instead', () => {
+      remember();
+      sessionStorage.setItem(CLOSED, '1');
+      mountDashboard();
+      cy.contains('p', WAITING).should('be.visible');
+      cy.contains('button', 'Upload photos…').should('be.visible');
+      cy.contains('h2', 'Upload photos').should('not.exist');
+      cy.contains(RESUME).should('not.exist');
+    });
+
+    it('shows no line when no upload waits, closed or not', () => {
+      sessionStorage.setItem(CLOSED, '1');
+      mountDashboard();
+      cy.contains('p', EMPTY).should('be.visible');
+      cy.contains(WAITING).should('not.exist');
+    });
+
+    it('lets the "Upload photos…" button reopen it as well, and the line goes', () => {
+      remember();
+      sessionStorage.setItem(CLOSED, '1');
+      mountDashboard();
+      cy.contains('button', 'Upload photos…').click();
+      cy.contains(RESUME).should('be.visible');
+      cy.contains(WAITING).should('not.exist');
+    });
+
+    describe('where sessionStorage is blocked', () => {
+      let own: PropertyDescriptor | undefined;
+
+      beforeEach(() => {
+        own = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+      });
+
+      afterEach(() => {
+        Reflect.deleteProperty(window, 'sessionStorage');
+        if (own !== undefined) Object.defineProperty(window, 'sessionStorage', own);
+      });
+
+      it('renders right: opens by itself as before, and a Close shows the line for this page', () => {
+        remember();
+        Object.defineProperty(window, 'sessionStorage', {
+          configurable: true,
+          get: () => {
+            throw new DOMException('denied', 'SecurityError');
+          },
+        });
+        mountDashboard();
+        cy.contains(RESUME).should('be.visible');
+        cy.contains('button', 'Close').click();
+        cy.contains(RESUME).should('not.exist');
+        cy.contains('p', WAITING).should('be.visible'); // this page remembers the Close in memory, not in storage
+      });
+    });
   });
 
   it("posts an upload row's Go on without the rest to its job's finish route, with the page's CSRF token (R248b)", () => {

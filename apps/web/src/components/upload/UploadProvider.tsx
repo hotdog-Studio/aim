@@ -1,7 +1,8 @@
 'use client';
 
-import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import { closedForSession, forgetClose, rememberClose } from '../../lib/upload/browser.ts';
 import { UploadEngine } from '../../lib/upload/engine.ts';
 import type { EngineState } from '../../lib/upload/engine.ts';
 
@@ -10,6 +11,12 @@ export interface UploadContextValue {
   engine: UploadEngine;
   /** Whether the Dashboard's upload panel is open; kept here so leaving the page and coming back keeps it. */
   open: boolean;
+  /**
+   * Whether the panel was closed (its Close) since it was last opened, for this browser session (D14): a waiting
+   * upload does not reopen it by itself then; the Dashboard says one line instead. Opening it clears the flag.
+   */
+  closed: boolean;
+  /** Opens or closes the panel; a Close is remembered for the session (sessionStorage, where it is allowed). */
   setOpen(open: boolean): void;
 }
 
@@ -34,12 +41,20 @@ export function UploadProvider({ engine: given, children }: Readonly<{ engine?: 
     () => engine.state,
     () => engine.state,
   );
-  const [open, setOpen] = useState(false);
-  const value = useMemo(() => ({ state, engine, open, setOpen }), [state, engine, open]);
+  const [open, setOpenFlag] = useState(false);
+  // False on the server and where sessionStorage is blocked; no markup depends on it before a job is found waiting.
+  const [closed, setClosed] = useState(() => closedForSession());
+  const setOpen = useCallback((next: boolean) => {
+    setOpenFlag(next);
+    setClosed(!next);
+    if (next) forgetClose();
+    else rememberClose();
+  }, []);
+  const value = useMemo(() => ({ state, engine, open, closed, setOpen }), [state, engine, open, closed, setOpen]);
   return <UploadContext.Provider value={value}>{children}</UploadContext.Provider>;
 }
 
-/** The upload's state, its engine and the panel's open flag; only under an UploadProvider. */
+/** The upload's state, its engine and the panel's open and closed flags; only under an UploadProvider. */
 export function useUpload(): UploadContextValue {
   const value = useContext(UploadContext);
   if (value === undefined) throw new Error('useUpload() needs an <UploadProvider> above it');

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { browserIdentity, forgetJob, rememberCard, rememberJob, rememberedJob } from './browser.ts';
+import { browserIdentity, closedForSession, forgetClose, forgetJob, rememberCard, rememberClose, rememberJob, rememberedJob } from './browser.ts';
 import type { RememberedJob } from './browser.ts';
 
 const KEY = 'aim.upload';
@@ -114,5 +114,65 @@ describe('rememberJob', () => {
     expect(() => forgetJob(blocked())).not.toThrow();
     expect(rememberedJob(blocked())).toBeUndefined();
     expect(rememberedJob(memoryStorage())).toBeUndefined();
+  });
+});
+
+describe('the Close that sticks for the browser session (D14)', () => {
+  it('is not closed in a fresh session, and is once remembered', () => {
+    const session = memoryStorage();
+    expect(closedForSession(session)).toBe(false);
+    rememberClose(session);
+    expect(closedForSession(session)).toBe(true);
+  });
+
+  it('opens again once forgotten', () => {
+    const session = memoryStorage();
+    rememberClose(session);
+    forgetClose(session);
+    expect(closedForSession(session)).toBe(false);
+  });
+
+  it('keeps it in its own key, apart from the identity under aim.upload', () => {
+    const session = memoryStorage();
+    rememberClose(session);
+    expect(session.getItem(KEY)).toBeNull();
+    expect(session.getItem('aim.upload.closed')).toBe('1');
+  });
+
+  it('reads as open and throws nothing where storage is blocked', () => {
+    const session = blocked();
+    expect(() => rememberClose(session)).not.toThrow();
+    expect(() => forgetClose(session)).not.toThrow();
+    expect(closedForSession(session)).toBe(false);
+  });
+
+  it('reads as open and throws nothing where there is no storage at all', () => {
+    expect(() => rememberClose(undefined)).not.toThrow();
+    expect(closedForSession(undefined)).toBe(false);
+  });
+
+  it('uses the page’s sessionStorage by default', () => {
+    const session = memoryStorage();
+    vi.stubGlobal('sessionStorage', session);
+    rememberClose();
+    expect(session.getItem('aim.upload.closed')).toBe('1');
+    expect(closedForSession()).toBe(true);
+    forgetClose();
+    expect(closedForSession()).toBe(false);
+  });
+
+  it('is open when merely reaching the page’s sessionStorage throws', () => {
+    Object.defineProperty(globalThis, 'sessionStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('SecurityError');
+      },
+    });
+    try {
+      expect(closedForSession()).toBe(false);
+      expect(() => rememberClose()).not.toThrow();
+    } finally {
+      Reflect.deleteProperty(globalThis, 'sessionStorage');
+    }
   });
 });

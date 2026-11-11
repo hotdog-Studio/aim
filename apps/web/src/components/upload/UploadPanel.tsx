@@ -8,11 +8,13 @@ import type { ChangeEvent, ReactElement, RefObject } from 'react';
 import { formatBytes } from '../../lib/format.ts';
 import type { ExporterRef } from '../../lib/types.ts';
 import { isBusy } from '../../lib/upload/engine.ts';
-import type { EngineState, UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
+import type { UploadCard, UploadEngine } from '../../lib/upload/engine.ts';
 import { pickedFromFiles } from '../../lib/upload/entries.ts';
 import type { Dropped, PickedFile } from '../../lib/upload/entries.ts';
-import { canKeepFolders } from '../../lib/upload/kept-folders.ts';
+import { canKeepFolders, keepFoldersNeedHttps } from '../../lib/upload/kept-folders.ts';
 import { deviceLabel } from '../../lib/upload/label.ts';
+import { awaitsRepick } from '../../lib/upload/state.ts';
+import type { EngineState } from '../../lib/upload/state.ts';
 import { Button } from '../ui/Button.tsx';
 import { ExporterChecklist } from '../ui/ExporterChecklist.tsx';
 import { ERROR, HINT, LINK_BUTTON, MUTED, WARNING } from '../ui/text.ts';
@@ -46,15 +48,15 @@ const PHOTO_PICK = ['image/*', 'video/*', 'audio/*', ...DEFAULT_EXTENSIONS.split
 const filesCount = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
 const browserIdOf = (volumeId: string): string =>
   volumeId.startsWith(UPLOAD_VOLUME_PREFIX) ? volumeId.slice(UPLOAD_VOLUME_PREFIX.length) : volumeId;
-/** A reloaded page found its upload waiting (R250): it needs the same photos picked again. */
-const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' && state.jobId !== undefined && state.picked === 0;
-
 // The folder picker is offered only where the browser has one; on the server (and so at hydration) it is not.
 const neverChanges = (): (() => void) => () => undefined;
 const canPickFolders = (): boolean => 'webkitdirectory' in HTMLInputElement.prototype;
 const cannotPickFolders = (): boolean => false;
 /** "Keep a folder…" needs Chromium's `showDirectoryPicker`; the same rule on the server and at hydration: not there. */
 const useCanKeepFolders = (): boolean => useSyncExternalStore(neverChanges, canKeepFolders, cannotPickFolders);
+/** Chromium without a secure context has no `showDirectoryPicker`: where the button would be, one line says why (D18). */
+const useKeepNeedsHttps = (): boolean => useSyncExternalStore(neverChanges, keepFoldersNeedHttps, cannotPickFolders);
+const NEEDS_HTTPS = 'Keep a folder… needs AIM over HTTPS';
 
 type ButtonRef = RefObject<HTMLButtonElement | null>;
 
@@ -184,9 +186,14 @@ function CardChooser({
 
 /**
  * "Choose photos…" and, where the browser can, "Choose a folder…": buttons that open hidden file inputs;
- * and, on Chromium (`onKeep` given), "Keep a folder…", which keeps the folder for later.
+ * and, on Chromium (`onKeep` given), "Keep a folder…", which keeps the folder for later; on Chromium over plain
+ * http (`needsHttps`) the one line that says that button needs AIM over HTTPS (D18).
  */
-function Pickers({ onPick, onKeep }: Readonly<{ onPick(files: PickedFile[]): void; onKeep?: () => void }>): ReactElement {
+function Pickers({
+  onPick,
+  onKeep,
+  needsHttps = false,
+}: Readonly<{ onPick(files: PickedFile[]): void; onKeep?: () => void; needsHttps?: boolean }>): ReactElement {
   const photos = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const folders = useSyncExternalStore(neverChanges, canPickFolders, cannotPickFolders);
@@ -208,6 +215,7 @@ function Pickers({ onPick, onKeep }: Readonly<{ onPick(files: PickedFile[]): voi
         </>
       )}
       {onKeep !== undefined && <Button onClick={onKeep}>Keep a folder…</Button>}
+      {onKeep === undefined && needsHttps && <p className={`${HINT} self-center`}>{NEEDS_HTTPS}</p>}
     </div>
   );
 }
@@ -327,7 +335,9 @@ function Actions({ state, engine, startRef }: Readonly<{ state: EngineState; eng
   const { phase, check, picked } = state;
   if (isBusy(state)) {
     return (
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
+        {/* D13: at any time a job exists; the file in flight is left out. Cancel still discards. */}
+        {state.jobId !== undefined && <Button onClick={() => void engine.importArrived()}>Import what arrived</Button>}
         <Button variant="danger" onClick={() => void engine.cancel()}>
           Cancel
         </Button>
@@ -392,6 +402,7 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
   }
 
   const canKeep = useCanKeepFolders();
+  const needsHttps = useKeepNeedsHttps();
   const kept = useKeptFolders({ engine, enabled: canKeep, ended: state.phase === 'done', onNote: setDropNote, onLanded: landed });
   const zone = useDropZone({ pickable, onNote: setDropNote, onLanded: (dropped, note) => landed(dropped, note) });
 
@@ -416,7 +427,7 @@ export function UploadPanel({ cards, exporters, cardsUnread = false }: Readonly<
       </div>
       <CardChooser cards={cards} engine={engine} card={state.card} disabled={running} ended={hasEnded(state)} />
       {cardsUnread && <p className={HINT}>{CARDS_UNREAD}</p>}
-      {pickable && <Pickers onPick={pick} onKeep={canKeep ? () => void kept.keep() : undefined} />}
+      {pickable && <Pickers onPick={pick} onKeep={canKeep ? () => void kept.keep() : undefined} needsHttps={needsHttps} />}
       {pickable && <p className={HINT}>Or drop photos or a folder anywhere on this panel.</p>}
       {pickable && canKeep && <KeptList folders={kept.folders} onSend={(f) => void kept.sendNew(f)} onForget={(f) => void kept.forget(f)} />}
       <Summary state={state} />

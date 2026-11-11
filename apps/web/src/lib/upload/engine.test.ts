@@ -1261,6 +1261,191 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
   });
 });
 
+describe('UploadEngine: import what arrived (D13)', () => {
+  const CANCEL = `POST /api/jobs/${JOB}/cancel`;
+  const isFinish = (c: Call): boolean => c.method === 'POST' && c.path === `/api/uploads/${JOB}/finish`;
+
+  /** A started upload with file 0 in flight (its chunk never answers), as a send of many files is at any moment. */
+  async function receiving(storage: Storage, kept?: KeptFolders) {
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: stalled });
+    const engine = engineOf(aim, storage, kept === undefined ? {} : { keptFolders: kept });
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 10)]), kept === undefined ? {} : { from: 'folder-1' });
+    const started = engine.start();
+    await until(() => aim.calls.some(isPut(0)));
+    return { aim, engine, started };
+  }
+
+  it('finishes the job with what arrived instead of cancelling it: the file in flight is aborted and left out', async () => {
+    const storage = memoryStorage();
+    const { aim, engine, started } = await receiving(storage);
+    const inflight = aim.calls.find(isPut(0))!;
+
+    await engine.importArrived();
+    await started;
+
+    expect(inflight.signal?.aborted).toBe(true);
+    expect(aim.log()).not.toContain(CANCEL);
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(1);
+    expect(engine.state).toMatchObject({ phase: 'done', jobId: JOB, message: undefined });
+    expect(rememberedJob(storage)).toBeUndefined();
+    const calls = aim.calls.length;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(aim.calls).toHaveLength(calls); // nothing is sent after it, not even the other file's next chunk
+  });
+
+  it('works while the job is still queued: nothing has arrived, the finish is posted all the same', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.queuedGets = 1000;
+    const engine = engineOf(aim);
+    await engine.pick(picked([photo('a.jpg', 10)]));
+    const started = engine.start();
+    await until(() => engine.state.phase === 'queued');
+
+    await engine.importArrived();
+    await vi.advanceTimersByTimeAsync(QUEUE_POLL_MS);
+    await started;
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(1);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('works on a reloaded page that waits for its photos to be picked again', async () => {
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.sizes.set(0, 10);
+    const engine = engineOf(aim, storage);
+    await engine.restore();
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, picked: 0 });
+
+    await engine.importArrived();
+
+    expect(aim.log()).toEqual([OFFSETS, FINISH]);
+    expect(engine.state.phase).toBe('done');
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('sends nothing when no job exists: before a pick, or after one', async () => {
+    const aim = new FakeAim();
+    const engine = engineOf(aim);
+    await engine.importArrived();
+    await engine.pick(picked([photo('a.jpg', 10)]));
+    await engine.importArrived();
+    expect(aim.log()).toEqual(['POST /api/uploads/check']);
+    expect(engine.state.phase).toBe('checked');
+  });
+
+  it('does not stamp the kept folder as sent: the rest of it was not sent', async () => {
+    const touched: string[] = [];
+    const kept: KeptFolders = {
+      list: () => Promise.resolve([]),
+      keep: () => Promise.reject(new Error('not used')),
+      forget: () => Promise.resolve(),
+      touch: (id) => {
+        touched.push(id);
+        return Promise.resolve();
+      },
+    };
+    const { engine, started } = await receiving(memoryStorage(), kept);
+
+    await engine.importArrived();
+    await started;
+
+    expect(engine.state.phase).toBe('done');
+    expect(touched).toEqual([]);
+  });
+
+  it('Cancel after it ends in idle and cancels no job (the job is over)', async () => {
+    const { aim, engine, started } = await receiving(memoryStorage());
+    await engine.importArrived();
+    await started;
+    await engine.cancel();
+    expect(aim.log()).not.toContain(CANCEL);
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0 });
+  });
+
+  it('tries the finish once more after RETRY_MS[0] when its answer is lost', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const { aim, engine, started } = await receiving(memoryStorage());
+    aim.once.push({ when: isFinish, answer: () => new TypeError('fetch failed') });
+
+    const finishing = engine.importArrived();
+    await until(() => aim.log().includes(FINISH));
+    expect(engine.state.phase).toBe('finishing');
+    await quietFor(aim, RETRY_MS[0]!);
+    await finishing;
+    await started;
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(2);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('says so and can be pressed again when the finish cannot be delivered twice, the job kept', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    const { aim, engine, started } = await receiving(storage);
+    const unavailable = { when: isFinish, answer: () => reply(503, { error: 'Import service restarting' }) };
+    aim.once.push(unavailable, { ...unavailable });
+
+    const finishing = engine.importArrived();
+    await vi.advanceTimersByTimeAsync(60_000);
+    await finishing;
+    await started;
+
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, message: 'Import service restarting' });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+    // Pressed again, with the service back, it goes through.
+    await engine.importArrived();
+    expect(engine.state).toMatchObject({ phase: 'done', message: undefined });
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('pauses signed out on a 401 and keeps the job', async () => {
+    const storage = memoryStorage();
+    const { aim, engine, started } = await receiving(storage);
+    aim.once.push({ when: isFinish, answer: () => reply(401, { error: 'Unauthorized' }) });
+
+    await engine.importArrived();
+    await started;
+
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+  });
+
+  it('takes a 409 as the job having left receiving by itself: done', async () => {
+    const { aim, engine, started } = await receiving(memoryStorage());
+    aim.once.push({ when: isFinish, answer: () => reply(409, { error: 'Not receiving' }) });
+
+    await engine.importArrived();
+    await started;
+
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('is ignored when Cancel lands while the finish is on its way', async () => {
+    const { aim, engine, started } = await receiving(memoryStorage());
+    let answer: (() => void) | undefined;
+    aim.once.push({
+      when: isFinish,
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          answer = () => resolve(aim.answer(c));
+        }),
+    });
+
+    const finishing = engine.importArrived();
+    await until(() => answer !== undefined);
+    await engine.cancel();
+    answer!();
+    await finishing;
+    await started;
+
+    expect(engine.state).toMatchObject({ phase: 'idle', picked: 0 });
+  });
+});
+
 describe('UploadEngine: the screen wake lock', () => {
   type Sentinel = { released: boolean; release: () => Promise<void> };
 

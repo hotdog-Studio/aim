@@ -8,10 +8,11 @@ import { hashFile } from './hash.ts';
 import { idbKeptFolders } from './kept-folders.ts';
 import type { KeptFolders } from './kept-folders.ts';
 import { deviceLabel } from './label.ts';
+import { awaitsRepick } from './state.ts';
 import type { EngineState, UploadCard } from './state.ts';
-import { QUEUE_POLL_MS, Transfer } from './transfer.ts';
+import { QUEUE_POLL_MS, RETRY_MS, Transfer } from './transfer.ts';
 import type { TransferHost } from './transfer.ts';
-import { SIGNED_OUT, UploadTransport, messageOf, receiving, signedOut, waiting } from './transport.ts';
+import { SIGNED_OUT, UploadTransport, isTransient, messageOf, receiving, signedOut, waiting } from './transport.ts';
 import type { CreatedUpload, ManifestBody } from './transport.ts';
 import { filesWord, ignore, sleep, sumOf } from './util.ts';
 import { WakeLockHolder } from './wake-lock.ts';
@@ -54,9 +55,6 @@ export interface PickOptions {
 }
 
 const totalSize = (files: readonly File[]): number => files.reduce((sum, f) => sum + f.size, 0);
-
-/** A reloaded page's job waiting for its photos to be picked again (the panel's resume prompt uses the same rule). */
-const awaitingRepick = (s: EngineState): boolean => s.phase === 'paused' && s.jobId !== undefined && s.picked === 0;
 
 function manifestOf(files: readonly PickedFile[], hashes: ReadonlyArray<string | undefined>): ManifestFile[] {
   return files.flatMap(({ file, relpath }, n) => {
@@ -329,6 +327,48 @@ export class UploadEngine {
     if (jobId !== undefined) await this.cancelJob(jobId);
   }
 
+  /**
+   * "Import what arrived" (D13), at any time a job exists: the sending stops (the chunk in flight is aborted, its
+   * file left out), POST finish makes the job go on with the files that are whole, and the upload ends done. Unlike
+   * Cancel the job is kept, not discarded. A lost answer or a 5xx is tried once more after RETRY_MS[0]; a second
+   * one leaves the upload paused with the server's message, the job remembered, for another press. A 401 or 403
+   * pauses signed out. Any other refusal (a 404 or 409) means the job left receiving by itself: done. The kept
+   * folder an upload came from is not stamped as sent: the rest of it was not.
+   */
+  async importArrived(): Promise<void> {
+    const { jobId } = this.current;
+    if (jobId === undefined || !hasJob(this.current)) return;
+    const run = this.restart();
+    this.patch({ phase: 'finishing', message: undefined, rateBps: 0 });
+    let refusal = await this.postFinish(jobId);
+    if (refusal !== undefined && isTransient(refusal) && run === this.run) {
+      await sleep(RETRY_MS[0]!);
+      if (run === this.run) refusal = await this.postFinish(jobId);
+    }
+    if (run !== this.run) return; // Cancel or a new pick came first
+    if (signedOut(refusal)) {
+      this.patch({ phase: 'paused', message: SIGNED_OUT });
+      return;
+    }
+    if (refusal !== undefined && isTransient(refusal)) {
+      this.patch({ phase: 'paused', message: messageOf(refusal) });
+      return;
+    }
+    this.from = undefined;
+    forgetJob(this.storage);
+    this.patch({ phase: 'done', message: undefined });
+  }
+
+  /** The finish call's refusal, or undefined once it is answered. */
+  private async postFinish(jobId: number): Promise<unknown> {
+    try {
+      await this.transport.finish(jobId);
+      return undefined;
+    } catch (err) {
+      return err;
+    }
+  }
+
   private busy(): boolean {
     return isBusy(this.current);
   }
@@ -446,7 +486,7 @@ export class UploadEngine {
    */
   private watchWhileAwaitingRepick(): void {
     const { jobId } = this.current;
-    if (this.watching || !awaitingRepick(this.current) || jobId === undefined) return;
+    if (this.watching || !awaitsRepick(this.current) || jobId === undefined) return;
     void this.watchRemembered(this.watch, jobId);
   }
 
@@ -477,7 +517,7 @@ export class UploadEngine {
   }
 
   private stillAwaiting(watch: number, jobId: number): boolean {
-    return watch === this.watch && awaitingRepick(this.current) && this.current.jobId === jobId;
+    return watch === this.watch && awaitsRepick(this.current) && this.current.jobId === jobId;
   }
 
   /**

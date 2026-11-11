@@ -101,3 +101,42 @@ export function forgetJob(storage: Storage | undefined = pageStorage()): void {
   const stored = read(storage);
   if (stored?.job !== undefined) write(storage, { ...stored, job: undefined }); // JSON leaves the undefined key out
 }
+
+/** The panel's Close (D14): a bare flag in the tab's sessionStorage, apart from the identity under `aim.upload`. */
+const CLOSED_KEY = 'aim.upload.closed';
+
+/** The page's sessionStorage; undefined outside a browser, or where reaching it throws (blocked storage). */
+function sessionPart(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether the upload panel was closed in this browser session: false where storage is missing or blocked. */
+export function closedForSession(storage: Storage | undefined = sessionPart()): boolean {
+  try {
+    return storage?.getItem(CLOSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** The panel was closed: it stays closed, and a waiting upload is not reopened by itself, for the rest of the session. */
+export function rememberClose(storage: Storage | undefined = sessionPart()): void {
+  try {
+    storage?.setItem(CLOSED_KEY, '1');
+  } catch {
+    // Blocked: the close lasts as long as this page does.
+  }
+}
+
+/** The panel was opened by hand: the next reload may open it by itself again. */
+export function forgetClose(storage: Storage | undefined = sessionPart()): void {
+  try {
+    storage?.removeItem(CLOSED_KEY);
+  } catch {
+    // Blocked: nothing was stored.
+  }
+}

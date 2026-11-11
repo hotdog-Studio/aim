@@ -48,6 +48,12 @@ describe('accessibility: upload panel', () => {
     cy.get('@panel').contains('button', 'Start upload').should('be.disabled');
     // Inline under the button, never a dialog.
     cy.get('[role=dialog], dialog, [aria-modal]').should('not.exist');
+    // Where the button is missing on desktop Chromium over plain http (Jenkins's stack), one line says why (D18); the window decides.
+    cy.window().then((win) => {
+      const missingForHttp = !win.isSecureContext && !('showDirectoryPicker' in win) && /Chrome\//.test(win.navigator.userAgent);
+      if (missingForHttp) cy.get('@panel').contains('Keep a folder… needs AIM over HTTPS').should('be.visible');
+      else cy.get('@panel').contains('needs AIM over HTTPS').should('not.exist');
+    });
     checkEveryLook();
 
     cy.window().then((win) => {
@@ -111,7 +117,7 @@ describe('accessibility: upload panel', () => {
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 16 }).should((stops) => {
       expect(stops.filter((name) => name === 'Cancel'), 'the panel\'s Cancel and the row\'s').to.have.length(2);
-      expect(stops).to.include.members(['Upload photos…', 'Close', 'All jobs']);
+      expect(stops).to.include.members(['Upload photos…', 'Close', 'Import what arrived', 'All jobs']);
     });
 
     cy.releaseUpload();

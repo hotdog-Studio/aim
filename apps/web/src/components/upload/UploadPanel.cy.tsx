@@ -169,6 +169,138 @@ function pickFour(): void {
 describe('<UploadPanel>', () => {
   beforeEach(() => {
     localStorage.removeItem(KEY);
+    sessionStorage.removeItem('aim.upload.closed');
+  });
+
+  it('remembers a Close for the browser session, and leaves the identity key alone (D14)', () => {
+    mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+    cy.contains('button', 'Close').click();
+    cy.wrap(null).should(() => {
+      expect(sessionStorage.getItem('aim.upload.closed')).to.equal('1');
+    });
+  });
+
+  describe('Import what arrived beside Cancel (D13)', () => {
+    it('is offered with Cancel once the job is made, never before', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.contains('button', 'Import what arrived').should('not.exist');
+      cy.contains('button', 'Start upload').click();
+      cy.contains('Uploading · 0/2').should('be.visible');
+      cy.contains('button', 'Import what arrived')
+        .parent()
+        .find('button')
+        .should(($buttons) => {
+          expect($buttons.toArray().map((b) => b.textContent)).to.deep.equal(['Import what arrived', 'Cancel']);
+        });
+    });
+
+    it('posts the job finish, never its cancel, and ends as an upload sent', () => {
+      const aim = stubAim();
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('button', 'Import what arrived').click();
+      cy.contains('Upload sent. The import carries on like any other job.').should('be.visible');
+      cy.contains('button', 'Import what arrived').should('not.exist');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls.at(-1)).to.deep.include({ method: 'POST', path: '/api/uploads/7/finish' });
+        expect(calls.map((c) => c.path)).not.to.include('/api/jobs/7/cancel');
+      });
+    });
+
+    it('is there on a reloaded page waiting for its photos, beside Cancel', () => {
+      localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: OWN, job: { jobId: 7, files: [[0, 'd'.repeat(32), 4]] } }));
+      const aim = stubAim({ offsets: { files: [{ n: 0, offset: 0, done: false }] } });
+      mountPanel(new UploadEngine({ fetch: aim.fetch }));
+      cy.contains(RESUME).should('be.visible');
+      cy.contains('button', 'Cancel').should('be.visible');
+      cy.contains('button', 'Import what arrived').click();
+      cy.contains('Upload sent. The import carries on like any other job.').should('be.visible');
+      cy.wrap(aim.calls).should((calls) => {
+        expect(calls.map((c) => `${c.method} ${c.path}`)).to.deep.equal(['GET /api/uploads/7', 'POST /api/uploads/7/finish']);
+      });
+    });
+
+    it('says why when the finish cannot be delivered, and keeps Cancel and itself for another press', () => {
+      const aim = stubAim();
+      let refusals = 2;
+      const fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        if (String(input).endsWith('/finish') && refusals > 0) {
+          refusals -= 1;
+          return reply(503, { error: 'Import service restarting' });
+        }
+        return aim.fetch(input, init);
+      };
+      mountPanel(new UploadEngine({ fetch }));
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('button', 'Import what arrived').click();
+      cy.contains('[role=alert]', 'Import service restarting', { timeout: 6000 }).should('be.visible');
+      cy.contains('button', 'Cancel').should('be.visible');
+      cy.contains('button', 'Import what arrived').click();
+      cy.contains('Upload sent. The import carries on like any other job.').should('be.visible');
+    });
+  });
+
+  describe('where "Keep a folder…" would be, over plain http (D18)', () => {
+    const NEEDS = 'Keep a folder… needs AIM over HTTPS';
+    let secure: PropertyDescriptor | undefined;
+    let picker: PropertyDescriptor | undefined;
+    let pickerInherited: PropertyDescriptor | undefined;
+
+    beforeEach(() => {
+      secure = Object.getOwnPropertyDescriptor(window, 'isSecureContext');
+      picker = Object.getOwnPropertyDescriptor(window, 'showDirectoryPicker');
+      pickerInherited = Object.getOwnPropertyDescriptor(Window.prototype, 'showDirectoryPicker');
+      Reflect.deleteProperty(window, 'showDirectoryPicker');
+      Reflect.deleteProperty(Window.prototype, 'showDirectoryPicker');
+    });
+
+    afterEach(() => {
+      Reflect.deleteProperty(window, 'isSecureContext');
+      if (secure !== undefined) Object.defineProperty(window, 'isSecureContext', secure);
+      Reflect.deleteProperty(window, 'showDirectoryPicker');
+      if (picker !== undefined) Object.defineProperty(window, 'showDirectoryPicker', picker);
+      if (pickerInherited !== undefined) Object.defineProperty(Window.prototype, 'showDirectoryPicker', pickerInherited);
+    });
+
+    const insecure = (): void => {
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false });
+    };
+
+    it('says the button needs AIM over HTTPS, as a hint in the pickers row and not a button', () => {
+      insecure();
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.contains('p', NEEDS).should('be.visible').and('have.class', 'text-xs');
+      cy.contains('button', 'Keep a folder…').should('not.exist');
+      cy.contains('button', 'Choose photos…').should('be.visible');
+    });
+
+    it('says nothing in a secure context, where the picker is just missing (another browser)', () => {
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: true });
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.contains('button', 'Choose photos…').should('be.visible');
+      cy.contains(NEEDS).should('not.exist');
+    });
+
+    it('says nothing where the browser has the picker: the button is there instead', () => {
+      insecure();
+      Object.defineProperty(window, 'showDirectoryPicker', { configurable: true, writable: true, value: () => Promise.reject(new Error('unused')) });
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      cy.contains('button', 'Keep a folder…').should('be.visible');
+      cy.contains(NEEDS).should('not.exist');
+    });
+
+    it('goes with the pickers while an upload runs', () => {
+      insecure();
+      mountPanel(new UploadEngine({ fetch: stubAim().fetch }));
+      pickFour();
+      cy.contains('button', 'Start upload').click();
+      cy.contains('button', 'Cancel').should('be.visible');
+      cy.contains(NEEDS).should('not.exist');
+    });
   });
 
   it('opens empty: Upload as, both pickers, the warning, and Start disabled', () => {

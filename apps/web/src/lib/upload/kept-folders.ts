@@ -163,6 +163,27 @@ export function idbKeptFolders({ factory, now = () => new Date() }: IdbKeptFolde
 /** Chromium's folder picker is there (`showDirectoryPicker`): the keep button and the list are shown only where it is. */
 export const canKeepFolders = (): boolean => typeof window !== 'undefined' && 'showDirectoryPicker' in window;
 
+/** What the browser says about itself that decides whether "Keep a folder…" is missing for want of HTTPS. */
+export interface KeepEnv {
+  isSecureContext: boolean;
+  /** `showDirectoryPicker` is on the window. */
+  hasPicker: boolean;
+  userAgent: string;
+}
+
+/**
+ * Desktop Chromium (Chrome, Edge, Opera, Brave) offers `showDirectoryPicker` only in a secure context (D18, RX-04):
+ * where it is missing there, plain http on the LAN is the reason, and "Keep a folder…" needs AIM over HTTPS. Firefox,
+ * Safari and the phones' browsers never have it, so for them the hint would send the user the wrong way.
+ */
+export const keepNeedsHttps = ({ isSecureContext, hasPicker, userAgent }: KeepEnv): boolean =>
+  !isSecureContext && !hasPicker && /Chrome\//.test(userAgent) && !/Mobile|Android/.test(userAgent);
+
+/** `keepNeedsHttps` for this window; false on the server (and so at hydration), like `canKeepFolders`. */
+export const keepFoldersNeedHttps = (): boolean =>
+  typeof window !== 'undefined' &&
+  keepNeedsHttps({ isSecureContext: window.isSecureContext, hasPicker: 'showDirectoryPicker' in window, userAgent: window.navigator.userAgent });
+
 /** Asks the user for a folder to read (a handle the browser has granted read access to for this session). */
 export function pickDirectory(): Promise<DirectoryHandle> {
   const { showDirectoryPicker } = window as unknown as { showDirectoryPicker(options: { mode: 'read' }): Promise<DirectoryHandle> };

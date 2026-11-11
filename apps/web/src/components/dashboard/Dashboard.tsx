@@ -7,10 +7,10 @@ import type { AppSettings } from '@aim/core/settings';
 import { useEvents } from '../../hooks/useEvents.ts';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { ExporterRef } from '../../lib/types.ts';
-import type { EngineState } from '../../lib/upload/engine.ts';
+import { awaitsRepick } from '../../lib/upload/state.ts';
 import type { JobListItem, VolumeListItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
-import { WARNING } from '../ui/text.ts';
+import { LINK_BUTTON, WARNING } from '../ui/text.ts';
 import { UploadPanel } from '../upload/UploadPanel.tsx';
 import type { UploadPanelProps } from '../upload/UploadPanel.tsx';
 import { useUpload } from '../upload/UploadProvider.tsx';
@@ -128,26 +128,32 @@ async function saveAutoImport(on: boolean, retry = true): Promise<{ ok: true; re
   }
 }
 
-/** A reloaded page found its upload waiting for the same photos (R250): the panel's resume prompt is the way on. */
-const awaitsRepick = ({ phase, jobId, picked }: EngineState): boolean => phase === 'paused' && jobId !== undefined && picked === 0;
-
 /**
  * "Upload photos…" at the head of the device list and, under it when open, the inline upload panel
  * (R243, never a modal). The open flag lives in the app shell's provider (R237), so leaving the page
  * and coming back keeps the panel as it was. A reloaded page that finds its upload waiting opens it,
- * so the resume prompt shows; Close still closes it.
+ * so the resume prompt shows, unless the panel was closed this browser session (D14): then a Close
+ * sticks, and one line, "An upload is waiting — Open", reopens it.
  */
 function UploadArea({ exporters }: Readonly<{ exporters: ExporterRef[] }>): ReactElement {
-  const { state, open, setOpen } = useUpload();
-  const resumable = awaitsRepick(state);
+  const { state, open, closed, setOpen } = useUpload();
+  const waiting = awaitsRepick(state);
   useEffect(() => {
-    if (resumable) setOpen(true);
-  }, [resumable, setOpen]);
+    if (waiting && !closed) setOpen(true);
+  }, [waiting, closed, setOpen]);
   return (
     <div className="space-y-2">
       <Button variant="primary" onClick={() => setOpen(true)}>
         Upload photos…
       </Button>
+      {waiting && !open && (
+        <p className={WARNING}>
+          {'An upload is waiting — '}
+          <button type="button" className={`underline ${LINK_BUTTON}`} aria-label="Open the waiting upload" onClick={() => setOpen(true)}>
+            Open
+          </button>
+        </p>
+      )}
       {open && <OpenUploadPanel exporters={exporters} />}
     </div>
   );

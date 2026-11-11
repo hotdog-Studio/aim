@@ -35,3 +35,9 @@ export interface EngineState {
   card: UploadCard;
   exporters?: string[];
 }
+
+/**
+ * A reloaded page found its upload waiting (R250): a job exists, nothing is picked, and it needs the same
+ * photos picked again. The one definition: the engine, the panel and the Dashboard all ask it (SW-B-20).
+ */
+export const awaitsRepick = (state: EngineState): boolean => state.phase === 'paused' && state.jobId !== undefined && state.picked === 0;
