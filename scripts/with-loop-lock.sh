@@ -12,7 +12,7 @@
 #
 # Exit codes: the command's own once it ran; 213 the lock was still held when the wait ran out (the command did not
 # run); 214 flock (util-linux) is not installed; 215 no command given. They are far from the small counts a Cypress
-# run exits with.
+# run exits with. 216: the lock file cannot be opened.
 set -u
 
 [ "$#" -gt 0 ] || { echo 'usage: with-loop-lock.sh <command> [args...]' >&2; exit 215; }
@@ -25,9 +25,17 @@ file="$dir/aim-loop.lock"
 wait_s="${AIM_LOOP_LOCK_WAIT_S:-1200}"
 
 echo "with-loop-lock: $(hostname) waits up to ${wait_s}s for $file" >&2
+# The lock is taken on file descriptor 9 and the command then replaces this shell (exec), so the command is the process
+# a SIGTERM reaches (its own traps run, as preflight-loop.mjs's clean-up needs) and the lock goes when it, and any
+# child still holding descriptor 9, ends. Running it under `flock file command` would leave this shell as the parent,
+# forwarding no signals.
+{ : >>"$file"; } 2>/dev/null || { echo "with-loop-lock: cannot open $file for the lock" >&2; exit 216; }
+exec 9>>"$file"
 status=0
-flock -w "$wait_s" -E 213 "$file" sh -c 'echo "with-loop-lock: $(hostname) holds $0" >&2; exec "$@"' "$file" "$@" || status=$?
-if [ "$status" -eq 213 ]; then
-  echo "with-loop-lock: $file stayed locked by another loop run for ${wait_s}s; not running the command" >&2
+flock -w "$wait_s" -E 213 9 || status=$?
+if [ "$status" -ne 0 ]; then
+  [ "$status" -ne 213 ] || echo "with-loop-lock: $file stayed locked by another loop run for ${wait_s}s; not running the command" >&2
+  exit "$status"
 fi
-exit "$status"
+echo "with-loop-lock: $(hostname) holds $file" >&2
+exec "$@"

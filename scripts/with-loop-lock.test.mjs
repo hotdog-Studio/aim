@@ -61,6 +61,24 @@ describe('with-loop-lock.sh', { skip: SKIP }, () => {
     assert.equal(existsSync(marker), false, 'the command must not run');
   });
 
+  it('hands SIGTERM to the command itself, so its trap runs, and frees the lock for the next run', { timeout: 20_000 }, async () => {
+    const ready = join(dir, 'ready');
+    const trapped = join(dir, 'trapped');
+    const command = `const fs = require('node:fs'); process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(trapped)}, 'x'); process.exit(7); }); fs.writeFileSync(${JSON.stringify(ready)}, 'x'); setInterval(() => {}, 1000);`;
+    const holder = spawn('/bin/sh', [SCRIPT, process.execPath, '-e', command], { env: envFor({ AIM_LOOP_LOCK_WAIT_S: '10' }), stdio: 'ignore' });
+    holders.push({ kill: (signal) => holder.kill(signal), stderr: { destroy: () => undefined } });
+    const exited = new Promise((resolve) => holder.on('exit', (code, signal) => resolve({ code, signal })));
+    for (let i = 0; i < 500 && !existsSync(ready); i += 1) await sleep(20); // NOSONAR: waits on the command's ready file, no clock bound
+    assert.equal(existsSync(ready), true, 'the command never started');
+
+    holder.kill('SIGTERM');
+    const result = await exited;
+    assert.equal(existsSync(trapped), true, "the command's SIGTERM trap did not run");
+    assert.deepEqual(result, { code: 7, signal: null });
+    // The lock went with the command: the next run takes it within its 1 s wait.
+    assert.equal(runScript(['true']).status, 0);
+  });
+
   it('takes the lock again once the holder is gone', () => {
     assert.equal(runScript(['true']).status, 0);
     assert.equal(runScript(['true']).status, 0);
