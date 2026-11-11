@@ -44,3 +44,16 @@ async function setup(): Promise<ExporterFixture> {
 }
 
 describeExporter('immich', setup);
+
+describe('the immich contract fixture', () => {
+  it('builds three files of distinct sizes and its teardown removes the card and finds no stub violation', async () => {
+    const fixture = await setup();
+    const sizes = fixture.files.map((f) => f.size);
+    expect(sizes).toEqual([1, 2, 3]);
+    const card = path.resolve(fixture.files[0]!.path, '..', '..', '..');
+    expect(await stat(card)).toBeDefined();
+
+    await fixture.teardown();
+    await expect(stat(card)).rejects.toThrow();
+  });
+});

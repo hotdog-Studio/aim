@@ -98,6 +98,7 @@ describe('<DeviceCard> states', () => {
   it('error without a message reads Error', () => {
     mountCard({ device: device({ state: 'error' }) });
     badgeShouldBe('Error', 'fail');
+    cy.contains('[data-tone]', 'Error').should('be.visible');
   });
 });
 
@@ -118,6 +119,7 @@ describe('<DeviceCard> row', () => {
   it('tags a card that has rules', () => {
     mountCard({ device: device({ hasRules: true }) });
     badgeShouldBe('rules', 'muted');
+    cy.contains('[data-tone]', 'rules').should('be.visible');
   });
 
   it('has no rules tag without rules', () => {
@@ -275,12 +277,14 @@ describe('<DeviceCard> by source', () => {
     mountCard({ device: device({ sourceKind: 'usb-recorder', sourceName: 'Recorder', state: 'done', capabilities: REMOVABLE_CARD }) });
     badgeShouldBe('Safe to remove', 'ok');
     buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+    cy.contains('button', 'Unmount').should('be.visible');
   });
 
   it('reads Imported with no Unmount for a card reader whose source declares nothing to remove', () => {
     mountCard({ device: device({ sourceKind: 'block', state: 'done', capabilities: NOTHING_TO_REMOVE }) });
     badgeShouldBe('Imported', 'ok');
     buttonsShouldBe(['Import ▾', 'Ignore']);
+    cy.contains('button', 'Unmount').should('not.exist');
   });
 
   it('reads Imported for a drop folder when done, with Import ▾ and Ignore but no Unmount', () => {
@@ -488,5 +492,6 @@ describe('<DeviceCard> an upload', () => {
     mountCard({ device: upload, job: waiting });
     badgeShouldBe('Waiting for the browser', 'warn');
     buttonsShouldBe(['Cancel']);
+    cy.contains('button', 'Go on without the rest').should('not.exist');
   });
 });

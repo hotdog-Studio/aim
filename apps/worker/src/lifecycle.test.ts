@@ -410,8 +410,8 @@ describe('sweepPartFiles (R131)', () => {
 
     expect(removed).toBe(2);
     const left = await readdir(root, { recursive: true });
-    expect(left.map((f) => path.join(root, f)).filter((f) => !f.endsWith('2026') && !f.endsWith('2026-10-23')).sort()).toEqual(kept.sort());
-    expect(lines.sort()).toEqual(stale.map((file) => `Removed a stale partial copy: ${file}`).sort());
+    expect(left.map((f) => path.join(root, f)).filter((f) => !f.endsWith('2026') && !f.endsWith('2026-10-23')).toSorted()).toEqual(kept.toSorted());
+    expect(lines.toSorted()).toEqual(stale.map((file) => `Removed a stale partial copy: ${file}`).toSorted());
   });
 
   it('logs a root it cannot walk and goes on with the others', async () => {

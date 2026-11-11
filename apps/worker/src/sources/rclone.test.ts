@@ -127,7 +127,8 @@ class ManualTimers {
 
   /** The pending bounds, for a failure message. */
   private describe(): string {
-    return `[${[...this.pending].map((b) => `${b.what} (${b.ms} ms)`).join(', ')}]`;
+    const bounds = [...this.pending].map((b) => b.what + ' (' + b.ms + ' ms)');
+    return `[${bounds.join(', ')}]`;
   }
 
   private pendingOf(what: string): Bound[] {

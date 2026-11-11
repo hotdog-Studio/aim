@@ -81,7 +81,7 @@ async function importCard(worker: TestWorker, volumeId: string): Promise<JobRow>
 
 const filesOf = (worker: TestWorker, jobId: number) => worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
 const statusByPath = (worker: TestWorker, jobId: number): Record<string, string> =>
-  Object.fromEntries(filesOf(worker, jobId).map((f) => [f.relpath!, `${f.status}${f.reason ? `/${f.reason}` : ''}`]));
+  Object.fromEntries(filesOf(worker, jobId).map((f) => [f.relpath!, [f.status, f.reason].filter(Boolean).join('/')]));
 
 async function tree(root: string): Promise<string[]> {
   const entries = await readdir(root, { recursive: true, withFileTypes: true }).catch(() => []);

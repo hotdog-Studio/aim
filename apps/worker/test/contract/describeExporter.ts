@@ -37,7 +37,9 @@ async function collect(exporter: Exporter, fixture: ExporterFixture): Promise<Fi
  */
 export function describeExporter(name: string, setup: () => Promise<ExporterFixture>, options: DescribeExporterOptions = {}): void {
   const { spawnsChildren } = options;
-  const bound = typeof spawnsChildren === 'object' ? spawnsChildren.timeoutMs : spawnsChildren ? CHILD_PROCESS_TIMEOUT_MS : undefined;
+  let bound: number | undefined;
+  if (typeof spawnsChildren === 'object') bound = spawnsChildren.timeoutMs;
+  else if (spawnsChildren) bound = CHILD_PROCESS_TIMEOUT_MS;
   describe(`${name} exporter contract`, () => {
     let fixture: ExporterFixture;
     let exporter: Exporter;

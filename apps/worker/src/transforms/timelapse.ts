@@ -42,7 +42,7 @@ export const framesOf = (files: readonly MediaFile[]): MediaFile[] => onePerStem
 // --- The arguments ---------------------------------------------------------------------------------------
 
 /** `'a path'` for a concat list: a single quote inside is closed, escaped and reopened; a backslash is literal inside quotes. */
-const quoted = (file: string): string => `'${file.replaceAll("'", String.raw`'\''`)}'`;
+const quoted = (file: string): string => "'" + file.replaceAll("'", String.raw`'\''`) + "'";
 
 /** ffmpeg reads the concat list line by line, so a line break in a path would split its entry and the rest be read as a directive (C4-06). */
 const LINE_BREAK = /[\r\n]/;

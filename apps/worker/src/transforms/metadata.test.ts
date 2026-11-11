@@ -60,7 +60,10 @@ const sha = async (file: string): Promise<string> => createHash('sha256').update
 
 /** A GPX document with `points`, each `[time, lat, lon, ele?]`. */
 function gpx(points: Array<[string, number, number, number?]>): string {
-  const pts = points.map(([time, lat, lon, ele]) => `<trkpt lat="${lat}" lon="${lon}">${ele === undefined ? '' : `<ele>${ele}</ele>`}<time>${time}</time></trkpt>`);
+  const pts = points.map(([time, lat, lon, ele]) => {
+    const elevation = ele === undefined ? '' : '<ele>' + ele + '</ele>';
+    return `<trkpt lat="${lat}" lon="${lon}">${elevation}<time>${time}</time></trkpt>`;
+  });
   return `<?xml version="1.0"?><gpx version="1.1" creator="test"><trk><name>t</name><trkseg>${pts.join('\n')}</trkseg></trk></gpx>`;
 }
 

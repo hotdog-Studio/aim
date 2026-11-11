@@ -36,7 +36,7 @@ describe('Bus', () => {
     expect(seen.length).toBeLessThanOrEqual(3);
     expect(seen.length).toBeGreaterThanOrEqual(2);
     expect(filesDone(seen[0])).toBe(1);
-    expect(filesDone(seen[seen.length - 1])).toBe(20);
+    expect(filesDone(seen.at(-1))).toBe(20);
   });
 
   it('emits the first progress immediately and a call after the interval immediately again', () => {

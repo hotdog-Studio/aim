@@ -50,6 +50,7 @@ import { commandExists } from '../sys.ts';
 const NEEDED = ['ffmpeg', 'heif-convert', 'heif-enc', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'restic'] as const;
 const MISSING = (await Promise.all(NEEDED.map(async (tool) => ((await commandExists(tool)) ? undefined : tool)))).filter((tool) => tool !== undefined);
 const READY = MISSING.length === 0;
+const SKIPPED_NOTE = READY ? '' : ' (skipped: this machine lacks ' + MISSING.join(', ') + '; it runs in the Linux lane)';
 
 /**
  * The names `scripts/smoke.mjs` checks for the tools above (ledger 130: derived, not a second list). A tool that stands for or
@@ -182,7 +183,7 @@ function timed(type: TransformerType, spent: Map<string, number>): TransformerTy
 }
 
 describe.skipIf(!READY)(
-  `the Sprint 14 exit check: every built-in transform once over a lane-built card${READY ? '' : ` (skipped: this machine lacks ${MISSING.join(', ')}; it runs in the Linux lane)`}`,
+  `the Sprint 14 exit check: every built-in transform once over a lane-built card${SKIPPED_NOTE}`,
   { timeout: JOB_MS },
   () => {
     let worker: TestWorker;
@@ -231,7 +232,7 @@ describe.skipIf(!READY)(
       const made = results()
         .map((r) => ({ variant: VARIANT_PREFIX.exec(r.location ?? '')?.[1], source: relpathOf.get(r.file_rowid!), status: r.status }))
         .filter((r) => r.variant !== undefined)
-        .map((r) => `${r.variant} <- ${r.source}${r.status === 'done' ? '' : ` (${r.status})`}`)
+        .map((r) => `${r.variant} <- ${r.source}` + (r.status === 'done' ? '' : ' (' + r.status + ')'))
         .sort((a, b) => a.localeCompare(b));
       expect(made, logOf()).toEqual(EXPECTED);
     });

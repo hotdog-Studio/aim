@@ -5,7 +5,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
-import type { JobRow } from '@aim/core/db';
+import type { Db, JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { EarlierResult, ExporterType, FileResult, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
@@ -188,7 +188,7 @@ describe('retry failed files', () => {
     worker = await startWorker({
       prepare: async (fakeDir) => {
         await writeCard(path.join(fakeDir, 'retry'));
-        // The camera body's serial, which a retried file's dates read brings back (R635).
+        // The camera body's serial, which a retried file's dates read brings back (Sprint 16's retry-body ruling).
         await writeCard(path.join(fakeDir, 'body'), { SerialNumber: BODY_SERIAL });
         await cp(path.join(fakeDir, 'body'), path.join(fakeDir, 'bodygone'), { recursive: true, preserveTimestamps: true });
         for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'holder']) {
@@ -414,7 +414,7 @@ describe('retry failed files', () => {
     expect(dedupeOf(worker, 'fake-mixed')).toHaveLength(5);
   });
 
-  describe("the camera body a Retry indexes for the members of a merged group (R635)", () => {
+  describe("the camera body a Retry indexes for the members of a merged group (Sprint 16's retry-body ruling)", () => {
     const [head, kept, gone] = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'].map(relpathOf) as [string, string, string];
 
     /**
@@ -774,6 +774,28 @@ describe('the members a retry plans for a merged first row (O10)', () => {
     rowId: (relpath: string) => number;
   }
 
+  /** The rows a Retry job keeps from the first job, as that job's own (not merged) rows: each failed again or landed at `nas`. */
+  function insertLater(db: Db, retryId: number, later: Failed[], laterLanded: string[], ids: Map<string, number>): void {
+    for (const entry of later) {
+      const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
+      const failedAgain = !laterLanded.includes(relpath);
+      const row = db.insert(jobFiles).values({ job_id: retryId, relpath, size, mtime, status: failedAgain ? 'failed' : 'imported' }).returning({ id: jobFiles.id }).get();
+      ids.set(`retry:${relpath}`, row.id);
+      db.insert(exportResults).values({ job_id: retryId, file_rowid: row.id, exporter_id: 'nas', status: failedAgain ? 'failed' : 'done', error: failedAgain ? 'y' : null }).run();
+    }
+  }
+
+  /** One failed row (failed at `nas`), and, when `landed`, the `cloud` instance's `done` for it. */
+  function insertFailed(db: Db, jobId: number, entry: Failed, landed: boolean, ids: Map<string, number>): void {
+    const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
+    const row = db.insert(jobFiles).values({ job_id: jobId, relpath, size, mtime, status: 'failed' }).returning({ id: jobFiles.id }).get();
+    ids.set(relpath, row.id);
+    db.insert(exportResults).values({ job_id: jobId, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
+    if (landed) {
+      db.insert(exportResults).values({ job_id: jobId, file_rowid: row.id, exporter_id: 'cloud', status: 'done', location: 'merged:/cloud/x' }).run();
+    }
+  }
+
   /**
    * A job whose failed rows are `failed` (each failed at the `nas` instance, plus a `landed` one that did `landed` for the first
    * failed row) and whose merged rows are `members`, planned against the database alone.
@@ -785,15 +807,7 @@ describe('the members a retry plans for a merged first row (O10)', () => {
       db.insert(volumes).values({ id: 'v1' }).run();
       const ids = new Map<string, number>();
       const job = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get();
-      for (const [i, entry] of failed.entries()) {
-        const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
-        const row = db.insert(jobFiles).values({ job_id: job.id, relpath, size, mtime, status: 'failed' }).returning({ id: jobFiles.id }).get();
-        ids.set(relpath, row.id);
-        db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'nas', status: 'failed', error: 'x' }).run();
-        if (options.landed === true && i === 0) {
-          db.insert(exportResults).values({ job_id: job.id, file_rowid: row.id, exporter_id: 'cloud', status: 'done', location: 'merged:/cloud/x' }).run();
-        }
-      }
+      for (const [i, entry] of failed.entries()) insertFailed(db, job.id, entry, options.landed === true && i === 0, ids);
       for (const { relpath, into, head, checksum } of members) {
         const row = db
           .insert(jobFiles)
@@ -806,13 +820,7 @@ describe('the members a retry plans for a merged first row (O10)', () => {
       if (options.later !== undefined) {
         // A retry of the job: the rows it kept, as that job's own (not merged) rows.
         const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'partial', retry_of: job.id }).returning({ id: jobs.id }).get();
-        for (const entry of options.later) {
-          const [relpath, size, mtime] = typeof entry === 'string' ? [entry, 1, 1] : entry;
-          const failedAgain = !(options.laterLanded ?? []).includes(relpath);
-          const row = db.insert(jobFiles).values({ job_id: retry.id, relpath, size, mtime, status: failedAgain ? 'failed' : 'imported' }).returning({ id: jobFiles.id }).get();
-          ids.set(`retry:${relpath}`, row.id);
-          db.insert(exportResults).values({ job_id: retry.id, file_rowid: row.id, exporter_id: 'nas', status: failedAgain ? 'failed' : 'done', error: failedAgain ? 'y' : null }).run();
-        }
+        insertLater(db, retry.id, options.later, options.laterLanded ?? [], ids);
         target = retry.id;
       }
       return { files: planRetry(db, target, defaultSettings()).files, rowId: (relpath) => ids.get(relpath)! };

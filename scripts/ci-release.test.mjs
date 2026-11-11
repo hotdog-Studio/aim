@@ -306,6 +306,7 @@ describe('the CLI', () => {
   // no ~/.gitconfig (the Linux lane runs it as the unprivileged `node` user).
   const git = (...args) =>
     execFileSync(
+      // eslint-disable-next-line sonarjs/no-os-command-from-path -- git on the developer's or the lane's PATH; a test of the release script, not product code
       'git',
       [
         '-C',

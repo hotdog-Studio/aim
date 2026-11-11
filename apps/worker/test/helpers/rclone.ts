@@ -31,6 +31,7 @@ export async function serveSftp(root: string, config: string, extraArgs: string[
   const hostKey = `${config}.hostkey`;
   await writeHostKey(hostKey);
   const child = spawn(
+    // eslint-disable-next-line sonarjs/no-os-command-from-path -- rclone is the lane's binary, found on its PATH like the product's own rclone calls
     'rclone',
     ['serve', 'sftp', '--addr', '127.0.0.1:0', '--user', 'u', '--pass', 'p', '--key', hostKey, '--config', config, ...extraArgs, root],
     { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true },

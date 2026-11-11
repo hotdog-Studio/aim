@@ -77,7 +77,7 @@ interface Harness {
 const ownPid: Route = (p, child) => Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
 
 function harness(
-  opts: { route?: Route; addr?: RcdOptions['addr']; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
+  opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
 ): Harness {
   const children: FakeChild[] = [];
   const route = opts.route ?? ownPid;

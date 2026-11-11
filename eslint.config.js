@@ -1,5 +1,27 @@
 import js from '@eslint/js';
+import sonarjs from 'eslint-plugin-sonarjs';
+import unicorn from 'eslint-plugin-unicorn';
 import tseslint from 'typescript-eslint';
+
+// The Sonar rules that failed the quality gate in sprints 8-16 (Task 174, D38). `corepack pnpm lint` catches them in an
+// implementer's own run instead of at the end of a 15-minute gate. The Sonar rule key is in the comment on each line.
+// Not an ESLint rule anywhere: S9382 (an `await` in a loop) stays a same-line `// NOSONAR` with the reason, or the owner turns
+// it off in the SonarQube quality profile (it is a server setting, not a lint one).
+const sonarRules = {
+  'sonarjs/cognitive-complexity': ['error', 15], // S3776
+  'sonarjs/no-nested-conditional': 'error', // S3358
+  'sonarjs/no-nested-template-literals': 'error', // S4624
+  'sonarjs/no-misleading-array-reverse': 'error', // S4043
+  'sonarjs/no-os-command-from-path': 'error', // S4036
+  'sonarjs/no-redundant-optional': 'error', // S4782
+  'sonarjs/slow-regex': 'error', // S5852
+  'sonarjs/super-linear-regex': 'error', // S8786
+  // eslint-plugin-sonarjs has no S7747 / S7755; unicorn's rules are the same checks.
+  'unicorn/no-useless-spread': 'error', // S7747 (a for-of over a copy of a Set or array)
+  'unicorn/prefer-at': 'error', // S7755 (arr[arr.length - 1])
+};
+
+const testFiles = ['**/*.test.{ts,tsx,mjs}', '**/*.cy.{ts,tsx}', 'apps/worker/test/**', 'apps/web/test/**', 'apps/web/cypress/**', 'test/**'];
 
 export default tseslint.config(
   {
@@ -15,6 +37,25 @@ export default tseslint.config(
   },
   js.configs.recommended,
   tseslint.configs.recommended,
+  { files: ['**/*.{ts,tsx,js,mjs}'], plugins: { sonarjs, unicorn }, rules: sonarRules },
+  {
+    // Type information, for the rules that read types (S4043 `.reverse()` on a value used elsewhere, S5852, S4782): the sources and tests
+    // the packages' own tsconfigs cover. Files outside them (scripts, e2e, apps/worker/test) are linted without types.
+    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}', 'apps/web/cypress/**/*.ts'],
+    languageOptions: {
+      parserOptions: {
+        project: ['packages/core/tsconfig.test.json', 'apps/worker/tsconfig.test.json', 'apps/web/tsconfig.test.json', 'apps/web/cypress/tsconfig.json'],
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+  },
+  {
+    files: testFiles,
+    rules: {
+      'sonarjs/assertions-in-tests': 'error', // S2699
+      'sonarjs/no-empty-test-file': 'error', // S2187
+    },
+  },
   {
     files: ['apps/web/**/*.{ts,tsx}'],
     ignores: ['apps/web/src/components/ui/Link.ts'],

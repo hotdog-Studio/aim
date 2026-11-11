@@ -1273,7 +1273,7 @@ describe('card mirror and copy_all_files (Task 96)', () => {
       await runExport(layout, [raw, video], ctx);
       const entries = await readdir(root, { recursive: true, withFileTypes: true });
       const copied = entries.filter((e) => e.isFile()).map((e) => path.relative(root, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
-      expect(copied.sort((a, b) => a.localeCompare(b))).toEqual([
+      expect(copied.toSorted((a, b) => a.localeCompare(b))).toEqual([
         '2026/DCIM/100A/Photos/RAW/DSC1.ARW',
         '2026/DCIM/100A/Photos/RAW/DSC1.xmp',
         '2026/PRIVATE/M4ROOT/CLIP/Videos/C0001.MP4',

@@ -118,7 +118,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     await worker.queue.drain();
     const job = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all();
-    return { job, byPath: Object.fromEntries(rows.map((r) => [r.relpath!, `${r.status}${r.reason ? `/${r.reason}` : ''}`])) };
+    return { job, byPath: Object.fromEntries(rows.map((r) => [r.relpath!, [r.status, r.reason].filter(Boolean).join('/')])) };
   }
 
   it('does not file a camera that lists date folders and no DCIM as "No camera folders"', { timeout: 20_000 }, async () => {
@@ -153,7 +153,7 @@ describe('the camera-folders rule over PTP/MTP through the worker', () => {
     await worker.queue.drain();
     const retry = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     const rows = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all();
-    const retried = Object.fromEntries(rows.map((r) => [r.relpath!, `${r.status}${r.reason ? `/${r.reason}` : ''}`]));
+    const retried = Object.fromEntries(rows.map((r) => [r.relpath!, [r.status, r.reason].filter(Boolean).join('/')]));
     // The first job read the card whole (the note is its support file); the Retry plans from the job's rows and fetches the one that failed.
     expect([first.job.status, first.byPath, retry.status, retried]).toEqual([
       'partial',

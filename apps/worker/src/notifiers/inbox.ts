@@ -132,13 +132,11 @@ export function notificationView(db: Db, id: number, notifiers: readonly Notifie
  * variable limit. Answers how many are unread now.
  */
 export function markRead(db: Db, body: MarkReadBody, now: Date): { unread: number } {
+  const eventFilter = 'ids' in body || body.event === undefined ? undefined : eq(notifications.event, body.event);
   const chosen =
     'ids' in body
       ? sql`${notifications.id} in (select value from json_each(${JSON.stringify(body.ids)}))`
-      : and(
-          lte(notifications.id, body.up_to),
-          body.event === undefined ? undefined : eq(notifications.event, body.event),
-        );
+      : and(lte(notifications.id, body.up_to), eventFilter);
   db.update(notifications)
     .set({ read_at: now.toISOString() })
     .where(and(isNull(notifications.read_at), chosen))

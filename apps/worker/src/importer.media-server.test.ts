@@ -87,7 +87,7 @@ const statusByName = (jobId: number): Record<string, string> =>
       .from(jobFiles)
       .where(eq(jobFiles.job_id, jobId))
       .all()
-      .map((f) => [path.posix.basename(f.relpath!), `${f.status}${f.reason ? `/${f.reason}` : ''}`]),
+      .map((f) => [path.posix.basename(f.relpath!), [f.status, f.reason].filter(Boolean).join('/')]),
   );
 
 const warnings = (jobId: number): string[] =>

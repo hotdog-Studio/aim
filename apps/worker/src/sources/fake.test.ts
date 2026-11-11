@@ -60,7 +60,7 @@ describe('FakeSource', () => {
     expect(await s.hasCameraFolders()).toBe(true);
     const listed: string[] = [];
     for await (const f of s.list()) listed.push(f.relpath);
-    expect(listed.sort()).toEqual(['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']);
+    expect(listed.toSorted()).toEqual(['DCIM/100X/A.JPG', 'DCIM/100X/B.JPG']);
     expect(await s.materialize({ relpath: 'DCIM/100X/A.JPG', size: 5, mtime: 0 })).toBe(
       path.join(dir, 'basic', 'DCIM/100X/A.JPG'),
     );

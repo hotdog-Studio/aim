@@ -132,9 +132,17 @@ function infoCounts(): { started: number; cleared: number; spent: number } {
   return { started, cleared, spent };
 }
 
+/** A stack frame with the directories cut from inside its parentheses: `at fn (http://host/dir/file.js:1:2)` becomes `at fn (file.js:1:2)`. */
+function shortFrame(frame: string): string {
+  const trimmed = frame.trim();
+  const open = trimmed.indexOf('(');
+  const slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return open >= 0 && slash > open ? trimmed.slice(0, open + 1) + trimmed.slice(slash + 1) : trimmed;
+}
+
 /** The log as text, for the message of a count that does not come right: who cleared which timer, in order. */
 const describeInfoLog = (): string =>
-  infoLog.map((e) => `${e.kind} ${String(e.id)}${e.from ? ` (${e.from})` : ''}`).join('; ');
+  infoLog.map((e) => [e.kind, String(e.id), e.from ? '(' + e.from + ')' : ''].filter(Boolean).join(' ')).join('; ');
 
 /**
  * A fake clock for timers only (the page's Date and the stub fetch are left alone), plus a log of the 8 s timers the
@@ -163,7 +171,7 @@ function fakeClock(): void {
     }) as typeof win.setTimeout;
     win.clearTimeout = ((id?: number) => {
       const frames = (new Error('clear').stack ?? '').split('\n').slice(2, 4);
-      log.push({ kind: 'clear', id, from: frames.map((f) => f.trim().replace(/\(.*[\\/]/, '(')).join(' < ') });
+      log.push({ kind: 'clear', id, from: frames.map(shortFrame).join(' < ') });
       clear.call(win, id);
     }) as typeof win.clearTimeout;
   });

@@ -9,7 +9,10 @@ import { ESLint } from 'eslint';
 const ROOT = join(import.meta.dirname, '..');
 const eslint = new ESLint({ cwd: ROOT });
 
-/** What ESLint reports for `text` as the file at `filePath`, relative to the repo root. */
+/**
+ * What ESLint reports for `text` as the file at `filePath`, relative to the repo root. The path must be a file that exists: the
+ * sources are linted with type information (a tsconfig `project`), which refuses a path no tsconfig covers.
+ */
 async function lint(text, filePath) {
   const [result] = await eslint.lintText(text, { filePath });
   return result.messages;
@@ -20,7 +23,7 @@ const restricted = (messages) => messages.filter((m) => m.ruleId === 'no-restric
 describe('next/link is imported only by components/ui/Link.ts (R81)', () => {
   it('refuses next/link, and next/link.js, anywhere else in the web app', async () => {
     for (const specifier of ['next/link', 'next/link.js']) {
-      const found = restricted(await lint(`import Link from '${specifier}';\n`, 'apps/web/src/x.tsx'));
+      const found = restricted(await lint(`import Link from '${specifier}';\n`, 'apps/web/src/components/Toasts.tsx'));
       assert.equal(found.length, 1, specifier);
       assert.match(found[0].message, /Import Link from components\/ui\/Link\.ts \(R81\)/);
     }
@@ -31,5 +34,54 @@ describe('next/link is imported only by components/ui/Link.ts (R81)', () => {
     // Linted, not skipped: an ignored file or a parse failure would be a message without a rule.
     assert.ok(messages.every((m) => m.ruleId !== null));
     assert.deepEqual(restricted(messages), []);
+  });
+});
+
+// The Sonar rules that failed quality gates (D38, Task 174): each is an ERROR in `corepack pnpm lint`, so an implementer's own run finds
+// what the 15-minute gate used to. [Sonar key, rule, a source that breaks it, the same thing written the allowed way].
+const SONAR_RULES = [
+  ['S3776', 'sonarjs/cognitive-complexity', `export function f(a: number[]) {
+  for (const x of a) { if (x > 1) { for (const y of a) { if (y > x) { for (const z of a) { if (z > y) { if (z > 3) { if (z > 4) { return z; } } } } } } } }
+  return 0;
+}\n`, 'export const f = (a: number[]) => a.length;\n'],
+  ['S3358', 'sonarjs/no-nested-conditional', 'export const f = (a: number) => (a > 1 ? (a > 2 ? 3 : 2) : 1);\n', 'export const f = (a: number) => (a > 1 ? 2 : 1);\n'],
+  ['S4624', 'sonarjs/no-nested-template-literals', 'export const f = (a: string, b: string) => `${a}${b ? `/${b}` : \'\'}`;\n', 'export const f = (a: string, b: string) => [a, b].filter(Boolean).join(\'/\');\n'],
+  ['S4043', 'sonarjs/no-misleading-array-reverse', 'export const f = (a: number[]) => { const b = a.reverse(); return [a, b]; };\n', 'export const f = (a: number[]) => a.toReversed();\n'],
+  ['S4036', 'sonarjs/no-os-command-from-path', "import { execFileSync } from 'node:child_process';\nexport const f = () => execFileSync('git', ['status']);\n", "import { execFileSync } from 'node:child_process';\nexport const f = () => execFileSync('/usr/bin/git', ['status']);\n"],
+  ['S4782', 'sonarjs/no-redundant-optional', 'export interface A { x?: string | undefined }\n', 'export interface A { x?: string }\n'],
+  ['S5852', 'sonarjs/super-linear-regex', 'export const trim = (s: string) => s.replace(/^-+|-+$/g, \'\');\n', 'export const trim = (s: string) => s.trim();\n'],
+  ['S7747', 'unicorn/no-useless-spread', 'export const f = (s: Set<number>) => { let n = 0; for (const x of [...s]) n += x; return n; };\n', 'export const f = (s: Set<number>) => { let n = 0; for (const x of s) n += x; return n; };\n'],
+  ['S7755', 'unicorn/prefer-at', 'export const last = (a: number[]) => a[a.length - 1];\n', 'export const last = (a: number[]) => a.at(-1);\n'],
+];
+
+describe('the Sonar rules that failed gates are lint errors', () => {
+  for (const [key, rule, bad, good] of SONAR_RULES) {
+    it(`${key} ${rule}: reports the failing shape as an error and not the allowed one`, async () => {
+      const found = (await lint(bad, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === rule);
+      assert.ok(found.length >= 1, `${rule} did not report ${key}`);
+      assert.equal(found[0].severity, 2);
+      assert.deepEqual((await lint(good, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === rule), []);
+    });
+  }
+
+  it('S2699 sonarjs/assertions-in-tests: a test with no direct assertion is an error, in a unit test and a Cypress spec', async () => {
+    const bare = "import { it } from 'vitest';\nit('does a thing', () => { run(); });\n";
+    const asserted = "import { expect, it } from 'vitest';\nit('does a thing', () => { expect(run()).toBe(1); });\n";
+    for (const file of ['apps/worker/src/bus.test.ts', 'apps/web/src/components/Toasts.cy.tsx']) {
+      assert.equal((await lint(bare, file)).filter((m) => m.ruleId === 'sonarjs/assertions-in-tests').length, 1, file);
+      assert.deepEqual((await lint(asserted, file)).filter((m) => m.ruleId === 'sonarjs/assertions-in-tests'), [], file);
+    }
+  });
+
+  it('S2187 sonarjs/no-empty-test-file: a test file with no test is an error', async () => {
+    const empty = (await lint("import { helper } from './h.ts';\nhelper();\n", 'apps/worker/src/bus.test.ts')).filter((m) => m.ruleId === 'sonarjs/no-empty-test-file');
+    assert.equal(empty.length, 1);
+    const full = (await lint("it('works', () => { expect(1).toBe(1); });\n", 'apps/worker/src/bus.test.ts')).filter((m) => m.ruleId === 'sonarjs/no-empty-test-file');
+    assert.deepEqual(full, []);
+  });
+
+  it('keeps the test-only rules off product files', async () => {
+    const messages = await lint("export const f = () => 1;\nit('x', () => {});\n", 'apps/worker/src/bus.ts');
+    assert.deepEqual(messages.filter((m) => m.ruleId === 'sonarjs/assertions-in-tests'), []);
   });
 });

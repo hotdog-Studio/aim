@@ -449,6 +449,7 @@ const HELD_EVERY_MS = 100;
  */
 async function holdElsewhere(dev: string, mountpoint: string, mode: 'rw' | 'ro'): Promise<Holder> {
   const script = 'mount -o "$2" -t vfat "$0" "$1" && echo held && read -r _';
+  // eslint-disable-next-line sonarjs/no-os-command-from-path -- util-linux's unshare on the loop container's PATH (see the NOSONAR on the line)
   const child = spawn('unshare', ['--mount', 'sh', '-c', script, dev, mountpoint, mode], { stdio: ['pipe', 'pipe', 'pipe'] }); // NOSONAR S4036: util-linux's unshare on the loop container's PATH, like losetup and mount
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {

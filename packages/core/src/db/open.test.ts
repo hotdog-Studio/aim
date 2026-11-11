@@ -214,7 +214,10 @@ const BACKFILL_GUARDS: Array<[string, { exporter?: string | null; size?: number 
 function backfilledRows(spoil: (typeof BACKFILL_GUARDS)[number][1]): unknown[] {
   const { db, run } = beforeBackfill();
   try {
-    const q = (v: string | number | null): string => (v === null ? 'null' : typeof v === 'number' ? String(v) : `'${v}'`);
+    const q = (v: string | number | null): string => {
+      if (v === null) return 'null';
+      return typeof v === 'number' ? String(v) : "'" + v + "'";
+    };
     const pick = <T>(key: keyof typeof spoil, whole: T): T | null => (key in spoil ? (spoil[key] as T | null) : whole);
     run("insert into jobs (id, volume_id, status) values (1, " + q(pick('jobVolume', 'v')) + ", 'success'), (2, 'v', 'success')");
     run(`insert into job_files (id, job_id, relpath, size, mtime, status) values (1, 1, ${q(pick('relpath', 'DCIM/A.JPG'))}, ${q(pick('size', 10))}, ${q(pick('mtime', 100))}, 'imported')`);

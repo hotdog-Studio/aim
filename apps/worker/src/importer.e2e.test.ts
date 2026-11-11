@@ -123,7 +123,7 @@ describe('worker end to end on generated fixture cards', () => {
           Promise.all(landed.map(xxh128Of)),
           Promise.all([cards.a, cards.b].map((card) => xxh128Of(path.join(card, source)))),
         ]);
-        return { relpath, onDisk: onDisk.sort(byName), sources: sources.sort(byName) };
+        return { relpath, onDisk: onDisk.toSorted(byName), sources: sources.toSorted(byName) };
       }),
     );
     for (const pair of pairs) {

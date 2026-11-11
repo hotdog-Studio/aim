@@ -13,7 +13,14 @@ const exportsMap: Record<string, string> = pkg.exports;
 const CLIENT_SAFE = ['./plugins', './events', './settings', './secrets', './rules', './notifications', './layout', './upload', './drop', './util'];
 const SERVER_ONLY = /^node:|^better-sqlite3$|^drizzle-orm\/better-sqlite3/;
 // Runtime imports and re-exports only; `import type` / `export type` are erased.
-const IMPORT_RE = /^\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/gm;
+const IMPORT_RE = /^[ \t]*(?:import|export)\b([^;'"]*)['"]([^'"]+)['"]/gm;
+
+/** The specifier of a runtime import or re-export; undefined for an `import type`, or an `export` whose quote is not a `from` (`export const a = 'x'`). */
+function runtimeSpecifier(clause: string, spec: string): string | undefined {
+  if (/^\s+type\s/.test(clause)) return undefined;
+  const head = clause.trimEnd();
+  return head === '' || head.endsWith('from') ? spec : undefined;
+}
 
 function runtimeImports(entry: string): string[] {
   const seen = new Set<string>();
@@ -21,9 +28,11 @@ function runtimeImports(entry: string): string[] {
   const visit = (file: string): void => {
     if (seen.has(file)) return;
     seen.add(file);
-    for (const [, spec] of fs.readFileSync(file, 'utf8').matchAll(IMPORT_RE)) {
-      if (spec!.startsWith('.')) visit(path.resolve(path.dirname(file), spec!));
-      else bare.add(spec!);
+    for (const [, clause, found] of fs.readFileSync(file, 'utf8').matchAll(IMPORT_RE)) {
+      const spec = runtimeSpecifier(clause!, found!);
+      if (spec === undefined) continue;
+      if (spec.startsWith('.')) visit(path.resolve(path.dirname(file), spec));
+      else bare.add(spec);
     }
   };
   visit(path.resolve(pkgDir, entry));

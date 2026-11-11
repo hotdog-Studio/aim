@@ -169,7 +169,16 @@ const RESOLVERS = new Map<string, Resolver>([
   ['card_path', (c) => cardPathSegments(c.cardPath).map((segment) => (segment === '..' ? '_' : segment)).join('/')],
 ]);
 
-const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+/** `text` without the dashes at either end (a loop: a `/^-+|-+$/` replace is super-linear on a long run of dashes). */
+function trimDashes(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === '-') start++;
+  while (end > start && text[end - 1] === '-') end--;
+  return text.slice(start, end);
+}
+
+const slug = (s: string): string => trimDashes(s.toLowerCase().replace(/[^a-z0-9]+/g, '-'));
 
 function applyFilter(value: string, filter: string, arg: string | undefined): string | undefined {
   switch (filter) {

@@ -30,7 +30,8 @@ function storeSettings(db: Db, sources: object[]): void {
 /** Sets columns of a volume row. */
 function setVolume(db: Db, id: string, columns: Record<string, string | number>): void {
   const names = Object.keys(columns);
-  db.sqlite.prepare(`update volumes set ${names.map((n) => `${n} = ?`).join(', ')} where id = ?`).run(...names.map((n) => columns[n]), id);
+  const assignments = names.map((n) => n + ' = ?').join(', ');
+  db.sqlite.prepare(`update volumes set ${assignments} where id = ?`).run(...names.map((n) => columns[n]), id);
 }
 
 /** A volume with a job, an index row, a per-exporter row and a notification, all under `id`. */

@@ -678,7 +678,8 @@ describe('fsdirs', () => {
     expect(allowedRoots({})).toEqual(['/import']);
     expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' ' })).toEqual(['/import']);
     const roots = ['/import', '/backup'];
-    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ` ${roots.join(`${path.delimiter} `)}${path.delimiter}` })).toEqual(roots);
+    const listed = roots.join(path.delimiter + ' ');
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ` ${listed}${path.delimiter}` })).toEqual(roots);
   });
 
   it('listDirs refuses a path that climbs out of a root or only shares its prefix', async () => {

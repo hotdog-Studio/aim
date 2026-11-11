@@ -4,7 +4,8 @@ import { ApiError, api, apiRaw, csrfToken, errorMessages, sessionExpired } from 
 const fetchMock = vi.fn();
 
 function reply(status: number, body?: unknown, statusText = ''): Response {
-  const text = body === undefined ? null : typeof body === 'string' ? body : JSON.stringify(body);
+  let text: string | null = null;
+  if (body !== undefined) text = typeof body === 'string' ? body : JSON.stringify(body);
   return new Response(text, { status, statusText });
 }
 

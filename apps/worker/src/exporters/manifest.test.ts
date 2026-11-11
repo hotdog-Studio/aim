@@ -269,7 +269,7 @@ describe('the manifest exporter: the name', () => {
     const entries = await readdir(root, { recursive: true });
     const nested = ['_', 'DSC00001.JPG', '_', '_', 'TEST.json'];
     const expected = nested.map((_, i) => path.join(...nested.slice(0, i + 1)));
-    expect(entries.sort()).toEqual(expected.sort());
+    expect(entries.toSorted()).toEqual(expected.toSorted());
   });
 
   it('creates the folders a name with a slash needs', async () => {
