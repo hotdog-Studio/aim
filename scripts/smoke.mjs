@@ -21,6 +21,9 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
+import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
+import { themeScriptProblem } from './theme-script.mjs';
 
 const { AbortSignal, fetch } = globalThis;
 const execFileAsync = promisify(execFile);
@@ -197,6 +200,19 @@ async function setUp() {
   ok(`setup: user "${USER.username}" created`);
 }
 
+/**
+ * The built page carries the theme script where it must (SW-B-08): the signed-out /login page, as the image
+ * serves it, holds layout.tsx's HEAD_SCRIPT inline in <body> ahead of the skip link, so a stored Light or
+ * Dark is on <html> before anything paints. Nothing else checks the shipped markup.
+ */
+async function checkThemeScript() {
+  const res = await request('GET', '/login');
+  check(res.status === 200 && res.type.startsWith('text/html'), 'GET /login did not answer 200 HTML');
+  const problem = themeScriptProblem(res.text, HEAD_SCRIPT);
+  check(problem === undefined, `/login: ${problem}`);
+  ok('theme: /login ships the theme script inline in <body>, before the skip link');
+}
+
 async function logIn() {
   const res = await request('POST', '/api/auth/login', USER);
   check(res.status === 200, 'login did not answer 200');
@@ -256,7 +272,7 @@ async function waitForJob() {
 }
 
 async function checkFolder() {
-  const names = (await readdir(DATED_FOLDER)).sort((a, b) => a.localeCompare(b));
+  const names = (await readdir(DATED_FOLDER)).sort(byCodePoint);
   check(names.join() === EXPECTED_FILES.join(), `${DATED_FOLDER} holds ${names.join(', ') || 'nothing'}`);
   ok(`files: e2e/import/2026/2026-10-23 holds exactly ${names.join(', ')}`);
 }
@@ -373,6 +389,7 @@ try {
   await checkTools();
   await waitForHealth();
   await setUp();
+  await checkThemeScript();
   await logIn();
   await enableImport(await readSettings());
   await plugCard();
