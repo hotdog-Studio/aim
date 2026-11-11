@@ -176,26 +176,67 @@ describe('<ThumbStrip>', () => {
     cy.get('a[href^="#file-"]').should('have.length', 120);
   });
 
-  it('keeps the focus on "Load more" after a failed keyboard load, once the button works again', () => {
+  it('refreshes the strip when more thumbnails are ready, though the first 60 tiles are the same files (R132)', () => {
     silenceObserver();
-    cy.intercept(STRIP, { statusCode: 502, body: { error: 'Import service restarting' } }).as('down');
+    stripPages(150);
+    function Refreshing() {
+      const [ready, setReady] = useState(0);
+      return (
+        <>
+          <button onClick={() => setReady(ready + 1)}>A thumbnail is ready</button>
+          <ThumbStrip jobId={7} files={photos(60)} total={150} ready={ready} />
+        </>
+      );
+    }
+    cy.mount(<Refreshing />);
+    cy.contains('button', 'Load more').click();
+    cy.get('a[href^="#file-"]').should('have.length', 120);
+    cy.contains('button', 'A thumbnail is ready').click();
+    cy.get('a[href^="#file-"]').should('have.length', 60); // what it held is replaced by the page's first 60
+    cy.contains('button', 'Load more (90 more)').should('be.visible');
+  });
+
+  /** A browser drops the focus from a button that gets disabled: do the same while the load is in flight. */
+  const blurWhileLoading = () => {
+    cy.get('button[aria-busy=true]').should('be.disabled');
+    cy.document().then((doc) => (doc.activeElement as HTMLElement).blur());
+    cy.focused().should('not.exist');
+  };
+
+  it('gives the focus back to "Load more" once a failed keyboard load has settled and the button works again', () => {
+    silenceObserver();
+    cy.intercept(STRIP, { delay: 300, statusCode: 502, body: { error: 'Import service restarting' } }).as('down');
     cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={90} />);
     cy.contains('button', 'Load more').focus();
     cy.pressKey('Enter');
+    blurWhileLoading();
     cy.wait('@down');
     cy.get('[role=alert]').should('be.visible');
-    cy.focused().should('have.text', 'Load more (30 more)');
+    cy.contains('button', 'Load more (30 more)').should('not.be.disabled').and('have.focus');
   });
 
   it('puts the focus on the last tile when a keyboard load adds nothing and ends the strip', () => {
     silenceObserver();
-    cy.intercept(STRIP, { items: photos(2, 59), total: 62 }).as('strip'); // both already held
+    cy.intercept(STRIP, { delay: 300, body: { items: photos(2, 59), total: 62 } }).as('strip'); // both already held
     cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={62} />);
     cy.contains('button', 'Load more').focus();
     cy.pressKey('Enter');
+    blurWhileLoading();
     cy.wait('@strip');
     cy.contains('button', 'Load more').should('not.exist');
-    cy.focused().should('have.attr', 'href', '#file-60');
+    tile(60).should('have.focus');
+  });
+
+  it('gives the focus back to "Load more" when a keyboard load adds nothing but the strip goes on', () => {
+    silenceObserver();
+    // A full page of tiles already held: not the end, so the button stays.
+    cy.intercept(STRIP, { delay: 300, body: { items: photos(60), total: 200 } }).as('strip');
+    cy.mount(<ThumbStrip jobId={7} files={photos(60)} total={200} />);
+    cy.contains('button', 'Load more').focus();
+    cy.pressKey('Enter');
+    blurWhileLoading();
+    cy.wait('@strip');
+    cy.contains('button', 'Load more (140 more)').should('not.be.disabled').and('have.focus');
   });
 
   it('keeps a tile once when a page repeats one (a job still adding rows)', () => {

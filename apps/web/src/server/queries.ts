@@ -704,6 +704,18 @@ export function thumbStripFiles(
   }));
 }
 
+/**
+ * How many of the job's own rows have a thumbnail made: with the strip's total it tells the page that
+ * the strip changed. A skipped row shows an earlier job's thumbnail, which is already made, so only a
+ * row's own `thumb` can change after the page was read.
+ */
+export function thumbStripReady(db: Db, jobId: number): number {
+  const row = db.sqlite
+    .prepare("SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IS NOT 'ignored' AND thumb = 1")
+    .get(jobId) as { n: number };
+  return row.n;
+}
+
 /** How many files the job's thumbnail strip holds in all: every one but the ignored ones. */
 export function thumbStripTotal(db: Db, jobId: number): number {
   const row = db.sqlite

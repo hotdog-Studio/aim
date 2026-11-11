@@ -26,6 +26,7 @@ import {
   recentJobs,
   thumbSource,
   thumbStripFiles,
+  thumbStripReady,
   thumbStripTotal,
 } from './queries.ts';
 import type { DestinationFolder, JobFileItem } from './queries.ts';
@@ -646,9 +647,27 @@ describe('thumbStripFiles', () => {
     // The page function guards its own numbers: a NaN, negative or oversized one means the defaults, never a failed statement.
     expect(thumbStripFiles(db, 8, { after: Number.NaN, limit: Number.NaN })).toHaveLength(60);
     expect(thumbStripFiles(db, 8, { after: -5, limit: 0 })).toHaveLength(60);
-    expect(thumbStripFiles(db, 8, { limit: 100_000 })).toHaveLength(135);
     expect(thumbStripTotal(db, 6)).toBe(5);
     expect(thumbStripTotal(db, 99)).toBe(0);
+  });
+
+  it('caps a page at 200 tiles, however many are asked for (R170)', () => {
+    db.insert(jobs).values({ id: 9, volume_id: 'v1', status: 'success', started_at: '2026-10-08T10:00:00Z' }).run();
+    db.insert(jobFiles)
+      .values(Array.from({ length: 250 }, (_, i) => ({ id: 2000 + i, job_id: 9, relpath: `DCIM/IMG_${i}.JPG`, size: i, mtime: i, status: 'imported' })))
+      .run();
+    expect(thumbStripFiles(db, 9, { limit: 100_000 })).toHaveLength(200);
+    expect(thumbStripFiles(db, 9, { limit: 200 })).toHaveLength(200);
+    expect(thumbStripFiles(db, 9, { limit: 201 })).toHaveLength(200);
+    expect(thumbStripFiles(db, 9, { limit: 120 })).toHaveLength(120);
+  });
+
+  it('counts the job’s own rows with a thumbnail made, ignored rows left out: the strip refreshes when it changes (R170, R132)', () => {
+    // Job 6 has one thumbnail of its own (row 60); its skipped rows take theirs from job 5 and never change.
+    expect(thumbStripReady(db, 6)).toBe(1);
+    db.sqlite.prepare('UPDATE job_files SET thumb = 1 WHERE id IN (63, 64)').run(); // 63 is ignored: not counted
+    expect(thumbStripReady(db, 6)).toBe(2);
+    expect(thumbStripReady(db, 99)).toBe(0);
   });
 
   it('flags a thumbnail by the file’s own row, or for one skipped as already imported by the importing job’s matching row', () => {

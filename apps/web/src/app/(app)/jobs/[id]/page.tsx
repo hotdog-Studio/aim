@@ -21,6 +21,7 @@ import {
   jobFileCounts,
   parseRowId,
   thumbStripFiles,
+  thumbStripReady,
   thumbStripTotal,
 } from '../../../../server/queries.ts';
 import { requireSessionRSC } from '../../../../server/session-rsc.ts';
@@ -95,6 +96,7 @@ export default async function JobPage({ params }: JobRoute) {
         jobId={job.id}
         files={thumbStripFiles(db, job.id, { limit: STRIP_PAGE_SIZE })}
         total={thumbStripTotal(db, job.id)}
+        ready={thumbStripReady(db, job.id)}
       />
       <SettingsUsed snapshot={job.snapshot} />
       <FilesTab

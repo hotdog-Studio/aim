@@ -78,7 +78,8 @@ export function ThumbStrip({
   jobId,
   files,
   total: initialTotal,
-}: Readonly<{ jobId: number; files: StripFile[]; total: number }>): ReactElement | null {
+  ready = 0,
+}: Readonly<{ jobId: number; files: StripFile[]; total: number; ready?: number }>): ReactElement | null {
   const [tiles, setTiles] = useState(files);
   const [total, setTotal] = useState(initialTotal);
   const [finished, setFinished] = useState(false);
@@ -94,9 +95,11 @@ export function ThumbStrip({
   const button = useRef<HTMLButtonElement>(null);
 
   // The page refreshes in place when its job ends (R132) and Next keeps this state across it, so
-  // what the server now sends replaces what is held, loaded pages included; the same files again
-  // (any other re-render) change nothing.
-  const signature = `${initialTotal}|${files.map((f) => `${f.rowid}${f.thumb ? 't' : ''}`).join(',')}`;
+  // what the server now sends replaces what is held, loaded pages included: other first tiles, a
+  // new total, or another count of thumbnails made (`ready`, which covers the rows of later pages
+  // too). The same data again (any other re-render) changes nothing.
+  const firstTiles = files.map((f) => (f.thumb ? `${f.rowid}t` : String(f.rowid))).join(',');
+  const signature = [initialTotal, ready, firstTiles].join('|');
   const [seen, setSeen] = useState(signature);
   if (seen !== signature) {
     setSeen(signature);
