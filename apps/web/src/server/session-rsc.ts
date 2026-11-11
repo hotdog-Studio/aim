@@ -19,7 +19,7 @@ export async function requireSessionRSC(): Promise<SessionInfo> {
   await bootstrap();
   if (authDisabled()) return anonymousSession();
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  const session = token ? await getSessionByToken(token, new Date(), { slide: false }) : null;
+  const session = token ? getSessionByToken(token, new Date(), { slide: false }) : null;
   if (session) return session;
   return redirect((await setupAvailable()) ? '/setup' : '/login');
 }

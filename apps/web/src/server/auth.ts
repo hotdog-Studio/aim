@@ -116,11 +116,11 @@ function liveSessionRow(db: Db, tokenHash: string, now: Date) {
 }
 
 /** Looks the session up by its raw token; deletes it when expired, slides its expiry when stale. */
-export async function getSessionByToken(
+export function getSessionByToken(
   token: string,
   now: Date = new Date(),
   opts: { slide?: boolean } = {},
-): Promise<SessionInfo | null> {
+): SessionInfo | null {
   const slide = opts.slide ?? true;
   const db = getDb();
   const tokenHash = hashToken(token);
@@ -154,10 +154,10 @@ function cookieValue(header: string | null, name: string): string | undefined {
   return undefined;
 }
 
-export async function getSession(req: Request, now?: Date): Promise<SessionInfo | null> {
+export function getSession(req: Request, now?: Date): SessionInfo | null {
   const token = cookieValue(req.headers.get('cookie'), SESSION_COOKIE);
   if (!token) return null;
-  const info = await getSessionByToken(token, now);
+  const info = getSessionByToken(token, now);
   if (info?.slid) info.refreshCookie = sessionCookie(token, info.expiresAt, isSecureRequest(req));
   return info;
 }
@@ -191,17 +191,29 @@ function requireLoginOffOrigin(req: Request): void {
   }
 }
 
-export async function requireSession(req: Request): Promise<SessionInfo> {
+function resolveSession(req: Request): SessionInfo {
   let session: SessionInfo | null;
   if (authDisabled()) {
     requireLoginOffOrigin(req);
     session = anonymousSession();
   } else {
-    session = await getSession(req);
+    session = getSession(req);
   }
   if (!session) throw new HttpError(401, 'Unauthorized');
   resolved.set(req, session);
   return session;
+}
+
+/**
+ * The session of a request, or a rejected promise (401, or the login-off origin refusal). The lookup itself is synchronous (SQLite);
+ * the promise is the contract the route handlers `await`, and a refusal stays a rejection, never a synchronous throw.
+ */
+export function requireSession(req: Request): Promise<SessionInfo> {
+  try {
+    return Promise.resolve(resolveSession(req));
+  } catch (err) {
+    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+  }
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

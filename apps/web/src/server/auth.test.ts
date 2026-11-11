@@ -149,7 +149,7 @@ describe('the session sweep at login', () => {
     const ending = await createSession(db, uid, { remember: false, now: T0 });
     await createSession(db, uid, { remember: false, now: at(SESSION_SHORT_MS) });
     expect(hashes()).not.toContain(hashToken(ending.token));
-    expect(await getSessionByToken(ending.token, at(SESSION_SHORT_MS))).toBeNull();
+    expect(getSessionByToken(ending.token, at(SESSION_SHORT_MS))).toBeNull();
   });
 });
 
@@ -157,7 +157,7 @@ describe('getSession', () => {
   it('returns the user, csrf, hash and expiry for a live session', async () => {
     const uid = addUser('alice');
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSession(withCookie(s.token), at(MIN));
+    const info = getSession(withCookie(s.token), at(MIN));
     expect(info).toEqual({
       user: { id: uid, username: 'alice' },
       csrf: s.csrf,
@@ -167,20 +167,20 @@ describe('getSession', () => {
     });
   });
 
-  it('is null without a cookie, with other cookies, or with an unknown token', async () => {
-    expect(await getSession(new Request('http://localhost/'), T0)).toBeNull();
+  it('is null without a cookie, with other cookies, or with an unknown token', () => {
+    expect(getSession(new Request('http://localhost/'), T0)).toBeNull();
     expect(
-      await getSession(new Request('http://localhost/', { headers: { cookie: 'other=1' } }), T0),
+      getSession(new Request('http://localhost/', { headers: { cookie: 'other=1' } }), T0),
     ).toBeNull();
-    expect(await getSession(withCookie('nope'), T0)).toBeNull();
-    expect(await getSessionByToken('nope', T0)).toBeNull();
+    expect(getSession(withCookie('nope'), T0)).toBeNull();
+    expect(getSessionByToken('nope', T0)).toBeNull();
   });
 
   it('treats an unparsable expires_at as expired and deletes the row', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
     db.update(sessions).set({ expires_at: 'garbage' }).run();
-    expect(await getSession(withCookie(s.token), at(MIN))).toBeNull();
+    expect(getSession(withCookie(s.token), at(MIN))).toBeNull();
     expect(db.select().from(sessions).all()).toHaveLength(0);
   });
 
@@ -190,41 +190,41 @@ describe('getSession', () => {
     const req = new Request('http://localhost/', {
       headers: { cookie: `a=1; ${SESSION_COOKIE}=${s.token}; b=2` },
     });
-    expect((await getSession(req, at(MIN)))?.user.id).toBe(uid);
+    expect(getSession(req, at(MIN))?.user.id).toBe(uid);
   });
 
   it('deletes an expired row and returns null', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    expect(await getSession(withCookie(s.token), at(SESSION_SHORT_MS))).toBeNull();
+    expect(getSession(withCookie(s.token), at(SESSION_SHORT_MS))).toBeNull();
     expect(db.select().from(sessions).all()).toHaveLength(0);
   });
 
   it('does not slide within 5 minutes of the last slide', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSession(withCookie(s.token), at(5 * MIN));
+    const info = getSession(withCookie(s.token), at(5 * MIN));
     expect(info?.expiresAt).toBe(s.expiresAt);
   });
 
   it('slides by the short lifetime after more than 5 minutes', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSession(withCookie(s.token), at(10 * MIN));
+    const info = getSession(withCookie(s.token), at(10 * MIN));
     expect(info?.expiresAt).toBe(at(10 * MIN + SESSION_SHORT_MS).toISOString());
     const row = db.select().from(sessions).get();
     expect(row?.expires_at).toBe(info?.expiresAt);
     // measured from the new slide, so a hit 3 min later does not slide again
-    const again = await getSession(withCookie(s.token), at(13 * MIN));
+    const again = getSession(withCookie(s.token), at(13 * MIN));
     expect(again?.expiresAt).toBe(info?.expiresAt);
   });
 
   it('slides a remembered session by 30 days, even after an earlier slide', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: true, now: T0 });
-    const first = await getSession(withCookie(s.token), at(10 * MIN));
+    const first = getSession(withCookie(s.token), at(10 * MIN));
     expect(first?.expiresAt).toBe(at(10 * MIN + SESSION_LONG_MS).toISOString());
-    const second = await getSession(withCookie(s.token), at(20 * MIN));
+    const second = getSession(withCookie(s.token), at(20 * MIN));
     expect(second?.expiresAt).toBe(at(20 * MIN + SESSION_LONG_MS).toISOString());
   });
 });
@@ -233,20 +233,20 @@ describe('sliding cookie refresh', () => {
   it('a slid lookup returns slid and a refreshCookie with the new Expires, Secure only over https', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSession(withCookie(s.token), at(10 * MIN));
+    const info = getSession(withCookie(s.token), at(10 * MIN));
     expect(info?.slid).toBe(true);
     expect(info?.refreshCookie).toBe(sessionCookie(s.token, info!.expiresAt, false));
     expect(info?.refreshCookie).toContain(`Expires=${new Date(info!.expiresAt).toUTCString()}`);
     expect(info?.refreshCookie).not.toContain('Secure');
 
-    const secure = await getSession(withCookie(s.token, {}, 'https://localhost/api/x'), at(20 * MIN));
+    const secure = getSession(withCookie(s.token, {}, 'https://localhost/api/x'), at(20 * MIN));
     expect(secure?.refreshCookie).toMatch(/; Secure$/);
   });
 
   it('a lookup within 5 minutes does not slide and has no refreshCookie', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSession(withCookie(s.token), at(2 * MIN));
+    const info = getSession(withCookie(s.token), at(2 * MIN));
     expect(info?.slid).toBe(false);
     expect(info?.refreshCookie).toBeUndefined();
   });
@@ -254,7 +254,7 @@ describe('sliding cookie refresh', () => {
   it('getSessionByToken reports slid but sets no cookie itself', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    const info = await getSessionByToken(s.token, at(10 * MIN));
+    const info = getSessionByToken(s.token, at(10 * MIN));
     expect(info?.slid).toBe(true);
     expect(info?.refreshCookie).toBeUndefined();
   });
@@ -263,7 +263,7 @@ describe('sliding cookie refresh', () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
     const before = db.select().from(sessions).get()!.expires_at;
-    const info = await getSessionByToken(s.token, at(10 * MIN), { slide: false });
+    const info = getSessionByToken(s.token, at(10 * MIN), { slide: false });
     expect(info?.slid).toBe(false);
     expect(db.select().from(sessions).get()!.expires_at).toBe(before);
   });
@@ -271,7 +271,7 @@ describe('sliding cookie refresh', () => {
   it('getSessionByToken with slide:false still deletes an expired session', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false, now: T0 });
-    expect(await getSessionByToken(s.token, at(SESSION_SHORT_MS + MIN), { slide: false })).toBeNull();
+    expect(getSessionByToken(s.token, at(SESSION_SHORT_MS + MIN), { slide: false })).toBeNull();
     expect(db.select().from(sessions).all()).toHaveLength(0);
   });
 
@@ -532,7 +532,7 @@ describe('ensureEnvUser and userCount', () => {
     expect(second.id).toBe(first.id);
     expect(await verifyPassword(second.password_hash, 'second-pass')).toBe(true);
     expect(await verifyPassword(second.password_hash, 'first-pass')).toBe(false);
-    expect((await getSessionByToken(s.token))?.user.id).toBe(first.id);
+    expect(getSessionByToken(s.token)?.user.id).toBe(first.id);
   });
 
   it('refuses a password under 8 characters: warns without the value, creates and overwrites nothing', async () => {
