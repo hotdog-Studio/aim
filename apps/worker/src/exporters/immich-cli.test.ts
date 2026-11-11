@@ -510,6 +510,8 @@ describe('a cancel (D8, C3-03)', () => {
     expect(results.map((r) => r.file)).toEqual(files.slice(0, 100));
     expect(new Set(results.map((r) => r.status))).toEqual(new Set(['failed']));
     expect(new Set(results.map((r) => r.error))).toEqual(new Set(['Cancelled']));
+    // The cancel is marked on the result, so the importer need not read the text (SW-A-06).
+    expect(results.every((r) => r.aborted === true)).toBe(true);
     expect(ctx.progressCalls).toEqual([]);
   });
 
@@ -797,6 +799,7 @@ describe('a file whose mtime is no usable date (R150)', () => {
 
       expect(calls).toEqual([]);
       expect(outcomes(results)).toEqual([[undated.relpath, 'failed', 'Cancelled']]);
+      expect(results[0]).toMatchObject({ aborted: true });
       expect(existsSync(rowOf(undated))).toBe(false);
     });
   });

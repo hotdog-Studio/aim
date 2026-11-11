@@ -626,6 +626,45 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
     expect(dedupeOf(worker, 'fake-cancel')).toHaveLength(1);
   });
 
+  describe('the first result after a cancel (SW-A-06)', () => {
+    /** An exporter that cancels its job after its first file, then reports its second as `late`. */
+    const cancelsThenReports = (typeId: string, late: Omit<FileResult, 'file'>): void => {
+      worker.plugins.register({
+        pluginKind: 'exporter',
+        typeId,
+        displayName: typeId,
+        config: z.object({}),
+        create: () => ({
+          validate: async () => [],
+          export: async function* (files: MediaFile[], ctx: ExportContext) {
+            yield { file: files[0]!, status: 'done' as const, location: 'kept-1' };
+            await worker.queue.cancel(ctx.jobId);
+            yield { file: files[1]!, ...late };
+          },
+        }),
+      });
+    };
+
+    it('an aborted result is the cancel itself: it is not recorded, so the file ends cancelled, whatever its text', async () => {
+      cancelsThenReports('cancels-marked', { status: 'failed', error: 'Cancelled', aborted: true });
+      await configure(worker, [{ id: 'mid', type: 'cancels-marked', name: 'Mid', order: 0, config: {} }]);
+      const job = await importCard(worker, 'fake-cancel');
+      expect(job).toMatchObject({ status: 'cancelled' });
+      expect(resultsOf(worker, job.id).map((r) => [r.status, r.error])).toEqual([['done', null]]);
+    });
+
+    it('a failure without the mark is recorded even when its text says "aborted"', async () => {
+      cancelsThenReports('cancels-unmarked', { status: 'failed', error: 'the destination aborted the transfer' });
+      await configure(worker, [{ id: 'mid', type: 'cancels-unmarked', name: 'Mid', order: 0, config: {} }]);
+      const job = await importCard(worker, 'fake-cancel');
+      expect(job).toMatchObject({ status: 'cancelled' });
+      expect(resultsOf(worker, job.id).map((r) => [r.status, r.error])).toEqual([
+        ['done', null],
+        ['failed', 'the destination aborted the transfer'],
+      ]);
+    });
+  });
+
   it('fails the job with "Device removed" when the card is pulled mid-copy', async () => {
     const card = path.join(worker.fakeDir, 'removed');
     worker.plugins.register(

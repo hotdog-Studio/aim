@@ -201,6 +201,8 @@ async function testRclone(cfg: RcloneConfig): Promise<TestResult> {
 }
 
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
+/** The job's cancel ended this file: the importer leaves it unreported (`FileResult.aborted`). */
+const cancelled = (file: MediaFile): FileResult => ({ ...failure(file, CANCELLED), aborted: true });
 
 /** Why a sidecar was not copied, in words that need no rc wrapper. */
 class SidecarProblem extends Error {}
@@ -343,7 +345,7 @@ class RcloneExport {
 
   /** Never throws: a layout or rc error becomes a `failed` result. */
   private async exportFile(file: MediaFile): Promise<FileResult> {
-    if (this.isStopped()) return failure(file, CANCELLED);
+    if (this.isStopped()) return cancelled(file);
     let remote: string;
     try {
       remote = destFor(this.cfg, file, this.ctx).dstRemote;
@@ -369,7 +371,7 @@ class RcloneExport {
       return { file, status: 'skipped', location, verified: false, ...sidecars };
     }
     // A cancel that landed during the stat starts no copy.
-    if (this.isStopped()) return failure(file, CANCELLED);
+    if (this.isStopped()) return cancelled(file);
     const result = await this.copy(file, target.remote, location);
     if (result.status !== 'done') return result;
     // The clip landed but is incomplete without its essential files: failed for this instance, and a retry copies them (R520).
@@ -556,7 +558,7 @@ class RcloneExport {
     const job: InFlight = { file, reported: 0 };
     this.jobs.set(id, job);
     const status = await this.waitJob(id, 0).finally(() => this.jobs.delete(id));
-    if (!status.success) return failure(file, status.error || COPY_FAILED);
+    if (!status.success) return status.error === CANCELLED ? cancelled(file) : failure(file, status.error || COPY_FAILED);
     this.report(job, file.size);
     return { file, status: 'done', location, verified: this.verified };
   }

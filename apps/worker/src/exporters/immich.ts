@@ -377,6 +377,9 @@ export async function inAlbumQueue<T>(key: string, step: () => Promise<T>): Prom
 const callFailure = (err: unknown): CallFailure => ({ error: describeError(err), refused: isUnauthorized(err) });
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
 const CANCELLED = 'Cancelled';
+/** The job's cancel ended this file: the importer leaves it unreported (`FileResult.aborted`). */
+const cancelled = (file: MediaFile): FileResult => ({ file, status: 'failed', error: CANCELLED, aborted: true });
+const isAbortError = (err: unknown): boolean => (err as { name?: unknown } | null)?.name === 'AbortError';
 
 /**
  * One `export()` call: card reads for SHA-1 and uploads share one concurrency limit, and the
@@ -496,7 +499,7 @@ class ImmichExport {
   /** `file.sha1`, read from the card when no earlier exporter left it; a failed read is a card read error. */
   private async hash(file: MediaFile): Promise<Hashed | FileResult> {
     if (file.sha1 !== undefined) return { file, sha1: file.sha1 };
-    if (this.stopped()) return failure(file, CANCELLED);
+    if (this.stopped()) return cancelled(file);
     try {
       const hashes = await hashFile(file.path, { sha1: true, signal: this.abort.signal });
       const sha1 = hashes.sha1!;
@@ -539,7 +542,7 @@ class ImmichExport {
   }
 
   private async upload({ file, sha1 }: Hashed): Promise<FileResult> {
-    if (this.stopped()) return failure(file, CANCELLED);
+    if (this.stopped()) return cancelled(file);
     const { body, signal, readError, release } = uploadBody(file);
     const opts = { ...this.opts, signal: AbortSignal.any([this.abort.signal, signal]) };
     const sidecarData = await this.sidecarOf(file);
@@ -553,7 +556,9 @@ class ImmichExport {
     // A failed read decides, whatever the server made of the body sent up to it.
     const failedRead = readError();
     if (failedRead !== undefined) return failure(file, readFailure(file, failedRead));
-    if ('err' in sent) return failure(file, describeError(sent.err));
+    if ('err' in sent) {
+      return this.stopped() && isAbortError(sent.err) ? { ...failure(file, describeError(sent.err)), aborted: true } : failure(file, describeError(sent.err));
+    }
     this.ctx.progress(file.size, file.relpath);
     return this.landed(file, sent.res.id, sent.res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');
   }

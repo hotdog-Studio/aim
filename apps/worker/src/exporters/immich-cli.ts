@@ -94,7 +94,7 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
   return timedOut ? `${IMMICH} ${sub} timed out after ${timeoutMs}ms` : `${IMMICH} ${sub} failed`;
 }
 
-type Ran = { ok: true; stdout: string } | { ok: false; error: string };
+type Ran = { ok: true; stdout: string } | { ok: false; error: string; aborted?: true };
 
 /**
  * Runs `immich <args>` (`timeoutMs` 0: no limit); its stdout when it exits 0, else why it failed. The job's cancel (`signal`) ends the
@@ -106,7 +106,7 @@ async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: A
   try {
     r = await run(IMMICH, args, { env, timeoutMs, allowNonZero: true, signal });
   } catch (err) {
-    return { ok: false, error: thrownFailure(sub, err, timeoutMs) };
+    return { ok: false, error: thrownFailure(sub, err, timeoutMs), ...(err instanceof SysError && err.kind === 'aborted' ? { aborted: true as const } : {}) };
   }
   if (r.code === 0) return { ok: true, stdout: r.stdout };
   return { ok: false, error: cliFailure(r.stderr, r.stdout) ?? `${IMMICH} ${sub} exited with code ${r.code}` };
@@ -154,6 +154,8 @@ function byAlbum(template: string, files: MediaFile[], ctx: ExportContext): Map<
 }
 
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
+/** The job's cancel ended this file: the importer leaves it unreported (`FileResult.aborted`). */
+const cancelled = (file: MediaFile): FileResult => ({ ...failure(file, CANCELLED), aborted: true });
 
 /** Resolved path → asset id, undefined where the entry gave none. */
 const byPath = (assets: CliResult['newAssets']): Map<string, string | undefined> =>
@@ -207,7 +209,7 @@ function landing(result: CliResult, log: string[]): Outcome {
 async function chunkOutcome(args: string[], env: CliEnv, signal?: AbortSignal): Promise<Outcome> {
   // No time limit (D8): a cancel is how a running chunk ends.
   const ran = await runCli(args, env, 0, signal);
-  if (!ran.ok) return (file) => failure(file, ran.error);
+  if (!ran.ok) return (file) => (ran.aborted === true ? cancelled(file) : failure(file, ran.error));
   const lines = rawLines(ran.stdout);
   const found = findJson(lines, CliResultSchema);
   if (found === undefined) return (file) => failure(file, NO_JSON);
@@ -254,7 +256,7 @@ async function uploadFrom(file: MediaFile, at: number, ctx: ExportContext): Prom
     await mkdir(path.dirname(copy), { recursive: true });
     await hashingCopy(file.path, copy, { mtime: instantOf(ctx.tokenContext(file).imported, ctx.tz), signal: ctx.signal });
   } catch (err) {
-    if (ctx.signal?.aborted === true) return failure(file, CANCELLED);
+    if (ctx.signal?.aborted === true) return cancelled(file);
     return failure(file, (isSourceError(err) ? READ_ERROR_PREFIX : '') + messageOf(err));
   }
   return { file, from: copy };

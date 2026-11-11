@@ -497,8 +497,8 @@ function recordResult(
   r: FileResult,
   local: boolean,
 ): void {
-  // An abort reported after the cancel is the cancel's doing: the file stays unreported, so it ends cancelled.
-  if (st.token.cancelled && r.status === 'failed' && /abort/i.test(r.error ?? '')) return;
+  // An abort the exporter marked, reported after the cancel, is the cancel's doing: the file stays unreported, so it ends cancelled.
+  if (st.token.cancelled && r.status === 'failed' && r.aborted === true) return;
   const { p, file } = item;
   const row = resultRow(st, item, instance.id, r);
   st.deps.db.insert(exportResults).values(row).run();

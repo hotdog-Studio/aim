@@ -36,8 +36,11 @@ export interface MediaFile { path: string; sourcePath?: string; relpath: string;
  * after-import step takes a sidecar from a drop folder only when every enabled instance that keeps bytes, takes the clip's kind AND is capable
  * of placing that sidecar under its config (`ExporterType.placesSidecar`, D47) listed it; an instance that cannot place it is not counted. An
  * exporter that copies no sidecar leaves the field out.
+ *
+ * `aborted` (SW-A-06): set on a `failed` result that is the job's cancel ending the file, not the destination's verdict. The importer drops
+ * such a result once the job is cancelled, so the file stays unreported and ends cancelled; a `failed` result without it is recorded.
  */
-export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[] }
+export interface FileResult { file: MediaFile; status: 'done' | 'skipped' | 'failed'; location?: string; verified?: boolean; error?: string; sidecars?: readonly string[]; aborted?: true }
 /**
  * A `failed` result whose `error` starts with this was caused by reading the source (the card),
  * not by the destination: the importer records the file as `failed` / `read_error`.
