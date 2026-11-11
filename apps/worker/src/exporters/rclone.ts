@@ -79,6 +79,12 @@ const CANCELLED = 'Cancelled';
 /** Why a sidecar name was not written: another import running now holds it (R791). */
 const HELD_ELSEWHERE = 'is held by another import running now';
 const COPY_FAILED = 'rclone copy failed';
+/**
+ * How long the after-import step waits for the rc job that copies one sidecar before it stops the job and leaves the sidecar unplaced (N-7). A sidecar is
+ * a few kilobytes, so this is the bound rcd gives any other call (`CALL_TIMEOUT_MS`, above rclone's own connect timeout): a remote that has not finished by
+ * then is not going to, and the job's end must not wait for it.
+ */
+export const SIDECAR_COPY_TIMEOUT_MS = 120_000;
 const PATH_MISSING = 'Path does not exist yet';
 /** `job/status` is polled at once, then after 50, 100, 200 and 400 ms, then every 500 ms. */
 const FIRST_POLL_MS = 50;
@@ -651,9 +657,12 @@ export class RcloneExport {
 async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesideRequest): Promise<SidecarPlacement> {
   const rcd = installedRcd();
   if (rcd === undefined) throw new SidecarProblem(NO_RCD);
+  // The bound is a cancel of our own: `waitJob` sees it on its next poll and stops the rc job, as it does for the job's cancel.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), SIDECAR_COPY_TIMEOUT_MS);
   const ctx = {
     log: request.log,
-    cancelled: () => request.signal?.aborted === true,
+    cancelled: () => request.signal?.aborted === true || deadline.signal.aborted,
     signal: request.signal,
     progress: () => undefined,
     tokenContext: () => {
@@ -664,8 +673,10 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
   try {
     return await run.placeBeside(request);
   } catch (err) {
+    if (deadline.signal.aborted && request.signal?.aborted !== true) throw new SidecarProblem(`rclone did not finish within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s; the copy was stopped`);
     throw err instanceof SidecarProblem ? err : new SidecarProblem(rcError(err));
   } finally {
+    clearTimeout(timer);
     await run.finish();
   }
 }

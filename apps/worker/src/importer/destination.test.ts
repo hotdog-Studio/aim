@@ -41,7 +41,9 @@ describe('the rclone identity keeps its path as written (R891)', () => {
     expect(identity('rclone', { remote: 'r', path: 'a/b/' })).toBe('r:a/b');
     expect(identity('rclone', { remote: 'r', path: 'a/b' })).toBe('r:a/b');
     expect(identity('rclone', { remote: 'r', path: 'a//b' })).not.toBe(identity('rclone', { remote: 'r', path: 'a/b' }));
-    expect(identity('rclone', { remote: 'r', path: '/' })).toBe('r:');
+    expect(identity('rclone', { remote: 'r', path: '/' })).toBe('r:/');
+    expect(identity('rclone', { remote: 'r', path: '//' })).toBe('r:/');
+    expect(identity('rclone', { remote: 'r', path: '/' })).not.toBe(identity('rclone', { remote: 'r', path: '' }));
     expect(identity('rclone', { remote: 'r', path: '' })).toBe('r:');
   });
 });

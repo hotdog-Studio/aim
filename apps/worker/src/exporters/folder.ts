@@ -444,11 +444,17 @@ async function firstFreeSidecarName(to: string, size: number, how: SidecarHow, n
  * Places one card sidecar beside the copy of a clip an earlier job recorded (`ExporterType.placeSidecarBeside`, D52, R908, R909): in the folder the layout
  * gives that sidecar for that clip (`sidecarFolderSegments`, the card's own folder under `{card_path}`), under the name the in-job placement gives it, by the
  * in-job copy (`copySidecarFrom`: exclusive, so a name that is taken is refused and nothing is overwritten; read back and hashed). The name is claimed
- * for the job first (R791), and the claim stays with the job. Rejects when it cannot place it.
+ * for the job first (R791), and the claim stays with the job. The root is checked as an in-job copy checks it (`require_mountpoint`, `min_free_gb`, not
+ * the config folder), and a job that was cancelled copies nothing. Rejects when it cannot place it.
  */
 async function placeSidecarBesideFolder(cfg: FolderConfig, request: SidecarBesideRequest): Promise<SidecarPlacement> {
   const { clip, sidecar } = request;
+  if (request.signal?.aborted === true) throw new Error('Cancelled');
   const root = rootFor(cfg, clip.kind);
+  // The root guards of an in-job copy: the config folder, a root that is not a directory or not a mountpoint, too little free space. `create_root` does not
+  // apply: the root holds the clip's copy, so a missing one is a problem, not a folder to make.
+  const problem = (await rootProblem(root, { ...cfg, create_root: false })) ?? (await spaceProblem(root, cfg.min_free_gb * GB + sidecar.size));
+  if (problem !== undefined) throw new Error(problem);
   const inside = path.relative(root, path.dirname(clip.location));
   if (inside.startsWith('..') || path.isAbsolute(inside)) throw new Error(`${clip.location} is not under the folder ${root}`);
   const folder = sidecarFolderSegments(cfg, clip, sidecar.relpath, inside === '' ? [] : inside.split(path.sep));

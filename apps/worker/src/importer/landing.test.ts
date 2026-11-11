@@ -518,6 +518,11 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
       expect(await landed(again, at({ ...was, token: 'two' }))).toBe(true);
     });
 
+    it('hashes a drop-in’s config once per step: the answer for an instance is the same object every time (Note 4)', () => {
+      const keepers = at(was);
+      expect(keepers.destination('v')).toBe(keepers.destination('v'));
+    });
+
     it('is refused after a non-secret field changed', async () => {
       row('A.JPG', { job: 2, results: [{ id: 'v', destination: identityOf(instance('v', 'vault', was), reg) }] });
       const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });

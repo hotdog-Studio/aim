@@ -54,6 +54,8 @@ export const NO_KEEPERS: Keepers = { kinds: new Map(), places: () => false, dest
 export function keepersOf(instances: readonly ExporterInstance[], plugins: PluginRegistry): Keepers {
   const keeping = instances.filter((i) => plugins.exporters.get(i.type)?.keepsBytes === true);
   const byId = new Map(keeping.map((i) => [i.id, i]));
+  // An instance's destination is worked out once for the step: a drop-in's identity hashes its config, and every proof check asks (Note 4).
+  const destinations = new Map<string, Destination>();
   return {
     kinds: new Map(MEDIA_KINDS.map((kind) => [kind, instancesTaking(keeping, plugins, kind)])),
     places: (instanceId, relpath) => {
@@ -63,8 +65,12 @@ export function keepersOf(instances: readonly ExporterInstance[], plugins: Plugi
       return config?.success === true && type?.placesSidecar?.(config.data, relpath) === true;
     },
     destination: (instanceId) => {
+      const known = destinations.get(instanceId);
+      if (known !== undefined) return known;
       const instance = byId.get(instanceId);
-      return instance === undefined ? { kind: 'identified', identity: undefined, dropIn: false } : destinationOf(instance, plugins);
+      const now: Destination = instance === undefined ? { kind: 'identified', identity: undefined, dropIn: false } : destinationOf(instance, plugins);
+      destinations.set(instanceId, now);
+      return now;
     },
     nameOf: (instanceId) => byId.get(instanceId)?.name ?? instanceId,
     placeBeside: (instanceId, request) => {
@@ -452,16 +458,23 @@ export class Landing {
       signal: recheck.signal,
       log: (level, line) => top.log(level, line),
     };
+    let placed: SidecarPlacement;
     try {
       const placing = this.keepers.placeBeside?.(id, request);
       if (placing === undefined) return skip('that destination cannot place a sidecar beside a clip');
-      const placed = await placing;
+      placed = await placing;
+    } catch (err) {
+      return skip(messageOf(err));
+    }
+    try {
       const now = this.keepers.destination(id);
       this.record(volumeId, f, id, top.now(), recheck.job, placed, now.kind === 'identified' ? (now.identity ?? null) : null);
-      top.log('info', `Copied ${f.relpath} beside ${path.basename(beside.location)} at "${label}" (${placed.location}), as the pair leaves the drop folder`);
     } catch (err) {
-      skip(messageOf(err));
+      // The file is there, but nothing says so: the sidecar stays unproven, and a name that is taken is never written over.
+      top.log('warn', `${f.relpath} copied but not recorded at "${label}" (${placed.location}: ${messageOf(err)}); the pair stays in the drop folder`);
+      return;
     }
+    top.log('info', `Copied ${f.relpath} beside ${path.basename(beside.location)} at "${label}" (${placed.location}), as the pair leaves the drop folder`);
   }
 
   /** Whether `from` is still a plain file of the size and time the job read for the sidecar. */

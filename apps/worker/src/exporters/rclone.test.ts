@@ -21,7 +21,7 @@ import type { ManagedRcd } from '../rclone/shared.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
-import { RcloneConfigSchema, RcloneExport, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
+import { RcloneConfigSchema, RcloneExport, SIDECAR_COPY_TIMEOUT_MS, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 /** The card files' mtime as rclone writes a ModTime, with nanoseconds. */
@@ -1792,6 +1792,31 @@ describe('placeSidecarBeside: the after-import step places a sidecar a clip impo
     fake.serve(sidecar);
     await expect(place(config(), req)).rejects.toThrow('Cancelled');
     expect(fake.copyFile).not.toHaveBeenCalled();
+  });
+
+  it('stops the rc job and rejects, leaving the sidecar unplaced, when the copy does not end within its bound (N-7)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const fake = installed();
+    const { sidecar, request: req } = request();
+    fake.serve(sidecar);
+    fake.polls = () => 1_000_000;
+    const settled = expect(place(config(), req)).rejects.toThrow('did not finish within');
+    await vi.advanceTimersByTimeAsync(SIDECAR_COPY_TIMEOUT_MS - 1000);
+    expect(fake.stopJob).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    await settled;
+    expect(fake.stopJob).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not given a bound it did not use: a copy that ends in time answers and leaves no timer behind', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const fake = installed();
+    const { sidecar, request: req } = request();
+    fake.serve(sidecar);
+    const placed = place(config(), req);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(placed).resolves.toMatchObject({ location: expect.stringContaining('DSC04512.xmp') });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('rejects a clip copy that is not under this destination', async () => {

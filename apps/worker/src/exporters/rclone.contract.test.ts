@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { MediaFile } from '@aim/core/plugins';
@@ -9,7 +9,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import { freeAddr } from '../../test/helpers/net.ts';
 import { Rcd } from '../rclone/rcd.ts';
 import { commandExists } from '../sys.ts';
-import { rcloneExporter, setRcdProvider } from './rclone.ts';
+import { RcloneConfigSchema, rcloneExporter, setRcdProvider } from './rclone.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
@@ -59,4 +59,35 @@ describe.skipIf(!(await commandExists('rclone')))('rclone on a local remote', ()
   }
 
   describeExporter('rclone', setup, { spawnsChildren: true });
+
+  // The After import step places an owed sidecar beside a clip an earlier job copied (D52, R908). Real rclone, a local remote; this runs in the Linux lane only
+  // (the suite is skipped without the binary), so the stand-in rcd cases in rclone.test.ts are the ones that run on every platform.
+  describe('placeSidecarBeside (D52, R908)', () => {
+    it('copies an owed .xmp beside an existing clip copy, and refuses a name that is taken without touching it', async () => {
+      const card = await mkdtemp(path.join(dir, 'card-'));
+      const root = await mkdtemp(path.join(dir, 'root-'));
+      const folder = path.join(root, '2026', '2026-10-23');
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, 'DSC00001.JPG'), TINY_JPEG);
+      const xmp = path.join(card, 'DCIM', '100MSDCF', 'DSC00001.xmp');
+      await mkdir(path.dirname(xmp), { recursive: true });
+      await writeFile(xmp, '<x:xmpmeta/>');
+      await utimes(xmp, MTIME / 1000, MTIME / 1000);
+      const config = RcloneConfigSchema.parse({ remote: 'local', path: root, sidecars: true });
+      const request = {
+        clip: { relpath: 'DCIM/100MSDCF/DSC00001.JPG', location: `local:${root}/2026/2026-10-23/DSC00001.JPG`, kind: 'photo' as const },
+        sidecar: { relpath: 'DCIM/100MSDCF/DSC00001.xmp', path: xmp, size: (await stat(xmp)).size, mtime: MTIME },
+        log: () => undefined,
+      };
+      const placed = await rcloneExporter.placeSidecarBeside!(config, request);
+      expect(placed).toEqual({ location: `local:${root}/2026/2026-10-23/DSC00001.xmp` });
+      expect(await readFile(path.join(folder, 'DSC00001.xmp'), 'utf8')).toBe('<x:xmpmeta/>');
+      // A second try finds the name taken: it is refused and the file is as it was.
+      await writeFile(path.join(folder, 'DSC00001.xmp'), 'somebody else');
+      await expect(rcloneExporter.placeSidecarBeside!(config, request)).rejects.toThrow(/already/);
+      expect(await readFile(path.join(folder, 'DSC00001.xmp'), 'utf8')).toBe('somebody else');
+      expect((await readdir(folder)).toSorted()).toEqual(['DSC00001.JPG', 'DSC00001.xmp']);
+      await Promise.all([rm(card, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]);
+    });
+  });
 });

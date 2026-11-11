@@ -197,10 +197,28 @@ function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Ex
   const named = rows.filter((row): row is NamedRow => row.relpath !== null && row.relpath !== '');
   const isSidecar = (row: AfterImportRow): boolean => row.status === 'ignored' && row.reason === 'sidecar';
   const heldBack = new Set(proven ? named.filter((row) => isSidecar(row) && row.owed === true && row.landed !== true).flatMap((row) => parentKeysOf(row.relpath)) : []);
-  const taken = (row: AfterImportRow): boolean => reached(row) && (!proven || (row.landed === true && !heldBack.has(stemKey(row.relpath ?? ''))));
+  const taken0 = (row: AfterImportRow): boolean => reached(row) && (!proven || (row.landed === true && !heldBack.has(stemKey(row.relpath ?? ''))));
+  // A sidecar and every clip it pairs with are one group: when any clip of the stems it pairs with stays, they all stay, so the JPG goes with a CR2
+  // that failed only if neither has a sidecar, and a sidecar is never left beside the one clip that stayed while the others went (Note 3).
+  const stays = new Set(named.filter((row) => row.status !== 'ignored' && !taken0(row)).map((row) => stemKey(row.relpath)));
+  const clipStems = new Set(named.filter((row) => row.status !== 'ignored').map((row) => stemKey(row.relpath)));
+  const links = named.filter(isSidecar).map((row) => parentKeysOf(row.relpath).filter((key) => clipStems.has(key)));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const stems of links) {
+      if (!stems.some((key) => stays.has(key))) continue;
+      for (const key of stems) {
+        if (stays.has(key)) continue;
+        stays.add(key);
+        grew = true;
+      }
+    }
+  }
+  const linked = new Set(links.flat());
+  const taken = (row: AfterImportRow): boolean => taken0(row) && !(linked.has(stemKey(row.relpath ?? '')) && stays.has(stemKey(row.relpath ?? '')));
   const landedRows = named.filter(taken);
   const takenClips = new Set(landedRows.map((row) => stemKey(row.relpath)));
-  const staying = new Set(named.filter((row) => row.status !== 'ignored' && !taken(row)).map((row) => stemKey(row.relpath)));
+  const staying = stays;
   const movesAlong = (row: AfterImportRow): boolean => proven && policy === 'move' && row.owed === false;
   const sidecars = named.filter(
     (row) => isSidecar(row) && (!proven || row.landed === true || movesAlong(row)) && followsParent(row.relpath, takenClips) && !followsParent(row.relpath, staying),
@@ -501,10 +519,18 @@ function groupsOf(entries: readonly AfterImportEntry[]): Group[] {
   };
   for (const entry of entries.filter((e) => e.sidecar !== true)) (byStem.get(stemKey(entry.relpath)) ?? open(stemKey(entry.relpath))).clips.push(entry);
   for (const entry of entries.filter((e) => e.sidecar === true)) {
-    const owner = parentKeysOf(entry.relpath).map((key) => byStem.get(key)).find((g) => g !== undefined);
-    (owner ?? open(`sidecar:${entry.relpath}`)).sidecars.push(entry);
+    const owners = [...new Set(parentKeysOf(entry.relpath).map((key) => byStem.get(key)).filter((g) => g !== undefined))];
+    // A sidecar that pairs with clips of several stems joins their groups into one (Note 3).
+    const [owner, ...rest] = owners;
+    const target = owner ?? open(`sidecar:${entry.relpath}`);
+    for (const other of rest) {
+      target.clips.push(...other.clips.splice(0));
+      target.sidecars.push(...other.sidecars.splice(0));
+      for (const [key, group] of byStem) if (group === other) byStem.set(key, target);
+    }
+    target.sidecars.push(entry);
   }
-  return groups;
+  return groups.filter((g) => g.clips.length > 0 || g.sidecars.length > 0);
 }
 
 /** One entry handled: counted when it went, counted as staying when it did not or its file system call failed (the first error is kept). */
@@ -520,6 +546,20 @@ async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry:
   } catch (e) {
     tally.stayed += 1;
     tally.error ??= `${entry.relpath}: ${messageOf(e)}`;
+  }
+  return false;
+}
+
+/** Whether any member of a group is no longer the file the job read (a missing one is not a change: it counts as gone when it is handled). */
+async function anyChanged(where: Where, members: readonly AfterImportEntry[]): Promise<boolean> {
+  for (const entry of members) {
+    const src = under(where.folder, entry.relpath);
+    if (src === undefined) continue;
+    try {
+      if ((await unchanged(src, entry)).state === 'changed') return true; // NOSONAR S9382 one lstat per member
+    } catch {
+      // Unreadable: handling it will say why.
+    }
   }
   return false;
 }
@@ -544,7 +584,13 @@ async function suffixOf(plan: AfterImportPlan, where: Where, tally: Tally, membe
  */
 async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally): Promise<void> {
   for (const group of groupsOf(plan.entries)) {
-    const suffix = await suffixOf(plan, where, tally, [...group.clips, ...group.sidecars]); // NOSONAR S9382 sequential, the suffixes follow group order
+    const members = [...group.clips, ...group.sidecars];
+    // Every member is looked at before the first one moves: one that changed since the job read it keeps the whole group in place (N-8).
+    if (await anyChanged(where, members)) { // NOSONAR S9382 sequential, one group at a time
+      tally.stayed += members.length;
+      continue;
+    }
+    const suffix = await suffixOf(plan, where, tally, members); // NOSONAR S9382 sequential, the suffixes follow group order
     if (suffix === undefined) continue;
     let clipsWent = true;
     for (const clip of group.clips) clipsWent = (await attempt(plan, where, tally, clip, suffix)) && clipsWent; // NOSONAR S9382 sequential, see attempt

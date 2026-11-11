@@ -94,7 +94,7 @@ describe('entriesToHandle', () => {
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp', 'DCIM/IMG_4.XMP']);
   });
 
-  it('keeps a sidecar that also pairs with a clip the step does not take (R725)', () => {
+  it('keeps the whole stem when one clip of it stays: a sidecar that pairs with several clips makes them one group (R725, Note 3)', () => {
     const rows = [
       row('DCIM/A.CR3', 'imported'),
       row('DCIM/A.JPG', 'failed', 'read_error'),
@@ -108,13 +108,34 @@ describe('entriesToHandle', () => {
       row('DCIM/D.CR3', 'imported'),
       row('DCIM/D.xmp', 'ignored', 'sidecar'),
     ];
-    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/B.CR3', 'DCIM/C.CR3', 'DCIM/D.CR3', 'DCIM/D.xmp']);
+    // A.CR3, B.CR3 and C.CR3 share a sidecar with a clip that stays, so they stay with it; D has no such clip.
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/D.CR3', 'DCIM/D.xmp']);
   });
 
   it('carries the size and mtime the job saw, and ignores rows with no relpath', () => {
     expect(entriesToHandle([row('a.jpg', 'imported'), { relpath: null, size: 1, mtime: 1, status: 'imported', reason: null, landed: true }])).toEqual([
       { relpath: 'a.jpg', size: 3, mtime: MTIME },
     ]);
+  });
+});
+
+describe('entriesToHandle: a sidecar and every clip it pairs with are one group (Note 3)', () => {
+  const owed = (relpath: string): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', true), owed: true });
+
+  it('keeps the JPG and the sidecar with a CR2 that failed', () => {
+    const rows = [row('DCIM/IMG_1.JPG', 'imported'), row('DCIM/IMG_1.CR2', 'failed', 'read_error'), owed('DCIM/IMG_1.xmp'), row('DCIM/IMG_2.JPG', 'imported'), owed('DCIM/IMG_2.xmp')];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/IMG_2.JPG', 'DCIM/IMG_2.xmp']);
+    expect(keptRows(rows, 'move')).toBe(0);
+  });
+
+  it('joins two stems that share a sidecar: GL010001.LRV pairs with GX010001 and GH010001, and if either stays all stay', () => {
+    const rows = [row('GX010001.MP4', 'imported'), row('GH010001.MP4', 'failed', 'read_error'), owed('GL010001.LRV'), row('GX020002.MP4', 'imported'), owed('GL020002.LRV')];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['GX020002.MP4', 'GL020002.LRV']);
+  });
+
+  it('leaves a clip with no sidecar on its own: another clip of its stem that stays does not hold it', () => {
+    const rows = [row('DCIM/IMG_3.JPG', 'imported'), row('DCIM/IMG_3.CR2', 'failed', 'read_error')];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/IMG_3.JPG']);
   });
 });
 
@@ -494,13 +515,25 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', '.aim-done/phone/private/M4ROOT/SUB', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
   });
 
-  it('logs a split when a sidecar changed after its clip went', async () => {
+  it.each(['move', 'delete'] as const)('keeps the whole group in place when a sidecar changed since the job read it (%s): the clip does not go first (N-8)', async (policy) => {
     const clip = await put('phone/A.CR3', 'raw');
     const xmp = side(await put('phone/A.xmp', '<x/>'));
     await writeFile(path.join(drop, 'phone', 'A.xmp'), '<x>edited meanwhile</x>');
-    const out = await runAfterImport(plan({ entries: [clip, xmp] }));
-    expect(out).toMatchObject({ handled: 1, stayed: 1, split: ['A.xmp'] });
-    expect(await tree()).toEqual(['.aim-done/phone/A.CR3', 'phone/A.xmp']);
+    const out = await runAfterImport(plan({ entries: [clip, xmp], policy }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(await tree()).toEqual(['phone/A.CR3', 'phone/A.xmp']);
+  });
+
+  it('keeps every clip and sidecar of a merged group when one member changed, and gives the merged group one suffix when it moves (Note 3)', async () => {
+    const entries = [await put('phone/GX010001.MP4', 'gx'), await put('phone/GH010001.MP4', 'gh'), side(await put('phone/GL010001.LRV', 'lrv'))];
+    await writeFile(path.join(drop, 'phone', 'GH010001.MP4'), 'gh rewritten longer');
+    const stayed = await runAfterImport(plan({ entries }));
+    expect(stayed).toMatchObject({ handled: 0, stayed: 3 });
+    await put('phone/GH010001.MP4', 'gh');
+    await put('.aim-done/phone/GL010001.LRV', 'older');
+    const moved = await runAfterImport(plan({ entries }));
+    expect(moved).toMatchObject({ handled: 3, stayed: 0 });
+    expect(await tree()).toEqual(['.aim-done/phone/GH010001_1.MP4', '.aim-done/phone/GL010001.LRV', '.aim-done/phone/GL010001_1.LRV', '.aim-done/phone/GX010001_1.MP4']);
   });
 
   it('gives a moved group ONE free suffix: the clip and its sidecars stay paired when the done folder holds an older clip (R894)', async () => {

@@ -9,6 +9,7 @@ import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, migrateDb, openDb, sidecarCopies } from '@aim/core/db';
 import type { RcClient } from '../rclone/flags.ts';
 import { ClaimKeys, DestinationClaims, holdClaimsUntilJobEnds, releaseJobClaims } from '../exporters/claims.ts';
+import { FolderConfigSchema, folderExporter } from '../exporters/folder.ts';
 import { setRcdProvider } from '../exporters/rclone.ts';
 import type { Db } from '@aim/core/db';
 import { z } from 'zod';
@@ -264,6 +265,51 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     const server = keepersOf([instance('plex', 'media_server', { server: 'plex', url: 'http://plex.lan:32400', api_key: 'k', library: '1', photos: true, sidecars: true, root: nas })], plugins);
     expect(takenBy(await judged(stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip), server))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
     expect((await readdir(nas)).toSorted()).toEqual(['A.CR3', 'A.xmp']);
+  });
+
+  describe('the instance’s root guards, its cancel and its record (Notes 6, 7, 8)', () => {
+    it('refuses to copy into a root that must be a mountpoint and is not: nothing is written and the pair stays', async () => {
+      const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'));
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip);
+      const guarded = keepersOf([folder({ require_mountpoint: true })], plugins);
+      expect(takenBy(await judged(rows, guarded))).toEqual([]);
+      expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('not a mountpoint'))).toBe(true);
+    });
+
+    it('refuses when the root has less free space than min_free_gb asks for', async () => {
+      const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'));
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip);
+      expect(takenBy(await judged(rows, keepersOf([folder({ min_free_gb: 1e12 })], plugins)))).toEqual([]);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('Not enough free space'))).toBe(true);
+      expect(takenBy(await judged(rows, keepersOf([folder({ min_free_gb: 0 })], plugins)))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+    });
+
+    it('stops at once when the job was cancelled, before it copies anything (the exporter checks the signal itself)', async () => {
+      await put(path.join(nas, 'A.CR3'), 'raw clip bytes');
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const request = {
+        clip: { relpath: 'DCIM/A.CR3', location: path.join(nas, 'A.CR3'), kind: 'photo' as const },
+        sidecar: { relpath: 'DCIM/A.xmp', path: path.join(drop, 'DCIM', 'A.xmp'), size: 5, mtime: 7 },
+        signal: AbortSignal.abort(),
+        log: () => undefined,
+      };
+      await expect(folderExporter.placeSidecarBeside!(FolderConfigSchema.parse({ root: nas, sidecars: true }), request)).rejects.toThrow('Cancelled');
+      expect((await readdir(nas)).toSorted()).toEqual(['A.CR3']);
+    });
+
+    it('says the sidecar was copied but not recorded when the record cannot be written, and the pair stays', async () => {
+      const clip = await earlierClip('DCIM/A.CR3', 'raw clip bytes', path.join(nas, 'A.CR3'));
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const rows = stepRows('DCIM/A.CR3', 'DCIM/A.xmp', clip);
+      db.sqlite.exec("CREATE TRIGGER refuse_record BEFORE INSERT ON sidecar_copies BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+      expect(takenBy(await judged(rows))).toEqual([]);
+      expect((await readdir(nas)).toSorted()).toEqual(['A.CR3', 'A.xmp']);
+      expect(lines.some(([level, line]) => level === 'warn' && line.includes('copied but not recorded') && line.includes('disk full') && line.includes('the pair stays'))).toBe(true);
+      expect(lines.some(([, line]) => line.includes('was not copied'))).toBe(false);
+    });
   });
 
   describe('the sidecar goes where the instance’s own placement would put it for the clip’s recorded copy (R909)', () => {

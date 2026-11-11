@@ -29,7 +29,7 @@ const segments = (value: string): string => value.split('/').filter((s) => s !==
 /** `value` without the slashes that end it; every other slash is part of the place it names (R891: `remote:/a` and `remote:a` differ). */
 function withoutTrailingSlash(value: string): string {
   let end = value.length;
-  while (end > 0 && value[end - 1] === '/') end -= 1;
+  while (end > 1 && value[end - 1] === '/') end -= 1;
   return value.slice(0, end);
 }
 
