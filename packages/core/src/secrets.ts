@@ -125,6 +125,16 @@ export function maskConfig(config: Config, jsonSchema: JsonSchema): Config {
   return copy as Config;
 }
 
+/**
+ * `config` without its secret fields (the ones `secretPaths` finds in `jsonSchema`), as a copy: what is left names where a plugin puts its
+ * files and can be compared or hashed without a secret in it. Without a schema nothing is known, so nothing is kept: the whole config is secret.
+ */
+export function stripSecrets(config: Config, jsonSchema: JsonSchema): Config {
+  let copy: unknown = structuredClone(config);
+  for (const path of secretPaths(jsonSchema)) copy = applyAt(copy, undefined, path, () => DROP);
+  return (copy === DROP ? {} : copy) as Config;
+}
+
 export function mergeMaskedConfig(incoming: Config, existing: Config | undefined, jsonSchema: JsonSchema): Config {
   let copy: unknown = structuredClone(incoming);
   for (const path of secretPaths(jsonSchema)) copy = applyAt(copy, existing, path, restoreDeep);

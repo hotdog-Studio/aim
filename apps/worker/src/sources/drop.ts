@@ -364,6 +364,24 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     return (this.deps.writable ?? dropFolderWritable)(this.deps.dir);
   }
 
+  /** The card's folder under the drop folder: the drop folder itself for the root card. */
+  private cardFolder(info: DeviceInfo): string {
+    return info.id === DROP_ROOT_VOLUME_ID ? this.deps.dir : path.join(this.deps.dir, info.id.slice(DROP_VOLUME_PREFIX.length));
+  }
+
+  /**
+   * The files in the card's folder that pair with `clips` as sidecars (`AfterImportHook.groupSidecars`, R883). The root card is the files at the
+   * top of the drop folder only; a card is its folder, all the way down.
+   */
+  async groupSidecars(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]> {
+    return sidecarsOfClips(this.cardFolder(info), info.id !== DROP_ROOT_VOLUME_ID, clips);
+  }
+
+  /** The path of the card's file `relpath` in the drop folder (`AfterImportHook.fileOf`, D52: the step copies an owed sidecar from it). */
+  fileOf(info: DeviceInfo, relpath: string): string {
+    return path.join(this.cardFolder(info), ...relpath.split('/'));
+  }
+
   /**
    * The after-import step for a card whose job `rows` say what landed: moves or deletes those files
    * under the card's folder and the emptied folders with them, then walks what is left. The outcome's
@@ -373,12 +391,6 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    * job imports the newcomer; with no `jobRevision` (R312) nothing may be stored. A card folder removed
    * leaves the dashboard at the next poll. Never rejects.
    */
-  async groupSidecars(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]> {
-    const root = info.id === DROP_ROOT_VOLUME_ID;
-    // The root card is the files at the top of the drop folder only; a card is its folder, all the way down.
-    return sidecarsOfClips(root ? this.deps.dir : path.join(this.deps.dir, info.id.slice(DROP_VOLUME_PREFIX.length)), !root, clips);
-  }
-
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
     // A walk that began before the step must not store its result either way; `walkedAfter` bumps again when it refreshes the record, but a card

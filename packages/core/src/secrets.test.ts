@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UNKNOWN_CONFIG_SCHEMA, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths } from './secrets.ts';
+import { UNKNOWN_CONFIG_SCHEMA, isMasked, maskConfig, maskSecret, mergeMaskedConfig, secretPaths, stripSecrets } from './secrets.ts';
 
 const schema = z.toJSONSchema(z.object({ url: z.string(), api_key: z.string().meta({ secret: true }) }));
 
@@ -120,4 +120,26 @@ test('UNKNOWN_CONFIG_SCHEMA masks every string at any depth and restores each by
   expect(mergeMaskedConfig({ ...masked, port: 81 }, stored, UNKNOWN_CONFIG_SCHEMA)).toEqual({ ...stored, port: 81 });
   expect(mergeMaskedConfig(masked, undefined, UNKNOWN_CONFIG_SCHEMA)).toEqual({ port: 80, auth: {}, headers: [] });
   expect(Object.isFrozen(UNKNOWN_CONFIG_SCHEMA)).toBe(true);
+});
+
+describe('stripSecrets: a config without its secret fields', () => {
+  const schema = z.toJSONSchema(
+    z.object({
+      path: z.string(),
+      token: z.string().meta({ secret: true }),
+      nested: z.object({ level: z.number(), password: z.string().meta({ secret: true }) }),
+      peers: z.array(z.string().meta({ secret: true })),
+    }),
+    { io: 'input' },
+  ) as Record<string, unknown>;
+
+  it('drops every secret field at any depth and keeps the rest', () => {
+    const config = { path: '/a', token: 't', nested: { level: 2, password: 'p' }, peers: ['k1', 'k2'] };
+    expect(stripSecrets(config, schema)).toEqual({ path: '/a', nested: { level: 2 }, peers: [] });
+    expect(config.token).toBe('t');
+  });
+
+  it('keeps nothing when no schema says what is secret: the whole config is', () => {
+    expect(stripSecrets({ path: '/a' }, UNKNOWN_CONFIG_SCHEMA)).toEqual({});
+  });
 });

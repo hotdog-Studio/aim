@@ -411,6 +411,9 @@ describe('the step takes only what landed at every destination that keeps bytes 
       expect(retried).toMatchObject({ status: 'success' });
       expect(await left('group-old')).toEqual(['group-old/REC001.MP4', 'group-old/REC001.xmp']);
       expect(stepLine(retried.id)).toContain('2 kept (not at every destination)');
+      // The log says why the group stays.
+      const lines = worker.db.select().from(jobLog).where(eq(jobLog.job_id, retried.id)).all().map((r) => r.line ?? '');
+      expect(lines.some((l) => l.startsWith('REC001.xmp is not proven at every destination that should hold it'))).toBe(true);
     });
 
     it('keeps both when the sidecar’s destination was replaced since', { timeout: 60_000 }, async () => {

@@ -6,7 +6,10 @@ import type { Db } from '@aim/core/db';
 import type { ExporterInstance } from '@aim/core/settings';
 import { hashFile } from '../hash.ts';
 import { entriesToHandle } from '../sources/after-import.ts';
+import { z } from 'zod';
+import type { ExporterType } from '@aim/core/plugins';
 import { builtinRegistry } from '../plugins/load.ts';
+import { identityOf } from './destination.ts';
 import { Landing, keepersOf, withLanding, withVerifiedLanding } from './landing.ts';
 import type { Recheck } from './landing.ts';
 
@@ -458,7 +461,7 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
     });
 
     it.each([
-      ['rclone', { remote: 'nas', path: 'photos' }, { remote: 'nas', path: '/photos/' }, { remote: 'nas', path: 'videos' }, 'nas:photos'],
+      ['rclone', { remote: 'nas', path: 'photos' }, { remote: 'nas', path: 'photos/' }, { remote: 'nas', path: '/photos' }, 'nas:photos'],
       ['restic', { repository: '/backups/repo', password: 'pw' }, { repository: '/backups/repo', password: 'pw' }, { repository: '/backups/other', password: 'pw' }, '/backups/repo'],
       ['immich', { url: 'http://immich.lan:2283/', api_key: 'k' }, { url: 'http://immich.lan:2283', api_key: 'k' }, { url: 'http://other.lan:2283', api_key: 'k' }, 'http://immich.lan:2283'],
       ['immich-cli', { url: 'http://immich.lan:2283', api_key: 'k' }, { url: 'http://immich.lan:2283/', api_key: 'k' }, { url: 'https://immich.lan:2283', api_key: 'k' }, 'http://immich.lan:2283'],
@@ -490,6 +493,74 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
       row('A.JPG', { job: 2, results: [{ id: 'dest', destination: 'nas:x' }] });
       const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
       expect(await landed(again, keepersFor(instance('dest', 'rclone', { remote: 5 })))).toBe(false);
+    });
+  });
+
+  describe('a drop-in exporter’s earlier proof stands only for the same type and non-secret config (R892)', () => {
+    const vault: ExporterType = {
+      pluginKind: 'exporter',
+      typeId: 'vault',
+      displayName: 'Vault',
+      config: z.object({ path: z.string(), token: z.string().meta({ secret: true }) }),
+      keepsBytes: true,
+      placesSidecar: () => true,
+      create: () => ({ validate: async () => [], export: async function* () {} }),
+    };
+    const reg = builtinRegistry();
+    reg.register(vault);
+    const at = (config: Record<string, unknown>) => keepersOf([instance('v', 'vault', config)], reg);
+    const was = { path: '/vault/a', token: 'one' };
+
+    it('stands when the type and the non-secret config are the same, even if the secret changed', async () => {
+      row('A.JPG', { job: 2, results: [{ id: 'v', destination: identityOf(instance('v', 'vault', was), reg) }] });
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, at(was))).toBe(true);
+      expect(await landed(again, at({ ...was, token: 'two' }))).toBe(true);
+    });
+
+    it('is refused after a non-secret field changed', async () => {
+      row('A.JPG', { job: 2, results: [{ id: 'v', destination: identityOf(instance('v', 'vault', was), reg) }] });
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, at({ ...was, path: '/vault/b' }))).toBe(false);
+    });
+
+    it('is refused for a result with no identity, and for a config the type cannot read', async () => {
+      row('A.JPG', { job: 2, results: [{ id: 'v' }] });
+      const again = row('A.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(again, at(was))).toBe(false);
+      row('B.JPG', { job: 2, results: [{ id: 'v', destination: identityOf(instance('v', 'vault', was), reg) }] });
+      const other = row('B.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      expect(await landed(other, at({ path: 5 }))).toBe(false);
+    });
+
+    it('refuses a sidecar record that has no location, whatever its identity', async () => {
+      const identity = identityOf(instance('v', 'vault', was), reg);
+      row('A.RAF', { job: 2, results: [{ id: 'v', destination: identity }] });
+      const clip = row('A.RAF', { job: 3, status: 'skipped', reason: 'already_imported' });
+      const xmp = row('A.xmp', { job: 3, status: 'ignored', reason: 'sidecar', size: 5, mtime: 7 });
+      db.insert(sidecarCopies).values({ volume_id: VOLUME, relpath: 'A.xmp', size: 5, mtime: 7, exporter_id: 'v', job_id: 2, location: null, destination: identity }).run();
+      const judged = async () => (await withVerifiedLanding(db, VOLUME, [asRow(clip), asRow(xmp)], at(was), { job: 3 })).map((r) => r.landed);
+      expect(await judged()).toEqual([true, false]);
+      db.update(sidecarCopies).set({ location: 'vault://A.xmp' }).run();
+      expect(await judged()).toEqual([true, true]);
+    });
+  });
+
+  describe('no job signal means the earlier proofs are refused (R893)', () => {
+    it('refuses an earlier job’s proof at a local destination, an identified one and a sidecar record; the step’s own job still stands', async () => {
+      const d = await destination('the same bytes');
+      const id = earlier(d);
+      expect(await landed(id, overwrite(), 3, { refuseEarlier: true })).toBe(false);
+      expect(await landed(id, overwrite(), 3)).toBe(true);
+
+      row('R.JPG', { job: 2, results: [{ id: 'dest', destination: 'nas:x' }] });
+      const remote = row('R.JPG', { job: 3, status: 'skipped', reason: 'already_imported' });
+      const rclone = keepersFor(instance('dest', 'rclone', { remote: 'nas', path: 'x' }));
+      expect(await landed(remote, rclone)).toBe(true);
+      expect(await landed(remote, rclone, 3, { refuseEarlier: true })).toBe(false);
+
+      const own = row('O.JPG', { job: 3, results: [{ id: 'nas', location: path.join(dir, 'never-made.JPG') }] });
+      expect(await landed(own, overwrite(), 3, { refuseEarlier: true })).toBe(true);
     });
   });
 
@@ -528,13 +599,16 @@ describe('an earlier job’s proof at a local destination is looked at again, wh
       expect((await judged([rows], suffix(), 5)).at(1)).toEqual([true, true]);
     });
 
-    it('checks a record with no hash by its size and time', async () => {
+    it('refuses a record with no hash, even when the destination still has its size and the sidecar’s time (R895)', async () => {
       const s = await sidecarFile('12345');
       await utimes(s.at, 7 / 1000, 7 / 1000);
-      const rows = await pair({ job: 2, location: s.at, xxh128: null, mtime: 7 });
-      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([true, true]);
-      await utimes(s.at, 9000, 9000);
-      expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+      for (const xxh128 of [null, '']) {
+        const rows = await pair({ job: 2, location: s.at, xxh128, mtime: 7 });
+        expect((await judged([rows], suffix(), 5)).at(1)).toEqual([false, true]);
+        db.delete(sidecarCopies).run();
+        db.delete(jobFiles).run();
+        db.delete(exportResults).run();
+      }
     });
 
     it('refuses an earlier record whose destination was replaced, is gone, or has another size', async () => {

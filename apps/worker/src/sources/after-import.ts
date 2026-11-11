@@ -40,11 +40,15 @@ export interface AfterImportRow {
   owed?: boolean;
 }
 
-/** A file the step handles: its relpath under the card, and the size and mtime the job saw (null: not checked). */
+/**
+ * A file the step handles: its relpath under the card, and the size and mtime the job saw (null: not checked). `sidecar` marks a sidecar of a
+ * clip the step also takes: it is handled only after its clip went (R890).
+ */
 export interface AfterImportEntry {
   relpath: string;
   size: number | null;
   mtime: number | null;
+  sidecar?: true;
 }
 
 /** What the step did for a card. */
@@ -59,6 +63,8 @@ export interface AfterImportOutcome {
   kept: number;
   /** The relpaths handled, in order. */
   done: string[];
+  /** Sidecars that stayed in the folder although their clip went (a change or an error of their own after the clip moved): a split group, logged (R890). */
+  split: string[];
   /** Whether the card's folder was removed (it held only the marker and known junk afterwards). */
   cardRemoved: boolean;
   /**
@@ -106,6 +112,8 @@ export interface AfterImportHook {
    * sidecar, still judges a clip and its sidecars together. Never rejects.
    */
   groupSidecars?(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]>;
+  /** The path in the drop folder of the card's file `relpath`: where the step reads an owed sidecar it copies to a destination (D52, R889). */
+  fileOf?(info: DeviceInfo, relpath: string): string;
 }
 
 /** Whether `source` runs the after-import step. */
@@ -117,6 +125,11 @@ export function hasAfterImport(source: Source): source is Source & AfterImportHo
 /** Whether `source` can list a clip's sidecars in its folder (`AfterImportHook.groupSidecars`). */
 export function listsGroups(source: Source): source is Source & Required<Pick<AfterImportHook, 'groupSidecars'>> {
   return typeof (source as Partial<AfterImportHook>).groupSidecars === 'function';
+}
+
+/** Whether `source` can say where a card's file is in its folder (`AfterImportHook.fileOf`). */
+export function locatesFiles(source: Source): source is Source & Required<Pick<AfterImportHook, 'fileOf'>> {
+  return typeof (source as Partial<AfterImportHook>).fileOf === 'function';
 }
 
 /** Whether `source` can say if its folder is writable (a drop source: R665's check at a card rule's save). */
@@ -155,7 +168,7 @@ export async function dropFolderWritable(dir: string): Promise<boolean> {
 const LANDED_SKIPS: ReadonlySet<string> = new Set(['already_imported', 'duplicate']);
 
 /** A file the job reached: imported, or skipped because it was imported before or is a duplicate of a file that was. Its bytes are another question (`selectRows`). */
-function reached(row: AfterImportRow): boolean {
+export function reached(row: Pick<AfterImportRow, 'status' | 'reason'>): boolean {
   return row.status === 'imported' || (row.status === 'skipped' && row.reason !== null && LANDED_SKIPS.has(row.reason));
 }
 
@@ -175,44 +188,38 @@ type NamedRow = AfterImportRow & { relpath: string };
 /**
  * The rows the step takes under `policy`. `proven` false is the rule as it stood before D1 (every file the job reached): `keptRows` counts the
  * difference. A file is taken only when the worker proved its own bytes landed (`AfterImportRow.landed`). A sidecar that is OWED
- * (`owed`: some destination was to receive it) and is not proven keeps the clips it pairs with in the folder with it, so a clip never goes while
- * one of its sidecars stays (D48, R869); the clip held back is one the job imported, the others never offered the sidecar to a destination. A sidecar
- * nobody can place (`owed` false) holds nothing back: under `move` it moves with a clip that goes, whatever the clip's status, since nothing is
+ * (`owed`: some destination was to receive it) and is not proven keeps the clips it pairs with in the folder with it, whatever those clips'
+ * status (imported, imported before, a duplicate: D48, D52, R889), so a clip never goes while one of its sidecars stays. A sidecar
+ * nobody can place (`owed` false) holds nothing back: under `move` it moves with a clip that goes, since nothing is
  * lost and nothing is left alone (D51); under `delete` it stays, because AIM never deletes bytes it did not copy (D47, R744).
  */
 function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Exclude<AfterImport, 'keep'>): NamedRow[] {
   const named = rows.filter((row): row is NamedRow => row.relpath !== null && row.relpath !== '');
   const isSidecar = (row: AfterImportRow): boolean => row.status === 'ignored' && row.reason === 'sidecar';
   const heldBack = new Set(proven ? named.filter((row) => isSidecar(row) && row.owed === true && row.landed !== true).flatMap((row) => parentKeysOf(row.relpath)) : []);
-  const taken = (row: AfterImportRow): boolean =>
-    reached(row) && (!proven || (row.landed === true && !(row.status === 'imported' && heldBack.has(stemKey(row.relpath ?? '')))));
+  const taken = (row: AfterImportRow): boolean => reached(row) && (!proven || (row.landed === true && !heldBack.has(stemKey(row.relpath ?? ''))));
   const landedRows = named.filter(taken);
-  const parents = new Set(named.filter((row) => row.status === 'imported' && taken(row)).map((row) => stemKey(row.relpath)));
   const takenClips = new Set(landedRows.map((row) => stemKey(row.relpath)));
   const staying = new Set(named.filter((row) => row.status !== 'ignored' && !taken(row)).map((row) => stemKey(row.relpath)));
   const movesAlong = (row: AfterImportRow): boolean => proven && policy === 'move' && row.owed === false;
   const sidecars = named.filter(
-    (row) =>
-      isSidecar(row) &&
-      (!proven || row.landed === true || movesAlong(row)) &&
-      followsParent(row.relpath, movesAlong(row) ? takenClips : parents) &&
-      !followsParent(row.relpath, staying),
+    (row) => isSidecar(row) && (!proven || row.landed === true || movesAlong(row)) && followsParent(row.relpath, takenClips) && !followsParent(row.relpath, staying),
   );
   return [...landedRows, ...sidecars];
 }
 
 /**
- * The files to move or delete from a job's rows (R664, D1, D48, D51): a file the job reached whose own bytes the worker proved at every enabled
- * destination of the card that keeps bytes and takes its kind, and the sidecars of the clips it IMPORTED that were themselves placed
- * at each of them (R725: an `ignored` row with reason `sidecar` whose clip row has status `imported` and is taken; a clip taken
- * because it was imported before or is a duplicate carries no sidecar the job offered to an exporter). A
+ * The files to move or delete from a job's rows (R664, D1, D48, D51, D52): a file the job reached whose own bytes the worker proved at every enabled
+ * destination of the card that keeps bytes and takes its kind, and the sidecars of the clips it takes (imported, imported before, a duplicate)
+ * that were themselves placed at each of them (an `ignored` row with reason `sidecar` whose clip is taken; the step adds the rows of the sidecars it
+ * finds in the folder, `AfterImportHook.groupSidecars`, R883, and copies an owed one a clip imported before never had, D52). A
  * sidecar also stays while any clip of the job it pairs with stays: a non-ignored row the step does not take (failed, partial,
  * pending, merged, at the destination, untaken, held back by an owed sidecar that is not proven, or not proven). Failed, ignored (extension,
  * hidden), merged and never-listed files are left. Under `move` a sidecar no destination copies goes with its clip (D51). `policy` defaults
- * to `delete`, the one that moves nothing but what was copied.
+ * to `delete`, the one that moves nothing but what was copied. A sidecar entry carries `sidecar: true`.
  */
 export function entriesToHandle(rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'> = 'delete'): AfterImportEntry[] {
-  return selectRows(rows, true, policy).map(({ relpath, size, mtime }) => ({ relpath, size, mtime }));
+  return selectRows(rows, true, policy).map(({ relpath, size, mtime, status, reason }) => ({ relpath, size, mtime, ...(status === 'ignored' && reason === 'sidecar' ? { sidecar: true as const } : {}) }));
 }
 
 /** How many files the step leaves only for want of proof that their own bytes landed at every destination that keeps them (D1): the rule before D1 would have taken them. */
@@ -276,18 +283,31 @@ async function unchanged(abs: string, entry: AfterImportEntry): Promise<{ state:
   return { state: 'same', bytes: st.size };
 }
 
-/** The first free name for `target` in the done folder: itself, else `_1`, `_2`, … before the extension (R666). */
-async function freeName(target: string): Promise<string> {
+/** `target` with the suffix `n` (`_n` before the extension); `n` 0 is the name itself. */
+const suffixed = (target: string, n: number): string => (n === 0 ? target : withSuffix(target, n));
+
+/**
+ * The first suffix `n` (0 is none) at which every one of `targets` is free in the done folder: itself, else `_1`, `_2`, … before the extension
+ * (R666). A group of files takes ONE suffix for all its members, so a clip and its sidecars stay paired there (R894).
+ */
+async function freeSuffix(targets: readonly string[]): Promise<number> {
   for (let n = 0; n <= DONE_SUFFIXES; n += 1) {
-    const candidate = n === 0 ? target : withSuffix(target, n);
+    if (await allFree(targets.map((t) => suffixed(t, n)))) return n; // NOSONAR S9382 an intentional sequential probe: the first suffix with every name free wins
+  }
+  throw new Error(`${path.basename(targets[0] ?? '')} and its _1 to _${DONE_SUFFIXES} names are all taken in the done folder`);
+}
+
+/** Whether none of `candidates` exists. */
+async function allFree(candidates: readonly string[]): Promise<boolean> {
+  for (const candidate of candidates) {
     try {
-      await lstat(candidate); // NOSONAR S9382 an intentional sequential probe: the first free name wins
+      await lstat(candidate); // NOSONAR S9382 an intentional sequential probe
+      return false;
     } catch (e) {
-      if (isMissing(e)) return candidate;
-      throw e;
+      if (!isMissing(e)) throw e;
     }
   }
-  throw new Error(`${path.basename(target)} and its _1 to _${DONE_SUFFIXES} names are all taken in the done folder`);
+  return true;
 }
 
 /** Where the step works. */
@@ -403,8 +423,8 @@ async function containmentProblem(plan: AfterImportPlan, folder: string, doneRoo
   return undefined;
 }
 
-/** One file: moved to the done folder, deleted, or left. Rejects with the file system's error; the caller counts it as staying. */
-async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImportEntry): Promise<{ result: 'handled' | 'stayed'; bytes: number; counted: boolean }> {
+/** One file: moved to the done folder under the suffix its group got, deleted, or left. Rejects with the file system's error; the caller counts it as staying. */
+async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImportEntry, suffix: number): Promise<{ result: 'handled' | 'stayed'; bytes: number; counted: boolean }> {
   const stays = { result: 'stayed', bytes: 0, counted: false } as const;
   const src = under(where.folder, entry.relpath);
   if (src === undefined || !(await contained(where, path.dirname(src), where.realFolder))) return stays;
@@ -420,7 +440,7 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
   await mkdir(path.dirname(target), { recursive: true });
   // A done folder of the card that is a link out of the drop folder is not written through.
   if (!(await contained(where, path.dirname(target), where.realDrop))) return stays;
-  await rename(src, await freeName(target));
+  await rename(src, suffixed(target, suffix));
   return { result: 'handled', bytes, counted: true };
 }
 
@@ -445,6 +465,7 @@ interface Tally {
   gone: number;
   error?: string;
   readonly done: string[];
+  readonly split: string[];
   readonly touched: Set<string>;
   readonly taken: Taken;
   readonly takenFiles: Taken;
@@ -465,17 +486,75 @@ function countHandled(tally: Tally, folder: string, entry: AfterImportEntry, han
   }
 }
 
-/** Handles the plan's files one at a time; a file that cannot be handled stays and is counted, and the others go on. */
+/** A clip's group: the clip entries of one stem, and the sidecar entries that pair with them. */
+interface Group { readonly clips: AfterImportEntry[]; readonly sidecars: AfterImportEntry[] }
+
+/** The plan's entries as groups, in the order their first clip appears; a sidecar with no clip among the entries is a group of its own. */
+function groupsOf(entries: readonly AfterImportEntry[]): Group[] {
+  const byStem = new Map<string, Group>();
+  const groups: Group[] = [];
+  const open = (key: string): Group => {
+    const group: Group = { clips: [], sidecars: [] };
+    byStem.set(key, group);
+    groups.push(group);
+    return group;
+  };
+  for (const entry of entries.filter((e) => e.sidecar !== true)) (byStem.get(stemKey(entry.relpath)) ?? open(stemKey(entry.relpath))).clips.push(entry);
+  for (const entry of entries.filter((e) => e.sidecar === true)) {
+    const owner = parentKeysOf(entry.relpath).map((key) => byStem.get(key)).find((g) => g !== undefined);
+    (owner ?? open(`sidecar:${entry.relpath}`)).sidecars.push(entry);
+  }
+  return groups;
+}
+
+/** One entry handled: counted when it went, counted as staying when it did not or its file system call failed (the first error is kept). */
+async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry: AfterImportEntry, suffix: number): Promise<boolean> {
+  try {
+    // One file at a time, on purpose: the group's members are moved in order, clip first.
+    const { result, bytes, counted } = await handleOne(plan, where, entry, suffix); // NOSONAR S9382 sequential, the clip goes before its sidecars
+    if (result === 'handled') {
+      countHandled(tally, where.folder, entry, { bytes, counted });
+      return true;
+    }
+    tally.stayed += 1;
+  } catch (e) {
+    tally.stayed += 1;
+    tally.error ??= `${entry.relpath}: ${messageOf(e)}`;
+  }
+  return false;
+}
+
+/** The suffix a group's move gets in the done folder (R894); undefined when none is free or the folder cannot be read, and the group stays. */
+async function suffixOf(plan: AfterImportPlan, where: Where, tally: Tally, members: readonly AfterImportEntry[]): Promise<number | undefined> {
+  if (plan.policy !== 'move') return 0;
+  try {
+    return await freeSuffix(members.flatMap((m) => under(where.doneRoot, m.relpath) ?? []));
+  } catch (e) {
+    tally.stayed += members.length;
+    tally.error ??= `${members[0]?.relpath ?? ''}: ${messageOf(e)}`;
+    return undefined;
+  }
+}
+
+/**
+ * Handles the plan's files group by group (R890): the clips of a group first, and its sidecars only once every clip of the group actually went.
+ * A clip that stayed (changed since the job read it, a failed folder or rename) keeps every sidecar of its group in place, so nothing is left
+ * alone; a sidecar that fails after its clip went is a split, kept in `tally.split` for the log. A move gives a group ONE free suffix in the done
+ * folder (R894). A file that cannot be handled stays and is counted, and the others go on.
+ */
 async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally): Promise<void> {
-  for (const entry of plan.entries) {
-    try {
-      // One file at a time, on purpose: the done folder's `_n` names follow file order.
-      const { result, bytes, counted } = await handleOne(plan, where, entry); // NOSONAR S9382 sequential, the suffixes follow file order
-      if (result === 'handled') countHandled(tally, where.folder, entry, { bytes, counted });
-      else tally.stayed += 1;
-    } catch (e) {
-      tally.stayed += 1;
-      tally.error ??= `${entry.relpath}: ${messageOf(e)}`;
+  for (const group of groupsOf(plan.entries)) {
+    const suffix = await suffixOf(plan, where, tally, [...group.clips, ...group.sidecars]); // NOSONAR S9382 sequential, the suffixes follow group order
+    if (suffix === undefined) continue;
+    let clipsWent = true;
+    for (const clip of group.clips) clipsWent = (await attempt(plan, where, tally, clip, suffix)) && clipsWent; // NOSONAR S9382 sequential, see attempt
+    for (const sidecar of group.sidecars) {
+      if (!clipsWent) {
+        tally.stayed += 1;
+        continue;
+      }
+      const went = await attempt(plan, where, tally, sidecar, suffix); // NOSONAR S9382 sequential, see attempt
+      if (!went && group.clips.length > 0) tally.split.push(sidecar.relpath);
     }
   }
 }
@@ -499,14 +578,14 @@ async function workPlaces(plan: AfterImportPlan, folder: string, doneRoot: strin
 export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImportOutcome> {
   const folder = plan.card === '' ? plan.dropDir : path.join(plan.dropDir, plan.card);
   const doneRoot = plan.card === '' ? path.join(plan.dropDir, plan.doneDir) : path.join(plan.dropDir, plan.doneDir, plan.card);
-  const tally: Tally = { handled: 0, stayed: 0, gone: 0, done: [], touched: new Set(), taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 } };
+  const tally: Tally = { handled: 0, stayed: 0, gone: 0, done: [], split: [], touched: new Set(), taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 } };
   const kept = plan.kept ?? 0;
   const refused = (why: string, summary: string): AfterImportOutcome => ({
-    handled: 0, stayed: plan.entries.length, error: why, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summary, kept),
+    handled: 0, stayed: plan.entries.length, error: why, done: [], split: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summary, kept),
   });
   // Nothing to take (every file of the job stays): the folders are not even looked at.
   if (plan.entries.length === 0) {
-    return { handled: 0, stayed: 0, done: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summaryOf(plan, 0, 0, 0, undefined, false), kept) };
+    return { handled: 0, stayed: 0, done: [], split: [], cardRemoved: false, taken: tally.taken, takenFiles: tally.takenFiles, gone: 0, kept, summary: withKept(summaryOf(plan, 0, 0, 0, undefined, false, []), kept) };
   }
   if (!isDoneDirName(plan.doneDir)) {
     return refused(DONE_DIR_MESSAGE, `After import: the done folder name "${plan.doneDir}" is not usable; ${filesText(plan.entries.length)} stay`);
@@ -521,8 +600,8 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
     tally.taken.count += pruned.taken.count;
     tally.taken.bytes += pruned.taken.bytes;
   }
-  const { handled, stayed, gone, error, done, taken, takenFiles } = tally;
-  return { handled, stayed, error, done, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved), kept) };
+  const { handled, stayed, gone, error, done, split, taken, takenFiles } = tally;
+  return { handled, stayed, error, done, split, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved, split), kept) };
 }
 
 /** The summary with how many files were kept for want of proof (D1): "; 2 kept (not at every destination)". */
@@ -533,12 +612,13 @@ function withKept(summary: string, kept: number): string {
 const filesText = (n: number): string => (n === 1 ? '1 file' : `${n} files`);
 
 /** The one job-log line for the step. */
-function summaryOf(plan: AfterImportPlan, moved: number, gone: number, stayed: number, error: string | undefined, cardRemoved: boolean): string {
+function summaryOf(plan: AfterImportPlan, moved: number, gone: number, stayed: number, error: string | undefined, cardRemoved: boolean, split: readonly string[]): string {
   const doneAt = plan.card === '' ? plan.doneDir : `${plan.doneDir}/${plan.card}`;
   const verb = plan.policy === 'move' ? `moved to ${doneAt}` : 'deleted';
   const already = gone > 0 ? `, ${filesText(gone)} already gone` : '';
   const base = `After import: ${filesText(moved)} ${verb}${already}${cardRemoved ? ', the emptied folder removed' : ''}`;
   if (stayed === 0) return base;
   const why = error === undefined ? 'changed since the job read them' : `first error ${error}`;
-  return `${base}; ${filesText(stayed)} stay (${why})`;
+  const splits = split.length > 0 ? `; split from its clip: ${split.join(', ')}` : '';
+  return `${base}; ${filesText(stayed)} stay (${why})${splits}`;
 }

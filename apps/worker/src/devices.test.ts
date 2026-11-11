@@ -2069,7 +2069,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   }
 
   const outcome = (over: Partial<AfterImportOutcome> = {}): AfterImportOutcome => ({
-    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], cardRemoved: false, taken: { count: 2, bytes: 6 }, takenFiles: { count: 2, bytes: 6 }, gone: 0, kept: 0, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
+    handled: 2, stayed: 0, done: ['a.jpg', 'b.jpg'], split: [], cardRemoved: false, taken: { count: 2, bytes: 6 }, takenFiles: { count: 2, bytes: 6 }, gone: 0, kept: 0, revision: AFTER, summary: 'After import: 2 files moved to .aim-done/phone', ...over,
   });
 
   const storedRevision = (): string | undefined => {
@@ -2123,7 +2123,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
   it('proves each row against the destinations that keep bytes before the source sees it: only a file with its own result at every one is landed (D1, C1-05)', async () => {
     const src = source('delete', () => outcome());
     db.insert(volumes).values({ id: ID }).run();
-    const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true, destination: () => ({ kind: 'other' }) }) });
+    const dm = make([src], { keepers: () => ({ kinds: new Map([['photo', ['nas', 'backup']]]), places: () => true, destination: () => ({ kind: 'identified', identity: undefined, dropIn: false }) }) });
     await dm.tick();
     await dm.openSession(ID);
     db.insert(jobs).values({ id: 1, volume_id: ID, status: 'success' }).run();
@@ -2140,14 +2140,14 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(src.calls.map((c) => c.landed)).toEqual([[true, false]]);
   });
 
-  it('claims each destination it looks at again for the job before it reads it, and reads nothing once the job is cancelled (R871)', async () => {
+  it('claims each destination it looks at again for the job before it reads it, and reads nothing once the job is cancelled or has no signal (R871, R893)', async () => {
     const mine = await mkdtemp(path.join(tmpdir(), 'aim-step-'));
     try {
       const dest = path.join(mine, 'A.JPG');
       await writeFile(dest, 'abc');
       const checksum = (await hashFile(dest)).xxh128;
       const local = { kinds: new Map([['photo' as const, ['nas']]]), places: () => false, destination: () => ({ kind: 'local' as const, roots: [mine] }) };
-      const step = async (signal: AbortSignal, other?: AbortSignal): Promise<boolean | undefined> => {
+      const step = async (signal: AbortSignal | undefined, other?: AbortSignal): Promise<boolean | undefined> => {
         const src = source('delete', () => outcome());
         db.delete(volumes).run();
         db.delete(jobFiles).run();
@@ -2182,6 +2182,8 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
       const cancelled = new AbortController();
       cancelled.abort();
       expect(await step(cancelled.signal)).toBe(false);
+      // No job signal is known (the step runs outside its job): the earlier proof is refused, nothing is read (R893).
+      expect(await step(undefined)).toBe(false);
     } finally {
       await rm(mine, { recursive: true, force: true });
     }
@@ -2191,7 +2193,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     const src = source('delete', () => outcome());
     const asked: unknown[] = [];
     db.insert(volumes).values({ id: ID, rules: JSON.stringify({ require_dcim: false }) }).run();
-    const dm = make([src], { keepers: (rules) => { asked.push(rules); return { kinds: new Map(), places: () => false, destination: () => ({ kind: 'other' }) }; } });
+    const dm = make([src], { keepers: (rules) => { asked.push(rules); return { kinds: new Map(), places: () => false, destination: () => ({ kind: 'identified', identity: undefined, dropIn: false }) }; } });
     await dm.tick();
     await dm.openSession(ID);
     jobRows(1);

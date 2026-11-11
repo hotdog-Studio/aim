@@ -113,3 +113,11 @@ export async function firstPresent(places: readonly string[], attempt: (from: st
     await firstPresent(rest, attempt);
   }
 }
+
+/**
+ * The `_n` a clip's copy at `copyPath` got because its name was taken (R889: the step copies a sidecar beside a copy an earlier job placed, under the
+ * name the exporter would have given it): read off the copy's name, as `sidecarSources` reads the name of a copy another exporter moved.
+ */
+export function suffixOfCopy(clipRelpath: string, copyPath: string): string {
+  return knownSuffix({ relpath: clipRelpath, path: copyPath }, true);
+}

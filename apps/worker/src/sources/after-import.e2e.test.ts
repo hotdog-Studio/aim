@@ -4,8 +4,8 @@
 import { appendFile, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
-import { importedFiles, jobFiles, jobLog, volumes } from '@aim/core/db';
+import { and, eq } from 'drizzle-orm';
+import { exportResults, importedFiles, jobFiles, jobLog, sidecarCopies, volumes } from '@aim/core/db';
 import { dropVolumeId } from '@aim/core/drop';
 import type { ExporterType } from '@aim/core/plugins';
 import { fixtureCard, stageCard } from '../../../../test/helpers/cards.ts';
@@ -263,7 +263,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     await worker?.stop();
   });
 
-  it('takes the clip imported before with the newcomer, and leaves the sidecar no job exported with it (R724, R725)', { timeout: 40_000 }, async () => {
+  it('takes the clip imported before with the newcomer; the sidecar no destination copies moves with it under move and stays under delete (R724, D51, R889)', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('before');
     await writeNewcomer(path.join(dropDir, 'before', 'REC002.MP4'));
     await rescanAndSettle();
@@ -275,13 +275,110 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(rows).toContainEqual({ relpath: 'REC001.MP4', status: 'skipped', reason: 'already_imported' });
     expect(rows.map((r) => r.relpath)).not.toContain('REC001.xmp');
 
-    // The clips are out of the card folder; the sidecar stays, so the folder does too. A move keeps the clip this job did not link into the destination.
+    // Under move the pair goes into the done folder together and nothing is left alone (D51); under delete the clip goes and the sidecar nobody
+    // copied stays, because AIM never deletes bytes it did not copy.
     const left = await tree(dropDir);
-    expect(left.filter((f) => f.startsWith('before/'))).toEqual(['before/REC001.xmp']);
-    if (policy === 'move') expect(left).toContain('.aim-done/before/REC001.MP4');
+    expect(left.filter((f) => f.startsWith('before/'))).toEqual(policy === 'move' ? [] : ['before/REC001.xmp']);
+    if (policy === 'move') expect(left.filter((f) => f.startsWith('.aim-done/before/'))).toEqual(['.aim-done/before/REC001.MP4', '.aim-done/before/REC001.xmp']);
     const line = worker.db.select().from(jobLog).where(eq(jobLog.job_id, job.id)).all().map((r) => r.line ?? '').find((l) => l.startsWith('After import: '));
     const [moved, gone] = [/After import: (\d+) files?/.exec(line ?? '')?.[1], /, (\d+) files? already gone/.exec(line ?? '')?.[1]];
-    expect(Number(moved) + Number(gone ?? 0), line).toBe(2);
+    // Under move the sidecar goes with its clip and the newcomer, linked into the destination, is already gone; under delete the sidecar stays.
+    expect(Number(moved) + Number(gone ?? 0), line).toBe(policy === 'move' ? 3 : 2);
+  });
+
+  const nasRoot = (): string => path.join(worker.configDir, 'nas');
+  const folderWith = (config: Record<string, unknown>): void =>
+    worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder', name: 'nas', order: 0, enabled: true, config: { root: nasRoot(), ...config } }] });
+  const logOf = (jobId: number): string[] => worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '');
+  /** Where job `jobId` put REC001.MP4 at the Folder: the other cases of this file share its root, so the name may carry an `_n`. */
+  const clipCopyOf = (jobId: number): string => {
+    const row = worker.db.select().from(jobFiles).where(and(eq(jobFiles.job_id, jobId), eq(jobFiles.relpath, 'REC001.MP4'))).get();
+    const result = worker.db.select().from(exportResults).where(eq(exportResults.file_rowid, row?.id ?? -1)).get();
+    return result?.location ?? '';
+  };
+  const xmpBeside = (clipCopy: string): string => clipCopy.slice(0, clipCopy.length - path.extname(clipCopy).length) + '.xmp';
+  const copiesOf = (volumeId: string) => worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.volume_id, volumeId)).all();
+  const inFolder = async (prefix: string): Promise<string[]> => (await tree(dropDir)).filter((f) => f.startsWith(prefix));
+
+  it('D52: a folder imported under keep and then switched takes the sidecar job 1 copied with its clip: the pair goes together (R889)', { timeout: 60_000 }, async () => {
+    folderWith({ sidecars: true });
+    const id = await importedThenSwitched('sw-pair', 15);
+    const first = await worker.finishedJob(id, 1);
+    expect(copiesOf(id).map((r) => [r.relpath, r.job_id])).toEqual([['REC001.xmp', first.id]]);
+    await writeNewcomer(path.join(dropDir, 'sw-pair', 'REC002.MP4'), 'sw-pair');
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await inFolder('sw-pair/')).toEqual([]);
+    expect(await inFolder('.aim-done/sw-pair/')).toEqual(policy === 'move' ? ['.aim-done/sw-pair/REC001.MP4', '.aim-done/sw-pair/REC001.xmp'] : []);
+    // job 1's copy was re-checked and stood: no second copy, no "kept".
+    expect(copiesOf(id).map((r) => r.job_id)).toEqual([first.id]);
+    expect(logOf(job.id).filter((l) => l.includes('kept') || l.startsWith('Copied'))).toEqual([]);
+  });
+
+  it('D52: Sidecars off in job 1 and on in job 2: job 2 copies the .xmp beside the existing copy of the clip, then the pair goes together (R889)', { timeout: 60_000 }, async () => {
+    const id = await importedThenSwitched('sw-topup', 17);
+    expect(copiesOf(id)).toEqual([]);
+    const first = await worker.finishedJob(id, 1);
+    const copy = xmpBeside(clipCopyOf(first.id));
+    folderWith({ sidecars: true });
+    await writeNewcomer(path.join(dropDir, 'sw-topup', 'REC002.MP4'), 'sw-topup');
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await readFile(copy, 'utf8')).toBe('<x:xmpmeta/>');
+    expect(copiesOf(id).map((r) => [r.relpath, r.exporter_id, r.job_id, r.location])).toEqual([['REC001.xmp', 'nas', job.id, copy]]);
+    expect(await inFolder('sw-topup/')).toEqual([]);
+    expect(await inFolder('.aim-done/sw-topup/')).toEqual(policy === 'move' ? ['.aim-done/sw-topup/REC001.MP4', '.aim-done/sw-topup/REC001.xmp'] : []);
+    expect(logOf(job.id).some((l) => l.startsWith(`Copied REC001.xmp beside ${path.basename(clipCopyOf(first.id))}`))).toBe(true);
+  });
+
+  it('D52: the same with the name taken at the destination: nothing is overwritten and the pair stays, with the log saying why (R889)', { timeout: 60_000 }, async () => {
+    const id = await importedThenSwitched('sw-taken', 19);
+    folderWith({ sidecars: true });
+    const taken = xmpBeside(clipCopyOf((await worker.finishedJob(id, 1)).id));
+    await writeFile(taken, 'somebody else sidecar');
+    await writeNewcomer(path.join(dropDir, 'sw-taken', 'REC002.MP4'), 'sw-taken');
+    await rescanAndSettle();
+    const job = await worker.finishedJob(id, 2);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await readFile(taken, 'utf8')).toBe('somebody else sidecar');
+    expect(copiesOf(id)).toEqual([]);
+    expect(await inFolder('sw-taken/')).toEqual(['sw-taken/REC001.MP4', 'sw-taken/REC001.xmp']);
+    // The newcomer, which the job imported and linked into the destination, is gone; nothing went to the done folder.
+    expect(await inFolder('.aim-done/sw-taken/')).toEqual([]);
+    expect(logOf(job.id).some((l) => l.includes('REC001.xmp was not copied to "nas"') && l.includes('already exists') && l.includes('stay in the drop folder'))).toBe(true);
+    expect(logOf(job.id).some((l) => l.includes('2 kept (not at every destination)'))).toBe(true);
+  });
+
+  it('D52: a duplicate clip with its .xmp: the .xmp is copied beside the twin copy and the pair goes with the twin (R889)', { timeout: 60_000 }, async () => {
+    folderWith({ sidecars: true });
+    const id = dropVolumeId('dup');
+    const plug = await stageCard(fixtureCard('nodcim'), path.join(dropDir, 'dup'), async (dir) => {
+      // Two files with the same bytes and time in one job: the first by name is imported, the other is its duplicate.
+      await appendFile(path.join(dir, 'REC001.MP4'), Buffer.alloc(21, 0x45));
+      const clip = path.join(dir, 'REC001.MP4');
+      const mtime = new Date('2026-10-23T11:00:00.000Z');
+      await utimes(clip, mtime, mtime);
+      await copyFile(clip, path.join(dir, 'COPY.MP4'));
+      await utimes(path.join(dir, 'COPY.MP4'), mtime, mtime);
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    await plug();
+    await walk();
+    expect((await worker.send('PATCH', `/volumes/${id}`, { rules: { after_import: policy } })).status).toBe(200);
+    await settle();
+    const job = await worker.finishedJob(id, 1);
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(rowsOf(job.id).filter((r) => r.status !== 'ignored')).toEqual([
+      { relpath: 'COPY.MP4', status: 'imported', reason: null },
+      { relpath: 'REC001.MP4', status: 'skipped', reason: 'duplicate' },
+    ]);
+    // The twin is COPY.MP4, so the sidecar is placed under its name.
+    expect((await tree(nasRoot())).filter((f) => f.includes('COPY'))).toEqual(['2026/2026-10-23/COPY.MP4', '2026/2026-10-23/COPY.xmp']);
+    expect(await readFile(path.join(nasRoot(), '2026', '2026-10-23', 'COPY.xmp'), 'utf8')).toBe('<x:xmpmeta/>');
+    expect(await inFolder('dup/')).toEqual([]);
+    expect(await inFolder('.aim-done/dup/')).toEqual(policy === 'move' ? ['.aim-done/dup/REC001.MP4', '.aim-done/dup/REC001.xmp'] : []);
   });
 
   it('lists a sidecar an earlier job listed again when its clip is new in this job, and takes both when the Folder exporter copied the sidecar (R725, M-2, C1-01)', { timeout: 40_000 }, async () => {
@@ -330,8 +427,8 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
 
     expect(rowsOf(job.id)).toContainEqual({ relpath: 'COPY.MP4', status: 'skipped', reason: 'already_imported' });
-    // The copy and both clips are out; the sidecar no job exported with the clip stays (R725), and so does its folder.
-    expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(['renamed/REC001.xmp']);
+    // The copy and both clips are out; the sidecar no destination copied goes with its clip under move (D51) and stays under delete.
+    expect((await tree(dropDir)).filter((f) => f.startsWith('renamed/'))).toEqual(policy === 'move' ? [] : ['renamed/REC001.xmp']);
   });
 
   it('leaves a file the scan took for a moved one by its name alone: same basename, size and mtime, other bytes (R720)', { timeout: 40_000 }, async () => {
@@ -348,7 +445,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
 
     expect(rowsOf(job.id).map((r) => r.relpath)).not.toContain('sub/REC001.MP4');
-    expect((await tree(dropDir)).filter((f) => f.startsWith('moved/'))).toEqual(['moved/REC001.xmp', 'moved/sub/REC001.MP4']);
+    expect((await tree(dropDir)).filter((f) => f.startsWith('moved/'))).toEqual(policy === 'move' ? ['moved/sub/REC001.MP4'] : ['moved/REC001.xmp', 'moved/sub/REC001.MP4']);
   });
 });
 

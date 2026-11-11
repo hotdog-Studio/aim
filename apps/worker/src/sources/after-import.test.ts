@@ -79,7 +79,7 @@ describe('entriesToHandle', () => {
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['a.jpg', 'b.jpg', 'c.jpg']);
   });
 
-  it('lets a sidecar row follow a clip the job IMPORTED (R664, R725), and only then', () => {
+  it('lets a sidecar row follow a clip the step takes: imported, imported before or a duplicate (R664, R725, R889)', () => {
     const rows = [
       row('DCIM/IMG_1.CR3', 'imported'),
       row('DCIM/IMG_1.xmp', 'ignored', 'sidecar'),
@@ -90,8 +90,8 @@ describe('entriesToHandle', () => {
       row('DCIM/IMG_4.XMP', 'ignored', 'sidecar'),
       row('DCIM/notes.txt', 'ignored', 'file_type'),
     ];
-    // IMG_4.CR3 is taken (imported before), but its sidecar may never have been offered to an exporter: it stays (R725).
-    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp']);
+    // IMG_4.CR3 is taken (imported before) and its sidecar row (the step finds it in the folder, R883) is proven: they go together (D52, R889).
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/IMG_1.CR3', 'DCIM/IMG_4.CR3', 'DCIM/IMG_1.xmp', 'DCIM/IMG_4.XMP']);
   });
 
   it('keeps a sidecar that also pairs with a clip the step does not take (R725)', () => {
@@ -171,14 +171,54 @@ describe('entriesToHandle: a sidecar no destination copies moves with its clip a
     expect(entriesToHandle(rows, 'move')).toEqual([]);
   });
 
-  it('moves it with a clip imported before too: the sidecar was never offered to a destination, so there is nothing to prove', () => {
-    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported'), unowed('DCIM/A.xmp')];
+  it.each([
+    ['imported before', 'already_imported'],
+    ['a duplicate', 'duplicate'],
+  ])('moves it with a clip that is %s: the step finds the sidecar in the folder, so nothing is left alone (D51, R889)', (_label, reason) => {
+    const rows = [row('DCIM/A.CR3', 'skipped', reason), unowed('DCIM/A.xmp')];
     expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+    expect(keptRows(rows, 'move')).toBe(0);
   });
 
-  it('does not make an owed sidecar of a clip imported before hold the clip back, and does not take it', () => {
-    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported'), { ...row('DCIM/A.xmp', 'ignored', 'sidecar', false), owed: true }];
-    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+  it.each([
+    ['imported before', 'already_imported'],
+    ['a duplicate', 'duplicate'],
+  ])('leaves it under delete with a clip that is %s: AIM never deletes bytes it did not copy (D51)', (_label, reason) => {
+    const rows = [row('DCIM/A.CR3', 'skipped', reason), unowed('DCIM/A.xmp')];
+    expect(entriesToHandle(rows, 'delete').map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+  });
+});
+
+describe('entriesToHandle: the group covers every clip the step may take (D52, R889)', () => {
+  const owed = (relpath: string, landed: boolean): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', landed), owed: true });
+
+  it.each([
+    ['imported before', 'already_imported'],
+    ['a duplicate', 'duplicate'],
+  ])('keeps a clip that is %s when an owed sidecar of it is not proven: neither goes, under both policies', (_label, reason) => {
+    const rows = [row('DCIM/A.CR3', 'skipped', reason), owed('DCIM/A.xmp', false), row('DCIM/B.CR3', 'skipped', reason), owed('DCIM/B.xmp', true)];
+    for (const policy of ['move', 'delete'] as const) {
+      expect(entriesToHandle(rows, policy).map((e) => e.relpath)).toEqual(['DCIM/B.CR3', 'DCIM/B.xmp']);
+    }
+    expect(keptRows(rows, 'move')).toBe(2);
+  });
+
+  it('takes an owed, proven sidecar with a clip imported before, and never alone', () => {
+    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported', false), owed('DCIM/A.xmp', true)];
+    expect(entriesToHandle(rows, 'move')).toEqual([]);
+  });
+
+  it('holds back every clip of the stem, whatever its status, when an owed sidecar is not proven', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), row('DCIM/A.JPG', 'skipped', 'already_imported'), owed('DCIM/A.xmp', false)];
+    expect(entriesToHandle(rows, 'move')).toEqual([]);
+  });
+
+  it('marks a sidecar entry, so the step can keep it with its clip', () => {
+    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported'), owed('DCIM/A.xmp', true)];
+    expect(entriesToHandle(rows, 'move').map((e) => [e.relpath, e.sidecar === true])).toEqual([
+      ['DCIM/A.CR3', false],
+      ['DCIM/A.xmp', true],
+    ]);
   });
 });
 
@@ -407,6 +447,84 @@ describe('runAfterImport: what stays', () => {
     const out = await runAfterImport(plan({ entries, doneDir: '../escape' }));
     expect(out).toMatchObject({ handled: 0, stayed: 1, cardRemoved: false });
     expect(await tree()).toEqual(['phone/A.JPG']);
+  });
+});
+
+describe('runAfterImport: a clip and its sidecars are one group at run time (R890, R894)', () => {
+  const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
+
+  it.each(['move', 'delete'] as const)('keeps the sidecar when its clip changed since the job read it (%s): both stay', async (policy) => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    await writeFile(path.join(drop, 'phone', 'A.CR3'), 'rewritten longer');
+    const out = await runAfterImport(plan({ entries: [clip, xmp], policy }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(await tree()).toEqual(['phone/A.CR3', 'phone/A.xmp']);
+  });
+
+  it('keeps the sidecar when the clip cannot be moved (its done folder is blocked): both stay and the first error names the clip', async () => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    await put('.aim-done/phone', 'a file where the done folder should be');
+    const out = await runAfterImport(plan({ entries: [clip, xmp] }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(out.error).toContain('A.CR3');
+    expect(await tree()).toEqual(['.aim-done/phone', 'phone/A.CR3', 'phone/A.xmp']);
+  });
+
+  it('keeps the sidecar of a clip that stayed even when the sidecar itself is unchanged and the clip is listed after it', async () => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const other = await put('phone/B.CR3', 'raw2');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    await writeFile(path.join(drop, 'phone', 'A.CR3'), 'rewritten longer');
+    const out = await runAfterImport(plan({ entries: [xmp, other, clip] }));
+    expect(out).toMatchObject({ handled: 1, stayed: 2 });
+    expect(await tree()).toEqual(['.aim-done/phone/B.CR3', 'phone/A.CR3', 'phone/A.xmp']);
+  });
+
+  it('logs a split when a sidecar fails after its clip went: the clip is gone, the sidecar stays, and the summary names it', async () => {
+    const clip = await put('phone/private/M4ROOT/CLIP/C0001.MP4', 'clip');
+    const proxy = side(await put('phone/private/M4ROOT/SUB/C0001S03.MP4', 'proxy'));
+    // The done folder for the SUB folder is a file: the proxy cannot be moved, the clip's folder is fine.
+    await put('.aim-done/phone/private/M4ROOT/SUB', 'blocked');
+    const out = await runAfterImport(plan({ entries: [clip, proxy] }));
+    expect(out).toMatchObject({ handled: 1, stayed: 1, split: ['private/M4ROOT/SUB/C0001S03.MP4'] });
+    expect(out.error).toContain('C0001S03.MP4');
+    expect(out.summary).toContain('split from its clip: private/M4ROOT/SUB/C0001S03.MP4');
+    expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', '.aim-done/phone/private/M4ROOT/SUB', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
+  });
+
+  it('logs a split when a sidecar changed after its clip went', async () => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    await writeFile(path.join(drop, 'phone', 'A.xmp'), '<x>edited meanwhile</x>');
+    const out = await runAfterImport(plan({ entries: [clip, xmp] }));
+    expect(out).toMatchObject({ handled: 1, stayed: 1, split: ['A.xmp'] });
+    expect(await tree()).toEqual(['.aim-done/phone/A.CR3', 'phone/A.xmp']);
+  });
+
+  it('gives a moved group ONE free suffix: the clip and its sidecars stay paired when the done folder holds an older clip (R894)', async () => {
+    await put('.aim-done/phone/A.CR3', 'older');
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    const out = await runAfterImport(plan({ entries: [clip, xmp] }));
+    expect(out).toMatchObject({ handled: 2, stayed: 0 });
+    expect(await tree()).toEqual(['.aim-done/phone/A.CR3', '.aim-done/phone/A_1.CR3', '.aim-done/phone/A_1.xmp']);
+  });
+
+  it('takes the suffix a sidecar needs too: a free clip name does not pair it with a taken sidecar name (R894)', async () => {
+    await put('.aim-done/phone/A.xmp', 'older sidecar');
+    const clip = await put('phone/A.CR3', 'raw');
+    const xmp = side(await put('phone/A.xmp', '<x/>'));
+    await runAfterImport(plan({ entries: [clip, xmp] }));
+    expect(await tree()).toEqual(['.aim-done/phone/A.xmp', '.aim-done/phone/A_1.CR3', '.aim-done/phone/A_1.xmp']);
+  });
+
+  it('keeps separate groups on separate suffixes', async () => {
+    await put('.aim-done/phone/A.CR3', 'older');
+    const entries = [await put('phone/A.CR3', 'raw'), side(await put('phone/A.xmp', '<x/>')), await put('phone/B.CR3', 'b'), side(await put('phone/B.xmp', '<y/>'))];
+    await runAfterImport(plan({ entries }));
+    expect(await tree()).toEqual(['.aim-done/phone/A.CR3', '.aim-done/phone/A_1.CR3', '.aim-done/phone/A_1.xmp', '.aim-done/phone/B.CR3', '.aim-done/phone/B.xmp']);
   });
 });
 

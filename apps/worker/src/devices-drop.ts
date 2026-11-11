@@ -18,8 +18,8 @@ import { parseDropState } from './drop-state.ts';
 import type { LogLevel } from './bus.ts';
 import { messageOf } from './errors.ts';
 import { USER_CANCEL } from './jobs.ts';
-import { hasAfterImport, listsGroups } from './sources/after-import.ts';
-import type { AfterImportOutcome } from './sources/after-import.ts';
+import { hasAfterImport, listsGroups, locatesFiles, reached } from './sources/after-import.ts';
+import type { AfterImportOutcome, AfterImportRow } from './sources/after-import.ts';
 import { isoAt } from './timing.ts';
 import { volumeRow } from './volume-rows.ts';
 
@@ -61,6 +61,9 @@ export interface DropMemory {
   /** The auto job whose first hold wrote its job-log line (once per job). */
   heldLogged?: number;
 }
+
+/** How many sidecars the step names when it says why their clips stay. */
+const UNPROVEN_LINES = 10;
 
 /** The job-log line of an auto job's first hold: why it is not starting (R829's companion, the review's Minor 3). */
 export const HELD_LOG_LINE = 'Waiting for the drop folder to settle';
@@ -418,6 +421,7 @@ export class DropFolders {
       // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).
       // Each location it looks at is claimed for the job before it is read, so a job running now that renders the same path takes `_n` instead of
       // replacing a copy the step has just confirmed (R871); the claims go with the job. A cancel of the job stops the reads (R871).
+      // With no job signal (the step runs outside its job) nothing earlier is trusted and nothing is copied (R893).
       const signal = this.host.jobSignal(jobId);
       const keys = new ClaimKeys();
       const claims = new DestinationClaims(keys.keyOf, signal);
@@ -427,10 +431,15 @@ export class DropFolders {
       };
       let rows;
       try {
-        rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId, claim, signal });
+        // An owed sidecar of a clip imported before or a duplicate that no destination holds yet is copied beside the clip's copy first (D52, R889).
+        const topUp = locatesFiles(source)
+          ? { fileOf: (relpath: string) => source.fileOf(device.info, relpath), now: () => isoAt(this.host.now()), log: (level: 'info' | 'warn', line: string) => this.host.log(jobId, level, line) }
+          : undefined;
+        rows = await withVerifiedLanding(this.host.db, device.info.id, jobRows, this.host.keepers(rules), { job: jobId, claim, signal, refuseEarlier: signal === undefined, topUp });
       } finally {
         claims.release();
       }
+      this.logUnproven(jobId, rows);
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
       if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
@@ -440,13 +449,23 @@ export class DropFolders {
     }
   }
 
+  /** Why a group stays: a sidecar that some destination was to hold and is not proven there keeps its clips (D48), said once per sidecar, ten lines at most. */
+  private logUnproven(jobId: number, rows: readonly AfterImportRow[]): void {
+    const unproven = rows.flatMap((r) => (r.owed === true && r.landed !== true && r.relpath !== null ? [r.relpath] : []));
+    for (const relpath of unproven.slice(0, UNPROVEN_LINES)) {
+      this.host.log(jobId, 'info', `${relpath} is not proven at every destination that should hold it; it and the clips it goes with stay in the drop folder`);
+    }
+    if (unproven.length > UNPROVEN_LINES) this.host.log(jobId, 'info', `and ${unproven.length - UNPROVEN_LINES} more sidecars that are not proven stay with their clips`);
+  }
+
   /**
-   * The sidecars of the job's imported clips that are in the folder but have no row in the job (a Retry lists none; one may have arrived since),
-   * as `ignored` / `sidecar` rows of the job, so the step judges a clip and its sidecars as one group (D48, R883). The rows are not stored.
+   * The sidecars of every clip the step may take (imported, imported before, a duplicate) that are in the folder but have no row in the job (a Retry
+   * lists none, a clip imported before has none, one may have arrived since), as `ignored` / `sidecar` rows of the job, so the step judges a clip and
+   * its sidecars as one group (D48, D52, R883, R889). The rows are not stored.
    */
   private async groupRows(device: Device, source: Source, listed: readonly JobFileRow[], jobId: number): Promise<JobFileRow[]> {
     if (!listsGroups(source)) return [];
-    const clips = listed.flatMap((r) => (r.status === 'imported' && r.relpath !== null ? [r.relpath] : []));
+    const clips = listed.flatMap((r) => (reached(r) && r.relpath !== null ? [r.relpath] : []));
     const known = new Set(listed.map((r) => r.relpath));
     const found = await source.groupSidecars(device.info, clips);
     return found
