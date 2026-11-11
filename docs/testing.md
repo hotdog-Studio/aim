@@ -208,7 +208,7 @@ card's mtime as its `lastModified`, as a desktop browser reports it). It sees `7
 `5 new · 0 already imported`, starts the upload and watches the row receive, then checks the job's
 counts and the files on disk, and that the same files picked again are `0 new · 5 already imported`
 with Start upload off. Five small files arrive within a frame of the job starting to receive, so
-`cy.holdUpload()` holds the uploader's first request for the job's offsets, and nothing is sent,
+`cy.holdUpload()` holds the uploader's chunk requests (the `PUT`s, not the offsets `GET`, so the panel reads `Uploading`, not `Queued`, while held), and nothing is sent,
 until the spec has seen the row `receiving` and calls `cy.releaseUpload()`. The upload spec also keeps an upload sending across a
 client-side navigation: after Start (held with `cy.holdUpload()`), the test clicks the top bar's Jobs, expects the `Uploading · 0/5`
 status line there and the job to finish while on `/jobs` (SC-09).
@@ -297,7 +297,7 @@ The specs in `apps/web/cypress/e2e/a11y/` run axe-core's WCAG 2.1 A and AA rules
 state, at 1280×800 and 375×812, light and dark, and walk each page with the Tab key; they are
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
 an upload's row, `dashboard.cy.ts` a drop folder's row, and `notifications.cy.ts` the Notifications
-page empty, with an unread entry and with it read; the bell is a Tab stop in every page's top bar.
+page empty, with an unread entry and with it read; the bell is a Tab stop in every page's top bar. The Tab walk judges a focused control that is only partly scrolled into view by its visible part (WCAG 2.4.11, not entirely hidden); one wholly off screen, covered or hidden still fails (R932).
 `contrast.cy.tsx` among the component tests measures every colour pair the UI uses. With
 `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same specs take the visual pass's screenshots and
 measurements into `apps/web/cypress/screenshots/`.

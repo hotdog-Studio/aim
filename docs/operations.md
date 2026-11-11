@@ -2805,8 +2805,8 @@ the check records.
   suffix for the whole group, so they stay paired there (`A_1.CR3` with `A_1.xmp`). `delete` removes the file.
   The step acts on a clip and its sidecars as a unit. Before the first file of a group moves, the step checks every one of
   them: if one has changed since the job read it, cannot be looked at (an error other than "gone"), sits in a folder that is a
-  link out of the card folder, or (with `move`) would go to a done folder that is a link leading out of the drop folder or is
-  not writable, the whole group stays. (A member that is already gone is not a problem, and `delete` has no done folder to
+  link out of the card folder, or (with `move`) would go to a done folder that is a link leading out of the drop folder, is
+  not writable, or has a file in its way (the done folder or a folder above it is a file, judged the same on every platform), the whole group stays, before any file moves. (A member that is already gone is not a problem, and `delete` has no done folder to
   check.) The clips then move first and the sidecars after them, and the group stops at its first member that stays: the files
   after it are not tried. If a file had already moved, the job log lists what stayed behind it as `left behind a moved file of
   its group: <files>`.

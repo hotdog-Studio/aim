@@ -40,7 +40,7 @@ In each state:
   that names each rule, its impact, its help page and every element it found, with the measured
   ratio and both colours for a contrast failure.
 - **The keyboard walk** (`tabThrough`), at 375×812 in dark and at 1280×800 in light, presses Tab
-  from the top of the page. Every stop must be on screen, have an accessible name and show a focus
+  from the top of the page. Every stop must be on screen (a control only partly scrolled into view is judged by its visible part; wholly off screen, covered or hidden fails, R932), have an accessible name and show a focus
   indicator it does not have unfocused; every enabled control on the page must be reached; the
   the specs check that the first stop is "Skip to content" and the other stops by name, and press Enter and Space on
   the controls that open something (the Cancel prompt, the Import menu, `<details>`, Retry failed,
