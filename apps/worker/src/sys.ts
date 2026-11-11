@@ -441,15 +441,21 @@ export async function deviceHeld(
   }
 }
 
-/** True if `cmd` resolves to an executable regular file, directly or via PATH (and PATHEXT on Windows). */
+function extensionsFor(cmd: string, isPath: boolean): string[] {
+  if (process.platform !== 'win32') return [''];
+  const pathext = (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean);
+  const named = pathext.some((ext) => cmd.toLowerCase().endsWith(ext.toLowerCase()));
+  return named || isPath ? ['', ...pathext] : pathext;
+}
+
+/**
+ * True if `cmd` resolves to an executable regular file, directly or via PATH. On Windows PATHEXT decides: a bare name is tried with each
+ * extension, and as written only when it already ends in one or is a path (an extensionless file such as npm's shell shim is no command).
+ */
 export async function commandExists(cmd: string): Promise<boolean> {
-  const exts =
-    process.platform === 'win32'
-      ? ['', ...(process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)]
-      : [''];
-  const dirs = /[\\/]/.test(cmd)
-    ? ['']
-    : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const isPath = /[\\/]/.test(cmd);
+  const exts = extensionsFor(cmd, isPath);
+  const dirs = isPath ? [''] : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
   for (const dir of dirs) {
     for (const ext of exts) {
       if (await isFile(dir ? path.join(dir, cmd + ext) : cmd + ext)) return true;

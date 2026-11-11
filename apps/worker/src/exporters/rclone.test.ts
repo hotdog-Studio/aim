@@ -21,7 +21,7 @@ import type { ManagedRcd } from '../rclone/shared.ts';
 import { commandExists, SysError } from '../sys.ts';
 import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
-import { RcloneConfigSchema, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
+import { RcloneConfigSchema, RcloneExport, destFor, rcloneExporter, setCommandExists, setRcdProvider } from './rclone.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 /** The card files' mtime as rclone writes a ModTime, with nanoseconds. */
@@ -658,6 +658,58 @@ describe('export through a stand-in rcd', () => {
     expect(await done).toEqual([]);
     expect(fake.stopJob).toHaveBeenCalledTimes(1);
     expect(ctx.logs).toEqual(['warn: rclone job 1 was not stopped: rclone rcd did not answer job/stop within 120 s']);
+  });
+
+  // `export()` drops every result once the job is cancelled, so these read `RcloneExport.results()` itself.
+  describe('a cancel marks the result it ends as aborted (SW-A-06)', () => {
+    const rawResults = async (fake: FakeRc, files: MediaFile[], ctx: TestExportContext): Promise<FileResult[]> => {
+      const run = new RcloneExport(RcloneConfigSchema.parse({ ...BASE }), ctx, fake);
+      try {
+        return await collect(run.results(files));
+      } finally {
+        await run.finish();
+      }
+    };
+
+    it('a file whose copy had not been looked at when the cancel landed', async () => {
+      const file = media('DCIM/ONE.JPG', 10);
+      const ctx = context();
+      ctx.cancel();
+      expect(await rawResults(new FakeRc().serve(file), [file], ctx)).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }]);
+    });
+
+    it('a file whose copy a cancel during the stat kept from starting', async () => {
+      const file = media('DCIM/ONE.JPG', 10);
+      const fake = new FakeRc().serve(file);
+      const ctx = context();
+      fake.stat.mockImplementation(async () => {
+        ctx.cancel();
+        return null;
+      });
+      expect(await rawResults(fake, [file], ctx)).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }]);
+      expect(fake.copyFile).not.toHaveBeenCalled();
+    });
+
+    it('a copy the cancel could not stop, given up on', async () => {
+      const file = media('DCIM/BIG.MP4', 10_000);
+      const fake = new FakeRc().serve(file);
+      fake.polls = () => 1_000_000;
+      fake.stopJob.mockRejectedValue(new RcloneError(0, 'rclone rcd did not answer job/stop within 120 s'));
+      const ctx = context();
+      const done = rawResults(fake, [file], ctx);
+      await vi.waitFor(() => expect(fake.copyFile).toHaveBeenCalled());
+      ctx.cancel();
+      expect(await done).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }]);
+    });
+
+    it('a copy that fails for its own reason is not marked', async () => {
+      const file = media('DCIM/ONE.JPG', 10);
+      const fake = new FakeRc().serve(file);
+      fake.jobError = 'object not found';
+      const [result] = await rawResults(fake, [file], context());
+      expect(result).toMatchObject({ status: 'failed', error: 'object not found' });
+      expect(result).not.toHaveProperty('aborted');
+    });
   });
 
   it('stops what is in flight when the consumer stops early', async () => {

@@ -383,9 +383,10 @@ const isAbortError = (err: unknown): boolean => (err as { name?: unknown } | nul
 
 /**
  * One `export()` call: card reads for SHA-1 and uploads share one concurrency limit, and the
- * albums the files belong in are collected for `finish()`.
+ * albums the files belong in are collected for `finish()`. Exported for the tests: `exportFiles` drops every result once the job is
+ * cancelled, so only `results()` shows the `aborted` mark an exporter puts on the files a cancel ended.
  */
-class ImmichExport {
+export class ImmichExport {
   private readonly abort = new AbortController();
   private readonly limit: LimitFunction;
   private readonly started: Array<Promise<unknown>> = [];
@@ -557,7 +558,8 @@ class ImmichExport {
     const failedRead = readError();
     if (failedRead !== undefined) return failure(file, readFailure(file, failedRead));
     if ('err' in sent) {
-      return this.stopped() && isAbortError(sent.err) ? { ...failure(file, describeError(sent.err)), aborted: true } : failure(file, describeError(sent.err));
+      const failed = failure(file, describeError(sent.err));
+      return this.stopped() && isAbortError(sent.err) ? { ...failed, aborted: true } : failed;
     }
     this.ctx.progress(file.size, file.relpath);
     return this.landed(file, sent.res.id, sent.res.status === AssetMediaStatus.Duplicate ? 'skipped' : 'done');

@@ -189,12 +189,17 @@ describe('health and state', () => {
 
   it('relays only Fastify’s own 4xx: an error with a 4xx statusCode from anywhere else is a 500 that leaks nothing (SW-A-05)', async () => {
     worker = await startWorker();
-    vi.spyOn(worker.devices, 'list').mockImplementation(() => {
-      throw Object.assign(new Error('ENOENT /srv/aim/secret/path'), { statusCode: 404 });
-    });
-    const res = await worker.get('/state');
-    expect(res.status).toBe(500);
-    expect(await res.json()).toEqual({ error: 'Internal error' });
+    // 404 as a library or the code itself might set it; 400 as Fastify's payload-stream error (a body the client broke off) does,
+    // with no FST_ERR code: its client is gone, so the 500 and the log line are all it costs.
+    for (const statusCode of [404, 400]) {
+      const list = vi.spyOn(worker.devices, 'list').mockImplementation(() => {
+        throw Object.assign(new Error('ENOENT /srv/aim/secret/path'), { statusCode });
+      });
+      const res = await worker.get('/state');
+      expect(res.status, `statusCode ${statusCode}`).toBe(500);
+      expect(await res.json()).toEqual({ error: 'Internal error' });
+      list.mockRestore();
+    }
   });
 
   it('still relays Fastify’s own malformed-body 400 and its 413', async () => {

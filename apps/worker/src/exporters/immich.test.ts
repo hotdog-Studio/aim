@@ -23,6 +23,7 @@ import {
   ImmichConfigSchema,
   fileCreatedAt,
   fileModifiedAt,
+  ImmichExport,
   immichExporter,
   inAlbumQueue,
   majorOf,
@@ -579,6 +580,61 @@ describe('export', () => {
     // A closed FileHandle's fd is -1.
     expect(opened.map(({ file }) => file)).toContain(cutOff!.path);
     expect(opened.map(({ file, handle }) => [file, handle.fd])).toEqual(opened.map(({ file }) => [file, -1]));
+  });
+
+  // `export()` drops every result once the job is cancelled, so these read `ImmichExport.results()` itself.
+  describe('a cancel marks the result it ends as aborted (SW-A-06)', () => {
+    const rawResults = async (files: MediaFile[]): Promise<FileResult[]> => {
+      const run = new ImmichExport(ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), ctx);
+      const out: FileResult[] = [];
+      try {
+        for await (const r of run.results(files)) out.push(r);
+      } finally {
+        await run.finish();
+      }
+      return out;
+    };
+
+    it('a file not yet read from the card when the cancel lands', async () => {
+      // The cancel arrives with the answer to the key probe, before the batch's files are hashed.
+      server.use(http.get('*/api/users/me', () => { ctx.cancel(); }));
+      expect(await rawResults(await cardFiles(2))).toMatchObject([
+        { status: 'failed', error: 'Cancelled', aborted: true },
+        { status: 'failed', error: 'Cancelled', aborted: true },
+      ]);
+    });
+
+    it('a file whose upload had not started when the cancel landed', async () => {
+      const files = await cardFiles(2);
+      await Promise.all(files.map(async (f) => (f.sha1 = await sha1Of(f))));
+      // The cancel arrives with the answer to the duplicate check: both files are new and go on to upload.
+      server.use(http.post('*/api/assets/bulk-upload-check', () => { ctx.cancel(); }));
+      expect(await rawResults(files)).toMatchObject([
+        { status: 'failed', error: 'Cancelled', aborted: true },
+        { status: 'failed', error: 'Cancelled', aborted: true },
+      ]);
+      expect(state.uploads).toEqual([]);
+    });
+
+    it('an upload the cancel aborted in flight, read as an AbortError', async () => {
+      const [file] = await cardFiles(1);
+      file!.sha1 = await sha1Of(file!);
+      const send = globalThis.fetch;
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (new Headers(init?.headers).get('x-immich-checksum') === null) return send(input, init);
+        ctx.cancel();
+        const { signal } = init!;
+        return new Promise<Response>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason as Error)));
+      });
+      // The job's own cancel does not abort the exporter's signal by itself: the cancel's abort reaches the upload through finish().
+      const run = new ImmichExport(ImmichConfigSchema.parse({ url: BASE, api_key: KEY }), ctx);
+      const gen = run.results([file!]);
+      const pending = gen.next();
+      await vi.waitFor(() => expect(ctx.cancelled()).toBe(true));
+      await run.finish();
+      const { value } = await pending;
+      expect(value).toMatchObject({ status: 'failed', aborted: true });
+    });
   });
 
   it('passes its own URL and key on every call, whatever the SDK globals say', async () => {

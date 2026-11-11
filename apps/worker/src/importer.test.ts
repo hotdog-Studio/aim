@@ -651,6 +651,11 @@ describe('runImport through the worker', { timeout: 20_000 }, () => {
       const job = await importCard(worker, 'fake-cancel');
       expect(job).toMatchObject({ status: 'cancelled' });
       expect(resultsOf(worker, job.id).map((r) => [r.status, r.error])).toEqual([['done', null]]);
+      // Only the file that landed is imported and indexed; the dropped one, and the rest, ended cancelled and are not in the dedupe index.
+      const statuses = Object.values(statusOf(worker, job.id));
+      expect(statuses.filter((s) => s === 'imported')).toHaveLength(1);
+      expect(statuses.filter((s) => s === 'cancelled')).toHaveLength(4);
+      expect(dedupeOf(worker, 'fake-cancel')).toHaveLength(1);
     });
 
     it('a failure without the mark is recorded even when its text says "aborted"', async () => {

@@ -262,9 +262,10 @@ interface InFlight {
 /**
  * One `export()` call: each file is an async `operations/copyfile` job under a limit of
  * `transfers`, its destination name claimed in the process (R38), and a `core/stats` sampler
- * turns the bytes of the jobs in flight into progress.
+ * turns the bytes of the jobs in flight into progress. Exported for the tests: `untilCancelled` drops every result once the job is
+ * cancelled, so only `results()` shows the `aborted` mark the exporter puts on the files a cancel ended.
  */
-class RcloneExport {
+export class RcloneExport {
   private readonly limit: LimitFunction;
   private readonly started: Array<Promise<void>> = [];
   /** Results in the order they land. */

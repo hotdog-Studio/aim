@@ -151,7 +151,9 @@ function fieldErrorsOf(e: unknown): FieldError[] | undefined {
 
 /**
  * Fastify's own client errors (a body that is not JSON, one too large, an unsupported media type) carry an `FST_ERR_*` code and
- * a 4xx `statusCode`. Anything else with a `statusCode`, a library's error or a thrown object, is not the client's and stays a 500.
+ * a 4xx `statusCode`. Anything else with a `statusCode`, a library's error or a thrown object, is not the client's and stays a 500. That
+ * includes Fastify's payload-stream error (a body the client broke off mid-way: a 400 with no `FST_ERR_*` code): it cannot be told from
+ * a thrown object that borrowed the field, and the client that caused it is gone, so the 500 and its log line are all it costs.
  */
 function clientStatusOf(e: unknown): number | undefined {
   const { code, statusCode } = (e ?? {}) as { code?: unknown; statusCode?: unknown };

@@ -147,7 +147,8 @@ async function withPath<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
 async function fakeFfmpegDir(): Promise<string> {
   const bin = path.join(dir, 'bin');
   await mkdir(bin);
-  await writeFile(path.join(bin, 'ffmpeg'), '');
+  // Executable, and with an extension PATHEXT knows on Windows: `commandExists` wants a file it could run (SW-A-04).
+  await writeFile(path.join(bin, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'), '', { mode: 0o755 });
   return bin;
 }
 

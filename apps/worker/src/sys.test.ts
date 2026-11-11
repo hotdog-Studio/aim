@@ -206,12 +206,20 @@ describe('commandExists', () => {
       process.env.PATH = dir;
     });
     afterEach(async () => {
-      process.env.PATH = savedPath;
+      if (savedPath === undefined) delete process.env.PATH;
+      else process.env.PATH = savedPath;
       await rm(dir, { recursive: true, force: true });
     });
     it('is false for a directory', async () => {
       expect(await commandExists('a-directory')).toBe(false);
       expect(await commandExists(path.join(dir, 'a-directory'))).toBe(false);
+    });
+    it.skipIf(process.platform !== 'win32')('on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04)', async () => {
+      await writeFile(path.join(dir, 'shim'), 'x');
+      await writeFile(path.join(dir, 'tool.cmd'), 'x');
+      expect(await commandExists('shim')).toBe(false);
+      expect(await commandExists('tool')).toBe(true);
+      expect(await commandExists('tool.cmd')).toBe(true);
     });
     it.skipIf(process.platform === 'win32')('is false for a file without the execute bit, true with it', async () => {
       expect(await commandExists('not-executable')).toBe(false);
