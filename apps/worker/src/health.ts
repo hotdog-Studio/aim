@@ -6,7 +6,7 @@ import type { ExporterType, TestResult } from '@aim/core/plugins';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from './errors.ts';
 import type { FolderConfig } from './exporters/folder.ts';
-import { freeBytes, onMountedFilesystem } from './fsutil.ts';
+import { freeBytes, isMountpoint, onMountedFilesystem } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 
@@ -25,6 +25,10 @@ export interface HealthMonitorDeps {
   freeBytes?: (root: string) => Promise<number>;
   /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem` (R114). */
   onMounted?: (p: string) => Promise<boolean>;
+  /** Whether a path is itself a mountpoint, as the Folder exporter's `require_mountpoint` asks. Default: `isMountpoint` (D22). */
+  isMountpoint?: (p: string) => Promise<boolean>;
+  /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune (GC8). */
+  daily?: () => void | Promise<void>;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -56,6 +60,7 @@ const DEFAULT_INTERVAL_MS = 60_000;
 const DEFAULT_LOW_DISK_BYTES = 5 * 1024 ** 3;
 const TEST_TIMEOUT_MS = 15_000;
 const ALERT_GAP_MS = 60 * 60_000;
+const DAILY_GAP_MS = 24 * ALERT_GAP_MS;
 const IMMICH = 'immich';
 const FOLDER = 'folder';
 
@@ -103,7 +108,8 @@ function byId<T>(entries: ReadonlyArray<readonly [string, T | undefined]>): Reco
 /**
  * Checks every enabled Immich instance's connection and every enabled folder instance's root,
  * once at `start()` and then every interval, for `/state.health`. A root short of space raises a
- * `system.error`, at most once an hour per instance and root.
+ * `system.error`, at most once an hour per instance and root; so does a `require_mountpoint` root
+ * that is not a mountpoint (D22). The same timer runs `daily` once a day (GC8).
  */
 export class HealthMonitor {
   private readonly deps: HealthMonitorDeps;
@@ -112,8 +118,13 @@ export class HealthMonitor {
   private readonly now: () => Date;
   private readonly freeBytes: (root: string) => Promise<number>;
   private readonly onMounted: (p: string) => Promise<boolean>;
+  private readonly isMountpoint: (p: string) => Promise<boolean>;
   /** Instance id → the root of its last low-disk alert and when it went out (epoch ms). */
   private readonly alerted = new Map<string, { root: string; at: number }>();
+  /** `<instance id>\0<root>` → when its last "Destination not mounted" alert went out (epoch ms). */
+  private readonly unmountedAlerted = new Map<string, number>();
+  /** When `daily` last ran, or the time of the first check after `start()` (epoch ms). */
+  private dailyAt: number | undefined;
   private last: Checked = { immich: {}, roots: {} };
   private shown: string;
   private inFlight: Promise<void> | undefined;
@@ -129,6 +140,7 @@ export class HealthMonitor {
     this.now = deps.now ?? (() => new Date());
     this.freeBytes = deps.freeBytes ?? freeBytes;
     this.onMounted = deps.onMounted ?? onMountedFilesystem;
+    this.isMountpoint = deps.isMountpoint ?? isMountpoint;
     this.shown = comparable(this.view());
   }
 
@@ -136,6 +148,7 @@ export class HealthMonitor {
   start(): void {
     this.stop();
     this.stopped = false;
+    this.dailyAt = undefined;
     this.timer = setInterval(() => {
       this.check().catch(() => undefined);
     }, this.intervalMs);
@@ -180,7 +193,23 @@ export class HealthMonitor {
     };
   }
 
+  /** Runs `daily` when a day has passed since it last ran; the first check only starts the day (the start-up sweep did the work). */
+  private runDaily(): void {
+    const { daily } = this.deps;
+    if (daily === undefined || this.stopped) return;
+    const at = this.now().getTime();
+    this.dailyAt ??= at;
+    if (at - this.dailyAt < DAILY_GAP_MS) return;
+    this.dailyAt = at;
+    try {
+      Promise.resolve(daily()).catch(() => undefined);
+    } catch {
+      // The next run is a day away; the checks go on.
+    }
+  }
+
   private async runCheck(): Promise<void> {
+    this.runDaily();
     try {
       const enabled = this.deps.settings().exporters.filter((e) => e.enabled);
       const ofType = (type: string): ExporterInstance[] => enabled.filter((e) => e.type === type);
@@ -200,6 +229,9 @@ export class HealthMonitor {
   private forgetAlerts(): void {
     for (const id of this.alerted.keys()) {
       if (!(id in this.last.roots)) this.alerted.delete(id);
+    }
+    for (const key of this.unmountedAlerted.keys()) {
+      if (!(key.slice(0, key.indexOf('\0')) in this.last.roots)) this.unmountedAlerted.delete(key);
     }
   }
 
@@ -229,8 +261,10 @@ export class HealthMonitor {
    * instance whose config does not parse is left out.
    */
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
-    const root = this.rootOf(instance);
-    if (root === undefined) return undefined;
+    const config = this.configOf(instance);
+    if (config === undefined) return undefined;
+    const root = config.root;
+    await this.warnUnmounted(instance.id, config);
     let health: RootHealth;
     try {
       const [free, mounted] = await Promise.all([this.freeBytes(root), this.onMounted(root)]);
@@ -245,11 +279,43 @@ export class HealthMonitor {
     return health;
   }
 
-  private rootOf(instance: ExporterInstance): string | undefined {
+  private configOf(instance: ExporterInstance): FolderConfig | undefined {
     try {
-      return (parseConfig(this.deps.registry, instance).config as Pick<FolderConfig, 'root'>).root;
+      return parseConfig(this.deps.registry, instance).config as FolderConfig;
     } catch {
       return undefined;
+    }
+  }
+
+  /**
+   * A `system.error` "Destination not mounted" for each root of a `require_mountpoint` instance that is not itself a
+   * mountpoint (the Folder exporter's own test: a root that cannot be read is not one), at most once an hour per root;
+   * none once `stop()` was called. Never throws.
+   */
+  private async warnUnmounted(id: string, config: FolderConfig): Promise<void> {
+    if (!config.require_mountpoint) return;
+    const roots = new Set([config.root, config.videos_root, config.audio_root].filter((r): r is string => r !== undefined && r !== ''));
+    await Promise.all([...roots].map(async (root) => {
+      const mounted = await this.isMountpoint(root).catch(() => false);
+      if (!mounted) this.alertUnmounted(id, root);
+    }));
+  }
+
+  private alertUnmounted(id: string, root: string): void {
+    if (this.stopped) return;
+    const at = this.now();
+    const key = `${id}\0${root}`;
+    const previous = this.unmountedAlerted.get(key);
+    if (previous !== undefined && at.getTime() - previous < ALERT_GAP_MS) return;
+    this.unmountedAlerted.set(key, at.getTime());
+    try {
+      this.deps.notify.dispatch({
+        name: 'system.error',
+        at: at.toISOString(),
+        message: `Destination not mounted: ${root} is not a mountpoint`,
+      });
+    } catch {
+      // The alert is lost; the next one is due in an hour.
     }
   }
 

@@ -295,6 +295,130 @@ describe('HealthMonitor', () => {
     expect(dispatched).toEqual([]);
   });
 
+  describe('a require_mountpoint root that is not a mountpoint (D22, G-005)', () => {
+    const cfg = (root: string, extra: Record<string, unknown> = {}, top: Record<string, unknown> = {}) =>
+      nas(root, { config: { root, require_mountpoint: true, ...extra }, ...top });
+    const message = (root: string) => `Destination not mounted: ${root} is not a mountpoint`;
+    const never = () => Promise.resolve(false);
+
+    it('raises one system.error, and the strip still shows the root as read', async () => {
+      const m = monitorWith([cfg(dir)], { isMountpoint: never });
+      await m.check();
+      expect(dispatched).toEqual([{ name: 'system.error', at: iso(T0), message: message(dir) }]);
+      expect(m.view().roots.nas).toMatchObject({ path: dir, mounted: false });
+    });
+
+    it('raises none for a root that is a mountpoint, or when require_mountpoint is off', async () => {
+      const mounted = monitorWith([cfg(dir)], { isMountpoint: () => Promise.resolve(true) });
+      await mounted.check();
+      expect(dispatched).toEqual([]);
+      mounted.stop();
+      const plain = monitorWith([nas(dir)], { isMountpoint: never });
+      await plain.check();
+      expect(dispatched).toEqual([]);
+    });
+
+    it('raises none for a disabled instance', async () => {
+      const m = monitorWith([cfg(dir, {}, { enabled: false })], { isMountpoint: never });
+      await m.check();
+      expect(dispatched).toEqual([]);
+    });
+
+    it('sends once an hour per root, and again when the hour has passed', async () => {
+      const m = monitorWith([cfg(dir)], { isMountpoint: never });
+      await m.check();
+      clock = T0 + 59 * MINUTE;
+      await m.check();
+      expect(dispatched).toHaveLength(1);
+      clock = T0 + 60 * MINUTE;
+      await m.check();
+      expect(dispatched.map((e) => e.at)).toEqual([iso(T0), iso(T0 + 60 * MINUTE)]);
+    });
+
+    it('a root that does not exist yet is not a mountpoint either: it alerts (the real probe)', async () => {
+      const missing = path.join(dir, 'missing');
+      const m = monitorWith([cfg(missing)]);
+      await m.check();
+      expect(dispatched.map((e) => e.message)).toEqual([message(missing)]);
+    });
+
+    it('checks the videos and audio roots too, each on its own', async () => {
+      const videos = path.join(dir, 'videos');
+      const audio = path.join(dir, 'audio');
+      const m = monitorWith([cfg(dir, { videos_root: videos, audio_root: audio })], { isMountpoint: (p) => Promise.resolve(p === audio) });
+      await m.check();
+      expect(dispatched.map((e) => e.message).toSorted()).toEqual([message(dir), message(videos)].toSorted());
+    });
+
+    it('forgets the alert of an instance gone from the settings: back within the hour, it alerts again', async () => {
+      const m = monitorWith([cfg(dir)], { isMountpoint: never });
+      await m.check();
+      settings = AppSettingsSchema.parse({ exporters: [cfg(dir, {}, { enabled: false })] });
+      clock = T0 + MINUTE;
+      await m.check();
+      settings = AppSettingsSchema.parse({ exporters: [cfg(dir)] });
+      clock = T0 + 2 * MINUTE;
+      await m.check();
+      expect(dispatched.map((e) => e.at)).toEqual([iso(T0), iso(T0 + 2 * MINUTE)]);
+    });
+
+    it('a check that ends after stop() raises none, and an alert that throws leaves the root as read', async () => {
+      const m = monitorWith([cfg(dir)], { isMountpoint: never });
+      const pending = m.check();
+      m.stop();
+      await pending;
+      expect(dispatched).toEqual([]);
+      const thrower = monitorWith([cfg(dir)], {
+        isMountpoint: never,
+        notify: {
+          dispatch: () => {
+            throw new Error('queue gone');
+          },
+          lastResults: () => ({}),
+        },
+      });
+      await thrower.check();
+      expect(thrower.view().roots.nas?.free_bytes).toBeGreaterThan(0);
+    });
+  });
+
+  describe('the daily task on the health timer (GC8)', () => {
+    const DAY = 24 * 60 * MINUTE;
+
+    it('runs once a day by the injected clock, not at the first check, and a throw does not stop the check', async () => {
+      const ran: number[] = [];
+      const m = monitorWith([nas(dir)], {
+        daily: () => {
+          ran.push(clock);
+          throw new Error('db busy');
+        },
+      });
+      await m.check();
+      clock = T0 + DAY - MINUTE;
+      await m.check();
+      expect(ran).toEqual([]);
+      clock = T0 + DAY;
+      await m.check();
+      clock = T0 + DAY + MINUTE;
+      await m.check();
+      expect(ran).toEqual([T0 + DAY]);
+      clock = T0 + 2 * DAY;
+      await m.check();
+      expect(ran).toEqual([T0 + DAY, T0 + 2 * DAY]);
+      expect(m.view().roots.nas?.free_bytes).toBeGreaterThan(0);
+    });
+
+    it('is not run once stop() was called', async () => {
+      const daily = vi.fn();
+      const m = monitorWith([nas(dir)], { daily });
+      await m.check();
+      m.stop();
+      clock = T0 + 30 * DAY;
+      await m.check();
+      expect(daily).not.toHaveBeenCalled();
+    });
+  });
+
   it('a check that ends after stop() raises no low-disk alert', async () => {
     const m = monitorWith([nas(dir)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
     const pending = m.check();

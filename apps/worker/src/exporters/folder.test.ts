@@ -128,6 +128,14 @@ const dated = (...names: string[]) => path.join(root, '2026', '2026-10-23', ...n
 const text = (file: string) => readFile(file, 'utf8');
 
 describe('folderExporter', () => {
+  it('labels min_free_gb "Refuse below (GB free)": a job-start refusal floor, not a warning (D21)', () => {
+    const schema = FolderConfigSchema.toJSONSchema({ io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
+    expect(schema.properties['min_free_gb']).toMatchObject({
+      title: 'Refuse below (GB free)',
+      description: expect.stringContaining('refused'),
+    });
+  });
+
   it('is the built-in folder type with schema defaults', () => {
     expect(folderExporter).toMatchObject({
       pluginKind: 'exporter',

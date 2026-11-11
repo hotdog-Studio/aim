@@ -2,11 +2,12 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migrateDb, notificationLog, notifications, openDb } from '@aim/core/db';
+import { jobLog, jobs, migrateDb, notificationLog, notifications, openDb, volumes } from '@aim/core/db';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { createWorker } from './app.ts';
@@ -192,4 +193,36 @@ describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04
       await rm(base, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe('the job log prune on the health timer (GC8)', () => {
+  it('prunes again a day after start-up, by the health clock, and says how many', async () => {
+    const lines: string[] = [];
+    let offset = 0;
+    worker = await startWorker({
+      log: (line) => lines.push(line),
+      healthIntervalMs: 50,
+      healthNow: () => new Date(Date.now() + offset),
+    });
+    const { db } = worker;
+    // A job that finished 100 days ago, after the start-up prune had run, and one that finished just now.
+    const add = (ago: number) => {
+      const at = new Date(Date.now() - ago * 86_400_000).toISOString();
+      const job = db.insert(jobs).values({ volume_id: 'gone', status: 'done', started_at: at, finished_at: at }).returning().get();
+      db.insert(jobLog).values({ job_id: job.id, ts: at, level: 'info', line: `job ${job.id}` }).run();
+      return job.id;
+    };
+    db.insert(volumes).values({ id: 'gone' }).run();
+    const old = add(100);
+    const recent = add(1);
+    const logged = (): Array<number | null> => db.select().from(jobLog).all().map((r) => r.job_id);
+    await delay(200); // several health checks, none a day on
+    expect(logged()).toEqual([old, recent]);
+
+    offset = 86_400_000;
+    const deadline = Date.now() + 10_000;
+    while (logged().includes(old) && Date.now() < deadline) await delay(25); // NOSONAR S9382: polling for the next health check
+    expect(logged()).toEqual([recent]);
+    expect(lines).toContain('1 job log lines older than 90 days pruned');
+  }, 20_000);
 });

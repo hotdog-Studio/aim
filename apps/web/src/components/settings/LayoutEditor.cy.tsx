@@ -38,7 +38,7 @@ const folderSchema = {
     audio_root: { widget: 'dir', type: 'string' },
     create_root: { default: true, type: 'boolean' },
     require_mountpoint: { default: false, type: 'boolean' },
-    min_free_gb: { default: 0, type: 'number', minimum: 0 },
+    min_free_gb: { default: 0, type: 'number', minimum: 0, title: 'Refuse below (GB free)' },
     collision: { default: 'suffix', type: 'string', enum: ['suffix', 'skip', 'overwrite'] },
     verify: { default: 'stream', type: 'string', enum: ['off', 'stream', 'reread'] },
     write_manifest: { default: false, type: 'boolean' },
@@ -832,7 +832,7 @@ describe('<ExporterInstanceForm> for a folder type', () => {
       layout: { preset: 'year_month', folder_template: '{YYYY}/{MM}' },
       root: '/mnt/nas',
     });
-    for (const label of ['Preset', 'Folder template', 'Verify', 'Collision', 'Create root', 'Require mountpoint', 'Min free gb']) {
+    for (const label of ['Preset', 'Folder template', 'Verify', 'Collision', 'Create root', 'Require mountpoint', 'Refuse below (GB free)']) {
       cy.get(field(label)).should('have.length', 1);
     }
     cy.get('label:contains("Root") input').should('have.length', 1);

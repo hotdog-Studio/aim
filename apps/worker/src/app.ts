@@ -72,6 +72,8 @@ export interface WorkerOptions {
   pingMs?: number;
   /** Gap between health checks. Default 60000. */
   healthIntervalMs?: number;
+  /** The health monitor's clock, for its hourly alert gaps and the daily job log prune; default the system clock. Tests run it ahead. */
+  healthNow?: () => Date;
   /** Worker log lines; tests pass a no-op. Default: console logging. */
   log?: (line: string) => void;
   /**
@@ -409,6 +411,12 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       version,
       schema: schemaVersion(db),
       intervalMs: opts.healthIntervalMs,
+      now: opts.healthNow,
+      // The job log's 90 days are kept daily as well as at start-up (GC8).
+      daily: () => {
+        const pruned = pruneJobLog(db, undefined, opts.healthNow?.());
+        if (pruned > 0) log(`${pruned} job log lines older than 90 days pruned`);
+      },
       onChange: pushState,
     });
     const devices = new DeviceManager({

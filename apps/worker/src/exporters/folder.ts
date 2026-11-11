@@ -26,7 +26,11 @@ export const FolderConfigSchema = FolderLayoutSchema.extend({
   audio_root: z.string().optional().meta({ widget: 'dir' }),
   create_root: z.boolean().default(true),
   require_mountpoint: z.boolean().default(false),
-  min_free_gb: z.number().min(0).default(0),
+  // A job-start refusal floor, not a warning (D21); the low-disk alert has its own fixed threshold.
+  min_free_gb: z.number().min(0).default(0).meta({
+    title: 'Refuse below (GB free)',
+    description: 'A job that would start with less free space than this, or than its own size, is refused. 0 checks the job size only.',
+  }),
   collision: z.enum(['suffix', 'skip', 'overwrite']).default('suffix'),
   verify: z.enum(['off', 'stream', 'reread']).default('stream'),
   write_manifest: z.boolean().default(false),
