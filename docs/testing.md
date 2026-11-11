@@ -58,6 +58,9 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
   a new one (R650). Production starts the rcd on the fixed `127.0.0.1:5572`.
 - The web's route handlers are called directly with a `Request`. Routes that forward to the worker
   run against a stub worker (`apps/web/test/stub-worker.ts`), a small HTTP server in the test.
+- `apps/web/src/openapi.test.ts` and `apps/worker/src/openapi.test.ts` keep [`openapi.yaml`](openapi.yaml) and [`openapi-worker.yaml`](openapi-worker.yaml)
+  true: every route of the code is in the document and the other way round, the request bodies and query parameters that have a zod schema are that schema
+  (`OPENAPI_UPDATE=1` rewrites them; [the API reference](api.md#for-developers) says how), and the row-shaped answers name every database column.
 - The Immich exporter runs against MSW handlers that mimic the Immich API
   (`apps/worker/test/msw/immich.ts`).
 - `apps/worker/test/contract/describeExporter.ts` is the contract every exporter passes. Writing and
@@ -87,7 +90,9 @@ repo moves to ESLint 10). The sources and tests under `packages/core/src`, `apps
 `apps/web/cypress/tsconfig.json`); everything else is linted without it: the scripts, `apps/worker/test`, `apps/web/test`, the root `test/` and the config files. That adds about 30 seconds, so a cold
 `lint` takes up to a minute. S9382 (an `await` in a loop) is not a lint rule anywhere: keep the same-line `// NOSONAR` with the
 reason. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
-`scripts/lint-rules.test.mjs` pins each rule with a failing and an allowed sample.
+`scripts/lint-rules.test.mjs` pins each rule with a failing and an allowed sample. It sets `TSESTREE_SINGLE_RUN=false` for its own process: with
+`CI=true` (Jenkins sets it) typescript-eslint takes the process for a single command-line run and builds its programs from the files on disk, so a
+sample linted at the path of an existing file reports that file's own text, not the sample. `corepack pnpm lint` itself is such a run and keeps the inference.
 
 `corepack pnpm test:scripts` also runs two checks over the tracked sources:
 
@@ -235,10 +240,43 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
   for that case, the worker too (what it writes is root-owned and removed through the container);
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
 
-The test hooks are `POST /api/test/plug`, `/api/test/unplug` and `/api/test/reset`. They need a
-session and the CSRF header like any other command, and they answer 404 unless `AIM_TEST_HOOKS=1`.
-`plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset` takes the
-stack back to its first start: no user, no jobs, no cards, default settings.
+The test hooks are `POST /api/test/plug`, `/api/test/unplug`, `/api/test/reset` and `/api/test/seed` (the worker has the same four
+at `/test/<hook>`; both are in [the API reference](api.md)). They need a session and the CSRF header like any other command, and they
+answer 404 unless `AIM_TEST_HOOKS=1`. `plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset`
+takes the stack back to its first start: no user, no jobs, no cards, default settings. `plug` and `unplug` need
+`AIM_FAKE_DEVICES` (and `plug` `AIM_TEST_CARDS`) and answer 409 without it. `reset` works without `AIM_FAKE_DEVICES`: it empties the fake
+folder only when the variable is set, so a stack that runs the stored sources, such as the demo, can be reset too. It clears every
+table, `sidecar_copies` included.
+
+`seed` writes history that would otherwise take hundreds of real jobs. The body is `{ at, step_min?, volumes?, jobs?, notifications? }`.
+`at` is required: a UTC ISO-8601 instant, and every time is counted back from it (jobs and notifications are `step_min` minutes apart,
+10 by default; a job lasts two minutes), so two seeds of one body write the same rows. `jobs` entries are `{ volume, status, count, files,
+message? }` with `status` one of `success`, `partial`, `failed`, `cancelled` and `interrupted` (what a restart leaves); each job gets
+files, one export result per file (exporter `seed-folder`) and two log lines, and a seed holds at most 2000 jobs, 20,000 files in all, and
+a `partial` job needs 2 files or more. `volumes` entries are `{ id, label?, nickname?, vendor?, model?, fstype?, size? }`; a volume a job
+names alone gets a plain row, and a volume row that exists is left as it is. `notifications` entries are `{ count, event, read, level?,
+title?, body?, job_id? }`, at most 1000 in all, unread unless `read` is true. It answers 200 with
+`{ jobs: { count, first_id, last_id }, notifications: { … } }`, and 400 with the field paths, nothing written, for a body it refuses. It
+adds to what the database holds; `reset` clears it. Count `at` back from today: the seed answers 400 (path `at`) when its oldest row is
+more than 90 days before the worker's clock, because the worker would delete it. Every notification AIM raises prunes the notifications
+page to the newest 1000 and to 90 days by their time, and the job-log pruner (at start-up and daily) deletes the log lines of jobs that
+finished more than 90 days ago; the jobs and their files stay. A seed writes no `imported_files`, `imported_file_exporters` or
+`sidecar_copies` row and no file checksum, and its results name the exporter `seed-folder` under `/seed/`, so it can never let the
+After import step of a drop folder take a real file; do not name an exporter instance `seed-folder`. The seed sends no live event: a page
+shows it on its next fetch.
+
+Two more drop-ins in `apps/worker/test/fixtures/plugins/` hold a phase for a spec that needs to see or cancel it; the e2e compose file
+does not mount them, so mount them into `/config/plugins` the way it mounts `slow-exporter.mjs`. `slow-transform.mjs` holds the
+`transforming` phase: it waits `delay_ms` (60,000 by default) before each file, then yields the original and a copy as the `slow`
+variant. `slow-upload-exporter.mjs` is the slow exporter with no local copy (`producesLocalCopy` unset), so its job holds `uploading`
+where `slow-exporter` holds `copying`; it reports each file done at `slow-upload://<instance>/<variant>/<relpath>`. Both end their wait
+at once when the job is cancelled, which is how a held phase is released; there is no pause or release hook. A dropped folder is held at
+"Settling…" by `general.drop_settle_s: 3600`, the settings' maximum.
+
+The demo ([the demo](demo.md)) reuses the fake `gphoto2` and its state file, the MSW fakes of `apps/worker/test/msw` (served by
+`scripts/demo/services.mjs`) and the transform lane's media generators (`test/fixtures/demo-cards.ts`, built by
+`scripts/make-demo-cards.mjs` in the lane container). `corepack pnpm test:scripts` runs `scripts/demo.test.mjs`, which also checks that
+the production Dockerfile copies nothing from `demo/` or `scripts/demo/`.
 
 The camera tasks (`cameraPlug`, `cameraUnplug` and `cameraBusy` in `apps/web/cypress/tasks.ts`, as `cy.plugCamera`,
 `cy.unplugCamera` and `cy.busyCamera`) copy fixture cards into the fake camera's one store (`store_00010001`) in a single

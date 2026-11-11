@@ -11,6 +11,9 @@ notifier.
 
 ## Quick start
 
+**Try it without hardware.** `node scripts/demo.mjs up` starts AIM with a stand-in card reader, a fake camera, drop folders and fake
+destination servers on any machine that runs Docker; see [the demo](docs/demo.md).
+
 You need a Linux host with Docker Engine and Docker Compose v2, and a card reader or a camera on its
 USB ports. AIM mounts cards itself, so the container runs privileged and uses the host's `/dev`.
 Docker Desktop on macOS or Windows cannot hand USB cards to it.
@@ -132,7 +135,7 @@ Nothing is imported until a destination is set up:
 By default a card is imported as soon as it is detected, only when it has a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, `PRIVATE/AVCHD`, `XDROOT`, `CONTENTS`, a Zoom recorder's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`, a RED `.RDM` folder or a Blackmagic `.braw` file), and is
 unmounted when its import ends. Settings changes these under Import behaviour. A Tascam DR recorder keeps its
 takes in a `MUSIC` folder, which every phone, stick and MP3 player has too, so it is not a known camera folder: press **Import ▾** on its Dashboard row to import it
-once, or turn "Only camera folders" off for that card (its rules on the Cards page) to import it every time. Over PTP/MTP the rule
+by hand (each press reads the whole card), or turn "Only camera folders" off for that card (its rules on the Cards page) so that every import, automatic ones included, does. Over PTP/MTP the rule
 applies only when the device has camera folders: a phone with `DCIM` and `Download` gives `DCIM` only, while a Sony
 in MTP mode, which lists date folders and no `DCIM`, is read whole. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,

@@ -1005,7 +1005,7 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 
 ### Importing by hand, and Cancel
 
-- A card's Dashboard row shows **Import ▾** while the card waits, is done or has failed, and while it is detected (a drop folder still settling is imported at once; any other card still being detected answers `Card is still being detected`). It opens a panel on the
+- A card's Dashboard row shows **Import ▾** while the card waits, is done or has failed, and while it is detected (a drop folder still settling is imported at once; any other card still being detected answers `Card is still being detected`), and when it reads `No camera folders` (that Import reads the whole card for that job, see [Drives and filesystems](#drives-and-filesystems)). It opens a panel on the
   same line: an **Import** button, then one tick box for each enabled destination, all ticked. Import with all ticked runs the
   destinations the card has (its rules apply); untick some and only the ticked ones run for this job. A disabled destination is
   not offered, and with none enabled the panel points to Settings.
@@ -1254,7 +1254,9 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   waiting on that mount fails with `Device removed`.
 - Unmount pressed while AIM is still opening a card releases the card as soon as the open finishes; the row never reads
   "Unmounted" while the card stays mounted.
-- A card pulled while the job still reads it fails the job with `Device removed`. The job stops
+- A card pulled while the job still reads it fails the job with `Device removed`. The worker notices a pull at its next poll
+  (`general.poll_interval_s`, 3 seconds by default); until then a job in its transform phase keeps working on the missing folder, so its
+  log can show `Transform … failed for …` warnings before the job fails. Nothing that had already landed is lost. The job stops
   reading a card once no file it has left reads it: every file it still exports comes from a copy an earlier exporter made, no
   later instance still reads a sidecar beside the original, and the finish phase (the checksums a later import compares against,
   and the thumbnails) has read the files it needs; a camera once its downloads end. A pull after that lets the job finish as
@@ -3289,6 +3291,11 @@ the check records.
 - A folder stays on the Dashboard as Imported after its job. When new files land in it, it leaves,
   and comes back when it has settled again, as a new job that imports only the new files (the usual
   dedupe by card, path, size and time; the remote's modification times have to stay put).
+- After a worker restart or an upgrade every folder is listed again and offered once it has settled, like a card that was just
+  plugged in: unlike a [drop folder](#the-stored-fingerprint), an rclone source keeps no fingerprint of what it last showed, so
+  the Dashboard does not remember the folder as Imported. With auto-import on, a job starts for each folder; dedupe finds every
+  file already imported and the job ends `success` with all of them skipped and nothing copied again (a folder waiting for
+  Import ▾ waits as a new card does).
 - A job reading a folder keeps its card until it lets go, so a folder that changes during its own
   import does not fail the job.
 
@@ -3396,5 +3403,5 @@ corepack pnpm dev
   ports. With `network_mode: host`, every process on the host can.
 - `AIM_AUTH=off` removes login altogether; see [Login and sessions](#login-and-sessions).
 - Never set `AIM_TEST_HOOKS=1` on a production stack. It adds the end-to-end tests' routes, one of
-  which deletes every row in the database, and with `AIM_AUTH=off` anyone on the network can call
+  which deletes every row in the database (`POST /test/seed` adds rows to a running instance), and with `AIM_AUTH=off` anyone on the network can call
   them (from a browser, only through the accepted host and a same-origin `Origin`).
