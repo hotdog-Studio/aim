@@ -128,6 +128,7 @@ describe('built-in notifiers', () => {
       ['ntfy', 'ntfy', true, true],
       ['gotify', 'Gotify', true, true],
       ['webhook', 'Webhook', true, true],
+      ['apprise', 'Apprise', true, true],
     ]);
     const properties = (typeId: string) =>
       described.find((d) => d.typeId === typeId)!.schema.properties as Record<string, Record<string, unknown>>;
@@ -357,6 +358,30 @@ describe('gotify', () => {
     const notifier = gotifyNotifier.create('desk', { server: GOTIFY, app_token: 'app\ntoken', priority_default: 5, priority_problem: 8 });
     await expect(notifier.test()).resolves.toEqual({ ok: false, message: 'Header "X-Gotify-Key" has an invalid value' });
     expect(requests).toEqual([]);
+  });
+
+  it('gives an event its own priority from priority_by_event, over both levels; an event not named keeps its level (G-006)', async () => {
+    const notifier = gotify({ priority_by_event: { 'job.problem': 10, 'card.detected': 1 } });
+    await notifier.send(PROBLEM);
+    await notifier.send(DETECTED);
+    await notifier.send({ ...DETECTED, event: { ...DETECTED.event, name: 'system.error' }, priority: 'high' });
+    await notifier.send({ ...DETECTED, event: { ...DETECTED.event, name: 'job.finished' } });
+    expect(requests.map((r) => (JSON.parse(r.body) as { priority: number }).priority)).toEqual([10, 1, 8, 5]);
+  });
+
+  it('keeps priority_by_event out of a default config, and refuses an event it does not know or a priority that is no integer', () => {
+    expect(GotifyConfigSchema.parse({ server: GOTIFY, app_token: 'A' })).not.toHaveProperty('priority_by_event');
+    expect(GotifyConfigSchema.safeParse({ server: GOTIFY, app_token: 'A', priority_by_event: { 'job.finished': 2 } }).success).toBe(true);
+    expect(GotifyConfigSchema.safeParse({ server: GOTIFY, app_token: 'A', priority_by_event: { 'job.finish': 2 } }).success).toBe(false);
+    expect(GotifyConfigSchema.safeParse({ server: GOTIFY, app_token: 'A', priority_by_event: { 'job.finished': 2.5 } }).success).toBe(false);
+  });
+
+  it('offers priority_by_event to the Settings form as a fieldset of one integer per event', () => {
+    const described = builtinRegistry().describe().find((d) => d.kind === 'notifier' && d.typeId === 'gotify')!;
+    const field = (described.schema.properties as Record<string, { properties?: Record<string, { type?: string }> }>).priority_by_event!;
+    expect(Object.entries(field.properties ?? {}).map(([event, p]) => [event, p.type])).toEqual(
+      ['job.finished', 'job.problem', 'card.removable', 'card.detected', 'system.error'].map((event) => [event, 'integer']),
+    );
   });
 
   it('test() sends the fixed test message', async () => {

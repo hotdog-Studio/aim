@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm';
+import { notifications } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { HealthView } from '@aim/core/events';
 import { DEFAULT_BODY, DEFAULT_TITLE, jobTokens, renderNotification } from '@aim/core/notifications';
@@ -183,7 +185,10 @@ export class NotifyQueue {
     }
   }
 
-  /** Writes `ev`'s entry and applies the limits; its id, or undefined when the entry could not be written. */
+  /**
+   * Writes `ev`'s entry and applies the limits; its id, or undefined when the entry could not be written or the prune removed it at
+   * once (its `ts` is the event's `at`, which the prune judges against the queue's clock: R419).
+   */
   private keep(ev: NotifyEvent): number | undefined {
     let id: number;
     try {
@@ -198,7 +203,16 @@ export class NotifyQueue {
       // A failed prune leaves the entry (and its id) in place.
       this.deps.log(`notifications: could not prune old notifications: ${messageOf(e)}`);
     }
-    return id;
+    return this.stillKept(id) ? id : undefined;
+  }
+
+  /** Whether entry `id` is on the page. A check that cannot be made counts as kept: the entry was written, and only the prune fails. */
+  private stillKept(id: number): boolean {
+    try {
+      return this.deps.db.select({ id: notifications.id }).from(notifications).where(eq(notifications.id, id)).get() !== undefined;
+    } catch {
+      return true;
+    }
   }
 
   /** The `notification` frame for entry `id`: a new entry, or (`update`) a delivery's outcome. */

@@ -752,6 +752,19 @@ describe('NotifyQueue and the notifications page (Sprint 12)', () => {
     expect(lines).toEqual(['notifications: could not keep job.finished on the notifications page: disk full']);
   });
 
+  it('answers no entry id for an event stamped over 90 days old: the prune removed it at once (R419)', async () => {
+    const q = queueWith([phone()]);
+    const old = { ...jobEvent('job.finished', 'success'), at: iso(-91 * 86_400_000) };
+    q.dispatch(old);
+    await q.drain();
+
+    // Delivered, with no entry and no frame; its log row names no entry that is gone (or that a later entry could reuse the id of).
+    expect(sends).toHaveLength(1);
+    expect(keptRows()).toEqual([]);
+    expect(frames()).toEqual([]);
+    expect(logRows()).toMatchObject([{ notifier_id: 'phone', ok: 1, notification_id: null }]);
+  });
+
   it('keeps the entry and logs it when the prune fails', async () => {
     db.insert(notifications)
       .values({ ts: iso(-91 * 86_400_000), event: 'job.finished', level: 'info', title: 'old', body: '' })
