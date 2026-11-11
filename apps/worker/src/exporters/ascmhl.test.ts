@@ -541,7 +541,7 @@ describe('the vendored schema', () => {
 // has `ascmhl create`/`diff`/`info`/`flatten`; its `verify` command is on the `ascmhl-debug` entry point.
 const referenceTool = await commandExists('ascmhl-debug');
 
-describe.skipIf(process.platform === 'win32' || !referenceTool)('the reference ascmhl tool', () => {
+describe.skipIf(process.platform === 'win32' || !referenceTool)('the reference ascmhl tool', { timeout: 30_000 }, () => {
   const verify = () => run('ascmhl-debug', ['verify', root], { allowNonZero: true, timeoutMs: 60_000 });
 
   async function put(relpath: string, content: string, mtime: number): Promise<AscMhlEntry> {

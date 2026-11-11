@@ -1939,7 +1939,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
   });
 
   // The reference tool is the normative check (pip `ascmhl`, installed by scripts/preflight-linux.mjs; `verify` is on `ascmhl-debug`).
-  describe.skipIf(process.platform === 'win32' || !referenceTool)('verified by the reference ascmhl tool', () => {
+  describe.skipIf(process.platform === 'win32' || !referenceTool)('verified by the reference ascmhl tool', { timeout: 30_000 }, () => {
     const verify = (at: string) => run('ascmhl-debug', ['verify', at], { allowNonZero: true, timeoutMs: 60_000 });
 
     it('passes on the destination after each of three jobs', async () => {
