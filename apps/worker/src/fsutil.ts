@@ -56,3 +56,9 @@ export async function emptyDir(dir: string): Promise<void> {
 export async function copyDirPreservingMtimes(src: string, dst: string): Promise<void> {
   await fs.promises.cp(src, dst, { recursive: true, preserveTimestamps: true });
 }
+
+/**
+ * Bytes of the config volume AIM keeps free beyond a job's own needs (D5, C4-04, C3-03): the volume holds `aim.db` and its WAL, so a
+ * job's work dir never plans to fill it. The transform estimate and the Immich (CLI) staging both leave this much.
+ */
+export const WORK_RESERVE_BYTES = 1024 ** 3;

@@ -16,13 +16,14 @@ import { readDates } from './dates.ts';
 import type { FileDates } from './dates.ts';
 import { parseRules } from './devices.ts';
 import { messageOf } from './errors.ts';
-import { freeBytes } from './fsutil.ts';
+import { freeBytes, WORK_RESERVE_BYTES } from './fsutil.ts';
 import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, exportSourceOf, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
 import { Landing, keepersOf } from './importer/landing.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
+import { estimateOutputBytes } from './importer/space.ts';
 import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
@@ -593,6 +594,29 @@ function settleMerged(st: JobState, dated: Array<PendingFile & { media: MediaFil
 }
 
 /**
+ * Whether the transforms' outputs fit in the work dir (D5, C4-04): the estimate (`estimateOutputBytes`) against the free space less
+ * the reserve. When they do not, ONE warning names both, and the caller skips the phase: the job exports the originals, the files the
+ * transforms would have made are absent, and the outcome is unchanged. A free-space reading that fails says nothing, and the phase runs.
+ */
+async function outputsFit(st: JobState, estimate: number): Promise<boolean> {
+  if (estimate <= 0) return true;
+  let free: number;
+  try {
+    await mkdir(st.workDir, { recursive: true });
+    free = await (st.deps.freeBytes ?? freeBytes)(st.workDir);
+  } catch {
+    return true;
+  }
+  if (estimate <= free - WORK_RESERVE_BYTES) return true;
+  st.log(
+    'warn',
+    `Not enough free space in ${st.workDir} for the transforms' output: about ${formatBytes(estimate)} needed, ${formatBytes(free)} free, ` +
+      `${formatBytes(WORK_RESERVE_BYTES)} kept in reserve; the transforms are skipped and the originals are exported`,
+  );
+  return false;
+}
+
+/**
  * The card's transforms, in `order`, over the dated files; a derived file rides its source's row
  * (R127). A file a transform failed for goes on as it was and makes the job `partial`; an instance
  * that cannot run also raises a `system.error` (R126). With no transform, nothing runs.
@@ -603,13 +627,14 @@ async function transformPhase(st: JobState, card: MountedCard): Promise<void> {
     (p): p is PendingFile & { media: MediaFile } => p.media !== undefined && p.final === undefined && !isSupport(p),
   );
   if (transforms.length === 0 || dated.length === 0) return;
-  setPhase(st, 'transforming');
   const files = dated.map((p) => p.media);
+  // O10: a retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
+  const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
+  if (!(await outputsFit(st, estimateOutputBytes(transforms, files, st.deps.plugins, originalOnly)))) return;
+  setPhase(st, 'transforming');
   // R532: a transform reports deltas proportional to its source's size, so the phase counts the sizes of the files each instance
   // applies to, summed over the instances (96); the contexts' own total stays the stage's input.
   const inputBytes = bytesOf(files);
-  // O10: a retry of a merged group exports the originals, so no grouped transform makes the merge again over them.
-  const originalOnly = new Set(dated.filter((p) => p.retry?.originalOnly === true).map((p) => p.rowId));
   st.progress.beginTransforms(transformPassBytes(transforms, files, st.deps.plugins, originalOnly));
   const ctx = jobContext(st, card, inputBytes, (bytes, current) => st.progress.transformed(bytes, current));
   const outcome = await runTransforms(transforms, st.deps.plugins, files, ctx, originalOnly);
