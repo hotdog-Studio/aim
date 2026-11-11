@@ -1,7 +1,6 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { z } from 'zod';
 import { exportResults, jobFiles, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
@@ -70,15 +69,8 @@ export function buildMediaFile(s: ScannedFile, d: FileDates, localPath: string, 
 
 /** The secret-masked settings snapshot (R8), each config masked with its plugin type's schema. */
 function snapshotOf(plugins: PluginRegistry, resolved: ResolvedSettings): string {
-  const schemaFor: PluginSchemaLookup = (kind, typeId) => {
-    const type = plugins.get(kind, typeId);
-    if (type === undefined) return undefined;
-    try {
-      return z.toJSONSchema(type.config, { io: 'input' }) as Record<string, unknown>;
-    } catch {
-      return undefined; // masked as if unknown: every string leaf
-    }
-  };
+  // An unknown type or one whose schema cannot be rendered has none: masked as if unknown, every string leaf.
+  const schemaFor: PluginSchemaLookup = (kind, typeId) => plugins.schemaOf(kind, typeId);
   return JSON.stringify(snapshotSettings(resolved, schemaFor));
 }
 

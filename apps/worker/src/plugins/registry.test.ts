@@ -159,6 +159,25 @@ describe('PluginRegistry', () => {
     expect(reg.errors).toHaveLength(1);
   });
 
+  it('schemaOf renders one type’s input schema, the very one describe() shows (SW-A-07)', () => {
+    const reg = new PluginRegistry();
+    reg.register(sampleExporter);
+    reg.register(sampleNotifier);
+    expect(reg.schemaOf('exporter', 'sample')).toEqual(reg.describe().find((d) => d.kind === 'exporter')!.schema);
+    expect(reg.schemaOf('notifier', 'sample')).toEqual(reg.describe().find((d) => d.kind === 'notifier')!.schema);
+  });
+
+  it('schemaOf is undefined for an unknown type and for one whose schema cannot be rendered, the latter recorded once', () => {
+    const reg = new PluginRegistry();
+    reg.register({ ...sampleNotifier, typeId: 'dated', config: z.object({ at: z.date() }) });
+    expect(reg.schemaOf('exporter', 'nope')).toBeUndefined();
+    expect(reg.errors).toEqual([]);
+    expect(reg.schemaOf('notifier', 'dated')).toBeUndefined();
+    expect(reg.schemaOf('notifier', 'dated')).toBeUndefined();
+    expect(reg.errors).toHaveLength(1);
+    expect(reg.errors[0]!.error).toContain('"dated"');
+  });
+
   it('keeps source types in their own list, apart from a notifier with the same id', () => {
     const reg = new PluginRegistry();
     reg.register(sampleNotifier);

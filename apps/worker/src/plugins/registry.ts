@@ -57,13 +57,8 @@ export class PluginRegistry {
     ];
     const described: PluginDescription[] = [];
     for (const t of all) {
-      let schema: Record<string, unknown>;
-      try {
-        schema = z.toJSONSchema(t.config, { io: 'input' }) as Record<string, unknown>;
-      } catch (err) {
-        this.recordSchemaError(t, err);
-        continue;
-      }
+      const schema = this.renderSchema(t);
+      if (schema === undefined) continue;
       described.push({
         kind: t.pluginKind,
         typeId: t.typeId,
@@ -80,6 +75,24 @@ export class PluginRegistry {
       });
     }
     return described;
+  }
+
+  /**
+   * The input JSON schema of the type's config, or undefined for an unknown type and for a schema that cannot be rendered (that one is
+   * recorded in `errors`, once). The one rendering `describe()` and the job's settings snapshot both use.
+   */
+  schemaOf(kind: PluginKind, typeId: string): Record<string, unknown> | undefined {
+    const t = this.get(kind, typeId);
+    return t === undefined ? undefined : this.renderSchema(t);
+  }
+
+  private renderSchema(t: PluginType): Record<string, unknown> | undefined {
+    try {
+      return z.toJSONSchema(t.config, { io: 'input' }) as Record<string, unknown>;
+    } catch (err) {
+      this.recordSchemaError(t, err);
+      return undefined;
+    }
   }
 
   private recordSchemaError(t: PluginType, err: unknown): void {
