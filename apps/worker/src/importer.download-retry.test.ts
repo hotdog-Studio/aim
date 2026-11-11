@@ -5,7 +5,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
-import type { ExporterType, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
+import type { ExporterType, Materialized, MediaFile, Source, SourceFile, SourceSession } from '@aim/core/plugins';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import type { TestWorker } from '../test/harness.ts';
@@ -27,6 +27,11 @@ const DOWNLOAD_ERROR = "Download failed: Error (-7: 'PTP I/O Error')";
 class Camera implements Source {
   kind = 'fake' as const;
   readonly failing = new Set<string>();
+  /** While set, a batch waits for the signal the importer hands it and then reports `Download failed: Cancelled`, as the PTP session does. */
+  hold = false;
+  /** The signals the importer handed to `materializeMany`, and whether the one of the running batch was seen to abort. */
+  readonly signals: Array<AbortSignal | undefined> = [];
+  sawAbort = false;
   private readonly dir: string;
 
   constructor(dir: string) {
@@ -38,7 +43,7 @@ class Camera implements Source {
   }
 
   async open(): Promise<SourceSession> {
-    const { dir, failing } = this;
+    const { dir } = this;
     return {
       volumeId: 'cam-dl',
       hasCameraFolders: async () => true,
@@ -48,37 +53,49 @@ class Camera implements Source {
       materialize: async () => {
         throw new Error('downloads go through materializeMany');
       },
-      materializeMany: async function* (files: SourceFile[], workDir: string) {
-        for (const file of files) {
-          if ([...failing].some((name) => file.relpath.endsWith(name))) {
-            yield { file, error: DOWNLOAD_ERROR };
-            continue;
-          }
-          const local = path.join(workDir, ...file.relpath.split('/'));
-          await mkdir(path.dirname(local), { recursive: true });
-          await cp(path.join(dir, ...file.relpath.split('/')), local, { preserveTimestamps: true });
-          yield { file, path: local };
-        }
-      },
+      materializeMany: (files: SourceFile[], workDir: string, signal?: AbortSignal) => this.batch(files, workDir, signal),
       close: async () => {},
     };
   }
+
+  /** One download call: held until its signal aborts, or each file copied (or failed) in turn. */
+  private async *batch(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncGenerator<Materialized> {
+    this.signals.push(signal);
+    if (this.hold) {
+      // Without the job's signal nothing would ever end this batch: fail it at once, so the test fails instead of hanging.
+      if (signal === undefined) {
+        for (const file of files) yield { file, error: 'no cancel signal was handed to the camera' };
+        return;
+      }
+      await new Promise<void>((resolve) => (signal.aborted ? resolve() : signal.addEventListener('abort', () => resolve(), { once: true })));
+      this.sawAbort = true;
+      for (const file of files) yield { file, error: 'Download failed: Cancelled' };
+      return;
+    }
+    for (const file of files) {
+      if ([...this.failing].some((name) => file.relpath.endsWith(name))) {
+        yield { file, error: DOWNLOAD_ERROR };
+        continue;
+      }
+      const local = path.join(workDir, ...file.relpath.split('/'));
+      await mkdir(path.dirname(local), { recursive: true });
+      await cp(path.join(this.dir, ...file.relpath.split('/')), local, { preserveTimestamps: true });
+      yield { file, path: local };
+    }
+  }
 }
 
-/** The `stub-b` instance refuses every file while `refuse.on` is set; every other instance reports `done`. */
-const refuse = { on: false };
-const stub = (typeId: string): ExporterType<z.ZodObject<Record<string, never>>> => ({
+/** An exporter that reports every file `done`, or `failed` for an instance configured with `refuse`. */
+const stub = (typeId: string): ExporterType<z.ZodObject<{ refuse: z.ZodDefault<z.ZodBoolean> }>> => ({
   pluginKind: 'exporter',
   typeId,
   displayName: typeId,
-  config: z.object({}),
-  create: () => ({
+  config: z.object({ refuse: z.boolean().default(false) }),
+  create: (_id, config) => ({
     validate: async () => [],
     export: async function* (files: MediaFile[]) {
       for (const file of files) {
-        yield typeId === 'stub-b' && refuse.on
-          ? { file, status: 'failed' as const, error: 'b is down' }
-          : { file, status: 'done' as const, location: `${typeId}://${file.relpath}` };
+        yield config.refuse ? { file, status: 'failed' as const, error: `${typeId} is down` } : { file, status: 'done' as const, location: `${typeId}://${file.relpath}` };
       }
     },
   }),
@@ -89,9 +106,10 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
   let cards: string;
   let cam: Camera;
 
-  const instance = (id: string, order: number) => ({ id, type: `stub-${id}`, name: id, order, enabled: true, config: {} });
-  function configure(ids: string[]): void {
-    const doc = { version: 1, general: { auto_import: false, thumbnails: false }, exporters: ids.map(instance), notifiers: [] };
+  /** The exporters `ids`, in order; the ones in `refusing` fail every file. */
+  function configure(ids: string[], refusing: string[] = []): void {
+    const exporters = ids.map((id, order) => ({ id, type: `stub-${id}`, name: id, order, enabled: true, config: { refuse: refusing.includes(id) } }));
+    const doc = { version: 1, general: { auto_import: false, thumbnails: false }, exporters, notifiers: [] };
     worker.db.update(settings).set({ value: JSON.stringify(doc) }).where(eq(settings.key, 'app')).run();
     worker.settings.reload();
   }
@@ -129,19 +147,20 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
 
   beforeEach(() => {
     cam.failing.clear();
-    refuse.on = false;
+    cam.hold = false;
+    cam.signals.length = 0;
+    cam.sawAbort = false;
     // A fresh card for each case: no job, no dedupe row, no per-instance record.
     for (const table of [importedFileExporters, importedFiles, exportResults, jobFiles, jobs]) worker.db.delete(table).run();
   });
 
   it('SW-B-04, R233: a retried file whose download fails records a failed result for each instance it was retried against, and its next Retry asks only them', async () => {
-    configure(['a', 'b', 'c']);
-    refuse.on = true;
+    configure(['a', 'b', 'c'], ['b']);
     const first = await importCard();
     expect(first.status).toBe('partial');
     expect(planRetry(worker.db, first.id).files.map((f) => [f.relpath, f.instances])).toEqual([[FILE, ['b']]]);
 
-    refuse.on = false;
+    configure(['a', 'b', 'c']);
     cam.failing.add('IMG_0001.JPG');
     const second = await retry(first.id);
 
@@ -196,4 +215,23 @@ describe('a camera download that fails for a file that landed elsewhere (R232, R
     expect(rowOf(first.id)).toMatchObject({ status: 'failed', reason: 'read_error', error: DOWNLOAD_ERROR });
     expect(failuresOf(first.id)).toEqual([]);
   });
+
+  it('R151: the job’s cancel reaches the camera session: a running download ends at once, and the job and its rows end cancelled with no result', async () => {
+    configure(['a']);
+    cam.hold = true;
+    const id = await worker.queue.enqueue('cam-dl', 'manual', {});
+    await vi.waitFor(() => expect(cam.signals).toHaveLength(1));
+    expect(cam.signals[0]).toBeInstanceOf(AbortSignal);
+    expect(cam.sawAbort).toBe(false);
+
+    await worker.queue.cancel(id);
+    await worker.queue.drain();
+
+    // The fake camera saw the abort: the batch did not wait to the end of its download.
+    expect(cam.sawAbort).toBe(true);
+    const job = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    expect(job.status).toBe('cancelled');
+    expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().map((r) => [r.relpath, r.status, r.reason])).toEqual([[FILE, 'cancelled', null]]);
+    expect(failuresOf(id)).toEqual([]);
+  }, 20_000);
 });

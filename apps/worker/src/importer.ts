@@ -399,14 +399,16 @@ function markNotReceived(st: JobState, p: PendingFile): void {
 /**
  * A file the camera could not download: `markReadError`, and, when a file that landed elsewhere stays retryable (a Retry, or a re-run
  * for new instances), a failed result for each instance that runs for it, as "missing from card" writes them (R233, SW-B-04): a later
- * Retry asks those instances alone, not every enabled one, and the reason stays in the results. A file nothing landed stays `read_error`.
+ * Retry asks those instances alone, not every enabled one, and the reason stays in the results. A file nothing landed, or one no instance
+ * runs for, stays `read_error`.
  */
-function failRead(st: JobState, p: PendingFile, error: string): void {
-  const keeps = landed(p);
-  markReadError(st, p, error);
+export function failRead(st: JobState, p: PendingFile, error: string): void {
+  const ids = instanceIdsFor(st.card, p);
+  // No instance runs for the file: a Retry would have nothing to ask (and would fall back to every enabled instance), so it stays `read_error`.
+  const keeps = landed(p) && ids.length > 0;
+  markReadError(st, p, error, keeps);
   if (!keeps) return;
-  const failures = instanceIdsFor(st.card, p).map((id) => failedResult(st.job.id, p.rowId, id, error));
-  if (failures.length === 0) return;
+  const failures = ids.map((id) => failedResult(st.job.id, p.rowId, id, error));
   st.deps.db.insert(exportResults).values(failures).run();
   p.results.push(...failures);
 }

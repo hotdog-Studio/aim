@@ -77,7 +77,7 @@ function retryChain(db: Db, jobId: number): number[] {
 }
 
 /** The results of the instances that did or skipped a file in `jobId` or a job it retries, oldest first, with the file's key. */
-function landedRows(db: Db, jobId: number) {
+function landedRows(db: Db, jobId: number, chain: readonly number[] = retryChain(db, jobId)) {
   return db
     .select({
       relpath: jobFiles.relpath,
@@ -92,7 +92,7 @@ function landedRows(db: Db, jobId: number) {
     })
     .from(exportResults)
     .innerJoin(jobFiles, eq(jobFiles.id, exportResults.file_rowid))
-    .where(and(inArray(exportResults.job_id, retryChain(db, jobId)), ne(exportResults.status, 'failed')))
+    .where(and(inArray(exportResults.job_id, [...chain]), ne(exportResults.status, 'failed')))
     .orderBy(sql`${exportResults}.rowid`)
     .all();
 }
@@ -104,7 +104,7 @@ type LandedRows = ReturnType<typeof landedRows>;
  * `fileKey`, in the order recorded. A re-run for new instances is a job of its own, whose chain holds none of the results of the
  * instances that landed the file in an earlier job (R232): their records are what says they have it.
  */
-function recordedInstances(db: Db, jobId: number): Map<string, string[]> {
+function recordedInstances(db: Db, jobId: number, chain: readonly number[]): Map<string, string[]> {
   const volume = db.select({ id: jobs.volume_id }).from(jobs).where(eq(jobs.id, jobId)).get()?.id;
   const byFile = new Map<string, string[]>();
   if (volume === null || volume === undefined) return byFile;
@@ -119,7 +119,7 @@ function recordedInstances(db: Db, jobId: number): Map<string, string[]> {
         eq(jobFiles.mtime, importedFileExporters.mtime),
       ),
     )
-    .where(and(eq(importedFileExporters.volume_id, volume), inArray(jobFiles.job_id, retryChain(db, jobId))))
+    .where(and(eq(importedFileExporters.volume_id, volume), inArray(jobFiles.job_id, [...chain])))
     .orderBy(sql`${importedFileExporters}.rowid`)
     .all();
   for (const { relpath, size, mtime, exporter_id } of rows) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
@@ -130,14 +130,19 @@ function recordedInstances(db: Db, jobId: number): Map<string, string[]> {
  * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
  * retries, in the order they were recorded, keyed by `fileKey`, then the other instances whose per-instance record says they hold
  * the file (R232). `rows` are the chain's `landedRows` when the caller already holds them (`planRetry` reads them once for the
- * instances and the results).
+ * instances and the results). `chain` is the retry chain when the caller has walked it already.
  */
-export function landedInstances(db: Db, jobId: number, rows: LandedRows = landedRows(db, jobId)): Map<string, string[]> {
+export function landedInstances(
+  db: Db,
+  jobId: number,
+  rows: LandedRows = landedRows(db, jobId),
+  chain: readonly number[] = retryChain(db, jobId),
+): Map<string, string[]> {
   const byFile = new Map<string, string[]>();
   for (const { relpath, size, mtime, exporter_id } of rows) {
     if (exporter_id !== null) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
   }
-  for (const [key, ids] of recordedInstances(db, jobId)) {
+  for (const [key, ids] of recordedInstances(db, jobId, chain)) {
     for (const id of ids) addOnce(byFile, key, id);
   }
   return byFile;
@@ -200,11 +205,11 @@ interface MemberRow {
  * of both (O10), each once by its `fileKey`. A member row from before migration 0011 has no head: not found, and the retry is of the
  * first file alone.
  */
-function mergedMembers(db: Db, jobId: number): Map<string, MemberRow[]> {
+function mergedMembers(db: Db, chain: readonly number[]): Map<string, MemberRow[]> {
   const named = db
     .select({ head: jobFiles.merged_head, id: jobFiles.id, relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
-    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), eq(jobFiles.reason, 'merged'), isNotNull(jobFiles.merged_head)))
+    .where(and(inArray(jobFiles.job_id, [...chain]), eq(jobFiles.reason, 'merged'), isNotNull(jobFiles.merged_head)))
     .orderBy(jobFiles.id)
     .all();
   const byHead = new Map<string, Map<string, MemberRow>>();
@@ -219,11 +224,11 @@ function mergedMembers(db: Db, jobId: number): Map<string, MemberRow[]> {
 }
 
 /** The keys of the files `jobId` or a job it retries holds as a row of their own (not as a merged member): a later retry already handled them. */
-function ownRowKeys(db: Db, jobId: number): Set<string> {
+function ownRowKeys(db: Db, chain: readonly number[]): Set<string> {
   const rows = db
     .select({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime })
     .from(jobFiles)
-    .where(and(inArray(jobFiles.job_id, retryChain(db, jobId)), or(isNull(jobFiles.reason), ne(jobFiles.reason, 'merged'))))
+    .where(and(inArray(jobFiles.job_id, [...chain]), or(isNull(jobFiles.reason), ne(jobFiles.reason, 'merged'))))
     .all();
   return new Set(rows.map((r) => fileKey(r.relpath, r.size, r.mtime)));
 }
@@ -262,13 +267,13 @@ function flagMembers(rows: JobFileRow[], byHead: Map<string, MemberRow[]>): Map<
  * A first file with all its members settled still counts zero members, so it is known as one. When two retryable rows share a relpath
  * (a camera's two slots) the first takes the members.
  */
-function planMembers(db: Db, jobId: number, rows: JobFileRow[]): MemberPlan {
+function planMembers(db: Db, chain: readonly number[], rows: JobFileRow[]): MemberPlan {
   const plan: MemberPlan = { planned: new Map(), flagged: new Map(), counts: new Map() };
-  const byHead = mergedMembers(db, jobId);
+  const byHead = mergedMembers(db, chain);
   if (byHead.size === 0) return plan;
   plan.flagged = flagMembers(rows, byHead);
   const retryable = new Set(rows.map(rowKey));
-  const own = ownRowKeys(db, jobId);
+  const own = ownRowKeys(db, chain);
   // A camera's second slot shares the first file's relpath: its row counts 0 members (it has no merge of its own), which only marks it.
   const handled = new Set<string>();
   for (const row of rows) {
@@ -318,8 +323,10 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   if (rows.length === 0) return { files: [] };
   const failed = failedInstances(db, jobId);
   // One query for the instances and the results alike (R636).
-  const landedAll = landedRows(db, jobId);
-  const landed = { instances: landedInstances(db, jobId, landedAll), results: landedResults(db, jobId, landedAll) };
+  // The chain is walked once for the results, the records and the merge members.
+  const chain = retryChain(db, jobId);
+  const landedAll = landedRows(db, jobId, chain);
+  const landed = { instances: landedInstances(db, jobId, landedAll, chain), results: landedResults(db, jobId, landedAll) };
   let enabled: string[] | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
@@ -327,7 +334,7 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
   };
-  const members = planMembers(db, jobId, rows);
+  const members = planMembers(db, chain, rows);
   return {
     files: rows.flatMap((row) => {
       const instances = instancesOf(row);

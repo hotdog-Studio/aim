@@ -336,13 +336,14 @@ export function landed(p: PendingFile, instanceId?: string): boolean {
 
 /**
  * The card could not be read for this file: `failed` / `read_error`, never partial (R22). A file
- * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again.
+ * that landed elsewhere ends plain `failed` with the error instead, so a retry offers it again (`retryable`, which `landed(p)` decides
+ * unless the caller knows better).
  */
-export function markReadError(st: JobState, p: PendingFile, error: string): void {
+export function markReadError(st: JobState, p: PendingFile, error: string, retryable = landed(p)): void {
   p.final = 'failed';
   st.deps.db
     .update(jobFiles)
-    .set({ status: 'failed', reason: landed(p) ? null : 'read_error', error })
+    .set({ status: 'failed', reason: retryable ? null : 'read_error', error })
     .where(eq(jobFiles.id, p.rowId))
     .run();
   st.log('warn', `Cannot read ${p.scanned.relpath}: ${error}`);

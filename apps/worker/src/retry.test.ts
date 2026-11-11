@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { exportResults, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { StateSnapshot } from '@aim/core/events';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -191,7 +191,7 @@ describe('retry failed files', () => {
         // The camera body's serial, which a retried file's dates read brings back (R635).
         await writeCard(path.join(fakeDir, 'body'), { SerialNumber: BODY_SERIAL });
         await cp(path.join(fakeDir, 'body'), path.join(fakeDir, 'bodygone'), { recursive: true, preserveTimestamps: true });
-        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3']) {
+        for (const name of ['mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'holder']) {
           await cp(path.join(fakeDir, 'retry'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
       },
@@ -202,7 +202,7 @@ describe('retry failed files', () => {
     deps = { db: worker.db, devices: worker.devices, queue: worker.queue };
     // No exporters are configured yet, so every card waits instead of importing itself.
     const waiting = (s: StateSnapshot, card: string) => s.devices.some((d) => d.id === `fake-${card}` && d.state === 'waiting');
-    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'body', 'bodygone'];
+    const cards = ['retry', 'mixed', 'make', 'missing', 'gone', 'ignored', 'misread', 'chain', 'chain2', 'chain3', 'body', 'bodygone', 'holder'];
     await worker.waitFor((s) => cards.every((card) => waiting(s, card)), 15_000);
   }, 60_000);
 
@@ -450,6 +450,21 @@ describe('retry failed files', () => {
       // The member's checksum is the one its merged row held (the copy verifies against it).
       const carried = filesOf(worker, original).filter((r) => r.reason === 'merged').map((r) => r.checksum);
       expect(filesOf(worker, job.id).map((r) => r.checksum).slice(1)).toEqual(carried);
+    });
+
+    it('are recorded as held by an instance that holds the first file only by its record, as by one that landed it in the chain (R232)', async () => {
+      configure('holder');
+      const original = await seedMergedGroup('holder');
+      const first = filesOf(worker, original).find((r) => r.relpath === head)!;
+      // `vault` copied the merged first file in an earlier import: it has the record, and this chain holds no result of it.
+      worker.db.insert(importedFileExporters).values({ volume_id: 'fake-holder', relpath: head, size: first.size ?? 0, mtime: first.mtime ?? 0, exporter_id: 'vault' }).run();
+
+      const job = await retried(original);
+
+      expect(job).toMatchObject({ status: 'success', files_total: 3 });
+      const holders = worker.db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, 'fake-holder')).all();
+      // The members were merged into the file `vault` holds, so it holds them too (GC7): the next import does not offer them to it.
+      expect(holders.filter((r) => r.exporter_id === 'vault').map((r) => r.relpath).sort((a, b) => a.localeCompare(b))).toEqual([head, kept, gone]);
     });
 
     it('are not indexed at all when the card no longer holds them: nothing is left to read a body from', async () => {
