@@ -154,4 +154,41 @@ describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04
       await rm(base, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('keeps the marker, and leaves the files, while a root that must be mounted is not (an unmounted NAS looks empty), until a start finds it swept', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'aim-crash-'));
+    try {
+      const configDir = path.join(base, 'config');
+      const nas = path.join(base, 'nas');
+      const doc = (requireMountpoint: boolean) => ({
+        version: 1,
+        general: { auto_import: false },
+        exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: nas, require_mountpoint: requireMountpoint } }],
+      });
+      const store = (requireMountpoint: boolean) => (db: Db) => {
+        db.update(settings).set({ value: JSON.stringify(doc(requireMountpoint)) }).where(eq(settings.key, 'app')).run();
+      };
+      await startStop(configDir, [], store(true));
+      const part = partPathFor(path.join(nas, 'clip.mp4'));
+      await mkdir(nas, { recursive: true });
+      await writeFile(part, 'half');
+      markDirtyShutdown(configDir);
+
+      // The folder exists but is no mount point: not swept, and the next start must look again.
+      const first: string[] = [];
+      await startStop(configDir, first);
+      expect(existsSync(part)).toBe(true);
+      expect(hasDirtyShutdown(configDir)).toBe(true);
+      expect(first.some((line) => line.includes('1 folder could not be swept'))).toBe(true);
+
+      // The operator stopped asking for a mount point: the same marker now gets its sweep and is spent.
+      await startStop(configDir, [], store(false));
+      expect(hasDirtyShutdown(configDir)).toBe(true);
+      await startStop(configDir, []);
+      expect(existsSync(part)).toBe(false);
+      expect(hasDirtyShutdown(configDir)).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

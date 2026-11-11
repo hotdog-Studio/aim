@@ -18,7 +18,7 @@ import { endExiftool } from './dates.ts';
 import { DEVICE_REMOVED, DeviceManager } from './devices.ts';
 import { storedDropStates } from './drop-state.ts';
 import { messageOf } from './errors.ts';
-import { partSweepRoots } from './exporters/sweep-roots.ts';
+import { partSweepTargets } from './exporters/sweep-roots.ts';
 import { setRcdProvider } from './exporters/rclone.ts';
 import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
@@ -39,7 +39,7 @@ import {
   pruneJobLog,
   settleInterruptedDeliveries,
   shutdown,
-  sweepPartFiles,
+  sweepPartRoots,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { countUnread } from './notifiers/inbox.ts';
@@ -223,8 +223,13 @@ async function recover(
   // Only a job that was running can have had a copy in flight (R131): one found running now, or one a forced shutdown or a crash
   // already marked failed before this start, which left the dirty marker (C1-06). The marker is cleared once the sweep has run.
   if (interrupted.length > 0 || hasDirtyShutdown(configDir)) {
-    await sweepPartFiles(partSweepRoots(app.exporters), log);
-    clearDirtyShutdown(configDir);
+    const { unswept } = await sweepPartRoots(partSweepTargets(app.exporters), log);
+    if (unswept.length === 0) clearDirtyShutdown(configDir);
+    else {
+      // A share that is not mounted yet (or cannot be walked) may hold leftovers: the next start looks again.
+      markDirtyShutdown(configDir);
+      log(`${unswept.length} ${unswept.length === 1 ? 'folder' : 'folders'} could not be swept for partial copies; the next start tries again`);
+    }
   }
   await cleanWorkDirs(configDir);
   await detectWorkDirCase(configDir, log);
@@ -558,9 +563,10 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       failRunning: (message) => {
         const now = new Date();
         const views = queue.running();
+        // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06). Marked first, so a
+        // kill between the two steps cannot lose it.
+        if (views.length > 0) markDirtyShutdown(configDir);
         const ids = failUnfinished(db, message, now, views.map((v) => v.id));
-        // Those jobs may have copies in flight that will never be unlinked: the next start sweeps for them (C1-06).
-        if (ids.length > 0) markDirtyShutdown(configDir);
         // These runs may still end late: the queue forgets them, so failRunning's frame is their
         // one terminal event and its job.problem their one notification (R209).
         queue.abandon(ids);

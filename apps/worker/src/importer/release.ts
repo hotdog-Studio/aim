@@ -10,7 +10,7 @@ function isUnder(root: string, file: string): boolean {
 
 /** What the job's own reads of a file, beyond the exporters', add up to: see `readsCard`. */
 export interface ReleaseReads {
-  /** The finish phase will read the originals again (checksums for the dedupe index, thumbnails): an `afterExport` step is set. */
+  /** The finish phase will read the originals again: the checksums for the dedupe index (always) and the thumbnails (an `afterExport` step). */
   readonly finishReads: boolean;
 }
 
@@ -48,7 +48,8 @@ export function releaseCard(st: JobState, card: MountedCard, finished = false): 
   if (released.has(st)) return true;
   const { root } = card.session;
   if (root === undefined) return false;
-  const reads: ReleaseReads = { finishReads: st.deps.afterExport !== undefined };
+  // The checksum reads of `recordChecksums` run whether or not an `afterExport` step is set, so the finish reads always count.
+  const reads: ReleaseReads = { finishReads: true };
   if (!finished && st.pending.some((p) => readsCard(p, root, reads))) return false;
   st.deps.devices.cardReleased(st.job.volumeId, st.job.id);
   released.add(st);

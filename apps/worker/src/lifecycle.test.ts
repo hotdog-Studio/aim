@@ -19,6 +19,7 @@ import {
   settleInterruptedDeliveries,
   shutdown,
   sweepPartFiles,
+  sweepPartRoots,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { isWorkDirCaseInsensitive, setWorkDirCaseInsensitive } from './transforms/paths.ts';
@@ -156,6 +157,52 @@ describe('the dirty-shutdown marker (C1-06)', () => {
       expect(hasDirtyShutdown(dir)).toBe(false);
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never throws when the marker cannot be removed: start-up goes on and the marker stays for the next start', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-dirty-'));
+    try {
+      // A non-empty directory under the marker's name: `rm` without `recursive` refuses it, as a read-only dir would refuse the file.
+      await mkdir(path.join(dir, '.dirty-shutdown', 'x'), { recursive: true });
+      expect(() => clearDirtyShutdown(dir)).not.toThrow();
+      expect(hasDirtyShutdown(dir)).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('sweepPartRoots (C1-06): which roots it could not sweep', () => {
+  const PART = '.clip.mp4.0123456789ab.part';
+
+  it('counts a missing root as swept (nothing was left there) and removes what a walkable root holds', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'aim-sweep-roots-'));
+    try {
+      await writeFile(path.join(base, PART), 'half');
+      const out = await sweepPartRoots([{ root: base }, { root: path.join(base, 'missing') }], () => {});
+      expect(out).toEqual({ removed: 1, unswept: [] });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a root that cannot be walked and a root that must be a mount point and is not, and leaves their files', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'aim-sweep-roots-'));
+    try {
+      const notMounted = path.join(base, 'nas');
+      await mkdir(notMounted);
+      await writeFile(path.join(notMounted, PART), 'half');
+      // A file where a folder is expected: opendir fails with something other than ENOENT.
+      const aFile = path.join(base, 'file');
+      await writeFile(aFile, 'x');
+      const lines: string[] = [];
+      const out = await sweepPartRoots([{ root: notMounted, requireMountpoint: true }, { root: aFile }], (line) => lines.push(line));
+      expect(out).toEqual({ removed: 0, unswept: [notMounted, aFile] });
+      expect(existsSync(path.join(notMounted, PART))).toBe(true);
+      expect(lines.some((line) => line.includes(notMounted) && line.includes('not a mount point'))).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
     }
   });
 });

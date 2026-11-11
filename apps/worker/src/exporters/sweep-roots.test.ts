@@ -5,7 +5,7 @@ import { sweepPartFiles } from '../lifecycle.ts';
 import { partPathFor } from '../hash.ts';
 import { folderRoots } from './folder.ts';
 import { manifestRoots } from './manifest.ts';
-import { partSweepRoots } from './sweep-roots.ts';
+import { partSweepRoots, partSweepTargets } from './sweep-roots.ts';
 
 /** C3-04: the start-up sweep covers the roots of every exporter that writes `.part` files, not the Folder type alone. */
 
@@ -42,16 +42,34 @@ describe('partSweepRoots (C3-04)', () => {
     expect(roots).toEqual(['/nas', '/lib', '/m']);
   });
 
+  it('marks the roots of an instance with require_mountpoint, and a root two instances share when either asks for it', () => {
+    const targets = partSweepTargets([
+      instance('folder', { root: '/nas', require_mountpoint: true }),
+      instance('media_server', { ...MEDIA, root: '/lib', videos_root: '/lib/v' }),
+      instance('media_server', { ...MEDIA, root: '/shared', require_mountpoint: true }, true, 'a'),
+      instance('folder', { root: '/shared' }, true, 'b'),
+      instance('manifest', { root: '/m' }),
+      instance('folder', { root: '/off', require_mountpoint: true }, false),
+    ]);
+    expect(targets).toEqual([
+      { root: '/nas', requireMountpoint: true },
+      { root: '/lib', requireMountpoint: false },
+      { root: '/lib/v', requireMountpoint: false },
+      { root: '/shared', requireMountpoint: true },
+      { root: '/m', requireMountpoint: false },
+    ]);
+  });
+
   it('finds the leftovers of all three kinds under a real sweep, and nothing else', async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'aim-sweep-'));
     try {
       const roots = { folder: path.join(base, 'nas'), media: path.join(base, 'lib'), manifest: path.join(base, 'manifests') };
       const leftovers: string[] = [];
       for (const root of Object.values(roots)) {
-        await mkdir(path.join(root, 'sub'), { recursive: true });
+        await mkdir(path.join(root, 'sub'), { recursive: true }); // NOSONAR S9382 setup in turn, three small roots
         const part = partPathFor(path.join(root, 'sub', 'clip.mp4'));
-        await writeFile(part, 'half');
-        await writeFile(path.join(root, 'sub', 'keep.txt'), 'mine');
+        await writeFile(part, 'half'); // NOSONAR S9382 setup in turn
+        await writeFile(path.join(root, 'sub', 'keep.txt'), 'mine'); // NOSONAR S9382 setup in turn
         leftovers.push(part);
       }
       const removed = await sweepPartFiles(
@@ -63,7 +81,7 @@ describe('partSweepRoots (C3-04)', () => {
         () => {},
       );
       expect(removed).toBe(3);
-      for (const root of Object.values(roots)) expect(await readdir(path.join(root, 'sub'))).toEqual(['keep.txt']);
+      for (const root of Object.values(roots)) expect(await readdir(path.join(root, 'sub'))).toEqual(['keep.txt']); // NOSONAR S9382 three reads, in turn
     } finally {
       await rm(base, { recursive: true, force: true });
     }

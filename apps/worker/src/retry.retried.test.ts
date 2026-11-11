@@ -1,8 +1,8 @@
 import { eq } from 'drizzle-orm';
-import { jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { ConflictError } from './errors.ts';
-import { requestRetry, retriedAs } from './retry.ts';
+import { planRetry, requestRetry, retriedAs } from './retry.ts';
 
 /** D7, C1-09, R823: a Retry of a job that already has a retry is refused, naming the latest retry of its chain, whatever its outcome. */
 
@@ -109,11 +109,67 @@ describe('requestRetry of a job that was retried (D7)', () => {
     expect(enqueued).toEqual([['v1', 'manual', { retryOf: second }]]);
   });
 
+  it('retries a cancelled latest retry that still has a failed or partial row', async () => {
+    const db = memoryDb();
+    const first = job(db, 'partial');
+    const second = job(db, 'cancelled', { retryOf: first });
+    await expect(requestRetry(deps(db), first)).rejects.toThrow(`Retried as #${second}`);
+    await expect(requestRetry(deps(db), second)).resolves.toBe(99);
+  });
+
   it('answers 409 for the older job when the latest retry was cancelled, and for the latest with nothing retryable it says so (R823)', async () => {
     const db = memoryDb();
     const first = job(db, 'partial');
     const second = job(db, 'cancelled', { retryOf: first, retryable: false });
     await expect(requestRetry(deps(db), first)).rejects.toThrow(`Retried as #${second}`);
     await expect(requestRetry(deps(db), second)).rejects.toThrow('Nothing to retry');
+  });
+});
+
+describe('the files a cut retry never reached (R838)', () => {
+  /**
+   * Job 1 landed three files at nas and failed them at backup; its retry (retry_of 1, ending `status`) landed A at backup and was cut
+   * off, leaving B and C `cancelled`. Returns both ids.
+   */
+  function cutRetry(db: Db, status = 'cancelled'): { original: number; retry: number } {
+    const original = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+    const retry = db.insert(jobs).values({ volume_id: 'v1', status, retry_of: original }).returning({ id: jobs.id }).get().id;
+    for (const [name, outcome] of [['A.JPG', 'imported'], ['B.JPG', 'cancelled'], ['C.JPG', 'cancelled']] as const) {
+      const key = { relpath: name, size: 5, mtime: 7 };
+      const first = db.insert(jobFiles).values({ job_id: original, ...key, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+      db.insert(exportResults).values([
+        { job_id: original, file_rowid: first, exporter_id: 'nas', status: 'done' },
+        { job_id: original, file_rowid: first, exporter_id: 'backup', status: 'failed', error: 'disk full' },
+      ]).run();
+      const again = db.insert(jobFiles).values({ job_id: retry, ...key, status: outcome }).returning({ id: jobFiles.id }).get().id;
+      if (outcome === 'imported') db.insert(exportResults).values({ job_id: retry, file_rowid: again, exporter_id: 'backup', status: 'done' }).run();
+    }
+    return { original, retry };
+  }
+
+  it('plans them as the cut retry planned them: only the files it did not reach, for the instances that failed them in the chain', () => {
+    const db = memoryDb();
+    const { retry } = cutRetry(db);
+    const plan = planRetry(db, retry);
+    expect(plan.files.map((f) => [f.relpath, f.instances, f.landed])).toEqual([
+      ['B.JPG', ['backup'], ['nas']],
+      ['C.JPG', ['backup'], ['nas']],
+    ]);
+  });
+
+  it('offers Retry on the cut retry, and its older job still answers "Retried as #N"', async () => {
+    const db = memoryDb();
+    const { original, retry } = cutRetry(db);
+    expect(retriedAs(db, original)).toBe(retry);
+    await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+    await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
+  });
+
+  it("leaves a job that is not a retry as it was: its cancelled rows are not retryable (a plain Import lists them again)", async () => {
+    const db = memoryDb();
+    const id = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled' }).returning({ id: jobs.id }).get().id;
+    db.insert(jobFiles).values({ job_id: id, relpath: 'A.JPG', size: 5, mtime: 7, status: 'cancelled' }).run();
+    expect(planRetry(db, id).files).toEqual([]);
+    await expect(requestRetry(deps(db), id)).rejects.toThrow('Nothing to retry');
   });
 });

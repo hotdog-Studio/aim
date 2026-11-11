@@ -23,16 +23,26 @@ type PlannedFile = RetryPlan['files'][number];
 /** A planned file the card no longer holds as the same file. */
 const MISSING_FROM_CARD = 'missing from card';
 
-/** Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable); a support file keeps its reason `support`. */
+/** Whether `jobId` is itself a retry. */
+function isRetryJob(db: Db, jobId: number): boolean {
+  return typeof db.select({ of: jobs.retry_of }).from(jobs).where(eq(jobs.id, jobId)).get()?.of === 'number';
+}
+
+/**
+ * Retryable rows: `partial`, and `failed` with no reason (a `read_error` is not retryable); a support file keeps its reason `support`.
+ * In a RETRY job, a row left `cancelled` too (R838): a Cancel or a restart cut the retry, and these are the files it never reached; a
+ * chain whose latest job was cut would otherwise offer Retry nowhere (R823). Any other job's cancelled rows are not retryable: a plain
+ * Import lists them again.
+ */
 function retryableRows(db: Db, jobId: number): JobFileRow[] {
+  const cut = isRetryJob(db, jobId) ? and(eq(jobFiles.status, 'cancelled'), isNull(jobFiles.reason)) : undefined;
   return db
     .select()
     .from(jobFiles)
     .where(
       and(
         eq(jobFiles.job_id, jobId),
-        inArray(jobFiles.status, ['partial', 'failed']),
-        or(isNull(jobFiles.reason), eq(jobFiles.reason, 'support')),
+        or(and(inArray(jobFiles.status, ['partial', 'failed']), or(isNull(jobFiles.reason), eq(jobFiles.reason, 'support'))), cut),
       ),
     )
     .orderBy(jobFiles.id)
@@ -307,6 +317,13 @@ function plannedFile(
   };
 }
 
+/** The instances the plan of the job `jobId` retries gave each file, by key: what a retry cut short had meant for the files it left. */
+function plannedInstances(db: Db, jobId: number, app: AppSettings | undefined): Map<string, string[]> {
+  const of = db.select({ of: jobs.retry_of }).from(jobs).where(eq(jobs.id, jobId)).get()?.of;
+  const plan = typeof of === 'number' ? planRetry(db, of, app) : { files: [] };
+  return new Map(plan.files.map((f) => [fileKey(f.relpath, f.size, f.mtime), f.instances]));
+}
+
 /**
  * What a retry of `jobId` re-runs: each retryable file with the instances that failed it, or
  * every instance now enabled for the card when none was recorded (the job never got to it), and
@@ -328,9 +345,16 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   const landedAll = landedRows(db, jobId, chain);
   const landed = { instances: landedInstances(db, jobId, landedAll, chain), results: landedResults(db, jobId, landedAll) };
   let enabled: string[] | undefined;
+  let meant: Map<string, string[]> | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
     if (recorded !== undefined) return [...recorded];
+    // A file the cut retry never reached goes to the instances that retry planned it for (R838): the chain's failures for its key.
+    if (row.status === 'cancelled') {
+      meant ??= plannedInstances(db, jobId, app);
+      const planned = meant.get(rowKey(row));
+      if (planned !== undefined) return [...planned];
+    }
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
   };

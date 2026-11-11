@@ -414,6 +414,23 @@ describe('countRetryableFiles (R141)', () => {
     expect(getJob(db, 1)!.files_retryable).toBe(0);
   });
 
+  it('counts the files a cut retry never reached, cancelled, in a retry job only (R838)', () => {
+    // Job 3 is no retry: its cancelled row stays uncounted. Job 4 retries it and was cut off: its cancelled rows count.
+    db.insert(jobFiles).values({ id: 16, job_id: 3, relpath: 'A.ARW', size: 1, status: 'cancelled' }).run();
+    expect(countRetryableFiles(db, 3)).toBe(1);
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
+    db.insert(jobFiles)
+      .values([
+        { id: 40, job_id: 4, relpath: 'A.ARW', size: 1, status: 'imported' },
+        { id: 41, job_id: 4, relpath: 'B.ARW', size: 1, status: 'cancelled' },
+        { id: 42, job_id: 4, relpath: 'C.ARW', size: 1, status: 'cancelled', reason: 'read_error' },
+      ])
+      .run();
+    expect(countRetryableFiles(db, 4)).toBe(1);
+    expect(getJob(db, 4)!.files_retryable).toBe(1);
+    expect(getJob(db, 3)!.retried_as).toBe(4);
+  });
+
   it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
     db.insert(jobFiles)
       .values([

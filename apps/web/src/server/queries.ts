@@ -162,13 +162,16 @@ function countVerifiedFiles(db: Db, jobId: number): number {
 
 /**
  * The job's files a retry would take, by the worker's own rule (`retryableRows`, apps/worker/src/retry.ts):
- * `partial`, and `failed` with no reason (a support file whose copy failed keeps the reason `support`). A card read error
- * (`failed`/`read_error`) is never retried (R141).
+ * `partial`, and `failed` with no reason (a support file whose copy failed keeps the reason `support`), and in a retry job the
+ * files left `cancelled` (R838). A card read error (`failed`/`read_error`) is never retried (R141).
  */
 export function countRetryableFiles(db: Db, jobId: number): number {
+  // In a retry job, the files a Cancel or a restart cut off (left `cancelled`) are retryable too (R838), as in the worker.
   const row = db.sqlite
     .prepare(
-      `SELECT COUNT(*) AS n FROM job_files WHERE job_id = ? AND status IN ('partial', 'failed') AND (reason IS NULL OR reason = 'support')`,
+      `SELECT COUNT(*) AS n FROM job_files f WHERE f.job_id = ?
+          AND ((f.status IN ('partial', 'failed') AND (f.reason IS NULL OR f.reason = 'support'))
+            OR (f.status = 'cancelled' AND f.reason IS NULL AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = f.job_id AND j.retry_of IS NOT NULL)))`,
     )
     .get(jobId) as { n: number };
   return row.n;

@@ -7,7 +7,7 @@ import { exportResults, jobFiles, jobs, notificationLog, sidecarCopies } from '@
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
-import { emptyDir } from './fsutil.ts';
+import { emptyDir, isMountpoint } from './fsutil.ts';
 import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
 import { DAY_MS, trueWithin } from './timing.ts';
@@ -109,9 +109,13 @@ export function markDirtyShutdown(configDir: string): void {
 /** Whether the last shutdown of this config dir was forced or a crash (the marker is there). */
 export const hasDirtyShutdown = (configDir: string): boolean => fs.existsSync(path.join(configDir, DIRTY_MARKER));
 
-/** Removes the marker once the start-up sweep has run; none there is fine. */
+/** Removes the marker once the start-up sweep has run; none there is fine, and a marker that cannot be removed never stops the start (the next start sweeps once more). */
 export function clearDirtyShutdown(configDir: string): void {
-  fs.rmSync(path.join(configDir, DIRTY_MARKER), { force: true });
+  try {
+    fs.rmSync(path.join(configDir, DIRTY_MARKER), { force: true });
+  } catch {
+    // A read-only config dir cannot hold the database either; nothing here is worth failing the start for.
+  }
 }
 
 /** The file operations the case probe uses; a test replaces them to make each outcome happen. */
@@ -194,17 +198,32 @@ async function sweepAliasesIn(root: string, log: (line: string) => void): Promis
   return done.filter(Boolean).length;
 }
 
-/** The `.part` files under `root`; a missing root has none, one that cannot be walked is logged. */
-async function partFilesUnder(root: string, log: (line: string) => void): Promise<string[]> {
-  const found: string[] = [];
+/** A root the start-up sweep walks: `requireMountpoint` is its instance's setting, and an unmounted such root is not walked (it would look empty). */
+export interface SweepRoot {
+  root: string;
+  requireMountpoint?: boolean;
+}
+
+/**
+ * The `.part` files under `root`, and whether the sweep could look: a missing root has none and counts as swept (there is nothing to
+ * leave behind); one that cannot be walked is logged and is not, and neither is a root that must be a mountpoint and is not one.
+ */
+async function partFilesUnder({ root, requireMountpoint }: SweepRoot, log: (line: string) => void): Promise<{ files: string[]; swept: boolean }> {
+  const files: string[] = [];
+  if (requireMountpoint === true && !(await isMountpoint(root).catch(() => false))) {
+    log(`Did not sweep ${root} for stale partial copies: it is not a mount point (Root must be a mountpoint is on)`);
+    return { files, swept: false };
+  }
   try {
     for await (const entry of await fs.promises.opendir(root, { recursive: true })) {
-      if (entry.isFile() && isPartFile(entry.name)) found.push(path.join(entry.parentPath, entry.name));
+      if (entry.isFile() && isPartFile(entry.name)) files.push(path.join(entry.parentPath, entry.name));
     }
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') log(`Could not sweep ${root} for stale partial copies: ${messageOf(e)}`);
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return { files, swept: true };
+    log(`Could not sweep ${root} for stale partial copies: ${messageOf(e)}`);
+    return { files, swept: false };
   }
-  return found;
+  return { files, swept: true };
 }
 
 async function removeStale(file: string, log: (line: string) => void): Promise<boolean> {
@@ -224,10 +243,18 @@ async function removeStale(file: string, log: (line: string) => void): Promise<b
  * went. Nothing else under a root is touched.
  */
 export async function sweepPartFiles(roots: string[], log: (line: string) => void): Promise<number> {
+  return (await sweepPartRoots(roots.map((root) => ({ root })), log)).removed;
+}
+
+/**
+ * `sweepPartFiles` over roots that may need to be mounted, which also says which roots it could not sweep (not mounted, or not
+ * walkable): the start-up keeps its dirty marker for those, so the next start tries them again (C1-06).
+ */
+export async function sweepPartRoots(roots: SweepRoot[], log: (line: string) => void): Promise<{ removed: number; unswept: string[] }> {
   const found = await Promise.all(roots.map((root) => partFilesUnder(root, log)));
   // A root nested in another (a videos root inside the photo root) lists its files twice.
-  const removed = await Promise.all([...new Set(found.flat())].map((file) => removeStale(file, log)));
-  return removed.filter(Boolean).length;
+  const removed = await Promise.all([...new Set(found.flatMap((f) => f.files))].map((file) => removeStale(file, log)));
+  return { removed: removed.filter(Boolean).length, unswept: roots.filter((_, i) => !found[i]!.swept).map((r) => r.root) };
 }
 
 /**
