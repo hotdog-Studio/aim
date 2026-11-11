@@ -1829,6 +1829,25 @@ describe('placeSidecarBeside: the after-import step places a sidecar a clip impo
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('gives a person’s Cancel the same bound: the rc job is stopped, and if it still reports no end within the bound the placement gives up and leaves the sidecar unplaced', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const fake = installed();
+    const cancel = new AbortController();
+    const { sidecar, request: req } = request({ signal: cancel.signal });
+    fake.serve(sidecar);
+    fake.polls = () => 1_000_000;
+    fake.jobStatus.mockImplementation(async () => ({ finished: false, success: false, error: '' }));
+    const settled = expect(place(config(), req)).rejects.toThrow('did not stop');
+    await vi.advanceTimersByTimeAsync(2000);
+    cancel.abort();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fake.stopJob).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SIDECAR_COPY_TIMEOUT_MS);
+    await settled;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('is not given a bound it did not use: a copy that ends in time answers and leaves no timer behind', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const fake = installed();

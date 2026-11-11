@@ -5,7 +5,7 @@ import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName,
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
 
 // A pass-through that fails one call on a name the test sets: a move that breaks (EIO) and a look at a file that cannot be read (EACCES).
-const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined }));
+const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -13,6 +13,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     rename: vi.fn(async (from: string, to: string) => {
       if (broken.rename !== undefined && String(from).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
       return actual.rename(from, to);
+    }),
+    unlink: vi.fn(async (file: string) => {
+      if (broken.unlink !== undefined && String(file).endsWith(broken.unlink)) throw Object.assign(new Error('EIO: i/o error, unlink'), { code: 'EIO' });
+      return actual.unlink(file);
     }),
     lstat: vi.fn(async (file: string, ...rest: unknown[]) => {
       if (broken.lstat !== undefined && String(file) === broken.lstat) throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' });
@@ -32,6 +36,7 @@ beforeEach(async () => {
 afterEach(async () => {
   broken.rename = undefined;
   broken.lstat = undefined;
+  broken.unlink = undefined;
   await rm(drop, { recursive: true, force: true });
 });
 
@@ -530,7 +535,7 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     const out = await runAfterImport(plan({ entries: [clip, proxy] }));
     expect(out).toMatchObject({ handled: 1, stayed: 1, split: ['private/M4ROOT/SUB/C0001S03.MP4'] });
     expect(out.error).toContain('C0001S03.MP4');
-    expect(out.summary).toContain('split from its clip: private/M4ROOT/SUB/C0001S03.MP4');
+    expect(out.summary).toContain('left behind a moved file of its group: private/M4ROOT/SUB/C0001S03.MP4');
     expect(await tree()).toEqual(['.aim-done/phone/private/M4ROOT/CLIP/C0001.MP4', '.aim-done/phone/private/M4ROOT/SUB', 'phone/private/M4ROOT/SUB/C0001S03.MP4']);
   });
 
@@ -595,6 +600,22 @@ describe('runAfterImport: once a group has a member it cannot move, no member mo
     expect(out).toMatchObject({ handled, stayed: 3 - handled, split });
     expect(out.error).toContain(failing);
     expect(await tree()).toEqual(left);
+    if (split.length > 0) expect(out.summary).toContain(`left behind a moved file of its group: ${split.join(', ')}`);
+    expect(out.summary).not.toContain('split from its clip');
+  });
+
+  it.each([
+    ['the second clip', 'GH010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 1, ['phone/GH010001.MP4', 'phone/GL010001.LRV'], ['GH010001.MP4', 'GL010001.LRV']],
+    ['the first clip', 'GX010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 0, ['phone/GH010001.MP4', 'phone/GL010001.LRV', 'phone/GX010001.MP4'], []],
+  ])('under delete, nothing after %s that fails to be deleted is deleted, and the member already deleted is the split (N-9)', async (_label, failing, clips, handled, left, split) => {
+    const entries = [] as AfterImportEntry[];
+    for (const name of clips) entries.push(await put(`phone/${name}`, name));
+    entries.push(side(await put('phone/GL010001.LRV', 'lrv')));
+    broken.unlink = failing;
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled, stayed: 3 - handled, split });
+    expect(out.error).toContain(failing);
+    expect(await tree()).toEqual(left);
   });
 });
 
@@ -655,6 +676,16 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
     expect(out.error).toContain('not writable');
     expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+  });
+
+  it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {
+    const entries = await pair();
+    await mkdir(path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT'), { recursive: true });
+    await symlink(outside, path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB'), 'junction');
+    const out = await runAfterImport(plan({ entries, policy: 'delete' }));
+    expect(out).toMatchObject({ handled: 2, stayed: 0, split: [] });
+    expect(await tree()).toEqual([]);
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it('still moves a group whose members can all be judged', async () => {

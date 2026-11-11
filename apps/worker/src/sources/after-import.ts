@@ -63,7 +63,10 @@ export interface AfterImportOutcome {
   kept: number;
   /** The relpaths handled, in order. */
   done: string[];
-  /** Sidecars that stayed in the folder although their clip went (a change or an error of their own after the clip moved): a split group, logged (R890). */
+  /**
+   * Files of a group that stayed in the folder (clips and sidecars) although another member of it moved or was deleted: the first member that could not go
+   * stopped the group, and everything not yet moved stayed with it. A split group, named in the summary (R890, N-9).
+   */
   split: string[];
   /** Whether the card's folder was removed (it held only the marker and known junk afterwards). */
   cardRemoved: boolean;
@@ -697,6 +700,6 @@ function summaryOf(plan: AfterImportPlan, moved: number, gone: number, stayed: n
   const base = `After import: ${filesText(moved)} ${verb}${already}${cardRemoved ? ', the emptied folder removed' : ''}`;
   if (stayed === 0) return base;
   const why = error === undefined ? 'changed since the job read them' : `first error ${error}`;
-  const splits = split.length > 0 ? `; split from its clip: ${split.join(', ')}` : '';
+  const splits = split.length > 0 ? `; left behind a moved file of its group: ${split.join(', ')}` : '';
   return `${base}; ${filesText(stayed)} stay (${why})${splits}`;
 }

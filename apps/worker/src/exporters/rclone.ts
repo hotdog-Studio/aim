@@ -214,6 +214,9 @@ const cancelled = (file: MediaFile): FileResult => ({ ...failure(file, CANCELLED
 /** Why a sidecar was not copied, in words that need no rc wrapper. */
 class SidecarProblem extends Error {}
 
+/** The placement stopped waiting for a copy job that did not report an end after it was stopped (N-10): the job is left to end on its own. */
+class GaveUp extends SidecarProblem {}
+
 type SidecarPlaced = 'placed' | 'left' | 'claimed' | 'held';
 
 /** An optional sidecar whose name is taken is refused (`held` by another import, else `claimed` by a sidecar of this run); an essential one tries the next name. */
@@ -678,23 +681,29 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
     },
   } as unknown as ExportContext;
   const run = new RcloneExport(cfg, ctx, rcd);
-  // After the stop the job has the same time again to report that it ended; then it is left to end on its own and the sidecar stays unplaced (N-10).
+  // After the stop (the bound, or a person's Cancel) the job has the same time again to report that it ended; then it is left to end on its own and the
+  // sidecar stays unplaced (N-10).
   let grace: NodeJS.Timeout | undefined;
+  let why = 'the bound';
+  const startGrace = (reason: string, reject: (err: Error) => void): void => {
+    if (grace !== undefined) return;
+    why = reason;
+    grace = setTimeout(() => {
+      run.abandon();
+      reject(new GaveUp(`rclone did not stop the copy within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s after ${why}; it was given up on`));
+    }, SIDECAR_COPY_TIMEOUT_MS);
+  };
   const gaveUp = new Promise<never>((_, reject) => {
-    deadline.signal.addEventListener('abort', () => {
-      grace = setTimeout(() => {
-        run.abandon();
-        reject(new SidecarProblem(`rclone did not stop the copy within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s after the bound; it was given up on`));
-      }, SIDECAR_COPY_TIMEOUT_MS);
-    });
+    deadline.signal.addEventListener('abort', () => startGrace('the bound', reject));
+    if (request.signal?.aborted === true) startGrace('the cancel', reject);
+    request.signal?.addEventListener('abort', () => startGrace('the cancel', reject), { once: true });
   });
   gaveUp.catch(() => undefined);
   try {
     return await Promise.race([run.placeBeside(request), gaveUp]);
   } catch (err) {
-    if (deadline.signal.aborted && request.signal?.aborted !== true && !(err instanceof SidecarProblem && err.message.includes('did not stop'))) {
-      throw new SidecarProblem(`rclone did not finish within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s; the copy was stopped`);
-    }
+    if (err instanceof GaveUp) throw err;
+    if (deadline.signal.aborted && request.signal?.aborted !== true) throw new SidecarProblem(`rclone did not finish within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s; the copy was stopped`);
     throw err instanceof SidecarProblem ? err : new SidecarProblem(rcError(err));
   } finally {
     clearTimeout(timer);
