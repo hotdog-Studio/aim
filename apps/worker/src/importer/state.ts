@@ -59,7 +59,7 @@ export type LandedResult = Pick<ExportResultRow, 'exporter_id' | 'status' | 'loc
 export interface RetryPlan {
   /**
    * A merge's first file (`keep_original` off) carries `members`, and each of its members is a file of the plan of its own (O10),
-   * right after it, with `memberOf` naming the first file (R581's rule that the members stay merged and unexported is gone).
+   * right after it, with `memberOf` naming the first file (the earlier rule that the members stay merged and unexported is gone).
    */
   files: Array<{
     /** The file's own row in the job that held it; a member's is the row the merge settled `skipped` / `merged`, which holds its checksum. */

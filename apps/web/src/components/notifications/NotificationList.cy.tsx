@@ -446,7 +446,7 @@ describe('<NotificationList>', () => {
       cy.get('details li').should('contain.text', 'sending…');
     });
 
-    describe('after the stream reconnects (R372)', () => {
+    describe('after the stream reconnects (Task 127b)', () => {
       const LIST = { method: 'GET', pathname: '/api/notifications' };
       const reconnect = () => {
         cy.then(() => FakeEventSource.latest().fail());

@@ -91,7 +91,7 @@ export function notificationsApiHref({ show, event, page, per_page }: Notificati
 }
 
 /**
- * The list after a reconnect (R372): `fetched`, the page the server holds now, replaces it. On page 1
+ * The list after a reconnect (Task 127b): `fetched`, the page the server holds now, replaces it. On page 1
  * the entries that arrived live while the request was in flight (`items` holds them, `askedWith`, the
  * ids held when it was sent, does not, and the answer lacks them: a frame can outrun the answer)
  * stay on top. Everything else `items` held is replaced, so an empty answer empties the list. The

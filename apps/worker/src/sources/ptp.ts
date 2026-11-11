@@ -53,7 +53,7 @@ const BUSY_LISTING_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000];
 
 /**
  * An idle network camera that answered is asked again once the `reprobe_s` setting has passed since its
- * last answer (R508, decision 7 of Task 129): it has no USB port to leave, so a camera switched off and on
+ * last answer (R542, decision 7 of Task 129): it has no USB port to leave, so a camera switched off and on
  * again is only noticed by being asked. The default is the ladder's cap, so a camera that sleeps is woken
  * no oftener than a silent one is tried.
  */
@@ -130,14 +130,14 @@ function isNetworkAddress(entry: string): boolean {
   return port >= 1 && port <= 65_535;
 }
 
-/** A stored `network_cameras` is a list; one saved as text (commas or line breaks) before R480 is the list of that one entry, which the parse below splits. */
+/** A stored `network_cameras` is a list; one saved as text (commas or line breaks) before the list field is the list of that one entry, which the parse below splits. */
 const addressList = (value: unknown): unknown => (typeof value === 'string' ? [value] : value);
 
 /**
  * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
- * its one-per-line control (R480); text saved before that, separated by commas or line breaks, is read
+ * its one-per-line control (D41); text saved before that, separated by commas or line breaks, is read
  * as the list it was. `reprobe_s` is how long an idle network camera is left before it is asked again
- * (decision 7 of Task 129; R508 had it as a constant).
+ * (decision 7 of Task 129; it was a constant before).
  */
 export const PtpConfigSchema = z.object({
   network_cameras: z
@@ -177,7 +177,7 @@ export const PtpConfigSchema = z.object({
     }),
 });
 
-/** The addresses a stored `network_cameras` holds, whether it is the list or the text of before R480. */
+/** The addresses a stored `network_cameras` holds, whether it is the list or the text of before the list field. */
 const addressesOf = (stored: unknown): string[] => {
   if (typeof stored === 'string') return parseNetworkCameras(stored);
   return Array.isArray(stored) ? parseNetworkCameras(stored.filter((a): a is string => typeof a === 'string')) : [];
@@ -257,7 +257,7 @@ interface Probe {
   label: string | undefined;
   /** An open or a listing found the camera busy, so a later poll asks again (R149). */
   stale: boolean;
-  /** When the camera last answered a `--summary`; an idle network camera is asked again `reprobeMs` after it (R508). */
+  /** When the camera last answered a `--summary`; an idle network camera is asked again `reprobeMs` after it (R542). */
   at: number;
 }
 
@@ -283,13 +283,13 @@ export class PtpSource implements Source, ManagerHooks {
   private readonly busyListings = new Map<string, { model: string; at: number; attempts: number }>();
   /** The `ptpip:` port of every configured network camera. */
   private readonly networkPorts: string[];
-  /** By port: how many sessions are open, a job holding the camera while it runs; an idle camera is one with none (R508). */
+  /** By port: how many sessions are open, a job holding the camera while it runs; an idle camera is one with none (R542). */
   private readonly openSessions = new Map<string, number>();
   /** The network cameras whose streak of failures was logged, so the next failure says nothing until one answers. */
   private readonly unreachable = new Set<string>();
   /** The network port whose open sessions are all held by a card that only waits for the user: no job runs there (R528). */
   private readonly idlePorts = new Set<string>();
-  /** How long an idle network camera is left before it is asked again (`reprobe_s`, R508). */
+  /** How long an idle network camera is left before it is asked again (`reprobe_s`, R542). */
   private readonly reprobeMs: number;
   /** By port: the tail of its `--summary` calls, which never rejects, so two claims never overlap on one camera (396). */
   private readonly summaryQueue = new Map<string, Promise<unknown>>();
@@ -369,7 +369,7 @@ export class PtpSource implements Source, ManagerHooks {
   }
 
   /**
-   * An idle network camera whose last answer is `reprobeMs` old (R508): not while a session is open
+   * An idle network camera whose last answer is `reprobeMs` old (R542): not while a session is open
    * that a job may hold, and never a USB camera, which leaves its port when it goes. A session held
    * only by a card that waits for the user (`sessionIdle`) does not count: a camera switched off
    * meanwhile is noticed, and the manager releases that session (R528).
@@ -557,7 +557,7 @@ export class PtpSource implements Source, ManagerHooks {
     });
   }
 
-  /** A session on `port` ended: with none left open, the camera is idle again (R508). */
+  /** A session on `port` ended: with none left open, the camera is idle again (R542). */
   private sessionClosed(port: string): void {
     const left = (this.openSessions.get(port) ?? 1) - 1;
     if (left > 0) {

@@ -23,7 +23,7 @@ function keepsTree(instance: ExporterInstance, plugins: PluginRegistry): boolean
 /**
  * The ids of the `instances` that copy every file of a camera folder (`copy_all_files`, the Folder exporter's option) under
  * a layout that holds `{card_path}`: the only ones that receive a card's support files (R482), whatever kinds they take.
- * Under any other layout the files would have no place of their own, so they are not copied (R521 amended).
+ * Under any other layout the files would have no place of their own, so they are not copied (owner decision 2, 2026-11-08).
  */
 export const instancesCopyingAll = (instances: readonly ExporterInstance[], plugins: PluginRegistry): string[] =>
   instances.filter((i) => exporterFlag(i, plugins, 'copy_all_files') === true && keepsTree(i, plugins)).map((i) => i.id);

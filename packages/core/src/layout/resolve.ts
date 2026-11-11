@@ -159,7 +159,7 @@ export const keepsCardTree = (layout: Pick<FolderLayout, 'folder_template'>): bo
 
 /**
  * Absolute destination path (POSIX) of a support file (a file under the camera folders that is neither media nor a sidecar,
- * Task 96): only a layout that holds `{card_path}` has a place for one (R521 amended: under any other layout a support file is
+ * Task 96): only a layout that holds `{card_path}` has a place for one (owner decision 2, 2026-11-08: under any other layout a support file is
  * not copied, and throws here); the folder template decides alone, as it does for media. The file keeps the card's own
  * name (`LASTCLIP.TXT` must stay `LASTCLIP.TXT`), so the filename template, `lowercase_ext`, `split_kind` and `raw_subfolder` do not apply.
  */

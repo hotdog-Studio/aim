@@ -232,7 +232,7 @@ describe('<FilesTab>', () => {
       cy.contains('button', /^Skipped 210$/).should('not.have.attr', 'aria-describedby');
     });
 
-    it('leaves Skipped out, and reads All, when nothing was skipped: a folder’s first import (R301 amended)', () => {
+    it('leaves Skipped out, and reads All, when nothing was skipped: a folder’s first import (decision 5 of Task 126)', () => {
       cy.intercept(FILES, { body: page([file()]) });
       mountTab({ counts: { ...counts, all: 130, skipped: 0, skippedUnlisted: 0 }, dropJob: true });
       cy.contains('legend', 'Filter by state')

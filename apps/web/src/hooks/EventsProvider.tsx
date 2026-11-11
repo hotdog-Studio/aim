@@ -67,7 +67,7 @@ export function useEventFrames(listener: (event: AimEvent) => void): void {
 /**
  * `listener` each time the tab's stream comes back after a drop (not on its first open): frames
  * sent while it was down are lost, so a component that keeps a list from them fetches it again
- * (R372). Never called outside a provider. The listener may change between renders without
+ * (Task 127b). Never called outside a provider. The listener may change between renders without
  * resubscribing.
  */
 export function useStreamReconnect(listener: () => void): void {

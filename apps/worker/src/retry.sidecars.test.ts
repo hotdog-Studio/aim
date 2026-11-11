@@ -8,7 +8,7 @@ import { retryInventory } from './retry.ts';
 import type { RetryPlan } from './retry.ts';
 
 /**
- * A retry scans the card as the job it retries did (R519): every session lists sidecars on their clips, an upload's too
+ * A retry scans the card as the job it retries did (R861): every session lists sidecars on their clips, an upload's too
  * (D15), and a P2 clip's essential audio channel is the clip's sidecar in each.
  */
 

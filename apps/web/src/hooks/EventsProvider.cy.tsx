@@ -361,7 +361,7 @@ describe('EventsProvider', () => {
     streamsOpened(1);
   });
 
-  it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open (R372)', () => {
+  it('tells a reconnect subscriber when the stream comes back after a drop, not on the first open (Task 127b)', () => {
     cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
     const delays = fakeBackoff();
     mountWith(0, <Reconnects />);

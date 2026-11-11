@@ -39,7 +39,7 @@ const FILTERS: ReadonlyArray<{ key: string; label: string; status?: string }> = 
   { key: 'ignored', label: 'Ignored', status: 'ignored' },
   { key: 'failed', label: 'Failed', status: 'failed' },
 ];
-/** The filters a count of 0 leaves out: there is nothing to filter to (R301, amended by the owner's call 5). */
+/** The filters a count of 0 leaves out: there is nothing to filter to (the owner's call 5 of Task 126). */
 const HIDDEN_AT_ZERO: ReadonlySet<string> = new Set(['partial', 'skipped']);
 
 const SEARCH_SETTLE_MS = 300;
@@ -172,7 +172,7 @@ interface CountsLineProps {
 
 /**
  * The filter links with the job's counts, `All 340 · Imported 118 · Skipped 210 · …`, the one in
- * force pressed; Partial and Skipped only when above 0, on every job (R301 amended by the owner's
+ * force pressed; Partial and Skipped only when above 0, on every job (the owner's
  * call 5). A drop job's files already imported have no rows (`counts.skippedUnlisted`, R300), so its
  * All reads `Listed N` while some are unlisted: N is the rows, not every file. When none of its
  * skipped files is listed, Skipped is plain text, `Skipped N (not listed)`, with nothing to filter to

@@ -677,7 +677,7 @@ describe('jobFileCounts', () => {
       expect(jobFileCounts(db, 7)).toEqual({ ...none, all: 1, skipped: 1, skippedUnlisted: 0 });
     });
 
-    it('never counts fewer skipped than the listed rows, nor below zero unlisted (R301)', () => {
+    it('never counts fewer skipped than the listed rows, nor below zero unlisted (decision 5 of Task 126)', () => {
       db.sqlite.prepare('UPDATE jobs SET files_skipped = 0 WHERE id = 7').run();
       expect(jobFileCounts(db, 7)).toEqual({ ...none, all: 1, skipped: 1, skippedUnlisted: 0 });
     });

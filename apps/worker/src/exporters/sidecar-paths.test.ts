@@ -94,7 +94,7 @@ describe('sidecarSources', () => {
     expect([plain[1], collided[1]]).toEqual([path.resolve('out', 'C0001S03.MP4'), path.resolve('out', 'C0001S03_1.MP4')]);
   });
 
-  it('reads text a filename template appended to the clip’s name (C0001_cam1) as no collision suffix (R551)', () => {
+  it('reads text a filename template appended to the clip’s name (C0001_cam1) as no collision suffix (the collision-suffix rule of sidecar-paths.ts)', () => {
     const source = path.join(card, 'PRIVATE', 'M4ROOT', 'CLIP', 'C0001.MP4');
     const proxy = 'PRIVATE/M4ROOT/SUB/C0001S03.MP4';
     const plain = sidecarSources(clip('PRIVATE/M4ROOT/CLIP/C0001.MP4', { path: path.resolve('out', 'C0001_cam1.MP4'), sourcePath: source }), proxy);

@@ -404,7 +404,7 @@ describe('the card-mirror layout through the worker', { timeout: 20_000 }, () =>
     expect(planRetry(worker.db, job.id).files).toEqual([]);
   });
 
-  it('copies no support file under a date layout even with the option on, logs one line for it once, and lists the file as ignored (decision 2, R521 amended)', async () => {
+  it('copies no support file under a date layout even with the option on, logs one line for it once, and lists the file as ignored (decision 2, 2026-11-08)', async () => {
     const nas = root('dates-copy-all');
     configure(worker, [folder('dates', nas, { copy_all_files: true })]);
     const job = await importCard(worker, 'fake-p2-dates');

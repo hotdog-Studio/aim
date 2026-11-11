@@ -500,7 +500,7 @@ describe('PtpSource network cameras (Task 99)', () => {
   });
 });
 
-describe('PtpSource idle network cameras are re-probed slowly (R508)', () => {
+describe('PtpSource idle network cameras are re-probed slowly (R542)', () => {
   /** A network camera on the test's clock; `summary` is what its next `--summary` answers. */
   function idleCamera(answer: Answer = fixture('summary')) {
     const clock = { now: 0 };
@@ -804,11 +804,11 @@ describe('the camera source type\'s network_cameras (Task 99)', () => {
     expect(type.config.parse({})).toEqual({ network_cameras: [], reprobe_s: 300 });
   });
 
-  it('keeps a stored comma- or line-separated string parsing, as the list of its addresses (R480)', () => {
+  it('keeps a stored comma- or line-separated string parsing, as the list of its addresses (D41)', () => {
     expect((type.config.parse({ network_cameras: '192.168.1.5, EOS.local\n\n 192.168.1.5' }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'EOS.local']);
   });
 
-  it("takes the addresses as a list of strings, the Settings form's one-per-line control (R480)", () => {
+  it("takes the addresses as a list of strings, the Settings form's one-per-line control (D41)", () => {
     expect((type.config.parse({ network_cameras: ['192.168.1.5', ' eos.local '] }) as { network_cameras: string[] }).network_cameras).toEqual(['192.168.1.5', 'eos.local']);
   });
 
@@ -817,7 +817,7 @@ describe('the camera source type\'s network_cameras (Task 99)', () => {
     expect(result.error?.issues[0]?.message).toBe('"nope!" is not an address: use host or host:port, one per line or separated by commas');
   });
 
-  it('is drawn by the Settings form as a list of strings, not as text (R480)', () => {
+  it('is drawn by the Settings form as a list of strings, not as text (D41)', () => {
     const schema = z.toJSONSchema(type.config, { io: 'input' }) as { properties: Record<string, { type?: string; items?: { type?: string } }> };
     expect([schema.properties.network_cameras?.type, schema.properties.network_cameras?.items?.type]).toEqual(['array', 'string']);
   });
@@ -2229,7 +2229,7 @@ describe('the importer and a network camera (Task 99)', () => {
       [],
     ]);
   }, 60_000);
-  it('imports again when an idle camera goes silent at its slow re-probe and then answers, as a re-plugged USB camera does (R508)', async () => {
+  it('imports again when an idle camera goes silent at its slow re-probe and then answers, as a re-plugged USB camera does (R542)', async () => {
     // Only the wall clock is faked: the source's clock is Date.now, the worker's timers stay real.
     vi.useFakeTimers({ toFake: ['Date'] });
     const cam = networkCameraInProcess();

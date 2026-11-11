@@ -50,7 +50,7 @@ export function NotificationList({
       setItems((current) => withNotification(current, event, query));
   });
 
-  // Frames sent while the stream was down are lost: fetch the page again (R372). The answer replaces
+  // Frames sent while the stream was down are lost: fetch the page again (Task 127b). The answer replaces
   // the list; a failed fetch leaves it as it was, and the next reconnect or a reload tries again.
   useStreamReconnect(() => {
     // The ids held now: an entry the list gains before the answer comes is a live one, and stays.

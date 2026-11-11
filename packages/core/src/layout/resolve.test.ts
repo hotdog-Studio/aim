@@ -431,7 +431,7 @@ describe('resolveSupportPath', () => {
     expect(resolveSupportPath('/import', layout({ folder_template: '{YYYY}/{card_path}' }), odd)).toBe('/import/Unsorted/DISCMETA.XML');
   });
 
-  it('has no place for a support file under a layout without {card_path}: it throws (R521 amended)', () => {
+  it('has no place for a support file under a layout without {card_path}: it throws (owner decision 2, 2026-11-08)', () => {
     expect(() => resolveSupportPath('/import', layout(), support('CONTENTS/LASTCLIP.TXT'))).toThrow('only by a layout that holds {card_path}');
   });
 
