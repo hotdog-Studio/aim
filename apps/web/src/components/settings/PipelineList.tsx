@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { moved, newExporter, newTransform, pluginFor, removedAt } from '../../lib/settings-form.ts';
 import type { PipelineLists } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';

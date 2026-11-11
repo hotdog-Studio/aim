@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { PAGE, contrastOf } from '../../../cypress/support/contrast.ts';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import type { PipelineLists } from '../../lib/settings-form.ts';
 import { PipelineList } from './PipelineList.tsx';
 

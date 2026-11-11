@@ -1,3 +1,5 @@
+import { isRecord } from './util.ts';
+
 export const MASK_PREFIX = '••••';
 
 type JsonSchema = Record<string, unknown>;
@@ -23,10 +25,6 @@ export function maskSecret(v: string): string {
 /** The exact shape `maskSecret` writes: the prefix plus at most the last four characters (UTF-16 units, as `slice(-4)` counts). */
 export function isMasked(v: unknown): v is string {
   return typeof v === 'string' && v.startsWith(MASK_PREFIX) && v.length <= MASK_PREFIX.length + 4;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function own(rec: unknown, key: string): unknown {

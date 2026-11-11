@@ -7,7 +7,7 @@ import { getJob, jobLog, parseRowId } from '../../../../../server/queries.ts';
 export const runtime = 'nodejs';
 
 export const GET = handle(async (req, ctx) => {
-  await requireSession(req);
+  requireSession(req);
   const id = parseRowId((await ctx.params).id ?? '');
   const db = getDb();
   if (id === null || !getJob(db, id)) throw new HttpError(404, 'Job not found');

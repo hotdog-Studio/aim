@@ -183,7 +183,7 @@ export async function relay(res: Response): Promise<Response> {
 export function forward(opts: ForwardOptions): RouteHandler {
   const mutating = opts.mutating ?? opts.method !== 'GET';
   return handle(async (req, ctx) => {
-    const session = await requireSession(req);
+    const session = requireSession(req);
     if (mutating) requireCsrf(req, session);
     const params = await ctx.params;
     const body = opts.body

@@ -3,7 +3,7 @@ import { GROUP_BY } from '@aim/core/settings';
 import type { GroupSettings } from '@aim/core/settings';
 import type { ResolvedGroup } from '@aim/core/plugins';
 import { useDraftText } from '../../hooks/useDraftText.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { messagesAt } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';

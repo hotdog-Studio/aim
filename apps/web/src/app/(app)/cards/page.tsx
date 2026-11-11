@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
+import { parseRules } from '@aim/core/rules';
 import { connection } from 'next/server.js';
 import { CardRow } from '../../../components/cards/CardRow.tsx';
 import { rulesContext } from '../../../lib/types.ts';
 import { getDb } from '../../../server/db.ts';
 import { timeZone } from '../../../server/env.ts';
-import { listVolumes, parseCardRules, readStoredSettings } from '../../../server/queries.ts';
+import { listVolumes, readStoredSettings } from '../../../server/queries.ts';
 import { requireSessionRSC } from '../../../server/session-rsc.ts';
 
 export const metadata: Metadata = { title: 'Cards' };
@@ -29,7 +30,7 @@ export default async function CardsPage() {
           <ul className="space-y-2">
             {/* The raw rules text stays on the server: the row gets them parsed (R82). */}
             {volumes.map(({ rules, ...volume }) => (
-              <CardRow key={volume.id} volume={volume} rules={parseCardRules(rules)} context={context} tz={tz} />
+              <CardRow key={volume.id} volume={volume} rules={parseRules(rules)} context={context} tz={tz} />
             ))}
           </ul>
         </>

@@ -1,4 +1,4 @@
-import type { FieldError } from './api.ts';
+import type { FieldError } from '@aim/core/util';
 import { isRecord } from './json.ts';
 
 /** A JSON Schema node as the worker emits a plugin config's (`z.toJSONSchema(config, { io: 'input' })`). */

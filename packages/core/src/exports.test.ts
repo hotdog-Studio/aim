@@ -10,7 +10,7 @@ const exportsMap: Record<string, string> = pkg.exports;
 // native SQLite driver may be reachable from them at runtime. './db',
 // './media' (its thumbPath joins with node:path) and './retry' (it queries
 // through './db') are server-only.
-const CLIENT_SAFE = ['./plugins', './events', './settings', './secrets', './rules', './notifications', './layout', './upload', './drop'];
+const CLIENT_SAFE = ['./plugins', './events', './settings', './secrets', './rules', './notifications', './layout', './upload', './drop', './util'];
 const SERVER_ONLY = /^node:|^better-sqlite3$|^drizzle-orm\/better-sqlite3/;
 // Runtime imports and re-exports only; `import type` / `export type` are erased.
 const IMPORT_RE = /^\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/gm;
@@ -32,7 +32,7 @@ function runtimeImports(entry: string): string[] {
 
 test('package.json exports the full barrel and every subpath entry', () => {
   expect(Object.keys(exportsMap).sort()).toEqual(
-    ['.', './db', './drop', './events', './layout', './media', './notifications', './plugins', './retry', './rules', './secrets', './settings', './upload'],
+    ['.', './db', './drop', './events', './layout', './media', './notifications', './plugins', './retry', './rules', './secrets', './settings', './upload', './util'],
   );
   for (const target of Object.values(exportsMap)) expect(fs.existsSync(path.resolve(pkgDir, target))).toBe(true);
   expect(pkg.sideEffects).toBe(false);

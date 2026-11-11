@@ -10,7 +10,7 @@ import type {
   SourceInstance,
   TransformInstance,
 } from '@aim/core/settings';
-import type { FieldError } from './api.ts';
+import type { FieldError } from '@aim/core/util';
 import { claimed, numberFromText, schemaClaims } from './schema-form.ts';
 import type { Claim } from './schema-form.ts';
 

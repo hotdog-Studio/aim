@@ -1,7 +1,6 @@
-/** Whether `v` is a JSON object: not null, not an array. */
-export function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
+import { isRecord } from '@aim/core/util';
+
+export { isRecord };
 
 /** `v`'s keys that hold a value: a key holding undefined is absent, as in JSON. */
 const definedKeys = (v: Record<string, unknown>): string[] => Object.keys(v).filter((key) => v[key] !== undefined);

@@ -113,7 +113,7 @@ describe('auth routes', { timeout: 20_000 }, () => {
       expect(body.username).toBe('admin');
       const cookie = cookieOf(res);
       expect(cookie).toContain(`${SESSION_COOKIE}=`);
-      const s = await requireSession(new Request('http://localhost/x', { headers: { cookie } }));
+      const s = requireSession(new Request('http://localhost/x', { headers: { cookie } }));
       expect(s.user.username).toBe('admin');
       expect(s.csrf).toBe(body.csrf);
     });

@@ -9,7 +9,7 @@ export const POST = handle(async (req) => {
   const cleared = { 'set-cookie': clearSessionCookie() };
   let session;
   try {
-    session = await requireSession(req);
+    session = requireSession(req);
   } catch (err) {
     // Logging out without a valid session is idempotent: nothing to delete, so no CSRF check.
     if (err instanceof HttpError && err.status === 401) return new Response(null, { status: 204, headers: cleared });

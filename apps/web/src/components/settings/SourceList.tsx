@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import type { SourceInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { newSource, pluginFor } from '../../lib/settings-form.ts';
 import { HINT, WARNING } from '../ui/text.ts';
 import { AddInstance } from './AddInstance.tsx';

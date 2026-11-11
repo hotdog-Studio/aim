@@ -20,7 +20,7 @@ const Body = PluginTestBodySchema.omit({ kind: true }).extend({ id: z.string().m
  */
 export function pluginTestRoute(kind: PluginTestBody['kind']): RouteHandler {
   return handle(async (req) => {
-    const session = await requireSession(req);
+    const session = requireSession(req);
     requireCsrf(req, session);
     const { id, type, config } = await readJson(req, Body);
     const tested = id === undefined ? config : await restoreTestConfig(getDb(), kind, id, { type, config });

@@ -7,7 +7,7 @@ import { getJobFile, parseRowId } from '../../../../../../server/queries.ts';
 export const runtime = 'nodejs';
 
 export const GET = handle(async (req, ctx) => {
-  await requireSession(req);
+  requireSession(req);
   const params = await ctx.params;
   const jobId = parseRowId(params.id ?? '');
   const rowid = parseRowId(params.rowid ?? '');

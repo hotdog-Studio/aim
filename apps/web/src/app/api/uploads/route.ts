@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
  * and writes the whole inventory, so it gets the slow timeout.
  */
 export const POST = handle(async (req) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   requireCsrf(req, session);
   const manifest = await readJson(req, UploadManifestSchema, { maxBytes: MAX_MANIFEST_BYTES });
   const created = await workerJson<{ job_id: number; send: number[] }>('/uploads', {

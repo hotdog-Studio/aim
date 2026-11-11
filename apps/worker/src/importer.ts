@@ -1,5 +1,4 @@
 import { mkdir, rm, stat } from 'node:fs/promises';
-import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -9,7 +8,6 @@ import { formatBytes } from '@aim/core/notifications';
 import type { Materialized, MediaFile, SourceFile, SourceSession } from '@aim/core/plugins';
 import { resolveSettings, snapshotSettings } from '@aim/core/rules';
 import type { PluginSchemaLookup, ResolvedSettings } from '@aim/core/rules';
-import type { ExporterInstance } from '@aim/core/settings';
 import { jobLogger } from './context.ts';
 import { readDates } from './dates.ts';
 import type { FileDates } from './dates.ts';
@@ -19,6 +17,7 @@ import { freeBytes, WORK_RESERVE_BYTES } from './fsutil.ts';
 import { duplicatesPhase } from './importer/duplicates.ts';
 import { bytesOf, exportPhase, exportSourceOf, jobContext, sidecarCounter } from './importer/export.ts';
 import { finishPhase } from './importer/finish.ts';
+import { pickInstances } from './importer/instances.ts';
 import { Landing, keepersOf } from './importer/landing.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
@@ -27,6 +26,7 @@ import { countedFiles, instanceIdsFor, isSupport, keepSidecarSources, landed, le
 import { isEssentialSidecar } from './scan-pairing.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
+import { workDirOf } from './importer/work-dir.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { failedResult, planRetry, retryInstances, retryInventory } from './retry.ts';
@@ -75,16 +75,6 @@ function snapshotOf(plugins: PluginRegistry, resolved: ResolvedSettings): string
   return JSON.stringify(snapshotSettings(resolved, schemaFor));
 }
 
-/** The enabled instances (resolveSettings already filtered and ordered them), narrowed to the job's list. */
-function pickInstances(st: JobState, enabled: ExporterInstance[]): ExporterInstance[] {
-  const wanted = st.job.exporters;
-  if (wanted === undefined) return enabled;
-  for (const id of wanted) {
-    if (!enabled.some((i) => i.id === id)) st.log('warn', `Exporter "${id}" is not enabled; ignored`);
-  }
-  return enabled.filter((i) => wanted.includes(i.id));
-}
-
 /**
  * Over PTP/MTP "Only camera folders" applies only when the camera's store holds a known camera root (R662): a store without one
  * (Sony's MTP view lists date folders) is read whole, as with the rule off. Only a rule that is on is asked about, so a camera
@@ -107,7 +97,7 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const resolved = resolveSettings(app, parseRules(volume.rules));
   // A retry plans again from its original job, whose rows are the source of truth.
   const retry = job.retryOf === undefined ? undefined : planRetry(deps.db, job.retryOf, app);
-  const picked = pickInstances(st, resolved.exporters);
+  const picked = pickInstances(resolved.exporters, job.exporters, (line) => st.log('warn', line));
   const instances = retry === undefined ? picked : retryInstances(st, picked, retry);
   updateJob(st, {
     settings_snapshot: snapshotOf(deps.plugins, resolved),
@@ -742,7 +732,7 @@ function newJobState(deps: ImportDeps, job: QueuedJob, token: CancelToken): JobS
     token,
     log: jobLogger(deps.db, deps.bus, job.id, now),
     now,
-    workDir: path.join(deps.configDir, 'work', String(job.id)),
+    workDir: workDirOf(deps.configDir, job.id),
     importedAt: wallClockFromEpoch(now().getTime(), deps.tz),
     progress: new JobProgress(
       (patch) => deps.queue.updateView(job.id, patch),

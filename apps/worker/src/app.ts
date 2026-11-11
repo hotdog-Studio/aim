@@ -25,6 +25,7 @@ import { HealthMonitor } from './health.ts';
 import { runImport } from './importer.ts';
 import type { ImportDeps } from './importer.ts';
 import { keepersOf } from './importer/landing.ts';
+import { workDirOf } from './importer/work-dir.ts';
 import { JobQueue, jobEvent } from './jobs.ts';
 import type { QueuedJob } from './jobs.ts';
 import {
@@ -348,7 +349,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     // The browser uploads in progress, in memory only; the upload source lists each as a card.
     const uploads = new UploadRegistry({
       // The importer's own work dir for the job: the files arrive where its other phases read them.
-      workDirOf: (id) => path.join(opts.configDir, 'work', String(id)),
+      workDirOf: (id) => workDirOf(opts.configDir, id),
       resumeWindowMs: () => settings.get().general.upload_resume_window_s * 1000,
       updateView: (id, patch) => queue.updateView(id, patch),
       jobView: (id) => queue.view(id),

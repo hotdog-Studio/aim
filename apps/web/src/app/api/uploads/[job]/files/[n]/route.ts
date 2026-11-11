@@ -58,7 +58,7 @@ function contentLength(req: Request, span: number): string {
  * reads instead of logging a 500.
  */
 export const PUT = handle(async (req, ctx) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   requireCsrf(req, session);
   requireRawBody(req);
   const range = contentRange(req);

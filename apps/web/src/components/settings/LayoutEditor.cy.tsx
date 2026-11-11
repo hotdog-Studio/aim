@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
 import { ExporterInstanceForm } from './ExporterInstanceForm.tsx';
 import { LayoutEditor } from './LayoutEditor.tsx';

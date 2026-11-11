@@ -20,6 +20,17 @@ export const CardRulesSchema = z.object({
 
 export type CardRules = z.infer<typeof CardRulesSchema>;
 
+/** Text of `volumes.rules` as CardRules; no text, or text that is not valid rules, counts as no rules. The one parser, for the worker and the web. */
+export function parseRules(text: string | null | undefined): CardRules | null {
+  if (!text) return null;
+  try {
+    const parsed = CardRulesSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export const VolumePatchSchema = z.object({
   nickname: z.string().max(80).transform((s) => (s === '' ? null : s)).nullable().optional(), // '' clears it
   ignored: z.boolean().optional(),

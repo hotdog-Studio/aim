@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { z } from 'zod';
 import { refineLayout } from '@aim/core/layout';
+import { isRecord } from '@aim/core/util';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, TestOption, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { httpUrl } from '../http-url.ts';
@@ -193,8 +194,6 @@ interface Library extends TestOption {
 
 /** What a server's library list holds, or why it could not be read. */
 type Listing = { ok: true; libraries: Library[] } | { ok: false; message: string };
-
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 /** Jellyfin and Emby: `[{ Name, ItemId }]`. */
 function virtualFolders(json: unknown): TestOption[] | undefined {

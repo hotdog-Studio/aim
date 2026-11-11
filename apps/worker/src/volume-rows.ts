@@ -2,19 +2,9 @@ import { eq } from 'drizzle-orm';
 import { volumes } from '@aim/core/db';
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceInfo } from '@aim/core/plugins';
-import { CardRulesSchema } from '@aim/core/rules';
-import type { CardRules } from '@aim/core/rules';
 
-/** Text of `volumes.rules` as CardRules; anything unreadable counts as no rules. */
-export function parseRules(text: string | null | undefined): CardRules | null {
-  if (!text) return null;
-  try {
-    const parsed = CardRulesSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
+// The one parser of `volumes.rules` lives in core (the web reads it too); the worker's callers keep this import path.
+export { parseRules } from '@aim/core/rules';
 
 /** The card's row as it is now, or undefined when it has none. */
 export function volumeRow(db: Db, volumeId: string): VolumeRow | undefined {

@@ -3,7 +3,7 @@ import { DEFAULT_BODY, DEFAULT_TITLE } from '@aim/core/notifications';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
 import served from '../../../../../test/fixtures/notifier-schemas.json' with { type: 'json' };
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import type { NotifierDelivery } from './NotifierInstanceForm.tsx';
 

@@ -1,3 +1,5 @@
+import type { FieldError } from '@aim/core/util';
+
 /** Thrown when an operation clashes with current state (a running import, a busy volume). */
 export class ConflictError extends Error {
   constructor(message?: string) {
@@ -42,12 +44,6 @@ export class TooLargeError extends Error {
     super(message);
     this.name = 'TooLargeError';
   }
-}
-
-/** One rejected field of a request: its dotted path and why. */
-export interface FieldError {
-  path: string;
-  message: string;
 }
 
 /** Thrown when a request's fields fail a check beyond their schema; the API answers 400 `{ errors }`. */

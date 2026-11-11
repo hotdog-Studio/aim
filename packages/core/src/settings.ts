@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { MediaKind } from './media.ts';
+import { isRecord } from './util.ts';
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE, NOTIFY_EVENTS, type NotifyEventName } from './notifications.ts';
 
 /**
@@ -146,10 +147,6 @@ const MAX_REPAIR_ROUNDS = 10;
 
 type Json = Record<string, unknown>;
 
-function isObject(v: unknown): v is Json {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -181,14 +178,14 @@ function liftGeneralKeys(doc: Json): Json {
  */
 function migrateExtensions(doc: Json): Json | undefined {
   const general = doc.general;
-  if (!isObject(general) || typeof general.extensions !== 'string') return undefined;
+  if (!isRecord(general) || typeof general.extensions !== 'string') return undefined;
   if (general.extensions.trim() !== OLD_DEFAULT_EXTENSIONS) return undefined;
   return { ...doc, general: { ...general, extensions: DEFAULT_EXTENSIONS } };
 }
 
 function normalise(input: unknown): unknown {
   const json = typeof input === 'string' ? parseJson(input) : input;
-  if (!isObject(json)) return {};
+  if (!isRecord(json)) return {};
   const lifted = liftGeneralKeys(json);
   return migrateExtensions(lifted) ?? lifted;
 }
@@ -248,7 +245,7 @@ export function normaliseSettings(input: unknown): NormalisedSettings {
       return unreadable('stored document is not valid JSON; using defaults');
     }
   }
-  if (!isObject(json)) {
+  if (!isRecord(json)) {
     return unreadable('stored document is not an object; using defaults');
   }
   const lifted = liftGeneralKeys(json);
@@ -284,8 +281,8 @@ function repairOf(doc: Json, path: string[], message: string, origins: Map<strin
     const raw: unknown = Array.isArray(items) ? items[at.index] : undefined;
     // The entry's place in the STORED list: earlier rounds may already have removed entries before it.
     const index = origins.get(list)?.[at.index] ?? at.index;
-    const name = isObject(raw) ? textOf(raw.name) : undefined;
-    const type = isObject(raw) ? textOf(raw.type) : undefined;
+    const name = isRecord(raw) ? textOf(raw.name) : undefined;
+    const type = isRecord(raw) ? textOf(raw.type) : undefined;
     return { kind: 'instance_dropped', list, index, message, ...(name === undefined ? {} : { name }), ...(type === undefined ? {} : { type }) };
   }
   return { kind: 'default_used', path: path.join('.'), message };
@@ -323,7 +320,7 @@ function repair(doc: Json): NormalisedSettings {
 function applyIssue(doc: Json, path: string[], dropped: Map<string, Set<number>>): boolean {
   const [top, second] = path;
   if (top === undefined) return false;
-  if (top === 'general' && second !== undefined && isObject(doc.general)) {
+  if (top === 'general' && second !== undefined && isRecord(doc.general)) {
     return delete doc.general[second];
   }
   const entry = instanceAt(path);

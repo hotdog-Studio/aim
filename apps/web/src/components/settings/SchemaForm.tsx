@@ -4,7 +4,7 @@ import type { TestOption } from '@aim/core/plugins';
 import { isMasked } from '@aim/core/secrets';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api, errorMessages } from '../../lib/api.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { isRecord } from '../../lib/json.ts';
 import {
   isPathKey,

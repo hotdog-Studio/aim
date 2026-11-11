@@ -7,7 +7,7 @@ import { workerFetch } from '../../../server/worker-client.ts';
 export const runtime = 'nodejs';
 
 export const GET = handle(async (req) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   // timeoutMs 0: the stream lives as long as the browser tab. Next aborts req.signal on disconnect,
   // which closes the upstream request too.
   const upstream = await workerFetch('/events', { signal: req.signal, timeoutMs: 0 });

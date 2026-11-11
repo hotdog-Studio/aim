@@ -12,7 +12,7 @@ export const runtime = 'nodejs';
  * worker sees it; classifying 10,000 files gets the worker's slow timeout.
  */
 export const POST = handle(async (req) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   requireCsrf(req, session);
   const manifest = await readJson(req, UploadManifestSchema, { maxBytes: MAX_MANIFEST_BYTES });
   const check = await workerJson<UploadCheck>('/uploads/check', {

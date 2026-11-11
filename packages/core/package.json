@@ -16,6 +16,7 @@
     "./layout": "./src/layout/index.ts",
     "./media": "./src/media.ts",
     "./upload": "./src/upload.ts",
+    "./util": "./src/util.ts",
     "./drop": "./src/drop.ts",
     "./retry": "./src/retry.ts"
   },

@@ -10,10 +10,10 @@ import type { MediaKind } from '@aim/core/media';
 import { notificationHref } from '@aim/core/notifications';
 import type { NotificationDelivery, NotificationLevel, NotificationView, NotifyEventName } from '@aim/core/notifications';
 import { retryableCount } from '@aim/core/retry';
-import { CardRulesSchema, resolveSettings, validateRules } from '@aim/core/rules';
-import type { CardRules } from '@aim/core/rules';
+import { parseRules, resolveSettings, validateRules } from '@aim/core/rules';
 import { normaliseSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { isRecord } from '@aim/core/util';
 import { STRIP_MAX_LIMIT, STRIP_PAGE_SIZE } from '../lib/thumb-strip.ts';
 import { splitVariant } from '../lib/variant.ts';
 import { localMidnightUtc, nextDate } from '../lib/zone.ts';
@@ -176,7 +176,7 @@ function enabledInstanceIds(db: Db, jobId: number): string[] {
   const row = db.sqlite
     .prepare('SELECT v.rules AS rules FROM jobs j LEFT JOIN volumes v ON v.id = j.volume_id WHERE j.id = ?')
     .get(jobId) as { rules: string | null } | undefined;
-  return resolveSettings(readStoredSettings(db), parseCardRules(row?.rules ?? null)).exporters.map((i) => i.id);
+  return resolveSettings(readStoredSettings(db), parseRules(row?.rules ?? null)).exporters.map((i) => i.id);
 }
 
 /**
@@ -217,15 +217,9 @@ function withSummary(db: Db, job: JobBase): JobListItem {
 
 // --- volumes --------------------------------------------------------------
 
-/** A volume's stored `rules` text as rules; null when it has none, or none that can be read. */
-export function parseCardRules(rules: string | null): CardRules | null {
-  const parsed = CardRulesSchema.safeParse(parseJson(rules));
-  return parsed.success ? parsed.data : null;
-}
-
 function rulesErrors(rules: string | null, settings: AppSettings): string[] {
   if (rules === null) return [];
-  const parsed = parseCardRules(rules);
+  const parsed = parseRules(rules);
   return parsed === null ? ['Rules could not be read'] : validateRules(parsed, settings);
 }
 
@@ -326,7 +320,7 @@ export function getJob(db: Db, id: number): JobDetail | null {
   // The raw text is parsed into `snapshot`; the response does not carry it twice.
   const { settings_snapshot, ...row } = found;
   const parsed = parseJson(settings_snapshot);
-  const snapshot = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  const snapshot = isRecord(parsed) ? parsed : null;
   const instances = Array.isArray(snapshot?.exporters) ? (snapshot.exporters as SnapshotInstance[]) : [];
   const exporter_summary = exporterIdsOf(row).map((id) => {
     const instance = instances.find((e) => e.id === id);

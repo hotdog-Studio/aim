@@ -5,7 +5,7 @@ import type { PluginDescription, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance, GroupSettings, TransformInstance } from '@aim/core/settings';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { layoutSchemaSplit } from '../../lib/layout-editor.ts';
 import { mergedGroup, patchedTransform } from '../../lib/settings-form.ts';
 import { linesOf, messagesAt, textOf } from '../../lib/schema-form.ts';

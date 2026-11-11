@@ -191,7 +191,12 @@ function requireLoginOffOrigin(req: Request): void {
   }
 }
 
-function resolveSession(req: Request): SessionInfo {
+/**
+ * The session of a request. It throws an HttpError: 401 without a valid session, or the login-off Host/Origin refusal (403).
+ * The lookup is synchronous (SQLite), so this is no promise: a route calls it plainly inside its async handler, where a throw is
+ * a rejection `handle` turns into the answer.
+ */
+export function requireSession(req: Request): SessionInfo {
   let session: SessionInfo | null;
   if (authDisabled()) {
     requireLoginOffOrigin(req);
@@ -202,18 +207,6 @@ function resolveSession(req: Request): SessionInfo {
   if (!session) throw new HttpError(401, 'Unauthorized');
   resolved.set(req, session);
   return session;
-}
-
-/**
- * The session of a request, or a rejected promise (401, or the login-off origin refusal). The lookup itself is synchronous (SQLite);
- * the promise is the contract the route handlers `await`, and a refusal stays a rejection, never a synchronous throw.
- */
-export function requireSession(req: Request): Promise<SessionInfo> {
-  try {
-    return Promise.resolve(resolveSession(req));
-  } catch (err) {
-    return Promise.reject(err instanceof Error ? err : new Error(String(err)));
-  }
 }
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

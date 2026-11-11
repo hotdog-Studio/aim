@@ -7,7 +7,7 @@ import { readSettingsMasked, saveSettings } from '../../../server/settings.ts';
 export const runtime = 'nodejs';
 
 export const GET = handle(async (req) => {
-  await requireSession(req);
+  requireSession(req);
   return json(await readSettingsMasked(getDb()));
 });
 
@@ -20,7 +20,7 @@ export const GET = handle(async (req) => {
  * nothing was saved.
  */
 export const PUT = handle(async (req) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   requireCsrf(req, session);
   const result = await saveSettings(getDb(), await readJson(req, z.unknown()));
   if (!result.ok) {

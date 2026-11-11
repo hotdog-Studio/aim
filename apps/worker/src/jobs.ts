@@ -3,7 +3,8 @@ import { jobs, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
 import type { JobStatus, JobView } from '@aim/core/events';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
-import type { Bus } from './bus.ts';
+import type { Bus, LogLevel } from './bus.ts';
+import { jobLogger } from './context.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { holdClaimsUntilJobEnds, releaseJobClaims } from './exporters/claims.ts';
 
@@ -289,6 +290,18 @@ export class JobQueue {
   }
 
   /**
+   * A line about one job, in `job_log` as well as on the bus: the job page and its download read the table, so a bus-only line is
+   * lost to them (R904). A line the table cannot take still reaches the bus, and logging never throws into the queue.
+   */
+  private jobLog(jobId: number, level: LogLevel, line: string): void {
+    try {
+      jobLogger(this.deps.db, this.deps.bus, jobId, this.now)(level, line);
+    } catch {
+      this.deps.bus.log(jobId, level, line);
+    }
+  }
+
+  /**
    * Whether the `held` hook keeps `job` waiting. A hook that throws fails CLOSED (R829): the job stays queued, so it never scans a
    * folder that may still be growing; the next pump or `wake()` asks again, and one warning says so in the job's log.
    */
@@ -300,7 +313,7 @@ export class JobQueue {
     } catch (e) {
       if (!this.hookFailed.has(job.id)) {
         this.hookFailed.add(job.id);
-        this.deps.bus.log(job.id, 'warn', `Cannot tell whether the job must wait (${messageOf(e)}); keeping it queued`);
+        this.jobLog(job.id, 'warn', `Cannot tell whether the job must wait (${messageOf(e)}); keeping it queued`);
       }
       return true;
     }
@@ -314,7 +327,7 @@ export class JobQueue {
       const [job] = at < 0 ? [] : this.waiting.splice(at, 1);
       if (!job) break;
       this.start(job).catch((e: unknown) => {
-        this.deps.bus.log(job.id, 'error', `Job queue error: ${messageOf(e)}`);
+        this.jobLog(job.id, 'error', `Job queue error: ${messageOf(e)}`);
       });
     }
   }
@@ -325,7 +338,7 @@ export class JobQueue {
       return this.deps.maxConcurrent();
     } catch (e) {
       const head = this.waiting[0];
-      if (head) this.deps.bus.log(head.id, 'error', `Cannot read the job limit (${messageOf(e)}); running one job at a time`);
+      if (head) this.jobLog(head.id, 'error', `Cannot read the job limit (${messageOf(e)}); running one job at a time`);
       return 1;
     }
   }
@@ -374,7 +387,7 @@ export class JobQueue {
     const { status, message } = token.cancelled
       ? cancelOutcome(token.reason)
       : { status: 'failed' as const, message: messageOf(e) };
-    this.deps.bus.log(job.id, 'error', `Job ended by an error: ${messageOf(e)}`);
+    this.jobLog(job.id, 'error', `Job ended by an error: ${messageOf(e)}`);
     if (!this.views.has(job.id)) return status;
     try {
       this.deps.db
@@ -383,7 +396,7 @@ export class JobQueue {
         .where(eq(jobs.id, job.id))
         .run();
     } catch (dbErr) {
-      this.deps.bus.log(job.id, 'error', `Could not record the failure: ${messageOf(dbErr)}`);
+      this.jobLog(job.id, 'error', `Could not record the failure: ${messageOf(dbErr)}`);
     }
     this.notifyFailure(job, status, message);
     return status;
@@ -399,7 +412,7 @@ export class JobQueue {
     try {
       notify(jobEvent(this.deps.db, job, 'job.problem', this.now(), message));
     } catch (e) {
-      this.deps.bus.log(job.id, 'warn', `Notification failed: ${messageOf(e)}`);
+      this.jobLog(job.id, 'warn', `Notification failed: ${messageOf(e)}`);
     }
   }
 
@@ -407,7 +420,7 @@ export class JobQueue {
     try {
       await this.deps.onFinished(job, status);
     } catch (e) {
-      this.deps.bus.log(job.id, 'error', `onFinished failed: ${messageOf(e)}`);
+      this.jobLog(job.id, 'error', `onFinished failed: ${messageOf(e)}`);
     }
   }
 

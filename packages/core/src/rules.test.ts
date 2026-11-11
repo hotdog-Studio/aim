@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { CardRulesSchema, OVERRIDE_KEYS, VolumePatchSchema, parseClockOffset, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
+import { CardRulesSchema, OVERRIDE_KEYS, VolumePatchSchema, parseClockOffset, parseRules, resolveSettings, snapshotSettings, validateRules } from './rules.ts';
 import { DEFAULT_EXTENSIONS, defaultSettings } from './settings.ts';
 import type { AppSettings } from './settings.ts';
 
@@ -188,6 +188,18 @@ describe('validateRules', () => {
 
   it('does not flag rules that name a disabled instance (R82)', () => {
     expect(validateRules({ exporters: ['off'], exporter_overrides: { off: { folder_template: '{YYYY}' } } }, makeApp())).toEqual([]);
+  });
+});
+
+describe('parseRules', () => {
+  it('reads a volume’s stored rules text', () => {
+    expect(parseRules(JSON.stringify({ exporters: ['nas'], clock_offset: '+1h' }))).toEqual({ exporters: ['nas'], clock_offset: '+1h' });
+  });
+
+  it('is null for no rules and for text that is not valid rules, whichever side reads it (the web and the worker share this one)', () => {
+    for (const text of [null, undefined, '', '{nope', 'null', '[]', '{"color":"red"}', '{"clock_offset":"abc"}']) {
+      expect(parseRules(text), String(text)).toBeNull();
+    }
   });
 });
 

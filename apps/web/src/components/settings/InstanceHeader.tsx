@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { PluginDescription } from '@aim/core/plugins';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { messagesAt } from '../../lib/schema-form.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Checkbox } from '../ui/Checkbox.tsx';

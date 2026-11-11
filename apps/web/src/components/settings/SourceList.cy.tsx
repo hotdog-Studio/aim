@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import type { SourceInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { SourceList } from './SourceList.tsx';
 
 const NONE = { mounts: false, camera: false, cameraFolders: false, removable: false };

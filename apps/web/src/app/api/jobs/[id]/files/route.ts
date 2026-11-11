@@ -16,7 +16,7 @@ import {
 export const runtime = 'nodejs';
 
 export const GET = handle(async (req, ctx) => {
-  await requireSession(req);
+  requireSession(req);
   const id = parseRowId((await ctx.params).id ?? '');
   const db = getDb();
   const job = id === null ? null : getJob(db, id);

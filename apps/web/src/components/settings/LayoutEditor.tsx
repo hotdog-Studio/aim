@@ -4,7 +4,7 @@ import { LAYOUT_PRESETS, PRESET_IDS } from '@aim/core/layout';
 import type { PresetId, TreeNode } from '@aim/core/layout';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import {
   choicesOf,
   flagSetting,

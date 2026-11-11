@@ -22,12 +22,14 @@ import type { Bus } from './bus.ts';
 import { parseRules, showsSettling } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
-import type { FieldError } from './errors.ts';
+import type { FieldError } from '@aim/core/util';
 import { rcloneInstalled } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
 import { freeBytes } from './fsutil.ts';
+import { pickInstances } from './importer/instances.ts';
 import { cardName } from './importer/state.ts';
+import { workRootOf } from './importer/work-dir.ts';
 import type { JobQueue } from './jobs.ts';
 import { markRead } from './notifiers/inbox.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
@@ -303,15 +305,14 @@ function classifyUpload(db: Db, app: AppSettings, given: UploadManifest): { volu
   if (row?.ignored) throw new ConflictError(UPLOAD_IGNORED);
   const manifest = { ...given, card: { ...given.card, name: row?.label ?? given.card.name } };
   const resolved = resolveSettings(app, parseRules(row?.rules));
-  const enabled = resolved.exporters.map((i) => i.id);
-  const wanted = manifest.exporters;
-  const instances = wanted === undefined ? enabled : enabled.filter((id) => wanted.includes(id));
+  // The instances the job will pick (`pickInstances`), so the check and the job agree on what the manifest means.
+  const instances = pickInstances(resolved.exporters, manifest.exporters).map((i) => i.id);
   return { volumeId, manifest, check: classifyManifest(db, volumeId, manifest.files, resolved.extensions, instances) };
 }
 
 /** ConflictError when the work dir's filesystem cannot hold the bytes to send (R244). */
 async function ensureWorkSpace(deps: CommandDeps, need: number): Promise<void> {
-  const workDir = path.join(deps.configDir, 'work');
+  const workDir = workRootOf(deps.configDir);
   // A worker that has run no job yet may have no work dir to ask about.
   await mkdir(workDir, { recursive: true });
   const free = await (deps.freeBytes ?? freeBytes)(workDir);

@@ -7,7 +7,7 @@ import type { NotifyEventName } from '@aim/core/notifications';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance, SourceInstance } from '@aim/core/settings';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { sameJson } from '../../lib/json.ts';
 import { messagesAt } from '../../lib/schema-form.ts';
 import type { Claim } from '../../lib/schema-form.ts';

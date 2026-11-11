@@ -22,6 +22,7 @@ import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
+import { workRootOf } from './importer/work-dir.ts';
 import type { JobQueue } from './jobs.ts';
 import type { SettingsStore } from './settings-store.ts';
 import type { DropSource } from './sources/drop.ts';
@@ -168,7 +169,7 @@ async function resetWorker(deps: TestHookDeps): Promise<void> {
   await deps.drop?.walkNow();
   await deps.drop?.walkNow();
   await devices.pollNow();
-  await Promise.all([emptyDir(path.join(deps.configDir, 'thumbs')), emptyDir(path.join(deps.configDir, 'work'))]);
+  await Promise.all([emptyDir(path.join(deps.configDir, 'thumbs')), emptyDir(workRootOf(deps.configDir))]);
 }
 
 /** Routes the hooks, only when `env.AIM_TEST_HOOKS` is '1'; otherwise the routes do not exist. */

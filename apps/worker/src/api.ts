@@ -23,7 +23,7 @@ import {
   fieldErrors,
   messageOf,
 } from './errors.ts';
-import type { FieldError } from './errors.ts';
+import type { FieldError } from '@aim/core/util';
 import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugins/registry.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';

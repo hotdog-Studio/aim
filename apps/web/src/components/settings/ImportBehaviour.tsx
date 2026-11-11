@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import type { ReactElement } from 'react';
 import { missingDefaultExtensions } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { messagesAt } from '../../lib/schema-form.ts';
 import type { GeneralFlag, GeneralForm, GeneralNumber } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';

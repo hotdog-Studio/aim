@@ -18,7 +18,7 @@ export const runtime = 'nodejs';
 const Body = z.object({ current: z.string(), new: z.string() });
 
 export const POST = handle(async (req) => {
-  const session = await requireSession(req);
+  const session = requireSession(req);
   requireCsrf(req, session);
   if (authDisabled()) throw new HttpError(400, 'Login is disabled');
   const body = await readJson(req, Body);

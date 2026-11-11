@@ -1,6 +1,7 @@
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { ApiError, csrfToken, errorMessages, refusalText } from '../api.ts';
-import type { FieldError } from '../api.ts';
+import { isRecord } from '../json.ts';
+import type { FieldError } from '@aim/core/util';
 import { ignore } from './util.ts';
 
 // How an upload talks to AIM: the calls over the engine's own fetch, and what their answers and
@@ -57,9 +58,6 @@ interface Request {
   chunk?: Chunk;
   signal?: AbortSignal;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function requestOf({ method, json, chunk, signal }: Request): RequestInit {
   const headers = new Headers();

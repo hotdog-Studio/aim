@@ -1,7 +1,5 @@
-export interface FieldError {
-  path: string;
-  message: string;
-}
+import { isRecord } from './json.ts';
+import type { FieldError } from '@aim/core/util';
 
 export class ApiError extends Error {
   status: number;
@@ -31,9 +29,6 @@ function withCsrf(init: HeadersInit | undefined): Headers {
   if (csrf) headers.set('X-AIM-CSRF', csrf);
   return headers;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * What a refusal says: the body's `error` when it is text, else the status text, else "AIM answered <status>"

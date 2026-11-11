@@ -1,3 +1,5 @@
+import { isRecord } from '@aim/core/util';
+
 /** Arguments for `lsblk`; the columns are exactly what `parseLsblk` reads. */
 export const LSBLK_ARGS = [
   '-J',
@@ -42,10 +44,6 @@ interface Inherited {
   rm: unknown;
   vendor: unknown;
   model: unknown;
-}
-
-function isRecord(v: unknown): v is Raw {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function present(v: unknown): boolean {

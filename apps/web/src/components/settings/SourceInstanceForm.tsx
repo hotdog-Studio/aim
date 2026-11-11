@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PluginDescription } from '@aim/core/plugins';
 import type { SourceInstance } from '@aim/core/settings';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { InstanceHeader } from './InstanceHeader.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';

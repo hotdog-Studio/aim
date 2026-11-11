@@ -4,7 +4,7 @@ import { DEFAULT_BODY, DEFAULT_TITLE } from '@aim/core/notifications';
 import type { PluginDescription, TestResult } from '@aim/core/plugins';
 import type { NotifierInstance } from '@aim/core/settings';
 import { api } from '../../lib/api.ts';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { formatTimestamp } from '../../lib/format.ts';
 import { messagesAt } from '../../lib/schema-form.ts';
 import { TEMPLATE_TOKENS } from '../../lib/settings-form.ts';

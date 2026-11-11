@@ -26,7 +26,7 @@ async function readThumb(file: string): Promise<Buffer<ArrayBuffer>> {
  * job made. A rowid never shows another image, so the browser keeps it for a year.
  */
 export const GET = handle(async (req, ctx) => {
-  await requireSession(req);
+  requireSession(req);
   const rowid = parseRowId((await ctx.params).rowid ?? '');
   const source = rowid === null ? null : thumbSource(getDb(), rowid);
   if (source === null) throw notFound();

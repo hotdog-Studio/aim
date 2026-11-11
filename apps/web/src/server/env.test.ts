@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parsePublicUrl } from '@aim/core/notifications';
-import { authDisabled, configDir, ignoredPublicUrl, publicOrigin, publicUrl, timeZone, workerUrl } from './env.ts';
+import { authDisabled, configDir, ignoredPublicUrl, publicOrigin, timeZone, workerUrl } from './env.ts';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -14,7 +14,7 @@ describe('env', () => {
     expect(configDir()).toBe('/config');
     expect(workerUrl()).toBe('http://127.0.0.1:8001');
     expect(authDisabled()).toBe(false);
-    expect(publicUrl()).toBeUndefined();
+    expect(publicOrigin()).toBeUndefined();
   });
 
   it('reads the AIM_* overrides on every call', () => {
@@ -25,7 +25,7 @@ describe('env', () => {
     expect(configDir()).toBe('/tmp/aim');
     expect(workerUrl()).toBe('http://127.0.0.1:9001');
     expect(authDisabled()).toBe(true);
-    expect(publicUrl()).toBe('https://aim.local');
+    expect(publicOrigin()?.origin).toBe('https://aim.local');
   });
 
   it('drops trailing slashes from AIM_WORKER_URL, so a path appends without `//`', () => {
@@ -48,19 +48,18 @@ describe('env', () => {
     vi.stubEnv('AIM_AUTH', 'on');
     vi.stubEnv('AIM_PUBLIC_URL', '');
     expect(authDisabled()).toBe(false);
-    expect(publicUrl()).toBeUndefined();
+    expect(publicOrigin()).toBeUndefined();
   });
 
   // R792: one parser for AIM_PUBLIC_URL; anything but a full http(s) address with a host counts as unset.
   describe('AIM_PUBLIC_URL', () => {
     const BAD = ['aim.lan:8090', 'localhost:8090', 'ftp://x', 'http://', 'aim.lan', 'not a url', 'mailto:me@aim.lan', 'user:pw@aim.lan:8090', 'https://u:p@aim.lan'];
 
-    it.each(BAD)('ignores %s: unset to every reader, reported by ignoredPublicUrl', (bad) => {
+    it.each(BAD)('ignores %s: unset to every reader, reported (as a flag, never the value: it may hold a password) by ignoredPublicUrl', (bad) => {
       vi.stubEnv('AIM_PUBLIC_URL', bad);
       expect(parsePublicUrl(bad)).toBeUndefined();
       expect(publicOrigin()).toBeUndefined();
-      expect(publicUrl()).toBeUndefined();
-      expect(ignoredPublicUrl()).toBe(bad);
+      expect(ignoredPublicUrl()).toBe(true);
     });
 
     it.each([
@@ -71,13 +70,13 @@ describe('env', () => {
     ])('accepts %s, as the base %s', (good, base) => {
       vi.stubEnv('AIM_PUBLIC_URL', good);
       expect(publicOrigin()?.host).toBe(new URL(good).host);
-      expect(publicUrl()).toBe(base);
-      expect(ignoredPublicUrl()).toBeUndefined();
+      expect(publicOrigin()?.origin).toBe(base);
+      expect(ignoredPublicUrl()).toBe(false);
     });
 
     it('reports nothing when unset or empty', () => {
       vi.stubEnv('AIM_PUBLIC_URL', '');
-      expect(ignoredPublicUrl()).toBeUndefined();
+      expect(ignoredPublicUrl()).toBe(false);
       expect(publicOrigin()).toBeUndefined();
       expect(parsePublicUrl(undefined)).toBeUndefined();
     });

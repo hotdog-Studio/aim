@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { TestOption } from '@aim/core/plugins';
-import type { FieldError } from '../../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { SchemaForm } from './SchemaForm.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 

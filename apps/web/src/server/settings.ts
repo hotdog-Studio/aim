@@ -4,7 +4,7 @@ import type { PluginDescription, PluginKind, PluginLoadError } from '@aim/core/p
 import { UNKNOWN_CONFIG_SCHEMA, maskConfig, mergeMaskedConfig } from '@aim/core/secrets';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
-import type { FieldError } from '../lib/api.ts';
+import type { FieldError } from '@aim/core/util';
 import { isRecord } from '../lib/json.ts';
 import { readStoredSettings, readStoredSettingsRow } from './queries.ts';
 import { WorkerDownError, workerJson } from './worker-client.ts';

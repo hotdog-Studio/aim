@@ -10,6 +10,7 @@ import { messageOf } from './errors.ts';
 import { emptyDir, isMountpoint } from './fsutil.ts';
 import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
+import { workRootOf } from './importer/work-dir.ts';
 import { DAY_MS, trueWithin } from './timing.ts';
 
 export const INTERRUPTED = 'interrupted';
@@ -86,7 +87,7 @@ export function markInterruptedJobs(db: Db, now: Date = new Date()): number[] {
 
 /** Removes every per-job work dir left behind by a crash; a missing `work` dir is fine. */
 export function cleanWorkDirs(configDir: string): Promise<void> {
-  return emptyDir(path.join(configDir, 'work'));
+  return emptyDir(workRootOf(configDir));
 }
 
 /** The marker `failRunning` leaves in the config dir: a job was cut off while it may have had a copy in flight (C1-06). */
@@ -141,7 +142,7 @@ const defaultProbeOps: CaseProbeOps = {
  */
 export async function detectWorkDirCase(configDir: string, log: (line: string) => void, ops: Partial<CaseProbeOps> = {}): Promise<boolean> {
   const { mkdir, writeFile, stat } = { ...defaultProbeOps, ...ops };
-  const work = path.join(configDir, 'work');
+  const work = workRootOf(configDir);
   const probe = path.join(work, `.AIM-Case-Probe-${process.pid}-${Date.now()}`);
   let insensitive: boolean;
   try {

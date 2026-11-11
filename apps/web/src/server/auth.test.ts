@@ -69,10 +69,20 @@ const withCookie = (token: string, init: RequestInit = {}, url = 'http://localho
     headers: { ...(init.headers as Record<string, string>), cookie: `${SESSION_COOKIE}=${token}` },
   });
 
+/** What `fn` throws, synchronously: `requireSession` is no promise (a refusal is a throw inside the route's async handler). */
+const refusalOf = (fn: () => unknown): unknown => {
+  try {
+    fn();
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+};
+
 /** A route that resolves the session, then throws `err`. */
 const failing = (err: unknown) =>
   handle(async (req) => {
-    await requireSession(req);
+    requireSession(req);
     throw err;
   });
 
@@ -281,7 +291,7 @@ describe('sliding cookie refresh', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const route = handle(async (req) => {
-        await requireSession(req);
+        requireSession(req);
         return json({ ok: true });
       });
       const ctx = { params: Promise.resolve({}) };
@@ -326,21 +336,21 @@ describe('sliding cookie refresh', () => {
 
 describe('requireSession', () => {
   it('is 401 without a cookie or with a bad token', async () => {
-    const err = await requireSession(new Request('http://localhost/api/x')).catch((e: unknown) => e);
+    const err = refusalOf(() => requireSession(new Request('http://localhost/api/x')));
     expect(err).toBeInstanceOf(HttpError);
     expect(err).toMatchObject({ status: 401, message: 'Unauthorized' });
-    await expect(requireSession(withCookie('bad'))).rejects.toMatchObject({ status: 401 });
+    expect(refusalOf(() => requireSession(withCookie('bad')))).toMatchObject({ status: 401 });
   });
 
   it('resolves the session for a valid cookie', async () => {
     const uid = addUser();
     const s = await createSession(db, uid, { remember: false });
-    expect((await requireSession(withCookie(s.token))).user.id).toBe(uid);
+    expect(requireSession(withCookie(s.token)).user.id).toBe(uid);
   });
 
   it('resolves the anonymous user when AIM_AUTH=off', async () => {
     vi.stubEnv('AIM_AUTH', 'off');
-    expect(await requireSession(new Request('http://localhost/api/x'))).toEqual({
+    expect(requireSession(new Request('http://localhost/api/x'))).toEqual({
       user: { id: 0, username: 'anonymous' },
       csrf: 'off',
       tokenHash: '',
@@ -363,7 +373,7 @@ describe('requireSession', () => {
       vi.stubEnv('AIM_PUBLIC_URL', '');
       for (const host of ['nas.lan:8090', '192.168.1.20:8090', 'localhost:8000']) {
         const req = at('http://localhost/api/x', { headers: { host } });
-        expect((await requireSession(req)).user.username, host).toBe('anonymous');
+        expect(requireSession(req).user.username, host).toBe('anonymous');
       }
     });
 
@@ -373,25 +383,25 @@ describe('requireSession', () => {
       const post = (origin?: string) =>
         at('http://localhost/api/x', { method: 'POST', headers: { host: 'nas.lan:8090', ...(origin ? { origin } : {}) } });
       for (const origin of [undefined, 'null', 'http://evil.example', 'http://nas.lan', 'http://localhost:8090']) {
-        await expect(requireSession(post(origin)), String(origin)).rejects.toMatchObject({ status: 403, message: 'Origin not allowed' });
+        expect(refusalOf(() => requireSession(post(origin))), String(origin)).toMatchObject({ status: 403, message: 'Origin not allowed' });
       }
-      await expect(requireSession(post('http://nas.lan:8090'))).resolves.toMatchObject({ csrf: 'off' });
+      expect(requireSession(post('http://nas.lan:8090'))).toMatchObject({ csrf: 'off' });
     });
 
     it("takes the Host from the request URL when there is no Host header (Request objects in tests, HTTP/1.0)", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       vi.stubEnv('AIM_PUBLIC_URL', '');
       const post = (origin: string) => at('http://nas.lan:8090/api/x', { method: 'POST', headers: { origin } });
-      await expect(requireSession(post('http://nas.lan:8090'))).resolves.toMatchObject({ csrf: 'off' });
-      await expect(requireSession(post('http://evil.example'))).rejects.toMatchObject({ status: 403 });
+      expect(requireSession(post('http://nas.lan:8090'))).toMatchObject({ csrf: 'off' });
+      expect(refusalOf(() => requireSession(post('http://evil.example')))).toMatchObject({ status: 403 });
     });
 
     it("accepts only AIM_PUBLIC_URL's host when it is set, answering 403 to a foreign Host", async () => {
       vi.stubEnv('AIM_AUTH', 'off');
       vi.stubEnv('AIM_PUBLIC_URL', 'http://192.168.1.20:8090');
-      await expect(requireSession(at('http://x/api/x', { headers: { host: '192.168.1.20:8090' } }))).resolves.toBeDefined();
+      expect(requireSession(at('http://x/api/x', { headers: { host: '192.168.1.20:8090' } }))).toBeDefined();
       for (const host of ['localhost:8090', 'nas.lan:8090']) {
-        await expect(requireSession(at('http://x/api/x', { headers: { host } }))).rejects.toMatchObject({ status: 403, message: 'Host not allowed' });
+        expect(refusalOf(() => requireSession(at('http://x/api/x', { headers: { host } })))).toMatchObject({ status: 403, message: 'Host not allowed' });
       }
     });
 
@@ -401,15 +411,13 @@ describe('requireSession', () => {
       const headers = (origin?: string): Record<string, string> => ({ host: 'aim.example.com', ...(origin ? { origin } : {}) });
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
         for (const origin of [undefined, 'null', 'https://evil.example', 'http://localhost:8000']) {
-          const err = await requireSession(at('https://aim.example.com/api/x', { method, headers: headers(origin) })).catch((e: unknown) => e);
+          const err = refusalOf(() => requireSession(at('https://aim.example.com/api/x', { method, headers: headers(origin) })));
           expect(err, `${method} ${origin}`).toMatchObject({ status: 403, message: 'Origin not allowed' });
         }
-        await expect(
-          requireSession(at('https://aim.example.com/api/x', { method, headers: headers('https://aim.example.com') })),
-        ).resolves.toMatchObject({ csrf: 'off' });
+        expect(requireSession(at('https://aim.example.com/api/x', { method, headers: headers('https://aim.example.com') }))).toMatchObject({ csrf: 'off' });
       }
       for (const method of ['GET', 'HEAD', 'OPTIONS']) {
-        await expect(requireSession(at('https://aim.example.com/api/x', { method, headers: headers() }))).resolves.toBeDefined();
+        expect(requireSession(at('https://aim.example.com/api/x', { method, headers: headers() }))).toBeDefined();
       }
     });
 
@@ -421,7 +429,7 @@ describe('requireSession', () => {
         method: 'POST',
         headers: { cookie: `${SESSION_COOKIE}=${s.token}`, host: '192.168.1.20:8090' },
       });
-      expect((await requireSession(req)).user.id).toBe(uid);
+      expect((requireSession(req)).user.id).toBe(uid);
     });
   });
 
@@ -430,7 +438,7 @@ describe('requireSession', () => {
     const s = await createSession(db, uid, { remember: false });
     const req = withCookie(s.token);
     expect(sessionOf(req)).toBeUndefined();
-    const info = await requireSession(req);
+    const info = requireSession(req);
     expect(sessionOf(req)).toBe(info);
   });
 });
