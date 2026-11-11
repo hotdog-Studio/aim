@@ -1,8 +1,25 @@
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable, sidecarsOfClips } from './after-import.ts';
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
+
+// A pass-through that fails one call on a name the test sets: a move that breaks (EIO) and a look at a file that cannot be read (EACCES).
+const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    rename: vi.fn(async (from: string, to: string) => {
+      if (broken.rename !== undefined && String(from).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+      return actual.rename(from, to);
+    }),
+    lstat: vi.fn(async (file: string, ...rest: unknown[]) => {
+      if (broken.lstat !== undefined && String(file) === broken.lstat) throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' });
+      return (actual.lstat as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+    }),
+  };
+});
 
 const MTIME = Date.parse('2026-10-23T14:30:00Z');
 
@@ -13,6 +30,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  broken.rename = undefined;
+  broken.lstat = undefined;
   await rm(drop, { recursive: true, force: true });
 });
 
@@ -558,6 +577,90 @@ describe('runAfterImport: a clip and its sidecars are one group at run time (R89
     const entries = [await put('phone/A.CR3', 'raw'), side(await put('phone/A.xmp', '<x/>')), await put('phone/B.CR3', 'b'), side(await put('phone/B.xmp', '<y/>'))];
     await runAfterImport(plan({ entries }));
     expect(await tree()).toEqual(['.aim-done/phone/A.CR3', '.aim-done/phone/A_1.CR3', '.aim-done/phone/A_1.xmp', '.aim-done/phone/B.CR3', '.aim-done/phone/B.xmp']);
+  });
+});
+
+describe('runAfterImport: once a group has a member it cannot move, no member moves after it (N-9)', () => {
+  const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
+
+  it.each([
+    ['the second clip', 'GH010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 1, ['.aim-done/phone/GX010001.MP4', 'phone/GH010001.MP4', 'phone/GL010001.LRV'], ['GH010001.MP4', 'GL010001.LRV']],
+    ['the first clip', 'GX010001.MP4', ['GX010001.MP4', 'GH010001.MP4'], 0, ['phone/GH010001.MP4', 'phone/GL010001.LRV', 'phone/GX010001.MP4'], []],
+  ])('keeps every member not yet moved when %s fails to move, and lists what stayed behind a moved member as the split', async (_label, failing, clips, handled, left, split) => {
+    const entries = [] as AfterImportEntry[];
+    for (const name of clips) entries.push(await put(`phone/${name}`, name));
+    entries.push(side(await put('phone/GL010001.LRV', 'lrv')));
+    broken.rename = failing;
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled, stayed: 3 - handled, split });
+    expect(out.error).toContain(failing);
+    expect(await tree()).toEqual(left);
+  });
+});
+
+describe('runAfterImport: the whole group is judged before its first member moves (R926)', () => {
+  const side = (e: AfterImportEntry): AfterImportEntry => ({ ...e, sidecar: true });
+  const CLIP = 'private/M4ROOT/CLIP/C0001.MP4';
+  const PROXY = 'private/M4ROOT/SUB/C0001S03.MP4';
+  let outside: string;
+
+  beforeEach(async () => {
+    outside = await mkdtemp(path.join(tmpdir(), 'aim-outside-'));
+  });
+  afterEach(async () => {
+    await chmod(path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB'), 0o755).catch(() => undefined);
+    await rm(outside, { recursive: true, force: true });
+  });
+
+  async function pair(): Promise<AfterImportEntry[]> {
+    return [await put(`phone/${CLIP}`, 'clip'), side(await put(`phone/${PROXY}`, 'proxy'))];
+  }
+
+  it('keeps the group when a member cannot be looked at (an error other than "not there"): the clip does not go first', async () => {
+    const entries = await pair();
+    broken.lstat = path.join(drop, 'phone', ...PROXY.split('/'));
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(out.error).toContain('EACCES');
+    expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+  });
+
+  it('keeps the group when a member’s source folder is a link out of the card folder', async () => {
+    await mkdir(path.join(drop, 'phone', 'private', 'M4ROOT'), { recursive: true });
+    await symlink(outside, path.join(drop, 'phone', 'private', 'M4ROOT', 'SUB'), 'junction');
+    const entries = await pair();
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(await tree()).toEqual([`phone/${CLIP}`]);
+    expect(await readdir(outside)).toEqual(['C0001S03.MP4']);
+  });
+
+  it('keeps the group when the done folder of a member is a link out of the drop folder', async () => {
+    const entries = await pair();
+    await mkdir(path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT'), { recursive: true });
+    await symlink(outside, path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB'), 'junction');
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+    expect(await readdir(outside)).toEqual([]);
+  });
+
+  // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps the group when the done folder of a member is not writable', async () => {
+    const entries = await pair();
+    const sub = path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB');
+    await mkdir(sub, { recursive: true });
+    await chmod(sub, 0o555);
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+    expect(out.error).toContain('not writable');
+    expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+  });
+
+  it('still moves a group whose members can all be judged', async () => {
+    const entries = await pair();
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 2, stayed: 0, split: [] });
   });
 });
 

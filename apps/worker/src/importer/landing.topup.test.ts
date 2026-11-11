@@ -287,6 +287,20 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
       expect(takenBy(await judged(rows, keepersOf([folder({ min_free_gb: 0 })], plugins)))).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
     });
 
+    it('never creates a root that does not exist, whatever create_root says: it refuses, and nothing is made (N-11)', async () => {
+      const gone = path.join(dir, 'gone-root');
+      await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);
+      const request = {
+        clip: { relpath: 'DCIM/A.CR3', location: path.join(gone, '2026', 'A.CR3'), kind: 'photo' as const },
+        sidecar: { relpath: 'DCIM/A.xmp', path: path.join(drop, 'DCIM', 'A.xmp'), size: 5, mtime: 7 },
+        log: () => undefined,
+      };
+      for (const create_root of [true, false]) {
+        await expect(folderExporter.placeSidecarBeside!(FolderConfigSchema.parse({ root: gone, sidecars: true, create_root }), request)).rejects.toThrow('Root does not exist');
+        await expect(stat(gone)).rejects.toThrow();
+      }
+    });
+
     it('stops at once when the job was cancelled, before it copies anything (the exporter checks the signal itself)', async () => {
       await put(path.join(nas, 'A.CR3'), 'raw clip bytes');
       await put(path.join(drop, 'DCIM', 'A.xmp'), '12345', 7);

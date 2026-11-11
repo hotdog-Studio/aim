@@ -292,6 +292,8 @@ export class RcloneExport {
   private readonly ctx: ExportContext;
   private readonly rcd: RcClient;
   private stopped = false;
+  /** Set by `abandon`: a job that was stopped and still reports no end is no longer waited for (N-10). */
+  private abandoned = false;
   private verified = false;
   /** How far apart modtimes may be for one file at the destination; undefined: it keeps none. */
   private modTimeSlackMs: number | undefined;
@@ -319,6 +321,11 @@ export class RcloneExport {
     for (const file of files) this.started.push(this.limit(() => this.run(file)));
     // An async generator awaits a yielded promise before handing the value out.
     for (let left = files.length; left > 0; left--) yield this.arrivals.take();
+  }
+
+  /** Stops waiting for any copy job: they are left to end on their own (N-10). */
+  abandon(): void {
+    this.abandoned = true;
   }
 
   /** Stops the jobs still in flight and waits for every task, so nothing outlives the call. */
@@ -601,6 +608,7 @@ export class RcloneExport {
    * and when rclone would not stop it, the copy is left to end on its own rather than waited out.
    */
   private async waitJob(id: number, polls: number): Promise<JobStatus> {
+    if (this.abandoned) return { finished: true, success: false, error: CANCELLED };
     if (this.isStopped() && !(await this.stopJob(id))) return { finished: true, success: false, error: CANCELLED };
     const status = await this.rcd.jobStatus(id);
     if (status.finished) return status;
@@ -670,13 +678,27 @@ async function placeSidecarBesideRclone(cfg: RcloneConfig, request: SidecarBesid
     },
   } as unknown as ExportContext;
   const run = new RcloneExport(cfg, ctx, rcd);
+  // After the stop the job has the same time again to report that it ended; then it is left to end on its own and the sidecar stays unplaced (N-10).
+  let grace: NodeJS.Timeout | undefined;
+  const gaveUp = new Promise<never>((_, reject) => {
+    deadline.signal.addEventListener('abort', () => {
+      grace = setTimeout(() => {
+        run.abandon();
+        reject(new SidecarProblem(`rclone did not stop the copy within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s after the bound; it was given up on`));
+      }, SIDECAR_COPY_TIMEOUT_MS);
+    });
+  });
+  gaveUp.catch(() => undefined);
   try {
-    return await run.placeBeside(request);
+    return await Promise.race([run.placeBeside(request), gaveUp]);
   } catch (err) {
-    if (deadline.signal.aborted && request.signal?.aborted !== true) throw new SidecarProblem(`rclone did not finish within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s; the copy was stopped`);
+    if (deadline.signal.aborted && request.signal?.aborted !== true && !(err instanceof SidecarProblem && err.message.includes('did not stop'))) {
+      throw new SidecarProblem(`rclone did not finish within ${SIDECAR_COPY_TIMEOUT_MS / 1000} s; the copy was stopped`);
+    }
     throw err instanceof SidecarProblem ? err : new SidecarProblem(rcError(err));
   } finally {
     clearTimeout(timer);
+    clearTimeout(grace);
     await run.finish();
   }
 }

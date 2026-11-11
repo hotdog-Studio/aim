@@ -550,18 +550,46 @@ async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry:
   return false;
 }
 
-/** Whether any member of a group is no longer the file the job read (a missing one is not a change: it counts as gone when it is handled). */
-async function anyChanged(where: Where, members: readonly AfterImportEntry[]): Promise<boolean> {
-  for (const entry of members) {
-    const src = under(where.folder, entry.relpath);
-    if (src === undefined) continue;
+/** Whether the nearest folder at or above `dir` that exists can be written to (a done folder that is not made yet takes its parent's rights). */
+async function writableFolder(dir: string): Promise<boolean> {
+  for (let at = dir; ; at = path.dirname(at)) {
     try {
-      if ((await unchanged(src, entry)).state === 'changed') return true; // NOSONAR S9382 one lstat per member
-    } catch {
-      // Unreadable: handling it will say why.
+      await access(at, constants.W_OK); // NOSONAR S9382 up one folder at a time, until one exists
+      return true;
+    } catch (e) {
+      if (!isMissing(e) || path.dirname(at) === at) return false;
     }
   }
-  return false;
+}
+
+/** Why a member of a group cannot be moved or deleted as the plan says, or undefined when it can; `''` is a change, which needs no words. */
+async function memberProblem(plan: AfterImportPlan, where: Where, entry: AfterImportEntry): Promise<string | undefined> {
+  const src = under(where.folder, entry.relpath);
+  if (src === undefined) return `${entry.relpath}: not a plain path in the card`;
+  if (!(await contained(where, path.dirname(src), where.realFolder))) return `${entry.relpath}: its folder leads outside the card folder`;
+  if ((await unchanged(src, entry)).state === 'changed') return '';
+  if (plan.policy !== 'move') return undefined;
+  const target = under(where.doneRoot, entry.relpath);
+  if (target === undefined) return `${entry.relpath}: not a plain path in the done folder`;
+  if (!(await contained(where, path.dirname(target), where.realDrop))) return `${entry.relpath}: its done folder leads outside the drop folder`;
+  return (await writableFolder(path.dirname(target))) ? undefined : `${entry.relpath}: its done folder is not writable`;
+}
+
+/**
+ * Why a group must stay whole, judged before its first member moves (R926, N-8): any member that changed since the job read it, that cannot be
+ * looked at (an error other than "not there"), whose folder is a link out of the card folder, or whose done folder is a link out of the drop folder or
+ * cannot be written. A member that is already gone is not a problem: it counts as handled. `''` is a change; undefined is none.
+ */
+async function groupProblem(plan: AfterImportPlan, where: Where, members: readonly AfterImportEntry[]): Promise<string | undefined> {
+  for (const entry of members) {
+    try {
+      const problem = await memberProblem(plan, where, entry); // NOSONAR S9382 a few lstat calls per member, one member at a time
+      if (problem !== undefined) return problem;
+    } catch (e) {
+      return `${entry.relpath}: ${messageOf(e)}`;
+    }
+  }
+  return undefined;
 }
 
 /** The suffix a group's move gets in the done folder (R894); undefined when none is free or the folder cannot be read, and the group stays. */
@@ -577,31 +605,35 @@ async function suffixOf(plan: AfterImportPlan, where: Where, tally: Tally, membe
 }
 
 /**
- * Handles the plan's files group by group (R890): the clips of a group first, and its sidecars only once every clip of the group actually went.
- * A clip that stayed (changed since the job read it, a failed folder or rename) keeps every sidecar of its group in place, so nothing is left
- * alone; a sidecar that fails after its clip went is a split, kept in `tally.split` for the log. A move gives a group ONE free suffix in the done
- * folder (R894). A file that cannot be handled stays and is counted, and the others go on.
+ * Handles the plan's files group by group (R890, R926): a group that cannot be judged whole stays whole (`groupProblem`). Otherwise its clips go first
+ * and its sidecars only once every clip went. The first member that stays (a failed folder or rename) stops the group: every member not yet moved stays
+ * with it, so no stem-mate moves behind a clip that stayed (N-9). Members that had already moved leave a split: what stayed behind them is kept in
+ * `tally.split` for the log. A move gives a group ONE free suffix in the done folder (R894).
  */
 async function handleEntries(plan: AfterImportPlan, where: Where, tally: Tally): Promise<void> {
   for (const group of groupsOf(plan.entries)) {
     const members = [...group.clips, ...group.sidecars];
-    // Every member is looked at before the first one moves: one that changed since the job read it keeps the whole group in place (N-8).
-    if (await anyChanged(where, members)) { // NOSONAR S9382 sequential, one group at a time
+    const problem = await groupProblem(plan, where, members); // NOSONAR S9382 sequential, one group at a time
+    if (problem !== undefined) {
       tally.stayed += members.length;
+      if (problem !== '') tally.error ??= problem;
       continue;
     }
     const suffix = await suffixOf(plan, where, tally, members); // NOSONAR S9382 sequential, the suffixes follow group order
     if (suffix === undefined) continue;
-    let clipsWent = true;
-    for (const clip of group.clips) clipsWent = (await attempt(plan, where, tally, clip, suffix)) && clipsWent; // NOSONAR S9382 sequential, see attempt
-    for (const sidecar of group.sidecars) {
-      if (!clipsWent) {
+    const left: string[] = [];
+    let moved = 0;
+    for (const member of members) {
+      if (left.length > 0) {
         tally.stayed += 1;
-        continue;
+        left.push(member.relpath);
+      } else if (await attempt(plan, where, tally, member, suffix)) { // NOSONAR S9382 sequential, see attempt
+        moved += 1;
+      } else {
+        left.push(member.relpath);
       }
-      const went = await attempt(plan, where, tally, sidecar, suffix); // NOSONAR S9382 sequential, see attempt
-      if (!went && group.clips.length > 0) tally.split.push(sidecar.relpath);
     }
+    if (moved > 0) tally.split.push(...left);
   }
 }
 

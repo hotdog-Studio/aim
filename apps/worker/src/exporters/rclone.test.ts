@@ -1808,6 +1808,27 @@ describe('placeSidecarBeside: the after-import step places a sidecar a clip impo
     expect(fake.stopJob).toHaveBeenCalledTimes(1);
   });
 
+  it('gives up, with the sidecar unplaced, when the stopped job still does not report finished within the same bound (N-10)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    const fake = installed();
+    const { sidecar, request: req } = request();
+    fake.serve(sidecar);
+    fake.polls = () => 1_000_000;
+    // rclone accepts the stop and never says the job ended.
+    fake.jobStatus.mockImplementation(async () => ({ finished: false, success: false, error: '' }));
+    const settled = expect(place(config(), req)).rejects.toThrow('did not stop');
+    await vi.advanceTimersByTimeAsync(SIDECAR_COPY_TIMEOUT_MS + 1000);
+    expect(fake.stopJob).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SIDECAR_COPY_TIMEOUT_MS);
+    await settled;
+    // Nothing polls on once it gave up, and no timer is left.
+    await vi.advanceTimersByTimeAsync(1000);
+    const polls = fake.jobStatus.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(fake.jobStatus.mock.calls.length).toBe(polls);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('is not given a bound it did not use: a copy that ends in time answers and leaves no timer behind', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     const fake = installed();
