@@ -181,7 +181,8 @@ describe('start-up sweep of partial copies after a forced shutdown (C1-06, C3-04
       expect(hasDirtyShutdown(configDir)).toBe(true);
       expect(first.some((line) => line.includes('1 folder could not be swept'))).toBe(true);
 
-      // The operator stopped asking for a mount point: the same marker now gets its sweep and is spent.
+      // The operator stops asking for a mount point. That start still reads the old setting (the save lands once it is up), so the marker
+      // stays; the start after it sweeps and spends the marker.
       await startStop(configDir, [], store(false));
       expect(hasDirtyShutdown(configDir)).toBe(true);
       await startStop(configDir, []);

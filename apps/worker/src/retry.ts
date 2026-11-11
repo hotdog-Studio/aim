@@ -71,6 +71,32 @@ function failedInstances(db: Db, jobId: number): Map<number, string[]> {
   return byFile;
 }
 
+/**
+ * The instances a cut retry's cancelled row is planned for (R838): those the retry planned for the file, less those that already did
+ * or skipped it in the retry, plus those that failed it there. When that leaves none the planned ones stand; undefined when the
+ * retry's plan does not know the file and nothing failed it, so the caller falls back to the enabled instances.
+ */
+function owedAfterCut(planned: string[] | undefined, done: ReadonlySet<string> | undefined, failed: string[] | undefined): string[] | undefined {
+  const owed = [...new Set([...(planned ?? []).filter((id) => done?.has(id) !== true), ...(failed ?? [])])];
+  if (owed.length > 0) return owed;
+  return planned === undefined ? undefined : [...planned];
+}
+
+/** Each file's instances that did or skipped it in the job itself, by row id: what a cut retry had already landed. */
+function landedInJob(db: Db, jobId: number): Map<number, Set<string>> {
+  const rows = db
+    .select({ file: exportResults.file_rowid, instance: exportResults.exporter_id })
+    .from(exportResults)
+    .where(and(eq(exportResults.job_id, jobId), ne(exportResults.status, 'failed')))
+    .all();
+  const byFile = new Map<number, Set<string>>();
+  for (const { file, instance } of rows) {
+    if (file === null || instance === null) continue;
+    byFile.set(file, (byFile.get(file) ?? new Set()).add(instance));
+  }
+  return byFile;
+}
+
 /** A file as a job and its retries all know it (each job has its own rows): its relpath, size and mtime. */
 const fileKey = (relpath: string | null, size: number | null, mtime: number | null): string =>
   `${relpath ?? ''}\0${size ?? 0}\0${mtime ?? 0}`;
@@ -346,15 +372,19 @@ export function planRetry(db: Db, jobId: number, app?: AppSettings): RetryPlan {
   const landed = { instances: landedInstances(db, jobId, landedAll, chain), results: landedResults(db, jobId, landedAll) };
   let enabled: string[] | undefined;
   let meant: Map<string, string[]> | undefined;
+  let landedHere: Map<number, Set<string>> | undefined;
   const instancesOf = (row: JobFileRow): string[] => {
     const recorded = failed.get(row.id);
-    if (recorded !== undefined) return [...recorded];
-    // A file the cut retry never reached goes to the instances that retry planned it for (R838): the chain's failures for its key.
     if (row.status === 'cancelled') {
+      // A file the cut retry never reached (R838): the instances that retry planned it for (the chain's failures for its key), less
+      // those that already did or skipped it in this job, plus the ones that failed it here. Both halves of a partly done row count:
+      // an instance that failed it is retried, one that was cut off is run, one that landed it is not run again.
       meant ??= plannedInstances(db, jobId, app);
-      const planned = meant.get(rowKey(row));
-      if (planned !== undefined) return [...planned];
+      landedHere ??= landedInJob(db, jobId);
+      const owed = owedAfterCut(meant.get(rowKey(row)), landedHere.get(row.id), recorded);
+      if (owed !== undefined) return owed;
     }
+    if (recorded !== undefined) return [...recorded];
     enabled ??= enabledInstanceIds(db, jobId, app ?? storedSettings(db));
     return [...enabled];
   };

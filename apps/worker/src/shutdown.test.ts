@@ -26,6 +26,12 @@ import { CancelToken } from './jobs.ts';
 import { INTERRUPTED, failUnfinished, hasDirtyShutdown } from './lifecycle.ts';
 import { UploadSource } from './sources/upload.ts';
 
+// A pass-through spy, so a test can look at the world at the moment the shutdown fails the running jobs.
+vi.mock('./lifecycle.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lifecycle.ts')>();
+  return { ...actual, failUnfinished: vi.fn(actual.failUnfinished) };
+});
+
 const DCIM = path.join('DCIM', '100MSDCF');
 /** What the stuck file of the grace test has moved when the worker stops. */
 const PARTIAL_BYTES = 40;
@@ -228,7 +234,16 @@ describe('stop() with a job that outlives the grace', () => {
     });
     const dispatch = vi.spyOn(worker.notify, 'dispatch');
 
+    // The marker must be down before the jobs are failed: a kill between the two steps cannot lose it (C1-06).
+    const real = await vi.importActual<typeof import('./lifecycle.ts')>('./lifecycle.ts');
+    let markedBeforeFail: boolean | undefined;
+    vi.mocked(failUnfinished).mockImplementationOnce((...args) => {
+      markedBeforeFail = real.hasDirtyShutdown(configDir);
+      return real.failUnfinished(...args);
+    });
+
     await worker.stop(500);
+    expect(markedBeforeFail).toBe(true);
     // Stopped already: a second stop would only wait for nothing.
     workers = workers.filter((w) => w !== worker);
     // The stop did not wait for the deaf run: only failRunning's frame releases it, and that frame is in already (a stop that waited would never

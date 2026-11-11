@@ -157,6 +157,43 @@ describe('the files a cut retry never reached (R838)', () => {
     ]);
   });
 
+  /**
+   * One file, nas landed at job 1, backup and cloud failed it. Its retry (retry_of 1, cancelled) then did `outcomes` for it at the two
+   * instances it ran before the cut; the file is left `cancelled`. Returns the retry's id.
+   */
+  function halfDone(db: Db, outcomes: Record<string, 'done' | 'failed'>): { original: number; retry: number } {
+    const original = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+    const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled', retry_of: original }).returning({ id: jobs.id }).get().id;
+    const key = { relpath: 'A.JPG', size: 5, mtime: 7 };
+    const first = db.insert(jobFiles).values({ job_id: original, ...key, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+    db.insert(exportResults).values([
+      { job_id: original, file_rowid: first, exporter_id: 'nas', status: 'done' },
+      { job_id: original, file_rowid: first, exporter_id: 'backup', status: 'failed', error: 'disk full' },
+      { job_id: original, file_rowid: first, exporter_id: 'cloud', status: 'failed', error: 'offline' },
+    ]).run();
+    const again = db.insert(jobFiles).values({ job_id: retry, ...key, status: 'cancelled' }).returning({ id: jobFiles.id }).get().id;
+    for (const [exporter, status] of Object.entries(outcomes)) {
+      db.insert(exportResults).values({ job_id: retry, file_rowid: again, exporter_id: exporter, status, error: status === 'failed' ? 'again' : null }).run();
+    }
+    return { original, retry };
+  }
+
+  it('plans a cut row for the instance that failed it in the retry AND the one that was cut off (A failed, B unreached)', async () => {
+    const db = memoryDb();
+    const { original, retry } = halfDone(db, { backup: 'failed' });
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([['A.JPG', ['backup', 'cloud']]]);
+    await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
+    await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+  });
+
+  it('plans a cut row only for the instance that was cut off when the other already landed it (A landed, B unreached)', async () => {
+    const db = memoryDb();
+    const { original, retry } = halfDone(db, { backup: 'done' });
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances])).toEqual([['A.JPG', ['cloud']]]);
+    await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
+    await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+  });
+
   it('offers Retry on the cut retry, and its older job still answers "Retried as #N"', async () => {
     const db = memoryDb();
     const { original, retry } = cutRetry(db);
