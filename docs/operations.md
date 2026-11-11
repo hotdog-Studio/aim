@@ -708,7 +708,7 @@ above and below it keep the loaded page's numbers until you reload.
   but it does not bring back what was dropped: add a missing destination (or other item) again, then save. The list is the page as
   it loaded; it does not update after a save.
 - A root with less than 5 GiB free raises a `system.error`, `Only <free> free on <root>`, at most
-  once an hour per instance and root.
+  once an hour per instance (the check looks at `root` only, not the videos or audio root).
 - Pointing an instance at a new root alerts at once. Disabling or deleting an instance forgets its
   hour. No alert is sent while the worker shuts down.
 - The strip updates when a root's free space changes at the precision it shows (`123 GB`), when a
@@ -1217,7 +1217,7 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - `create_root` (default on) creates a missing root.
 - `min_free_gb` (shown as **Refuse below (GB free)**, default 0) is a floor checked when a job starts: a root with less free space
   than this, or than the job's own size, refuses the job for that destination with a `system.error`; the other destinations
-  still run. It is not a warning; the low-disk alert is separate (a fixed 5 GiB, once an hour per root). 0 checks the job size
+  still run. It is not a warning; the low-disk alert is separate (a fixed 5 GiB on the instance's `root`, at most once an hour per instance). 0 checks the job size
   only.
 - `require_mountpoint` (default off) refuses a root that is not itself a mountpoint, with
   `Root is not a mountpoint: <root>`. A folder below a mountpoint does not pass.
@@ -1227,8 +1227,8 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 - In the container, a bind-mounted root such as `/import` is a mountpoint whether or not the host
   has its share mounted behind it.
 - To catch a share the host failed to mount, turn `require_mountpoint` on: the exporter then refuses with
-  `Root is not a mountpoint: <root>` at job start, and the hourly health check raises `Destination not mounted: <root> is not a
-  mountpoint` without waiting for a job. Pointing `root` at a folder that exists only on the share with `create_root` off also
+  `Root is not a mountpoint: <root>` at job start, and the health check (every minute) raises `Destination not mounted: <root> is not a
+  mountpoint`, at most once an hour per root, without waiting for a job. Pointing `root` at a folder that exists only on the share with `create_root` off also
   works (`Root does not exist: <root>`), but raises no alert until a job runs.
 
 ### ASC MHL manifests
@@ -2058,9 +2058,9 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   (an `.xmp` beside its RAW, a voice memo beside its photo, a camera proxy) are sent with their clip and copied beside it as on
   a card; a sidecar whose photo or clip was already imported is not sent. If the pick holds two files of one path (two picked
   folders flattened), or a clip whose path is held twice, their sidecars cannot be told apart: they are not sent and the panel
-  says "sidecars picked more than once under one path". An essential audio channel of such a clip is not sent either, so those
-  clips fail with the essential error rather than import without their audio, and the panel adds "a clip that needs one (a P2
-  audio channel) will fail without it" (D50). Whether they are copied is each exporter's `sidecars` option, except for the essential ones. The camera's proxy is marked on its clip (`cameraProxy`), so
+  says "sidecars picked more than once under one path". An essential audio channel of such a clip is not sent either, so those clips fail with the essential error rather than import without their audio, and the panel adds "a clip that needs one (a P2
+  audio channel) will fail without it" (D50). The job log gets a warning line for each such sidecar, `Sidecar <relpath> or its file
+  was picked more than once under one path; it is not sent` (with "and its clips fail without it" for an essential one). Whether they are copied is each exporter's `sidecars` option, except for the essential ones. The camera's proxy is marked on its clip (`cameraProxy`), so
   the planned proxy transform can use it instead of encoding one.
 - On a Blackmagic card the `.sidecar` is at the top level, outside every camera folder; it is kept with its `.braw`.
   A top-level file that pairs with nothing is still not listed.
@@ -2744,7 +2744,7 @@ the check records.
   place a card's sidecars and do not count for them. A sidecar that no enabled destination copies is not part of the proof: with
   After import = `move` it moves with its clip into the done folder, so nothing is left alone; with `delete` the clip goes and the
   sidecar stays, because AIM never deletes bytes it did not copy. A card sidecar whose destination name
-  a metadata transform's sidecar also took is not counted as copied: it stays. A sidecar that pairs with
+  a metadata transform's sidecar also took is not counted as copied: it stays, and its clip stays with it. A sidecar that pairs with
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
   that takes only the other kind (videos only, say) never receives it, and a sidecar that no destination
   taking the clip's kind can place is treated as above (it moves with its clip under `move`, and stays under `delete`). When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,
@@ -2757,7 +2757,7 @@ the check records.
   destination, when another file of a different size already holds the name, a clip's essential files (a P2 clip's audio
   channels) take the next free `_n` name instead of overwriting it; a file of the same size there refuses the copy on a first
   run, and under `collision: overwrite` the name is replaced. rclone has no `collision` and leaves a same-size file as it is. While another running job holds a card sidecar's name at a destination, an
-  optional sidecar is not written there, so it records no placement and stays in its drop folder. A sidecar counts as placed
+  optional sidecar is not written there, so it records no placement and stays in its drop folder, and its clip stays with it. A sidecar counts as placed
   only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A clip and its sidecars are decided together, whatever
   the clip's status (imported by this job, imported by an earlier job, or a duplicate of an imported file): a sidecar that some
   enabled destination was to receive and whose record is missing, has no destination, hash or location recorded (a record from
