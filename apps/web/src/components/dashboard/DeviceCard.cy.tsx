@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeviceState, DeviceView, JobView } from '@aim/core/events';
 import { ApiError } from '../../lib/api.ts';
@@ -415,6 +416,67 @@ describe('<DeviceCard> an upload', () => {
     cy.contains('button', 'Go on without the rest').click();
     cy.get('[role=alert]').should('have.text', 'Upload is not receiving');
     cy.contains('button', 'Go on without the rest').should('be.enabled');
+  });
+
+  it('gives the focus to Cancel when "Go on without the rest" goes, instead of dropping it to the page (SW-B-12)', () => {
+    // The worker answers the press: the job goes on, the quiet state clears and the button is removed.
+    function Goes(): ReactElement {
+      const [job, setJob] = useState(waiting);
+      return (
+        <ul>
+          <DeviceCard
+            device={upload}
+            job={job}
+            exporters={exporters}
+            onImport={cy.stub().resolves()}
+            onUnmount={cy.stub().resolves()}
+            onIgnore={cy.stub().resolves()}
+            onCancel={cy.stub().resolves()}
+            onFinishUpload={() => {
+              setJob(receiving);
+              return Promise.resolve();
+            }}
+          />
+        </ul>
+      );
+    }
+    cy.mount(<Goes />);
+
+    cy.contains('button', 'Go on without the rest').click();
+
+    buttonsShouldBe(['Cancel']);
+    cy.focused().should('have.text', 'Cancel');
+  });
+
+  it('leaves the focus alone when the browser comes back by itself and the button was not pressed', () => {
+    function Returns(): ReactElement {
+      const [job, setJob] = useState(waiting);
+      return (
+        <>
+          <button type="button" onClick={() => setJob(receiving)}>
+            Browser is back
+          </button>
+          <ul>
+            <DeviceCard
+              device={upload}
+              job={job}
+              exporters={exporters}
+              onImport={cy.stub().resolves()}
+              onUnmount={cy.stub().resolves()}
+              onIgnore={cy.stub().resolves()}
+              onCancel={cy.stub().resolves()}
+              onFinishUpload={cy.stub().resolves()}
+            />
+          </ul>
+        </>
+      );
+    }
+    cy.mount(<Returns />);
+
+    cy.contains('button', 'Browser is back').click();
+
+    buttonsShouldBe(['Browser is back', 'Cancel']);
+    cy.focused().should('have.text', 'Browser is back');
   });
 
   it('hides the way on while the cancel prompt is open, and without a finish command', () => {

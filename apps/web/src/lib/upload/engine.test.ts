@@ -3,6 +3,7 @@ import type { UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { browserIdentity, rememberJob, rememberedJob } from './browser.ts';
 import { CHUNK_BYTES, PARALLEL_FILES, QUEUE_POLL_MS, RETRY_MS, UploadEngine, unreadableNote } from './engine.ts';
+import { chunkTimeoutMs } from './transport.ts';
 import type { EngineDeps, EngineState } from './engine.ts';
 import type { PickedFile } from './entries.ts';
 import { hashFile } from './hash.ts';
@@ -927,6 +928,132 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '3 files could not be sent; the import goes on without them.' });
   });
 
+  it('abandons a chunk that gets no answer in time and asks for the offsets, as for a lost answer (SW-B-12)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // The connection goes quiet: the chunk is never answered (and, being quiet, never failed by the browser either).
+    aim.once.push({ when: isPut(0), answer: stalled });
+    const engine = engineOf(aim);
+    await engine.pick(picked([photo('a.jpg', 10)]));
+
+    const started = engine.start();
+    await until(() => aim.calls.some((c) => c.method === 'PUT'));
+    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(10) - 1);
+    expect(engine.state.phase).toBe('receiving');
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => engine.state.phase === 'paused');
+    expect(engine.state).toMatchObject({ message: 'Reconnecting…', reconnecting: true });
+    await quietFor(aim, RETRY_MS[0]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual(['bytes 0-9/10', 'bytes 0-9/10']);
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('skips a file that can no longer be read after the pick instead of reconnecting for ever (SW-B-12)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    const gone = photo('gone.jpg', 10);
+    const readable = photo('kept.jpg', 10);
+    const engine = engineOf(aim);
+    await engine.pick(picked([gone, readable]));
+
+    // The file is removed or locked after the pick: its bytes cannot be read, and the browser's fetch fails like a lost connection.
+    const unreadable = new Blob(['x']);
+    Object.defineProperty(unreadable, 'arrayBuffer', { value: () => Promise.reject(new DOMException('The file could not be read.', 'NotReadableError')) });
+    Object.defineProperty(gone, 'slice', { value: () => unreadable });
+    aim.once.push({ when: isPut(0), answer: () => new TypeError('Failed to fetch') });
+
+    await engine.start();
+
+    expect(aim.ranges(0)).toHaveLength(1);
+    expect(aim.ranges(1)).toEqual(['bytes 0-9/10']);
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(1);
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 1, message: '1 file could not be sent; the import goes on without it.' });
+    expect(engine.state.reconnecting).toBe(false);
+  });
+
+  it('counts a file’s lost answers on their own: another file’s chunk landing meanwhile does not start its wait over (SW-B-12)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    // File 0 (two chunks) meets a 502 on its first chunk twice; file 1's chunk is answered only after the first failure.
+    const badGateway = { when: (c: Call) => isPut(0)(c) && c.range === 'bytes 0-8388607/9437184', answer: () => reply(502, { error: 'Bad gateway' }) };
+    aim.once.push(badGateway, { ...badGateway });
+    let land = (): void => {};
+    aim.once.push({
+      when: isPut(1),
+      answer: (c) =>
+        new Promise<Response>((resolve) => {
+          land = () => resolve(aim.answer(c));
+        }),
+    });
+    const engine = engineOf(aim);
+    await engine.pick(picked([photo('big.mov', 9 * MiB), photo('small.jpg', 10)]));
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    land();
+    await quietFor(aim, RETRY_MS[0]!);
+    // Its second failure in a row waits RETRY_MS[1], though file 1 was accepted since the first.
+    await until(() => engine.state.phase === 'paused' && aim.ranges(0).length === 2);
+    await quietFor(aim, RETRY_MS[1]!);
+    await started;
+
+    expect(aim.ranges(0)).toEqual(['bytes 0-8388607/9437184', 'bytes 0-8388607/9437184', 'bytes 0-8388607/9437184', 'bytes 8388608-9437183/9437184']);
+    expect(aim.ranges(1)).toEqual(['bytes 0-9/10']);
+    expect(engine.state.phase).toBe('done');
+  });
+
+  it('lets two files that both lose a chunk share one wait and one look at the offsets (SW-B-12)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const aim = new FakeAim();
+    aim.once.push({ when: isPut(0), answer: () => new TypeError('fetch failed') }, { when: isPut(1), answer: () => new TypeError('fetch failed') });
+    const engine = engineOf(aim);
+    await engine.pick(picked([photo('a.jpg', 10), photo('b.jpg', 10)]));
+
+    const started = engine.start();
+    await until(() => engine.state.phase === 'paused');
+    await quietFor(aim, RETRY_MS[0]!);
+    await started;
+
+    expect(aim.log().filter((line) => line === OFFSETS)).toHaveLength(2); // the first, then one for both
+    expect(aim.ranges(0)).toHaveLength(2);
+    expect(aim.ranges(1)).toHaveLength(2);
+    expect(engine.state).toMatchObject({ phase: 'done', filesDone: 2 });
+  });
+
+  it.each([
+    ['404', 404],
+    ['409', 409],
+  ])('ends done when the finish meets a %s: the job left receiving by itself', async (_status, status) => {
+    const aim = new FakeAim();
+    aim.once.push({ when: (c) => c.path.endsWith('/finish'), answer: () => reply(status, { error: 'Not receiving' }) });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick(picked([photo('a.jpg', 10)]));
+
+    await engine.start();
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(1);
+    expect(engine.state.phase).toBe('done');
+    expect(rememberedJob(storage)).toBeUndefined();
+  });
+
+  it('pauses signed out and keeps the job when the finish meets a 401, trying nothing again', async () => {
+    const aim = new FakeAim();
+    aim.once.push({ when: (c) => c.path.endsWith('/finish'), answer: () => reply(401, { error: 'Unauthorized' }) });
+    const storage = memoryStorage();
+    const engine = engineOf(aim, storage);
+    await engine.pick(picked([photo('a.jpg', 10)]));
+
+    await engine.start();
+
+    expect(aim.log().filter((line) => line === FINISH)).toHaveLength(1);
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
+  });
+
   it('skips a file whose chunk meets five 409s in a row (R260)', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
@@ -946,14 +1073,15 @@ describe('UploadEngine: sending', () => {
     expect(engine.state).toMatchObject({ phase: 'done', message: '1 file could not be sent; the import goes on without it.' });
   });
 
-  it('goes back to polling on a 409 queued, then carries on', async () => {
+  // The flag decides, never the words: another text with the flag polls (SW-B-14); the same words without it do not (see R260 above).
+  it.each(['Upload is not receiving', 'Wait your turn'])('goes back to polling on a 409 queued (%s), then carries on', async (error) => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const aim = new FakeAim();
     aim.once.push({
       when: isPut(0),
       answer: () => {
         aim.queuedGets = 1;
-        return reply(409, { error: 'Upload is not receiving', queued: true });
+        return reply(409, { error, queued: true });
       },
     });
     const engine = engineOf(aim);
@@ -1243,6 +1371,21 @@ describe('UploadEngine: resuming after a reload (R250)', () => {
     const calls = aim.calls.length;
     await vi.advanceTimersByTimeAsync(10 * QUEUE_POLL_MS);
     expect(aim.calls).toHaveLength(calls);
+  });
+
+  it.each([401, 403])('says the page is signed out at once when the first look at the remembered job meets a %i (SW-B-12)', async (status) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const storage = memoryStorage();
+    rememberJob({ jobId: JOB, files: [[0, 'a'.repeat(32), 10]] }, storage);
+    const aim = new FakeAim();
+    aim.once.push({ when: () => true, answer: () => reply(status, { error: 'Unauthorized' }) });
+    const engine = engineOf(aim, storage);
+
+    await engine.restore();
+
+    // Not after the first poll two seconds later: the prompt to pick the photos again already carries the reason.
+    expect(engine.state).toMatchObject({ phase: 'paused', jobId: JOB, picked: 0, message: SIGNED_OUT });
+    expect(rememberedJob(storage)?.jobId).toBe(JOB);
   });
 
   it.each([

@@ -1,5 +1,6 @@
 import type { JobView } from '@aim/core/events';
 import type { UploadManifest } from '@aim/core/upload';
+import type { LogLevel } from '../bus.ts';
 
 /** From `Content-Range: bytes start-end/total` (end inclusive). */
 export interface ChunkRange {
@@ -22,6 +23,8 @@ export interface RegistryDeps {
    */
   jobView(jobId: number): Pick<JobView, 'status' | 'phase'> | undefined;
   log(line: string): void;
+  /** A line in the job's own log (the job page shows it), for what the owner would ask about: files given up on. */
+  jobLog(jobId: number, level: LogLevel, line: string): void;
 }
 
 /** An upload: its card's volume, the manifest, the files to send and its job (0 until `bind`). */

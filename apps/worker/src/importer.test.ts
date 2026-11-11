@@ -1725,7 +1725,6 @@ describe('an upload (R238–R255)', () => {
   let worker: TestWorker;
   let photos: string;
   let nas: string;
-  let first: JobRow;
 
   /** A picked photo: its bytes and their XXH128, as the browser hashes them. */
   interface Photo {
@@ -1806,6 +1805,7 @@ describe('an upload (R238–R255)', () => {
     const spy = vi.spyOn(worker.queue, 'updateView');
     const third = Math.ceil(a.bytes.length / 3);
     let patches: Array<Partial<JobView>> = [];
+    let first: JobRow;
     try {
       const { jobId, check } = await create([entry(0, 'IMG_0001.JPG', a), entry(1, 'DCIM/IMG_0002.JPG', b)]);
       expect(check.send).toEqual([0, 1]);
@@ -1839,18 +1839,28 @@ describe('an upload (R238–R255)', () => {
   });
 
   it('sends nothing for the same photos under new names and times, nor for a type it ignores (R253)', async () => {
+    // Its own earlier import (SW-B-13): no other case's job or copies are needed.
+    const e = await photo('e.jpg', { DateTimeOriginal: '2026:10:24 10:00:00' });
+    const g = await photo('g.jpg', { DateTimeOriginal: '2026:10:24 10:00:01' });
+    const earlier = await create([entry(0, 'Old/IMG_8001.JPG', e), entry(1, 'Old/IMG_8002.JPG', g)]);
+    await receivingStarts(earlier.jobId);
+    await send(earlier.jobId, 0, e);
+    await send(earlier.jobId, 1, g);
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: earlier.jobId, status: 'success', files_done: 2 });
+    const copies = (await tree(nas)).length;
+
     const later = MTIME + 86_400_000;
     const files = [
-      entry(0, 'Camera/IMG_9001.JPG', a, later),
-      entry(1, 'Camera/IMG_9002.JPG', b, later),
+      entry(0, 'Camera/IMG_9001.JPG', e, later),
+      entry(1, 'Camera/IMG_9002.JPG', g, later),
       { n: 2, relpath: 'Camera/notes.txt', size: 4, mtime: later, xxh128: '0'.repeat(32) },
     ];
     const { jobId, check } = await create(files);
     expect(check).toEqual({
       send: [],
       skipped: [
-        { n: 0, job_id: first.id },
-        { n: 1, job_id: first.id },
+        { n: 0, job_id: earlier.jobId },
+        { n: 1, job_id: earlier.jobId },
       ],
       ignored: [{ n: 2, reason: 'file_type' }],
       bytes_to_send: 0,
@@ -1859,11 +1869,11 @@ describe('an upload (R238–R255)', () => {
     const job = await worker.finishedJob(VOLUME);
     expect(job).toMatchObject({ id: jobId, status: 'success', files_done: 0, files_skipped: 2, files_ignored: 1 });
     expect(rowsOf(jobId)).toEqual([
-      { relpath: 'Camera/IMG_9001.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: first.id },
-      { relpath: 'Camera/IMG_9002.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: first.id },
+      { relpath: 'Camera/IMG_9001.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: earlier.jobId },
+      { relpath: 'Camera/IMG_9002.JPG', status: 'skipped', reason: 'already_imported', previous_job_id: earlier.jobId },
       { relpath: 'Camera/notes.txt', status: 'ignored', reason: 'file_type', previous_job_id: null },
     ]);
-    expect(await tree(nas)).toHaveLength(2);
+    expect(await tree(nas)).toHaveLength(copies);
   });
 
   it('goes on without a file the browser finished without, which is failed / not received', async () => {
@@ -2076,6 +2086,37 @@ describe('an upload (R238–R255)', () => {
       expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 2 });
       expect((await tree(root)).filter((p) => p.endsWith('.xmp'))).toEqual([]);
       expect(logOf(worker, jobId).some((line) => line.includes('IMG_0003.xmp') && line.includes('more than once'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  it('sends no sidecar for a clip path the pick holds twice when one of the twins was imported by an earlier job (D50, R882)', async () => {
+    const rawA = await photo('rawG.jpg', { DateTimeOriginal: '2026:11:02 09:00:00' });
+    const rawB = await photo('rawH.jpg', { DateTimeOriginal: '2026:11:02 09:00:01' });
+    const xmp = await text('G-IMG_0004.xmp', '<x:xmpmeta>edits of one of them</x:xmpmeta>');
+    const root = path.join(worker.configDir, 'nas-upload-imported-twin');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const earlier = await create([entry(0, 'IMG_0004.CR2', rawA, MTIME + 11_000_000)]);
+      await receivingStarts(earlier.jobId);
+      await send(earlier.jobId, 0, rawA);
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: earlier.jobId, status: 'success', files_done: 1 });
+
+      // The same path again: the first twin is the earlier job's file, the second is new, and the one .xmp could be either's.
+      const { jobId, check } = await create([
+        entry(0, 'IMG_0004.CR2', rawA, MTIME + 11_000_000),
+        entry(1, 'IMG_0004.CR2', rawB, MTIME + 11_100_000),
+        entry(2, 'IMG_0004.xmp', xmp, MTIME + 11_100_000),
+      ]);
+      expect(check.send).toEqual([1]);
+      expect(check.ignored).toEqual([{ n: 2, reason: 'same_path' }]);
+      await receivingStarts(jobId);
+      await send(jobId, 1, rawB);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1 });
+      expect((await tree(root)).filter((p) => p.endsWith('.xmp'))).toEqual([]);
+      expect(logOf(worker, jobId).some((line) => line.includes('IMG_0004.xmp') && line.includes('more than once'))).toBe(true);
     } finally {
       await restoreNas();
     }

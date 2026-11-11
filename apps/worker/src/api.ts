@@ -230,6 +230,8 @@ function chunkRoute(commands: WorkerCommands): FastifyPluginCallback {
       const range = parseContentRange(request.headers['content-range']);
       if (range === undefined) return reply.code(400).send({ error: RANGE_REQUIRED });
       if (range.end - range.start + 1 > MAX_CHUNK_BYTES) throw new TooLargeError(`A chunk carries at most ${MAX_CHUNK_BYTES} bytes`);
+      // No Content-Type and no body: Fastify runs no parser, so there is no stream to append (SW-B-13).
+      if (request.body === undefined) return reply.code(415).send({ error: 'Chunks must be sent as application/octet-stream' });
       return reply.send(await commands.uploadChunk(job, n, range, request.body));
     });
     done();

@@ -22,7 +22,7 @@ import type { TreeNode } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
-import type { ManifestFile, UploadOffsets } from '@aim/core/upload';
+import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
 import { declared } from '../test/helpers/entries.ts';
@@ -1108,8 +1108,12 @@ describe('upload commands (R238, R244, R248a)', () => {
     scanning: '3'.repeat(32),
     named: '4'.repeat(32),
     ignored: '5'.repeat(32),
+    concurrent: '6'.repeat(32),
+    rules: '7'.repeat(32),
   };
   let scratch: string;
+  /** A folder of this test's own: its destinations live here, so no test finds another's copies (SW-B-13). */
+  let roots: string;
   let worker: TestWorker;
   /** The `five` card's photos as a browser hashes them, and their bytes. */
   let files: ManifestFile[];
@@ -1148,23 +1152,29 @@ describe('upload commands (R238, R244, R248a)', () => {
     const hashes = await Promise.all(paths.map((p) => hashFile(p)));
     files = NAMES.map((name, n) => ({ n, relpath: `${DCIM}/${name}`, size: bytes[n]!.length, mtime: MTIME + n * 1000, xxh128: hashes[n]!.xxh128 }));
     total = files.reduce((sum, f) => sum + f.size, 0);
+  }, 60_000);
+
+  // A worker of its own for each test: no job, card, history or queue place carries over from another (SW-B-13).
+  beforeEach(async () => {
+    roots = await mkdtemp(path.join(scratch, 'run-'));
     worker = await startWorker({ sources: [], env: { AIM_AUTO_IMPORT: '0' } });
     configure(worker, {
       // One job at a time: an upload behind a receiving one stays queued.
       general: { auto_import: false, max_concurrent_jobs: 1 },
       exporters: [
-        { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(scratch, 'nas') } },
-        { id: 'usb', type: 'folder', name: 'USB', order: 1, enabled: true, config: { root: path.join(scratch, 'usb') } },
+        { id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(roots, 'nas') } },
+        { id: 'usb', type: 'folder', name: 'USB', order: 1, enabled: true, config: { root: path.join(roots, 'usb') } },
       ],
     });
   }, 60_000);
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    await worker?.stop();
+    await rm(roots, { recursive: true, force: true });
   });
 
   afterAll(async () => {
-    await worker?.stop();
     await rm(scratch, { recursive: true, force: true });
   });
 
@@ -1299,6 +1309,65 @@ describe('upload commands (R238, R244, R248a)', () => {
     expect(volumeOf(volumeId)).toMatchObject({ ignored: 1 });
   });
 
+  it('lets two creates for one card started together make one job, the other refused (review focus 3, SW-B-13)', async () => {
+    const volumeId = uploadVolumeId(BROWSERS.concurrent);
+    const [one, two] = await Promise.all([worker.post('/uploads', manifestOf(BROWSERS.concurrent)), worker.post('/uploads', manifestOf(BROWSERS.concurrent))]);
+
+    // Both pass the free-space wait before either registers: the registry's refusal decides, and takes nothing of the winner's back.
+    expect([one.status, two.status].toSorted((x, y) => x - y)).toEqual([202, 409]);
+    const refused = one.status === 409 ? one : two;
+    const created = one.status === 202 ? one : two;
+    expect(await refused.json()).toEqual({ error: 'An upload from this device is already running' });
+    const { job_id: jobId } = await json<{ job_id: number }>(created);
+    expect(jobsOfVolume(worker, volumeId).map((j) => j.id)).toEqual([jobId]);
+    expect(worker.uploads.entries().map((e) => e.jobId)).toEqual([jobId]);
+    expect(deviceIn(await stateOf(worker), volumeId)).toMatchObject({ state: 'importing', jobId });
+
+    await finishUpload(jobId);
+  });
+
+  describe("the card's own rules in the check (R248a)", () => {
+    const setRules = (browser: string, rules: unknown): void => {
+      worker.db
+        .insert(volumes)
+        .values({ id: uploadVolumeId(browser), label: nameOf(browser), model: 'Upload', fstype: 'upload', rules: JSON.stringify(rules) })
+        .run();
+    };
+
+    it("reads the card's extensions rule: a list that names no photo type sends nothing", async () => {
+      setRules(BROWSERS.rules, { extensions: 'png' });
+      const res = await worker.post('/uploads/check', manifestOf(BROWSERS.rules));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        send: [],
+        skipped: [],
+        ignored: files.map((f) => ({ n: f.n, reason: 'file_type' })),
+        bytes_to_send: 0,
+      });
+    });
+
+    it("reads the card's exporters rule: a file the card's own destinations have is skipped, one they lack is sent", async () => {
+      const volumeId = uploadVolumeId(BROWSERS.rules);
+      setRules(BROWSERS.rules, { exporters: ['nas'] });
+      // The first photo is imported to the NAS only.
+      const first = files[0]!;
+      const key = { volume_id: volumeId, relpath: first.relpath, size: first.size, mtime: first.mtime };
+      worker.db.insert(jobs).values({ id: 90, volume_id: volumeId, status: 'success' }).run();
+      worker.db.insert(jobFiles).values({ job_id: 90, relpath: key.relpath, size: key.size, mtime: key.mtime, checksum: first.xxh128, status: 'imported' }).run();
+      worker.db.insert(importedFiles).values({ ...key, job_id: 90 }).run();
+      worker.db.insert(importedFileExporters).values({ ...key, exporter_id: 'nas', job_id: 90 }).run();
+
+      const check = await json<UploadCheck>(worker.post('/uploads/check', manifestOf(BROWSERS.rules)));
+      expect(check.skipped).toEqual([{ n: 0, job_id: 90 }]);
+      expect(check.send).toEqual([1, 2, 3, 4]);
+
+      // Without the rule the card also owes the USB drive that photo, so it is sent again.
+      worker.db.update(volumes).set({ rules: null }).where(eq(volumes.id, volumeId)).run();
+      const plain = await json<UploadCheck>(worker.post('/uploads/check', manifestOf(BROWSERS.rules)));
+      expect(plain.send).toEqual([0, 1, 2, 3, 4]);
+    });
+  });
+
   it('takes the card and the registry entry back when the job cannot be queued', async () => {
     const volumeId = uploadVolumeId(BROWSERS.rollback);
     vi.spyOn(worker.queue, 'enqueue').mockRejectedValueOnce(new ConflictError('Worker is stopping'));
@@ -1361,7 +1430,7 @@ describe('upload commands (R238, R244, R248a)', () => {
     await vi.waitFor(async () => expect((await offsetsOf(jobId)).phase).toBe('receiving'), { timeout: 10_000, interval: 50 });
     const chunk = await worker.put(`/uploads/${jobId}/files/0`, bytes[0]!, range);
     expect(await chunk.json()).toEqual({ offset: files[0]!.size, done: true });
-    // The photo landed (imported, or already at the destination from an earlier test); four never came.
+    // The photo landed; four never came.
     expect(await finishUpload(jobId)).toMatchObject({ status: 'partial', files_failed: 4 });
   });
 });

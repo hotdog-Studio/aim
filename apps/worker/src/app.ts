@@ -352,6 +352,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       updateView: (id, patch) => queue.updateView(id, patch),
       jobView: (id) => queue.view(id),
       log,
+      jobLog: (id, level, line) => bus.log(id, level, line),
     });
     // The create command attaches each upload's card with this same source, the one polled.
     const uploadSource = new UploadSource(uploads);

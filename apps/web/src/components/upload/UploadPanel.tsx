@@ -151,7 +151,10 @@ function CardChooser({
   // The listed card the engine names; a new card while this browser's own is listed becomes that one.
   const target = listed ?? (card.isNew ? own : undefined);
   const stale = target !== undefined && (card.isNew || card.name !== target.label);
+  // A card the engine uploads as that the list does not hold (deleted since, or not listed yet) is shown as itself, never as another (SW-B-12).
+  const unlisted = !card.isNew && listed === undefined;
   const value = listed === undefined || card.isNew ? (own?.id ?? NEW_DEVICE) : card.id;
+  const shown = unlisted ? card.id : value;
 
   // `target` is rebuilt every render: its id and label are what the effect depends on. Never while a job
   // runs, nor while an ended upload is still shown: a re-check then would replace its done or failed state.
@@ -172,7 +175,8 @@ function CardChooser({
   return (
     <label className="flex flex-wrap items-center gap-2">
       <span className={MUTED}>Upload as</span>
-      <select value={value} onChange={choose} disabled={disabled}>
+      <select value={shown} onChange={choose} disabled={disabled}>
+        {unlisted && <option value={card.id}>{`${card.name} (this device)`}</option>}
         {options.map((o) => (
           <option key={o.id} value={o.id}>
             {o.own ? `${o.label} (this device)` : o.label}

@@ -31,6 +31,7 @@ beforeEach(async () => {
     updateView: () => {},
     jobView: () => ({ status: 'running', phase: 'receiving' }),
     log: () => {},
+    jobLog: () => {},
   });
 });
 
@@ -273,7 +274,7 @@ describe('placeBesideClip (D15, R876)', () => {
     expect(await readFile(arrived, 'utf8')).toBe('edits');
   });
 
-  it('takes back what a copy that failed half-way left, but never a file it did not make', async () => {
+  it('takes back what a copy that failed half-way left', async () => {
     const clip = await clipAt(0, 'Trip/IMG_12.CR2');
     const arrived = await put(work('1', 'Trip', 'IMG_12.xmp'), 'edits');
 
@@ -293,6 +294,25 @@ describe('placeBesideClip (D15, R876)', () => {
     ).rejects.toThrow('ENOSPC');
 
     expect(existsSync(work('0', 'Trip', 'IMG_12.xmp'))).toBe(false);
+    expect(await readFile(arrived, 'utf8')).toBe('edits');
+  });
+
+  it('never removes a name that was taken, whatever error the copy fails with (R876)', async () => {
+    const clip = await clipAt(0, 'Trip/IMG_13.CR2');
+    const taken = await put(work('0', 'Trip', 'IMG_13.xmp'), 'the one already there');
+    const arrived = await put(work('1', 'Trip', 'IMG_13.xmp'), 'edits');
+
+    // A file system without hard links answers the link with EPERM, and a copy onto a name that is there with something other than EEXIST.
+    await expect(
+      placeBesideClip(
+        arrived,
+        clip,
+        'Trip/IMG_13.xmp',
+        fsWith({ link: refusing('EPERM'), copyFile: refusing('EBUSY') }),
+      ),
+    ).rejects.toThrow();
+
+    expect(await readFile(taken, 'utf8')).toBe('the one already there');
     expect(await readFile(arrived, 'utf8')).toBe('edits');
   });
 

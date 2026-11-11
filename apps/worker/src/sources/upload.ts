@@ -60,20 +60,37 @@ const NO_LINKS = new Set(['EPERM', 'ENOTSUP', 'EXDEV', 'ENOSYS']);
 
 const codeOf = (e: unknown): string | undefined => (e as NodeJS.ErrnoException | undefined)?.code;
 
+/** Whether something is at `dest` now: free (nothing), taken, or unknown (the file system would not say). */
+async function nameState(fs: PlaceFs, dest: string): Promise<'free' | 'taken' | 'unknown'> {
+  try {
+    await fs.stat(dest);
+    return 'taken';
+  } catch (e) {
+    return codeOf(e) === 'ENOENT' ? 'free' : 'unknown';
+  }
+}
+
 const taken = (dest: string, cause: unknown): Error => new Error(`${path.basename(dest)} is already beside the file`, { cause });
 
 /**
  * The copy of `from` at `dest` when the file system has no hard links: exclusive, as large as the original, with its times.
  * What AIM made at `dest` and cannot vouch for (a failed or short copy, a size that cannot be read) is removed again, the
  * original left alone. A copy that is whole but whose times could not be set is in place: the answer says so.
+ * Only a `dest` this call created is ever removed: a name that is there before the copy is refused as taken, and one whose
+ * state cannot be read is not removed after a failed copy either (`created`, Task 165's re-review).
  */
 async function copyBeside(fs: PlaceFs, from: string, dest: string): Promise<string | undefined> {
   const undo = (): Promise<void> => fs.rm(dest).catch(() => undefined);
+  const before = await nameState(fs, dest);
+  if (before === 'taken') throw taken(dest, undefined);
+  // Free: a failed copy may have left a partial file of ours. Unknown: it may be another's, so it stays. A copy that returned
+  // (exclusive) made the file, so the checks below may remove it.
+  const created = before === 'free';
   try {
     await fs.copyFile(from, dest, constants.COPYFILE_EXCL);
   } catch (e) {
     if (codeOf(e) === 'EEXIST') throw taken(dest, e); // not ours: left alone
-    await undo();
+    if (created) await undo();
     throw e;
   }
   let sizes: [{ size: number; atime: Date; mtime: Date }, { size: number }];

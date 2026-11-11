@@ -641,6 +641,25 @@ describe('<UploadPanel>', () => {
     cy.contains(KEEP_OPEN).should('be.visible');
   });
 
+  it('shows the card the engine uploads as when the list does not hold it, not this browser’s other card or New device… (SW-B-12)', () => {
+    // The remembered card is missing from the list (deleted on Cards, or never listed): the engine still sends as it.
+    localStorage.setItem(KEY, JSON.stringify({ id: OWN, cardId: KITCHEN }));
+    const engine = new UploadEngine({ fetch: stubAim().fetch });
+    mountPanel(engine, [{ id: `upload-${PIXEL}`, label: 'Pixel · Chrome' }]);
+
+    cy.contains('label', 'Upload as').find('select').should('have.value', KITCHEN);
+    cy.contains('label', 'Upload as')
+      .find('option')
+      .should(($options) => {
+        expect($options.toArray().map((o) => o.textContent)).to.deep.equal([`${deviceLabel(navigator.userAgent)} (this device)`, 'Pixel · Chrome', 'New device…']);
+      });
+    cy.wrap(engine).its('state.card').should('include', { id: KITCHEN, isNew: false });
+    // Choosing another card is still a choice.
+    cy.contains('label', 'Upload as').find('select').select('Pixel · Chrome');
+    cy.wrap(engine).its('state.card').should('deep.equal', { id: PIXEL, name: 'Pixel · Chrome', isNew: false });
+    cy.contains(KEEP_OPEN).should('be.visible');
+  });
+
   it('leaves an ended upload as it is when the card it made shows up in the list afterwards', () => {
     const aim = stubAim({ chunk: () => reply(200, { offset: 4, done: true }) });
     const engine = new UploadEngine({ fetch: aim.fetch });

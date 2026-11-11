@@ -24,14 +24,13 @@ export interface AmbiguousSidecars {
  * where dropping it from the list would import the clip without its audio.
  */
 export function unpairAmbiguous(files: readonly ScannedFile[]): AmbiguousSidecars {
-  const pending = new Map<string, number>();
-  for (const f of files) {
-    if (f.classification.status === 'pending') pending.set(f.relpath, (pending.get(f.relpath) ?? 0) + 1);
-  }
+  // Every picked file of a path counts, an already imported one too (R882): the pending twin would take its sidecar.
+  const picked = new Map<string, number>();
+  for (const f of files) picked.set(f.relpath, (picked.get(f.relpath) ?? 0) + 1);
   const twice = new Set<string>();
   for (const f of files) {
     const once = new Set<string>();
-    const twin = (pending.get(f.relpath) ?? 0) > 1;
+    const twin = (picked.get(f.relpath) ?? 0) > 1;
     for (const relpath of f.sidecars) {
       if (twin || once.has(relpath)) twice.add(relpath);
       once.add(relpath);

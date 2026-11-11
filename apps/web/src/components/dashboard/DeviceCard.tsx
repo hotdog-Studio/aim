@@ -51,6 +51,9 @@ const UPLOAD_KIND = 'upload';
 /** How often a waiting upload's countdown reads the clock again; no event arrives while the browser is quiet. */
 const COUNTDOWN_TICK_MS = 15_000;
 
+/** The focus is on nothing: on the page's body, where it falls when the focused control is removed. */
+const focusLost = (): boolean => document.activeElement === null || document.activeElement === document.body;
+
 function badgeOf(device: DeviceView, waitingForBrowser: boolean): BadgeLook {
   if (device.state === 'error') return { text: device.message || 'Error', tone: 'fail' };
   if (waitingForBrowser) return WAITING_FOR_BROWSER;
@@ -102,14 +105,14 @@ function PausedLine({ job, givesUpAt }: Readonly<{ job: JobView; givesUpAt: stri
  * The thin bar (named after the card), `copying · 118/340 · 84 MB/s · ETA 51 s` (or a quiet
  * upload's paused line), the current file and one line per exporter.
  */
-function Progress({ job, name }: Readonly<{ job: JobView; name: string }>): ReactElement {
+function Progress({ job, name, quiet }: Readonly<{ job: JobView; name: string; quiet: NonNullable<JobView['waiting']> | undefined }>): ReactElement {
   // Bytes move the bar smoothly through large files; before the scan knows them, files do.
   const [value, max] = job.bytes_total > 0 ? [job.bytes_done, job.bytes_total] : [job.files_done, job.files_total];
   return (
     <div className="mt-1 space-y-0.5">
       <ProgressBar value={value} max={max} label={`Import of ${name}`} />
-      {job.waiting ? (
-        <PausedLine job={job} givesUpAt={job.waiting.gives_up_at} />
+      {quiet ? (
+        <PausedLine job={job} givesUpAt={quiet.gives_up_at} />
       ) : (
         <p className="font-mono">
           {`${job.phase} · ${job.files_done}/${job.files_total} · ${formatRate(job.rate_bps)} · ETA ${formatEta(job.eta_s)}`}
@@ -160,6 +163,8 @@ export function DeviceCard({
   const noButton = useRef<HTMLButtonElement>(null);
   /** The prompt was open: once it closes, Cancel takes the focus back. */
   const wasConfirming = useRef(false);
+  /** "Go on without the rest" was pressed and has not failed: when it goes, Cancel takes the focus. */
+  const pressedFinish = useRef(false);
 
   useEffect(() => {
     if (confirmCancel) {
@@ -177,6 +182,7 @@ export function DeviceCard({
     try {
       await command();
     } catch (err) {
+      if (action === 'finish') pressedFinish.current = false;
       setError(err instanceof ApiError ? err.message : 'Cannot reach AIM. Try again.');
     } finally {
       setBusy(undefined);
@@ -189,7 +195,17 @@ export function DeviceCard({
   // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
   // or done) would race that, and its rules are set on Cards like any card's.
   const upload = device.sourceKind === UPLOAD_KIND;
-  const waitingForBrowser = importing && job?.waiting !== undefined;
+  // The one reading of "waiting" for an upload's quiet browser, as the badge, the line and the button all use it.
+  const quiet = importing ? job?.waiting : undefined;
+  const waitingForBrowser = quiet !== undefined;
+  const canFinish = waitingForBrowser && onFinishUpload !== undefined && !confirmCancel;
+  const couldFinish = useRef(false);
+  // "Go on without the rest" was pressed and the job went on: the button goes, and the focus it held would fall to the page.
+  useEffect(() => {
+    if (couldFinish.current && !canFinish && pressedFinish.current && focusLost()) cancelButton.current?.focus();
+    if (!canFinish) pressedFinish.current = false;
+    couldFinish.current = canFinish;
+  }, [canFinish]);
   const badge = badgeOf(device, waitingForBrowser);
   const name = device.nickname ?? device.label ?? device.id;
   const model = modelOf(device);
@@ -233,8 +249,11 @@ export function DeviceCard({
               Ignore
             </Button>
           )}
-          {waitingForBrowser && onFinishUpload && !confirmCancel && (
-            <Button size="sm" loading={busy === 'finish'} onClick={() => void run('finish', onFinishUpload)}>
+          {canFinish && onFinishUpload && (
+            <Button size="sm" loading={busy === 'finish'} onClick={() => {
+                pressedFinish.current = true;
+                void run('finish', onFinishUpload);
+              }}>
               Go on without the rest
             </Button>
           )}
@@ -271,7 +290,7 @@ export function DeviceCard({
           )}
         </div>
       </div>
-      {importing && job && <Progress job={job} name={name} />}
+      {importing && job && <Progress job={job} name={name} quiet={quiet} />}
       {!importing && device.newFiles !== undefined && (
         <p>{`${device.newFiles} new ${device.newFiles === 1 ? 'file' : 'files'}`}</p>
       )}

@@ -444,6 +444,7 @@ export class UploadEngine {
     if (job === undefined) return;
     const run = this.run;
     let offsets: UploadOffsets | undefined;
+    let signedOutAlready = false;
     try {
       offsets = await this.transport.offsets(job.jobId);
     } catch (err) {
@@ -451,14 +452,15 @@ export class UploadEngine {
         forgetJob(this.storage);
         return;
       }
-      // No answer for now: the job may still wait; resuming asks again.
+      // No answer for now: the job may still wait; resuming asks again. A 401 or 403 says why at once.
+      signedOutAlready = signedOut(err);
     }
     if (run !== this.run) return; // a pick or Cancel came first
     if (offsets !== undefined && !waiting(offsets) && !receiving(offsets)) {
       forgetJob(this.storage);
       return;
     }
-    this.patch(pausedAfterReload(job, offsets));
+    this.patch({ ...pausedAfterReload(job, offsets), ...(signedOutAlready ? { message: SIGNED_OUT } : {}) });
   }
 
   /**

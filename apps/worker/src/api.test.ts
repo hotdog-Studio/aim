@@ -739,6 +739,19 @@ describe('upload routes', () => {
     expect(await res.json()).toEqual({ error: expect.stringContaining('Unsupported Media Type') });
   });
 
+  it('answers a chunk with no Content-Type and no body with 415, not a 500 (SW-B-13)', async () => {
+    worker = await startWorker();
+    const append = vi.spyOn(worker.uploads, 'appendChunk').mockResolvedValue({ offset: 2, done: true });
+    // Fastify runs no body parser when there is neither a type nor a body; the handler must not take the missing stream for one.
+    const res = await fetch(`${worker.url}/uploads/1/files/0`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${worker.token}`, 'Content-Range': 'bytes 0-1/2' },
+    });
+    expect(res.status).toBe(415);
+    expect(await res.json()).toEqual({ error: 'Chunks must be sent as application/octet-stream' });
+    expect(append).not.toHaveBeenCalled();
+  });
+
   it('POST /uploads/check reads a manifest over the 1 MiB default body limit', async () => {
     worker = await startWorker();
     const files = Array.from({ length: 8000 }, (_, n) => ({

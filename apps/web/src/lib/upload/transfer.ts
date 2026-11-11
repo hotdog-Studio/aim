@@ -51,6 +51,16 @@ export async function finishWithRetry(
   return live() ? { refusal } : undefined;
 }
 
+/** Whether the chunk's bytes can still be read (a `File` removed or locked after the pick cannot). */
+async function readable(bytes: Blob): Promise<boolean> {
+  try {
+    await bytes.arrayBuffer();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The refusal of a call, or undefined once it is answered. */
 async function refusalOf(call: Promise<unknown>): Promise<unknown> {
   try {
@@ -96,8 +106,8 @@ export class Transfer {
   /** n → the 409s (not `queued`) its chunks have met in a row. */
   private readonly conflicts = new Map<number, number>();
   private readonly controller = new AbortController();
-  /** Lost answers and 5xx since the last accepted chunk: the next resync waits RETRY_MS[failures] (the last one from then on). */
-  private failures = 0;
+  /** n → the lost answers and 5xx its chunks have met since one was last accepted: its next resync waits RETRY_MS[count] (the last one from then on). Another file's chunk landing does not start it over. */
+  private readonly failures = new Map<number, number>();
   private queue: number[] = [];
   /** Σ offsets. */
   private sent = 0;
@@ -223,7 +233,7 @@ export class Transfer {
     try {
       answer = await this.host.transport.chunk(this.jobId, n, chunk, this.controller.signal);
     } catch (err) {
-      await this.chunkRefused(n, start, err);
+      await this.chunkRefused(n, start, err, chunk.bytes);
       return;
     }
     await this.chunkAccepted(n, answer);
@@ -234,7 +244,7 @@ export class Transfer {
     if (!this.live()) return;
     this.refused.delete(n);
     this.conflicts.delete(n);
-    this.failures = 0;
+    this.failures.delete(n);
     if (answer.mismatch === true && this.resent.has(n)) {
       this.skip(n);
       return;
@@ -248,14 +258,15 @@ export class Transfer {
   /**
    * A 416 resyncs to its offset at once; a lost answer or a 5xx waits and asks for the offsets first;
    * a 409 `queued` polls until the job receives again; any other 409 asks for the file's row (R260);
-   * a 401 or 403 pauses signed out; a 404 or anything else fails.
+   * a 401 or 403 pauses signed out; a 404 or anything else fails. A chunk that got no answer at all for a file whose
+   * bytes can no longer be read (removed, locked or changed after the pick) is no lost connection: the file is skipped.
    */
-  private async chunkRefused(n: number, start: number, err: unknown): Promise<void> {
+  private async chunkRefused(n: number, start: number, err: unknown, bytes: Blob): Promise<void> {
     if (!this.live()) return;
     const offset = refusedOffset(err);
     const conflict = conflictOf(err);
     if (offset !== undefined) await this.resyncFile(n, start, offset);
-    else if (isTransient(err)) await this.afterTransient(n);
+    else if (isTransient(err)) await this.afterLoss(n, err, bytes);
     else if (isQueued(err)) await this.afterResync(n, () => this.receivingOffsets(0));
     else if (conflict !== undefined) await this.conflicted(n, conflict);
     else this.stop(err);
@@ -348,8 +359,8 @@ export class Transfer {
    */
   private async afterTransient(n: number): Promise<void> {
     await this.afterResync(n, () => {
-      const attempt = this.failures;
-      this.failures += 1;
+      const attempt = this.failures.get(n) ?? 0;
+      this.failures.set(n, attempt + 1);
       return this.reconnect(attempt);
     });
   }
@@ -360,6 +371,12 @@ export class Transfer {
     if (offsets === undefined || !this.live()) return false; // R266: a 401 or Cancel may land after the answer
     this.receive(offsets);
     return true;
+  }
+
+  /** A lost answer: the file's bytes that can no longer be read are given up on like a failed row; any other loss is waited out. */
+  private async afterLoss(n: number, err: unknown, bytes: Blob): Promise<void> {
+    if (!(err instanceof ApiError) && !(await readable(bytes))) this.skip(n);
+    else await this.afterTransient(n);
   }
 
   private skip(n: number): void {

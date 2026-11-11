@@ -8,6 +8,7 @@ import { MAX_CHUNK_BYTES } from '@aim/core/upload';
 import type { ManifestFile, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import { ChunkRangeError, ConflictError, NotFoundError, TooLargeError, messageOf } from '../errors.ts';
 import { hashFile } from '../hash.ts';
+import { NotReceivingError } from './errors.ts';
 import { Outbox } from './outbox.ts';
 import { Patience } from './patience.ts';
 import type { ChunkAnswer, ChunkListener, ChunkRange, Received, RegistryDeps, UploadEntry } from './types.ts';
@@ -16,8 +17,6 @@ import type { ChunkAnswer, ChunkListener, ChunkRange, Received, RegistryDeps, Up
 export const NOT_RECEIVED = 'not received';
 /** Why a file whose bytes twice did not hash to the manifest fails (review focus 2). */
 export const CHECKSUM_MISMATCH = 'checksum mismatch';
-/** What a chunk for an upload that is not taking chunks (still queued, or past its receive) answers: 409. */
-export const NOT_RECEIVING = 'Upload is not receiving';
 /** A file is sent once more after a mismatch; the second mismatch fails it. */
 const MISMATCHES_ALLOWED = 2;
 
@@ -203,7 +202,7 @@ export class Upload {
 
   private assertReceiving(): void {
     if (this.stage === 'dropped') throw new NotFoundError(`The upload of job ${this.jobId} has ended`);
-    if (this.stage !== 'receiving') throw new ConflictError(NOT_RECEIVING);
+    if (this.stage !== 'receiving') throw new NotReceivingError();
   }
 
   /** The file a chunk is for, now marked busy, once the chunk may be appended to it. */
@@ -275,6 +274,7 @@ export class Upload {
   private giveUp(): void {
     const minutes = Math.round(this.deps.resumeWindowMs() / 60_000);
     this.deps.log(`Upload of job ${this.jobId}: no chunk for ${minutes} min; going on without the files not received`);
+    this.deps.jobLog(this.jobId, 'warn', `No chunk for ${minutes} min; going on without the files not received`);
     this.giveUpRest();
   }
 

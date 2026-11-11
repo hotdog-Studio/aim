@@ -37,11 +37,10 @@ import type { SettingsStore } from './settings-store.ts';
 import { READ_ONLY_MESSAGE, checksWritable } from './sources/after-import.ts';
 import type { UploadSource } from './sources/upload.ts';
 import { clearThumbs } from './thumbs.ts';
-import { UploadQueuedError, beforeReceiving } from './uploads/errors.ts';
+import { NotReceivingError, UploadQueuedError, beforeReceiving } from './uploads/errors.ts';
 import { classifyManifest } from './uploads/manifest.ts';
 import type { UploadRegistry } from './uploads/registry.ts';
 import type { ChunkAnswer, ChunkRange } from './uploads/types.ts';
-import { NOT_RECEIVING } from './uploads/upload.ts';
 
 /**
  * Everything the API can ask the worker to do. Bodies arrive as the client sent them and each
@@ -494,7 +493,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         return await uploads.appendChunk(jobId, n, range, body);
       } catch (e) {
         // Not receiving yet (queued, mounting or scanning): the browser keeps polling (409 `queued`, R263).
-        const queued = e instanceof ConflictError && e.message === NOT_RECEIVING && beforeReceiving(queue.view(jobId));
+        const queued = e instanceof NotReceivingError && beforeReceiving(queue.view(jobId));
         throw queued ? new UploadQueuedError() : e;
       }
     },

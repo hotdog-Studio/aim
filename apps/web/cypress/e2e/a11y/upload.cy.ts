@@ -114,6 +114,9 @@ describe('accessibility: upload panel', () => {
     cy.get('@row').contains('p', /^receiving · 0\/5 · /).should('be.visible');
     cy.get('@row').find('progress').should('be.visible');
     cy.contains('a', /^Uploading · 0\/5 · /).should('be.visible');
+    // The panel itself is receiving too, not still queued (the status line reads the same for both): its own progress line shows.
+    cy.get('@panel').contains('p', /^Uploading · 0\/5 · /).should('be.visible');
+    cy.get('@panel').contains('Queued behind other imports').should('not.exist');
     checkEveryLook();
     tabThroughBothSizes({ atLeast: 16 }).should((stops) => {
       expect(stops.filter((name) => name === 'Cancel'), 'the panel\'s Cancel and the row\'s').to.have.length(2);

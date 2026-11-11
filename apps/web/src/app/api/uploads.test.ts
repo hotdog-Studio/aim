@@ -301,6 +301,20 @@ describe('PUT /api/uploads/{job}/files/{n}', () => {
     expect(s.calls).toEqual([]);
   });
 
+  it.each([
+    { length: '5', why: 'one byte short of the range' },
+    { length: '7', why: 'one byte past the range' },
+    { length: '0', why: 'empty' },
+  ])('answers 400 when Content-Length is $why (SW-B-11 b) and never calls the worker', async ({ length }) => {
+    const s = await startStub({});
+    const req = chunkRequest('abcdef', { 'content-range': RANGE, 'content-length': length });
+    const res = await run(chunkRoute.PUT, req, { job: '7', n: '0' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'Content-Length must equal the size of the Content-Range' });
+    expect(req.bodyUsed).toBe(false);
+    expect(s.calls).toEqual([]);
+  });
+
   it.each(['text/plain', 'application/json', 'multipart/form-data; boundary=x'])(
     'answers 415 for a %s chunk and never calls the worker (R256)',
     async (type) => {

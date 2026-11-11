@@ -8,6 +8,14 @@ import { ignore } from './util.ts';
 
 export const SIGNED_OUT = 'Signed out. Log in again to continue.';
 
+/** A chunk that gets no answer within `chunkTimeoutMs` is abandoned and asked about again (a connection that went quiet never fails by itself). */
+export const CHUNK_BASE_TIMEOUT_MS = 30_000;
+/** The slowest rate a chunk is waited for: 32 KiB/s, so an 8 MiB chunk gets about five minutes. */
+export const MIN_CHUNK_BYTES_PER_S = 32 * 1024;
+
+/** How long a chunk of `bytes` may go unanswered: a base wait, plus the time its bytes need at `MIN_CHUNK_BYTES_PER_S`. */
+export const chunkTimeoutMs = (bytes: number): number => CHUNK_BASE_TIMEOUT_MS + (bytes * 1000) / MIN_CHUNK_BYTES_PER_S;
+
 /** What the check and the create are sent: the card, any exporter override, and the manifest. */
 export interface ManifestBody {
   card: { id: string; name: string };
@@ -97,9 +105,22 @@ export class UploadTransport {
     return this.call(`/api/uploads/${jobId}`, { method: 'GET' });
   }
 
-  /** PUT /api/uploads/{job}/files/{n}: one chunk of file n, aborted by `signal`. */
-  chunk(jobId: number, n: number, chunk: Chunk, signal: AbortSignal): Promise<ChunkAnswer> {
-    return this.call(`/api/uploads/${jobId}/files/${n}`, { method: 'PUT', chunk, signal });
+  /**
+   * PUT /api/uploads/{job}/files/{n}: one chunk of file n, aborted by `signal`, or by a `TimeoutError` when no
+   * answer comes within `chunkTimeoutMs` of its size (the caller sees a lost answer and asks for the offsets).
+   */
+  async chunk(jobId: number, n: number, chunk: Chunk, signal: AbortSignal): Promise<ChunkAnswer> {
+    const own = new AbortController();
+    const stop = (): void => own.abort(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(() => own.abort(new DOMException('The chunk got no answer in time.', 'TimeoutError')), chunkTimeoutMs(chunk.bytes.size));
+    try {
+      return await this.call(`/api/uploads/${jobId}/files/${n}`, { method: 'PUT', chunk, signal: own.signal });
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+    }
   }
 
   /** POST /api/uploads/{job}/finish: the browser has sent all it can. */

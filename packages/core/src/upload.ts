@@ -15,20 +15,21 @@ export const BrowserIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 /** XXH128 as `job_files.checksum` stores it: 32 lower-case hex. */
 export const Xxh128Schema = z.string().regex(/^[0-9a-f]{32}$/);
 
-/** GC path safety: no segment longer than this. */
-const MAX_SEGMENT_CHARS = 200;
+/** GC path safety: no segment longer than this many UTF-8 bytes (a filesystem counts bytes, not UTF-16 units: SW-B-11 a). */
+const MAX_SEGMENT_BYTES = 240;
+const encoder = new TextEncoder();
 const DRIVE_LETTER = /^[A-Za-z]:/;
 const CONTROL_CHARACTER = /\p{Cc}/u;
 
 /**
  * The relpath as the manifest may carry it: forward slashes, no empty, `.` or `..` segment, no
- * leading `/`, no `\`, no drive letter (`C:`), no control character, each segment ≤ 200 chars (GC
+ * leading `/`, no `\`, no drive letter (`C:`), no control character, each segment ≤ 240 UTF-8 bytes (GC
  * path safety); undefined when it is unsafe.
  */
 export function safeRelpath(relpath: string): string | undefined {
   if (relpath.includes('\\') || DRIVE_LETTER.test(relpath) || CONTROL_CHARACTER.test(relpath)) return undefined;
   // A leading or trailing `/` leaves an empty segment, so it is refused here too.
-  const safe = relpath.split('/').every((s) => s !== '' && s !== '.' && s !== '..' && s.length <= MAX_SEGMENT_CHARS);
+  const safe = relpath.split('/').every((s) => s !== '' && s !== '.' && s !== '..' && encoder.encode(s).length <= MAX_SEGMENT_BYTES);
   return safe ? relpath : undefined;
 }
 

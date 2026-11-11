@@ -22,6 +22,7 @@ let dir: string;
 let clock: number;
 let patches: Array<[number, Partial<JobView>]>;
 let logs: string[];
+let jobLogs: Array<[number, string, string]>;
 let registries: UploadRegistry[];
 let hashed = 0;
 
@@ -30,6 +31,7 @@ beforeEach(async () => {
   clock = Date.parse('2026-11-05T10:00:00Z');
   patches = [];
   logs = [];
+  jobLogs = [];
   registries = [];
 });
 
@@ -51,6 +53,7 @@ function make(windowMs = WINDOW_MS, jobView: RegistryDeps['jobView'] = () => REC
     updateView: (id, patch) => patches.push([id, patch]),
     jobView,
     log: (line) => logs.push(line),
+    jobLog: (id, level, line) => jobLogs.push([id, level, line]),
   });
   registries.push(registry);
   return registry;
@@ -318,6 +321,8 @@ describe('UploadRegistry', () => {
       { n: 1, relpath: 'IMG_0002.JPG', error: 'not received' },
     ]);
     expect(patches.at(-1)).toEqual([JOB, { waiting: undefined }]);
+    // The job page explains the files left out, not the worker's log alone (SW-B-12).
+    expect(jobLogs).toEqual([[JOB, 'warn', 'No chunk for 3 min; going on without the files not received']]);
     await expect(registry.appendChunk(JOB, 1, range(0, 4, 5), body('world'))).rejects.toThrow('Upload is not receiving');
   });
 
@@ -452,9 +457,9 @@ describe('UploadRegistry', () => {
 });
 
 describe.runIf(process.platform === 'linux')('UploadRegistry on Linux', () => {
-  it('marks a file whose name is too long for the filesystem as that error (ENAMETOOLONG)', async () => {
-    // 200 characters, as the manifest allows, but 400 bytes in UTF-8: over ext4's 255.
-    const relpath = `${'é'.repeat(196)}.JPG`;
+  it('marks a file whose path is too long for the filesystem as that error (ENAMETOOLONG)', async () => {
+    // SW-B-11 (a): no segment can pass 255 bytes now (the cap is 240 bytes), so it is the whole path: 18 × 231 > PATH_MAX (4096).
+    const relpath = `${Array.from({ length: 18 }, () => 'a'.repeat(230)).join('/')}/x.JPG`;
     const { registry, results } = await receiving([{ relpath, bytes: 'hello' }]);
 
     expect(await registry.appendChunk(JOB, 0, range(0, 4, 5), body('hello'))).toEqual({ offset: 5, done: true });

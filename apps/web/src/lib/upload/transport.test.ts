@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../api.ts';
-import { UploadTransport, messageOf } from './transport.ts';
+import { MIN_CHUNK_BYTES_PER_S, UploadTransport, chunkTimeoutMs, messageOf } from './transport.ts';
 
 const answering = (res: Response): UploadTransport => new UploadTransport(() => Promise.resolve(res));
 
@@ -21,5 +21,61 @@ describe('UploadTransport refusals', () => {
     const err = await answering(new Response('<html></html>', { status: 504 })).cancel(1).catch((e: unknown) => e);
     expect(err).toMatchObject({ status: 504, message: 'AIM answered 504' });
     expect(messageOf(err)).toBe('AIM answered 504');
+  });
+});
+
+describe('UploadTransport chunk timeout (SW-B-12)', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const chunk = { bytes: new Blob(['abcdef']), range: 'bytes 0-5/6' };
+  /** A fetch whose answer never comes until the request is aborted, as a connection that went quiet. */
+  const silent = (seen: { signal?: AbortSignal | null } = {}): typeof fetch => (_input, init) => {
+    seen.signal = init?.signal;
+    return new Promise((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    });
+  };
+
+  it('allows a base wait plus the time the bytes need at the slowest rate worth waiting for', () => {
+    expect(chunkTimeoutMs(0)).toBe(30_000);
+    expect(chunkTimeoutMs(8 * 1024 * 1024)).toBe(30_000 + (8 * 1024 * 1024 * 1000) / MIN_CHUNK_BYTES_PER_S);
+  });
+
+  it('abandons a chunk that gets no answer in time, with an error that is no ApiError', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const transport = new UploadTransport(silent());
+    const outcome = transport.chunk(1, 0, chunk, new AbortController().signal).catch((e: unknown) => e);
+
+    await vi.advanceTimersByTimeAsync(chunkTimeoutMs(6) - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const err = await outcome;
+    expect(err).toBeInstanceOf(DOMException);
+    expect(err).toMatchObject({ name: 'TimeoutError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('still stops at once when the caller aborts, and clears its timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const caller = new AbortController();
+    const transport = new UploadTransport(silent());
+    const outcome = transport.chunk(1, 0, chunk, caller.signal).catch((e: unknown) => e);
+
+    caller.abort(new DOMException('The operation was aborted.', 'AbortError'));
+
+    expect(await outcome).toMatchObject({ name: 'AbortError' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears its timer when the chunk is answered', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const answer = new Response(JSON.stringify({ offset: 6, done: true }), { status: 200 });
+    const transport = new UploadTransport(() => Promise.resolve(answer));
+
+    expect(await transport.chunk(1, 0, chunk, new AbortController().signal)).toEqual({ offset: 6, done: true });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

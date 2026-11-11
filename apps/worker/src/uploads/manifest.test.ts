@@ -149,6 +149,23 @@ describe('classifyManifest', () => {
     });
   });
 
+  it('does not send the sidecar of a clip path the pick holds twice when one of the twins is already imported (D50, R882)', () => {
+    const at = 1_800_000_000_000;
+    const picked: ManifestFile[] = [
+      // The card's imported IMG_0001.JPG (the beforeEach row: 5 bytes, mtime 1.7e12), picked again with its own bytes.
+      { n: 0, relpath: 'IMG_0001.JPG', size: 5, mtime: 1_700_000_000_000, xxh128: H },
+      { n: 1, relpath: 'IMG_0001.JPG', size: 9, mtime: at, xxh128: 'a4'.repeat(16) },
+      { n: 2, relpath: 'IMG_0001.xmp', size: 4, mtime: at, xxh128: 'b4'.repeat(16) },
+    ];
+    // The pending twin would take the one .xmp, which may belong to the imported one.
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({
+      send: [1],
+      skipped: [{ n: 0, job_id: 7 }],
+      ignored: [{ n: 2, reason: 'same_path' }],
+      bytes_to_send: 9,
+    });
+  });
+
   it('sends the known hash too when an exporter in play has no record of it, and writes no row', () => {
     const check = classifyManifest(db, VOLUME, MANIFEST, extensions, ['nas', 'immich']);
     expect(check.send).toEqual([0, 3]);
@@ -183,6 +200,15 @@ describe('unpairAmbiguous', () => {
     const second = clip([]);
     expect(unpairAmbiguous([owner, second])).toEqual({ paths: ['CONTENTS/AUDIO/0001AB00.MXF'], essential: ['CONTENTS/AUDIO/0001AB00.MXF'] });
     expect([owner.sidecars, second.sidecars]).toEqual([['CONTENTS/AUDIO/0001AB00.MXF'], ['CONTENTS/AUDIO/0001AB00.MXF']]);
+  });
+
+  it('counts every picked file of a clip path, an already imported one too (R882)', () => {
+    const pending = clip(['Trip/IMG_1.xmp']);
+    const imported = clip([]);
+    pending.relpath = imported.relpath = 'Trip/IMG_1.CR2';
+    imported.classification = { status: 'skipped', reason: 'already_imported', previousJobId: 3 } as ScannedFile['classification'];
+    expect(unpairAmbiguous([pending, imported])).toEqual({ paths: ['Trip/IMG_1.xmp'], essential: [] });
+    expect(pending.sidecars).toEqual([]);
   });
 
   it('leaves a clip whose sidecars are each listed once as it is', () => {
