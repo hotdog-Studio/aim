@@ -96,24 +96,39 @@ function ruleWasOff(db: Db, jobId: number): boolean {
   }
 }
 
+/** `resolved` with "Only camera folders" off, for one job. */
+const withoutCameraRule = (resolved: ResolvedSettings): ResolvedSettings => ({ ...resolved, general: { ...resolved.general, require_dcim: false } });
+
 /**
- * D54 (makes D42 true): a card the Dashboard shows as "No camera folders" is imported by hand as a whole. That one job runs with "Only camera
- * folders" off, and its settings snapshot and log say so; the card's own rules and every automatic import keep the rule. A Retry reads the card
- * as the job it retries did: the files it plans are that job's, whatever the rule says now.
+ * A Retry reads the card as the job it retries did (D54): the files it plans are that job's, whatever the rule says now. Decided
+ * before the card is opened, from the retried job's settings snapshot.
  */
-function cameraRuleFor(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
+function retryRule(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
   const { job, deps } = st;
-  if (!resolved.general.require_dcim) return resolved;
-  const off = { ...resolved, general: { ...resolved.general, require_dcim: false } };
-  if (job.cameraRuleOff === true) {
-    st.log('info', 'Camera-folders rule off for this manual import (D54)');
-    return off;
+  if (!resolved.general.require_dcim || job.retryOf === undefined || !ruleWasOff(deps.db, job.retryOf)) return resolved;
+  st.log('info', `Camera-folders rule off for this retry, as it was for job #${job.retryOf}`);
+  return withoutCameraRule(resolved);
+}
+
+/**
+ * D54 (makes D42 true), decided at job start from the open session: a MANUAL Import (not a Retry) of a card whose source has camera
+ * folders but which holds none is the one-off way past "Only camera folders": that job scans the whole card with the rule off, and its
+ * settings snapshot and log say so. An automatic job, a card with camera folders and the card's own rules keep the rule; a session
+ * that cannot answer keeps it too. Asked here, not taken from the Dashboard state at the click, so every manual Import of the card
+ * (a second one after the first ended, one after a failed first job) reads it the same way.
+ */
+async function manualRule(st: JobState, resolved: ResolvedSettings, session: SourceSession, cameraFolders: boolean): Promise<ResolvedSettings> {
+  const { job } = st;
+  if (!cameraFolders || job.trigger !== 'manual' || job.retryOf !== undefined || !resolved.general.require_dcim) return resolved;
+  try {
+    if (await session.hasCameraFolders()) return resolved;
+  } catch {
+    return resolved;
   }
-  if (job.retryOf !== undefined && ruleWasOff(deps.db, job.retryOf)) {
-    st.log('info', `Camera-folders rule off for this retry, as it was for job #${job.retryOf} (D54)`);
-    return off;
-  }
-  return resolved;
+  st.log('info', 'Camera-folders rule off for this manual import');
+  const off = withoutCameraRule(resolved);
+  updateJob(st, { settings_snapshot: snapshotOf(st.deps.plugins, off) });
+  return off;
 }
 
 async function mountPhase(st: JobState): Promise<MountedCard> {
@@ -124,7 +139,7 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const volume = deps.db.select().from(volumes).where(eq(volumes.id, job.volumeId)).get();
   if (volume === undefined) throw new Error(`Unknown card ${job.volumeId}`);
   const app = deps.settings.get();
-  const resolved = cameraRuleFor(st, resolveSettings(app, parseRules(volume.rules)));
+  const resolved = retryRule(st, resolveSettings(app, parseRules(volume.rules)));
   // A retry plans again from its original job, whose rows are the source of truth.
   const retry = job.retryOf === undefined ? undefined : planRetry(deps.db, job.retryOf, app);
   const picked = pickInstances(resolved.exporters, job.exporters, (line) => st.log('warn', line));
@@ -142,7 +157,8 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
   // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
   const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules));
-  return { volume, resolved: await ruleForStore(resolved, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
+  const ruled = await manualRule(st, resolved, session, cameraFolders);
+  return { volume, resolved: await ruleForStore(ruled, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
 }
 
 /** One `job_files` row per listed file: the job's full inventory of the card. */

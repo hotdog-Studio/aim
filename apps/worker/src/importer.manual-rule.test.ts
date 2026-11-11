@@ -1,7 +1,9 @@
-import { writeFile } from 'node:fs/promises';
+import fs from 'node:fs';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { LAYOUT_PRESETS } from '@aim/core/layout';
 import { jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
 import type { DeviceState, StateSnapshot } from '@aim/core/events';
 import type { ExporterType } from '@aim/core/plugins';
@@ -18,7 +20,7 @@ import { requestRetry } from './retry.ts';
  * card as its original did.
  */
 
-const D54_LINE = 'Camera-folders rule off for this manual import (D54)';
+const RULE_OFF_LINE = 'Camera-folders rule off for this manual import';
 
 /** Fails the picture named in `failing.relpath` while it is set, and takes every other file. */
 const failing = { relpath: undefined as string | undefined };
@@ -86,7 +88,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     const job = await worker.finishedJob('fake-recorder');
     expect(job).toMatchObject({ id, status: 'success', trigger: 'manual', files_total: 1, files_done: 1 });
     expect(filesOf(id)).toEqual({ 'REC001.MP4': 'imported' });
-    expect(logOf(id)).toContain(D54_LINE);
+    expect(logOf(id)).toContain(RULE_OFF_LINE);
     expect(snapshotOf(id).general.require_dcim).toBe(false);
     // One job only: the card's own rules are not changed.
     expect(worker.db.select().from(volumes).where(eq(volumes.id, 'fake-recorder')).get()?.rules).toBeNull();
@@ -99,7 +101,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     await worker.queue.drain();
     const job = worker.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
     expect(job).toMatchObject({ status: 'success', trigger: 'auto', files_total: 0, files_done: 0 });
-    expect(logOf(id)).not.toContain(D54_LINE);
+    expect(logOf(id)).not.toContain(RULE_OFF_LINE);
     expect(snapshotOf(id).general.require_dcim).toBe(true);
   });
 
@@ -108,8 +110,23 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     const id = await importByHand('fake-camera');
     const job = await worker.finishedJob('fake-camera');
     expect(job).toMatchObject({ id, status: 'success', trigger: 'manual', files_done: 5 });
-    expect(logOf(id)).not.toContain(D54_LINE);
+    expect(logOf(id)).not.toContain(RULE_OFF_LINE);
     expect(snapshotOf(id).general.require_dcim).toBe(true);
+  });
+
+  it('imports a file added to the card by a second manual Import, once the row reads Safe to remove (the rule is decided at job time)', { timeout: 40_000 }, async () => {
+    await plug('recorder-twice', 'nodcim', 'not_camera');
+    const first = await importByHand('fake-recorder-twice');
+    await worker.finishedJob('fake-recorder-twice');
+    await worker.waitFor((s) => stateOf(s, 'fake-recorder-twice')?.state === 'done', 15_000);
+    await writeTinyJpeg(path.join(worker.fakeDir, 'recorder-twice', 'PHOTO3.JPG'), { DateTimeOriginal: '2025:11:09 10:00:03' });
+    const second = await importByHand('fake-recorder-twice');
+    const job = await worker.finishedJob('fake-recorder-twice', 2);
+    expect(job).toMatchObject({ id: second, status: 'success', trigger: 'manual', files_total: 1, files_done: 1 });
+    expect(second).not.toBe(first);
+    expect(filesOf(second)).toEqual({ 'PHOTO3.JPG': 'imported', 'REC001.MP4': 'skipped/already_imported' });
+    expect(logOf(second)).toContain(RULE_OFF_LINE);
+    expect(snapshotOf(second).general.require_dcim).toBe(false);
   });
 
   it('retries such an import as the original read the card', { timeout: 40_000 }, async () => {
@@ -128,6 +145,73 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get()).toMatchObject({ status: 'success', retry_of: first });
     expect(filesOf(retryId)).toEqual({ 'PHOTO2.JPG': 'imported' });
     expect(snapshotOf(retryId).general.require_dcim).toBe(false);
-    expect(logOf(retryId).some((l) => l.includes(`for this retry, as it was for job #${first}`))).toBe(true);
+    expect(logOf(retryId).some((l) => l.includes(`as it was for job #${first}`))).toBe(true);
+  });
+});
+
+/**
+ * D54: a Retry reads the card as its original job did. With a Card mirror, the original of a rule-off import classifies the note at the
+ * card's root as a support file and copies it; the retry that copies the note again must find it a support file too, which it does
+ * only with the original's rule: read with the rule on, nothing on a card without camera folders is a support file.
+ */
+describe('a Retry of a manual Import of a "No camera folders" card, with a Card mirror', () => {
+  let worker: TestWorker;
+  let nas: string;
+  const text = (p: string) => readFile(p, 'utf8');
+
+  beforeAll(async () => {
+    worker = await startWorker();
+    nas = path.join(worker.configDir, 'nas');
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: true, ask_on_new_card: true, poll_interval_s: 1, thumbnails: false },
+      exporters: [
+        {
+          id: 'mirror',
+          type: 'folder',
+          name: 'Mirror',
+          order: 0,
+          enabled: true,
+          config: { root: nas, preset: 'card_mirror', folder_template: LAYOUT_PRESETS.card_mirror.folderTemplate, copy_all_files: true, verify: 'reread' },
+        },
+      ],
+    });
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+  });
+
+  it('copies the note the original could not copy, as a support file', { timeout: 40_000 }, async () => {
+    await copyCard(fixtureCard('nodcim'), path.join(worker.fakeDir, 'mirrored'), { staged: true });
+    await worker.waitFor((s) => s.devices.some((d) => d.id === 'fake-mirrored' && d.state === 'not_camera'), 15_000);
+    await writeFile(path.join(worker.fakeDir, 'mirrored', 'NOTES.TXT'), 'a note');
+    // The note's copy is corrupted on its way out, so the re-read verification fails it.
+    const create = fs.createWriteStream;
+    const spy = vi.spyOn(fs, 'createWriteStream').mockImplementation((file, options) => {
+      const stream = create(file, options);
+      if (!String(file).includes('NOTES')) return stream;
+      const write = stream.write.bind(stream) as (chunk: unknown, ...rest: unknown[]) => boolean;
+      stream.write = ((chunk: unknown, ...rest: unknown[]) => write(Buffer.isBuffer(chunk) ? Buffer.alloc(chunk.length, 0xff) : chunk, ...rest)) as typeof stream.write;
+      return stream;
+    });
+    let firstId: number;
+    try {
+      const res = await worker.post('/devices/fake-mirrored/import', {});
+      firstId = ((await res.json()) as { job_id: number }).job_id;
+      await worker.finishedJob('fake-mirrored');
+    } finally {
+      spy.mockRestore();
+    }
+    const rows = (id: number) =>
+      Object.fromEntries(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, id)).all().map((r) => [r.relpath!, [r.status, r.reason].filter(Boolean).join('/')]));
+    expect(rows(firstId)['NOTES.TXT']).toBe('failed/support');
+
+    const retryId = await requestRetry({ db: worker.db, devices: worker.devices, queue: worker.queue }, firstId);
+    await worker.queue.drain();
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, retryId)).get()).toMatchObject({ status: 'success' });
+    expect(rows(retryId)).toEqual({ 'NOTES.TXT': 'ignored/support' });
+    const copied = await readdir(nas, { recursive: true });
+    expect(await text(path.join(nas, copied.find((p) => p.endsWith('NOTES.TXT'))!))).toBe('a note');
   });
 });

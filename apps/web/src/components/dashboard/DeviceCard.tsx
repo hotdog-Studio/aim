@@ -43,7 +43,7 @@ const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
 /** An upload whose browser has sent nothing for a while (R248c). */
 const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
 
-// `not_camera` too: a manual Import of a card without camera folders imports everything on it, once (D54, makes D42 true).
+// `not_camera` too: a manual Import of a card without camera folders imports everything on it (D54, makes D42 true).
 const IMPORTABLE: ReadonlySet<DeviceState> = new Set(['waiting', 'done', 'detected', 'error', 'not_camera']);
 
 /** What a manual Import does on a card shown as "No camera folders": the card's folders do not matter for it. */

@@ -350,7 +350,7 @@ listed under [Pro media](docs/operations.md#pro-media), and each row says what i
   module). APFS has no Linux driver: a drive formatted APFS shows "APFS is not supported". See
   [Pro media](docs/operations.md#pro-media).
 - A drive or recorder with none of the known camera folders is "No camera folders" while **Only camera folders** is
-  on, and auto-import leaves it alone. **Import ▾** on its Dashboard row imports everything on it, once; turn the rule
+  on, and auto-import leaves it alone. **Import ▾** on its Dashboard row imports everything on it, each time you press it; turn the rule
   off for the drive on the Cards page to have every import read the whole drive.
 - The detail behind each row: [Pro cameras](docs/operations.md#pro-cameras-sidecars-and-proxies),
   [the card mirror](docs/operations.md#the-card-mirror-a-cards-whole-tree),

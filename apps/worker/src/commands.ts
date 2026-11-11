@@ -364,8 +364,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       if (volumeRow(db, deviceId)?.ignored) throw new ConflictError('Card is ignored');
       // Still shown ignored while its row is not: its gate is unmounting it and opens it again next.
       if (device.state === 'ignored') throw new ConflictError('Card is still being detected');
-      // A card shown as "No camera folders" is imported by hand as a whole, once: this job's scan runs with the rule off (D54, makes D42 true).
-      const jobId = await queue.enqueue(deviceId, 'manual', { exporters, ...(device.state === 'not_camera' ? { cameraRuleOff: true } : {}) });
+      const jobId = await queue.enqueue(deviceId, 'manual', { exporters });
       // The card tracks auto imports by itself; tracking this one too fails it if the card is pulled.
       devices.jobStarted(deviceId, jobId);
       return { job_id: jobId };
