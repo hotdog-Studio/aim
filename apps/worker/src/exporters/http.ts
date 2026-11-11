@@ -27,6 +27,12 @@ export interface PostOptions {
 const MAX_TEXT = 64 * 1024;
 
 /**
+ * How much of a successful `getJson` answer is kept (C3-07): a Jellyfin or Emby library list carries each library's whole options and
+ * can pass 64 KiB. A refusal's text keeps `MAX_TEXT`.
+ */
+export const MAX_JSON = 4 * 1024 * 1024;
+
+/**
  * One read of the body that also ends when `timeout` strikes. A stream the transport hands over does not always error on the abort
  * (a stalled body can sit in `read()` for good), so the timeout is raced against the read rather than waited for.
  */
@@ -44,17 +50,17 @@ function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, timeout?: Ab
 }
 
 /**
- * The answer's body as text, at most `MAX_TEXT` bytes: the stream is read until the cap and then cancelled, so a receiver that sends
- * a large body costs no more memory than the cap. A body that breaks off gives what arrived; the status has decided anyway. The
+ * The answer's body as text, at most `cap` bytes (`MAX_TEXT` unless asked): the stream is read until the cap and then cancelled, so a
+ * receiver that sends a large body costs no more memory than the cap. A body that breaks off gives what arrived; the status has decided anyway. The
  * cap's own cancel is no error either. A `timeout` that strikes mid-body is: it rejects with the abort, never with half a body.
  */
-export async function readCapped(res: Response, timeout?: AbortSignal): Promise<string> {
+export async function readCapped(res: Response, timeout?: AbortSignal, cap: number = MAX_TEXT): Promise<string> {
   if (res.body === null) return '';
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    while (size < MAX_TEXT) {
+    while (size < cap) {
       const { done, value } = await readUntil(reader, timeout);
       if (done) break;
       chunks.push(value);
@@ -68,7 +74,7 @@ export async function readCapped(res: Response, timeout?: AbortSignal): Promise<
     }
   }
   void reader.cancel().catch(() => undefined);
-  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_TEXT));
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, cap));
 }
 
 /** `ms` as the seconds the operator set, `30 s`. */
@@ -77,6 +83,8 @@ const secondsOf = (ms: number): string => `${ms / 1000} s`;
 /** `PostOptions` plus the body: a string (so a signature over it covers the very bytes sent), absent for a GET or a bodyless POST. */
 export interface RequestOptions extends PostOptions {
   body?: string;
+  /** How many bytes of a 2xx answer's body are kept; a refusal's keeps 64 KiB whatever this is. */
+  okMaxBytes?: number;
 }
 
 /**
@@ -91,7 +99,8 @@ export async function httpRequest(method: 'GET' | 'POST', url: string, opts: Req
   const signal = opts.signal === undefined ? timeout : AbortSignal.any([timeout, opts.signal]);
   try {
     const res = await fetch(url, { method, headers, body: opts.body, redirect: 'manual', signal });
-    const text = await readCapped(res, timeout);
+    const cap = res.ok ? (opts.okMaxBytes ?? MAX_TEXT) : MAX_TEXT;
+    const text = await readCapped(res, timeout, cap);
     return { status: res.status, statusText: res.statusText, headers: res.headers, text };
   } catch (e) {
     if (timeout.aborted) throw new Error(`request timed out after ${secondsOf(opts.timeoutMs)}`);
@@ -111,9 +120,9 @@ export interface JsonAnswer extends HttpAnswer {
   json?: unknown;
 }
 
-/** Gets `url` and parses the answer's body as JSON when it is; see `httpRequest` for what comes back and what throws. */
+/** Gets `url` and parses the answer's body as JSON when it is (up to 4 MiB of it, C3-07); see `httpRequest` for what comes back and what throws. */
 export async function getJson(url: string, opts: PostOptions): Promise<JsonAnswer> {
-  const answer = await httpRequest('GET', url, opts);
+  const answer = await httpRequest('GET', url, { ...opts, okMaxBytes: MAX_JSON });
   try {
     return { ...answer, json: JSON.parse(answer.text) as unknown };
   } catch {

@@ -208,6 +208,34 @@ describe('getJson and httpRequest', () => {
     expect(res.text).toBe('[{"Name":"Home videos"}]');
   });
 
+  it('parses a list over 64 KiB, the size of a server with many libraries (C3-07)', async () => {
+    const libraries = Array.from({ length: 60 }, (_, i) => ({ Name: 'Library ' + i, LibraryOptions: { notes: 'x'.repeat(4 * 1024) } }));
+    const body = JSON.stringify(libraries);
+    expect(body.length).toBeGreaterThan(200 * 1024);
+    server.use(http.get(URL_, () => new HttpResponse(body, { status: 200 })));
+
+    const res = await getJson(URL_, { timeoutMs: 5_000 });
+
+    expect(res.text).toHaveLength(body.length);
+    expect(res.json).toEqual(libraries);
+  });
+
+  it('reads at most 4 MiB of a 200 answer, and keeps 64 KiB of a refusal and of a POST answer (C3-07)', async () => {
+    const huge = '[' + '0,'.repeat(3 * 1024 * 1024); // 6 MiB, never ends as JSON
+    server.use(http.get(URL_, () => new HttpResponse(huge, { status: 200 })));
+    const ok = await getJson(URL_, { timeoutMs: 5_000 });
+    expect(ok.text).toHaveLength(4 * 1024 * 1024);
+    expect(ok.json).toBeUndefined();
+
+    server.use(http.get(URL_, () => new HttpResponse('é'.repeat(100 * 1024), { status: 503 })));
+    const refused = await getJson(URL_, { timeoutMs: 5_000 });
+    expect(new TextEncoder().encode(refused.text).byteLength).toBeLessThanOrEqual(64 * 1024);
+    expect(refused.text.length).toBeGreaterThan(30 * 1024);
+
+    server.use(http.post(URL_, () => new HttpResponse('x'.repeat(100 * 1024), { status: 200 })));
+    expect((await postJson(URL_, '{}', { timeoutMs: 5_000 })).text).toHaveLength(64 * 1024);
+  });
+
   it('has no JSON for an answer that is not JSON, and does not throw for a non-2xx one', async () => {
     server.use(http.get(URL_, () => new HttpResponse('<html>no</html>', { status: 401, statusText: 'Unauthorized' })));
     const res = await getJson(URL_, { timeoutMs: 5_000 });

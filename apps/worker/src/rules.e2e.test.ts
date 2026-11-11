@@ -244,6 +244,37 @@ describe('per-card rules end to end', { timeout: 30_000 }, () => {
     }
   });
 
+  it('lets a card override the Media server’s folder template and checks it as the Folder’s (D20)', async () => {
+    await plug('media-card', 'noexif', 'waiting');
+    await patchOk('fake-media-card', { rules: { auto_import: false } });
+    const media = {
+      id: 'lib',
+      type: 'media_server',
+      name: 'Library',
+      order: 2,
+      enabled: true,
+      config: { server: 'jellyfin', url: 'http://jellyfin.test:8096', api_key: 'k', root: path.join(worker.configDir, 'lib') },
+    };
+    configure([nas, backup, media]);
+    try {
+      const bad = await worker.send('PATCH', '/volumes/fake-media-card', {
+        rules: { exporter_overrides: { lib: { folder_template: 'Drone/{YYYY' } } },
+      });
+      expect(bad.status).toBe(400);
+      expect(await bad.json()).toEqual({
+        errors: [{ path: 'rules.exporter_overrides.lib.folder_template', message: 'Unbalanced or malformed token near "{YYYY"' }],
+      });
+      // Only the layout key is a card's: the server, address and key are the instance's.
+      const url = await worker.send('PATCH', '/volumes/fake-media-card', { rules: { exporter_overrides: { lib: { url: 'http://other.test' } } } });
+      expect(url.status).toBe(400);
+      expect(await url.json()).toEqual({ errors: [{ path: 'rules', message: 'Override "url" is not allowed for exporter "lib"' }] });
+      const rules = { auto_import: false, exporter_overrides: { lib: { folder_template: 'Drone/{YYYY}' } } };
+      expect(JSON.parse((await patchOk('fake-media-card', { rules })).rules!)).toEqual(rules);
+    } finally {
+      configure([nas, backup]);
+    }
+  });
+
   it('leaves stored rules it cannot read untouched on a patch that does not set rules', async () => {
     await plug('unreadable', 'noexif', 'waiting');
     // Only a hand edit or an older worker could store this: PATCH validates the rules it writes.

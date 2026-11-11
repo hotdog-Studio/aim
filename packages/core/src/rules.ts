@@ -42,6 +42,8 @@ export const OVERRIDE_KEYS: ReadonlyMap<string, OverrideKey> = new Map([
   ['immich', 'album_template'],
   ['immich-cli', 'album_template'],
   ['rclone', 'path'],
+  // The Media server's layout is the Folder's (D20): the same key, checked by the same schema; its server, address and key stay the instance's.
+  ['media_server', 'folder_template'],
 ]);
 
 export interface ResolvedSettings {

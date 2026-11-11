@@ -114,6 +114,7 @@ describe('validateRules', () => {
       immich: 'album_template',
       'immich-cli': 'album_template',
       rclone: 'path',
+      media_server: 'folder_template',
     });
     const app = makeApp();
     app.exporters.push(
@@ -121,12 +122,15 @@ describe('validateRules', () => {
       { id: 'cli', type: 'immich-cli', name: 'CLI', enabled: true, order: 4, config: {} },
       { id: 'b2', type: 'rclone', name: 'B2', enabled: true, order: 5, config: {} },
       { id: 'drop', type: 'my-drop-in', name: 'Drop-in', enabled: true, order: 6, config: {} },
+      { id: 'jelly', type: 'media_server', name: 'Jellyfin', enabled: true, order: 7, config: {} },
     );
     const offered = {
       nas: { folder_template: 'Drone/{YYYY}' },
       photos: { album_template: '{date} DJI' },
       cli: { album_template: 'DJI' },
       b2: { path: 'b2:drone' },
+      // D20: the Media server's layout is the Folder's, so a card may give it its own folder.
+      jelly: { folder_template: 'Drone/{YYYY}' },
     };
     expect(validateRules({ exporter_overrides: offered }, app)).toEqual([]);
     // Secrets (the Immich API key) and the process-wide rclone bwlimit (R108) are never a card's.
@@ -136,6 +140,7 @@ describe('validateRules', () => {
       b2: { bwlimit: '1M' },
       drop: { anything: 1 },
       cli: { path: 'x', url: 'http://other' },
+      jelly: { api_key: 'card-key', url: 'http://other', library: 'x' },
     };
     expect(validateRules({ exporter_overrides: refused }, app)).toEqual([
       'Override "root" is not allowed for exporter "nas"',
@@ -144,6 +149,9 @@ describe('validateRules', () => {
       'Override "anything" is not allowed for exporter "drop"',
       'Override "path" is not allowed for exporter "cli"',
       'Override "url" is not allowed for exporter "cli"',
+      'Override "api_key" is not allowed for exporter "jelly"',
+      'Override "url" is not allowed for exporter "jelly"',
+      'Override "library" is not allowed for exporter "jelly"',
     ]);
   });
 

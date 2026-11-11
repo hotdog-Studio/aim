@@ -40,6 +40,7 @@ describe('overrideKeyOf', () => {
     expect(overrideKeyOf('immich')).toBe('album_template');
     expect(overrideKeyOf('immich-cli')).toBe('album_template');
     expect(overrideKeyOf('rclone')).toBe('path');
+    expect(overrideKeyOf('media_server')).toBe('folder_template');
   });
 
   it('has none for any other type, including names Object.prototype holds', () => {
@@ -117,6 +118,25 @@ describe('rulesContext (R72, R82)', () => {
     expect(rulesContext(cli).exporters).toStrictEqual([
       { id: 'cli', type: 'immich-cli', name: 'Immich CLI', enabled: true, order: 0, album_template: '{date}' },
     ]);
+  });
+
+  it('offers the folder template override for a media server and carries none of its address or key (D20)', () => {
+    const media = AppSettingsSchema.parse({
+      exporters: [
+        {
+          id: 'jelly',
+          type: 'media_server',
+          name: 'Jellyfin',
+          order: 0,
+          config: { server: 'jellyfin', url: 'http://jelly.lan:8096', api_key: 'j-secret', folder_template: 'Videos/{YYYY}' },
+        },
+      ],
+    });
+    const context = rulesContext(media);
+    expect(context.exporters).toStrictEqual([
+      { id: 'jelly', type: 'media_server', name: 'Jellyfin', enabled: true, order: 0, folder_template: 'Videos/{YYYY}' },
+    ]);
+    expect(JSON.stringify(context)).not.toMatch(/j-secret|jelly\.lan/);
   });
 
   it('is two empty lists and the default behaviour for the default settings', () => {

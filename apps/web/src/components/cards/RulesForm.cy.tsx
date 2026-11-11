@@ -194,6 +194,21 @@ describe('<RulesForm>', () => {
     cy.wait('@patch').its('request.body').should('deep.equal', { rules });
   });
 
+  it('offers a Media server instance the folder template override, and saves it (D20)', () => {
+    const media: RulesContext = {
+      ...context,
+      exporters: [{ id: 'jelly', type: 'media_server', name: 'Jellyfin', enabled: true, order: 0, folder_template: 'Videos/{YYYY}' }],
+    };
+    cy.intercept(PATCH, { body: { id: 'v1' } }).as('patch');
+    mountForm(null, media);
+    cy.contains('label', 'Jellyfin · Folder template').find('input').should('have.value', '').and('have.attr', 'placeholder', 'inherits: Videos/{YYYY}');
+    cy.contains('label', 'Jellyfin · Folder template').find('input').type('Drone/{{}YYYY}');
+    cy.contains('button', 'Save').click();
+    cy.wait('@patch')
+      .its('request.body')
+      .should('deep.equal', { rules: { exporter_overrides: { jelly: { folder_template: 'Drone/{YYYY}' } } } });
+  });
+
   it('refuses a malformed clock offset under the field and sends nothing', () => {
     mountForm();
     spyFetch();
