@@ -2,7 +2,7 @@ import { mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { jobFiles, volumes } from '@aim/core/db';
+import { exportResults, jobFiles, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobStatus } from '@aim/core/events';
 import { wallClockFromEpoch, wallClockToIso } from '@aim/core/layout';
@@ -24,12 +24,12 @@ import { Landing, keepersOf } from './importer/landing.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
 import { estimateOutputBytes } from './importer/space.ts';
-import { countedFiles, isSupport, keepSidecarSources, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { countedFiles, instanceIdsFor, isSupport, keepSidecarSources, landed, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
 import type { CancelToken, QueuedJob } from './jobs.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
-import { planRetry, retryInstances, retryInventory } from './retry.ts';
+import { failedResult, planRetry, retryInstances, retryInventory } from './retry.ts';
 import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
 import { UploadSession } from './sources/upload.ts';
@@ -397,13 +397,28 @@ function markNotReceived(st: JobState, p: PendingFile): void {
 }
 
 /**
+ * A file the camera could not download: `markReadError`, and, when a file that landed elsewhere stays retryable (a Retry, or a re-run
+ * for new instances), a failed result for each instance that runs for it, as "missing from card" writes them (R233, SW-B-04): a later
+ * Retry asks those instances alone, not every enabled one, and the reason stays in the results. A file nothing landed stays `read_error`.
+ */
+function failRead(st: JobState, p: PendingFile, error: string): void {
+  const keeps = landed(p);
+  markReadError(st, p, error);
+  if (!keeps) return;
+  const failures = instanceIdsFor(st.card, p).map((id) => failedResult(st.job.id, p.rowId, id, error));
+  if (failures.length === 0) return;
+  st.deps.db.insert(exportResults).values(failures).run();
+  p.results.push(...failures);
+}
+
+/**
  * Where the file can be read, or its read error. A downloaded copy carries its own size and time
  * (R159): the listing's stay the dedupe key, but dates and exporters read the copy.
  */
 async function useLocal(st: JobState, p: PendingFile, result: Materialized, copied: boolean): Promise<void> {
   if ('error' in result) {
     if (result.error === NOT_RECEIVED) markNotReceived(st, p);
-    else markReadError(st, p, result.error);
+    else failRead(st, p, result.error);
     return;
   }
   p.localPath = result.path;
@@ -412,7 +427,7 @@ async function useLocal(st: JobState, p: PendingFile, result: Materialized, copi
     const copy = await stat(result.path);
     p.local = { size: copy.size, mtime: Math.round(copy.mtimeMs) };
   } catch (e) {
-    markReadError(st, p, messageOf(e));
+    failRead(st, p, messageOf(e));
   }
 }
 
@@ -476,7 +491,7 @@ async function* receivedFiles(st: JobState, session: UploadSession, files: Sourc
  */
 function materializeAll(st: JobState, session: SourceSession, files: SourceFile[]): AsyncIterable<Materialized> {
   if (session instanceof UploadSession) return receivedFiles(st, session, files);
-  return session.materializeMany?.(files, st.workDir) ?? oneByOne(session, files, st.workDir);
+  return session.materializeMany?.(files, st.workDir, st.token.signal) ?? oneByOne(session, files, st.workDir);
 }
 
 /**
@@ -513,7 +528,7 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   if (st.token.cancelled) return;
   // A session that yielded nothing for a file must not leave it to be read from an empty path.
   for (const p of todo.values()) {
-    if (p.final === undefined && p.localPath === '') markReadError(st, p, 'No download result');
+    if (p.final === undefined && p.localPath === '') failRead(st, p, 'No download result');
   }
   if (downloads) {
     // The live total now counts the copies' real sizes, as the exporters will (R159).

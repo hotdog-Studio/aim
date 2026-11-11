@@ -759,9 +759,10 @@ export class PtpSession implements SourceSession {
    * gphoto2 calls of at most `batchSize` files and `BATCH_BYTES` (R147), however the folders
    * interleave (two mirrored stores do under a relpath sort). A failed call still returns the files
    * that landed; the others come back as errors. The next call starts only when the consumer asks
-   * for more, so a cancel stops between batches (R151).
+   * for more, and not at all once `signal` (the job's cancel) has aborted; the running call is ended by it (the child and what it
+   * started, `sys.ts`), so a cancel never waits out a batch (R151, SW-A-25).
    */
-  async *materializeMany(files: SourceFile[], workDir: string): AsyncIterable<Materialized> {
+  async *materializeMany(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();
     for (const file of files) {
       const ptp = this.downloadable(file, workDir);
@@ -776,12 +777,15 @@ export class PtpSession implements SourceSession {
     const batches = [...byFolder].flatMap(([folder, items]) =>
       chunks(items, this.batchSize).map((batch): Batch => ({ folder, items: batch })),
     );
-    for await (const results of this.downloads(batches, workDir)) yield* results;
+    for await (const results of this.downloads(batches, workDir, signal)) yield* results;
   }
 
   /** Each batch's results; a download starts only once the one before was consumed (`yield` awaits it). */
-  private async *downloads(batches: Batch[], workDir: string): AsyncGenerator<Materialized[]> {
-    for (const batch of batches) yield this.download(batch, workDir);
+  private async *downloads(batches: Batch[], workDir: string, signal?: AbortSignal): AsyncGenerator<Materialized[]> {
+    for (const batch of batches) {
+      if (signal?.aborted === true) return;
+      yield this.download(batch, workDir, signal);
+    }
   }
 
   /** `materializeMany` for one file: its local path, or its error thrown. */
@@ -794,7 +798,7 @@ export class PtpSession implements SourceSession {
   }
 
   /** One gphoto2 call for the batch, in the argument order gphoto2 applies them (R148), then what landed. */
-  private async download({ folder, items }: Batch, workDir: string): Promise<Materialized[]> {
+  private async download({ folder, items }: Batch, workDir: string, signal?: AbortSignal): Promise<Materialized[]> {
     // The store stays in the local path (R163): two slots holding the same relpath never share a
     // copy. The relpath, which keys dedupe and the destination, has it stripped.
     const dir = localDir(workDir, folder);
@@ -813,9 +817,9 @@ export class PtpSession implements SourceSession {
         ...items.flatMap(({ ptp }) => ['--get-file', String(ptp.index)]),
       ];
       // The work dir is the cwd: gphoto2 downloads into a temporary file there, then renames it.
-      await gphoto2(this.run, args, { cwd: workDir, timeoutMs: batchTimeout(items) });
+      await gphoto2(this.run, args, { cwd: workDir, timeoutMs: batchTimeout(items), signal });
     } catch (e) {
-      failure = `Download failed: ${gphoto2Error(e)}`;
+      failure = `Download failed: ${e instanceof SysError && e.kind === 'aborted' ? 'Cancelled' : gphoto2Error(e)}`;
     }
     return Promise.all(
       items.map(async ({ file, ptp }): Promise<Materialized> => {

@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
-import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
 import { extOf, mediaKindOf } from '@aim/core/media';
 import { resolveSettings } from '@aim/core/rules';
@@ -100,14 +100,45 @@ function landedRows(db: Db, jobId: number) {
 type LandedRows = ReturnType<typeof landedRows>;
 
 /**
+ * The instances that hold each file of the chain's jobs by their per-instance record (GC7, `imported_file_exporters`), keyed by
+ * `fileKey`, in the order recorded. A re-run for new instances is a job of its own, whose chain holds none of the results of the
+ * instances that landed the file in an earlier job (R232): their records are what says they have it.
+ */
+function recordedInstances(db: Db, jobId: number): Map<string, string[]> {
+  const volume = db.select({ id: jobs.volume_id }).from(jobs).where(eq(jobs.id, jobId)).get()?.id;
+  const byFile = new Map<string, string[]>();
+  if (volume === null || volume === undefined) return byFile;
+  const rows = db
+    .selectDistinct({ relpath: jobFiles.relpath, size: jobFiles.size, mtime: jobFiles.mtime, exporter_id: importedFileExporters.exporter_id })
+    .from(importedFileExporters)
+    .innerJoin(
+      jobFiles,
+      and(
+        eq(jobFiles.relpath, importedFileExporters.relpath),
+        eq(jobFiles.size, importedFileExporters.size),
+        eq(jobFiles.mtime, importedFileExporters.mtime),
+      ),
+    )
+    .where(and(eq(importedFileExporters.volume_id, volume), inArray(jobFiles.job_id, retryChain(db, jobId))))
+    .orderBy(sql`${importedFileExporters}.rowid`)
+    .all();
+  for (const { relpath, size, mtime, exporter_id } of rows) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
+  return byFile;
+}
+
+/**
  * Each file's landed instances (R22): those that did or skipped it in `jobId` or in a job it
- * retries, in the order they were recorded, keyed by `fileKey`. `rows` are the chain's `landedRows`
- * when the caller already holds them (`planRetry` reads them once for the instances and the results).
+ * retries, in the order they were recorded, keyed by `fileKey`, then the other instances whose per-instance record says they hold
+ * the file (R232). `rows` are the chain's `landedRows` when the caller already holds them (`planRetry` reads them once for the
+ * instances and the results).
  */
 export function landedInstances(db: Db, jobId: number, rows: LandedRows = landedRows(db, jobId)): Map<string, string[]> {
   const byFile = new Map<string, string[]>();
   for (const { relpath, size, mtime, exporter_id } of rows) {
     if (exporter_id !== null) addOnce(byFile, fileKey(relpath, size, mtime), exporter_id);
+  }
+  for (const [key, ids] of recordedInstances(db, jobId)) {
+    for (const id of ids) addOnce(byFile, key, id);
   }
   return byFile;
 }
@@ -401,8 +432,11 @@ function copiedRow(jobId: number, f: PlannedFile, checksum: string | null, found
   };
 }
 
-/** A missing file's failure for one instance it was retried against (R29). */
-function missingResult(jobId: number, rowId: number, instanceId: string): ExportResultRow {
+/**
+ * A file's failure, before any export, for one instance it was run for: the original's result, with the reason in `error`. A later
+ * Retry asks only the instances that have one (R29, R233).
+ */
+export function failedResult(jobId: number, rowId: number, instanceId: string, error: string): ExportResultRow {
   return {
     job_id: jobId,
     file_rowid: rowId,
@@ -410,10 +444,13 @@ function missingResult(jobId: number, rowId: number, instanceId: string): Export
     status: 'failed',
     location: null,
     verified: null,
-    error: MISSING_FROM_CARD,
+    error,
     variant: '',
   };
 }
+
+/** A missing file's failure for one instance it was retried against (R29). */
+const missingResult = (jobId: number, rowId: number, instanceId: string): ExportResultRow => failedResult(jobId, rowId, instanceId, MISSING_FROM_CARD);
 
 /** A planned file as the job retries it: a merge's first file and its members are exported as the originals they are (O10). */
 function retriedOf(f: PlannedFile, instances: string[], checksum: string | null): RetriedFile {

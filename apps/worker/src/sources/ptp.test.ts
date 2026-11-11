@@ -1475,6 +1475,58 @@ describe('PtpSession', () => {
     expect(calls).toHaveLength(1);
   });
 
+  describe("the job's cancel (R151, SW-A-25)", () => {
+    /** A gphoto2 that runs until its signal aborts, then fails as the real runner does for an aborted command. */
+    const hangs = (): ReturnType<typeof recorder> =>
+      recorder(
+        (args, opts) =>
+          new Promise<Answer>((_resolve, reject) => {
+            const abort = (): void => reject(new SysError('gphoto2', args, null, '', `gphoto2 ${args.join(' ')} aborted`, 'aborted'));
+            if (opts?.signal?.aborted) abort();
+            else opts?.signal?.addEventListener('abort', abort, { once: true });
+          }),
+      );
+
+    it('hands the signal to the running download, which a cancel ends: its files come back as errors, with no wait for the batch', async () => {
+      const { calls, runner } = hangs();
+      const cancel = new AbortController();
+
+      const running = collect(session(runner).materializeMany(LISTED.slice(0, 2), work, cancel.signal));
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0].opts?.signal).toBe(cancel.signal);
+      cancel.abort();
+      const results = await running;
+
+      expect(results.map((r) => ('error' in r ? r.error : r.path))).toEqual(['Download failed: Cancelled', 'Download failed: Cancelled']);
+      expect(calls).toHaveLength(1);
+    });
+
+    it('starts no further batch once it is cancelled, whatever the consumer does', async () => {
+      const cancel = new AbortController();
+      const { calls, runner } = recorder(async (args) => {
+        const answer = await downloader(LISTED)(args);
+        cancel.abort();
+        return answer;
+      });
+
+      const results = await collect(session(runner, 1).materializeMany(LISTED, work, cancel.signal));
+
+      expect(calls).toHaveLength(1);
+      expect(results).toEqual([{ file: LISTED[0], path: localOf(work, LISTED[0]) }]);
+    });
+
+    it('starts nothing for a signal that is already aborted', async () => {
+      const { calls, runner } = recorder(downloader(LISTED));
+      const cancel = new AbortController();
+      cancel.abort();
+
+      const results = await collect(session(runner).materializeMany(LISTED, work, cancel.signal));
+
+      expect(calls).toEqual([]);
+      expect(results).toEqual([]);
+    });
+  });
+
   it('finds a scanned file by its relpath in the last listing; an unlisted one is an error', async () => {
     const { calls, runner } = recorder(async (args) => (args.includes('--get-file') ? downloader(LISTED)(args) : camera()(args)));
     const s = session(runner);
