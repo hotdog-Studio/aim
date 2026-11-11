@@ -245,6 +245,7 @@ so `restart: unless-stopped` brings both back.
 - With the login off and `AIM_PUBLIC_URL` set, AIM now answers only that address: a LAN address you used before gets 403
   "Host not allowed". With `AIM_PUBLIC_URL` unset nothing changes for a browser; a script that changes something must send an
   `Origin` header ([operations.md](operations.md#login-and-sessions)).
+- A drop folder with After import `move` or `delete` now takes a file only when its own bytes are at every enabled destination of the card that keeps a copy (Folder, Media server, rclone, Restic, Immich, Immich (CLI)); a file only a Manifest, Webhook or Script handled, one a transform replaced, and by default an `.xmp` or voice memo beside a photo (the Folder's "Sidecars" option is off) stay in the folder, and the job log says how many were kept ([operations.md](operations.md#after-import-move-or-delete)).
 - The fifth wrong password in 15 minutes now blocks the client (it was the sixth).
 - Only card filesystems are mounted (FAT, exFAT, NTFS, HFS+, UDF, ISO 9660); an ext4 or other Linux-formatted drive now reads
   `Unsupported filesystem <type>` ([operations.md](operations.md#mounting)).
@@ -400,7 +401,11 @@ location /api/uploads {
 
 Set `AIM_PUBLIC_URL` to the address people use (`https://aim.example.com`) so notification links
 point there. With the login off it also restricts AIM to that address: opening it by any other host answers 403
-"Host not allowed". The proxy must send the original `Host` (`proxy_set_header Host $host;`, as above).
+"Host not allowed". The proxy must send the original `Host` (`proxy_set_header Host $host;`, as above). It must be a full
+address with its scheme, such as `http://aim.lan:8090`: a value without one (`aim.lan:8090`), or one that carries a user name
+or password, is ignored with a warning in the web and worker logs (the value is never repeated), as if it were unset, so the
+Host check is off while it is ignored. Notification links (`{job_url}`) are built from the address as AIM reads it
+(`HTTP:Aim.Lan/aim/` becomes `http://aim.lan/aim`); when it is ignored they are empty.
 
 ## Behind a proxy for AIM's own requests
 

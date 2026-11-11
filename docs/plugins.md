@@ -77,6 +77,8 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   producesLocalCopy?: boolean;
   wantsSha1?: true; // the type reads file.sha1: any enabled instance of it makes the job compute SHA-1, see Exporters
   sendsDerivedXmp?: true; // the type sends a transform's .xmp itself though it copies no sidecars, see Exporters
+  keepsBytes?: boolean; // the type keeps a copy of the file's own bytes: a drop folder's After import step takes a file only once every enabled instance that keeps bytes and takes its kind has it; undeclared = no
+  placesSidecar?(config: z.infer<C>, relpath: string): boolean; // does an instance with this config place the card's sidecar relpath; undeclared = never
   takes?: readonly ('photo' | 'video' | 'audio')[]
     | ((config: z.infer<C>) => readonly ('photo' | 'video' | 'audio')[]); // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
@@ -195,6 +197,7 @@ interface FileResult {
   location?: string;     // where it went: a path, an asset id, a remote path
   verified?: boolean;
   error?: string;
+  sidecars?: readonly string[]; // the relpaths (from file.sidecars) this exporter itself placed in this run
 }
 interface TestResult {
   ok: boolean;
@@ -217,7 +220,7 @@ interface ExportContext {
   tokenContext(file: MediaFile): TokenContext;
   earlierResults(file: MediaFile): readonly EarlierResult[]; // what the instances before this one reported for it
   sameShot?: readonly MediaFile[]; // a single-file transform's call only: the job's other originals of the file's shot
-  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[] }; // set for a drop folder card only: where its files come from
+  source?: { kind: 'drop'; after_import: 'keep' | 'move' | 'delete'; only?: readonly MediaKind[]; derived?: ReadonlySet<number> }; // set for a drop folder card only: where its files come from
   tz?: string;
   host: string;          // the machine's host name
   appVersion: string;    // AIM's version ("dev" when the worker has none)
@@ -340,6 +343,19 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   whether a type makes a local copy has no part in it. A drop-in exporter that reads `file.sha1`
   declares `wantsSha1: true`; one that does not declare it may be given a file with no `sha1`, and
   hashes the file itself when it needs one (Immich does when no earlier exporter left it).
+- `keepsBytes: true`: declare it if an instance of your type stores the file's bytes somewhere you can restore them from (a
+  copy, an upload, a snapshot). A type that only reports on the job (a webhook, a script, a manifest) leaves it out. Undeclared
+  means no: files only your type handled stay in the drop folder, because a drop folder's After import step takes a file only
+  once every enabled instance of the card that keeps bytes and takes its kind has it. Built in, Folder, Media server, rclone,
+  Restic, Immich and Immich (CLI) declare it.
+- `placesSidecar(config, relpath)`: declare it if your type copies the card's sidecars next to the clip (the `relpath`s in
+  `file.sidecars`), and return whether THIS instance, by its config, copies THIS one (the Folder returns false for an optional
+  sidecar when its Sidecars option is off). A type that does not declare it never counts for sidecars, so After import leaves a
+  sidecar in the drop folder unless another destination placed it.
+- `FileResult.sidecars`: an exporter that copies the card's sidecars lists, in each result, the relpaths (from `file.sidecars`)
+  it actually placed; list only what this run copied (not one it declined, could not copy, or found already there). A type
+  that places none omits the field. After import deletes or moves a sidecar only when every instance that keeps bytes and
+  places it listed it.
 - An exporter that sends the derived `.xmp` of a transform itself, though it copies no sidecar files
   (Immich does, as the asset's `sidecarData`), declares `sendsDerivedXmp: true`; the importer then
   counts that sidecar once in the job's bytes and in the free-space check.
@@ -362,16 +378,20 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   twin's file from it (AIM's own metadata stamp copies a RAW's tags into the JPEG's sidecar this way). To test such a
   transform, call it with `{ ...makeTestContext(), sameShot: [...] }`.
 - `ctx.source` is set by AIM for the files of a drop folder card and absent for every other source (and on a context you build
-  yourself): `{ kind: 'drop', after_import, only }`, the card's effective "After import" (its own rule, else the drop folder's setting)
-  and `only`, the media kinds this instance is the ONLY enabled destination of in the job (no other instance takes them).
-  It is a hint for an exporter that makes a local copy. With `move` or `delete` AIM takes the original out of the drop folder
+  yourself): `{ kind: 'drop', after_import, only, derived }`, the card's effective "After import" (its own rule, else the drop folder's setting)
+  and `only`, the media kinds this instance is the ONLY enabled destination of on the card (no other enabled instance
+  takes them, whatever its type and whether or not the job runs it), and `derived`, the `fileRowId`s of the job's rows that have
+  derived files still to export (a proxy, a preview, a conversion). It is a hint for an exporter that makes a local copy. With `move` or `delete` AIM takes the original out of the drop folder
   once the job has landed it, so an exporter may put the file in place WITHOUT copying it, but only when `source.only` includes
   the file's kind (another destination that fails for the file would leave a Retry without the original),
   `file.path === file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`). Do it so that a
   crash loses nothing: hard-link the original to a hidden `.part` beside the destination (any link error means copy instead),
   check it is still the size and mtime the job read (`file.size`, `file.mtime`), hash and verify the link, give it the final name,
   and remove the original's name LAST, after everything else of the file's export succeeded (a name that cannot be removed leaves
-  the file done and the original for the after-import step). The Folder exporter does all this; one that ignores the field copies,
+  the file done and the original for the after-import step). Do not link a file whose `fileRowId` is in `source.derived`, and do
+  not remove its name: copy it. A derived file that fails is made again from the original by a Retry, and a link would share one
+  inode with the name that stays until the After import step, so a rewrite of the drop file in place would change your copy. If a
+  name you linked from stays for any other reason, copy the destination over its link. The Folder exporter does all this; one that ignores the field copies,
   which is always correct.
 - `ctx.log(level, line)` writes to the job log.
 - `ctx.render(template, file)` renders a layout template with the same tokens as the Folder exporter

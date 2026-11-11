@@ -73,8 +73,10 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   **This does not protect against DNS rebinding:** a page that rebinds its own name to your server is
   same-origin with that name, so it passes both checks. A DNS-rebinding web page opened in a browser that can reach
   AIM, one on your own home network included, can then change settings and start imports. Set
-  `AIM_PUBLIC_URL` (a full address with its scheme, such as `http://aim.lan:8090`; a value that is not one
-  counts as unset) or turn the login on.
+  `AIM_PUBLIC_URL` (a full address with its scheme, such as `http://aim.lan:8090`) or turn the login on. A value
+  that is not an `http://` or `https://` address with a host, or that carries a user name or password
+  (`https://user:pw@aim.lan`), is ignored with one warning in the web log (and one in the worker's) that never repeats
+  the value, and AIM then behaves as if it were unset: any Host is answered, so the Host check is off while it is ignored.
 - With the login off and `AIM_PUBLIC_URL` set, AIM answers only that address. The `Host` must be its
   host (anything else gets 403 `Host not allowed`, also for a LAN address you used before) and the
   `Origin` of a change its origin. Behind a reverse proxy the proxy must pass the original `Host`
@@ -363,7 +365,10 @@ Settings lists this exporter as "Webhook (job manifest)", because the generic we
   worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has,
   `USER`, `LOGNAME` and `SHELL`, `SYSTEMROOT` (Windows only), the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
   `NODE_USE_ENV_PROXY`), the certificate settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and
-  `REQUESTS_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job).
+  `REQUESTS_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job). A hook receives the
+  address as AIM reads it, with no trailing slash (`https://aim.example/` arrives as `https://aim.example`); a value that is
+  not a full `http://` or `https://` address, or carries a user name or password, is ignored with one warning in the log that
+  never repeats the value, and the hook does not get the variable.
   AIM adds `AIM_CONFIG_DIR`, `AIM_IDEMPOTENCY_KEY` and `AIM_JOB_ID` (the job's number). It still never sees `AIM_PASSWORD`,
   `AIM_USERNAME` or `NODE_OPTIONS`, nor any other variable the container was started with. A script that needs a secret reads
   it from a file in the scripts folder.
@@ -1059,32 +1064,48 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   means the same size and, unless `verify` is `off`, the same XXH3-128 hash. A match on size alone
   never sends the exporters after it to that file: they read the card's.
 - A name that another export in the worker has claimed, this job's earlier files included, always
-  takes `_n`, whatever `collision` says. A claim lasts until that exporter has finished its job.
+  takes `_n`, whatever `collision` says. Within one job a different file at a path that an earlier file or an earlier
+  Folder instance of the job placed takes `_n` too, under every `collision` rule, `skip` included: when two Folder
+  destinations of one card share a root, the second's file takes the next free `_n`, and `overwrite` only replaces files that
+  were there before the job. A claim lasts until the job has ended, its After import step included, not until one
+  destination has finished: another import running at the same time never overwrites the names this one has written,
+  whatever `collision` says. Its file of the same name gets the next free `_n`, and its sidecar of the same name is not
+  copied (a P2 audio channel takes `_n`). Once the first import has finished, `overwrite` replaces as usual.
 - A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
   `delete` is not copied when the drop folder and the destination folder are on one device, this is
-  the first Folder instance to make a local copy of it, and no other enabled destination takes the
-  file's kind (photo, video or audio): the Folder is the file's only destination. AIM makes a second
+  the first Folder instance to make a local copy of it, no other enabled destination of the card takes the file's kind
+  (photo, video or audio), one that only records the job (Manifest, Webhook, Script) included, whether or not the job runs
+  it (an Import to some destinations does not make the Folder the only one), and the file has no derived files still to
+  export (a proxy, a preview or a converted copy made by a transform): the Folder is the file's only destination and
+  nothing more of the file is owed. AIM makes a second
   name for the file (a hard link) in a hidden `.part` beside its final name, checks that the file is
   still the size and time the job read, reads it once to hash it (`verify` and `sha1` work as for a
   copy; `reread` reads it again), and only then gives it the final name, with the collision rules
   above, and sets its modified time. Nothing at the destination is touched before the file is
-  verified, also under `collision: overwrite`. The name in the drop folder is removed last, once the
-  whole export of the file in this instance has succeeded (its sidecars included, which are linked
-  and removed the same way), so a crash or a failure at any earlier point leaves the original where
-  it was; if that name cannot be removed the file is still `done`, the original stays for the
-  after-import step and the job log says so. The result is `done` at the destination, and the
-  instances after this one copy from there. Everything else copies as before: `keep`, a card that is
-  no drop folder, a file another destination also takes, a second Folder instance, a file that
+  verified, also under `collision: overwrite`. The clip's name in the drop folder is removed once the
+  whole export of the file in this instance has succeeded, and its sidecars' names (which are linked
+  and removed the same way) only after that, so a clip that stays keeps its sidecars' names, and a crash or a
+  failure at any earlier point leaves the original where it was. If the name has to stay all the same (it cannot be
+  removed, or the clip failed for a missing essential file and is kept for a Retry), the destination is given a file of
+  its own, so a later rewrite of the file in the drop folder never changes the copy. That copy is checked against the
+  file the job read; if the file in the drop folder changed meanwhile, the file fails (the folder keeps it) and a Retry
+  reads it again. If the copy itself cannot be made (no space, say), the file stays `done` and keeps sharing its bytes
+  with the name in the drop folder until the After import step removes that name; the job log warns. The result is
+  `done` at the destination, and the instances after this one copy from there. Everything else copies as before:
+  `keep`, a card that is no drop folder, a file another destination also takes, a second Folder instance, a file that
   changed since the job read it, and any destination where the link is refused (another device or a
-  bind mount, a file system without hard links, a read-only or protected folder).
+  bind mount, a file system without hard links, a read-only or protected folder). A file whose row has derived files is
+  copied, never linked, and its name stays for the After import step, which takes it once everything of the file has
+  landed. A Retry of a derived file that failed therefore finds the original on the card.
 - Finding a free `_n` reads every existing candidate of the same size in full, unless `verify` is
   `off`. Uncompressed RAW files of one camera are often all the same size, so a folder holding many
   `_n` copies of one name makes each new copy read them all first.
-- On Linux, AIM compares destination names case-sensitively. A destination that ignores case (an
-  SMB share, an exFAT or FAT disk) treats `DSC_0001.JPG` and `dsc_0001.jpg` as one file.
-- On such a destination, a different file whose name differs only in case gets `_1` under `suffix`
-  and fails under `skip`. Under `overwrite` it replaces the first, even when the same job just
-  copied it.
+- Names that differ only in case (`IMG_0001.JPG` and `IMG_0001.jpg`) count as one name within a job on every system,
+  because the destination may ignore case (an exFAT or NTFS drive, an SMB share): the second file gets `_1`, whatever
+  `collision` says. The same holds for rclone.
+- Against a file that was already at the destination before the job, AIM compares names case-sensitively on Linux. A
+  destination that ignores case treats `DSC_0001.JPG` and `dsc_0001.jpg` as one file there: a different file whose name
+  differs only in case gets `_1` under `suffix` and fails under `skip`, and under `overwrite` it replaces the earlier one.
 - `videos_root` and `audio_root` (both optional) send videos and audio to a root of their own. With no
   `audio_root`, audio goes under `root`, in an `Audio/` folder when `split_kind` is on. Each root is
   checked, swept and tested like `root`.
@@ -2498,7 +2519,8 @@ the check records.
   files that have rows: its job also lists a file it skipped as already imported when an earlier job of the card
   imported it under the same path, size and modified time (or skipped it as a duplicate whose twin landed), and
   lists a sidecar an earlier job listed again when the clip it belongs to is imported anew. A file taken for a
-  renamed copy of an imported one (below) is never listed, under any policy. Forget history on a drop card starts that count over: the
+  renamed copy of an imported one by its name alone (below) is never listed, under any policy; one proven by its content is
+  listed only when a file with its bytes landed at every destination (see [After import](#after-import-move-or-delete)). Forget history on a drop card starts that count over: the
   next job lists the folder's ignored files again, as the card's first job did, and the job after
   it lists them no more.
 - Skipped counts the files already imported and the ignored files listed before, which have no
@@ -2528,8 +2550,9 @@ the check records.
   imported as new`. AIM reads such a file once per run of the worker (a restart reads it once more) and keeps the checksums of up
   to 50,000 files it has read this way; with more than that, the oldest are read again on later jobs. A different shot with the
   same name, size and modified time in two folders (two camera bodies with a reset counter) is taken for a move. A file taken for
-  a copy is not handed to After import under any policy: it stays in its card folder, so under `move` or `delete` a folder
-  holding one is not emptied or removed until you clear it.
+  a copy by its name alone is not handed to After import under any policy: it stays in its card folder, so under `move` or
+  `delete` a folder holding one is not emptied or removed until you clear it. A copy proven equal by its contents is handed
+  over only when a file with those bytes landed at every destination that keeps a copy (After import, below).
 
 ### After import: move or delete
 
@@ -2542,20 +2565,49 @@ the check records.
   so one folder can be moved while the rest stay. The folder `AIM_DROP_DIR` names is always `keep`
   at this level (a card's rule can still say move); use a source instance to set it for the whole
   folder.
-- The step runs when a job ends in success or partial, and when a retry ends, for the files that
-  job landed: imported, or skipped because they were imported before or are a duplicate of a file
-  that was. A file that failed stays, and so does any file the job did not list, one it ignored
-  (its extension, a hidden file) and one a panorama or timelapse merged. A sidecar the job listed
-  beside a file the job itself imported (an `.xmp`, a voice-memo `.wav`) goes with it, and stays while
-  any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted
-  by no exporter). The sidecar of a file imported before, or of a duplicate of one, therefore stays. A file that is no longer the
-  one the job read, with another size or modified time, stays. A failed or cancelled job runs
-  nothing.
+- The step runs when a job ends in success or partial, and when a retry ends. It takes a file out of the drop folder only
+  when its own bytes are at every enabled destination of the card that keeps a copy and takes that kind of file.
+  Destinations that keep a copy are Folder, Media server, rclone, Restic, Immich and Immich (CLI); Manifest, Webhook (job
+  manifest) and Script keep none of the file and never count (a Manifest, Webhook or Script instance records or reports the
+  job; it is not a place the file is safe), and neither does a destination you disabled or one whose type is not installed.
+  The destinations counted are the card's own enabled instances (its per-card exporter choice applied), not just the ones the
+  job ran. A file stays in the folder when it failed anywhere; when only some destinations received it (an Import ▾ to some
+  destinations, or a Retry that has not yet landed the others); when a transform with "Keep original" off replaced it (the RAW
+  behind a DNG, the first file of a panorama, HDR or timelapse, and its other frames); when a destination found it already
+  there without copying it; and when only a no-copy destination handled it (an audio file when only Manifest takes audio). A
+  card with no destination that keeps a copy for a kind keeps all files of that kind. A destination that found the file
+  already there (a copy it recognised by its hash, or an Immich duplicate) did not copy it this time, so it does not count:
+  the file stays in the folder and the "kept" count says so (the proof is a completed copy, never a skip).
+- The proof is per destination instance, like the record that stops a file being imported twice: if you change a Folder's
+  root, files copied to the old root still count as landed at that instance. A file the job did not list, one it ignored
+  (its extension, a hidden file) and one that is no longer the one the job read, with another size or modified time, stay.
+  A failed or cancelled job runs nothing.
+- A sidecar (`.xmp`, `.wav`, `.AAE`, `.SRT`, ...) goes only with its clip, and only when every enabled destination that
+  keeps a copy of the clip and can place that sidecar did place it. Folder, Media server and rclone always place a clip's
+  essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on, which is off by
+  default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
+  place a card's sidecars and do not count for them. With no destination able to place the sidecar it stays. A sidecar that a
+  metadata transform also wrote to the same destination name is not counted as copied: it stays. A sidecar that pairs with
+  one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
+  that takes only the other kind (videos only, say) never receives it, and the sidecar stays when no destination that takes
+  the clip's kind can place it. When two sidecars (the card's and one a metadata transform wrote) would take the same name at a
+  destination, the first to claim the name keeps it; the other waits for the outcome and is left out if the first was copied,
+  or takes the name if the first failed. A clip's essential files (a P2 clip's audio channels) never overwrite another
+  sidecar: they take the next free `_n` name. While another running job holds a card sidecar's name at a destination, an
+  optional sidecar is not written there, so it records no placement and stays in its drop folder. A sidecar counts as placed
+  only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A sidecar stays
+  while any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted by no
+  exporter). The sidecar of a file imported before, or of a duplicate of one, therefore stays.
+- A duplicate, and a renamed copy of an imported file whose contents match it exactly, are taken when a file with those bytes
+  landed everywhere by this rule; a file matched only by its name stays. Files that stay are counted in the job's log: `After
+  import: 3 files deleted; 2 kept (not at every destination)`. A file that fails the proof in a later job is not listed again:
+  only the job that first kept it logs "N kept (not at every destination)", so look there; files imported before this check
+  was added stay too. A folder whose files all stay is not removed.
 - A card set to `move` or `delete` has its earlier files taken too, because its job lists them (see
   [Rescans and new files](#rescans-and-new-files)): a file delivered again, and the leftovers of a folder
   imported under `keep` once its card is switched. The card's next job takes them, not a job already
   running, because a job lists its rows from the rule it started with; Import ▾ on the card's Dashboard
-  row starts that job at once. A file AIM took for a renamed copy of an imported one, a file a panorama
+  row starts that job at once. A file AIM took for a renamed copy of an imported one by its name alone, a file a panorama
   or timelapse merged, and a file found already at the destination are not taken and stay in the
   folder, which then is not emptied or removed until you clear them. A sidecar an earlier job listed is
   taken again when its clip is imported anew, for example a RAW that failed with a read error and was
@@ -2569,9 +2621,10 @@ the check records.
   is the whole point of `move` and `delete` there: no second copy of the bytes. It also means a
   `move` leaves nothing in the done folder for those files: the file exists only at the
   destination. This applies only when the Folder is the file's only destination (no other enabled
-  exporter takes its kind), because a Retry reads the drop folder again and a file that another
-  destination refused must still be there. With two destinations the Folder copies, and the step
-  moves or deletes the original at the job's end.
+  destination of the card takes its kind, one that only records the job included) and the file has no derived files to
+  export, because a Retry reads the drop folder again and a file that another destination refused, or a derived file that
+  failed, must still find the original there. With two destinations, or a derived file, the Folder copies, and the step
+  moves or deletes the original at the job's end, once everything of the file has landed.
 - Folders the step emptied are removed, and the card's own folder too when nothing is left in it
   and the source is not one that keeps receiving files (such a folder stays, since a camera may
   push into it again). A folder holding nothing but the `.aim-ready` marker and known junk
