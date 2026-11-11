@@ -414,6 +414,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           log(`cancel of job ${jobId} after removal failed: ${messageOf(e)}`);
         });
       },
+      // A drop folder's auto job the queue held while the folder settled may start now (D6, R806).
+      onSettled: () => queue.wake(),
       notify: (ev) => notify.dispatch(ev),
       log: opts.log && ((_level, line) => opts.log?.(line)),
       // The after-import step proves a drop file against the card's enabled exporters that keep bytes, by the settings of the moment (D1, R744).
@@ -424,6 +426,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       bus,
       maxConcurrent: () => settings.get().general.max_concurrent_jobs,
       run: (job, token) => runImport(importDeps, job, token),
+      // An auto job of a drop folder that is settling again stays queued, holding no slot (D6, R806).
+      held: (job) => devices.holdsJob(job.volumeId, job.id),
       onFinished: async (job, status) => {
         try {
           await reportToDevice(db, devices, job, status);

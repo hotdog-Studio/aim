@@ -24,6 +24,11 @@ export interface JobQueueDeps {
   /** `job.problem` for a job the queue itself fails: a rejecting `run`, or a queued job a pulled card fails. */
   notify?: (ev: NotifyEvent) => void;
   now?: () => Date;
+  /**
+   * True while a queued job must not start yet (an auto drop job whose folder is still settling, D6, R806): it stays `queued`
+   * without holding a slot, the others run past it, and `wake()` picks it again once whatever held it has passed.
+   */
+  held?: (job: QueuedJob) => boolean;
 }
 
 /** The reason a user cancel carries; any other reason (a pulled card, a shutdown) fails the job. */
@@ -276,11 +281,27 @@ export class JobQueue {
     for (const resolve of waiters) resolve();
   }
 
-  /** Starts queued jobs while there is room; the limit is read afresh on every call. */
+  /** Starts the queued jobs that are no longer held, if there is room (a job the `held` hook released calls this). */
+  wake(): void {
+    this.pump();
+  }
+
+  /** Whether the `held` hook keeps `job` waiting; a hook that throws holds nothing, so it never stalls the queue. */
+  private isHeld(job: QueuedJob): boolean {
+    try {
+      return this.deps.held?.(job) === true;
+    } catch (e) {
+      this.deps.bus.log(job.id, 'warn', `Cannot tell whether the job must wait (${messageOf(e)}); starting it`);
+      return false;
+    }
+  }
+
+  /** Starts queued jobs while there is room, the first not held first; the limit is read afresh on every call. */
   private pump(): void {
     if (this.stopped) return;
     while (this.waiting.length > 0 && this.active.size < this.limit()) {
-      const job = this.waiting.shift();
+      const at = this.waiting.findIndex((j) => !this.isHeld(j));
+      const [job] = at < 0 ? [] : this.waiting.splice(at, 1);
       if (!job) break;
       this.start(job).catch((e: unknown) => {
         this.deps.bus.log(job.id, 'error', `Job queue error: ${messageOf(e)}`);

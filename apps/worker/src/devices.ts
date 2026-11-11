@@ -12,7 +12,7 @@ import { deviceViews } from './device-views.ts';
 import { DropFolders } from './devices-drop.ts';
 import type { DropMemory } from './devices-drop.ts';
 import { AdmissionGate, PREVIOUS_JOB_MESSAGE, duplicateWarning, openFailure, polledHold } from './devices-gate.ts';
-import { DEVICE_REMOVED, SessionOpener, keyOf } from './devices-session.ts';
+import { SessionOpener, keyOf } from './devices-session.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
 import { NO_KEEPERS } from './importer/landing.ts';
 import type { Keepers } from './importer/landing.ts';
@@ -55,6 +55,8 @@ export interface DeviceManagerDeps {
     opts?: { exporters?: string[] },
   ) => Promise<number>;
   onDeviceRemoved: (jobId: number) => void;
+  /** A drop folder's auto job the queue held while the folder settled may start now (D6, R806): the app wakes its queue. */
+  onSettled?: () => void;
   notify?: (ev: NotifyEvent) => void;
   now?: () => number;
   log?: (level: LogLevel, line: string) => void;
@@ -93,7 +95,7 @@ export const POLL_DEADLINE_MS = 90_000;
 export const DEVICES_STOP_CAP_MS = 10_000;
 
 export { ConflictError } from './errors.ts';
-export { SETTLE_CANCELLED, showsSettling } from './devices-drop.ts';
+export { showsSettling } from './devices-drop.ts';
 export { DEVICE_REMOVED } from './devices-session.ts';
 export { parseRules } from './volume-rows.ts';
 
@@ -198,6 +200,7 @@ export class DeviceManager {
         this.devices.set(key, device);
       },
       recordVolume: (device) => this.recordVolume(device),
+      settled: () => deps.onSettled?.(),
       emit: (device) => this.emitDevice(device),
       log: (jobId, level, line) => jobLogger(deps.db, deps.bus, jobId, () => new Date(this.now()))(level, line),
       gate: this.gate,
@@ -210,11 +213,32 @@ export class DeviceManager {
     });
   }
 
-  /** A job of `volumeId` ended: a card of that volume waiting for it is gated again, and starts if the volume is free. */
+  /**
+   * Whether the queue must keep the queued job `jobId` of `volumeId` waiting: an auto drop job while its folder is settling (D6,
+   * R806). The queue asks before it starts a job; a job held this way holds no slot.
+   */
+  holdsJob(volumeId: string, jobId: number): boolean {
+    const device = this.get(volumeId);
+    return device !== undefined && device.entry.flow === 'drop' && this.drops.holdsAuto(device, jobId);
+  }
+
+  /** Waiting for its volume's previous job, and not in a gate: it starts when that job is gone (C2-04). */
+  private waitsForPreviousJob(device: Device): boolean {
+    return device.state === 'waiting' && device.message === PREVIOUS_JOB_MESSAGE && !this.gate.isGating(device);
+  }
+
+  /** The card of `device` waiting for its previous job is gated again, and starts if the volume is free. */
+  private retryPrevious(device: Device): Promise<void> {
+    return this.gate
+      .reevaluateOne(keyOf(device.info), device)
+      .then(() => undefined)
+      .catch((e: unknown) => this.log('error', `starting ${device.info.id} after its previous job failed: ${messageOf(e)}`));
+  }
+
+  /** A job of `volumeId` ended: a card of that volume waiting for it is tried at once (a poll tick tries it too, R807). */
   private previousJobEnded(volumeId: string): void {
     const device = this.get(volumeId);
-    if (device?.state !== 'waiting' || device.message !== PREVIOUS_JOB_MESSAGE) return;
-    this.gate.reevaluateOne(keyOf(device.info), device).catch((e: unknown) => this.log('error', `starting ${volumeId} after its previous job failed: ${messageOf(e)}`));
+    if (device !== undefined && this.waitsForPreviousJob(device)) void this.retryPrevious(device);
   }
 
   /**
@@ -276,6 +300,8 @@ export class DeviceManager {
       const admission = known ? this.refresh(key, known, info, entry) : this.handleAdded(key, info, entry);
       if (admission !== undefined) admitted.push(admission);
     }
+    // Every tick tries the cards waiting for their previous job, so an end event that was missed never strands one (R807).
+    for (const device of this.devices.values()) if (this.waitsForPreviousJob(device)) admitted.push(this.retryPrevious(device));
     return admitted;
   }
 
@@ -511,8 +537,6 @@ export class DeviceManager {
       this.deps.onDeviceRemoved(device.jobId);
     }
     const { source } = device.entry;
-    // An auto job still waiting for the folder to settle ends with it.
-    this.drops.gone(device);
     // The mount point is keyed by volume id. A card that never had a session while another
     // card with its id is connected (a held duplicate) does not own it, so it is left alone.
     const hadSession = device.session !== undefined;
@@ -602,14 +626,9 @@ export class DeviceManager {
    * opens its card here, so a drop folder's revision is taken now (R278): what lands later is
    * the next walk's change.
    */
-  async openSession(id: string, opts: { signal?: AbortSignal } = {}): Promise<SourceSession> {
+  async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
-    if (device.entry.flow === 'drop') {
-      // An auto job waits here for its folder to settle (D6, C2-05); a folder removed meanwhile is a different device now.
-      await this.drops.untilSettled(device, opts.signal);
-      if (!this.sessions.isConnected(device)) throw new Error(DEVICE_REMOVED);
-      this.drops.opened(device);
-    }
+    if (device.entry.flow === 'drop') this.drops.opened(device);
     if (device.session) return device.session;
     try {
       return await this.sessions.openOnce(device, device.entry.source);

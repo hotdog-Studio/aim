@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { migrateDb, openDb, volumes } from '@aim/core/db';
+import { jobs, migrateDb, openDb, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent, JobStatus, JobView } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
@@ -10,11 +10,12 @@ import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
-import { DEVICE_REMOVED, DEVICES_STOP_CAP_MS, DeviceManager } from './devices.ts';
+import { DEVICES_STOP_CAP_MS, DeviceManager } from './devices.ts';
 import type { DeviceManagerDeps } from './devices.ts';
 import { PREVIOUS_JOB_MESSAGE } from './devices-gate.ts';
 import { ConflictError } from './errors.ts';
-import { JOB_BUSY_MESSAGE } from './jobs.ts';
+import { JOB_BUSY_MESSAGE, JobQueue } from './jobs.ts';
+import type { QueuedJob } from './jobs.ts';
 
 /**
  * Task 158 (Sprint 17, wave 2): a card plugged back in while its last job runs waits for it (C2-04), an
@@ -191,6 +192,27 @@ describe('a card plugged back in while its last job runs waits for that job (C2-
     expect(dm.get(ID)?.state).toBe('error');
   });
 
+  it('is started by the next poll tick when the end event never comes (R807)', async () => {
+    enqueueBusy = 1;
+    const dm = make([source()]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: PREVIOUS_JOB_MESSAGE });
+    // The previous job is gone, and nothing told the manager.
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect(enqueued).toHaveLength(2);
+  });
+
+  it('is tried again at the next tick while the volume is still busy, and then started', async () => {
+    enqueueBusy = 2;
+    const dm = make([source()]);
+    await dm.tick();
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: PREVIOUS_JOB_MESSAGE });
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+  });
+
   it('starts nothing after stop()', async () => {
     enqueueBusy = 1;
     const dm = make([source()]);
@@ -324,7 +346,7 @@ describe("the devices' stop is bounded (C2-08)", () => {
   });
 });
 
-describe('an auto drop job waits for its folder to settle at start (C2-05, D6)', () => {
+describe('an auto drop job waits, queued, for its folder to settle at start (C2-05, D6, R806)', () => {
   const ID = 'drop-phone';
   const A = '1:10:1000';
   const B = '2:30:2000';
@@ -349,97 +371,183 @@ describe('an auto drop job waits for its folder to settle at start (C2-05, D6)',
     };
     return src;
   }
+  const card = (id: string): Source => ({
+    kind: 'fake',
+    poll: async (): Promise<DeviceInfo[]> => [{ id, sourceKind: 'fake', sourceInstance: 'fake' }],
+    open: async () => okSession(id),
+  });
   const stored = (): unknown => {
     const text = db.select().from(volumes).where(eq(volumes.id, ID)).get()?.source_state;
     return text === null || text === undefined ? null : (JSON.parse(text) as { fingerprint: unknown }).fingerprint;
   };
+  const turn = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+  /** A real queue of one slot wired to a manager as the app wires them; each started job waits for the test to end it. */
+  function wired(sources: Source[]) {
+    const started: Array<{ job: QueuedJob; end: (status: JobStatus) => void }> = [];
+    const made: { dm?: DeviceManager } = {};
+    const manager = (): DeviceManager => {
+      if (made.dm === undefined) throw new Error('manager not made yet');
+      return made.dm;
+    };
+    const queue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => 1,
+      run: (job) => new Promise<JobStatus>((resolve) => started.push({ job, end: resolve })),
+      onFinished: async () => {},
+      held: (job) => manager().holdsJob(job.volumeId, job.id),
+    });
+    const dm = make(sources, {
+      enqueue: (id, trigger, o) => queue.enqueue(id, trigger, o),
+      onSettled: () => queue.wake(),
+    });
+    made.dm = dm;
+    db.insert(volumes).values({ id: 'blocker' }).run();
+    return { queue, dm, started, ids: () => started.map((s) => s.job.id) };
+  }
 
   /** A folder gated at A whose auto job (job 1) is queued; the folder then starts changing again. */
   async function queuedThenChanging() {
     const src = drop(folder(A));
-    const dm = make([src]);
+    let woken = 0;
+    const dm = make([src], { onSettled: () => woken++ });
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
     src.info = folder(B, true);
     await dm.tick();
-    return { src, dm };
+    return { src, dm, woken: () => woken };
   }
 
-  it('holds the open while the folder reads settling, shows "Settling…", and goes on at the settled revision', async () => {
-    const { src, dm } = await queuedThenChanging();
-    let opened = false;
-    const opening = dm.openSession(ID).then(() => {
-      opened = true;
-    });
-    await new Promise((r) => setImmediate(r));
-    expect(opened).toBe(false);
+  it('holds the auto job while the folder reads settling, shows "Settling…" on the row, and wakes the queue once it has settled', async () => {
+    const { src, dm, woken } = await queuedThenChanging();
+    expect(dm.holdsJob(ID, 1)).toBe(true);
     expect(dm.get(ID)).toMatchObject({ state: 'importing', message: 'Settling…', jobId: 1 });
     expect(events.at(-1)).toMatchObject({ type: 'device', device: { id: ID, state: 'importing', message: 'Settling…' } });
-    // Still settling at the next poll: still held.
+    // Another job of the folder (a manual one, a retry) is never held.
+    expect(dm.holdsJob(ID, 99)).toBe(false);
+    // Still settling at the next poll: still held, the queue is not woken.
     await dm.tick();
-    await new Promise((r) => setImmediate(r));
-    expect(opened).toBe(false);
+    expect(dm.holdsJob(ID, 1)).toBe(true);
+    expect(woken()).toBe(0);
     src.info = folder(B);
     await dm.tick();
-    await opening;
-    expect(opened).toBe(true);
+    expect(woken()).toBe(1);
+    expect(dm.holdsJob(ID, 1)).toBe(false);
     expect(dm.get(ID)?.message).toBeUndefined();
-    // The job's finish stores the revision it opened at: the settled one.
+    // The job opens at the settled revision, and its finish stores that one.
+    await dm.openSession(ID);
     await dm.jobFinished(ID, 'success');
     expect(stored()).toEqual(FINGERPRINT_B);
   });
 
-  it('does not wait for a folder that has settled', async () => {
+  it('does not hold a folder that has settled, nor a folder the manager does not know', async () => {
     const src = drop(folder(A));
     const dm = make([src]);
     await dm.tick();
-    await dm.openSession(ID);
-    expect(dm.get(ID)).toMatchObject({ state: 'importing', jobId: 1 });
+    expect(dm.holdsJob(ID, 1)).toBe(false);
+    expect(dm.holdsJob('nobody', 1)).toBe(false);
   });
 
-  it('does not make a manual job wait: Import ▾ during "Settling…" imports at once', async () => {
+  it('does not hold a manual job: Import ▾ during "Settling…" imports at once', async () => {
     const src = drop(folder(A, true));
     const dm = make([src]);
     await dm.tick();
     expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
     dm.jobStarted(ID, 5);
+    expect(dm.holdsJob(ID, 5)).toBe(false);
     const session = await dm.openSession(ID);
     expect(session.volumeId).toBe(ID);
     expect(enqueued).toEqual([]);
   });
 
-  it('ends the wait when the job is cancelled', async () => {
-    const { dm } = await queuedThenChanging();
-    const controller = new AbortController();
-    const opening = dm.openSession(ID, { signal: controller.signal });
-    const outcome = opening.then(
-      () => 'opened',
-      (e: unknown) => (e as Error).message,
-    );
-    await new Promise((r) => setImmediate(r));
-    controller.abort();
-    expect(await outcome).toBe('Cancelled while the folder was settling');
-    expect(dm.get(ID)?.message).toBeUndefined();
-  });
-
-  it('ends the wait when the folder is removed', async () => {
-    const { src, dm } = await queuedThenChanging();
-    const opening = dm.openSession(ID);
-    const outcome = opening.then(
-      () => 'opened',
-      (e: unknown) => (e as Error).message,
-    );
-    await new Promise((r) => setImmediate(r));
-    src.poll = async () => [];
+  it('with one slot, lets a card job run past the unsettled drop job, then runs the drop job once the folder has settled', async () => {
+    const src = drop(folder(A));
+    const { queue, dm, started, ids } = wired([src, card('cam')]);
+    // The slot is taken, so the drop job (2) and the card job (3) both wait.
+    await queue.enqueue('blocker', 'manual');
+    await turn();
     await dm.tick();
-    expect(await outcome).toBe(DEVICE_REMOVED);
-    expect(dm.get(ID)).toBeUndefined();
+    await turn();
+    expect(ids()).toEqual([1]);
+    expect(queue.queued()).toEqual([2, 3]);
+    src.info = folder(B, true);
+    await dm.tick();
+    started[0]?.end('success');
+    await until(() => started.length === 2);
+    // The card job ran first: the drop job stayed queued and held no slot, and its row says why.
+    expect(ids()).toEqual([1, 3]);
+    expect(queue.queued()).toEqual([2]);
+    expect(dm.get(ID)).toMatchObject({ state: 'importing', message: 'Settling…', jobId: 2 });
+    started[1]?.end('success');
+    await turn();
+    expect(ids()).toEqual([1, 3]);
+    // The folder has settled: the poll wakes the queue and the drop job runs.
+    src.info = folder(B);
+    await dm.tick();
+    await until(() => started.length === 3);
+    expect(ids()).toEqual([1, 3, 2]);
+    expect(queue.queued()).toEqual([]);
   });
 
-  it('does not open a folder that was cancelled before the wait began', async () => {
-    const { dm } = await queuedThenChanging();
-    const controller = new AbortController();
-    controller.abort();
-    await expect(dm.openSession(ID, { signal: controller.signal })).rejects.toThrow('Cancelled while the folder was settling');
+  it('lets Cancel end the held job as it does any queued job, with no extra job row', async () => {
+    const src = drop(folder(A));
+    const { queue, dm, started, ids } = wired([src]);
+    await queue.enqueue('blocker', 'manual');
+    await turn();
+    await dm.tick();
+    src.info = folder(B, true);
+    await dm.tick();
+    started[0]?.end('success');
+    await turn();
+    await turn();
+    expect(ids()).toEqual([1]);
+    expect(queue.queued()).toEqual([2]);
+    await queue.cancel(2);
+    // (The stand-in `run` writes no row for job 1, which the importer would.)
+    expect(queue.queued()).toEqual([]);
+    expect(ids()).toEqual([1]);
+    expect(
+      db
+        .select()
+        .from(jobs)
+        .all()
+        .map((j) => [j.id, j.status]),
+    ).toEqual([
+      [1, 'running'],
+      [2, 'cancelled'],
+    ]);
+  });
+
+  it('starts a job whose hold hook throws, so a broken hook never stalls the queue', async () => {
+    const started: number[] = [];
+    const queue = new JobQueue({
+      db,
+      bus,
+      maxConcurrent: () => 1,
+      run: async (job) => {
+        started.push(job.id);
+        return 'success';
+      },
+      onFinished: async () => {},
+      held: () => {
+        throw new Error('hook broke');
+      },
+    });
+    db.insert(volumes).values({ id: 'blocker' }).run();
+    await queue.enqueue('blocker', 'manual');
+    await queue.drain();
+    expect(started).toEqual([1]);
+  });
+
+  it('runs a manual job of a settling folder at once', async () => {
+    const src = drop(folder(A, true));
+    const { queue, dm, ids } = wired([src]);
+    await dm.tick();
+    expect(dm.get(ID)).toMatchObject({ state: 'detected', message: 'Settling…' });
+    const id = await queue.enqueue(ID, 'manual');
+    dm.jobStarted(ID, id);
+    await until(() => ids().length === 1);
+    expect(ids()).toEqual([id]);
   });
 });
