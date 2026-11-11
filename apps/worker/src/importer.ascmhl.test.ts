@@ -108,7 +108,8 @@ const root = (name: string): string => path.join(worker.configDir, name);
 
 const CARDS = ['hook-ok', 'hook-throw', 'hook-cancel', 'hook-none', 'mhl-grow', 'mhl-retry', 'mhl-cancel', 'mhl-off'];
 
-describe('the end-of-job hook and the ASC MHL generations through the worker', () => {
+// Each case imports a card through the worker: file copies and child processes.
+describe('the end-of-job hook and the ASC MHL generations through the worker', { timeout: 20_000 }, () => {
   beforeAll(async () => {
     worker = await startWorker({
       env: { APP_VERSION: '1.13.0-test' },

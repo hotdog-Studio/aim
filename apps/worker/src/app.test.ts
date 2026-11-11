@@ -89,7 +89,8 @@ async function busyPort(): Promise<{ server: Server; port: number }> {
   return { server, port: (server.address() as AddressInfo).port };
 }
 
-describe('createWorker start-up failure', () => {
+// A case starts a real worker (migrations, a listening server, child processes): longer than vitest's 5 s on a loaded box.
+describe('createWorker start-up failure', { timeout: 20_000 }, () => {
   it('closes the database when the token cannot be read, and a later start works', async () => {
     const tokenPath = path.join(configDir, 'worker.token');
     await mkdir(tokenPath); // a directory where the token file should be
@@ -118,7 +119,7 @@ describe('createWorker start-up failure', () => {
   });
 });
 
-describe('createWorker migrations folder', () => {
+describe('createWorker migrations folder', { timeout: 20_000 }, () => {
   it('migrates from a provided folder instead of core’s', async () => {
     // A copy with one more migration than core's: the schema version says which folder ran.
     const folder = path.join(configDir, 'migrations');
@@ -257,7 +258,7 @@ describe('thumbnailStep', () => {
   });
 });
 
-describe('createWorker sources', () => {
+describe('createWorker sources', { timeout: 20_000 }, () => {
   beforeEach(() => {
     // No real lsblk or gphoto2: a block source finds no devices, a camera none.
     setRunner(async (cmd) => ({ stdout: cmd === 'lsblk' ? '{"blockdevices":[]}' : '', stderr: '', code: 0 }));
@@ -292,6 +293,19 @@ describe('createWorker sources', () => {
       expect(kinds(worker)).toEqual(['upload']);
       store(worker, { version: 1, sources: [{ id: 'off', type: 'block', name: 'Off', enabled: false }, { id: 'drop-1', type: 'drop', name: 'Phone sync', config: { dir: configDir } }] });
       expect(worker.sources.entries().map((e) => e.instance)).toEqual(['drop-1', 'upload']);
+    } finally {
+      await worker.stop();
+    }
+  });
+
+  it('restarts the device poll at the saved poll_interval_s when the settings are saved', async () => {
+    const worker = await createWorker(options({ env: {} }));
+    const start = vi.spyOn(worker.devices, 'start');
+    try {
+      store(worker, { version: 1, general: { poll_interval_s: 7 } });
+      expect(start).toHaveBeenLastCalledWith(7000);
+      store(worker, { version: 1, general: { poll_interval_s: 11 } });
+      expect(start.mock.calls.map(([ms]) => ms)).toEqual([7000, 11_000]);
     } finally {
       await worker.stop();
     }

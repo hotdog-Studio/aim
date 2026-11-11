@@ -183,8 +183,9 @@ async function writeTwoJpegs(cardDir: string): Promise<void> {
   await writeTinyJpeg(path.join(dir, 'DSC00002.JPG'), { DateTimeOriginal: '2026:10:23 14:30:02' });
 }
 
-describe('runImport through the worker', () => {
-  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override', 'rerun', 'pair-sidecar'];
+// Each case imports a card through the worker (the per-instance index cases import it two or three times): file copies and child processes.
+describe('runImport through the worker', { timeout: 20_000 }, () => {
+  const CARDS = ['basic', 'multi', 'broken', 'cancel', 'removed', 'release', 'replug', 'offset', 'noexif', 'hooks', 'landed', 'sidecar', 'clash', 'secret', 'notify', 'late', 'added', 'override', 'rerun', 'pair-sidecar'];
   let worker: TestWorker;
 
   /** Polls the cards until `done` holds, rather than waiting for the worker's own poll. */
@@ -204,7 +205,7 @@ describe('runImport through the worker', () => {
         await writeTwoJpegs(path.join(fakeDir, 'notify'));
         await writeTwoJpegs(path.join(fakeDir, 'late'));
         await writeBasicCard(path.join(fakeDir, 'basic'));
-        for (const name of ['multi', 'broken', 'cancel', 'removed', 'release', 'hooks', 'landed', 'added', 'override', 'rerun']) {
+        for (const name of ['multi', 'broken', 'cancel', 'removed', 'release', 'replug', 'hooks', 'landed', 'added', 'override', 'rerun']) {
           await cp(path.join(fakeDir, 'basic'), path.join(fakeDir, name), { recursive: true, preserveTimestamps: true });
         }
         await mkdir(path.join(fakeDir, 'offset', ...DCIM.split('/')), { recursive: true });
@@ -680,6 +681,38 @@ describe('runImport through the worker', () => {
     expect(worker.devices.get('fake-release')).toBeUndefined();
     expect(await tree(backup)).toEqual(await tree(nas));
     expect(await tree(backup)).toHaveLength(5);
+  });
+
+  it('lets a released job finish when its card is pulled and plugged in again meanwhile, and leaves the plugged-in card waiting, never done (R6)', async () => {
+    const card = path.join(worker.fakeDir, 'replug');
+    const nas = path.join(worker.configDir, 'nas-replug');
+    const backup = path.join(worker.configDir, 'backup-replug');
+    let replugged: ReturnType<TestWorker['devices']['get']>;
+    let released = 0;
+    worker.plugins.register(
+      tapped('tap-replug', async () => {
+        released++;
+        if (released !== BASIC_MEDIA.length + 1) return;
+        // Backup's first file reads nas's copies, so the card is released: it is pulled, and the same card plugged in again, while the job runs.
+        await rm(card, { recursive: true, force: true });
+        await tickUntil(() => worker.devices.get('fake-replug') === undefined);
+        await cp(path.join(worker.fakeDir, 'basic'), card, { recursive: true, preserveTimestamps: true });
+        await tickUntil(() => worker.devices.get('fake-replug')?.state === 'waiting');
+        replugged = worker.devices.get('fake-replug');
+      }),
+    );
+    await configure(worker, [folder('nas', nas, 0, 'tap-replug'), folder('backup', backup, 1, 'tap-replug')]);
+
+    const job = await importCard(worker, 'fake-replug');
+
+    // The job went on from its local copies and ended as it would have with the card in place.
+    expect(job).toMatchObject({ status: 'success', message: null, files_done: 5 });
+    expect(await tree(backup)).toEqual(await tree(nas));
+    expect(await tree(backup)).toHaveLength(5);
+    // The card plugged in meanwhile is a new card: its job's late end must not mark it done or failed.
+    expect(replugged).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(worker.devices.get('fake-replug')).toMatchObject({ state: 'waiting', message: 'Auto-import is off' });
+    expect(dedupeOf(worker, 'fake-replug')).toHaveLength(5);
   });
 
   it('applies the card clock offset to taken_at', async () => {
@@ -1485,7 +1518,7 @@ describe('a camera that downloads in batches (R147, R159)', () => {
   });
 });
 
-describe('a drop folder job lists only the files it acted on (R245, R285)', () => {
+describe('a drop folder job lists only the files it acted on (R245, R285)', { timeout: 20_000 }, () => {
   let worker: TestWorker;
   let folders: string;
   /** `files_skipped` on the job's row as each file is exported by the `peek` exporter. */

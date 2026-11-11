@@ -181,7 +181,8 @@ async function held(worker: TestWorker, id: number): Promise<void> {
   await worker.waitFor((s) => s.jobs.some((j) => j.id === id && j.phase === 'uploading'));
 }
 
-describe('worker commands', () => {
+// Each case plugs a card in and imports it over HTTP: file copies and child processes, which a loaded box needs longer than vitest's 5 s for.
+describe('worker commands', { timeout: 20_000 }, () => {
   const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'erase', 'renew', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;

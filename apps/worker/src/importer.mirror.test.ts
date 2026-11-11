@@ -128,7 +128,8 @@ async function outsideTheRoots(card: string): Promise<void> {
 
 const CARDS = ['sony-xavc', 'sony-xavc-checked', 'p2', 'p2-grow', 'p2-lean', 'p2-dates', 'p2-retry', 'p2-read', 'p2-both', 'sony-whole', 'p2-left'];
 
-describe('the card-mirror layout through the worker', () => {
+// Each case imports a card through the worker: file copies and child processes.
+describe('the card-mirror layout through the worker', { timeout: 20_000 }, () => {
   let worker: TestWorker;
   const card = (name: string): string => path.join(worker.fakeDir, name);
   const root = (name: string): string => path.join(worker.configDir, name);

@@ -116,6 +116,8 @@ describe.each(['move', 'delete'] as const)('a file that arrives while a settled 
 
 describe.each(['move', 'delete'] as const)('a file that arrives while a continuous folder\'s job runs (after_import %s)', (policy) => {
   const INTERVAL_MS = 5000;
+  /** The longest a timer may be set for (about 25 days): the walker's own tick never comes within a test. */
+  const PARKED_MS = 2 ** 31 - 1;
   let worker: TestWorker;
   let ftp: string;
   let source: DropSource;
@@ -146,12 +148,16 @@ describe.each(['move', 'delete'] as const)('a file that arrives while a continuo
       settleMs: () => GENERAL.drop_settle_s * 1000,
       rescanMs: () => GENERAL.drop_rescan_s * 1000,
       continuousMs: INTERVAL_MS,
+      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll (R501).
+      tickMs: () => PARKED_MS,
       afterImport: policy,
       now: () => clock,
       storedState: () => undefined,
       log: () => undefined,
     });
     worker = await startWorker({ sources: [source] });
+    // The walker's walk at start has ended (it joins one in flight), so no walk of its own is left to land between two of the test's.
+    await source.walkNow();
     worker.plugins.register(
       hooked(worker.plugins.exporters.get('folder') as ExporterType, () => {
         const run = hook;

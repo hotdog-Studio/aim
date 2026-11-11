@@ -184,7 +184,15 @@ describe('commandExists', () => {
     expect(await commandExists(node)).toBe(true);
   });
   it('is false for unknown commands', async () => {
-    expect(await commandExists('definitely-not-here')).toBe(false);
+    // The lookup stats every PATH directory, with every PATHEXT extension on Windows, one after the other: an empty PATH keeps the case off the host's directories, which a loaded box reads slowly.
+    const empty = await mkdtemp(path.join(tmpdir(), 'aim-path-'));
+    try {
+      vi.stubEnv('PATH', empty);
+      expect(await commandExists('definitely-not-here')).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(empty, { recursive: true, force: true });
+    }
   });
 });
 

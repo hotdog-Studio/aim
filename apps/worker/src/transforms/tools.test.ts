@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
@@ -53,6 +56,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   setStreamRunner(null);
   await ctx.cleanup();
 });
@@ -231,7 +235,14 @@ describe('runTool', () => {
 
   it('says "<tool> not found" for a binary that is not installed (the real runner)', async () => {
     setStreamRunner(null);
-    await expect(runTool('definitely-not-installed-tool', ['-x'], { ctx })).rejects.toThrow('definitely-not-installed-tool not found');
+    // The lookup walks PATH one stat at a time (and PATHEXT on top of it on Windows): an empty PATH keeps the case off the host's directories, which a loaded box reads slowly.
+    const empty = await mkdtemp(path.join(tmpdir(), 'aim-path-'));
+    try {
+      vi.stubEnv('PATH', empty);
+      await expect(runTool('definitely-not-installed-tool', ['-x'], { ctx })).rejects.toThrow('definitely-not-installed-tool not found');
+    } finally {
+      await rm(empty, { recursive: true, force: true });
+    }
   });
 
   describe('cancel', () => {

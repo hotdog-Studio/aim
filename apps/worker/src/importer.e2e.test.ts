@@ -71,7 +71,7 @@ describe('worker end to end on generated fixture cards', () => {
     await worker?.stop();
   });
 
-  it('imports the basic card into the date layout', async () => {
+  it('imports the basic card into the date layout', { timeout: 30_000 }, async () => {
     const job = await worker.finishedJob('fake-basic', 1);
     expect(job).toMatchObject({ status: 'success', files_done: 5, files_skipped: 0 });
     expect(await tree(root)).toEqual(BASIC_FILES);
@@ -87,7 +87,7 @@ describe('worker end to end on generated fixture cards', () => {
     expect(await tree(root)).toEqual(BASIC_FILES);
   });
 
-  it('keeps both files of a card with duplicate names', async () => {
+  it('keeps both files of a card with duplicate names', { timeout: 30_000 }, async () => {
     await copyCard(fixtureCard('dupes'), path.join(worker.fakeDir, 'dupes'), { staged: true });
 
     const job = await worker.finishedJob('fake-dupes', 1);
@@ -479,6 +479,8 @@ describe('drop folder', () => {
 
 describe('a drop folder that keeps receiving files (FTP push from a camera)', () => {
   const INTERVAL_MS = 5000;
+  /** The longest a timer may be set for (about 25 days): the walker's own tick never comes within a test. */
+  const PARKED_MS = 2 ** 31 - 1;
   const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: 60, drop_rescan_s: 300 };
   const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
   const VIDEO = path.join(fixtureCard('basic'), 'DCIM', '100MSDCF', 'MOV00004.MP4');
@@ -541,11 +543,15 @@ describe('a drop folder that keeps receiving files (FTP push from a camera)', ()
       settleMs: () => GENERAL.drop_settle_s * 1000,
       rescanMs: () => GENERAL.drop_rescan_s * 1000,
       continuousMs: INTERVAL_MS,
+      // The walker's own timer is parked: this test walks by `walkNow` on its injected clock, and a real tick after `clock += INTERVAL_MS` would count as an extra poll (R501).
+      tickMs: () => PARKED_MS,
       now: () => clock,
       storedState: () => undefined,
       log: () => undefined,
     });
     worker = await startWorker({ sources: [source] });
+    // The walker's walk at start has ended (it joins one in flight), so no walk of its own is left to land between two of the test's.
+    await source.walkNow();
     worker.plugins.register(hooked(worker.plugins.exporters.get('folder') as ExporterType));
     const root = path.join(worker.configDir, 'nas');
     worker.writeSettings({ version: 1, general: GENERAL, exporters: [{ id: 'nas', type: 'folder-hooked', name: 'nas', order: 0, enabled: true, config: { root } }] });
@@ -638,8 +644,9 @@ describe('upload', () => {
     { n: 5, reason: 'file_type' },
     { n: 6, reason: 'hidden' },
   ];
-  /** Sent in one chunk; every other wanted file goes in 2-byte chunks. */
+  /** Sent in one chunk; every other wanted file goes in three, one request after the answer to the one before. */
   const WHOLE = 2;
+  const chunkSizeOf = (n: number): number => (n === WHOLE ? files[n]!.size : Math.ceil(files[n]!.size / 3));
   const PHONE = '1'.repeat(32);
   const LAPTOP = '2'.repeat(32);
   let worker: TestWorker;
@@ -714,7 +721,7 @@ describe('upload', () => {
     await worker?.stop();
   });
 
-  it('checks the basic card, receives its media files in chunks and imports them under their capture dates', { timeout: 60_000 }, async () => {
+  it('checks the basic card, receives its media files in chunks and imports them under their capture dates', { timeout: 30_000 }, async () => {
     const volumeId = uploadVolumeId(PHONE);
     const bytesToSend = WANTED.reduce((sum, n) => sum + files[n]!.size, 0);
     expect(await check(manifestOf(PHONE))).toEqual({ send: WANTED, skipped: [], ignored: IGNORED, bytes_to_send: bytesToSend });
@@ -727,12 +734,12 @@ describe('upload', () => {
         const offsets = (await (await worker.get(`/uploads/${jobId}`)).json()) as UploadOffsets;
         expect(offsets).toMatchObject({ job_id: jobId, phase: 'receiving' });
       },
-      { timeout: 5000, interval: 50 },
+      { timeout: 20_000, interval: 50 },
     );
 
-    const answers = await Promise.all(WANTED.map((n) => sendFile(jobId, n, n === WHOLE ? files[n]!.size : 2)));
+    const answers = await Promise.all(WANTED.map((n) => sendFile(jobId, n, chunkSizeOf(n))));
     for (const n of WANTED) {
-      const expected = runningOffsets(files[n]!.size, n === WHOLE ? files[n]!.size : 2);
+      const expected = runningOffsets(files[n]!.size, chunkSizeOf(n));
       expect(answers[n], PICKED[n]).toEqual(expected);
     }
 
