@@ -608,10 +608,12 @@ async function outputsFit(st: JobState, estimate: number): Promise<boolean> {
     return true;
   }
   if (estimate <= free - WORK_RESERVE_BYTES) return true;
+  // The way back is Forget history on the card, then Import again: the job succeeded, so every file is `imported` and neither a Retry nor a
+  // plain import offers it again (R822); the destinations that hold the originals skip them, and the transforms run.
   st.log(
     'warn',
-    `Not enough free space in ${st.workDir} for the transforms' output: about ${formatBytes(estimate)} needed, ${formatBytes(free)} free, ` +
-      `${formatBytes(WORK_RESERVE_BYTES)} kept in reserve; the transforms are skipped and the originals are exported`,
+    `Transforms skipped: they need about ${formatBytes(estimate)}, ${formatBytes(Math.max(0, free - WORK_RESERVE_BYTES))} free in ${st.workDir} beyond the 1 GiB reserve; ` +
+      'the originals are exported. Free space, then Forget history on the card and import again to make them',
   );
   return false;
 }

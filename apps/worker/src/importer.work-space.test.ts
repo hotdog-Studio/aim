@@ -1,7 +1,7 @@
 import { copyFile, cp, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
-import { jobLog, jobs, settings } from '@aim/core/db';
+import { exportResults, jobFiles, jobLog, jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { ExporterType, MediaFile, TransformerType } from '@aim/core/plugins';
 import { z } from 'zod';
@@ -11,11 +11,13 @@ import { WORK_RESERVE_BYTES } from './fsutil.ts';
 
 /** D5, C4-04: when the transforms' outputs will not fit in the work dir, the job exports the originals with one warning. */
 
-// What `freeBytes` says while a test sets `space.free`: the work dir's room.
+// What `freeBytes` says of a job's work dir (`…/work/<id>`) while a test sets `space.free`: the harness cannot hand the worker's import deps a
+// `freeBytes`, so the module is mocked, for the work dirs alone (no other reader of the disk, the Folder exporter's, sees it).
 const space = vi.hoisted(() => ({ free: undefined as number | undefined }));
 vi.mock('./fsutil.ts', async (importOriginal) => {
   const real = await importOriginal<typeof import('./fsutil.ts')>();
-  return { ...real, freeBytes: (dir: string) => (space.free === undefined ? real.freeBytes(dir) : Promise.resolve(space.free)) };
+  const isWorkDir = (dir: string): boolean => path.basename(path.dirname(dir)) === 'work' && /^[0-9]+$/.test(path.basename(dir));
+  return { ...real, freeBytes: (dir: string) => (space.free !== undefined && isWorkDir(dir) ? Promise.resolve(space.free) : real.freeBytes(dir)) };
 });
 
 let worker: TestWorker;
@@ -59,7 +61,7 @@ const copier: TransformerType = {
   }),
 };
 
-const CARDS = ['space-a', 'space-b', 'space-c', 'space-d'];
+const CARDS = ['space-a', 'space-b', 'space-c', 'space-d', 'space-e'];
 
 beforeAll(async () => {
   worker = await startWorker({
@@ -107,7 +109,9 @@ async function importCard(card: string): Promise<JobRow> {
 
 const logOf = (jobId: number): string[] =>
   worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => `${r.level}: ${r.line}`);
-const skipLines = (jobId: number): string[] => logOf(jobId).filter((l) => l.includes('transforms are skipped'));
+const skipLines = (jobId: number): string[] => logOf(jobId).filter((l) => l.includes('Transforms skipped'));
+/** The variants the job's exporters reported a result for: '' is an original. */
+const variantsOf = (jobId: number): string[] => [...new Set(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.variant ?? ''))].sort();
 
 describe('the work-space estimate before the transforms (D5, C4-04)', () => {
   it('skips the transforms and exports the originals, with one warning that names the estimate and the free space, when the outputs do not fit', async () => {
@@ -122,37 +126,34 @@ describe('the work-space estimate before the transforms (D5, C4-04)', () => {
     expect(received.every((r) => r.startsWith('original:'))).toBe(true);
     const lines = skipLines(job.id);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/^warn: Not enough free space in .*work.* for the transforms' output: about .+ needed, .+ free, .+ kept in reserve; the transforms are skipped and the originals are exported$/);
-    // Nothing was derived: the transform phase never began.
-    expect(logOf(job.id).some((l) => l.includes('Transform "'))).toBe(false);
+    expect(lines[0]).toMatch(/^warn: Transforms skipped: they need about .+, 0 B free in .*work.* beyond the 1 GiB reserve; the originals are exported. Free space, then Forget history on the card and import again to make them$/);
+    // Nothing was derived: only the originals have results.
+    expect(variantsOf(job.id)).toEqual(['']);
   });
 
-  it('runs the transforms when the outputs fit exactly beyond the reserve', async () => {
+  it('pins the boundary: the outputs that fit exactly beyond the reserve run, one byte short skips (the estimate is at most the free space less the reserve)', async () => {
     configure(true);
     const first = await importCard('space-b');
-    // The estimate of this card: every file a copier derives is as big as its source (factor 1), so the job's bytes.
-    const need = first.bytes_total ?? 0;
+    expect(variantsOf(first.id)).toEqual(['', 'copy']);
+    // The estimate of an identical card: the copier is a type the table does not know (factor 1) over every file it is given.
+    const need = worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, first.id)).all().filter((r) => r.status === 'imported').reduce((sum, r) => sum + (r.size ?? 0), 0);
     expect(need).toBeGreaterThan(0);
-    expect(received.some((r) => r.startsWith('copy:'))).toBe(true);
 
-    received.length = 0;
+    transformCalls = 0;
+    space.free = WORK_RESERVE_BYTES + need - 1;
+    const short = await importCard('space-c');
+    expect(short.status).toBe('success');
+    expect(transformCalls).toBe(0);
+    expect(variantsOf(short.id)).toEqual(['']);
+    expect(skipLines(short.id)).toHaveLength(1);
+
     transformCalls = 0;
     space.free = WORK_RESERVE_BYTES + need;
-    const job = await importCard('space-c');
-    expect(job.status).toBe('success');
+    const exact = await importCard('space-d');
+    expect(exact.status).toBe('success');
     expect(transformCalls).toBeGreaterThan(0);
-    expect(received.some((r) => r.startsWith('copy:'))).toBe(true);
-    expect(skipLines(job.id)).toEqual([]);
-  });
-
-  it('skips by one byte short of the estimate', async () => {
-    configure(true);
-    space.free = WORK_RESERVE_BYTES + 1;
-    const job = await importCard('space-d');
-    expect(job.status).toBe('success');
-    expect(transformCalls).toBe(0);
-    expect(received.some((r) => r.startsWith('copy:'))).toBe(false);
-    expect(skipLines(job.id)).toHaveLength(1);
+    expect(variantsOf(exact.id)).toEqual(['', 'copy']);
+    expect(skipLines(exact.id)).toEqual([]);
   });
 
   it('asks nothing of the disk when the job has no transform', async () => {
@@ -163,8 +164,9 @@ describe('the work-space estimate before the transforms (D5, C4-04)', () => {
       .run();
     worker.settings.reload();
     space.free = 0;
-    const job = await importCard('space-a');
+    const job = await importCard('space-e');
     expect(job.status).toBe('success');
+    expect(received.length).toBeGreaterThan(0);
     expect(skipLines(job.id)).toEqual([]);
   });
 });

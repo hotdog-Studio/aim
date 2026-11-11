@@ -513,7 +513,7 @@ describe('a cancel (D8, C3-03)', () => {
     expect(ctx.progressCalls).toEqual([]);
   });
 
-  it('is not slowed by the ping either: a job cancelled before it starts runs nothing', async () => {
+  it('asks nothing and runs nothing for a job that was cancelled before it started', async () => {
     const calls = stubCli();
     ctx.cancel();
 
