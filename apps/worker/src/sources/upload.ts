@@ -1,5 +1,8 @@
+import { mkdir, rename } from 'node:fs/promises';
+import path from 'node:path';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { NotFoundError } from '../errors.ts';
+import { sidecarSources } from '../exporters/sidecar-paths.ts';
 import type { UploadRegistry } from '../uploads/registry.ts';
 import type { Received, UploadEntry } from '../uploads/types.ts';
 import { NOT_RECEIVED } from '../uploads/upload.ts';
@@ -38,6 +41,18 @@ async function* materialized(
     const file = wanted.get(r.n);
     if (file !== undefined) yield 'error' in r ? { file, error: r.error } : { file, path: r.path };
   }
+}
+
+/**
+ * An upload lands each file under its own number (`<work>/<n>/<relpath>`, R255), so a sidecar that arrived is moved beside the
+ * clip it travels with (D15): where the exporters look for it, the clip's folder plus the sidecar's path relative to the
+ * clip's, as a camera download keeps the card's folders. `clip.path` is the clip's received copy. Throws when it cannot be moved.
+ */
+export async function placeBesideClip(arrivedAt: string, clip: { relpath: string; path: string }, sidecarRelpath: string): Promise<void> {
+  // An unmoved clip: its own folder first when the sidecar is beside it, the card's layout last: the last one is exact.
+  const dest = sidecarSources(clip, sidecarRelpath).at(-1)!;
+  await mkdir(path.dirname(dest), { recursive: true });
+  await rename(arrivedAt, dest);
 }
 
 /** An upload's card is never mounted, gated by camera folders or removed: its job ends it. */

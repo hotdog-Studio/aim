@@ -23,7 +23,7 @@ import { Landing, keepersOf } from './importer/landing.ts';
 import { JobProgress, transformPassBytes } from './importer/progress.ts';
 import { retriedGroupWarnings } from './importer/regroup.ts';
 import { estimateOutputBytes } from './importer/space.ts';
-import { countedFiles, instanceIdsFor, isSupport, keepSidecarSources, landed, leftSupportLine, listsSidecars, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
+import { countedFiles, instanceIdsFor, isSupport, keepSidecarSources, landed, leftSupportLine, markReadError, notifyJob, setPhase, updateJob } from './importer/state.ts';
 import { isEssentialSidecar } from './scan-pairing.ts';
 import { instancesCopyingAll, instancesLeavingSupport, instancesTaking, skipUntaken } from './importer/takes.ts';
 import type { ImportDeps, JobState, MountedCard, PendingFile } from './importer/state.ts';
@@ -32,7 +32,7 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import { failedResult, planRetry, retryInstances, retryInventory } from './retry.ts';
 import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
-import { UploadSession } from './sources/upload.ts';
+import { UploadSession, placeBesideClip } from './sources/upload.ts';
 import { runTransforms } from './transforms/stage.ts';
 import type { MergedMember } from './transforms/stage.ts';
 import { NOT_RECEIVED } from './uploads/upload.ts';
@@ -288,13 +288,12 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
   const listed = await scanVolume(card.session, {
     requireDcim: card.cameraFolders && card.resolved.general.require_dcim,
     extensions: card.resolved.extensions,
-    // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An
-    // upload sends no sidecars, so its `.xmp` entries are file types it ignores (R254); what the pairing
-    // table keeps out of the media whatever this says (a `.wav` beside a photo, a camera proxy) is still paired.
-    sidecars: listsSidecars(card.session),
+    // Inventoried as sidecars of their media file (R26); copying them is each exporter's choice. An upload's too
+    // (D15, R254): the browser sends the `.xmp` and `.wav` a clip's pairing makes its sidecars with it.
+    sidecars: true,
     // The files under the camera folders that are neither media nor sidecars are support files; the instances that copy
-    // every file are the only ones that take them (R482). An upload has no camera folders and sends one file at a time.
-    supportInstances: listsSidecars(card.session) ? instancesCopyingAll(card.instances, st.deps.plugins) : undefined,
+    // every file are the only ones that take them (R482). An upload has no camera folders.
+    supportInstances: card.session.kind === 'upload' ? undefined : instancesCopyingAll(card.instances, st.deps.plugins),
     // A card with camera folders scanned whole ("Only camera folders" off): everything on it is the card's, support files included.
     wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
     imported: index.keys,
@@ -473,9 +472,11 @@ async function takeResult(
   todo: ReadonlyMap<SourceFile, PendingFile>,
   sidecarOf: ReadonlyMap<SourceFile, PendingFile>,
   downloads: boolean,
+  arrived: Map<SourceFile, string>,
 ): Promise<void> {
   if (sidecarOf.has(result.file)) {
     if ('error' in result) lostSidecar(st, sidecarOf.get(result.file), result.file.relpath, result.error);
+    else arrived.set(result.file, result.path);
     return;
   }
   const p = todo.get(result.file);
@@ -483,6 +484,23 @@ async function takeResult(
   await useLocal(st, p, result, downloads);
   // An upload's bytes were counted chunk by chunk as they arrived (`received`).
   if (downloads) st.progress.downloaded(st.card?.session.kind === 'upload' ? 0 : p.scanned.size, p.scanned.relpath);
+}
+
+/**
+ * An upload lands each file under its own number (R255), so a sidecar that arrived is moved beside the clip it travels with,
+ * where the exporters look for it (D15): the clip's folder plus the sidecar's path relative to the clip's. One that cannot be
+ * placed is logged and leaves its clip as it is, as a sidecar that was not downloaded does.
+ */
+async function placeSidecars(st: JobState, sidecarOf: ReadonlyMap<SourceFile, PendingFile>, arrived: ReadonlyMap<SourceFile, string>): Promise<void> {
+  for (const [sidecar, from] of arrived) {
+    const clip = sidecarOf.get(sidecar);
+    if (clip === undefined || clip.localPath === '') continue;
+    try {
+      await placeBesideClip(from, { relpath: clip.scanned.relpath, path: clip.localPath }, sidecar.relpath);
+    } catch (e) {
+      st.log('warn', `Sidecar ${sidecar.relpath} not placed beside its file: ${messageOf(e)}`);
+    }
+  }
 }
 
 /** An upload's files as they land; meanwhile each accepted chunk counts toward the progress. */
@@ -530,12 +548,14 @@ async function downloadPhase(st: JobState, card: MountedCard): Promise<void> {
   const files = downloads ? [...todo].flatMap(([file, p]) => [file, ...sidecarsOf(st, p, sidecarOf)]) : [...todo.keys()];
   if (downloads) await prepareWorkDir(st, card.session, files);
   const results = materializeAll(st, card.session, files);
+  const arrived = new Map<SourceFile, string>();
   for await (const result of results) {
     if (st.token.cancelled) return;
-    await takeResult(st, result, todo, sidecarOf, downloads);
+    await takeResult(st, result, todo, sidecarOf, downloads, arrived);
   }
   // A cancel that ended an upload's wait for the browser leaves its files to be cancelled.
   if (st.token.cancelled) return;
+  if (card.session.kind === 'upload') await placeSidecars(st, sidecarOf, arrived);
   // A session that yielded nothing for a file must not leave it to be read from an empty path.
   for (const p of todo.values()) {
     if (p.final === undefined && p.localPath === '') failRead(st, p, 'No download result');

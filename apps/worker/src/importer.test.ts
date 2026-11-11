@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
-import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, volumes } from '@aim/core/db';
+import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, settings, sidecarCopies, volumes } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
 import { LAYOUT_PRESETS } from '@aim/core/layout';
@@ -1882,18 +1882,75 @@ describe('an upload (R238–R255)', () => {
     ]);
   });
 
-  it('lists a sidecar the browser picked as a file type it ignores (R254)', async () => {
-    const e = await photo('e.jpg', { DateTimeOriginal: '2026:10:26 09:00:00' });
-    const { jobId, check } = await create([
-      entry(0, 'IMG_0005.JPG', e),
-      { n: 1, relpath: 'IMG_0005.XMP', size: 12, mtime: MTIME, xxh128: '1'.repeat(32) },
-    ]);
-    expect(check.send).toEqual([0]);
-    await receivingStarts(jobId);
-    await send(jobId, 0, e);
+  /** A picked non-photo file (a sidecar): its bytes and their XXH128. */
+  async function text(name: string, body: string): Promise<Photo> {
+    const file = path.join(photos, name);
+    await writeFile(file, body);
+    return { bytes: await readFile(file), xxh128: (await hashFile(file)).xxh128 };
+  }
 
-    expect(await worker.finishedJob(VOLUME)).toMatchObject({ status: 'success', files_done: 1, files_ignored: 1 });
-    expect(rowsOf(jobId)[1]).toEqual({ relpath: 'IMG_0005.XMP', status: 'ignored', reason: 'file_type', previous_job_id: null });
+  /** The `nas` folder as the other cases have it, restored after a case that gave it `sidecars`. */
+  const restoreNas = (): Promise<void> => configure(worker, [folder('nas', nas)]);
+
+  it('sends a sidecar with its RAW and copies it beside the RAW as a card import does (D15, R254)', async () => {
+    const raw = await photo('raw1.jpg', { DateTimeOriginal: '2026:10:29 10:00:00' });
+    const xmp = await text('IMG_0020.xmp', '<x:xmpmeta><rdf:Description xmp:Rating="5"/></x:xmpmeta>');
+    const root = path.join(worker.configDir, 'nas-upload-sidecar');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId, check } = await create([entry(0, 'Trip/IMG_0020.CR2', raw), entry(1, 'Trip/IMG_0020.xmp', xmp)]);
+      expect(check.send).toEqual([0, 1]);
+      await receivingStarts(jobId);
+      // The sidecar first, as two parallel sends may land it: it waits for its RAW's place.
+      await Promise.all([send(jobId, 1, xmp), send(jobId, 0, raw)]);
+
+      const job = await worker.finishedJob(VOLUME);
+      expect(job).toMatchObject({ id: jobId, status: 'success', files_done: 1, files_failed: 0 });
+      expect(rowsOf(jobId)).toEqual([
+        { relpath: 'Trip/IMG_0020.CR2', status: 'imported', reason: null, previous_job_id: null },
+        { relpath: 'Trip/IMG_0020.xmp', status: 'ignored', reason: 'sidecar', previous_job_id: null },
+      ]);
+      const copies = await tree(root);
+      expect(copies.map((p) => path.posix.basename(p))).toEqual(['IMG_0020.CR2', 'IMG_0020.xmp']);
+      expect(new Set(copies.map((p) => path.posix.dirname(p))).size).toBe(1); // beside it
+      expect((await readFile(path.join(root, copies[1]!))).equals(xmp.bytes)).toBe(true);
+      expect(logOf(worker, jobId).filter((line) => line.includes('Sidecar'))).toEqual([]);
+      const placed = worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.job_id, jobId)).all();
+      expect(placed.map((r) => r.relpath)).toEqual(['Trip/IMG_0020.xmp']);
+    } finally {
+      await restoreNas();
+    }
+  });
+
+  it('copies no sidecar to a destination that does not take them, though the browser sent it, as a card’s is (R26)', async () => {
+    const photoBytes = await photo('raw2.jpg', { DateTimeOriginal: '2026:10:29 11:00:00' });
+    const xmp = await text('IMG_0021.xmp', '<x:xmpmeta/>');
+    const { jobId } = await create([entry(0, 'IMG_0021.JPG', photoBytes), entry(1, 'IMG_0021.xmp', xmp)]);
+    await receivingStarts(jobId);
+    await Promise.all([send(jobId, 0, photoBytes), send(jobId, 1, xmp)]);
+
+    expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1 });
+    expect(rowsOf(jobId)[1]).toEqual({ relpath: 'IMG_0021.xmp', status: 'ignored', reason: 'sidecar', previous_job_id: null });
+    expect((await tree(nas)).filter((p) => p.endsWith('.xmp'))).toEqual([]);
+  });
+
+  it('goes on without a sidecar the browser finished without: the RAW is imported, the sidecar is logged', async () => {
+    const raw = await photo('raw3.jpg', { DateTimeOriginal: '2026:10:29 12:00:00' });
+    const xmp = await text('IMG_0022.xmp', '<x:xmpmeta/>');
+    const root = path.join(worker.configDir, 'nas-upload-sidecar-late');
+    await configure(worker, [{ ...folder('nas', root), config: { root, sidecars: true } }]);
+    try {
+      const { jobId } = await create([entry(0, 'IMG_0022.CR2', raw), entry(1, 'IMG_0022.xmp', xmp)]);
+      await receivingStarts(jobId);
+      await send(jobId, 0, raw);
+      worker.uploads.finish(jobId);
+
+      expect(await worker.finishedJob(VOLUME)).toMatchObject({ id: jobId, status: 'success', files_done: 1 });
+      expect((await tree(root)).map((p) => path.posix.basename(p))).toEqual(['IMG_0022.CR2']);
+      expect(logOf(worker, jobId).some((line) => line.includes('Sidecar IMG_0022.xmp not downloaded'))).toBe(true);
+    } finally {
+      await restoreNas();
+    }
   });
 
   it('receives two picked files with one name and exports both (R255)', async () => {

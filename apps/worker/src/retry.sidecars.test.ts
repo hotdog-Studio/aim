@@ -4,7 +4,6 @@ import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { DEFAULT_EXTENSIONS, parseExtensions } from '@aim/core/settings';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { JobState, MountedCard } from './importer/state.ts';
-import { listsSidecars } from './importer/state.ts';
 import { retryInventory } from './retry.ts';
 import type { RetryPlan } from './retry.ts';
 
@@ -45,15 +44,11 @@ async function sidecarsKept(kind: SourceSession['kind']): Promise<string[]> {
 }
 
 describe('a retry’s scan lists sidecars as the original job’s did', () => {
-  it('asks the session: every kind but an upload lists them', () => {
-    expect([undefined, 'block', 'ptp', 'drop', 'upload'].map((kind) => listsSidecars({ kind }))).toEqual([true, true, true, true, false]);
-  });
-
   it('keeps the audio channel and the proxy of a card as the clip’s sidecars', async () => {
     expect(await sidecarsKept('drop')).toEqual(['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/PROXY/0001AB.MP4']);
   });
 
-  it('keeps the essential audio channel of an upload a media file: only the optional proxy is paired away', async () => {
-    expect(await sidecarsKept('upload')).toEqual(['CONTENTS/PROXY/0001AB.MP4']);
+  it('keeps the audio channel and the proxy of an upload as the clip’s sidecars too (D15)', async () => {
+    expect(await sidecarsKept('upload')).toEqual(['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/PROXY/0001AB.MP4']);
   });
 });

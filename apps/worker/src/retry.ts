@@ -10,7 +10,7 @@ import { isUploadVolume } from '@aim/core/upload';
 import { parseRules } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { keepSidecarSources, leftSupportLine, listsSidecars } from './importer/state.ts';
+import { keepSidecarSources, leftSupportLine } from './importer/state.ts';
 import { instancesCopyingAll, instancesLeavingSupport } from './importer/takes.ts';
 import type { JobState, LandedResult, MountedCard, PendingFile, RetriedFile, RetryPlan } from './importer/state.ts';
 import type { JobQueue } from './jobs.ts';
@@ -491,10 +491,10 @@ export async function retryInventory(st: JobState, card: MountedCard, plan: Retr
   const listed = await scanVolume(card.session, {
     requireDcim: false,
     extensions: card.resolved.extensions,
-    // As the original job's scan: an upload lists none, so its essential files stay media.
-    sidecars: listsSidecars(card.session),
+    // As the original job's scan: sidecars listed on their clips, an upload's included (D15).
+    sidecars: true,
     // A support file a retry re-runs is still one: it stays `ignored` / `support` once it lands. No instance is due it here; the plan names them.
-    supportInstances: listsSidecars(card.session) ? [] : undefined,
+    supportInstances: card.session.kind === 'upload' ? undefined : [],
     wholeTree: card.cameraFolders && !card.resolved.general.require_dcim,
     imported: loadImportedKeys(db, st.job.volumeId),
     instances: card.instances.map((i) => i.id),

@@ -45,7 +45,7 @@ describe('classifyManifest', () => {
     });
   });
 
-  it('answers a clip’s sidecar in the pick as a sidecar, not as a file to send (M12): a voice memo beside its photo, a camera proxy beside its clip', () => {
+  it('sends a clip’s sidecars with it (D15): a voice memo beside its photo, a camera proxy beside its clip', () => {
     const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
       { n: 0, relpath: 'IMG_0005.JPG', size: 3, mtime: at, xxh128: 'e'.repeat(32) },
@@ -54,13 +54,10 @@ describe('classifyManifest', () => {
       { n: 3, relpath: 'PRIVATE/M4ROOT/SUB/C0001S03.MP4', size: 2, mtime: at, xxh128: '2'.repeat(32) },
     ];
     expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({
-      send: [0, 2],
+      send: [0, 1, 2, 3],
       skipped: [],
-      ignored: [
-        { n: 1, reason: 'sidecar' },
-        { n: 3, reason: 'sidecar' },
-      ],
-      bytes_to_send: 14,
+      ignored: [],
+      bytes_to_send: 23,
     });
   });
 
@@ -69,12 +66,31 @@ describe('classifyManifest', () => {
     expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [0], ignored: [], bytes_to_send: 7 });
   });
 
-  it('leaves a plain sidecar file type (an .xmp) answered as a file type: an upload lists none (R254)', () => {
+  it('sends an .xmp with the RAW it shares a folder and stem with, case aside (D15, R254)', () => {
+    const at = 1_800_000_000_000;
     const picked: ManifestFile[] = [
-      { n: 0, relpath: 'IMG_0005.JPG', size: 3, mtime: 1_800_000_000_000, xxh128: 'e'.repeat(32) },
-      { n: 1, relpath: 'IMG_0005.xmp', size: 7, mtime: 1_800_000_000_000, xxh128: 'f'.repeat(32) },
+      { n: 0, relpath: 'Trip/DSC00003.ARW', size: 9, mtime: at, xxh128: 'e'.repeat(32) },
+      { n: 1, relpath: 'Trip/dsc00003.XMP', size: 4, mtime: at, xxh128: 'f'.repeat(32) },
     ];
-    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [0], ignored: [{ n: 1, reason: 'file_type' }] });
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({ send: [0, 1], skipped: [], ignored: [], bytes_to_send: 13 });
+  });
+
+  it('answers an .xmp with no media file in the pick as a file type: it has nothing to travel with', () => {
+    const picked: ManifestFile[] = [{ n: 0, relpath: 'IMG_0005.xmp', size: 7, mtime: 1_800_000_000_000, xxh128: 'f'.repeat(32) }];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toMatchObject({ send: [], ignored: [{ n: 0, reason: 'file_type' }] });
+  });
+
+  it('does not send the .xmp of a photo the card already imported: it stays a sidecar of that one, ignored', () => {
+    const picked: ManifestFile[] = [
+      { n: 0, relpath: 'IMG_0001 2.JPG', size: 5, mtime: 1_800_000_000_000, xxh128: H },
+      { n: 1, relpath: 'IMG_0001 2.xmp', size: 4, mtime: 1_800_000_000_000, xxh128: 'f'.repeat(32) },
+    ];
+    expect(classifyManifest(db, VOLUME, picked, extensions, ['nas'])).toEqual({
+      send: [],
+      skipped: [{ n: 0, job_id: 7 }],
+      ignored: [{ n: 1, reason: 'sidecar' }],
+      bytes_to_send: 0,
+    });
   });
 
   it('sends the known hash too when an exporter in play has no record of it, and writes no row', () => {
