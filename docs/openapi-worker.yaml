@@ -1,0 +1,625 @@
+openapi: 3.1.0
+info:
+  title: AIM worker API
+  version: 1.17.3
+  summary: The loopback API the web app uses to command the worker.
+  description: |
+    The worker is the process that watches for cards, runs the import jobs and is the only writer of
+    the shared SQLite database's job, file and notification tables. It listens on `127.0.0.1:8001`
+    (inside the container; it is never published) and the web app is its only client: every
+    command the browser sends to `docs/openapi.yaml` is validated and forwarded here.
+
+    This API is internal. It is documented so that a developer changing the web or the worker can
+    see the contract between them, not as a supported interface for scripts: use the web API
+    (`docs/api.md`) for that. `apps/worker/src/openapi.test.ts` keeps this document true against the
+    routes the worker registers.
+
+    **Authentication.** Every request, including the event stream, carries
+    `Authorization: Bearer <token>`. The token is 32 random bytes, hex encoded, generated at each
+    worker start and written to `<AIM_CONFIG_DIR>/worker.token` (readable by the web process only).
+    A request without it, or with a wrong one, is 401 `{ "error": "unauthorized" }`. The web process
+    reads the file again after a 401 and retries once. No example in this document shows a token.
+
+    **Errors.** A body that fails its schema is 400 `{ "errors": [{ "path", "message" }] }`; a
+    conflict with the current state is 409 `{ "error" }`; an unknown card, job or upload is 404; a
+    path outside the allowed roots is 403; an oversize body or chunk is 413; anything unexpected is 500
+    `{ "error": "Internal error" }`. A route that does not exist is 404 `Route <method> <url> not
+    found`.
+
+    **Shared shapes.** The request and response shapes are the ones in `openapi.yaml`'s
+    `components.schemas`, referenced from there (`openapi.yaml#/components/schemas/...`), so there is
+    one definition of each; this file defines only what the web API does not have.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:8001
+    description: The worker's loopback listener (inside the container only).
+tags:
+  - name: State
+    description: Health, the live snapshot and the event stream.
+  - name: Commands
+    description: Commands the web forwards from the browser.
+  - name: Settings
+    description: Reload and validate the settings document.
+  - name: Uploads
+    description: Browser uploads.
+  - name: Test hooks
+    description: Routes registered only when the worker has `AIM_TEST_HOOKS=1`.
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [State]
+      summary: The worker's version and schema version
+      responses:
+        '200':
+          description: Up.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, schema]
+                properties:
+                  version: { type: string }
+                  schema: { type: integer, description: The schema version of the database. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /state:
+    get:
+      operationId: getState
+      tags: [State]
+      summary: The live snapshot
+      responses:
+        '200':
+          description: Devices, jobs, the queue, health and the unread count.
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/StateSnapshot' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /events:
+    get:
+      operationId: streamEvents
+      tags: [State]
+      summary: Server-sent events
+      description: |
+        Starts with a `state` frame, then one frame per change as JSON `AimEvent`s, with a `: ping`
+        comment every 15 seconds. Progress frames are limited to two per second per job.
+      responses:
+        '200':
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: 'Lines of `data: <AimEvent as JSON>` separated by blank lines.'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /settings/reload:
+    post:
+      operationId: reloadSettings
+      tags: [Settings]
+      summary: Re-read the settings document
+      description: Called by the web after it writes the document.
+      responses:
+        '204': { description: Reloaded. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /settings/validate:
+    post:
+      operationId: validateSettings
+      tags: [Settings]
+      summary: Validate a settings document
+      description: |
+        The zod schema first, then each instance's config against its plugin type, then the drop
+        folder against the Folder roots. Always 200; the errors, if any, are in the body.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/AppSettings' }
+      responses:
+        '200':
+          description: The rejected fields (empty when the document is valid).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [errors]
+                properties:
+                  errors: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/FieldError' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /plugins:
+    get:
+      operationId: listPlugins
+      tags: [Settings]
+      summary: The plugin catalogue
+      responses:
+        '200':
+          description: Every loaded type and every drop-in that failed to load.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plugins, errors]
+                properties:
+                  plugins: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/PluginDescription' } }
+                  errors: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/PluginLoadError' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /plugins/test:
+    post:
+      operationId: testPlugin
+      tags: [Commands]
+      summary: Test an exporter or notifier config
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/PluginTestBody' }
+      responses:
+        '200':
+          description: 'The test ran; a failed test is `ok: false`.'
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/TestResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /devices/{id}/import:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: importDevice
+      tags: [Commands]
+      summary: Queue an import
+      description: 409 while the card is being detected, is ignored, busy, unreachable or importing.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/ImportCommand' }
+      responses:
+        '202':
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id]
+                properties:
+                  job_id: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /devices/{id}/unmount:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: unmountDevice
+      tags: [Commands]
+      summary: Unmount a card
+      description: 409 for a source that does not mount and while a job runs.
+      responses:
+        '204': { description: Unmounted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /jobs/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: cancelJob
+      tags: [Commands]
+      summary: Cancel a job
+      responses:
+        '204': { description: Cancelled. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /jobs/{id}/retry:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: retryJob
+      tags: [Commands]
+      summary: Retry a job's unfinished files
+      responses:
+        '202':
+          description: The retry job was queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id]
+                properties:
+                  job_id: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /volumes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    patch:
+      operationId: patchVolume
+      tags: [Commands]
+      summary: Change a card's nickname, ignore flag, clock offset or rules
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/VolumePatch' }
+      responses:
+        '200':
+          description: The card's row after the change.
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/Volume' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteVolume
+      tags: [Commands]
+      summary: Delete a card's record and history
+      responses:
+        '200':
+          description: How many history rows went.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: object
+                    required: [files]
+                    properties:
+                      files: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /volumes/{id}/history:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    delete:
+      operationId: forgetVolumeHistory
+      tags: [Commands]
+      summary: Forget a card's import history
+      responses:
+        '200':
+          description: How many index rows were removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /notifications/read:
+    post:
+      operationId: markNotificationsRead
+      tags: [Commands]
+      summary: Mark notifications read
+      description: The worker is the only writer of the notifications table; it puts a `notifications_read` frame on the stream.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/MarkReadBody' }
+      responses:
+        '200':
+          description: How many entries are unread now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unread]
+                properties:
+                  unread: { type: integer }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /layout/preview:
+    post:
+      operationId: previewLayout
+      tags: [Commands]
+      summary: Preview a destination layout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/LayoutPreviewBody' }
+      responses:
+        '200':
+          description: The paths and their folder tree.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [paths, tree]
+                properties:
+                  paths: { type: array, items: { type: string } }
+                  tree: { $ref: 'openapi.yaml#/components/schemas/TreeNode' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /fs/dirs:
+    get:
+      operationId: listDirs
+      tags: [Commands]
+      summary: One level of the directory picker
+      parameters:
+        - name: path
+          in: query
+          description: An absolute path inside the allowed roots; without it the roots are listed.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The sub-folders.
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/DirListing' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /rclone/remotes:
+    get:
+      operationId: listRcloneRemotes
+      tags: [Commands]
+      summary: The rclone remotes
+      responses:
+        '200':
+          description: The remote names; none when rclone is not installed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [remotes]
+                properties:
+                  remotes: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /thumbs/clear:
+    post:
+      operationId: clearThumbnails
+      tags: [Commands]
+      summary: Delete every thumbnail
+      responses:
+        '204': { description: Cleared. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /uploads/check:
+    post:
+      operationId: checkUpload
+      tags: [Uploads]
+      summary: Classify a manifest
+      description: Reads up to 4 MiB. Creates nothing. 409 when the card is ignored.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/UploadManifest' }
+      responses:
+        '200':
+          description: The classification.
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/UploadCheck' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+  /uploads:
+    post:
+      operationId: createUpload
+      tags: [Uploads]
+      summary: Start an upload job
+      description: Reads up to 4 MiB. 409 when the card is ignored, has an upload running, or the work folder is too small.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/UploadManifest' }
+      responses:
+        '202':
+          description: The job was created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, send]
+                properties:
+                  job_id: { type: integer }
+                  send: { type: array, items: { type: integer } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+  /uploads/{job}:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+    get:
+      operationId: getUpload
+      tags: [Uploads]
+      summary: Each wanted file's received offset
+      description: 404 once the job has ended or the worker restarted.
+      responses:
+        '200':
+          description: The offsets.
+          content:
+            application/json:
+              schema: { $ref: 'openapi.yaml#/components/schemas/UploadOffsets' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /uploads/{job}/finish:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+    post:
+      operationId: finishUpload
+      tags: [Uploads]
+      summary: Go on with what has arrived
+      responses:
+        '204': { description: The job goes on. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /uploads/{job}/files/{n}:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+      - name: n
+        in: path
+        required: true
+        description: The file's number in the manifest.
+        schema: { type: integer, minimum: 0 }
+    put:
+      operationId: putUploadChunk
+      tags: [Uploads]
+      summary: Append one chunk of a file
+      description: |
+        The raw body is streamed to the file, never buffered. Only `application/octet-stream` is
+        accepted (415 for another type, and for a body-less request with no type). The cap is
+        checked on `Content-Range` before a byte is read, so a chunk over 16 MiB is 413 at once.
+      parameters:
+        - name: Content-Range
+          in: header
+          required: true
+          description: '`bytes <start>-<end>/<total>`, the end inclusive and below the total.'
+          schema: { type: string, pattern: '^bytes [0-9]+-[0-9]+/[0-9]+$' }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        '200':
+          description: The chunk was appended.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offset, done]
+                properties:
+                  offset: { type: integer }
+                  done: { type: boolean }
+                  mismatch: { type: boolean }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '415':
+          description: 'Not `application/octet-stream`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '416':
+          description: The chunk does not continue the file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, offset]
+                properties:
+                  error: { type: string }
+                  offset: { type: integer }
+  /test/plug:
+    post:
+      operationId: testPlug
+      tags: [Test hooks]
+      summary: Plug a fixture card
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/TestCardBody' }
+      responses:
+        '204': { description: The card is plugged. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /test/unplug:
+    post:
+      operationId: testUnplug
+      tags: [Test hooks]
+      summary: Unplug a fixture card
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/TestCardBody' }
+      responses:
+        '204': { description: The card is gone. }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /test/reset:
+    post:
+      operationId: testReset
+      tags: [Test hooks]
+      summary: Reset to a first start
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. Cancels running jobs, empties the tables and re-seeds the settings.
+      responses:
+        '204': { description: Reset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: The token in `<AIM_CONFIG_DIR>/worker.token`.
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: The device, job or card id, as the path names it.
+      schema: { type: string }
+    UploadJob:
+      name: job
+      in: path
+      required: true
+      description: The upload job's number.
+      schema: { type: integer, minimum: 1 }
+  responses:
+    BadRequest:
+      description: The body or a path value failed its schema (`errors`), or the request is malformed (`error`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorBody' }
+    Unauthorized:
+      description: The bearer token is missing or wrong.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: The path is outside the allowed roots.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: No such device, job, card or upload, or no such route.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: The request conflicts with the current state; `error` says how.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooLarge:
+      description: The body or chunk is over its cap.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+    ErrorBody:
+      type: object
+      properties:
+        error: { type: string }
+        errors: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/FieldError' } }

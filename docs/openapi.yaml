@@ -1,0 +1,2321 @@
+openapi: 3.1.0
+info:
+  title: AIM web API
+  version: 1.17.3
+  summary: The HTTP API of AIM's web app, the one its own pages use.
+  description: |
+    AIM (Automatic Import Machine) imports the cards and cameras plugged into a server to its
+    destinations. The web app (Next.js, port 8000 in the container) serves the pages and this API under
+    `/api`. It reads the shared SQLite database itself and forwards every command to the worker's
+    loopback API (`docs/openapi-worker.yaml`), which only the web process can reach.
+
+    This document is kept true by `apps/web/src/openapi.test.ts`: every route file and exported method
+    under `apps/web/src/app/api` must be listed here and the other way round, the request bodies and
+    query parameters are generated from the zod schemas the routes parse with, and the schemas that
+    mirror a database row name every column. `docs/api.md` has the same operations as a table, with
+    the login and curl walk-through.
+
+    **Authentication.** `POST /api/auth/login` answers a `Set-Cookie: aim_session=...` (HttpOnly,
+    SameSite=Lax, `Secure` over HTTPS) and a `csrf` token. Every other operation but the four marked
+    public needs that cookie; without it the answer is 401 `{ "error": "Unauthorized" }`. A session
+    lasts 12 hours, or 30 days with `remember`, and slides while it is used.
+
+    **CSRF.** Every `POST`, `PUT`, `PATCH` and `DELETE` also carries the session's `csrf` token in the
+    `X-AIM-CSRF` header (403 `CSRF token mismatch` otherwise). A body, when an operation takes one,
+    must be `Content-Type: application/json` (415 otherwise) and at most 1 MiB, except the upload
+    manifests (4 MiB) and the upload chunks.
+
+    **Login off.** With `AIM_AUTH=off` (or an empty `AIM_USERNAME`) every request is the anonymous
+    session: no cookie is needed, the CSRF token is the constant `off`, a mutation's `Origin` must be
+    the app's own (403 `Origin not allowed`), and with `AIM_PUBLIC_URL` set the `Host` must be its host
+    (403 `Host not allowed`).
+
+    **Errors.** A failure is a JSON body with an `error` text: 400 for a body or query that fails its
+    schema (`error: validation` and an `errors` list of `{ path, message }`), 401, 403, 404, 409
+    (the operation conflicts with a running job or the card's state), 413, 415, 429 on login, 503
+    `Import service restarting` while the worker is down or too slow, and 500 `Internal error` for
+    anything unexpected. A command the worker rejects is relayed with the worker's own status and body.
+
+    **Not in this document.** The pages themselves, and the secrets: a stored secret is returned as
+    `"••••"` plus its last four characters and is kept when a saved document sends that mask back.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://localhost:8090
+    description: The host port the README's compose example publishes (the container listens on 8000).
+tags:
+  - name: Auth
+    description: Sign in, sign out, first-run setup and the password.
+  - name: State
+    description: Health, the live state and the event stream.
+  - name: Devices
+    description: Commands for a detected card, camera or folder.
+  - name: Jobs
+    description: Import jobs, their files, log and thumbnails.
+  - name: Volumes
+    description: The cards AIM knows, their nicknames, rules and history.
+  - name: Settings
+    description: The settings document, the plugin catalogue and the test calls for destinations.
+  - name: Notifications
+    description: The kept notifications behind the bell.
+  - name: Uploads
+    description: Browser uploads (the Upload source).
+  - name: Tools
+    description: Helpers for the settings forms.
+  - name: Test hooks
+    description: Routes for the end-to-end suite; they answer 404 unless the web process has `AIM_TEST_HOOKS=1`.
+security:
+  - session: []
+paths:
+  /api/auth/setup:
+    post:
+      operationId: setup
+      tags: [Auth]
+      summary: Create the first account
+      description: |
+        First-run setup, while no account exists. Creates the account, signs it in and answers its
+        `csrf` token with the session cookie. 409 once an account exists.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetupBody'}
+      responses:
+        '201':
+          description: The account was created and signed in.
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/SessionCookie'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrf]
+                properties:
+                  csrf: {type: string, description: The token to send as `X-AIM-CSRF`.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+  /api/auth/login:
+    post:
+      operationId: login
+      tags: [Auth]
+      summary: Sign in
+      description: |
+        Starts a session. Failures are counted per client address and over all addresses; the fifth
+        failure within 15 minutes blocks that address with 429 and a `Retry-After` header.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LoginBody'}
+      responses:
+        '200':
+          description: Signed in.
+          headers:
+            Set-Cookie: {$ref: '#/components/headers/SessionCookie'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [csrf, username]
+                properties:
+                  csrf: {type: string, description: The token to send as `X-AIM-CSRF`.}
+                  username: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401':
+          description: The user name or the password is wrong.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '429':
+          description: Too many failed attempts.
+          headers:
+            Retry-After: {description: Seconds until the address may try again., schema: {type: integer}}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, retry_after_s]
+                properties:
+                  error: {type: string}
+                  retry_after_s: {type: integer}
+  /api/auth/logout:
+    post:
+      operationId: logout
+      tags: [Auth]
+      summary: Sign out
+      description: |
+        Ends this session, or every session of the user with `all=1`, and clears the cookie. Signing
+        out without a valid session is not an error and needs no CSRF token.
+      security: []
+      parameters:
+        - name: all
+          in: query
+          description: '`1` ends every session of the user.'
+          schema: {type: string, enum: ['1']}
+      responses:
+        '204': {description: Signed out; the cookie is cleared.}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/auth/password:
+    post:
+      operationId: changePassword
+      tags: [Auth]
+      summary: Change the password
+      description: |
+        400 when the current password is wrong, the new one is shorter than 8 characters, or login is
+        off. A user that `AIM_USERNAME` and `AIM_PASSWORD` name gets its password reset to the
+        environment's at the next start.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PasswordBody'}
+      responses:
+        '204': {description: The password was changed.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/health:
+    get:
+      operationId: getHealth
+      tags: [State]
+      summary: Liveness and schema version
+      description: |
+        No session needed (the container's health check calls it). 503 while the worker has not yet
+        migrated the database to the schema this web build expects.
+      security: []
+      responses:
+        '200':
+          description: Ready.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version, schema]
+                properties:
+                  status: {type: string, enum: [ok]}
+                  version: {type: string, description: The release number, or `dev`.}
+                  schema: {type: integer, description: The database schema version.}
+        '503':
+          description: Migrating.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, schema, expected]
+                properties:
+                  status: {type: string, enum: [migrating]}
+                  schema: {type: [integer, 'null']}
+                  expected: {type: integer}
+  /api/state:
+    get:
+      operationId: getState
+      tags: [State]
+      summary: The live state
+      description: The worker's snapshot of devices, jobs, queue, health and the unread count; the first frame of the event stream.
+      responses:
+        '200':
+          description: The snapshot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StateSnapshot'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/events:
+    get:
+      operationId: streamEvents
+      tags: [State]
+      summary: Server-sent events
+      description: |
+        A `text/event-stream` that stays open. Each `data:` line is one JSON `AimEvent`; the first is
+        a `state` frame. A `: ping` comment arrives every 15 seconds, and the stream ends when the
+        session is revoked or expires.
+      responses:
+        '200':
+          description: The stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: 'Lines of `data: <AimEvent as JSON>` separated by blank lines.'
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/devices/{id}/import:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      operationId: importDevice
+      tags: [Devices]
+      summary: Import a device now
+      description: |
+        Queues an import of the card, camera or folder. The body is optional; `exporters` limits the
+        job to those exporter instance ids. 409 while the card is still being detected, is ignored,
+        is busy, or already importing.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ImportCommand'}
+      responses:
+        '202':
+          description: The job was queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id]
+                properties:
+                  job_id: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/devices/{id}/unmount:
+    parameters:
+      - $ref: '#/components/parameters/DeviceId'
+    post:
+      operationId: unmountDevice
+      tags: [Devices]
+      summary: Unmount a card
+      description: Only a source that mounts cards can be unmounted; 409 for a folder or an upload, and while a job runs. May take up to 30 seconds.
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: Unmounted.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/jobs:
+    get:
+      operationId: listJobs
+      tags: [Jobs]
+      summary: List jobs
+      description: Newest first. A date-only `from` or `to` is a calendar day in the server's time zone.
+      parameters:
+        - name: status
+          in: query
+          description: One job status.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/status'}
+        - name: volume
+          in: query
+          description: A card's id.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/volume'}
+        - name: exporter
+          in: query
+          description: An exporter instance id the job ran.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/exporter'}
+        - name: q
+          in: query
+          description: Jobs with a file whose path contains this text.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/q'}
+        - name: from
+          in: query
+          description: Started at or after this day or ISO time.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/from'}
+        - name: to
+          in: query
+          description: Started before the end of this day, or at or before this ISO time.
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/to'}
+        - name: page
+          in: query
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/page'}
+        - name: per_page
+          in: query
+          schema: {$ref: '#/components/schemas/JobsQuery/properties/per_page'}
+      responses:
+        '200':
+          description: A page of jobs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, per_page]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/JobListItem'}}
+                  total: {type: integer}
+                  page: {type: integer}
+                  per_page: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/jobs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      operationId: getJob
+      tags: [Jobs]
+      summary: One job
+      responses:
+        '200':
+          description: The job, with its per-exporter counts.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobDetail'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/jobs/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      operationId: cancelJob
+      tags: [Jobs]
+      summary: Cancel a job
+      description: A queued job leaves the queue; a running one stops at the next safe point. Files already imported stay. 409 `Job is not running` once it has ended.
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: Cancelled.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/jobs/{id}/retry:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    post:
+      operationId: retryJob
+      tags: [Jobs]
+      summary: Retry a job's unfinished files
+      description: |
+        Queues a new job for the files this one did not finish. 409 for an upload's job (`Upload the
+        files again`), `Retried as #N` when a later job already retried this one, `Card not connected`,
+        `Card is ignored` and `Nothing to retry`.
+      security: [{session: [], csrf: []}]
+      responses:
+        '202':
+          description: The retry job was queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id]
+                properties:
+                  job_id: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/jobs/{id}/files:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      operationId: listJobFiles
+      tags: [Jobs]
+      summary: A job's files
+      description: |
+        The list (a page), `view=tree` (folders with file counts; every matching file, no paging) or
+        `format=csv` (every matching file, one column set per exporter). `around` answers the page
+        that holds that file under the same filters.
+      parameters:
+        - name: status
+          in: query
+          description: A file status, or `all`.
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/status'}
+        - name: exporter
+          in: query
+          description: Files with a result at this exporter instance.
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/exporter'}
+        - name: q
+          in: query
+          description: Files whose path contains this text.
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/q'}
+        - name: page
+          in: query
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/page'}
+        - name: per_page
+          in: query
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/per_page'}
+        - name: around
+          in: query
+          description: A file's row id; `page` is then ignored.
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/around'}
+        - name: format
+          in: query
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/format'}
+        - name: view
+          in: query
+          schema: {$ref: '#/components/schemas/JobFilesQuery/properties/view'}
+      responses:
+        '200':
+          description: The page, the tree or the csv.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/JobFilesPage'}
+                  - {$ref: '#/components/schemas/JobFilesTree'}
+            text/csv:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/jobs/{id}/files/{rowid}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+      - $ref: '#/components/parameters/RowId'
+    get:
+      operationId: getJobFile
+      tags: [Jobs]
+      summary: One file of a job
+      responses:
+        '200':
+          description: The file with its export results.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JobFile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/jobs/{id}/log:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      operationId: getJobLog
+      tags: [Jobs]
+      summary: A job's log
+      parameters:
+        - name: after
+          in: query
+          description: Only lines at or after this ISO timestamp (the reader de-duplicates by `rowid`).
+          schema: {type: string}
+        - name: format
+          in: query
+          description: '`text` answers `<ts> [<level>] <line>` lines as plain text.'
+          schema: {type: string, enum: [text]}
+      responses:
+        '200':
+          description: The lines in time order.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/JobLogEntry'}}
+            text/plain:
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/jobs/{id}/strip:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      operationId: getJobStrip
+      tags: [Jobs]
+      summary: The thumbnail strip
+      description: The job page's tiles, a page at a time in row-id order, ignored files left out.
+      parameters:
+        - name: after
+          in: query
+          description: The row id of the last tile held (0 for the first page).
+          schema: {type: integer, minimum: 0, default: 0}
+        - name: limit
+          in: query
+          description: Tiles wanted.
+          schema: {type: integer, minimum: 1, maximum: 200, default: 60}
+      responses:
+        '200':
+          description: A page of tiles.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/StripFile'}}
+                  total: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/thumbs/{rowid}:
+    parameters:
+      - $ref: '#/components/parameters/RowId'
+    get:
+      operationId: getThumbnail
+      tags: [Jobs]
+      summary: A file's thumbnail
+      description: The stored WebP (160 px). A file skipped as already imported shows the importing job's image. The browser may keep it for a year.
+      responses:
+        '200':
+          description: The image.
+          content:
+            image/webp:
+              schema: {type: string, contentMediaType: image/webp}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/thumbs/clear:
+    post:
+      operationId: clearThumbnails
+      tags: [Jobs]
+      summary: Delete every thumbnail
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: The thumbnails were removed.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/volumes:
+    get:
+      operationId: listVolumes
+      tags: [Volumes]
+      summary: The cards AIM knows
+      responses:
+        '200':
+          description: Every card with its job and file counts.
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/VolumeListItem'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/volumes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/VolumeId'
+    patch:
+      operationId: patchVolume
+      tags: [Volumes]
+      summary: Change a card's nickname, ignore flag, clock offset or rules
+      description: |
+        Only the fields sent change. A nickname of `""` clears it; `rules: null` clears the rules.
+        400 `{ errors }` for rules that name unknown exporters or transforms or an override the
+        exporter's type does not offer.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VolumePatch'}
+      responses:
+        '200':
+          description: The card's row after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Volume'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+    delete:
+      operationId: deleteVolume
+      tags: [Volumes]
+      summary: Delete a card's record and history
+      description: |
+        Removes the nickname, rules and import history; its jobs and notifications stay. 409 while a
+        job for it is queued or running and while the card is present in any state.
+      security: [{session: [], csrf: []}]
+      responses:
+        '200':
+          description: How many history rows went.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted:
+                    type: object
+                    required: [files]
+                    properties:
+                      files: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/volumes/{id}/history:
+    parameters:
+      - $ref: '#/components/parameters/VolumeId'
+    delete:
+      operationId: forgetVolumeHistory
+      tags: [Volumes]
+      summary: Forget a card's import history
+      description: The next import of the card imports everything again. 409 while a job for it is queued or running.
+      security: [{session: [], csrf: []}]
+      responses:
+        '200':
+          description: How many index rows were removed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: {type: integer}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/settings:
+    get:
+      operationId: getSettings
+      tags: [Settings]
+      summary: The settings document
+      description: The stored document with every secret masked, the plugin catalogue the forms are built from, and the document's revision.
+      responses:
+        '200':
+          description: The document.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SettingsReply'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+    put:
+      operationId: putSettings
+      tags: [Settings]
+      summary: Save the settings document
+      description: |
+        Saves the whole document. Send the `revision` the document was built on to be told when it
+        moved on (409 `stale` with the current document, nothing saved); leave it out to write
+        without that check, as a script does. A masked secret keeps its stored value. 400
+        `validation` lists the rejected fields as `errors[].path`. `reloaded: false` means the
+        document is saved and the worker will pick it up at its next start.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SettingsSave'}
+      responses:
+        '200':
+          description: Saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, reloaded, revision]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  reloaded: {type: boolean}
+                  revision: {type: integer, description: The new revision.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: The stored document changed since `revision`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, settings, revision]
+                properties:
+                  error: {type: string, enum: [stale]}
+                  settings: {$ref: '#/components/schemas/AppSettings'}
+                  revision: {type: integer}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/plugins:
+    get:
+      operationId: listPlugins
+      tags: [Settings]
+      summary: The plugin catalogue
+      description: Every exporter, transform, notifier and source type the worker loaded, with its config's JSON Schema, and the drop-ins that failed to load.
+      responses:
+        '200':
+          description: The catalogue.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [plugins, errors]
+                properties:
+                  plugins: {type: array, items: {$ref: '#/components/schemas/PluginDescription'}}
+                  errors: {type: array, items: {$ref: '#/components/schemas/PluginLoadError'}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/exporters/test:
+    post:
+      operationId: testExporter
+      tags: [Settings]
+      summary: Test an exporter's settings
+      description: |
+        Runs the exporter type's test (a reachability or write check) against `config`. With `id`,
+        masked secrets in `config` are restored from the saved instance of that id first. May take
+        up to 30 seconds. A failed test is still 200 with `ok: false`.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PluginTestRouteBody'}
+      responses:
+        '200':
+          description: The test ran.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TestResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/notifiers/test:
+    post:
+      operationId: testNotifier
+      tags: [Settings]
+      summary: Send a test notification
+      description: Like `/api/exporters/test`, for a notifier type; the message really goes out.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PluginTestRouteBody'}
+      responses:
+        '200':
+          description: The test ran.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TestResult'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/notifications:
+    get:
+      operationId: listNotifications
+      tags: [Notifications]
+      summary: The kept notifications
+      description: Newest first. By default only the unread ones.
+      parameters:
+        - name: show
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationsQuery/properties/show'}
+        - name: event
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationsQuery/properties/event'}
+        - name: page
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationsQuery/properties/page'}
+        - name: per_page
+          in: query
+          schema: {$ref: '#/components/schemas/NotificationsQuery/properties/per_page'}
+      responses:
+        '200':
+          description: A page of entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total, page, per_page]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Notification'}}
+                  total: {type: integer}
+                  page: {type: integer}
+                  per_page: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /api/notifications/read:
+    post:
+      operationId: markNotificationsRead
+      tags: [Notifications]
+      summary: Mark notifications read
+      description: Either some entries by id, or every entry up to an id (only one event's entries when `event` is sent).
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/MarkReadBody'}
+      responses:
+        '200':
+          description: How many entries are unread now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [unread]
+                properties:
+                  unread: {type: integer}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/fs/dirs:
+    get:
+      operationId: listDirs
+      tags: [Tools]
+      summary: Browse the server's folders
+      description: One level of the directory picker, inside the allowed roots (`AIM_ALLOWED_ROOTS`). Without `path` it lists the roots. 403 outside them.
+      parameters:
+        - name: path
+          in: query
+          description: An absolute path on the server.
+          schema: {type: string}
+      responses:
+        '200':
+          description: The sub-folders of `path`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DirListing'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/rclone/remotes:
+    get:
+      operationId: listRcloneRemotes
+      tags: [Tools]
+      summary: The rclone remotes
+      description: The remotes in rclone.conf; none when rclone is not installed.
+      responses:
+        '200':
+          description: The remote names.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [remotes]
+                properties:
+                  remotes: {type: array, items: {type: string}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/layout/preview:
+    post:
+      operationId: previewLayout
+      tags: [Tools]
+      summary: Preview a destination layout
+      description: Renders a layout against sample files (the last successful job's first files, else built-in samples).
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LayoutPreviewBody'}
+      responses:
+        '200':
+          description: The paths and their folder tree.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [paths, tree]
+                properties:
+                  paths: {type: array, items: {type: string}}
+                  tree: {$ref: '#/components/schemas/TreeNode'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/uploads/check:
+    post:
+      operationId: checkUpload
+      tags: [Uploads]
+      summary: Classify the files a browser picked
+      description: |
+        Compares the manifest with the card's history and creates nothing. The answer lists the files
+        to send, those the card already has, and those AIM ignores (and why). Up to 10,000 files and
+        4 MiB of manifest; 409 when the card is ignored.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UploadManifest'}
+      responses:
+        '200':
+          description: The classification.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UploadCheck'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/uploads:
+    post:
+      operationId: createUpload
+      tags: [Uploads]
+      summary: Start an upload
+      description: |
+        Starts the upload job from the same manifest, classified again. 409 when the card is ignored,
+        already has an upload running, or the work folder cannot hold the bytes to send.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UploadManifest'}
+      responses:
+        '202':
+          description: The job was created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, send]
+                properties:
+                  job_id: {type: integer}
+                  send: {type: array, items: {type: integer}, description: The numbers of the files to send.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/uploads/{job}:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+    get:
+      operationId: getUpload
+      tags: [Uploads]
+      summary: How much of each file has arrived
+      description: What a resuming browser reads. 404 once the job has ended.
+      responses:
+        '200':
+          description: The job's state and each wanted file's offset.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/UploadOffsets'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/uploads/{job}/finish:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+    post:
+      operationId: finishUpload
+      tags: [Uploads]
+      summary: Go on with what has arrived
+      description: The files not received are marked `not_received` and the job imports the rest.
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: The job goes on.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/uploads/{job}/files/{n}:
+    parameters:
+      - $ref: '#/components/parameters/UploadJob'
+      - name: n
+        in: path
+        required: true
+        description: The file's number in the manifest.
+        schema: {type: integer, minimum: 0}
+    put:
+      operationId: putUploadChunk
+      tags: [Uploads]
+      summary: Send one chunk of a file
+      description: |
+        Raw bytes, at most 16 MiB, appended to the file at the offset the `Content-Range` names.
+        `Content-Length` is required and must equal the span of the range. The worker's answer is
+        relayed: 416 `{ error, offset }` when the chunk does not continue the file (resume from
+        `offset`), 409 `{ error, queued? }` while the job has not yet reached receiving.
+      security: [{session: [], csrf: []}]
+      parameters:
+        - name: Content-Range
+          in: header
+          required: true
+          description: '`bytes <start>-<end>/<total>`, the end inclusive.'
+          schema: {type: string, pattern: '^bytes [0-9]+-[0-9]+/[0-9]+$'}
+        - name: Content-Length
+          in: header
+          required: true
+          description: The number of bytes in the range.
+          schema: {type: integer, minimum: 1, maximum: 16777216}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, contentMediaType: application/octet-stream}
+      responses:
+        '200':
+          description: The chunk was appended.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [offset, done]
+                properties:
+                  offset: {type: integer, description: The bytes now held.}
+                  done: {type: boolean}
+                  mismatch: {type: boolean, description: The finished file did not hash to the manifest; send it again.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '411': {description: '`Content-Length` is missing.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '413': {$ref: '#/components/responses/TooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMedia'}
+        '416':
+          description: The chunk does not continue the file.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, offset]
+                properties:
+                  error: {type: string}
+                  offset: {type: integer, description: Where the file continues.}
+        '499': {description: The browser went away mid-chunk; nobody reads this answer.}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/test/plug:
+    post:
+      operationId: testPlug
+      tags: [Test hooks]
+      summary: Plug a fixture card (tests only)
+      description: Copies the fixture card `name` into the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TestCardBody'}
+      responses:
+        '204': {description: The card is plugged.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/test/unplug:
+    post:
+      operationId: testUnplug
+      tags: [Test hooks]
+      summary: Unplug a fixture card (tests only)
+      description: Removes the card `name` from the fake devices folder; answers once the worker has seen it. 404 unless `AIM_TEST_HOOKS=1`.
+      security: [{session: [], csrf: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TestCardBody'}
+      responses:
+        '204': {description: The card is gone.}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+  /api/test/reset:
+    post:
+      operationId: testReset
+      tags: [Test hooks]
+      summary: Reset to a first start (tests only)
+      description: Stops running jobs, then deletes every job, card, user and other row and re-seeds the settings from the environment. 404 unless `AIM_TEST_HOOKS=1`.
+      security: [{session: [], csrf: []}]
+      responses:
+        '204': {description: Reset.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/WorkerDown'}
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: aim_session
+      description: The session cookie `POST /api/auth/login` or `POST /api/auth/setup` sets. Not needed with `AIM_AUTH=off`.
+    csrf:
+      type: apiKey
+      in: header
+      name: X-AIM-CSRF
+      description: The `csrf` token the login answered; the constant `off` with `AIM_AUTH=off`. Required on every POST, PUT, PATCH and DELETE.
+  headers:
+    SessionCookie:
+      description: '`aim_session=<token>; Path=/; HttpOnly; SameSite=Lax; Expires=<date>`, plus `Secure` over HTTPS. The token is never in a body.'
+      schema: {type: string}
+  parameters:
+    DeviceId:
+      name: id
+      in: path
+      required: true
+      description: The device (card) id, as `state.devices[].id` gives it.
+      schema: {type: string}
+    VolumeId:
+      name: id
+      in: path
+      required: true
+      description: The card's volume id.
+      schema: {type: string}
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: The job number.
+      schema: {type: integer, minimum: 1}
+    RowId:
+      name: rowid
+      in: path
+      required: true
+      description: A file's row id (`job_files.id`).
+      schema: {type: integer, minimum: 1}
+    UploadJob:
+      name: job
+      in: path
+      required: true
+      description: The upload job's number.
+      schema: {type: integer, minimum: 1}
+  responses:
+    BadRequest:
+      description: 'The body or query failed its schema (`error: validation` with `errors`), or the worker refused it (`errors`, or `error`).'
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ErrorBody'}
+    Unauthorized:
+      description: No valid session.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Forbidden:
+      description: The CSRF token is missing or wrong, the Origin or Host is not allowed (login off), or the path is outside the allowed roots.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    NotFound:
+      description: No such job, file, card, upload or thumbnail (or, for a test hook, hooks are off).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    Conflict:
+      description: The request conflicts with the current state; `error` says how.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    TooLarge:
+      description: The body, or a chunk, is over its cap.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    UnsupportedMedia:
+      description: A body with bytes in it must be `application/json` (a chunk, `application/octet-stream`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    WorkerDown:
+      description: The import service (worker) is restarting, or did not answer in time.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    FieldError:
+      type: object
+      required: [path, message]
+      properties:
+        path: {type: string, description: 'Dotted path of the rejected field, e.g. `exporters.0.config.root`.'}
+        message: {type: string}
+    ErrorBody:
+      type: object
+      properties:
+        error: {type: string}
+        errors: {type: array, items: {$ref: '#/components/schemas/FieldError'}}
+    LoginBody:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string}
+        remember: {type: boolean, default: false, description: Keep the session 30 days instead of 12 hours.}
+    SetupBody:
+      type: object
+      required: [username, password, confirm]
+      properties:
+        username: {type: string, minLength: 1}
+        password: {type: string, minLength: 8}
+        confirm: {type: string, description: Must equal `password`.}
+    PasswordBody:
+      type: object
+      required: [current, new]
+      properties:
+        current: {type: string}
+        new: {type: string, minLength: 8}
+    JobStatus:
+      type: string
+      enum:
+        - queued
+        - running
+        - success
+        - partial
+        - failed
+        - cancelled
+    JobPhase:
+      type: string
+      enum:
+        - mounting
+        - scanning
+        - receiving
+        - downloading
+        - reading_dates
+        - transforming
+        - copying
+        - uploading
+        - finishing
+    FileStatus:
+      type: string
+      enum:
+        - pending
+        - imported
+        - partial
+        - failed
+        - skipped
+        - ignored
+        - cancelled
+    FileReason:
+      type: string
+      enum:
+        - already_imported
+        - at_destination
+        - file_type
+        - hidden
+        - sidecar
+        - support
+        - read_error
+        - not_received
+        - not_taken
+        - duplicate
+        - merged
+    NotifyEvent:
+      type: string
+      enum:
+        - job.finished
+        - job.problem
+        - card.removable
+        - card.detected
+        - system.error
+    DeviceState:
+      type: string
+      enum: [detected, not_camera, ignored, waiting, importing, done, error]
+    SourceCapabilities:
+      type: object
+      required: [mounts, camera, cameraFolders, removable]
+      properties:
+        mounts: {type: boolean, description: AIM mounts and unmounts its cards.}
+        camera: {type: boolean, description: One job at a time; the camera is released after each.}
+        cameraFolders: {type: boolean, description: The card has to hold a known camera folder while `require_dcim` is on.}
+        removable: {type: boolean, description: Its finished card reads "Safe to remove" and offers Unmount.}
+    DeviceView:
+      type: object
+      required: [id, state, sourceKind, sourceName, capabilities, hasRules]
+      properties:
+        id: {type: string}
+        state: {$ref: '#/components/schemas/DeviceState'}
+        message: {type: string}
+        warning: {type: string}
+        sourceKind: {type: string, description: The source type's id.}
+        sourceName: {type: string, description: The source instance's display name.}
+        capabilities: {$ref: '#/components/schemas/SourceCapabilities'}
+        label: {type: string}
+        nickname: {type: string}
+        vendor: {type: string}
+        model: {type: string}
+        size: {type: integer}
+        fstype: {type: string}
+        newFiles: {type: integer}
+        hasRules: {type: boolean}
+        jobId: {type: integer}
+        busy: {type: boolean}
+    ExporterProgress:
+      type: object
+      required: [id, name, status, files_done, files_total, bytes_done]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [pending, running, done, failed, skipped]}
+        files_done: {type: integer}
+        files_total: {type: integer}
+        bytes_done: {type: integer}
+    JobView:
+      type: object
+      required: [id, volume_id, status, phase, files_done, files_total, bytes_done, bytes_total, rate_bps, eta_s, exporters]
+      properties:
+        id: {type: integer}
+        volume_id: {type: string}
+        status: {$ref: '#/components/schemas/JobStatus'}
+        phase: {$ref: '#/components/schemas/JobPhase'}
+        files_done: {type: integer}
+        files_total: {type: integer}
+        bytes_done: {type: integer}
+        bytes_total: {type: integer}
+        rate_bps: {type: number}
+        eta_s: {type: [integer, 'null']}
+        current_file: {type: string}
+        exporters: {type: array, items: {$ref: '#/components/schemas/ExporterProgress'}}
+        waiting:
+          type: object
+          description: Set while a receiving upload has had no chunk for 60 seconds.
+          required: [reason, gives_up_at]
+          properties:
+            reason: {type: string, enum: [browser]}
+            gives_up_at: {type: string, format: date-time}
+    HealthView:
+      type: object
+      required: [worker_version, schema, immich, roots, notifiers, settings_repairs]
+      properties:
+        worker_version: {type: string}
+        schema: {type: integer}
+        immich:
+          type: object
+          description: Per Immich instance id.
+          additionalProperties:
+            type: object
+            required: [ok, message, checked_at]
+            properties:
+              ok: {type: boolean}
+              message: {type: string}
+              checked_at: {type: string, format: date-time}
+        roots:
+          type: object
+          description: Per Folder or Media server instance id.
+          additionalProperties:
+            type: object
+            required: [path, free_bytes, mounted]
+            properties:
+              path: {type: string}
+              free_bytes: {type: integer}
+              mounted: {type: boolean}
+              exists: {type: boolean, enum: [false], description: Present (false) when the root does not exist yet.}
+        notifiers:
+          type: object
+          description: Per notifier instance id, the outcome of its last delivery.
+          additionalProperties:
+            type: object
+            required: [ok, at]
+            properties:
+              ok: {type: boolean}
+              error: {type: string}
+              at: {type: string, format: date-time}
+        settings_repairs:
+          type: array
+          description: What the lenient read of the stored settings repaired, in short words; an instance listed is not in use. Ten lines, then one that says how many more.
+          items: {type: string}
+    StateSnapshot:
+      type: object
+      required: [devices, jobs, queue, paused, health, unread_notifications]
+      properties:
+        devices: {type: array, items: {$ref: '#/components/schemas/DeviceView'}}
+        jobs: {type: array, items: {$ref: '#/components/schemas/JobView'}}
+        queue: {type: array, items: {type: integer}, description: Queued job ids in order.}
+        paused: {type: boolean}
+        health: {$ref: '#/components/schemas/HealthView'}
+        unread_notifications: {type: integer}
+    AimEvent:
+      description: One frame of the event stream.
+      oneOf:
+        - type: object
+          required: [type, device]
+          properties:
+            type: {const: device}
+            device: {$ref: '#/components/schemas/DeviceView'}
+        - type: object
+          required: [type, id]
+          properties:
+            type: {const: device_removed}
+            id: {type: string}
+        - type: object
+          required: [type, job]
+          properties:
+            type: {const: job}
+            job: {$ref: '#/components/schemas/JobView'}
+        - type: object
+          required: [type, job_id, ts, level, line]
+          properties:
+            type: {const: log}
+            job_id: {type: integer}
+            ts: {type: string}
+            level: {type: string}
+            line: {type: string}
+        - type: object
+          required: [type, state]
+          properties:
+            type: {const: state}
+            state: {$ref: '#/components/schemas/StateSnapshot'}
+        - type: object
+          required: [type, notification, unread, update]
+          properties:
+            type: {const: notification}
+            notification: {$ref: '#/components/schemas/Notification'}
+            unread: {type: integer}
+            update: {type: boolean, description: True when this is a kept entry again with a delivery's outcome, not a new one.}
+        - type: object
+          required: [type, unread]
+          properties:
+            type: {const: notifications_read}
+            unread: {type: integer}
+    JobCore:
+      description: A `jobs` row as the web sends it (never `settings_snapshot`).
+      type: object
+      properties:
+        id: {type: integer}
+        volume_id: {type: [string, 'null'], description: The card's id; a job outlives a deleted card.}
+        trigger: {type: [string, 'null'], description: 'How the job started (`auto`, `manual`, `retry`...).'}
+        exporters: {type: [string, 'null'], description: A JSON array of exporter instance ids, as text.}
+        status: {oneOf: [{$ref: '#/components/schemas/JobStatus'}, {type: 'null'}]}
+        phase: {oneOf: [{$ref: '#/components/schemas/JobPhase'}, {type: 'null'}]}
+        files_total: {type: [integer, 'null']}
+        files_done: {type: [integer, 'null']}
+        files_skipped: {type: [integer, 'null']}
+        files_failed: {type: [integer, 'null']}
+        files_ignored: {type: [integer, 'null']}
+        files_partial: {type: [integer, 'null']}
+        bytes_total: {type: [integer, 'null']}
+        bytes_done: {type: [integer, 'null']}
+        photos: {type: [integer, 'null']}
+        videos: {type: [integer, 'null']}
+        audio: {type: [integer, 'null']}
+        date_min: {type: [string, 'null'], description: The earliest capture date, as EXIF wall-clock text.}
+        date_max: {type: [string, 'null']}
+        message: {type: [string, 'null']}
+        started_at: {type: [string, 'null'], format: date-time}
+        finished_at: {type: [string, 'null'], format: date-time}
+        retry_of: {type: [integer, 'null'], description: The job this one retried.}
+    ExporterSummary:
+      type: object
+      required: [exporter_id, done, skipped, failed]
+      properties:
+        exporter_id: {type: string}
+        done: {type: integer}
+        skipped: {type: integer}
+        failed: {type: integer}
+    JobListItem:
+      allOf:
+        - $ref: '#/components/schemas/JobCore'
+        - type: object
+          required: [nickname, label, exporter_summary]
+          properties:
+            nickname: {type: [string, 'null'], description: The card's nickname.}
+            label: {type: [string, 'null'], description: The card's volume label.}
+            exporter_summary: {type: array, items: {$ref: '#/components/schemas/ExporterSummary'}}
+    JobDetail:
+      allOf:
+        - $ref: '#/components/schemas/JobCore'
+        - type: object
+          required: [nickname, label, exporter_summary, files_verified, files_retryable, retried_as, snapshot]
+          properties:
+            nickname: {type: [string, 'null']}
+            label: {type: [string, 'null']}
+            exporter_summary:
+              type: array
+              description: Per exporter, in files. `verified` counts the files with a verified copy there, skipped ones included.
+              items:
+                allOf:
+                  - $ref: '#/components/schemas/ExporterSummary'
+                  - type: object
+                    required: [name, type, verified]
+                    properties:
+                      name: {type: string}
+                      type: {type: string}
+                      url: {type: string, description: An Immich instance's server address, for its asset links; no other type's config is sent.}
+                      verified: {type: integer}
+            files_verified: {type: integer, description: Files that landed with at least one verified copy that did not fail.}
+            files_retryable: {type: integer, description: Files a retry would take; Retry is disabled at zero.}
+            retried_as: {type: [integer, 'null'], description: The latest retry of this job's chain; Retry is disabled, linking it.}
+            snapshot: {type: [object, 'null'], description: The settings the job ran with, with secrets masked.}
+    ExportResult:
+      description: One exporter's result for a file. `destination` is never sent (it can hold credentials).
+      type: object
+      properties:
+        job_id: {type: [integer, 'null']}
+        file_rowid: {type: [integer, 'null']}
+        exporter_id: {type: [string, 'null']}
+        status: {type: [string, 'null'], description: '`done`, `skipped` or `failed`.'}
+        location: {type: [string, 'null'], description: Where the exporter put the file.}
+        verified: {type: [integer, 'null']}
+        error: {type: [string, 'null']}
+        variant: {type: [string, 'null'], description: The derived file this result is about (`proxy`...); empty for the original.}
+    JobFile:
+      description: A `job_files` row with its export results.
+      type: object
+      required: [results]
+      properties:
+        id: {type: integer}
+        job_id: {type: [integer, 'null']}
+        relpath: {type: [string, 'null']}
+        size: {type: [integer, 'null']}
+        mtime: {type: [integer, 'null'], description: Epoch milliseconds.}
+        taken_at: {type: [string, 'null'], description: The EXIF capture wall clock, with no zone.}
+        camera: {type: [string, 'null']}
+        thumb: {type: [integer, 'null'], description: 1 when a thumbnail exists.}
+        checksum: {type: [string, 'null'], description: XXH128 as 32 lower-case hex.}
+        status: {oneOf: [{$ref: '#/components/schemas/FileStatus'}, {type: 'null'}]}
+        reason: {oneOf: [{$ref: '#/components/schemas/FileReason'}, {type: 'null'}]}
+        previous_job_id: {type: [integer, 'null'], description: The job that imported it earlier, for a file skipped as already imported.}
+        error: {type: [string, 'null']}
+        support: {type: [integer, 'null'], description: 1 on a support file (MEDIAPRO.XML and the like).}
+        merged_head: {type: [string, 'null'], description: On a file a merge replaced, the relpath of the group's first file.}
+        results: {type: array, items: {$ref: '#/components/schemas/ExportResult'}}
+    JobFilesPage:
+      type: object
+      required: [items, total, counts, page, per_page]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/JobFile'}}
+        total: {type: integer, description: Files matching the filters.}
+        counts:
+          type: object
+          description: The whole job's files per state (every state is a key), and `all`; a drop-folder job also has `skippedUnlisted`.
+          additionalProperties: {type: integer}
+        page: {type: integer}
+        per_page: {type: integer}
+    TreeNode:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        count: {type: integer}
+        children: {type: array, items: {$ref: '#/components/schemas/TreeNode'}}
+    JobFilesTree:
+      type: object
+      required: [tree, counts]
+      properties:
+        tree: {$ref: '#/components/schemas/TreeNode'}
+        counts:
+          type: object
+          additionalProperties: {type: integer}
+    JobLogEntry:
+      type: object
+      required: [rowid]
+      properties:
+        rowid: {type: integer}
+        job_id: {type: [integer, 'null']}
+        ts: {type: [string, 'null'], format: date-time}
+        level: {type: [string, 'null'], description: '`info`, `warn` or `error`.'}
+        line: {type: [string, 'null']}
+    StripFile:
+      type: object
+      required: [rowid, relpath, kind, thumb]
+      properties:
+        rowid: {type: integer}
+        relpath: {type: string}
+        kind: {type: string, enum: [photo, video, audio]}
+        thumb: {type: boolean, description: '`GET /api/thumbs/{rowid}` has an image to send.'}
+    Volume:
+      description: A `volumes` row.
+      type: object
+      properties:
+        id: {type: string}
+        label: {type: [string, 'null']}
+        vendor: {type: [string, 'null']}
+        model: {type: [string, 'null']}
+        fstype: {type: [string, 'null']}
+        size: {type: [integer, 'null']}
+        nickname: {type: [string, 'null']}
+        ignored: {type: [integer, 'null'], description: 1 when the card is ignored.}
+        rules: {type: [string, 'null'], description: The card's rules as JSON text.}
+        first_seen: {type: [string, 'null'], format: date-time}
+        last_seen: {type: [string, 'null'], format: date-time}
+        source_state: {type: [string, 'null'], description: A drop folder's stored fingerprint, as JSON text.}
+        history_floor: {type: [integer, 'null'], description: The newest job id when "Forget history" last ran.}
+    VolumeListItem:
+      allOf:
+        - $ref: '#/components/schemas/Volume'
+        - type: object
+          required: [job_count, file_count, last_job_at, rules_errors]
+          properties:
+            job_count: {type: integer}
+            file_count: {type: integer, description: Files in the card's import history.}
+            last_job_at: {type: [string, 'null'], format: date-time}
+            rules_errors: {type: array, items: {type: string}, description: Why the card's stored rules no longer apply, if they do not.}
+    Notification:
+      type: object
+      required: [id, ts, event, level, title, body, read, deliveries]
+      properties:
+        id: {type: integer}
+        ts: {type: string, format: date-time}
+        event: {$ref: '#/components/schemas/NotifyEvent'}
+        level: {type: string, enum: [info, warn, error]}
+        title: {type: string}
+        body: {type: string}
+        href: {type: string, description: A relative link to the job's page or the Cards page.}
+        read: {type: boolean}
+        deliveries:
+          type: array
+          items:
+            type: object
+            required: [notifier_id, name, type, ok]
+            properties:
+              notifier_id: {type: string}
+              name: {type: string}
+              type: {type: string}
+              ok: {type: [boolean, 'null'], description: Null while it is still being sent.}
+              error: {type: string}
+              ts: {type: string, format: date-time}
+    SettingsSave:
+      description: The whole settings document, plus the `revision` it was built on (optional).
+      allOf:
+        - $ref: '#/components/schemas/AppSettings'
+        - type: object
+          properties:
+            revision: {type: integer, minimum: 0}
+    SettingsReply:
+      type: object
+      required: [settings, plugins, plugin_errors, revision]
+      properties:
+        settings: {$ref: '#/components/schemas/AppSettings'}
+        plugins: {type: array, items: {$ref: '#/components/schemas/PluginDescription'}}
+        plugin_errors: {type: array, items: {$ref: '#/components/schemas/PluginLoadError'}}
+        revision: {type: integer, description: The stored document's revision; send it back with a save.}
+    PluginDescription:
+      type: object
+      required: [kind, typeId, displayName, schema, producesLocalCopy, supportsTest, builtin]
+      properties:
+        kind: {type: string, enum: [exporter, transformer, notifier, source]}
+        typeId: {type: string}
+        displayName: {type: string}
+        schema: {type: object, description: 'The config''s input JSON Schema; secret fields carry `secret: true`.'}
+        producesLocalCopy: {type: boolean}
+        supportsTest: {type: boolean}
+        builtin: {type: boolean}
+        hint: {type: string}
+        capabilities: {$ref: '#/components/schemas/SourceCapabilities'}
+        groups: {description: A transform type that takes groups (`true`, or its defaults)., oneOf: [{type: boolean, enum: [true]}, {type: object}]}
+    PluginLoadError:
+      type: object
+      required: [file, error]
+      properties:
+        file: {type: string}
+        error: {type: string}
+    TestResult:
+      type: object
+      required: [ok, message]
+      properties:
+        ok: {type: boolean}
+        message: {type: string}
+        warning: {type: string}
+        options:
+          type: object
+          description: Choices a successful test found for a field (for example an Immich account's albums), by field name.
+          additionalProperties:
+            type: array
+            items:
+              type: object
+              required: [value, label]
+              properties:
+                value: {type: string}
+                label: {type: string}
+    DirListing:
+      type: object
+      required: [path, dirs, free_bytes, is_mountpoint, roots]
+      properties:
+        path: {type: string}
+        dirs:
+          type: array
+          items:
+            type: object
+            required: [name, path]
+            properties:
+              name: {type: string}
+              path: {type: string}
+        free_bytes: {type: integer}
+        is_mountpoint: {type: boolean}
+        roots: {type: array, items: {type: string}, description: The allowed roots.}
+    UploadCheck:
+      type: object
+      required: [send, skipped, ignored, bytes_to_send]
+      properties:
+        send: {type: array, items: {type: integer}, description: The numbers of the files to send.}
+        skipped:
+          type: array
+          description: Files the card already has, with the job that imported them.
+          items:
+            type: object
+            required: [n, job_id]
+            properties:
+              n: {type: integer}
+              job_id: {type: integer}
+        ignored:
+          type: array
+          items:
+            type: object
+            required: [n, reason]
+            properties:
+              n: {type: integer}
+              reason: {type: string, enum: [hidden, file_type, sidecar, same_path, same_path_essential]}
+        bytes_to_send: {type: integer}
+    UploadOffsets:
+      type: object
+      required: [job_id, status, phase, files]
+      properties:
+        job_id: {type: integer}
+        status: {$ref: '#/components/schemas/JobStatus'}
+        phase: {$ref: '#/components/schemas/JobPhase'}
+        files:
+          type: array
+          items:
+            type: object
+            required: [n, offset, done]
+            properties:
+              n: {type: integer}
+              offset: {type: integer}
+              done: {type: boolean}
+              error: {type: string}
+    AppSettings:
+      type: object
+      properties:
+        version:
+          default: 1
+          type: number
+          const: 1
+        general:
+          default:
+            auto_import: true
+            require_dcim: true
+            unmount_when_done: true
+            extensions: jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp,mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f,wav,bwf,flac,mp3,m4a
+            poll_interval_s: 3
+            max_concurrent_jobs: 2
+            ask_on_new_card: false
+            thumbnails: true
+            thumb_size: 160
+            drop_settle_s: 60
+            drop_rescan_s: 300
+            upload_resume_window_s: 1800
+            inbox_events:
+              - job.finished
+              - job.problem
+              - system.error
+          type: object
+          properties:
+            auto_import:
+              default: true
+              type: boolean
+            require_dcim:
+              default: true
+              type: boolean
+            unmount_when_done:
+              default: true
+              type: boolean
+            extensions:
+              default: jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp,mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f,wav,bwf,flac,mp3,m4a
+              type: string
+            poll_interval_s:
+              default: 3
+              type: integer
+              minimum: 1
+              maximum: 30
+            max_concurrent_jobs:
+              default: 2
+              type: integer
+              minimum: 1
+              maximum: 4
+            ask_on_new_card:
+              default: false
+              type: boolean
+            thumbnails:
+              default: true
+              type: boolean
+            thumb_size:
+              default: 160
+              type: integer
+              minimum: 64
+              maximum: 512
+            drop_settle_s:
+              default: 60
+              type: integer
+              minimum: 5
+              maximum: 3600
+            drop_rescan_s:
+              default: 300
+              type: integer
+              minimum: 30
+              maximum: 86400
+            upload_resume_window_s:
+              default: 1800
+              type: integer
+              minimum: 60
+              maximum: 86400
+            inbox_events:
+              default:
+                - job.finished
+                - job.problem
+                - system.error
+              type: array
+              items:
+                type: string
+                enum:
+                  - job.finished
+                  - job.problem
+                  - card.removable
+                  - card.detected
+                  - system.error
+        exporters:
+          default: []
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+              type:
+                type: string
+                minLength: 1
+              name:
+                type: string
+                minLength: 1
+              enabled:
+                default: true
+                type: boolean
+              order:
+                default: 0
+                type: integer
+                minimum: -9007199254740991
+                maximum: 9007199254740991
+              config:
+                default: {}
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+            required:
+              - id
+              - type
+              - name
+        transforms:
+          default: []
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+              type:
+                type: string
+                minLength: 1
+              name:
+                type: string
+                minLength: 1
+              enabled:
+                default: true
+                type: boolean
+              order:
+                default: 0
+                type: integer
+                minimum: -9007199254740991
+                maximum: 9007199254740991
+              config:
+                default: {}
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+              apply_to:
+                default:
+                  kinds:
+                    - photo
+                    - video
+                type: object
+                properties:
+                  kinds:
+                    default:
+                      - photo
+                      - video
+                    type: array
+                    items:
+                      type: string
+                      enum:
+                        - photo
+                        - video
+                        - audio
+                  extensions:
+                    type: array
+                    items:
+                      type: string
+              keep_original:
+                default: true
+                type: boolean
+              group:
+                type: object
+                properties:
+                  by:
+                    type: string
+                    enum:
+                      - sequence
+                      - bracket
+                      - folder
+                  max_gap_s:
+                    type: number
+                    exclusiveMinimum: 0
+                  min_files:
+                    type: integer
+                    minimum: 2
+                    maximum: 9007199254740991
+                  same_camera:
+                    type: boolean
+            required:
+              - id
+              - type
+              - name
+        notifiers:
+          default: []
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+              type:
+                type: string
+                minLength: 1
+              name:
+                type: string
+                minLength: 1
+              enabled:
+                default: true
+                type: boolean
+              events:
+                default:
+                  - job.finished
+                  - job.problem
+                  - system.error
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - job.finished
+                    - job.problem
+                    - card.removable
+                    - card.detected
+                    - system.error
+              title:
+                default: "AIM: {card} imported"
+                type: string
+              body:
+                default: "{files_done} files ({size}) in {duration}. {files_failed} failed."
+                type: string
+              config:
+                default: {}
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+            required:
+              - id
+              - type
+              - name
+        sources:
+          default:
+            - id: block
+              type: block
+              name: Card reader
+              enabled: true
+              config: {}
+            - id: ptp
+              type: ptp
+              name: Camera
+              enabled: true
+              config: {}
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                minLength: 1
+              type:
+                type: string
+                minLength: 1
+              name:
+                type: string
+                minLength: 1
+              enabled:
+                default: true
+                type: boolean
+              config:
+                default: {}
+                type: object
+                propertyNames:
+                  type: string
+                additionalProperties: {}
+            required:
+              - id
+              - type
+              - name
+    ImportCommand:
+      type: object
+      properties:
+        exporters:
+          type: array
+          items:
+            type: string
+    JobFilesQuery:
+      type: object
+      properties:
+        status:
+          type: string
+        exporter:
+          type: string
+        q:
+          type: string
+        page:
+          default: 1
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        per_page:
+          default: 200
+          type: integer
+          minimum: 1
+          maximum: 1000
+        around:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        format:
+          default: json
+          type: string
+          enum:
+            - json
+            - csv
+        view:
+          default: list
+          type: string
+          enum:
+            - list
+            - tree
+    JobsQuery:
+      type: object
+      properties:
+        status:
+          type: string
+        volume:
+          type: string
+        exporter:
+          type: string
+        q:
+          type: string
+        from:
+          type: string
+        to:
+          type: string
+        page:
+          default: 1
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        per_page:
+          default: 50
+          type: integer
+          minimum: 1
+          maximum: 200
+    LayoutPreviewBody:
+      type: object
+      properties:
+        layout: {}
+        root:
+          type: string
+      required:
+        - layout
+    MarkReadBody:
+      anyOf:
+        - type: object
+          properties:
+            ids:
+              minItems: 1
+              type: array
+              items:
+                type: integer
+                exclusiveMinimum: 0
+                maximum: 9007199254740991
+          required:
+            - ids
+        - type: object
+          properties:
+            up_to:
+              type: integer
+              exclusiveMinimum: 0
+              maximum: 9007199254740991
+            event:
+              type: string
+              enum:
+                - job.finished
+                - job.problem
+                - card.removable
+                - card.detected
+                - system.error
+          required:
+            - up_to
+    NotificationsQuery:
+      type: object
+      properties:
+        show:
+          default: unread
+          type: string
+          enum:
+            - unread
+            - all
+        event:
+          type: string
+          enum:
+            - job.finished
+            - job.problem
+            - card.removable
+            - card.detected
+            - system.error
+        page:
+          default: 1
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        per_page:
+          default: 50
+          type: integer
+          minimum: 1
+          maximum: 200
+    PluginTestBody:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum:
+            - exporter
+            - notifier
+        type:
+          type: string
+        config:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+      required:
+        - kind
+        - type
+        - config
+    PluginTestRouteBody:
+      type: object
+      properties:
+        type:
+          type: string
+        config:
+          type: object
+          propertyNames:
+            type: string
+          additionalProperties: {}
+        id:
+          type: string
+          minLength: 1
+      required:
+        - type
+        - config
+    TestCardBody:
+      type: object
+      properties:
+        name:
+          type: string
+      required:
+        - name
+    UploadManifest:
+      type: object
+      properties:
+        card:
+          type: object
+          properties:
+            id:
+              type: string
+              pattern: ^[0-9a-f]{32}$
+            name:
+              type: string
+              minLength: 1
+              maxLength: 80
+          required:
+            - id
+            - name
+        exporters:
+          type: array
+          items:
+            type: string
+        files:
+          minItems: 1
+          maxItems: 10000
+          type: array
+          items:
+            type: object
+            properties:
+              n:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+              relpath:
+                type: string
+                minLength: 1
+                maxLength: 4096
+              size:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+              mtime:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+              xxh128:
+                type: string
+                pattern: ^[0-9a-f]{32}$
+            required:
+              - n
+              - relpath
+              - size
+              - mtime
+              - xxh128
+      required:
+        - card
+        - files
+    VolumePatch:
+      type: object
+      properties:
+        nickname:
+          anyOf:
+            - type: string
+              maxLength: 80
+            - type: "null"
+        ignored:
+          type: boolean
+        clock_offset:
+          anyOf:
+            - type: string
+              pattern: ^[+-]\d{1,3}[hms]$
+            - type: "null"
+        rules:
+          anyOf:
+            - type: object
+              properties:
+                exporters:
+                  type: array
+                  items:
+                    type: string
+                transforms:
+                  type: array
+                  items:
+                    type: string
+                exporter_overrides:
+                  type: object
+                  propertyNames:
+                    type: string
+                  additionalProperties:
+                    type: object
+                    propertyNames:
+                      type: string
+                    additionalProperties: {}
+                auto_import:
+                  type: boolean
+                require_dcim:
+                  type: boolean
+                extensions:
+                  type: string
+                clock_offset:
+                  type: string
+                  pattern: ^[+-]\d{1,3}[hms]$
+                after_import:
+                  type: string
+                  enum:
+                    - keep
+                    - move
+                    - delete
+              additionalProperties: false
+            - type: "null"

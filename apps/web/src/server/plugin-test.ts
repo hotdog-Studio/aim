@@ -9,7 +9,7 @@ import { restoreTestConfig } from './settings.ts';
 import { SLOW_TIMEOUT_MS, relay, workerFetch } from './worker-client.ts';
 
 /** `{ type, config, id? }`: `id` names the saved instance whose masked secrets `config` may carry. */
-const Body = PluginTestBodySchema.omit({ kind: true }).extend({ id: z.string().min(1).optional() });
+export const PluginTestRouteBodySchema = PluginTestBodySchema.omit({ kind: true }).extend({ id: z.string().min(1).optional() });
 
 /**
  * POST /api/exporters/test and /api/notifiers/test. The browser only ever holds a saved secret's
@@ -22,7 +22,7 @@ export function pluginTestRoute(kind: PluginTestBody['kind']): RouteHandler {
   return handle(async (req) => {
     const session = requireSession(req);
     requireCsrf(req, session);
-    const { id, type, config } = await readJson(req, Body);
+    const { id, type, config } = await readJson(req, PluginTestRouteBodySchema);
     const tested = id === undefined ? config : await restoreTestConfig(getDb(), kind, id, { type, config });
     const body: PluginTestBody = { kind, type, config: tested };
     return relay(await workerFetch('/plugins/test', { method: 'POST', body: JSON.stringify(body), timeoutMs: SLOW_TIMEOUT_MS }));

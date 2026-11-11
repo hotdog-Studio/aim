@@ -515,6 +515,10 @@ the same with a camera.
 - [docs/accessibility.md](docs/accessibility.md): what the accessibility checks cover, the visual
   review's findings, the known exceptions and the measured contrast ratios.
 - [docs/versioning.md](docs/versioning.md): version numbers and releases.
+- [docs/api.md](docs/api.md): the HTTP API: signing in with the session cookie and the CSRF header, a
+  curl example, and every operation in a table. [docs/openapi.yaml](docs/openapi.yaml) is the same API
+  as an OpenAPI 3.1 document for Swagger UI, Postman or a client generator, and
+  [docs/openapi-worker.yaml](docs/openapi-worker.yaml) is the worker's internal loopback API.
 
 Every push to the repository runs lint, typecheck, the unit and integration tests, the suites that need real
 tools (rclone, restic, ffmpeg and the rest, in a cached image), the card-mount suite on loop devices where the

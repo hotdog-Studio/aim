@@ -1,0 +1,264 @@
+# The HTTP API
+
+AIM's web app serves a JSON API under `/api`. The pages in the browser are its first client, and
+nothing in it is private: a script that signs in the same way can read the same state, start the same
+imports and change the same settings. This page is the reference for people who write that script, and
+for developers who change a route.
+
+- [`openapi.yaml`](openapi.yaml) is the machine-readable description (OpenAPI 3.1): every operation, its
+  parameters, request and response bodies and error answers. Load it into Swagger UI, Redoc, Postman or
+  a client generator.
+- [`openapi-worker.yaml`](openapi-worker.yaml) describes the worker's loopback API, the one the web
+  app calls. It is not published and is not a supported interface; it is documented for developers.
+- This page has the operations as a table, the sign-in walk-through and the rules the description
+  cannot show well.
+
+The API serves AIM's own web UI, and it changes with it. It carries no version prefix and no
+compatibility promise between releases; a route or a field may change in any release. `openapi.yaml` is
+kept true by a test (`apps/web/src/openapi.test.ts`), so the file in the release you run is the
+contract for that release.
+
+## Signing in
+
+Every operation but four needs a session. There are two things to send:
+
+1. **The session cookie.** `POST /api/auth/login` answers `Set-Cookie: aim_session=...` (HttpOnly,
+   SameSite=Lax, and `Secure` over HTTPS). A session lasts 12 hours, or 30 days when the login sends
+   `"remember": true`, and slides forward while it is used. The cookie value is never in a body.
+2. **The CSRF token, on every mutation.** The login answers `{ "csrf": "...", "username": "..." }`.
+   Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
+   never needs it. A missing or wrong token is 403 `CSRF token mismatch`.
+
+The four operations that need no session are `GET /api/health`, `POST /api/auth/setup` (only while no
+account exists), `POST /api/auth/login` and `POST /api/auth/logout`.
+
+A request body is JSON and must say so: `Content-Type: application/json`, at most 1 MiB. Any other
+type is 415, so a page on another site cannot post a form to AIM. (The upload manifests allow
+4 MiB; an upload chunk is `application/octet-stream`.)
+
+Five failed logins within 15 minutes from one address block that address with 429 and a
+`Retry-After` header (and the count is also kept over all addresses). A successful login clears that
+address's count.
+
+### With login off
+
+With `AIM_AUTH=off`, or an empty `AIM_USERNAME`, there is no sign-in: every request is the anonymous
+session. There is no cookie to send, the CSRF token is the constant `off`, and AIM instead checks where a
+request came from. A mutation must carry an `Origin` header that is AIM's own address (403 `Origin not
+allowed`), and when `AIM_PUBLIC_URL` is set the `Host` must be that address too (403 `Host not
+allowed`). A script run on the server sends `-H 'Origin: http://localhost:8090' -H 'X-AIM-CSRF: off'`.
+Keep the login on for anything reachable from beyond your own machine.
+
+## An example with curl
+
+The password comes from the environment so it is not left in the shell history or on a command
+line. The address is the host port of the README's compose example.
+
+```sh
+BASE=http://localhost:8090
+
+# Sign in. The cookie is kept in a jar; the CSRF token is printed, so keep it in a variable.
+CSRF=$(printf '{"username":"%s","password":"%s"}' "$AIM_USERNAME" "$AIM_PASSWORD" |
+  curl -sS -c jar.txt -H 'Content-Type: application/json' -d @- "$BASE/api/auth/login" | jq -r .csrf)
+
+# Read: the cookie is enough.
+curl -sS -b jar.txt "$BASE/api/state" | jq '.devices[] | {id, state}'
+curl -sS -b jar.txt "$BASE/api/jobs?status=failed&per_page=5" | jq '.items[] | {id, status, message}'
+
+# Change something: the cookie and the CSRF header. Import the card whose id the state listed.
+curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -X POST "$BASE/api/devices/fake-card1/import"
+
+# Cancel a job.
+curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -X POST "$BASE/api/jobs/42/cancel"
+
+# Sign out.
+curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -X POST "$BASE/api/auth/logout"
+```
+
+Follow the live state instead of polling it: `curl -N -b jar.txt "$BASE/api/events"` keeps a
+`text/event-stream` open and prints one `data:` line per change (a `state` frame first, then `device`,
+`job`, `log` and `notification` frames, with a `: ping` comment every 15 seconds). The stream ends
+when the session is revoked or expires.
+
+### Reading and saving the settings
+
+`GET /api/settings` answers `{ settings, plugins, plugin_errors, revision }`. Every secret in
+`settings` is masked (`••••` and its last four characters). To change something, edit the document and
+`PUT` it back as the body, with the `revision` you read added at the top level:
+
+```sh
+curl -sS -b jar.txt "$BASE/api/settings" | jq '.settings + {revision: .revision} | .general.poll_interval_s = 5' |
+  curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -H 'Content-Type: application/json' -X PUT -d @- "$BASE/api/settings"
+```
+
+- A masked secret that is sent back unchanged keeps its stored value; send a new value to replace it.
+- With a `revision`, a document that moved on since is refused: 409 `{ "error": "stale", settings,
+  revision }` carries the current one, and nothing is saved. Without it the save is unconditional.
+- 400 `{ "error": "validation", "errors": [{ "path", "message" }] }` lists every rejected field, with
+  the path inside the document (`exporters.0.config.root`).
+- 200 `{ "ok": true, "reloaded": true, "revision": N }` once it is saved. `reloaded: false` means the
+  worker did not pick it up now (it was restarting); it reads the saved document at its next start.
+- 503 means the worker was down before the write and nothing was saved.
+
+### Importing from a browser by hand: the upload calls
+
+`POST /api/uploads/check` takes a manifest (the card's id and name, and each picked file's number, relative
+path, size, modification time and XXH128 hash) and answers which files to send, which the card already
+has and which AIM ignores. `POST /api/uploads` starts the job from the same manifest and answers
+`{ job_id, send }`. Each file then goes in chunks of at most 16 MiB with
+`PUT /api/uploads/{job}/files/{n}`, raw bytes, `Content-Range: bytes <start>-<end>/<total>` and a
+matching `Content-Length`; the answer's `offset` is where the next chunk starts, and 416 names the
+offset to resume from. `GET /api/uploads/{job}` reports every file's offset to a client that lost its
+place. `POST /api/uploads/{job}/finish` goes on with what has arrived. The README's Upload source
+and `docs/operations.md` cover what the job then does.
+
+## Errors
+
+Every failure is JSON with an `error` text. The ones a client should expect:
+
+| Status | When |
+| --- | --- |
+| 400 | The body or query fails its schema (`error: "validation"` and `errors`), or the worker refused the command (`errors`, or `error`). |
+| 401 | No valid session. |
+| 403 | A wrong or missing CSRF token; with login off, a wrong `Origin` or `Host`; a folder outside the allowed roots. |
+| 404 | No such job, file, card, upload or thumbnail; a test hook while hooks are off. |
+| 409 | The request conflicts with the state: a card that is importing, ignored or still being detected; a job that cannot be retried (`Retried as #N`); a setup that already happened. |
+| 413, 415 | A body over its cap; a body that is not `application/json` (or a chunk that is not `application/octet-stream`). |
+| 429 | Too many failed logins; `Retry-After` says how long. |
+| 503 | `Import service restarting`: the worker is down or did not answer in time. Retry after a moment. |
+| 500 | `Internal error`: a bug; the cause is in the container log. |
+
+## The operations
+
+Paths in braces are path parameters. "Needs" is what the operation asks of the request: a session
+cookie, and for a mutation the CSRF header too. The parameters, bodies and answers of each are in
+[`openapi.yaml`](openapi.yaml).
+
+### Auth
+
+Sign in, sign out, first-run setup and the password.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `POST /api/auth/setup` | none | Create the first account |
+| `POST /api/auth/login` | none | Sign in |
+| `POST /api/auth/logout` | none (a session found is ended) | Sign out |
+| `POST /api/auth/password` | session + CSRF | Change the password |
+
+### State
+
+Health, the live state and the event stream.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/health` | none | Liveness and schema version |
+| `GET /api/state` | session | The live state |
+| `GET /api/events` | session | Server-sent events |
+
+### Devices
+
+Commands for a detected card, camera or folder.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `POST /api/devices/{id}/import` | session + CSRF | Import a device now |
+| `POST /api/devices/{id}/unmount` | session + CSRF | Unmount a card |
+
+### Jobs
+
+Import jobs, their files, log and thumbnails.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/jobs` | session | List jobs |
+| `GET /api/jobs/{id}` | session | One job |
+| `POST /api/jobs/{id}/cancel` | session + CSRF | Cancel a job |
+| `POST /api/jobs/{id}/retry` | session + CSRF | Retry a job's unfinished files |
+| `GET /api/jobs/{id}/files` | session | A job's files |
+| `GET /api/jobs/{id}/files/{rowid}` | session | One file of a job |
+| `GET /api/jobs/{id}/log` | session | A job's log |
+| `GET /api/jobs/{id}/strip` | session | The thumbnail strip |
+| `GET /api/thumbs/{rowid}` | session | A file's thumbnail |
+| `POST /api/thumbs/clear` | session + CSRF | Delete every thumbnail |
+
+### Volumes
+
+The cards AIM knows, their nicknames, rules and history.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/volumes` | session | The cards AIM knows |
+| `DELETE /api/volumes/{id}` | session + CSRF | Delete a card's record and history |
+| `PATCH /api/volumes/{id}` | session + CSRF | Change a card's nickname, ignore flag, clock offset or rules |
+| `DELETE /api/volumes/{id}/history` | session + CSRF | Forget a card's import history |
+
+### Settings
+
+The settings document, the plugin catalogue and the test calls for destinations.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/settings` | session | The settings document |
+| `PUT /api/settings` | session + CSRF | Save the settings document |
+| `GET /api/plugins` | session | The plugin catalogue |
+| `POST /api/exporters/test` | session + CSRF | Test an exporter's settings |
+| `POST /api/notifiers/test` | session + CSRF | Send a test notification |
+
+### Notifications
+
+The kept notifications behind the bell.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/notifications` | session | The kept notifications |
+| `POST /api/notifications/read` | session + CSRF | Mark notifications read |
+
+### Uploads
+
+Browser uploads (the Upload source).
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `POST /api/uploads/check` | session + CSRF | Classify the files a browser picked |
+| `POST /api/uploads` | session + CSRF | Start an upload |
+| `GET /api/uploads/{job}` | session | How much of each file has arrived |
+| `POST /api/uploads/{job}/finish` | session + CSRF | Go on with what has arrived |
+| `PUT /api/uploads/{job}/files/{n}` | session + CSRF | Send one chunk of a file |
+
+### Tools
+
+Helpers for the settings forms.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `GET /api/fs/dirs` | session | Browse the server's folders |
+| `GET /api/rclone/remotes` | session | The rclone remotes |
+| `POST /api/layout/preview` | session + CSRF | Preview a destination layout |
+
+### Test hooks
+
+Routes for the end-to-end suite; they answer 404 unless the web process has `AIM_TEST_HOOKS=1`. Never
+turn that on outside a test stack: `reset` deletes everything.
+
+| Operation | Needs | What it does |
+| --- | --- | --- |
+| `POST /api/test/plug` | session + CSRF | Plug a fixture card (tests only) |
+| `POST /api/test/unplug` | session + CSRF | Unplug a fixture card (tests only) |
+| `POST /api/test/reset` | session + CSRF | Reset to a first start (tests only) |
+
+## For developers
+
+- A new route file under `apps/web/src/app/api`, or a new method on an existing one, fails
+  `apps/web/src/openapi.test.ts` until it is in `openapi.yaml` and in the table above; so does a
+  route that is removed. The test also checks that the document is valid OpenAPI 3.1.
+- The request bodies and query parameters that have a zod schema (the ones in `@aim/core`) are
+  generated from it into `components.schemas`, so the schema is the one source of truth. After
+  you change such a schema, run
+  `OPENAPI_UPDATE=1 corepack pnpm exec vitest run --project web apps/web/src/openapi.test.ts` and
+  commit the rewritten `docs/openapi.yaml`. The schemas for login, setup and the password, and the
+  shapes of the answers (which are TypeScript types, not zod), are written by hand; the test checks
+  that the row-shaped ones name every database column and that the enumerations equal the code's.
+- The worker's routes are checked the same way by `apps/worker/src/openapi.test.ts` against
+  `openapi-worker.yaml`; the shapes it shares with the web API are referenced from `openapi.yaml`.
+- Keep examples free of anything that looks like a credential. Describe the token and the cookie; do
+  not print them.
