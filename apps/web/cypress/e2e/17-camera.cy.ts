@@ -25,7 +25,8 @@ describe('a camera', () => {
 
   it('is imported with its download shown, then safe to remove, and its row goes when it is unplugged', () => {
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
-    cy.plugCamera({ parts: [{ card: 'basic' }], delay: DOWNLOAD_S });
+    // --auto-detect lists the model differently from --summary, so the row's name can only come from the summary.
+    cy.plugCamera({ parts: [{ card: 'basic' }], listed: 'Nikon DSC Z 6_2', delay: DOWNLOAD_S });
 
     cy.contains('li', 'Nikon Z 6_2', APPEARS).as('camera');
     cy.get('@camera').contains('[data-tone]', 'Importing', APPEARS).should('be.visible');
@@ -44,6 +45,8 @@ describe('a camera', () => {
 
     cy.contains('li', 'Nikon Z 6_2', APPEARS).as('camera');
     cy.get('@camera').contains('[data-tone="fail"]', 'Camera busy or locked', APPEARS).should('be.visible');
+    // Two more probes after the row showed: a whole poll has run while it was busy, and it started nothing.
+    cy.cameraSummaries(0).then((asked) => cy.cameraSummaries(asked + 2));
     cy.jobs().should('have.length', 0);
 
     cy.busyCamera(false);
@@ -56,6 +59,7 @@ describe('a camera', () => {
     cy.plugCamera({
       maker: 'Google',
       model: 'Pixel 8',
+      listed: 'USB PTP Class Camera',
       serial: 'PX8000123',
       parts: [
         { card: 'second-camera' },
@@ -77,6 +81,7 @@ describe('a camera', () => {
     cy.plugCamera({
       maker: 'Sony Corporation',
       model: 'ZV-E10',
+      listed: 'Sony PTP',
       serial: 'ZV10000456',
       parts: [{ card: 'nodcim', to: '20261023' }],
     });
@@ -84,6 +89,7 @@ describe('a camera', () => {
     cy.contains('li', 'Sony ZV-E10', APPEARS).as('sony');
     cy.get('@sony').contains('[data-tone="ok"]', 'Safe to remove', { timeout: 60_000 }).should('be.visible');
     cy.waitForJob().should('include', { status: 'success', files_total: 1, files_done: 1 });
-    cy.task('readTree', `${out.repo}/nas`).should('have.length', 1);
+    // The clip carries no date of its own: the card's mtime (kept by the fake's copy) files it under the 23rd.
+    cy.task('readTree', `${out.repo}/nas`).should('deep.equal', ['2026/2026-10-23/REC001.MP4']);
   });
 });

@@ -86,7 +86,7 @@ async function report(failed) {
   if (failed) await exitCode('docker', [...LOGS, '--tail', '200']);
   await exitCode('docker', LIST_IMPORT, { toFile: path.join(RESULTS, 'e2e-import.txt') });
   const down = await exitCode('docker', DOWN);
-  const cleared = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
+  const cleared = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop', 'camera'));
   return down || cleared;
 }
 
@@ -98,7 +98,7 @@ async function preflight() {
   if (code !== 0) return code;
   await exitCode('docker', DOWN); // a stack left over from an interrupted run; nothing to stop is fine
   // A folder an interrupted run left in ./e2e/drop would import during the smoke; up() makes it again.
-  code = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop'));
+  code = await exitCode('docker', clearE2e('config', 'fake', 'import', 'drop', 'camera'));
   if (code !== 0) return code;
   code = await smoke();
   if (code === 0) code = await cypress();

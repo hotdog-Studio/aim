@@ -1768,11 +1768,15 @@ describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)'
       // The file's keys are data: BUSY and the maker/model/serial/port change the answer, nothing is evaluated.
       await writeFile(state, 'BUSY=1\n');
       await expect(source.open(CAMERA)).rejects.toBeInstanceOf(BusyError);
-      await writeFile(state, 'MAKER=Google\nMODEL=Pixel 8\nSERIAL=$(touch pwned)\n');
+      await writeFile(state, 'MAKER=Google\nMODEL=Pixel 8\nLISTED=USB PTP Class Camera\nSERIAL=$(touch pwned)\n');
+      // --auto-detect lists the generic row; only --summary names the phone.
+      expect((await run('gphoto2', ['--auto-detect'])).stdout).toContain('USB PTP Class Camera');
       const summary = await run('gphoto2', ['--summary'], { allowNonZero: true });
       expect(summary.stdout).toContain('Manufacturer: Google\nModel: Pixel 8\n');
       expect(summary.stdout).toContain('Serial Number: $(touch pwned)\n');
       expect(existsSync(path.join(process.cwd(), 'pwned'))).toBe(false);
+      // Every run is logged beside the state, for a spec that must wait for a poll.
+      expect((await readFile(path.join(cameraDir, '.calls'), 'utf8')).split('\n')).toContain('--auto-detect');
 
       await rm(path.join(cameraDir, 'store_00010001'), { recursive: true });
       expect(await source.poll()).toEqual([]);

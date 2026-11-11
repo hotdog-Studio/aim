@@ -60,6 +60,12 @@ declare global {
       /** Another program holds the fake camera (`true`), or lets go of it (`false`). */
       busyCamera(busy: boolean): Chainable<void>;
       /**
+       * Yields how many times the worker has asked the fake camera for its `--summary` since it was plugged, once
+       * that is at least `atLeast` (0: yields the count now). A node-side poll, so a spec that must know a poll
+       * has run waits for it, not for a time.
+       */
+      cameraSummaries(atLeast: number): Chainable<number>;
+      /**
        * Copies the fixture card `test/fixtures/cards/<name>` into the stack's drop folder as
        * `<folder>` (`e2e/drop/<folder>`, its `/drop/<folder>`) in one rename, the mtimes kept.
        */
@@ -115,6 +121,9 @@ const JOB_TIMEOUT_MS = 60_000;
 /** How long a reset waits for the worker to listen (smoke.mjs gives it as long), and how often it asks. */
 const WORKER_START_MS = 30_000;
 const WORKER_RETRY_MS = 250;
+/** How long the worker has to ask the fake camera again (its poll is 3 s), and how often a spec looks. */
+const CAMERA_ASKED_MS = 30_000;
+const CAMERA_LOOK_MS = 250;
 
 /** The uploader's chunks: `PUT /api/uploads/<job>/files/<n>`, which it sends once its job receives. */
 const UPLOAD_CHUNKS = /\/api\/uploads\/\d+\/files\/\d+$/;
@@ -207,6 +216,11 @@ Cypress.Commands.add('unplugCamera', () => {
 
 Cypress.Commands.add('busyCamera', (busy) => {
   cy.task('cameraBusy', busy);
+});
+
+Cypress.Commands.add('cameraSummaries', (atLeast) => {
+  const poll = { atLeast, intervalMs: CAMERA_LOOK_MS, timeoutMs: CAMERA_ASKED_MS };
+  return cy.task<number>('cameraSummaries', poll, { log: false, timeout: taskTimeout(CAMERA_ASKED_MS) });
 });
 
 Cypress.Commands.add('dropCard', (card) => {

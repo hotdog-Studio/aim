@@ -11,7 +11,7 @@
 // lanes' services are driven from here as well (plan Task 60): Immich's first admin and API key,
 // ntfy's cached messages, and the loop helper that plugs a card image in as a loop device.
 import { execFile } from 'node:child_process';
-import { cp, mkdir, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -130,10 +130,19 @@ export interface CameraPlug {
   model?: string;
   serial?: string;
   port?: string;
+  /** The model `--auto-detect` lists (the summary's `model` when left out): a phone lists a generic row there and names itself in `--summary`. */
+  listed?: string;
   /** Seconds each file takes to download, so a spec can watch the `downloading` phase. */
   delay?: number;
   /** Another program holds the camera from its first poll (the row reads "Camera busy or locked" until `cameraBusy(false)`). */
   busy?: boolean;
+}
+
+/** Wait until the fake camera has been asked for its `--summary` `atLeast` times. */
+export interface CameraPoll {
+  atLeast: number;
+  intervalMs: number;
+  timeoutMs: number;
 }
 
 // A type, not an interface: Cypress's task map wants the index signature only a type literal has.
@@ -194,6 +203,12 @@ export type E2eTasks = {
   cameraUnplug(): Promise<null>;
   /** Another program holds the camera (`true`: the fake answers as gphoto2 does when it cannot claim it) or lets go (`false`). */
   cameraBusy(busy: boolean): Promise<null>;
+  /**
+   * How many times the worker has asked the fake camera for its `--summary` since it was plugged, once that is
+   * `atLeast`; past `timeoutMs` an error with the count seen. A spec that must know a poll has run waits on this,
+   * never a fixed time.
+   */
+  cameraSummaries(poll: CameraPoll): Promise<number>;
 };
 
 const TERMINAL: ReadonlySet<JobStatus> = new Set(['success', 'partial', 'failed', 'cancelled']);
@@ -219,7 +234,7 @@ const IDENTITY = /^[\w .:,-]+$/;
 /** Args: the number n of state lines, the n lines, then (card, to) pairs. The store appears in the last rename. */
 const SH_PLUG = `cam=$1; cards=$2; n=$3; shift 3
 [ ! -e "$cam/${CAMERA_STORE}" ] || { echo 'the fake camera is plugged already' >&2; exit 1; }
-rm -rf "$cam/.stage" "$cam/.state.new" && mkdir "$cam/.stage" || exit 1
+rm -rf "$cam/.stage" "$cam/.state.new" "$cam/.calls" && mkdir "$cam/.stage" || exit 1
 : > "$cam/.state.new"
 while [ "$n" -gt 0 ]; do printf '%s\\n' "$1" >> "$cam/.state.new"; shift; n=$((n - 1)); done
 while [ $# -gt 0 ]; do
@@ -227,7 +242,7 @@ while [ $# -gt 0 ]; do
   shift 2
 done
 mv "$cam/.state.new" "$cam/.state" && mv "$cam/.stage" "$cam/${CAMERA_STORE}"`;
-const SH_UNPLUG = 'cam=$1; rm -rf "$cam"/store_* "$cam/.stage" "$cam/.state" "$cam/.state.new"';
+const SH_UNPLUG = 'cam=$1; rm -rf "$cam"/store_* "$cam/.stage" "$cam/.state" "$cam/.state.new" "$cam/.calls"';
 /** Args: `on` or `off`. */
 const SH_BUSY = `cam=$1; state="$cam/.state"
 { grep -v '^BUSY=' "$state" 2>/dev/null; [ "$3" != on ] || echo BUSY=1; true; } > "$state.new" && mv "$state.new" "$state"`;
@@ -434,7 +449,7 @@ export function e2eTasks(
   async function cameraIdle(): Promise<boolean> {
     try {
       const names = await readdir(cameraDir);
-      return !names.some((name) => name.startsWith('store_') || name.startsWith('.state') || name === '.stage');
+      return !names.some((name) => name.startsWith('store_') || name.startsWith('.state') || name === '.stage' || name === '.calls');
     } catch (e) {
       if (isNotFound(e)) return true;
       throw e;
@@ -563,9 +578,9 @@ export function e2eTasks(
       await rm(dropFolder(folder), RM);
       return null;
     },
-    async cameraPlug({ parts, maker, model, serial, port, delay, busy }) {
+    async cameraPlug({ parts, maker, model, serial, port, listed, delay, busy }) {
       if (parts.length === 0) throw new Error('A fake camera needs at least one part');
-      const identity = Object.entries({ MAKER: maker, MODEL: model, SERIAL: serial, PORT: port }).flatMap(([key, value]) => {
+      const identity = Object.entries({ MAKER: maker, MODEL: model, SERIAL: serial, PORT: port, LISTED: listed }).flatMap(([key, value]) => {
         if (value === undefined) return [];
         if (!IDENTITY.test(value)) throw new Error(`The fake camera's ${key} is plain text on one line: "${value}"`);
         return [`${key}=${value}`];
@@ -587,6 +602,20 @@ export function e2eTasks(
     async cameraBusy(busy) {
       await inCamera(SH_BUSY, [busy ? 'on' : 'off']);
       return null;
+    },
+    async cameraSummaries({ atLeast, intervalMs, timeoutMs }) {
+      const look: Look<number> = async () => {
+        let calls = '';
+        try {
+          calls = await readFile(path.join(cameraDir, '.calls'), 'utf8');
+        } catch (e) {
+          if (!isNotFound(e)) throw e;
+        }
+        const asked = calls.split('\n').filter((line) => line.includes('--summary')).length;
+        return { value: asked >= atLeast ? asked : undefined, seen: String(asked) };
+      };
+      const failure = (seen: string) => `The fake camera was asked for its summary ${seen} times, not ${atLeast}, within ${timeoutMs} ms`;
+      return pollUntil(look, intervalMs, Date.now() + timeoutMs, failure);
     },
     async dropClear() {
       let names: string[];

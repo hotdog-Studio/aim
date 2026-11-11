@@ -207,13 +207,14 @@ describe('the fake camera (Task 172, D27)', () => {
       tasks.cameraPlug({
         maker: 'Google',
         model: 'Pixel 8',
+        listed: 'USB PTP Class Camera',
         delay: 1.5,
         busy: true,
         parts: [{ card: 'basic', to: 'DCIM/Camera' }, { card: 'nodcim' }],
       }),
     ).resolves.toBeNull();
     expect(ran.map((r) => r.args)).toEqual([
-      ['4', 'MAKER=Google', 'MODEL=Pixel 8', 'DELAY=1.5', 'BUSY=1', 'basic', 'DCIM/Camera', 'nodcim', '.'],
+      ['5', 'MAKER=Google', 'MODEL=Pixel 8', 'LISTED=USB PTP Class Camera', 'DELAY=1.5', 'BUSY=1', 'basic', 'DCIM/Camera', 'nodcim', '.'],
     ]);
   });
 
@@ -225,6 +226,7 @@ describe('the fake camera (Task 172, D27)', () => {
     [{ parts: [{ card: 'basic' }], model: 'Pixel\nBUSY=1' }, 'plain text on one line'],
     [{ parts: [{ card: 'basic' }], serial: '$(id)' }, 'plain text on one line'],
     [{ parts: [{ card: 'basic' }], delay: 600 }, '0 to 60 seconds'],
+    [{ parts: [{ card: 'basic' }], listed: 'a\nBUSY=1' }, 'plain text on one line'],
   ])('refuses %j', async (camera, message) => {
     await expect(tasks.cameraPlug(camera)).rejects.toThrow(message);
     expect(ran).toEqual([]);
@@ -241,6 +243,19 @@ describe('the fake camera (Task 172, D27)', () => {
     expect(ran.map((r) => r.args)).toEqual([[]]);
   });
 
+  it('waits until the fake camera has been asked for its summary often enough, and says how often when it was not', async () => {
+    const calls = path.join(repoRoot, 'e2e', 'camera', '.calls');
+    const poll = { atLeast: 2, intervalMs: 10, timeoutMs: 50 };
+    await expect(tasks.cameraSummaries(poll)).rejects.toThrow('asked for its summary 0 times, not 2');
+    await mkdir(path.dirname(calls), { recursive: true });
+    await writeFile(calls, '--auto-detect\n--port usb:001,004 --summary\n--summary\n');
+    await expect(tasks.cameraSummaries(poll)).resolves.toBe(2);
+    await expect(tasks.cameraSummaries({ ...poll, atLeast: 3 })).rejects.toThrow('asked for its summary 2 times, not 3');
+    // A call log alone means a camera was plugged: the reset pulls it.
+    await tasks.cameraUnplug();
+    expect(ran.map((r) => r.args)).toEqual([[]]);
+  });
+
   it('turns busy on and off', async () => {
     await tasks.cameraBusy(true);
     await tasks.cameraBusy(false);
@@ -252,7 +267,7 @@ describe('the fake camera (Task 172, D27)', () => {
     let camera: string;
 
     const inLocalShell: InCamera = async (script, args) => {
-      await promisify(execFile)('sh', ['-c', script, 'sh', camera, path.join(repoRoot, 'test', 'fixtures', 'cards'), ...args]);
+      await promisify(execFile)('/bin/sh', ['-c', script, 'sh', camera, path.join(repoRoot, 'test', 'fixtures', 'cards'), ...args]);
     };
 
     beforeEach(async () => {
@@ -275,6 +290,7 @@ describe('the fake camera (Task 172, D27)', () => {
 
     it('switches busy without touching the identity, and unplugs everything', async () => {
       await tasks.cameraPlug({ model: 'Pixel 8', parts: [{ card: 'nodcim' }] });
+      await writeFile(path.join(camera, '.calls'), '--summary\n');
       await tasks.cameraBusy(true);
       await tasks.cameraBusy(true);
       expect(await readFile(path.join(camera, '.state'), 'utf8')).toBe('MODEL=Pixel 8\nBUSY=1\n');
