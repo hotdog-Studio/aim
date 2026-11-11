@@ -13,7 +13,7 @@
 //               (docker-compose.e2e.loop.yml, cypress/e2e/nightly/loop-import.cy.ts; R197)
 //
 // Each lane runs whatever the other did, and a failure in either (or the lane's 60-minute timeout) fails
-// the build; the loop lane holds the Lockable Resources lock 'aim-loop-host' while it runs. Locally:
+// the build; the loop lane's two loop-binding steps each hold an exclusive flock on the agent (loopHostLocked). Locally:
 // `corepack pnpm preflight:nightly` (scripts/preflight-nightly.mjs).
 //
 // Globals, shared with the push job (Jenkinsfile), all optional:
@@ -110,6 +110,23 @@ def timedLane(Closure body) {
     }
 }
 
+// The loop host is exclusive: the loop suite and the loop e2e spec both attach loop devices, which a second run on
+// the same Docker host (the push job's loop stage) would trip over. No plugin, so a flock on a fixed file under the
+// Jenkins home: `cmd` runs once the lock is held, waiting at most 20 minutes (inside the lane's 60-minute timeout)
+// for the other run; then the step FAILS with a message instead of hanging. flock missing (util-linux) fails the
+// step at once and says so. The kernel drops the lock when the process ends, so an aborted build leaves none behind.
+// It holds for builds that share this agent's filesystem. Jenkins runs sh with -e, hence the `|| rc=$?`; 75 is the
+// lock wait running out.
+def loopHostLocked(String cmd) {
+    def lockFile = "${env.JENKINS_HOME ?: '/tmp'}/aim-loop.lock"
+    runGated("""command -v flock >/dev/null 2>&1 || { echo 'flock (util-linux) is missing on this agent: cannot take the loop host lock' >&2; exit 2; }
+rc=0
+flock -w 1200 -E 75 '${lockFile}' ${cmd} || rc=\$?
+[ \$rc -ne 75 ] || echo 'the loop host stayed locked by another loop run for 20 minutes: this lane fails instead of waiting longer' >&2
+exit \$rc
+""")
+}
+
 // One build at a time, the nightly trigger and a build discarder (fourteen nights; each build archives
 // screenshots and stack logs): properties() replaces every job property, so all of them sit in this one call.
 properties([
@@ -178,27 +195,24 @@ node {
             // AIM_LOOP_SKIP is a developer machine's opt-out for a kernel without a driver, never CI's:
             // cleared here, and the script refuses it on CI anyway. It also builds the loop helper's
             // image, aim-loop-test.
-            // The lock is the loop host's: the suite and the stack both bind loop devices, which a
-            // second run on the same Docker host (the push job's loop stage) would trip over. Needs the
-            // Lockable Resources plugin; the resource is created on first use.
-            lock('aim-loop-host') {
-                withEnv(['AIM_LOOP_SKIP=']) {
-                    timedLane {
-                        runGated('node scripts/preflight-loop.mjs')
-                    }
+            // The two steps that attach loop devices (the suite, and the spec's tasks in the stack's `loop`
+            // helper) hold the loop host lock; the stack's up and down bind none.
+            withEnv(['AIM_LOOP_SKIP=']) {
+                timedLane {
+                    loopHostLocked('node scripts/preflight-loop.mjs')
                 }
-                junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
-                withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
-                    timedLane {
-                        if (stackUp(loopCompose)) {
-                            // AIM_E2E_ALIAS also names the stack whose `loop` helper the spec's tasks docker-exec into.
-                            withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${loopStack}:8000"]) {
-                                runGated('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts')
-                            }
+            }
+            junit testResults: 'results/vitest-loop/test-results.xml', skipPublishingChecks: true, allowEmptyResults: true
+            withEnv(["AIM_E2E_ALIAS=${loopStack}"]) {
+                timedLane {
+                    if (stackUp(loopCompose)) {
+                        // AIM_E2E_ALIAS also names the stack whose `loop` helper the spec's tasks docker-exec into.
+                        withEnv(['AIM_E2E_NIGHTLY=1', "CYPRESS_BASE_URL=http://${loopStack}:8000"]) {
+                            loopHostLocked('pnpm --filter @aim/web cypress:e2e --spec cypress/e2e/nightly/loop-import.cy.ts')
                         }
                     }
-                    reportLane('loop', loopCompose)
                 }
+                reportLane('loop', loopCompose)
             }
         } else {
             echo 'Skipping the loop lane — the Jenkins global AIM_ALLOW_LOOP is not 1 (it needs a host that allows privileged containers)'
