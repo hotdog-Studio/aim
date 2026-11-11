@@ -2,9 +2,11 @@ import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import { z } from 'zod';
+import { formatBytes } from '@aim/core/notifications';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
+import { freeBytes, WORK_RESERVE_BYTES } from '../fsutil.ts';
 import { hashingCopy, isSourceError } from '../hash.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
@@ -34,6 +36,14 @@ let lookup: Lookup | null = null;
 /** Test seam: replace the PATH lookup `validate()` makes; null restores `commandExists`. */
 export function setCommandExists(fn: Lookup | null): void {
   lookup = fn;
+}
+
+type FreeBytes = (dir: string) => Promise<number>;
+let freeSpace: FreeBytes | null = null;
+
+/** Test seam: replace the free-space reading of the work dir; null restores `freeBytes`. */
+export function setFreeBytes(fn: FreeBytes | null): void {
+  freeSpace = fn;
 }
 
 /**
@@ -71,9 +81,13 @@ const CliAssetsSchema = z.array(z.object({ filepath: z.string(), id: z.string().
 const CliResultSchema = z.object({ newAssets: CliAssetsSchema, duplicates: CliAssetsSchema });
 type CliResult = z.infer<typeof CliResultSchema>;
 
-/** A run that never finished (spawn failure, kill, timeout), or a stub's error. */
+/** What a file reads when the job's cancel ended its upload or its staging copy. */
+const CANCELLED = 'Cancelled';
+
+/** A run that never finished (spawn failure, kill, timeout, the job's cancel), or a stub's error. */
 function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
   if (!(err instanceof SysError)) return messageOf(err);
+  if (err.kind === 'aborted') return CANCELLED;
   const said = cliFailure(err.stderr, '');
   if (said !== undefined) return said;
   const timedOut = timeoutMs > 0 && err.kind === 'timeout';
@@ -82,12 +96,15 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
 
 type Ran = { ok: true; stdout: string } | { ok: false; error: string };
 
-/** Runs `immich <args>` (`timeoutMs` 0: no limit); its stdout when it exits 0, else why it failed. */
-async function runCli(args: string[], env: CliEnv, timeoutMs: number): Promise<Ran> {
+/**
+ * Runs `immich <args>` (`timeoutMs` 0: no limit); its stdout when it exits 0, else why it failed. The job's cancel (`signal`) ends the
+ * CLI and what it started, as it does restic's backup (D8, C3-03).
+ */
+async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: AbortSignal): Promise<Ran> {
   const sub = args[0];
   let r: RunResult;
   try {
-    r = await run(IMMICH, args, { env, timeoutMs, allowNonZero: true });
+    r = await run(IMMICH, args, { env, timeoutMs, allowNonZero: true, signal });
   } catch (err) {
     return { ok: false, error: thrownFailure(sub, err, timeoutMs) };
   }
@@ -187,8 +204,9 @@ function landing(result: CliResult, log: string[]): Outcome {
 }
 
 /** How one chunk's files fared: by file from the `-j` result, or all failed with one reason. */
-async function chunkOutcome(args: string[], env: CliEnv): Promise<Outcome> {
-  const ran = await runCli(args, env, 0);
+async function chunkOutcome(args: string[], env: CliEnv, signal?: AbortSignal): Promise<Outcome> {
+  // No time limit (D8): a cancel is how a running chunk ends.
+  const ran = await runCli(args, env, 0, signal);
   if (!ran.ok) return (file) => failure(file, ran.error);
   const lines = rawLines(ran.stdout);
   const found = findJson(lines, CliResultSchema);
@@ -234,8 +252,9 @@ async function uploadFrom(file: MediaFile, at: number, ctx: ExportContext): Prom
   const copy = stagedPath(file, at, ctx);
   try {
     await mkdir(path.dirname(copy), { recursive: true });
-    await hashingCopy(file.path, copy, { mtime: instantOf(ctx.tokenContext(file).imported, ctx.tz) });
+    await hashingCopy(file.path, copy, { mtime: instantOf(ctx.tokenContext(file).imported, ctx.tz), signal: ctx.signal });
   } catch (err) {
+    if (ctx.signal?.aborted === true) return failure(file, CANCELLED);
     return failure(file, (isSourceError(err) ? READ_ERROR_PREFIX : '') + messageOf(err));
   }
   return { file, from: copy };
@@ -268,7 +287,7 @@ async function uploadChunk(cfg: ImmichConfig, chunk: MediaFile[], album: string,
   const staged = await stageChunk(chunk, ctx);
   try {
     if (staged.uploads.length === 0) return staged.failed;
-    const resultOf = await chunkOutcome(cliArgs(cfg, staged.uploads.map((u) => u.from), album), cliEnv(cfg));
+    const resultOf = await chunkOutcome(cliArgs(cfg, staged.uploads.map((u) => u.from), album), cliEnv(cfg), ctx.signal);
     return [...staged.failed, ...staged.uploads.map((u) => resultOf(u.file, path.resolve(u.from)))];
   } finally {
     await staged.cleanup();
@@ -281,6 +300,81 @@ async function* chunkResults(cfg: ImmichConfig, chunk: MediaFile[], album: strin
   for (const r of results) {
     if (r.status !== 'failed') ctx.progress(r.file.size, r.file.relpath);
     yield r;
+  }
+}
+
+/** Whether `file` is copied into the work dir before it uploads (R150). */
+const needsStaging = (file: MediaFile, ctx: ExportContext): boolean => needsJobStartMtime(file, ctx.tz);
+
+/**
+ * The bytes the work dir has room to stage, beyond the reserve that keeps `aim.db`'s volume from filling (D5, C3-03); unlimited when
+ * the reading fails, so a volume `statfs` cannot read stages as it always did.
+ */
+async function stagingRoom(ctx: ExportContext): Promise<number> {
+  try {
+    await mkdir(ctx.workDir, { recursive: true });
+    return Math.max(0, (await (freeSpace ?? freeBytes)(ctx.workDir)) - WORK_RESERVE_BYTES);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/** The next batch of an album's files: at most `CHUNK`, the copies it stages within the room; `refused` are the files that alone do not fit. */
+interface Batch {
+  files: MediaFile[];
+  refused: MediaFile[];
+  /** The index in the album's files after the last one this batch took or refused. */
+  end: number;
+  /** True when a file that fits alone was left for the next batch because the room ran out. */
+  cut: boolean;
+  /** The room the batch was fitted to (unlimited when it was not read). */
+  room: number;
+}
+
+/**
+ * Fits the batch starting at `from` to the room (D5): files are taken in order while their staged copies, together, fit. A file whose copy
+ * alone does not fit is refused; one that does not fit beside the others waits for the next batch, which reads the room again, the
+ * copies of this one having been removed by then. A file uploaded in place stages nothing and costs nothing; with none to stage the
+ * room is not even read.
+ */
+async function nextBatch(files: MediaFile[], from: number, ctx: ExportContext): Promise<Batch> {
+  const window = files.slice(from, from + CHUNK);
+  if (!window.some((file) => needsStaging(file, ctx))) return { files: window, refused: [], end: from + window.length, cut: false, room: Number.POSITIVE_INFINITY };
+  const room = await stagingRoom(ctx);
+  const batch: Batch = { files: [], refused: [], end: from, cut: false, room };
+  let used = 0;
+  for (const file of window) {
+    const cost = needsStaging(file, ctx) ? file.size : 0;
+    if (cost > room) {
+      batch.refused.push(file);
+    } else if (used + cost > room) {
+      batch.cut = true;
+      break;
+    } else {
+      used += cost;
+      batch.files.push(file);
+    }
+    batch.end += 1;
+  }
+  return batch;
+}
+
+/** The result of a file whose staged copy alone does not fit in the room. */
+const noRoom = (file: MediaFile, room: number): FileResult => failure(file, `No room to stage: needs ${formatBytes(file.size)}, ${formatBytes(room)} free beyond the reserve`);
+
+/** One album's files, batch by batch; the room is read before each batch that stages, and one line says once that it cut a batch short. */
+async function* albumResults(cfg: ImmichConfig, files: MediaFile[], album: string, ctx: ExportContext): AsyncGenerator<FileResult> {
+  let said = false;
+  for (let at = 0; at < files.length; ) {
+    if (ctx.cancelled()) return;
+    const batch = await nextBatch(files, at, ctx); // NOSONAR: each batch reads the room its predecessor's removed copies freed
+    if (batch.cut && !said) {
+      said = true;
+      ctx.log('info', `Immich (CLI): staging in smaller batches, the work dir has room for ${formatBytes(batch.room)} of copies beyond its reserve`);
+    }
+    for (const file of batch.refused) yield noRoom(file, batch.room);
+    if (batch.files.length > 0) yield* chunkResults(cfg, batch.files, album, ctx);
+    at = batch.end;
   }
 }
 
@@ -298,10 +392,7 @@ async function* exportFiles(cfg: ImmichConfig, files: MediaFile[], ctx: ExportCo
     return;
   }
   for (const [album, group] of byAlbum(cfg.album_template, files, ctx)) {
-    for (let at = 0; at < group.length; at += CHUNK) {
-      if (ctx.cancelled()) return;
-      yield* chunkResults(cfg, group.slice(at, at + CHUNK), album, ctx);
-    }
+    yield* albumResults(cfg, group, album, ctx);
   }
 }
 

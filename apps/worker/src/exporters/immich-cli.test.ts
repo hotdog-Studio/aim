@@ -5,6 +5,7 @@ import path from 'node:path';
 import { http, HttpResponse } from 'msw';
 import { setupServer } from 'msw/node';
 import { wallClockToIso } from '@aim/core/layout';
+import { formatBytes } from '@aim/core/notifications';
 import type { WallClock } from '@aim/core/layout';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
@@ -14,7 +15,8 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { setRunner, SysError } from '../sys.ts';
 import type { RunOptions, RunResult } from '../sys.ts';
-import { cliArgs, immichCliExporter, setCommandExists } from './immich-cli.ts';
+import { WORK_RESERVE_BYTES } from '../fsutil.ts';
+import { cliArgs, immichCliExporter, setCommandExists, setFreeBytes } from './immich-cli.ts';
 import { ImmichConfigSchema, instantOf, needsJobStartMtime } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
 
@@ -115,6 +117,7 @@ beforeEach(() => {
 afterEach(async () => {
   setRunner(null);
   setCommandExists(null);
+  setFreeBytes(null);
   vi.unstubAllEnvs();
   await ctx.cleanup();
 });
@@ -196,7 +199,7 @@ describe('export', () => {
     expect(calls).toHaveLength(1);
     const [call] = calls;
     expect(call.cmd).toBe('immich');
-    expect(call.opts).toEqual({ env: CLI_ENV, timeoutMs: 0, allowNonZero: true });
+    expect(call.opts).toEqual({ env: CLI_ENV, timeoutMs: 0, allowNonZero: true, signal: ctx.signal });
     expect(call.args.join(' ')).not.toContain(KEY);
     expect(call.args.join(' ')).not.toContain(BASE);
     expect(call.args.some((a) => a.startsWith('--delete'))).toBe(false);
@@ -469,6 +472,56 @@ describe('export', () => {
   });
 });
 
+describe('a cancel (D8, C3-03)', () => {
+  /** The CLI as the real runner behaves under a signal: it runs until the signal aborts, then rejects as an aborted command. */
+  function hangsUntilAborted(): Call[] {
+    return stubCli(
+      (call) =>
+        new Promise<RunResult>((_resolve, reject) => {
+          const abort = (): void => reject(new SysError(call.cmd, call.args, null, '', `${call.cmd} ${call.args.join(' ')} aborted`, 'aborted'));
+          if (call.opts?.signal?.aborted) abort();
+          else call.opts?.signal?.addEventListener('abort', abort, { once: true });
+        }),
+    );
+  }
+
+  it("hands the job's signal to every upload and sets no time limit on it", async () => {
+    const calls = stubCli();
+
+    await exportAll(cardFiles(250));
+
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call.opts?.signal).toBe(ctx.signal);
+      expect(call.opts?.timeoutMs ?? 0).toBe(0);
+    }
+  });
+
+  it('ends a running chunk when the job is cancelled: its files fail as Cancelled and no further chunk starts', async () => {
+    const calls = hangsUntilAborted();
+    const files = cardFiles(250);
+
+    const running = exportAll(files);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    ctx.cancel();
+    const results = await running;
+
+    expect(calls).toHaveLength(1);
+    expect(results.map((r) => r.file)).toEqual(files.slice(0, 100));
+    expect(new Set(results.map((r) => r.status))).toEqual(new Set(['failed']));
+    expect(new Set(results.map((r) => r.error))).toEqual(new Set(['Cancelled']));
+    expect(ctx.progressCalls).toEqual([]);
+  });
+
+  it('is not slowed by the ping either: a job cancelled before it starts runs nothing', async () => {
+    const calls = stubCli();
+    ctx.cancel();
+
+    expect(await exportAll(cardFiles(3))).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('a file whose mtime is no usable date (R150)', () => {
   const OLD_CLOCK = Date.UTC(1980, 0, 1, 12);
   const GOOD_CLOCK = Date.UTC(2024, 5, 1, 12);
@@ -637,6 +690,92 @@ describe('a file whose mtime is no usable date (R150)', () => {
     expect(results.map((r) => [r.file, r.status])).toEqual([[undated, 'failed']]);
     expect(results[0].error).toContain('EEXIST');
     expect(results[0].error?.startsWith(READ_ERROR_PREFIX)).toBe(false);
+  });
+
+  describe('staging within the free space of the work dir (D5, C3-03)', () => {
+    const MB = 1024 * 1024;
+    /** `free` bytes beyond the reserve, as `statfs` of the work dir would answer; `asked` collects each reading's directory. */
+    function room(beyondReserve: number): string[] {
+      const asked: string[] = [];
+      setFreeBytes(async (dir) => {
+        asked.push(dir);
+        return WORK_RESERVE_BYTES + beyondReserve;
+      });
+      return asked;
+    }
+    /** A pre-1990 file (staged) the metadata says is `size` bytes. */
+    async function big(name: string, size: number, rowId: number): Promise<MediaFile> {
+      return { ...(await onDisk(name, OLD_CLOCK, rowId)), size };
+    }
+
+    it('cuts a chunk to the copies the work dir has room for and stages the rest in the next, reading the room again each time', async () => {
+      const files = await Promise.all([1, 2, 3, 4, 5].map((n) => big(`BIG${n}.JPG`, 400 * MB, n)));
+      const asked = room(1000 * MB); // two copies at a time
+      const calls = stubCli();
+
+      const results = await exportAll(files);
+
+      expect(calls.flatMap((c) => pathsOf(c.args)).map((p) => path.basename(p))).toEqual(['BIG1.JPG', 'BIG2.JPG', 'BIG3.JPG', 'BIG4.JPG', 'BIG5.JPG']);
+      expect(calls.map((c) => pathsOf(c.args).length)).toEqual([2, 2, 1]);
+      expect(asked).toEqual([ctx.workDir, ctx.workDir, ctx.workDir]);
+      expect(results.map((r) => r.status)).toEqual(['done', 'done', 'done', 'done', 'done']);
+      expect(ctx.logs.filter((l) => l.includes('smaller batches'))).toHaveLength(1);
+    });
+
+    it('fails a file that alone does not fit with No room to stage and goes on with the rest', async () => {
+      const huge = await big('HUGE.JPG', 3000 * MB, 1);
+      const small = await big('SMALL.JPG', 10 * MB, 2);
+      room(1000 * MB);
+      const given = recordingCli();
+
+      const results = await exportAll([huge, small]);
+
+      expect(given.map((g) => path.basename(g.path))).toEqual(['SMALL.JPG']);
+      expect(outcomes(results)).toEqual([
+        [huge.relpath, 'failed', `No room to stage: needs ${formatBytes(huge.size)}, ${formatBytes(1000 * MB)} free beyond the reserve`],
+        [small.relpath, 'done', 'asset-SMALL.JPG'],
+      ]);
+      expect(existsSync(rowOf(huge))).toBe(false);
+    });
+
+    it('counts nothing for a file uploaded in place, whatever its size, and reads the room only when a file is to be staged', async () => {
+      const asked = room(0);
+      const calls = stubCli();
+      const files = cardFiles(3).map((f) => ({ ...f, size: 50_000 * MB }));
+
+      const results = await exportAll(files);
+
+      expect(results.map((r) => r.status)).toEqual(['done', 'done', 'done']);
+      expect(calls).toHaveLength(1);
+      expect(asked).toEqual([]);
+    });
+
+    it('stages as before when the room cannot be read', async () => {
+      setFreeBytes(() => Promise.reject(new Error('statfs failed')));
+      const undated = await big('NOCLOCK.JPG', 5000 * MB, 1);
+      const given = recordingCli();
+
+      const results = await exportAll([undated]);
+
+      expect(given.map((g) => g.path)).toEqual([stagedAt(undated)]);
+      expect(results.map((r) => r.status)).toEqual(['done']);
+    });
+
+    it('stops staging when the job is cancelled: the copy fails as Cancelled and no upload starts', async () => {
+      const undated = await big('NOCLOCK.JPG', 10 * MB, 1);
+      // The cancel arrives while the batch is being fitted, before its copies are made.
+      setFreeBytes(async () => {
+        ctx.cancel();
+        return WORK_RESERVE_BYTES + 1000 * MB;
+      });
+      const calls = stubCli();
+
+      const results = await exportAll([undated]);
+
+      expect(calls).toEqual([]);
+      expect(outcomes(results)).toEqual([[undated.relpath, 'failed', 'Cancelled']]);
+      expect(existsSync(rowOf(undated))).toBe(false);
+    });
   });
 });
 
