@@ -3,15 +3,18 @@
 AIM is tested in four layers. Vitest runs the unit and integration tests, one config across
 `packages/core`, `apps/worker` and `apps/web`. Cypress runs the component tests and the end-to-end
 tests, which drive the built Docker image through a browser. Every push runs all four without
-hardware, using fake devices and fixture cards. A nightly job adds a real Immich server and cards
-plugged in as loop devices.
+hardware, using fake devices and fixture cards. Two more stages put the real tools behind those
+fakes to work: the real-tool lane runs the suites that need rclone, restic, ffmpeg and the rest in
+a cached image, and the loop stage mounts card images as loop devices on an agent that allows
+privileged containers. A skipped loop stage makes a releasing build UNSTABLE. A nightly job adds
+a real Immich server and a card plugged in as a loop device.
 
 | Layer | Tool | Where | Covers |
 | --- | --- | --- | --- |
 | Unit | Vitest | `*.test.ts` beside the code | Pure logic: layout tokens, `lsblk` parsing, dedupe keys, settings schemas, Immich response mapping |
 | Integration | Vitest, a real SQLite file, temp dirs | `*.test.ts` beside the code | The importer, exporters, migrations and queries, the worker's HTTP API and events, the web's route handlers |
 | Component | Cypress component testing | `apps/web/src/**/*.cy.tsx` | Client components in isolation, with props, intercepted requests and a fake event stream |
-| End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, browser uploads, phone width |
+| End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, browser uploads, a fake camera, phone width |
 
 The container's supervisor, `scripts/start.mjs`, has its own `node:test` suite,
 `scripts/start.test.mjs`. It covers the web restarting with back-off while the worker keeps running; the back-off bounds come in
@@ -38,7 +41,7 @@ corepack pnpm test                                              # everything, on
 corepack pnpm exec vitest run --project worker                  # one project: core, worker or web
 corepack pnpm exec vitest run apps/worker/src/lsblk.test.ts     # one file
 corepack pnpm exec vitest --project core                        # watch mode
-corepack pnpm test:scripts                                      # the supervisor's node:test suite
+corepack pnpm test:scripts                                      # the scripts' node:test suites, check-rulings and the state-fetch check among them
 corepack pnpm format <files>                                    # Prettier on the files you name
 ```
 
@@ -64,8 +67,45 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
   (`exporters/folder.enospc.test.ts`, `importer.enospc.test.ts`); the real-filesystem version needs the loop lane's vfat image and
   is not written.
 - Camera tests run a fake `gphoto2` (`test/fixtures/bin/gphoto2`, a POSIX shell script) over a
-  folder that stands in for the camera's storage. Card-reader parsing uses real `lsblk -J` captures
-  in `test/fixtures/lsblk/`.
+  folder that stands in for the camera's storage. With `GPHOTO2_STATE_FILE` set (opt-in) the camera is present only while that
+  folder holds a `store_*` folder, and a `KEY=VALUE` file read at each run sets `BUSY`, `MODEL`, `MAKER`, `PORT`, `SERIAL`,
+  `LISTED` and `DELAY` as data, never evaluated, so a running container's camera can be plugged, unplugged and made busy without
+  a restart; `GPHOTO2_MAKER`, `GPHOTO2_LISTED` and `GPHOTO2_DELAY` are the matching variables. The e2e stack uses that
+  ([End-to-end tests](#end-to-end-tests)). Card-reader parsing uses real `lsblk -J` captures in `test/fixtures/lsblk/`.
+
+### Lint, and the checks in `test:scripts`
+
+`corepack pnpm lint` carries the Sonar rules that have failed quality gates as errors, so an implementer meets them in their own
+run and not at the end of a gate: cognitive complexity above 15 (S3776), a nested conditional expression (S3358), a nested
+template literal (S4624), a mutating `.sort()` or `.reverse()` on a value used again (S4043), a bare command name passed to a
+process call (S4036), a shell string (S4721), a redundant `| undefined` on an optional property (S4782), regular expressions
+that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747) and `arr[arr.length - 1]` (S7755); in test
+files, a test with no direct assertion (S2699) and a test file with no test (S2187). `eslint-plugin-sonarjs` has no rule for S7747 or
+S7755, so `eslint-plugin-unicorn`'s `no-useless-spread` and `prefer-at` carry them (the plugin is pinned to major 65 until the
+repo moves to ESLint 10). The sources and tests under `packages/core/src`, `apps/worker/src`, `apps/web/src` and
+`apps/web/cypress` are linted with type information, which S4043, S4782 and S2699 need (the packages' `tsconfig.test.json` and
+`apps/web/cypress/tsconfig.json`); scripts and `apps/worker/test` are linted without it. That adds about 30 seconds, so a cold
+`lint` takes up to a minute. S9382 (an `await` in a loop) is not a lint rule anywhere: keep the same-line `// NOSONAR` with the
+reason. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
+`scripts/lint-rules.test.mjs` pins each rule with a failing and an allowed sample.
+
+`corepack pnpm test:scripts` also runs two checks over the tracked sources:
+
+- `scripts/check-rulings.mjs` fails on an `R<n>` cited in code, tests, scripts, pipeline or container files that has no entry in
+  the [rulings register](superpowers/plans/rulings-register.md), or whose entry is SUPERSEDED or LOST, unless the same line cites
+  the replacement the entry names. An entry that is RETIRED or UNUSED passes; `node scripts/check-rulings.mjs --list` prints those
+  citations. Canon's "EOS R5", a quoted `'R5'` camera string and Hugin's `R0` are not rulings. Docs are not read. Code cites a
+  deferred item or a sprint task by its task or decision (`Task 127b`, `D41`, `O10`), not by a bare ledger number: a convention,
+  not a check.
+- `scripts/check-state-fetches.mjs` fails on a component spec that counts the page's `/api/state` requests (it intercepts
+  `/api/state` under an alias and reads `cy.get('@alias.all')`) without calling `holdStateFetches()` (R743). The check is per file.
+
+Both list files with `git ls-files`, or walk the folder where there is no `.git` (the archive tree of `preflight:linux`).
+
+`scripts/sdd/` holds the sprint controller's tools: the gate, review packages, worktree preparation and the Sonar and Jenkins
+readers. The gate runs `preflight:linux` first and `preflight` after it, takes a lock, labels its Docker container, gives each
+stage a time-out (15, 45 and 60 minutes) and kills a stage's whole process tree when it runs over; `node scripts/sdd/gate.mjs
+--stop` ends the stage, the container and the lock. [scripts/sdd/README.md](../scripts/sdd/README.md) is the reference.
 
 ### Coverage
 
@@ -95,7 +135,7 @@ and hooks out of SonarQube's coverage.
 - The rclone integration suites skip when `rclone` is not on `PATH`: the exporter's, and the rclone source's real-remote
   cases (a `local` and an in-process `rclone serve sftp` remote). Both build their remotes with
   `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
-  `preflight:linux`.
+  the real-tool lane and in `preflight:linux`.
 - The ASC MHL writer's reference-tool cases (`ascmhl.test.ts`, "the reference ascmhl tool") skip on Windows and
   wherever `ascmhl-debug` is not on `PATH`. They run the PyPI package `ascmhl` (the reference implementation, pinned with
   its dependencies and their hashes in `scripts/ascmhl-requirements.txt`) over the writer's output after one, two and
@@ -106,7 +146,8 @@ and hooks out of SonarQube's coverage.
   Windows too. To run the reference cases on a Linux box: `python3 -m venv /opt/ascmhl`, `/opt/ascmhl/bin/pip install
   --require-hashes -r scripts/ascmhl-requirements.txt` and put `/opt/ascmhl/bin` on `PATH`. The lane installs with
   `--require-hashes`, so a changed upstream file fails it instead of floating in; the file's header says how to
-  regenerate it. Jenkins has no `ascmhl`, so `preflight:linux` is their only gate.
+  regenerate it. Jenkins runs them in its "Run Real-Tool Tests" stage (`corepack pnpm preflight:lane` locally), whose image has
+  `ascmhl-debug`; `preflight:linux` runs them too.
 - The transforms' lane suites skip where their tools are missing (`ffmpeg`, `heif-convert`/`heif-enc`, `dnglab`, Hugin's
   `align_image_stack`, `pto_gen` and friends, `enfuse`, `enblend`; the media they use is generated into a temp folder, never
   committed, R535). `apps/worker/src/transforms/exit-check.lane.test.ts` is the Sprint 14 exit check: it builds one card
@@ -125,7 +166,8 @@ and hooks out of SonarQube's coverage.
 - The loop-device suite skips everywhere except inside its own container (see
   [Loop devices](#loop-devices-preflightloop)).
 
-`corepack pnpm preflight:linux` runs the first two groups for real.
+The real-tool lane ([below](#the-real-tool-lane-preflightlane)) runs the suites that skip for a missing tool, and fails instead of
+skipping when a tool is missing. `corepack pnpm preflight:linux` runs them as well, among everything else.
 
 ## Fixture cards
 
@@ -181,6 +223,12 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
   `url-exporter`, which reports web addresses as its locations, so the job page links them;
 - the fixture `rclone.conf` (`apps/worker/test/fixtures/rclone/`) at
   `/config/rclone/rclone.conf`, with two remotes for the Settings rclone form to list;
+- the fake `gphoto2` (`test/fixtures/bin/gphoto2`) at `/usr/local/bin/gphoto2`, ahead of the image's own on `PATH`, with
+  `AIM_PTP=1` and its storage `./e2e/camera` bound to `/camera` (`GPHOTO2_FIXTURE_DIR=/camera`,
+  `GPHOTO2_STATE_FILE=/camera/.state`). It lists a camera only while `/camera` holds a `store_*` folder, and reads
+  `/camera/.state` at each run (`KEY=VALUE` lines `BUSY`, `MODEL`, `MAKER`, `PORT`, `SERIAL`, `LISTED`, `DELAY`), so the Cypress
+  camera tasks plug, unplug and make it busy without a restart. The container writes `/camera` as root, so the tasks run inside
+  the stack and no runner has to make the folder;
 - `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
   `/import`, and `./e2e/drop` bound read-write to `/drop`, the drop folder (`AIM_DROP_DIR=/drop`; production mounts it
   read-only by default, but the lane case for After import moves a folder), which the Cypress tasks write and,
@@ -191,6 +239,14 @@ The test hooks are `POST /api/test/plug`, `/api/test/unplug` and `/api/test/rese
 session and the CSRF header like any other command, and they answer 404 unless `AIM_TEST_HOOKS=1`.
 `plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset` takes the
 stack back to its first start: no user, no jobs, no cards, default settings.
+
+The camera tasks (`cameraPlug`, `cameraUnplug` and `cameraBusy` in `apps/web/cypress/tasks.ts`, as `cy.plugCamera`,
+`cy.unplugCamera` and `cy.busyCamera`) copy fixture cards into the fake camera's one store (`store_00010001`) in a single
+rename, so the worker's poll sees all of the camera or none, with an optional maker, model, serial, port, a per-file download
+delay (0 to 60 s) and a busy start. A camera plugged in already is an error. `cy.resetAim()` pulls the camera out, so a spec that
+failed with it plugged does not leave a device on every later page. `cy.cameraSummaries(n)` waits until the worker has asked the
+fake for its `--summary` `n` times since the plug (it reads the fake's `.calls` log), which a spec uses to know a whole poll
+has gone by instead of waiting a fixed time.
 
 `scripts/smoke.mjs` checks the image over plain HTTP before Cypress runs. It creates a user, sets up
 a folder exporter and the `proxy-transform` drop-in, plugs in `basic`, and checks the five imported files,
@@ -243,6 +299,21 @@ so the spec looks for the toast before it waits for the job. The accessibility s
 their jobs have ended, so an entry that is already unread raises no toast there (see
 [accessibility.md](accessibility.md)).
 
+The camera flow, `17-camera.cy.ts`, plugs the fake camera in four ways. A Nikon is listed as `Nikon Z 6_2` (named by its
+`--summary`, since the listing says `Nikon DSC Z 6_2`), shows `downloading · n/5` while the fake waits a second per file, ends
+at "Safe to remove" with the job `success` 5/5 and the dated tree on disk, and its row goes when it is unplugged. A busy
+camera reads "Camera busy or locked" and starts no job through two more polls, then imports once it is free. A phone's MTP
+view (`Google Pixel 8`, DCIM and a `Download` folder) imports only the three DCIM files. A Sony's MTP view (date folders, no
+DCIM) is read whole, as `Sony ZV-E10`.
+
+`18-first-destination.cy.ts` is the README's first run: on a fresh stack the Dashboard says "No exporters enabled. Imports are
+paused.", Settings adds a Folder destination whose Root starts at `/import`, the spec points it at its own folder and saves,
+`GET /api/settings` shows that one enabled `folder` exporter, the banner goes, and `basic` imports into the folder.
+`19-next-job.cy.ts` saves a Settings change while a job copies: `slow-exporter` first and a Folder destination second, plug
+`big` (20 files), and once the job reads `copying · n/20` save the Folder layout as Year / Month with the slow exporter
+disabled. The running job finishes as it started (both destinations, the first layout, its `settings_snapshot` listing both),
+and the next job (`second-camera`) uses the saved settings only.
+
 ### Running them
 
 The whole lane, as Jenkins runs it:
@@ -262,12 +333,12 @@ By hand, to run one spec again and again against a stack you keep up:
 mkdir -p e2e/drop                                                    # the drop folder's bind source, yours
 node scripts/make-fixture-cards.mjs                                  # the cards the stack mounts at /cards
 docker build -t aim --build-arg APP_VERSION=dev --build-arg NEXT_PUBLIC_APP_VERSION=dev .
-MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import /e2e/camera
 docker compose -f docker-compose.e2e.yml -p aim-e2e up -d --wait
 corepack pnpm cypress:e2e                                            # every push spec
 corepack pnpm cypress:e2e --spec cypress/e2e/03-reinsert.cy.ts       # one spec, relative to apps/web
 docker compose -f docker-compose.e2e.yml -p aim-e2e down -v --remove-orphans
-MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import
+MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e2e/config /e2e/fake /e2e/import /e2e/camera
 ```
 
 - `MSYS_NO_PATHCONV=1` keeps Git Bash on Windows from turning `/e2e/...` into a Windows path, which
@@ -281,6 +352,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --entrypoint rm -v "$PWD/e2e:/e2e" aim -rf /e
   again first.
 - `./e2e` outlives `down -v`, because it is bind-mounted, and the container runs as root, so on
   Linux it fills with root-owned files. That is why it is emptied through the image.
+- `./e2e/camera` is the fake camera's storage. The container writes it as root, and the camera tasks reach it through the stack, so
+  nothing needs to make it first; the cleanups above (and the runners') empty it with the rest.
 - `./e2e/drop` is the exception: the container only reads it, and the Cypress tasks write it as
   you. Make it first, as the block's first line does and every runner does: Docker creates a
   missing bind source owned by root, `./e2e` itself at the first `docker run -v "$PWD/e2e:/e2e"`,
@@ -312,15 +385,17 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | --- | --- | --- |
 | `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
-| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). | Docker |
+| `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). It installs the same tools as `preflight:lane` (`scripts/lane-tools.mjs`). | Docker |
+| `corepack pnpm preflight:lane` | The worker's real-tool suites (`scripts/lane-suites.mjs`) pass in the lane image `aim-lane-test:<hash>` as an unprivileged user, against real rclone, restic, dnglab, ffmpeg, libheif, Hugin, enfuse, enblend, `ascmhl-debug` and the real `immich` CLI (served by the fake Immich on a loopback port). It fails, never skips, when a tool is missing. | Docker |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid -p`, `blockdev --setro`, `mount -o ro`) works on exFAT, FAT32, NTFS and HFS+ images attached as loop devices, including a card pulled mid-copy, and never writes to a dirty ext4 image. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 
 - `preflight:image` and `preflight:linux` depend on GitHub's release assets for `better-sqlite3`'s prebuilt
   binary and fall back to a source build (a compiler toolchain) when that download fails.
-- `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes. Jenkins
-  has no rclone, so this is the only gate for the rclone suites. It has no `ascmhl` either; the lane installs it
-  (`python3`, `python3-venv`, `pip install --require-hashes -r scripts/ascmhl-requirements.txt` into `/opt/ascmhl`, about 50 MB) beside rclone.
+- `preflight:linux` tests the committed tree (`git archive HEAD`), not uncommitted changes, and installs its tools afresh on
+  every run (including `ascmhl`: `python3`, `python3-venv` and `pip install --require-hashes -r scripts/ascmhl-requirements.txt`
+  into `/opt/ascmhl`, about 50 MB). `preflight:lane` and `preflight:loop` test the tree the next commit would hold: tracked changes
+  and new files, which `.gitignore` leaves in (on Jenkins that is the commit).
 - The scan needs `.env.sonar` at the repository root (it is gitignored), holding `SONAR_HOST_URL` and
   `SONAR_TOKEN`. `corepack pnpm sonar` alone scans the reports already on disk, so run
   `corepack pnpm test:ci` and `corepack pnpm lint:report` first: it reads `coverage/lcov.info` and
@@ -356,7 +431,12 @@ lock stayed held for the wait), 214 (`flock` missing) and 215 (no command), and 
 `AIM_LOOP_LOCK_DIR` and `AIM_LOOP_LOCK_WAIT_S` (seconds, default 1200) exist for its tests. The command replaces the script
 (exec), so a SIGTERM sent to the job reaches the command itself and its own clean-up runs. The lock is an exclusive `flock` on
 `aim-loop.lock` (in `$JENKINS_HOME`, else `/tmp`, on the agent) that waits up to 20 minutes and then fails the step with exit 213;
-the agent needs `flock` from util-linux (exit 214 says so). No Jenkins plugin is involved.
+the agent needs `flock` from util-linux (exit 214 says so). No Jenkins plugin is involved. The push job's "Run Loop Tests" stage runs
+the suite through this script, and so does the nightly job's loop lane, so the two never bind loop devices at once.
+
+The nightly stack's loop helper (`docker-compose.e2e.loop.yml`) has a 30 s `stop_grace_period`, so `down` gives its trap time to
+detach the loop devices, and at start it detaches a loop device an earlier helper left bound to an image that has since been
+deleted (`losetup` lists its backing file as `/loop/… (deleted)`); a loop whose image still exists is left alone (R941).
 
 Mounting an exFAT or NTFS image needs the kernel's `exfat` and `ntfs3` drivers; check with
 `grep -E 'exfat|ntfs3' /proc/filesystems`. Docker Desktop's kernel has neither, so on such a machine
@@ -372,6 +452,40 @@ The run says before it starts and again at its end that it did not cover them, i
 refuses it when `CI`, `JENKINS_URL` or `BUILD_ID` is set, and Jenkins clears it, because CI must
 cover every filesystem. Only a host whose kernel has both drivers runs all three.
 
+### The real-tool lane (`preflight:lane`)
+
+The suites that need real binaries skip themselves where a binary is missing, which is right on a developer's machine and wrong on
+CI, where a skip is a green build that proved nothing. Jenkins' "Run Real-Tool Tests" stage runs them in an image that
+`scripts/lane-image.mjs` builds: `node:24-bookworm-slim`, the tools of `scripts/lane-tools.mjs` (rclone, restic, dnglab and the
+Immich CLI at the releases the `Dockerfile` pins, the ASC MHL reference tool from `scripts/ascmhl-requirements.txt`, ffmpeg, libheif,
+Hugin, enfuse and enblend), and the workspace's dependencies installed for the `node` user. The image is tagged
+`aim-lane-test:<hash>`, the hash covering the lane Dockerfile, the `Dockerfile`'s version `ARG` lines (only those: an edit
+elsewhere in it rebuilds nothing), the ASC MHL requirements, the lockfile, the workspace file and the four manifests. A bump of a pin or a dependency
+builds a new image of about 0.75 GB (the first build downloads the tools and takes several minutes); anything else finds the
+cached one. The newest three tags are kept, and an older one is removed only when it is also over a week old. To refresh the
+Debian packages under a tag that has not changed, remove the image.
+
+`scripts/preflight-lane.mjs` pipes `git archive` of the tree into `docker run --rm -i --user node`, which runs
+`scripts/assert-lane-tools.mjs` and then `vitest run --project worker` over the suites in `LANE_SUITES`
+(`scripts/lane-suites.mjs`, 20 files) with the JUnit reporter. The container sends its JUnit report on stdout, between two marker
+lines in base64, and the script writes it to `results/vitest-lane/test-results.xml`: no bind mount, so there is no host path to
+get right on the Jenkins agent (a container on the host's Docker), and no stopped container for another build's `docker system
+prune` to take. The run ends when the container's output is drained, and the container is removed on a signal. If `docker run`
+itself fails, the script checks the image and tries once more.
+
+Two checks make it a gate and not a skip (R534). Before any suite, `assert-lane-tools.mjs` asks each of 19 tools for its version
+(the rclone, restic, dnglab, Immich CLI and ASC MHL answers must match the `Dockerfile` and requirements pins) and fails the run
+naming every tool that is missing. After the suites, `node scripts/junit-skips.mjs --lane <report>` fails the run when a case
+was skipped that is not on `LANE_ALLOWED_SKIPS` (the cases that need the owner's own camera files) or a suite of `LANE_SUITES`
+ran no case, so a suite that skipped itself on its own probe is red too. The suites' own `skipIf` stays for developer machines.
+A new worker test file that calls `commandExists(` must be added to `LANE_SUITES` (or to `NOT_LANE_SUITES` with a reason);
+`scripts/lane-suites.test.mjs` fails otherwise, and fails an allowed skip that matches no case and a `ctx.skip(` or `it.skip(` in a
+lane suite (a skip at run time writes no `<skipped/>`). The Immich CLI's version is the `Dockerfile`'s `ARG IMMICH_CLI_VERSION`,
+which the image and the lane read alike. Its suite, `immich-cli.lane.test.ts`, runs the real `immich` CLI through the
+`immich-cli` exporter against the fake Immich (`test/msw/immich.ts`) served on a loopback port by `test/msw/serve.ts`, and the fake
+answers the requests the CLI makes before it uploads (ping, `api-keys/me`, media types, statistics, `.well-known`). That suite skips
+on Windows, where the CLI is an npm `.cmd` shim that `execFile` cannot start.
+
 ## What CI runs
 
 Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
@@ -383,7 +497,8 @@ Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
 | Lint | `pnpm lint:report` | `corepack pnpm lint` |
 | Typecheck | `pnpm typecheck` | `corepack pnpm -r --if-present typecheck` |
 | Unit & Integration | `pnpm test:scripts`, then `pnpm test:ci` with the coverage gate | the same, with `corepack` |
-| Loop | `node scripts/preflight-loop.mjs`, only when the Jenkins global `AIM_ALLOW_LOOP` is `1` | `corepack pnpm preflight:loop` |
+| Real-tool | `node scripts/preflight-lane.mjs` in the cached lane image ([below](#the-real-tool-lane-preflightlane)); a missing tool or a skipped suite fails it | `corepack pnpm preflight:lane` |
+| Loop | `sh scripts/with-loop-lock.sh node scripts/preflight-loop.mjs`, only when the Jenkins global `AIM_ALLOW_LOOP` is `1` | `corepack pnpm preflight:loop` |
 | Build image | `docker build` of the image | part of `preflight:image` |
 | Component | `pnpm --filter @aim/web cypress:component` | `corepack pnpm cypress:component` |
 | E2E | The fixture cards, the e2e stack, `scripts/smoke.mjs`, then the Cypress suite on a fresh stack | `corepack pnpm preflight:image` |
@@ -391,13 +506,21 @@ Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
 | Release | On a green `main`, or the current sprint's `sprint-<N>/<name>`: the git tag, then the image pushed to the registry (`:latest` only from `main`) | none |
 | Cleanup | Local image tags, `docker system prune -f`, the workspace | none |
 
-Each test stage publishes its JUnit report (`results/vitest/`, `results/vitest-loop/`,
+Each test stage publishes its JUnit report (`results/vitest/`, `results/vitest-lane/`, `results/vitest-loop/`,
 `results/cypress-component/`, `results/cypress-e2e/`) before a failure stops the build, and the E2E
 stage also keeps the stack logs and a listing of the exported files. The `Run …` stages differ from
 their local equivalents only in where things run: the agent is a container on the host's Docker, so
 the e2e stack joins the agent's network and is reached by its name there rather than by a published
 port. The job's Jenkins globals (`AIM_ALLOW_LOOP`, `AIM_APP_IMAGE`, `AIM_REGISTRY`,
 `AIM_SONAR_PROJECT_KEY`, `AIM_GIT_CREDENTIALS_ID`) are described at the top of the `Jenkinsfile`.
+
+A loop stage that did not cover everything makes a build UNSTABLE, not green. That is the case when the global `AIM_ALLOW_LOOP`
+is not `1`, and when the suite ran but skipped a case itself: `node scripts/junit-skips.mjs results/vitest-loop/test-results.xml`
+lists them, and an HFS+ case without `mkfs.hfsplus` or the kernel's driver is one (its title reads `hfsplus (SKIPPED: <why>)`,
+R771). The mark applies on a branch that releases (`scripts/ci-release.mjs --check` exits 0: `main` and the current sprint's
+branch); on any other branch the log says the stage skipped and the build stays as it is. UNSTABLE holds the release back: the
+Release stage pushes a tag and an image only for a build whose result is SUCCESS (R940), so a host that loses its loop driver
+stops releases until the suite runs again instead of shipping a version whose card path went untested.
 
 ### The nightly job
 
@@ -417,8 +540,9 @@ on `main`. Locally the same lanes run with `corepack pnpm preflight:nightly`.
 
 The nightly job keeps its last 14 builds and gives each lane 60 minutes (a lane that runs over fails, and the other lane still
 runs). The loop lane runs its two loop-binding steps (the loop suite and the loop e2e spec) through
-`scripts/with-loop-lock.sh`, so two builds on one agent never bind loop devices at once. The push job's loop stage does not take
-the lock yet.
+`scripts/with-loop-lock.sh`, so two builds on one agent never bind loop devices at once; the push job's loop stage takes the same
+lock. A nightly loop lane that is skipped (the global is not `1`) or whose suite skipped a case itself is UNSTABLE (the nightly releases
+nothing, so there is no releasing-branch test).
 
 The nightly specs live under `cypress/e2e/nightly/`, which the push runs leave out. They run only
 with `AIM_E2E_NIGHTLY=1`, and each needs its lane's stack. A host that runs Loop E2E sees the host's
@@ -440,7 +564,9 @@ own removable disks too, so it should have no camera cards attached.
 | `AIM_LOOP_SKIP` | `preflight:loop`, the loop suite | Filesystems to leave out (`exfat`, `vfat`, `ntfs`, `hfsplus`), such as `exfat,ntfs`. Never on CI. |
 | `AIM_LOOP_CONTAINER` | the loop suite | Set by `preflight:loop` inside its container; the suite runs only there |
 | `AIM_LOOP_LOCK_DIR`, `AIM_LOOP_LOCK_WAIT_S` | `scripts/with-loop-lock.sh` | The folder of the lock file and the wait for it in seconds (default 1200). For the script's own tests. |
-| `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default |
+| `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default. `preflight:lane` always uses its own image. |
+| `AIM_GATE_LABEL` | `preflight:linux` | Set by `scripts/sdd/gate.mjs`: the container gets the label `aim-gate=<value>` so the gate can remove it |
+| `GPHOTO2_FIXTURE_DIR`, `GPHOTO2_STATE_FILE`, `GPHOTO2_BUSY`, `GPHOTO2_MODEL`, `GPHOTO2_MAKER`, `GPHOTO2_LISTED`, `GPHOTO2_PORT`, `GPHOTO2_SERIAL`, `GPHOTO2_DELAY` | the fake `gphoto2` | The camera's storage folder and, for the e2e stack, the state file that switches it at run time; the others set its identity, a busy state and a per-file delay (the fake's header describes each) |
 
 The variables the app itself reads, `AIM_TEST_HOOKS` and `AIM_FAKE_DEVICES` among them, are in the
 README's [environment reference](../README.md#environment-reference).

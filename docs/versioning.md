@@ -27,7 +27,9 @@ so a failure after it leaves a gap, never a duplicate. Never push a `v*` tag by 
 The decision is `scripts/ci-release.mjs`, tested under `corepack pnpm test:scripts`. A green build releases when
 its branch is `main`, or `sprint-<N>/<name>` with `<N>` equal to the root `package.json` minor (so
 `sprint-13/pro-devices` releases while the minor is 13). Any other branch (`feature/x`, `release-1.9.1`), and a
-sprint branch of another sprint, skips the Release stage, and the build log says why. One sprint branch
+sprint branch of another sprint, skips the Release stage, and the build log says why. A build releases only when its result is
+SUCCESS: an UNSTABLE one, such as a loop stage that was skipped on a releasing branch (R940) or a missing checkout credential,
+pushes no tag and no image. Nothing is minted for it, so the next green build takes the same number. One sprint branch
 releases at a time. `main`, still on the previous minor until the sprint's end, mints its own numbers; when it
 fast-forwards to the sprint branch, its build lands on the branch's last tag and rebuilds that release under
 the same number, now pushing `:latest`.

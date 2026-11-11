@@ -293,7 +293,8 @@ special cases:
 
 The image carries rclone 1.75.2, copied from the official `rclone/rclone:1.75.2` image (Debian's
 package is older). The version is pinned in one place, `ARG RCLONE_VERSION` at the top of the
-`Dockerfile`, and `corepack pnpm preflight:linux` runs AIM's rclone tests against that same release. AIM reads `/config/rclone/rclone.conf`. Mount it read-only if you'd rather AIM
+`Dockerfile`, and `corepack pnpm preflight:linux` and the real-tool lane (`corepack pnpm preflight:lane`, which Jenkins runs on
+every push) run AIM's rclone tests against that same release. AIM reads `/config/rclone/rclone.conf`. Mount it read-only if you'd rather AIM
 never touch it, but remotes whose OAuth tokens refresh need a writable file. For an encrypted
 config, set `RCLONE_CONFIG_PASS` (or `RCLONE_PASSWORD_COMMAND`) in the compose `environment`. The
 image itself sets no `RCLONE_*` variables.
@@ -364,7 +365,10 @@ networks:
 
 The image also includes the Immich CLI (`@immich/cli` 3.3.5), so the `immich-cli` exporter, the
 fallback for when the server and the bundled SDK drift apart, works without extra setup. The image
-sets no `IMMICH_*` variables.
+sets no `IMMICH_*` variables. The release is the `Dockerfile`'s `ARG IMMICH_CLI_VERSION`: the image's `npm install -g` and the
+real-tool lane that tests the CLI (`corepack pnpm preflight:lane`) read the same line, and the lane asserts that the CLI it
+installed answers that version. Bump it on purpose, together with the Immich server major the exporter targets, and run
+`corepack pnpm preflight:lane` from a commit with the change.
 
 ## Behind a reverse proxy
 

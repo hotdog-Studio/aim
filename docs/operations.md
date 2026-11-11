@@ -3011,7 +3011,8 @@ the check records.
   skip on Windows.
 - `corepack pnpm preflight:linux` runs all of them in a Linux container, against the rclone version
   the `Dockerfile` pins. It tests the committed tree (`git archive HEAD`), not uncommitted changes.
-- Jenkins has no rclone, so `preflight:linux` is the only gate for the rclone suites.
+- Jenkins runs the rclone suites in its "Run Real-Tool Tests" stage (`corepack pnpm preflight:lane` locally), which fails when
+  rclone is missing instead of skipping them; see [testing.md](testing.md#the-real-tool-lane-preflightlane).
 - On Windows, an `rclone` installed by Scoop or Chocolatey is a shim that starts the real rclone as
   a child. AIM drives only the rcd it started itself, so rcd fails to start with
   `the port is held by another process (pid N)`. Put the real `rclone.exe` ahead of the shim on
