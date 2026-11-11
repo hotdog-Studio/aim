@@ -2779,7 +2779,9 @@ the check records.
   folder, a directory, a mountpoint when "Require mountpoint" is on, and "Refuse below (GB free)"); a missing root is not
   created. A Folder copy is read back and recorded with its location, size and XXH3-128 hash; an rclone copy is recorded with the
   remote's identity and the location it was placed at, and goes through rclone as a copy does (a cancel of the job stops it); one
-  that has not ended after two minutes is stopped, the sidecar is then not placed, the pair stays and the job log says so. A copy
+  that has not ended after two minutes is stopped (by that bound or by a Cancel of the job), and if rclone does not report it
+  stopped within two more minutes it is given up on; the sidecar is then not placed, the pair stays and the job log says so. A
+  copy that lands late, after it was given up on, is found as a taken name by the next top-up, which keeps the pair. A copy
   that was made but could not be recorded leaves the pair in the folder and the log says "copied but not recorded". Restic and
   Immich keep no sidecars, so nothing is owed there. Any copy that fails leaves the pair in the folder, and the job log names the
   sidecar and the destination. Two Folder instances on one root that are both owed the same sidecar find the name taken by the
@@ -2801,9 +2803,13 @@ the check records.
   the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
   `_1`, `_2` before the extension, as the Folder exporter does. A clip and its sidecars moved to the done folder take one
   suffix for the whole group, so they stay paired there (`A_1.CR3` with `A_1.xmp`). `delete` removes the file.
-  The step acts on a clip and its sidecars as a unit. Before the first file of a group moves, it checks that none of them has
-  changed since the job read it; if one has, the whole group stays. The clips then move first and the sidecars after them; if a
-  sidecar fails after its clip went, the job log says it was split from its clip.
+  The step acts on a clip and its sidecars as a unit. Before the first file of a group moves, the step checks every one of
+  them: if one has changed since the job read it, cannot be looked at (an error other than "gone"), sits in a folder that is a
+  link out of the card folder, or (with `move`) would go to a done folder that is a link leading out of the drop folder or is
+  not writable, the whole group stays. (A member that is already gone is not a problem, and `delete` has no done folder to
+  check.) The clips then move first and the sidecars after them, and the group stops at its first member that stays: the files
+  after it are not tried. If a file had already moved, the job log lists what stayed behind it as `left behind a moved file of
+  its group: <files>`.
 - When the drop folder and a Folder destination are on one device, the Folder exporter does not
   copy the file: it links it into the destination and removes its name in the drop folder (see
   [Destinations](#destinations)), so the step finds it gone and has nothing to move or delete. This

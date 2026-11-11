@@ -59,6 +59,10 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
   (`apps/worker/test/msw/immich.ts`).
 - `apps/worker/test/contract/describeExporter.ts` is the contract every exporter passes. Writing and
   testing an exporter is in [plugins.md](plugins.md#testing-an-exporter-describeexporter).
+- Write faults are injected at the edge too: `folder.test.ts` flips a byte in a copy with a `fs.createWriteStream` spy. A destination that
+  fills mid-write is injected the same way, by a spy that destroys the stream with an `ENOSPC` error after the first chunk
+  (`exporters/folder.enospc.test.ts`, `importer.enospc.test.ts`); the real-filesystem version needs the loop lane's vfat image and
+  is not written.
 - Camera tests run a fake `gphoto2` (`test/fixtures/bin/gphoto2`, a POSIX shell script) over a
   folder that stands in for the camera's storage. Card-reader parsing uses real `lsblk -J` captures
   in `test/fixtures/lsblk/`.
@@ -205,7 +209,9 @@ card's mtime as its `lastModified`, as a desktop browser reports it). It sees `7
 counts and the files on disk, and that the same files picked again are `0 new · 5 already imported`
 with Start upload off. Five small files arrive within a frame of the job starting to receive, so
 `cy.holdUpload()` holds the uploader's first request for the job's offsets, and nothing is sent,
-until the spec has seen the row `receiving` and calls `cy.releaseUpload()`.
+until the spec has seen the row `receiving` and calls `cy.releaseUpload()`. The upload spec also keeps an upload sending across a
+client-side navigation: after Start (held with `cy.holdUpload()`), the test clicks the top bar's Jobs, expects the `Uploading · 0/5`
+status line there and the job to finish while on `/jobs` (SC-09).
 
 The drop folder flow, `15-drop.cy.ts`, sets `drop_settle_s` to 5 and `drop_rescan_s` to 30 (the
 minimums) and adds the slow drop-in beside a folder exporter, so the row is seen importing. It drops
