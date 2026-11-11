@@ -134,7 +134,7 @@ takes in a `MUSIC` folder, which every phone, stick and MP3 player has too, so i
 applies only when the device has camera folders: a phone with `DCIM` and `Download` gives `DCIM` only, while a Sony
 in MTP mode, which lists date folders and no `DCIM`, is read whole. A camera has nothing
 to unmount, so it reads `Safe to remove` after every import that did not fail. Notifications (ntfy,
-Gotify or a webhook) are added under Notifications. Without one, finished imports, problems and
+Gotify, Apprise or a webhook) are added under Notifications. Without one, finished imports, problems and
 system errors still appear on the Notifications page, as a toast, on the bell's count and as a red
 dot on the browser tab's icon; the same section chooses which events the page keeps.
 
@@ -317,7 +317,8 @@ listed under [Pro media](docs/operations.md#pro-media), and each row says what i
 
 ## Reverse proxy
 
-Put AIM behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically
+Put AIM behind your reverse proxy for HTTPS. Kept folders and the screen wake lock in the upload panel need AIM served over HTTPS
+(or on localhost). The session cookie is marked `Secure` automatically
 when the request arrived over HTTPS, which the proxy reports in `X-Forwarded-Proto`. The proxy must
 also append the client's address to `X-Forwarded-For`: the login limiter counts failures per client
 by its last entry, and without it every client counts as one. The dashboard's live updates are
@@ -381,8 +382,11 @@ These are read at every start, and nothing in the UI changes them.
 | `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` | The web server's port and address inside the container. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. |
 | `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, one of which deletes every row in the database. Never set it on a real install. |
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
-| `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists. Its tests only. |
-| `AIM_START_KILL_AFTER_MS` | `38000` | How long the supervisor waits after stopping a process before it kills it. Its tests only. |
+| `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists: the first is the worker, the rest are web processes it restarts. Its tests only. |
+| `AIM_START_KILL_AFTER_MS` | `38000` | How long the supervisor waits after stopping a process before it kills it. A value that is not a positive whole number of milliseconds is ignored with a warning; one above 2147483647 is cut to it. Its tests only. |
+| `AIM_START_WEB_BACKOFF_MS` | `1000` | The supervisor's first wait before it restarts a web process that died; each next try waits twice as long. Same rule for the value as above. Its tests only. |
+| `AIM_START_WEB_BACKOFF_MAX_MS` | `30000` | The longest wait between web restarts. Same rule for the value. Its tests only. |
+| `AIM_START_WEB_STABLE_MS` | `60000` | How long a web must stay up before the restart wait starts over. Same rule for the value. Its tests only. |
 
 ### Settings seeds
 

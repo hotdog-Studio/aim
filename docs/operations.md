@@ -86,8 +86,12 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
 
 ## Immich
 
-- AIM is built against Immich 3.x. On a 2.x server, the Test button reports success with the
-  warning `Server major 2 differs from SDK major 3`, and uploads may be refused.
+- AIM is built against Immich 3.x. On a server of another major (a 2.x server), the Test button fails with
+  `Immich server major 2 differs from AIM's SDK major 3; use the Immich (CLI) exporter`, and the status strip's Immich check
+  shows the same sentence. A job asks the server's version once, before it reads any file, and fails that destination, every
+  file of it, with the same sentence (one warning line with it goes to the job log); the other destinations of the job run. A
+  version call that fails (an unreachable server, an error status) fails the destination the way any connection failure does.
+  Use the `immich-cli` exporter against a server of another major: its Test does not compare majors.
 - When the server and AIM's built-in Immich support drift apart, use the `immich-cli` exporter
   instead. It takes the same settings and uploads with the Immich CLI the image ships (see
   [deploy.md](deploy.md#immich)).
@@ -130,7 +134,10 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   file still uploads, outside any album. The job log says
   `<relpath>: not added to an Immich album: the album name renders empty`.
 - When Immich's albums cannot be listed, no file of the job joins an album. The job log says once
-  `Immich albums could not be listed, so no file was added to one: <reason>`.
+    `Immich albums could not be listed, so no file was added to one: <reason>`.
+- Two jobs that finish together on one Immich server (and key) make their albums one after the other, so a name like
+  `{import_date}` gives one album that both jobs' files join, not two albums of one name. When several albums each fail, all the
+  "could not be created" lines come before the "not updated" lines of the adds in the job log.
 
 ### The `immich-cli` exporter
 
@@ -145,6 +152,8 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   `<status> <reason> — set the final address` on a 3xx, before any `immich` program starts. A ping that fails or times
   out says nothing: the CLI then reports what it sees.
 - Its Test button runs `immich server-info` and gives up after 30 seconds.
+- Cancel ends the running `immich upload` and what it started; the files of that call fail as `Cancelled` and no further call
+  starts. An upload has no time limit of its own: a stalled server holds the job until Cancel or until the CLI gives up.
 - Each file's result comes from the JSON that `-j` prints, not from the CLI's exit code. A CLI
   without `-j` cannot be used.
 - No JSON at all fails every file of that call with `immich-cli gave no JSON result`.
@@ -159,8 +168,11 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   shipped `@immich/cli` 3.3.5 accepts.
 - The CLI dates an asset by its file time. A file whose file time is before 1990 is uploaded from
   a copy in `<AIM_CONFIG_DIR>/work/<job id>/immich-cli/` whose file time is the job's start; the
-  file itself is never changed. The copies go when their call ends, whether it worked or not, so
-  the config volume needs room for up to 100 of them.
+  file itself is never changed. The copies go when their call ends, whether it worked or not. Before
+  staging a batch the exporter reads the free space of `/config/work` less a 1 GiB reserve and stages only as many copies as
+  fit, in smaller calls when it must (the job log says once `Immich (CLI): staging in smaller batches, the work dir has room for
+  X of copies beyond its reserve`). A file whose copy alone does not fit fails with `No room to stage: needs X, Y free beyond
+  the reserve`, and the rest of the job goes on; a Retry stages it again once there is room.
 - A copy that cannot be made fails that file alone. A card that cannot be read fails it as a read
   error.
 
@@ -448,11 +460,15 @@ takes **videos only** by default, and photos too when **Photos too** is on (a ph
   lists them and warns that none is chosen. An instance with none chosen copies nothing and reports "Choose a library" at job
   start. A library the server does not have makes the Test fail, and still lists the ones it has. The list stays in the form after
   you change the server, address or key, so press **Test** again to load the new server's libraries; it is gone when the page is
-  reloaded.
+  reloaded. The server's list is read up to 4 MiB, so a Jellyfin or Emby server with many libraries (each carries its full
+  options) still lists them all on Test; an answer larger than that is cut and reads as "not a library list".
 - **Folder, layout and the rest** are the Folder exporter's settings (root, videos root, folder and file name templates, collision,
   verify, free space), and the copy is the Folder exporter's: the same results, the same skipping of a file already there, the same
   location on the job page. This type leaves out the Folder exporter's manifest, ASC MHL and "copy every file of the card" options.
   Point the folder at a path the media server reads, and add that folder to the library on the server.
+  A card may give this instance its own **Folder template** (Cards, the card's rules: the row "<instance> · Folder template"), as
+  it may for a Folder instance; the template is checked like the Folder's, and the server, address, key and library stay the
+  instance's. A card that should land in a library folder of its own therefore needs no second instance.
 - **The rescan** runs once the job's files are copied.
   - Jellyfin and Emby: `POST /Items/<library id>/Refresh?Recursive=true` (with `MetadataRefreshMode=Default` and
     `ImageRefreshMode=Default`, so new files get their metadata and nothing existing is replaced), one call for the whole job.
@@ -570,7 +586,7 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   job's log.
 - An answer outside 2xx fails with its status line only, such as `503 Service Unavailable`. Its body
   is not read.
-- A notifier (ntfy, Gotify, the webhook notifier, and Test) does not follow redirects. A server that answers 301,
+- A notifier (ntfy, Gotify, the webhook notifier, Apprise, and Test) does not follow redirects. A server that answers 301,
   302, 303, 307 or 308 (typically http redirected to https) fails the delivery with `301 Moved Permanently — set the
   final address`; enter the address the server finally answers at. Followed, a redirect would have turned the message
   into a body-less GET that counts as delivered, and a custom header such as `X-Gotify-Key` would be sent to the other
@@ -600,7 +616,24 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
 
 - A custom `title` or `body` is used for every event.
 - Gotify gets the app token in the `X-Gotify-Key` header, not in the URL. A message for
-  `job.problem` uses `priority_problem` (default 8), others `priority_default` (default 5).
+  `job.problem` uses `priority_problem` (default 8), others `priority_default` (default 5). **Priority per event** (Settings,
+  the Gotify instance) gives any of `job.finished`, `job.problem`, `card.removable`, `card.detected` and `system.error` a
+  priority of its own, over those two levels; an event left empty keeps its level.
+
+### Apprise
+
+- The `Apprise` notifier posts to an [Apprise API](https://github.com/caronc/apprise-api) server, which reaches the 100-odd
+  services Apprise knows. Set **Apprise API address** to the server's root, such as `http://apprise:8000` (a path is kept; a user
+  name and password in the address are refused, as for the other notifiers).
+- **Config key** names a configuration saved on the server: AIM posts to `<address>/notify/<key>` and the server decides where
+  it goes. Leave it empty to post to `<address>/notify` with **Apprise URLs** instead: the services to notify, such as
+  `ntfys://ntfy.sh/aim`, separated by commas or spaces. The key and the URLs are secrets like a token: Settings shows only their
+  last four characters. One of the two is required; when both are set the key is used and the URLs are ignored.
+- The message is the rendered title and body as plain text, with the job's link on its own line under the body. A message about
+  a job with problems has Apprise type `failure`, any other `info`.
+- The notifier follows the others' rules: a redirect is not followed (`301 Moved Permanently — set the final address`), an
+  answer outside 2xx fails with its status line only (`424 Failed Dependency`, which an Apprise server answers when a service
+  behind it refused), three retries, and Test sends the fixed test message. A failure never names the key or the URLs.
 
 ### The Notifications page
 
@@ -611,7 +644,8 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   says `Shown here only`. A new entry also pops up as a toast in every open AIM tab; entries that
   were already unread when a tab opened raise none, but the bell counts them.
 - An entry is unread until you press `Mark read`, press `Mark all read` (which marks every unread
-  entry up to the newest one shown, on any page and whatever the event filter) or follow its link,
+  entry up to the newest one shown, on any page; under an event filter it marks only that event's entries, and the other
+  events' unread entries stay unread and the bell keeps counting them) or follow its link,
   or the link of its toast, with a click or a middle-click. Read entries stay, greyed.
   The state is shared by everyone who signs in.
 - `Unread` is the default list and `All` adds the read entries; the event select narrows either one.
@@ -622,7 +656,9 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   oldest first, read or not: with more than 1,000 entries, unread ones are removed too. An entry's
   delivery lines go with it, and the delivery lines of events the page did not keep go once they
   are 90 days old. AIM checks this at start-up and after each new entry, and the two limits are
-  not settings.
+  not settings. An event stamped more than 90 days before it is dispatched is not kept on the page (the history limit removes it
+  at once); its notifiers still get it. For the seconds between a new container's start and the database migration the page shows
+  an empty list instead of an error.
 - Turning an event off in the AIM row stops new entries for it. The entries already kept age out as
   above. An empty selection keeps nothing.
 
@@ -657,7 +693,20 @@ above and below it keep the loaded page's numbers until you reload.
 - Each enabled folder exporter's root shows its free space and whether it is `mounted`.
 - `mounted` means the root sits on a mounted filesystem other than the container's own disk:
   the root itself, or a folder above it, is a mountpoint.
-- A root that cannot be read shows 0 free and not mounted, and raises no alert.
+- A root that cannot be read shows 0 free and not mounted, and raises no low-disk alert. If the instance has `require_mountpoint`
+  on, the check raises a `system.error`, `Destination not mounted: <root> is not a mountpoint`, for each of its roots (`root`,
+  `videos_root`, `audio_root`) that is not itself a mountpoint, at most once an hour per instance and root. Without
+  `require_mountpoint` no such alert is raised: a plain folder on the container's disk is not a fault.
+- A Folder root whose folder does not exist yet, below a mounted filesystem, shows "folder not created yet" instead of "0 B free ·
+  not mounted"; the Folder exporter creates it on its first copy when Create root is on. Below an unmounted share's missing mountpoint the root keeps
+  "0 B free · not mounted".
+- When the stored settings could not be read as saved (an exporter, transform, notifier or source instance that failed its schema
+  is dropped, any other invalid field falls back to its default), AIM shows a warning: a "Settings repaired" badge in the status
+  strip, the list of what was repaired at the top of the Settings page, and one `system.error`, "Settings were repaired when AIM
+  started: …" (the text names the first repair, for a dropped instance by its name and type, and how many more), at each start. A
+  dropped instance is not in use, so jobs run without that destination until you fix it. A save in Settings clears the warning,
+  but it does not bring back what was dropped: add a missing destination (or other item) again, then save. The list is the page as
+  it loaded; it does not update after a save.
 - A root with less than 5 GiB free raises a `system.error`, `Only <free> free on <root>`, at most
   once an hour per instance and root.
 - Pointing an instance at a new root alerts at once. Disabling or deleting an instance forgets its
@@ -683,7 +732,10 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - A file without a thumbnail gets one warning in the job log, `No thumbnail for <relpath>: <reason>`.
   Reasons include `no embedded preview`, `cannot decode the embedded preview: …`, `ffmpeg not found`
   and ffmpeg's own error.
-- The job log ends the step with `Made N of M thumbnails`.
+- The job log ends the step with `Made N of M thumbnails`. If the card is pulled while a job's thumbnails are being made, the log
+  gets one line, "Thumbnails stopped: the card was removed (N of M made)", and no further thumbnail is tried.
+- The job page's thumbnail strip shows the first 60 tiles and loads the rest as you scroll to its end (see
+  [Jobs and retries](#jobs-and-retries)).
 - Audio has no thumbnail, and that is not an error: audio files are left out of the step, with no warning
   and out of N and M, and the job page shows a plain "audio" tile for them.
 - A RAW file, or a photo the image library cannot decode, uses its embedded `PreviewImage`, else
@@ -713,7 +765,7 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
   "Saved, but the worker did not reload; it picks the change up at its next start."
 - When the worker answered the reload with an error or refused the web's token, the web also logs
   `Settings saved, but the worker could not reload them: …`.
-- Folder and rclone `folder_template` and `filename_template` are checked at save, and when a
+- Folder, Media server and rclone `folder_template` and `filename_template` are checked at save, and when a
   card's override sets them. A bad template is a field error such as `Unknown token {x}` or
   `Unbalanced or malformed token near "…"`.
 - A template stored by a version before 1.7.0 stays stored. If it cannot render, that exporter
@@ -814,15 +866,30 @@ Writing drop-in exporters, transforms, notifiers and sources, and how AIM runs t
 - The jobs list reloads itself when a job it shows as queued or running ends.
 - A job's results show a location of the form `<scheme>://…` whole, never as a derived file's
   variant.
-- A job page carries one thumbnail entry per file, so a very large job's page is large.
+- The job page's thumbnail strip shows the job's first 60 tiles; the rest load as you scroll to the end of the strip, or with
+  "Load more (N more)", which a keyboard can reach. A running job's strip updates when the page refreshes at the job's end.
 - Retry needs the card plugged in (`Card not connected`), and is refused for an ignored card
   (`Card is ignored`). Its webhook, script and manifest instances report the destinations the earlier jobs landed, each once.
-- Files that ended `partial`, or `failed` without a card read error, can be retried. A card read
-  error is not retryable. With none left, the job page disables Retry and its tooltip says why; a
+- Files that ended `partial`, or `failed` without a card read error, can be retried, and so can the cancelled files of a
+  retry that was cut short. A card read error is not retryable. With none left, the job page disables Retry and its tooltip says why; a
   retry sent anyway answers `Nothing to retry`.
 - A read error on a file another exporter already has is not a card read error. That holds in a
-  retry too, for an exporter that copied the file in the job retried or an earlier one: the file
-  ends `failed` without a reason and can be retried again.
+  retry too, for an exporter that copied the file in the job retried or an earlier one, or that holds
+  it by its record from any earlier import (a destination added later and re-run for the card): the file ends `failed` without
+  a reason and can be retried again. A camera download that fails for such a file in a Retry or in a re-run for new destinations
+  is recorded as failed for exactly the destinations that ran for it, with the download error, so the next Retry asks only them.
+  A file no instance runs for stays a card read error.
+- Retry is offered only on the latest job of a retry chain, whatever its outcome (partial, failed or cancelled). Every older job
+  of the chain shows `Retried as #N`, linking the latest, with Retry disabled, and a retry sent anyway answers 409
+  `Retried as #N`. When the latest has nothing left to retry, no job of the chain offers Retry. Re-running an older job would run
+  again the files a later retry already landed. In a retry that was cut short by Cancel or a restart, the files it never reached
+  are retryable from that retry: Retry on it sends only those files, to the destinations that retry meant for them. A destination
+  that already received a file in the cut retry is not run for it again; one that failed it there, and one the cut kept from
+  reaching it, both are. A cut retry's file that owes nothing to a destination that is enabled now (it was disabled after the
+  cut) is not retried, and the job page shows Retry disabled for it. A cancelled job that is not a retry keeps no Retry for its
+  cancelled files; a normal Import lists them again.
+- A drop job cut by a restart keeps its skipped count (the files of the folder that were already imported) and the bytes of the
+  sidecars and support files it had copied.
 - A Retry of a merged file that failed at a destination exports every original of the group to that destination. This
   applies when the transform's "Keep original" is off: the group's other members were settled "skipped, merged" and
   exported nowhere, so the retry plans each of them as a file of its own, right after the group's first file, for the
@@ -855,10 +922,14 @@ this order:
 
 1. Every job still `running` or `queued` is marked `failed` with the message `interrupted`. The log
    says `N interrupted jobs marked failed`, and each of those jobs sends one `job.problem`.
-2. If any were, the worker sweeps every enabled folder exporter's root, the videos root included,
-   for its own partial copies. Each removal is logged as `Removed a stale partial copy: <path>`.
+2. If any were, or if the last shutdown was forced or a crash (the worker then leaves a hidden `.dirty-shutdown` file in the
+   config folder, which the sweep removes), the worker sweeps for its own partial copies the root of every enabled Folder, Media
+   server and Manifest exporter, the videos and audio roots included. Each removal is logged as
+   `Removed a stale partial copy: <path>`.
 3. `/config/work` is emptied.
-4. Job log lines of jobs that finished more than 90 days ago are deleted.
+4. Job log lines of jobs that finished more than 90 days ago are deleted. The same prune runs again once a day while the worker
+   runs, on the health check's timer; it logs `N job log lines older than 90 days pruned` when it removed any, and
+   `job log prune failed: <reason>` when it could not. The `jobs` and `job_files` rows are kept.
 5. Card mounts left under `/media/aim` are unmounted.
 
 Then it starts device polling and its API. Right after the `aim v<version> starting` line the worker checks the proxy variables
@@ -875,7 +946,15 @@ and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](depl
   nothing, so its folder usually does; see [The stored fingerprint](#the-stored-fingerprint).
 - The partial-copy sweep walks each root completely before the API listens. It has no time limit,
   so a root with many files on a NAS delays the start by that walk.
-- A root that is not mounted at that moment is not swept, and its partial copies stay.
+- A root that is not mounted at that moment is not swept, and its partial copies stay. They are swept at the next start that
+  finds the root mounted.
+- A job cut off by a forced shutdown (it outlived the 30-second grace, or the worker crashed) can leave a partial copy that no
+  job row tells the next start about. That is what the `.dirty-shutdown` file is for: it is written when the shutdown fails the
+  running jobs, and the next start sweeps whatever the jobs table says, then deletes it. A clean stop writes none, and neither
+  does a shutdown whose jobs ended inside the grace. A folder that must be a mount point (Require mountpoint) and is not one at
+  that moment, or that cannot be walked, is not swept; the worker then keeps the file (or writes it, when it found a job
+  running) and says `N folders could not be swept for partial copies; the next start tries again`, so a share that is mounted
+  later is swept at the next start. A folder that does not exist has nothing to sweep.
 - Partial copies are hidden files named `.<name>.<12 hex digits>.part`. They are safe to delete by
   hand while no job runs.
 - On Windows, a failed copy can leave its `.part` file behind while its file handle is still
@@ -887,8 +966,8 @@ and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](depl
 
 - Once shutdown starts, device polling stops for good. No card is mounted, checked or queued
   after that, and a settings reload does not restart polling.
-- Shutdown waits for a card check that is already running. A camera's file listing can take up to
-  5 minutes, so Docker may kill the container at its stop timeout first.
+- Stopping the worker waits at most 10 s for card admissions in progress (a camera listing its files, a mount still pending); the
+  database and rclone are closed after that, so a slow phone no longer turns a restart into a kill.
 
 ### Crashes
 
@@ -945,13 +1024,17 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - A camera whose `--summary` is busy is asked on every poll.
 - A camera whose file listing was busy is not asked again for 30 seconds. While its listing stays
   busy, the wait grows to 60, 120 and then 300 seconds, and stays at 300. A listing that works, or
-  a re-plug, starts it over at 30 seconds.
+    a re-plug, starts it over at 30 seconds. The wait also starts again at 30 seconds once the camera's last busy listing is
+  more than ten minutes old.
 - Opening a newly found card and checking it for camera folders run outside the poll, one card at a time per
   source.
 - A camera's open (`--summary`, up to 30 seconds) and its file listing (`--list-files`, up to
   5 minutes) hold up neither the card readers nor later polls.
 - A card queued behind a slow card from the same source shows `detected` until its own check
   starts.
+- A card plugged back in while the job of its previous plug is still running (a camera whose uploads continue after you unplug
+  it) reads "Waiting for the previous job" and starts its automatic import when that job ends; it no longer ends in an error.
+  The worker also looks again at every poll, so a missed end-of-job event never strands it.
 
 ### Card commands
 
@@ -1007,9 +1090,14 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   are left alone.
 - A card pulled while it is being mounted is unmounted again as soon as the mount returns. A job
   waiting on that mount fails with `Device removed`.
+- Unmount pressed while AIM is still opening a card releases the card as soon as the open finishes; the row never reads
+  "Unmounted" while the card stays mounted.
 - A card pulled while the job still reads it fails the job with `Device removed`. The job stops
-  reading a card once every file it has left to export reads a copy an earlier exporter made, and a
-  camera once its downloads end. A pull after that lets the job finish as usual.
+  reading a card once no file it has left reads it: every file it still exports comes from a copy an earlier exporter made, no
+  later instance still reads a sidecar beside the original, and the finish phase (the checksums a later import compares against,
+  and the thumbnails) has read the files it needs; a camera once its downloads end. A pull after that lets the job finish as
+  usual. If the drop folder is gone when the After import step runs, the step takes nothing: the files stay, the job log says so
+  with one line, and the job is not failed.
 - Once a card's unmount starts, AIM reads nothing more from it. The card shows "Safe to remove" only
   after the unmount has finished.
 - A camera has nothing to unmount. It shows "Safe to remove", and sends `card.removable`, after every
@@ -1017,10 +1105,16 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 
 ### The Cards page
 
-- Cards lists every card AIM has seen, with its counts, whether or not it is plugged in. Each row has a nickname (the
+- Cards lists every card AIM has seen, with its counts, whether or not it is plugged in. A card's file count is the number of
+  distinct files AIM has recorded for it, including files that only some of the enabled destinations have received so far. Each row has a nickname (the
   card's name in the Jobs list and the rest of the app while the card exists), its rules (the per-card overrides of the
   settings), an Ignored box (AIM then leaves the card alone) and two red buttons, Forget history and
   Delete card. Each takes an inline confirmation; none opens a dialog.
+- A card's rules may override one setting per destination type: the Folder's and the Media server's **Folder template**, an
+  Immich destination's **Album template**, and an rclone destination's **Path**. Nothing else of a destination (a root, an
+  address, a key) is a card's to change; Cards refuses it with `Override "<key>" is not allowed for exporter "<id>"`.
+- Delete card, Forget history and Clear thumbnails (Settings, Account and storage) wait up to 30 seconds for the import service
+  (other calls to it wait 10).
 - Forget history drops the card's record of what it imported, so the next import takes every file again. It keeps the
   card, its nickname and rules. What it means for each source is under [Cameras](#cameras-ptpmtp),
   [Browser uploads](#browser-uploads) and [Drop folder](#drop-folder).
@@ -1044,7 +1138,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 These apply to the folder exporter. rclone's rules are under [rclone](#copies).
 
 - No address in Settings may carry a user name and password (`https://user:pass@host`): ntfy, Gotify, the webhook
-  notifier, Immich, Immich (CLI), the media servers and the Webhook (job manifest) exporter refuse it at the field,
+  notifier, Apprise, Immich, Immich (CLI), the media servers and the Webhook (job manifest) exporter refuse it at the field,
   because Node's `fetch` rejects such an address and repeats it, password included, in the error that is stored and
   shown. Put the login in the token or API-key field, or in the reverse proxy's own header. API keys and tokens are
   trimmed and must be one line. An address stored with a login before 1.17 fails its instance with the same
@@ -1069,8 +1163,8 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   destinations of one card share a root, the second's file takes the next free `_n`, and `overwrite` only replaces files that
   were there before the job. A claim lasts until the job has ended, its After import step included, not until one
   destination has finished: another import running at the same time never overwrites the names this one has written, through
-  the same path spelling and whatever `collision` says; a symbolic link, or a differently normalised name, to the same folder is
-  not recognised (planned, Task 151b, R794). Its file of the same name gets the next free `_n`, and its sidecar of the same name is not
+  the same path spelling and whatever `collision` says; a folder reached through a symbolic link, and a name
+  written in another Unicode form (accented letters composed or decomposed), are the same destination. Its file of the same name gets the next free `_n`, and its sidecar of the same name is not
   copied (a P2 audio channel takes `_n`). Once the first import has finished, `overwrite` replaces as usual.
 - A file from a [drop folder](#after-import-move-or-delete) card whose "After import" is `move` or
   `delete` is not copied when the drop folder and the destination folder are on one device, this is
@@ -1091,10 +1185,17 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   its own, so that a later rewrite of the file in the drop folder does not change the copy, once the copy is made and
   checked. That copy is checked against the file the job read; if the file in the drop folder changed meanwhile, the file
   fails (the folder keeps it) and a Retry reads it again. If the copy itself cannot be made (no space, say), the file stays
-  `done` and keeps sharing its bytes with the name in the drop folder, and the job log warns; a Retry never turns such a link
-  into a copy later. The sharing lasts for as long as the drop name stays: the After import step removes it only once the
-  file's bytes are recorded as copied at every destination, and keeps it otherwise. A rewrite in place in the milliseconds
-  between the link and the removal is not detected (planned, Task 151b, R799). The result is
+  `done` and keeps sharing its bytes with the name in the drop folder, and the job log warns; a Retry that finds the destination still sharing its bytes
+  with the drop name turns it into a copy of its own first (the copy is checked against the file the job read; if the drop file
+  changed meanwhile, the file fails). The sharing lasts for as long as the drop name stays: the After import step removes it only once the
+  file's bytes are recorded as copied at every destination, and keeps it otherwise. The name is removed only while it is still
+  the file the job read: if the drop file was rewritten in place between the link and the removal (the same file with another size
+  or time), the name stays, the job log warns and the file fails ("… changed in the drop folder while it was being exported").
+  If it was rewritten, the destination name AIM linked for this job is removed (the bytes stay under the drop name), so a Retry
+  lands a verified copy. A Retry of that file reports it missing from the card, because the file in the folder is another file
+  now; the folder's next scan imports the new one. On a file system that reports no inode, a name whose size or time moved fails
+  the file the same way. A rewrite that keeps the size and puts the old modified time back is not seen, as with every change check
+  in AIM; the destination holds a verified copy before the name is removed. The result is
   `done` at the destination, and the instances after this one copy from there. Everything else copies as before:
   `keep`, a card that is no drop folder, a file another destination also takes, a second Folder instance, a file that
   changed since the job read it, and any destination where the link is refused (another device or a
@@ -1114,6 +1215,10 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   `audio_root`, audio goes under `root`, in an `Audio/` folder when `split_kind` is on. Each root is
   checked, swept and tested like `root`.
 - `create_root` (default on) creates a missing root.
+- `min_free_gb` (shown as **Refuse below (GB free)**, default 0) is a floor checked when a job starts: a root with less free space
+  than this, or than the job's own size, refuses the job for that destination with a `system.error`; the other destinations
+  still run. It is not a warning; the low-disk alert is separate (a fixed 5 GiB, once an hour per root). 0 checks the job size
+  only.
 - `require_mountpoint` (default off) refuses a root that is not itself a mountpoint, with
   `Root is not a mountpoint: <root>`. A folder below a mountpoint does not pass.
 - The status strip's `mounted` is looser: it is true when the root or any folder above it is a
@@ -1121,9 +1226,10 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   `require_mountpoint`.
 - In the container, a bind-mounted root such as `/import` is a mountpoint whether or not the host
   has its share mounted behind it.
-- To catch a share the host failed to mount, point `root` at a folder that exists only on the share
-  and turn `create_root` off. The exporter then fails with `Root does not exist: <root>` instead of
-  writing into the empty host directory.
+- To catch a share the host failed to mount, turn `require_mountpoint` on: the exporter then refuses with
+  `Root is not a mountpoint: <root>` at job start, and the hourly health check raises `Destination not mounted: <root> is not a
+  mountpoint` without waiting for a job. Pointing `root` at a folder that exists only on the share with `create_root` off also
+  works (`Root does not exist: <root>`), but raises no alert until a job runs.
 
 ### ASC MHL manifests
 
@@ -1218,8 +1324,18 @@ takes what an earlier one made.
     that has them (a camera JPEG stripped of its metadata beside its RAW) takes the RAW's camera, so the pair stays one
     shot. A stray picture with no make and model and no RAW of its name counts as a camera of its own and is split from
     the rest; turn the option off to keep it with them.
-- The work files live in `/config/work/<job>` and are removed when the job ends. Plan for room for
-  the largest clip's output there. Inside it each transform instance has a folder; in that the file's own folders follow,
+- The work files live in `/config/work/<job>` and are removed when the job ends. Every derived file of a job sits there until the exports end, so size it for the whole job, not the largest clip. A
+  realistic rule: free space on the `/config` volume of at least the sum of the sizes of the files a transform applies to,
+  times its factor, plus 1 GiB (the factors: DNG conversion 1, or 1.5 uncompressed and +1 with the original embedded; HEIC to JPEG
+  3; video proxy 0.5 and compatible MP4 1; HDR merge and focus stack 1 as JPEG and 4 as TIFF; metadata stamp 0 as sidecars and 1
+  as copies; RAW/MPO to JPEG, share copy, panorama and timelapse 1; a drop-in transform 1). A 128 GB AVCHD card through
+  "compatible MP4" wants about 130 GB free. When the estimate does not fit in the free space less 1 GiB, the job skips ALL its
+  transforms, exports the originals and logs one warning: `Transforms skipped: they need about X, Y free in /config/work/<job id>
+  beyond the 1 GiB reserve; the originals are exported. Free space, then Forget history on the card and import again to make
+  them`. The job still succeeds; a transform with "Keep original" off exports the original instead. Free room on the volume (or
+  point `/config` at a larger disk), then Forget history on the card and import again to get the derived files: the job
+  succeeded, so every file is imported and neither Retry (which offers only files that failed) nor a plain import offers it
+  again; the destinations that already hold the originals skip them and the transforms run. Inside it each transform instance has a folder; in that the file's own folders follow,
   then a folder for the source extension, then one for the variant. The extension folder is written as the card spells
   it when it is all upper case (`JPG`, `CR3`, `360`). Any other spelling gets an
   `@` and a mask of its letters' case (`jpg@lll`, `Jpg@ull`), so `IMG_1.JPG` and `IMG_1.jpg` never share a work folder
@@ -1938,9 +2054,13 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   pairs too.
 - The clip is the photo or video the job imports; a sidecar is never the clip of another. A clip already imported
   keeps its sidecars as `ignored` (`sidecar`) rows and lists none.
-- A clip lists its sidecars on every card, camera and drop folder; an upload lists none (the browser sends one file at
-  a time), and there a proxy that pairs is still kept out of the media and goes nowhere, while an essential file (below)
-  stays a media file. Whether they are copied is each exporter's `sidecars` option, except for the essential ones. The camera's proxy is marked on its clip (`cameraProxy`), so
+- A clip lists its sidecars on every card, camera, drop folder and browser upload. In an upload the sidecars the pick holds
+  (an `.xmp` beside its RAW, a voice memo beside its photo, a camera proxy) are sent with their clip and copied beside it as on
+  a card; a sidecar whose photo or clip was already imported is not sent. If the pick holds two files of one path (two picked
+  folders flattened), or a clip whose path is held twice, their sidecars cannot be told apart: they are not sent and the panel
+  says "sidecars picked more than once under one path". An essential audio channel of such a clip is not sent either, so those
+  clips fail with the essential error rather than import without their audio, and the panel adds "a clip that needs one (a P2
+  audio channel) will fail without it" (D50). Whether they are copied is each exporter's `sidecars` option, except for the essential ones. The camera's proxy is marked on its clip (`cameraProxy`), so
   the planned proxy transform can use it instead of encoding one.
 - On a Blackmagic card the `.sidecar` is at the top level, outside every camera folder; it is kept with its `.braw`.
   A top-level file that pairs with nothing is still not listed.
@@ -1954,8 +2074,9 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   channel's name in the destination is held by another file of a different size (another card's, an earlier import), the
   channel takes the next free `_n` (`0001AB00_1.MXF`, Folder and rclone alike) instead of failing the clip; an optional
   sidecar in that place is a warning that names the file that holds the name. In a
-  browser upload, which lists no sidecars, an essential file stays a file of its own and imports as a video.
-- Copying: the Folder and rclone exporters copy the others when their `sidecars` option is on. Each lands beside the
+  browser upload the audio channel is the clip's sidecar, as on a card.
+- Copying: the Folder and rclone exporters copy the others when their `sidecars` option is on. An upload's sidecars are sent
+  whatever the options say; with `sidecars` off they are received and left out, as on a card. Each lands beside the
   clip's copy. A sidecar with the clip's own name (`.xmp`, `.XML`, `.THM`, `.SRT`, `.AAE`, `.sidecar`, a P2
   `CLIP/0001AB.XML`) is renamed with the clip, so a layout that renames the clip renames it; one with a name of its
   own (Sony's `C0001M01.XML` and `C0001S03.MP4`, GoPro's `GL010001.LRV`, a P2 audio channel) keeps it. When the
@@ -1967,10 +2088,11 @@ was: an importable one (a lone proxy) is imported, any other is `ignored` as a `
   [card mirror](#the-card-mirror-a-cards-whole-tree) to be read as P2 again.
 - A camera job downloads a clip's sidecars from their folders along with it (see
   [Importing from a camera](#importing-from-a-camera)).
-- Browser uploads: the check call pairs the pick the way the job's scan does, so a voice memo or a camera proxy whose
-  clip is in the pick is answered as a sidecar (the panel's "ignored" hint names sidecars) and is not sent. A `.wav`
-  picked without its photo is a recording of its own and is sent; a plain sidecar type such as `.xmp` is a type the
-  import list leaves out, as before.
+- Browser uploads: the check call pairs the pick the way the job's scan does, so a voice memo, an `.xmp` or a camera proxy whose
+  clip is in the pick is sent with it as its sidecar. A `.wav` picked without its photo is a recording of its own and is sent;
+  an `.xmp` with no photo in the pick is ignored as a file type. A clip path picked twice makes its sidecars ambiguous even
+  when one of the two files was imported by an earlier job: the sidecar is not sent and the check says `sidecars picked more
+  than once under one path`.
 
 ## The card mirror: a card's whole tree
 
@@ -2172,7 +2294,8 @@ need no entry. An address another camera instance already lists is refused when 
 - Expect roughly 10 to 40 MB/s. A card reader is faster for large video dumps.
 - Each batch may take 10 minutes, or as long as its files take at 2 MiB/s when that is longer. A
   batch that runs out of time fails the files it did not download, as card read errors.
-- A cancel takes effect after the batch in progress.
+- A cancel ends the batch in progress: gphoto2 is stopped, the files of that batch that had not landed read
+  `Download failed: Cancelled`, and no further batch starts.
 - A listed file whose folder or name is not a safe path is not downloaded. It is recorded as a read
   error, `unsafe path`.
 
@@ -2277,7 +2400,7 @@ the check records.
 ## Browser uploads
 
 - "Upload photos…" at the head of the Dashboard's device list opens the upload panel in the page.
-  "Choose photos…" picks photos, videos and audio, RAW files included; "Choose a folder…" picks a folder,
+    "Choose photos…" picks photos, videos and audio, RAW files included, and `.xmp` sidecars; "Choose a folder…" picks a folder,
   on browsers that can (desktop ones), and is not shown on the others.
 - Drag and drop: the whole panel is a drop zone. Drop photos, or a whole folder from the file manager, and
   a blue ring shows while they are over the panel. A dropped folder is walked into its sub-folders and
@@ -2299,7 +2422,12 @@ the check records.
 - At most 10,000 files at a time. A card has one upload at a time: a second answers
   `An upload from this device is already running`. An upload counts toward
   `general.max_concurrent_jobs` and queues like any other job; the panel then says
-  `Queued behind other imports`.
+    `Queued behind other imports`.
+- A file name, and each folder name above it, can be at most 240 bytes in UTF-8 (a character outside ASCII takes two to four
+  bytes). A pick holding a longer one is refused at the check as an unsafe path.
+- Close hides the panel for the rest of the browser session: a reload while an upload waits for its photos does not open it
+  again. The Dashboard then shows one line, "An upload is waiting — Open", that brings it back. "Upload photos…" opens it as
+  well.
 - The files arrive in `/config/work/<job id>`, which is deleted when the job ends, so `/config` needs
   room for them. Without it, Start upload answers `Not enough free space for this upload: need X, Y
   free` and nothing is sent.
@@ -2326,7 +2454,10 @@ the check records.
   exporter stores) and AIM checks the list against the card's history. The panel shows
   `218 files · 1.9 GB`, then `203 new · 15 already imported · 1.7 GB to send`.
 - Hidden files (`._*` and the like) and extensions outside the import list are ignored, and counted
-  under that line.
+  under that line, with sidecars of files already imported and sidecars picked more than once under one path (not sent; with a
+  P2 audio channel among them the panel adds that the clip will fail without it). An `.xmp` or voice memo that belongs to a
+  photo in the pick travels with it and is counted among the files to send; the job counts the photo alone. An `.xmp` with no
+  photo in the pick is ignored as a file type.
 - A file whose hash this card has imported before, for the exporters in play, is already imported,
   whatever name or modified time the browser gives it. Phones hand over fresh copies with new times,
   so the name and time alone would not catch a repeat.
@@ -2339,10 +2470,12 @@ the check records.
 
 ### Kept folders
 
-- On Chromium (Chrome, Edge and the browsers built on them; the others never show it) the panel's
+- On desktop Chromium (Chrome, Edge and the browsers built on them; the others never show it) the panel's
   "Keep a folder…" opens the browser's folder picker, keeps the folder and picks its files at once.
   The panel then lists it under "Kept folders" with its name, when it was kept and when it last sent
-  (`never` until an upload from it finishes).
+    (`never` until an upload from it finishes).
+- "Keep a folder…" needs a secure context: AIM over HTTPS (the reverse proxy) or on localhost. Over plain http on the LAN the
+  browser hides the folder picker, and where the button would be the panel says "Keep a folder… needs AIM over HTTPS".
 - "Send what's new" walks the folder again, as a dropped folder is (paths below its name, hidden
   files and folders left out), and hands the files to the same hash check: the card answers which
   it has imported, so the panel reads `3 new · 215 already imported` and Start upload sends only the
@@ -2368,20 +2501,24 @@ the check records.
   once its screen goes off or the browser goes to the background, so keep its screen awake: the
   page holds a wake lock where the browser has one, and the panel asks you to. Back on the page,
   the upload goes on from where each file had got to.
-- A reloaded page finds its upload and opens the panel with "Pick the same photos again to resume;
+- A reloaded page finds its upload and opens the panel (unless you closed it, see above) with "Pick the same photos again to resume;
   what already arrived is kept." The files picked again are matched by hash, and only what has not
   arrived is sent.
 - The browser tells AIM once it has sent everything it can, so picking only some of the photos
   again, or a file it cannot read, does not leave the job waiting.
 - After `general.upload_resume_window_s` without a chunk (Upload patience in Settings, Import
   behaviour; 1800 seconds by default, 30 minutes) the job goes on by itself. The worker logs
-  `Upload of job <id>: no chunk for 30 min; going on without the files not received`, and the job
-  page shows a `<file> was not received from the browser` warning for each file left out. The time
+  `Upload of job <id>: no chunk for 30 min; going on without the files not received`, the job's own log says
+  `No chunk for 30 min; going on without the files not received` (a warning), and the job page shows a `<file> was not received from the browser` warning for each file left out. The time
   counts only while the job is receiving, not while it is queued.
 - Going on imports the complete files and marks the rest `failed` with `not received`. The next
   upload from that card sends them again.
 - A dropped connection shows "Reconnecting…", and the browser tries again, waiting longer each
-  time. An expired session, or a login in another tab, shows "Signed out. Log in again to
+  time a file's chunk fails in a row. A chunk that gets no answer for a long time (30 seconds plus its size at 32 KiB/s, and
+  for the chunk that completes a file the time to hash the whole file at 16 MiB/s) is given up on and treated the same way. A
+  "chunk is already arriving" answer that follows a timed-out chunk is waited out rather than counted against the file, for
+  twice that time. A file that can no longer be read after the pick (moved, deleted or locked) is skipped and counted in the
+  panel's line, and the import goes on without it. An expired session, or a login in another tab, shows "Signed out. Log in again to
   continue." and sends nothing more; the upload is kept for a page that signs in again. If the
   worker restarts during an upload, the job ends `failed` (interrupted) and the panel says "The
   import service restarted; start the upload again."
@@ -2390,7 +2527,8 @@ the check records.
 
 - On a phone, "Choose photos…" opens the phone's own picker. The panel asks you to "Keep this page
   open and your device awake until the upload finishes.", and the page holds a screen wake lock
-  while it uploads, where the browser has one.
+  while it uploads, where the browser has one. The screen wake lock needs the same secure
+  context; over plain http the page cannot hold it, so keep the screen on yourself.
 - The iOS Photos app gives the browser a fresh copy of each shot, so its modified time is the time
   you picked it. A HEIC may arrive as a JPEG unless Settings, Photos, Transfer to Mac or PC is set
   to Keep Originals. The hash check does not look at the time, so both are fine, and EXIF capture
@@ -2403,6 +2541,11 @@ the check records.
 - A waiting row has "Go on without the rest" beside Cancel, in any browser, so a desktop can finish
   what a phone started. The job goes on at once with the complete files, and the rest are
   `not received`, as when the patience runs out.
+- The panel has "Import what arrived" beside Cancel at any time while an upload runs, including after a reload while the job
+  waits for its photos. It does the same as "Go on without the rest" from this browser: the file being sent is left out, the
+  files that arrived whole go on as a job, the rest are `not received`. A kept folder it came from is not marked as sent.
+  Pressed while the job is still queued, it ends the job done with nothing imported.
+- If AIM cannot be reached, the panel says why and the button stays for another press.
 - Cancel, on the row or in the panel, cancels the job and discards what had arrived.
 
 ### Why Retry is off
@@ -2455,6 +2598,10 @@ the check records.
   transit as a hidden `.syncthing.*.tmp`, which changes the fingerprint as it grows, so a folder
   mid-sync keeps settling.
 - Import ▾ on a settling row imports at once, without waiting.
+- An automatic import of a drop folder checks the folder again when the queue would start it: if the folder is changing again,
+  the job stays queued and the card reads "Settling…" (Cancel works as on any queued job), other jobs run meanwhile, and it
+  starts once the folder has settled; the job log says once, `Waiting for the drop folder to settle`. If AIM cannot tell,
+  the job stays queued rather than start.
 - A script can say a folder is complete: a file named exactly `.aim-ready` at the top level of a
   card folder (or of the drop folder, for the root card) settles it on the walk that sees it,
   whatever its fingerprint and however short the time it has held. A sync script or tool touches
@@ -2572,7 +2719,7 @@ the check records.
   folder.
 - The step runs when a job ends in success or partial, and when a retry ends. It takes a file out of the drop folder only
   when AIM has a record that a copy of the file's own bytes completed at every enabled destination of the card that keeps a
-  copy and takes that kind of file (the record may come from any earlier job of the same card that ran the same destination instance). The step does not look at the destinations again: a file removed or replaced there afterwards is not noticed, and a later job set to `collision: overwrite` may replace the destination file after the record was made. Checking an overwrite-mode destination again is planned for a later 1.17 release (Task 151b, R794).
+  copy and takes that kind of file (the record may come from any earlier job of the same card that ran the same destination instance). The record is trusted in full only for the step's own job, whose destination names the job holds until it has ended. A record from an EARLIER job (a Retry, a file delivered again) stands only if the destination is the one the instance has now, and, at a Folder or Media server, only after the step looked at the file again: it must still be at the recorded path, under one of the instance's current folders (root, videos root, audio root), with the recorded size and XXH3-128 hash. This is checked whatever the instance's collision setting is now, because a later job, another instance on the same folder or a person may have replaced the file, and the setting may have changed since. The destination is the Folder or Media server root, the rclone `remote:path` (the path as written: a leading slash matters, only trailing slashes are ignored, and a path of just `/` is the root of the remote, not its default folder), the restic repository or the Immich server address. A destination that comes from a drop-in exporter type is identified by a hash of its type and the settings of its instance other than the ones its schema marks secret: changing a password or key keeps the earlier records, changing any other setting does not. A record from before v1.17.1 has no destination to compare with and is not trusted at an rclone, restic or Immich destination, or at a drop-in; at a Folder or Media server it is checked by its path and checksum. When the check cannot be made, or the destination moved (a changed root, remote path, repository or Immich server), the file stays and counts in "N kept (not at every destination)". The step claims each path it looks at for its job before it reads it, so a job running at the same time that renders the same path takes `_n`, and a cancel of the job stops the reading (the files not yet confirmed stay). A file removed or replaced at a destination after the step has looked at it is not noticed.
   Destinations that keep a copy are Folder, Media server, rclone, Restic, Immich and Immich (CLI); Manifest, Webhook (job
   manifest) and Script keep none of the file and never count (a Manifest, Webhook or Script instance records or reports the
   job; it is not a place the file is safe), and neither does a destination you disabled or one whose type is not installed.
@@ -2584,30 +2731,59 @@ the check records.
   card with no destination that keeps a copy for a kind keeps all files of that kind. A destination that found the file
   already there (a copy it recognised by its hash, or an Immich duplicate) did not copy it this time, so it does not count:
   the file stays in the folder and the "kept" count says so (the proof is a completed copy, never a skip).
-- The proof is per destination instance, like the record that stops a file being imported twice: if you change a Folder's
-  root, files copied to the old root still count as landed at that instance. A file the job did not list, one it ignored
+- The proof is per destination instance, like the record that stops a file being imported twice, and it counts only
+  for the place the copy went to: if you change a Folder's root (or an rclone remote path, a restic repository or the Immich
+  server), files copied to the old place no longer count, and the drop files stay until a Retry or a new import lands them at the
+  new one. A file the job did not list, one it ignored
   (its extension, a hidden file) and one that is no longer the one the job read, with another size or modified time, stay.
   A failed or cancelled job runs nothing.
 - A sidecar (`.xmp`, `.wav`, `.AAE`, `.SRT`, ...) goes only with its clip, and only when every enabled destination that
   keeps a copy of the clip and can place that sidecar did place it. Folder, Media server and rclone always place a clip's
   essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on (the Folder also with "Copy every file of the card" on), which
-  is off by default, so by default an `.xmp` or a voice memo beside a photo stays in the folder. Immich, Immich (CLI) and Restic never
-  place a card's sidecars and do not count for them. With no destination able to place the sidecar it stays. A card sidecar whose destination name
+  is off by default, so by default nothing owes an `.xmp` or a voice memo beside a photo. Immich, Immich (CLI) and Restic never
+  place a card's sidecars and do not count for them. A sidecar that no enabled destination copies is not part of the proof: with
+  After import = `move` it moves with its clip into the done folder, so nothing is left alone; with `delete` the clip goes and the
+  sidecar stays, because AIM never deletes bytes it did not copy. A card sidecar whose destination name
   a metadata transform's sidecar also took is not counted as copied: it stays. A sidecar that pairs with
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
-  that takes only the other kind (videos only, say) never receives it, and the sidecar stays when no destination that takes
-  the clip's kind can place it. When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,
+  that takes only the other kind (videos only, say) never receives it, and a sidecar that no destination
+  taking the clip's kind can place is treated as above (it moves with its clip under `move`, and stays under `delete`). When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,
   which of the two keeps the name depends on which was placed first: if the transform's did (or it came in the same file's
   export), the card's is not counted as copied and stays in the drop folder; if an earlier file's card sidecar did, the
   transform's is left out and the card's counts. On rclone the first to claim the name keeps it; the other waits for the
-  outcome and is left out if the first was copied, or takes the name if the first failed. At a Folder or Media server
+  outcome and is left out if the first was copied, or takes the name if the first failed. A later Folder
+  instance of the same job that replaces files never overwrites a sidecar an earlier instance placed: an optional sidecar of the
+  same name is left out, an essential one takes the next free `_n`. At a Folder or Media server
   destination, when another file of a different size already holds the name, a clip's essential files (a P2 clip's audio
   channels) take the next free `_n` name instead of overwriting it; a file of the same size there refuses the copy on a first
   run, and under `collision: overwrite` the name is replaced. rclone has no `collision` and leaves a same-size file as it is. While another running job holds a card sidecar's name at a destination, an
   optional sidecar is not written there, so it records no placement and stays in its drop folder. A sidecar counts as placed
-  only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A sidecar stays
-  while any file of the job it belongs to stays (failed, partial, merged, found at the destination, or accepted by no
-  exporter). The sidecar of a file imported before, or of a duplicate of one, therefore stays.
+  only if its destination name still holds the card sidecar's bytes when the instance's export has finished. A clip and its sidecars are decided together, whatever
+  the clip's status (imported by this job, imported by an earlier job, or a duplicate of an imported file): a sidecar that some
+  enabled destination was to receive and whose record is missing, has no destination, hash or location recorded (a record from
+  before v1.17.1), was replaced since, or cannot be checked, keeps its clip and every other sidecar in the folder with it, and a
+  clip never goes while such a sidecar stays; a sidecar stays while any clip it belongs to stays (failed, partial, merged, found
+  at the destination, or accepted by no exporter). A sidecar and every clip it pairs with form one group (a RAW and a JPEG sharing
+  an `.xmp`, or a GoPro `.LRV` that pairs with the `GX` and `GH` clip of its number): if any of them stays, all stay. The
+  step finds a clip's sidecars in the drop folder by the pairing table, not only in the job's rows, so a Retry (whose job lists no
+  sidecars) and a clip imported by an earlier job (After import was `keep`, or Sidecars was off) are judged with them too. The
+  sidecar's destination, size and hash are recorded with the placement, and an earlier job's record is checked like a clip's.
+  When a clip was imported earlier and a sidecar that a destination should now hold has no standing record there, the step has
+  that destination place it before it takes the pair, where the destination's own import would have put it for that clip: a
+  Folder, Media server or rclone destination copies it next to the clip's recorded copy under the name that copy gives it (the
+  clip's stem and its `_n` if it has one), and with a layout that keeps the card's folders (`{card_path}`) into the sidecar's
+  own card folder (a Sony proxy goes to SUB, not CLIP). The copy never goes over an existing name: if the name is taken, the
+  sidecar is not copied, nothing is overwritten, the clip and its sidecars stay and the job log says so. A layout whose later
+  folders depend on per-file values (a date or the camera after `{card_path}`) cannot be reproduced for an earlier import; the
+  pair then stays and the log says why. A Folder or Media server root is checked as a normal import checks it (not the AIM config
+  folder, a directory, a mountpoint when "Require mountpoint" is on, and "Refuse below (GB free)"); a missing root is not
+  created. A Folder copy is read back and recorded with its location, size and XXH3-128 hash; an rclone copy is recorded with the
+  remote's identity and the location it was placed at, and goes through rclone as a copy does (a cancel of the job stops it); one
+  that has not ended after two minutes is stopped, the sidecar is then not placed, the pair stays and the job log says so. A copy
+  that was made but could not be recorded leaves the pair in the folder and the log says "copied but not recorded". Restic and
+  Immich keep no sidecars, so nothing is owed there. Any copy that fails leaves the pair in the folder, and the job log names the
+  sidecar and the destination. Two Folder instances on one root that are both owed the same sidecar find the name taken by the
+  second top-up, and the pair stays.
 - A duplicate, and a renamed copy of an imported file whose contents match it exactly, are taken when a file with those bytes
   recorded as copied everywhere by this rule; a file matched only by its name stays. Files that stay are counted in the job's log: `After
   import: 3 files deleted; 2 kept (not at every destination)`. A file that fails the proof in a later job is not listed again:
@@ -2623,7 +2799,11 @@ the check records.
   copied again.
 - `move` renames `<card>/<path>` to `<drop folder>/<done folder>/<card>/<path>` (files at the top of
   the drop folder go to `<done folder>/<path>`), making folders as needed. A name already there gets
-  `_1`, `_2` before the extension, as the Folder exporter does. `delete` removes the file.
+  `_1`, `_2` before the extension, as the Folder exporter does. A clip and its sidecars moved to the done folder take one
+  suffix for the whole group, so they stay paired there (`A_1.CR3` with `A_1.xmp`). `delete` removes the file.
+  The step acts on a clip and its sidecars as a unit. Before the first file of a group moves, it checks that none of them has
+  changed since the job read it; if one has, the whole group stays. The clips then move first and the sidecars after them; if a
+  sidecar fails after its clip went, the job log says it was split from its clip.
 - When the drop folder and a Folder destination are on one device, the Folder exporter does not
   copy the file: it links it into the destination and removes its name in the drop folder (see
   [Destinations](#destinations)), so the step finds it gone and has nothing to move or delete. This

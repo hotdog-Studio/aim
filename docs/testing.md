@@ -14,11 +14,14 @@ plugged in as loop devices.
 | End to end | Cypress against the built image | `apps/web/cypress/e2e/*.cy.ts` | Whole flows through the browser: first run, imports, re-inserts, layouts, retries, cancels, settings, browser uploads, phone width |
 
 The container's supervisor, `scripts/start.mjs`, has its own `node:test` suite,
-`scripts/start.test.mjs`.
+`scripts/start.test.mjs`. It covers the web restarting with back-off while the worker keeps running; the back-off bounds come in
+by env, so no case waits out a real delay (the SIGTERM cases run on Linux only). `scripts/start-supervisor.test.mjs` drives the
+supervisor's logic with fake children and a fake clock; `scripts/start.test.mjs` runs the real file with real processes and
+signals.
 
 ## Setting up
 
-You need Node 24 and Docker. pnpm comes through corepack, at the version `package.json` pins, so
+You need Node 24.2 or newer (`engines.node`) and Docker. pnpm comes through corepack, at the version `package.json` pins, so
 every command here is spelled `corepack pnpm …` and works without pnpm on `PATH`.
 
 ```sh
@@ -36,7 +39,11 @@ corepack pnpm exec vitest run --project worker                  # one project: c
 corepack pnpm exec vitest run apps/worker/src/lsblk.test.ts     # one file
 corepack pnpm exec vitest --project core                        # watch mode
 corepack pnpm test:scripts                                      # the supervisor's node:test suite
+corepack pnpm format <files>                                    # Prettier on the files you name
 ```
+
+`corepack pnpm format <files>` runs Prettier on the files you name; it is not run over the whole repo. Each package type-checks
+twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (which alone get the Vitest globals).
 
 - Tests mock only the edges: system commands (`apps/worker/src/sys.ts`), the clock and `fetch`.
   Everything else is real.
@@ -153,7 +160,9 @@ Cypress mounts each client component with the Next.js preset (on webpack), at 12
 beside the components as `*.cy.tsx`, and the support files are in `apps/web/cypress/support/`. The
 root script runs Cypress through `scripts/cypress.mjs`, which drops `ELECTRON_RUN_AS_NODE` from the
 environment: a terminal inside an Electron app (VS Code's, for one) sets it, and Cypress will not
-start with it. With `CI` set, the JUnit reports go to `results/cypress-component/`.
+start with it. Run the Cypress binary yourself in such a shell and it exits with code 3221225501 (`bad option: --smoke-test`);
+unset the variable for that command (`unset ELECTRON_RUN_AS_NODE`). With `CI` set, the JUnit
+reports go to `results/cypress-component/`.
 
 ## End-to-end tests
 
@@ -180,13 +189,14 @@ session and the CSRF header like any other command, and they answer 404 unless `
 stack back to its first start: no user, no jobs, no cards, default settings.
 
 `scripts/smoke.mjs` checks the image over plain HTTP before Cypress runs. It creates a user, sets up
-a folder exporter and the drop-in transform, plugs in `basic`, and checks the five imported files,
+a folder exporter and the `proxy-transform` drop-in, plugs in `basic`, and checks the five imported files,
 the derived `proxy` copy and a video thumbnail made by the image's `ffmpeg`. Then it uploads one
 photo as a browser would, from `second-camera`: it hashes it with `hash-wasm` (loaded through the
 worker's `package.json`, since pnpm does not make it resolvable from `scripts/`), posts the
 manifest to `/api/uploads/check` and `/api/uploads`, waits for the job to be receiving, sends the
 photo in one `PUT` chunk, waits for the job to end `success`, and checks the file under
-`e2e/import` byte for byte.
+`e2e/import` byte for byte. It also fetches the signed-out `/login` page and checks that the theme script is inline in
+`<body>`, ahead of the skip link (`scripts/theme-script.mjs`).
 
 The upload flow, `14-upload.cy.ts`, picks the `basic` card's seven files in the Dashboard's upload
 panel with `cy.uploadFiles(BASIC_PICK)` (the files from `test/fixtures/cards/basic`, each with the
@@ -330,6 +340,18 @@ recovery) is refused as `Unsupported filesystem ext4` with its bytes unchanged. 
 setro is there. Further cases run a bind mount that lsblk attributes to a disk (the worker's own disk is skipped, with one log
 line) and a partition something else holds, read-only or read-write.
 
+If your Docker daemon sets `"init": true` in `daemon.json`, `docker run` puts its own init in front of the loop suite and the
+clean-up in `scripts/preflight-loop.mjs` no longer runs as PID 1 of its container; it then says so loudly, kills no stray process
+and only detaches the loop devices it can. Turn `init` off for the host that runs the loop suite (or run that container with
+`--init=false`).
+
+`scripts/with-loop-lock.sh <command>` runs a command under the loop host lock; its exit codes are the command's own, 213 (the
+lock stayed held for the wait), 214 (`flock` missing) and 215 (no command), and 216 (the lock file could not be opened).
+`AIM_LOOP_LOCK_DIR` and `AIM_LOOP_LOCK_WAIT_S` (seconds, default 1200) exist for its tests. The command replaces the script
+(exec), so a SIGTERM sent to the job reaches the command itself and its own clean-up runs. The lock is an exclusive `flock` on
+`aim-loop.lock` (in `$JENKINS_HOME`, else `/tmp`, on the agent) that waits up to 20 minutes and then fails the step with exit 213;
+the agent needs `flock` from util-linux (exit 214 says so). No Jenkins plugin is involved.
+
 Mounting an exFAT or NTFS image needs the kernel's `exfat` and `ntfs3` drivers; check with
 `grep -E 'exfat|ntfs3' /proc/filesystems`. Docker Desktop's kernel has neither, so on such a machine
 leave those two out, loudly:
@@ -387,6 +409,11 @@ on `main`. Locally the same lanes run with `corepack pnpm preflight:nightly`.
   container plugs a FAT32 image of `basic` in as a loop device, and
   `apps/web/cypress/e2e/nightly/loop-import.cy.ts` imports it through the real mount path.
 
+The nightly job keeps its last 14 builds and gives each lane 60 minutes (a lane that runs over fails, and the other lane still
+runs). The loop lane runs its two loop-binding steps (the loop suite and the loop e2e spec) through
+`scripts/with-loop-lock.sh`, so two builds on one agent never bind loop devices at once. The push job's loop stage does not take
+the lock yet.
+
 The nightly specs live under `cypress/e2e/nightly/`, which the push runs leave out. They run only
 with `AIM_E2E_NIGHTLY=1`, and each needs its lane's stack. A host that runs Loop E2E sees the host's
 own removable disks too, so it should have no camera cards attached.
@@ -406,6 +433,7 @@ own removable disks too, so it should have no camera cards attached.
 | `AIM_E2E_ROOT`, `AIM_E2E_ALIAS` | the e2e compose files | On Jenkins: the checkout's path as the Docker host sees it, and the stack's name on the agent's network |
 | `AIM_LOOP_SKIP` | `preflight:loop`, the loop suite | Filesystems to leave out (`exfat`, `vfat`, `ntfs`, `hfsplus`), such as `exfat,ntfs`. Never on CI. |
 | `AIM_LOOP_CONTAINER` | the loop suite | Set by `preflight:loop` inside its container; the suite runs only there |
+| `AIM_LOOP_LOCK_DIR`, `AIM_LOOP_LOCK_WAIT_S` | `scripts/with-loop-lock.sh` | The folder of the lock file and the wait for it in seconds (default 1200). For the script's own tests. |
 | `PREFLIGHT_IMAGE` | `preflight:linux` | The image to run in; `node:24-bookworm-slim` by default |
 
 The variables the app itself reads, `AIM_TEST_HOOKS` and `AIM_FAKE_DEVICES` among them, are in the

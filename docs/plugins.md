@@ -4,7 +4,7 @@ AIM has four kinds of plugin. An exporter copies the files of an import to a des
 transform runs before the exporters and makes other files from them, such as a video proxy. A
 notifier sends messages about jobs and cards. A source finds the cards to import: a card reader, a
 camera, a folder, a remote. The built-ins are plugins too: the `folder`, `immich`, `immich-cli`,
-`rclone`, `webhook`, `script`, `manifest`, `media_server` and `restic` exporters, the `ntfy`, `gotify` and `webhook` notifiers, and the `block` (card reader),
+`rclone`, `webhook`, `script`, `manifest`, `media_server` and `restic` exporters, the `ntfy`, `gotify`, `webhook` and `apprise` notifiers, and the `block` (card reader),
 `ptp` (camera) and `drop` (watched folder) sources, and the ten transforms `video` (video proxy and compatible MP4),
 `heif` (HEIC/HEIF to JPEG), `preview-jpeg` (RAW/MPO to JPEG), `share` (share copy), `metadata` (metadata stamp), `dng` (DNG
 conversion), `timelapse`, `hdr` (HDR merge), `panorama` and `focus-stack` (focus stacking), described under
@@ -78,7 +78,8 @@ interface ExporterType<C extends z.ZodType = z.ZodType> {
   wantsSha1?: true; // the type reads file.sha1: any enabled instance of it makes the job compute SHA-1, see Exporters
   sendsDerivedXmp?: true; // the type sends a transform's .xmp itself though it copies no sidecars, see Exporters
   keepsBytes?: boolean; // the type keeps a copy of the file's own bytes: a drop folder's After import step takes a file only once every enabled instance that keeps bytes and takes its kind has it; undeclared = no
-  placesSidecar?(config: z.infer<C>, relpath: string): boolean; // does an instance with this config place the card's sidecar relpath; undeclared = never
+    placesSidecar?(config: z.infer<C>, relpath: string): boolean; // does an instance with this config place the card's sidecar relpath; undeclared = never
+  placeSidecarBeside?(config: z.infer<C>, request: SidecarBesideRequest): Promise<SidecarPlacement>; // place one card sidecar beside a clip's recorded copy, for the After import step; declare it with placesSidecar
   takes?: readonly ('photo' | 'video' | 'audio')[]
     | ((config: z.infer<C>) => readonly ('photo' | 'video' | 'audio')[]); // the kinds it receives; absent = photo and video
   supportsTest?: boolean;
@@ -197,7 +198,9 @@ interface FileResult {
   location?: string;     // where it went: a path, an asset id, a remote path
   verified?: boolean;
   error?: string;
-  sidecars?: readonly string[]; // the relpaths (from file.sidecars) this exporter itself placed in this run
+    sidecars?: readonly string[]; // the relpaths (from file.sidecars) this exporter itself placed in this run
+  sidecarAt?: Readonly<Record<string, { location: string; xxh128?: string }>>; // for each relpath in sidecars: where it was placed, and the XXH3-128 it was written with when known
+  aborted?: true;        // set on a failed result that is the job's cancel ending the file (ctx.signal aborted), not the destination's failure: the importer leaves such a file unreported, so it ends cancelled; a failed result without it is recorded even after a cancel
 }
 interface TestResult {
   ok: boolean;
@@ -326,8 +329,8 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   (`Exporter "<name>" (<id>) could not finish the job: <error>`) and never fails the job or its
   files. `ctx.host` and `ctx.appVersion` are there for what it signs.
 - Check `ctx.cancelled()` between files, and stop yielding once it is true. A file you were given
-  but did not report then ends `cancelled`, and an abort error reported after the cancel is not
-  counted as a failure.
+    but did not report then ends `cancelled`, and an abort error reported after the cancel is not
+  counted as a failure. A result you yield after the cancel is dropped by the importer only when it carries `aborted: true`.
 - Report bytes with `ctx.progress(bytes, relpath)` as they move: each call adds `bytes` to the
   exporter's total. `ctx.bytesTotal` is the total of the files it was given.
 - Treat the files you are given as read-only. An exporter that reports a copy rather than the file
@@ -350,12 +353,25 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   Restic, Immich and Immich (CLI) declare it.
 - `placesSidecar(config, relpath)`: declare it if your type copies the card's sidecars next to the clip (the `relpath`s in
   `file.sidecars`), and return whether THIS instance, by its config, copies THIS one (the Folder returns false for an optional
-  sidecar when its Sidecars option and "Copy every file of the card" are both off). A type that does not declare it never counts for sidecars, so After import leaves a
-  sidecar in the drop folder unless another destination placed it.
+  sidecar when its Sidecars option and "Copy every file of the card" are both off). A type that does not declare it never counts for sidecars: a sidecar that no enabled destination places moves with its clip
+  under After import `move` and stays under `delete`.
 - `FileResult.sidecars`: an exporter that copies the card's sidecars lists, in each result, the relpaths (from `file.sidecars`)
   it actually placed; list only what this run copied (not one it declined, could not copy, or found already there). A type
   that places none omits the field. After import deletes or moves a sidecar only when every instance that keeps bytes and
-  places it listed it.
+    places it listed it.
+- `FileResult.sidecarAt` gives, for each relpath in `sidecars`, where the exporter placed it and the XXH3-128 it was written
+  with when known. A Folder-like exporter should report it: the After import step looks at the file again before it takes the
+  sidecar from the drop folder, and refuses a record without a location. For a drop-in exporter a sidecar record without a
+  location is not trusted (its sidecar and clip stay).
+- `placeSidecarBeside(config, request)` places one card sidecar for a clip whose copy the instance recorded: `request.clip` has
+  the clip's card `relpath`, its `kind` and the `location` the instance reported for its copy; `request.sidecar` has the
+  drop-folder `path`, the `relpath`, `size` and `mtime`; `request.signal` is the job's and `request.log` writes to the job log.
+  It must put the sidecar where the instance's own export would, never over an existing name, and resolve with
+  `{ location, xxh128? }` or reject with the reason. Declare it when you declare `placesSidecar`; without it the After import
+  step cannot copy a sidecar a clip imported earlier never had, and keeps that clip and its sidecars in the drop folder.
+- The After import step recognises a drop-in's destination by a hash of its type and its non-secret config, using the `secret`
+  marking of its config schema: changing a secret field keeps the earlier records, changing any other setting does not. A record
+  from a drop-in exporter made before v1.17.1 has no identity and is not trusted.
 - An exporter that sends the derived `.xmp` of a transform itself, though it copies no sidecar files
   (Immich does, as the asset's `sidecarData`), declares `sendsDerivedXmp: true`; the importer then
   counts that sidecar once in the job's bytes and in the free-space check.
@@ -852,7 +868,7 @@ parses the fixture's `config` with the type's schema, creates an instance and ch
 - a cancel after the first result stops the export with that one result;
 - a second export of the same files skips every one, each with a `location`.
 
-To run it against a drop-in, in a checkout of this repository (with Node 24 and
+To run it against a drop-in, in a checkout of this repository (with Node 24.2 or newer and
 `corepack pnpm install`):
 
 1. Put the plugin in a folder of its own under the worker, such as

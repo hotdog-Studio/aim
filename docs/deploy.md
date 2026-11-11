@@ -230,8 +230,14 @@ compose file sets `stop_grace_period: 40s` because Docker's default of 10 s woul
 part way through. If you write your own compose file, use 40 s as well: `start.mjs` kills what is
 still running at 38 s, and a grace of 38 s or less can cut the worker's close short.
 
-If either process dies on its own, `start.mjs` stops the other and the container exits non-zero,
-so `restart: unless-stopped` brings both back.
+If the web process dies on its own, `start.mjs` starts it again after 1 s, then 2 s, 4 s and so on up to 30 s between tries (the
+wait starts over once the web has stayed up for a minute). The worker is not touched, so a running import carries on while the UI
+is down; the log shows `restarting in … ms` for each try. While the web is waiting to restart, or if it cannot start at all, the
+container's health check (`/api/health`) fails and `docker ps` shows it unhealthy. `restart: unless-stopped` does not act on
+health, so nothing restarts the container for a web that stays down; fix the cause (the log names it) or restart the container
+yourself. If the worker dies on its own, `start.mjs` stops the web and the container exits non-zero, so
+`restart: unless-stopped` brings both back. Restarting the whole container still ends a running import as
+`failed (interrupted)`.
 
 ## Upgrading
 
@@ -245,7 +251,7 @@ so `restart: unless-stopped` brings both back.
 - With the login off and `AIM_PUBLIC_URL` set, AIM now answers only that address: a LAN address you used before gets 403
   "Host not allowed". With `AIM_PUBLIC_URL` unset nothing changes for a browser; a script that changes something must send an
   `Origin` header ([operations.md](operations.md#login-and-sessions)).
-- A drop folder with After import `move` or `delete` now takes a file only when AIM has a record that a copy of its own bytes completed at every enabled destination of the card that keeps a copy (Folder, Media server, rclone, Restic, Immich, Immich (CLI)); it does not look at the destinations again, so a later job set to `collision: overwrite` may replace a destination file after the record (a re-check is planned for a later 1.17 release, Task 151b); a file only a Manifest, Webhook or Script handled, one a transform replaced, and by default an `.xmp` or voice memo beside a photo (the Folder's "Sidecars" option is off) stay in the folder, and the job log says how many were kept ([operations.md](operations.md#after-import-move-or-delete)).
+- A drop folder with After import `move` or `delete` now takes a file only when AIM has a record that a copy of its own bytes completed at every enabled destination of the card that keeps a copy (Folder, Media server, rclone, Restic, Immich, Immich (CLI)); a record from an earlier job (a Retry, a file delivered again) stands only if the destination is the one the instance has now, and a Folder or Media server copy is checked again (path, size and XXH3-128 hash) before the file is taken; a file only a Manifest, Webhook or Script handled and one a transform replaced stay in the folder, and the job log says how many were kept. An `.xmp` or voice memo beside a photo that no destination copies (the Folder's "Sidecars" option is off) moves with its clip under `move` and stays under `delete` ([operations.md](operations.md#after-import-move-or-delete)).
 - The fifth wrong password in 15 minutes now blocks the client (it was the sixth).
 - Only card filesystems are mounted (FAT, exFAT, NTFS, HFS+, UDF, ISO 9660); an ext4 or other Linux-formatted drive now reads
   `Unsupported filesystem <type>` ([operations.md](operations.md#mounting)).
@@ -398,6 +404,10 @@ location /api/uploads {
     client_max_body_size 20m;
 }
 ```
+
+When a proxy in front of AIM answers with a body that is not JSON, the message AIM shows is the HTTP status text, or
+`AIM answered <status>` where the connection has none (HTTP/2). Kept folders and the screen wake lock in the upload panel need
+AIM served over HTTPS (or on localhost).
 
 Set `AIM_PUBLIC_URL` to the address people use (`https://aim.example.com`) so notification links
 point there. With the login off it also restricts AIM to that address: opening it by any other host answers 403

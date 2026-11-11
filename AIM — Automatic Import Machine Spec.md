@@ -31,7 +31,7 @@ Both share a `core` package and one SQLite file. Either process can restart with
 
 &#91;embedded content: AIM architecture · one container, worker + web processes\]
 
-Inside the worker, the poller hands new volumes to the device manager, which mounts them read-only. The queue runs the importer, which hands files to the exporters and records every file in SQLite. The web app reads the same database for its pages, sends commands (import, cancel, unmount) to the worker's internal API, and relays the worker's event stream to the browser. An import keeps running while the UI restarts or redeploys.
+Inside the worker, the poller hands new volumes to the device manager, which mounts them read-only. The queue runs the importer, which hands files to the exporters and records every file in SQLite. The web app reads the same database for its pages, sends commands (import, cancel, unmount) to the worker's internal API, and relays the worker's event stream to the browser. An import keeps running while the UI restarts or redeploys. Restarting the whole container still ends a running import as `failed (interrupted)`.
 
 **Suggested layout**
 
@@ -49,14 +49,14 @@ apps/worker/                 # plain Node 24, runs .ts directly in dev
   src/sys.ts                 # execFile wrapper (lsblk, mount, …) — the seam tests mock
   src/devices.ts  jobs.ts  importer.ts  bus.ts
   src/exporters/  folder.ts immich.ts rclone.ts
-  src/transforms/  src/notifiers/  ntfy.ts gotify.ts webhook.ts
+  src/transforms/  src/notifiers/  ntfy.ts gotify.ts webhook.ts apprise.ts
 apps/web/                    # Next.js
   src/proxy.ts               # cookie gate → /login
   src/app/  (auth)/  page.tsx  jobs/  cards/  settings/
   src/app/api/**/route.ts    # queries read SQLite; commands forward to worker
   src/server/  auth.ts db.ts worker-client.ts
   src/components/  src/hooks/useEvents.ts
-scripts/start.mjs            # container entrypoint: runs both, exits if either dies
+scripts/start.mjs            # container entrypoint: runs both, restarts a dead web, exits if the worker dies
 ```
 
 **Process model**
@@ -93,7 +93,7 @@ scripts/start.mjs            # container entrypoint: runs both, exits if either 
 - **Web runtime:** a normal Next app, with no `instrumentation.ts` background work. Route handlers use the nodejs runtime. `serverExternalPackages`: `better-sqlite3`, `@node-rs/argon2`. Set `transpilePackages: ['@aim/core']`.
 - **Hardware:** only the worker calls the system, always via `sys.ts` (`execFile`, never a shell string).
 - **Dev:** `pnpm dev` runs `node --watch` for the worker and `next dev` for the web app. Editing UI code never interrupts an import.
-- **Container supervision:** `tini` runs `scripts/start.mjs`, which spawns both processes, forwards signals, and exits non-zero if either dies so Docker's restart policy recovers. On SIGTERM the worker gets 30 s to finish the current file; anything still running is marked `failed (interrupted)`.
+- **Container supervision:** `tini` runs `scripts/start.mjs`, which spawns both processes and forwards signals. A web process that dies is restarted with a back-off (1 s doubling to 30 s) without stopping the worker or a running import; if the worker dies it stops the web and exits non-zero so Docker's restart policy recovers. On SIGTERM the worker gets 30 s to finish the current file; anything still running is marked `failed (interrupted)`.
 
 ## Device detection and mounting
 
@@ -193,7 +193,7 @@ export interface SourceSession {
 - **Docker:** the image adds `gphoto2`. `/dev` is already mounted, which covers `/dev/bus/usb`.
 - **Drop source** (`drop`): a folder other tools fill. `AIM_DROP_DIR` names it (the compose example mounts `/srv/photos/drop` read-only at `/drop`); unset turns the source off. This covers anything that can write to a folder: Syncthing from a phone, an SMB share, rsync, a script.
   - **Cards:** each top-level subfolder is one card: volume ID `drop-<folder name>`, label the folder name, model "Drop folder", `fstype` `drop`, size the folder's bytes at the last walk. Per-card rules, nicknames and history work per folder. Renaming a folder makes a new card with empty history. Files placed directly in the drop folder belong to a card of their own, `drop-` (no folder name is empty, so it never collides), labelled with the drop directory's name; its fingerprint and scan cover only those top-level files, never the subfolders, which stay their own cards.
-  - **Settling:** a folder is offered for import only once its fingerprint (entry count and total bytes over everything in it, hidden entries included, so an in-flight `.syncthing.*.tmp` holds it back, and the newest mtime of anything in it but a folder, so a rename or a move inside it changes nothing) has not changed for `drop_settle_s` (default 60 s). Until then its row shows `detected` with "Settling…". A folder that was imported is re-walked every `drop_rescan_s` (default 300 s); a change puts it back to settling and then into a new job, in which dedupe skips what was already imported. Folders not yet imported are walked on every poll. Walks are stats only and run on the source's own schedule: `poll()` answers from the last walk, so a slow walk of a large folder never delays card or camera detection. The fingerprint a job imported, or a user cancelled its job at, is stored on the volume with that outcome (`volumes.source_state`, migration 0004), so after a restart or upgrade an unchanged folder shows "Imported" (or "Cancelled") at once with no job, and only a folder whose fingerprint differs from the stored one settles and imports; "new or changed" below means exactly that. A job a user cancels while it is still queued, before it has opened the folder, stores "Cancelled" against the revision last polled, so the folder stays "Cancelled" until it changes. A failed job stores nothing, so its folder imports again after a restart. Import ▾ during "Settling…" imports at once. A sync script or tool can say a folder is complete by creating a file named `.aim-ready` at the top level of the card folder (of the drop folder for the root card): the card is settled on the walk that sees it, whatever its fingerprint or hold time, and offered at once. The marker is hidden, so it is never a card and never a file of a job; AIM never removes it by itself, so each rescan of a marked folder finds it settled at once; it goes only with a card folder that After import has emptied. Continuous mode ignores it.
+  - **Settling:** a folder is offered for import only once its fingerprint (entry count and total bytes over everything in it, hidden entries included, so an in-flight `.syncthing.*.tmp` holds it back, and the newest mtime of anything in it but a folder, so a rename or a move inside it changes nothing) has not changed for `drop_settle_s` (default 60 s). Until then its row shows `detected` with "Settling…". A folder that was imported is re-walked every `drop_rescan_s` (default 300 s); a change puts it back to settling and then into a new job, in which dedupe skips what was already imported. Folders not yet imported are walked on every poll. Walks are stats only and run on the source's own schedule: `poll()` answers from the last walk, so a slow walk of a large folder never delays card or camera detection. The fingerprint a job imported, or a user cancelled its job at, is stored on the volume with that outcome (`volumes.source_state`, migration 0004), so after a restart or upgrade an unchanged folder shows "Imported" (or "Cancelled") at once with no job, and only a folder whose fingerprint differs from the stored one settles and imports; "new or changed" below means exactly that. A job a user cancels while it is still queued, before it has opened the folder, stores "Cancelled" against the revision last polled, so the folder stays "Cancelled" until it changes. A failed job stores nothing, so its folder imports again after a restart. Import ▾ during "Settling…" imports at once; an automatic job waits, queued, for the folder to settle when the queue would start it (D6, R806). A sync script or tool can say a folder is complete by creating a file named `.aim-ready` at the top level of the card folder (of the drop folder for the root card): the card is settled on the walk that sees it, whatever its fingerprint or hold time, and offered at once. The marker is hidden, so it is never a card and never a file of a job; AIM never removes it by itself, so each rescan of a marked folder finds it settled at once; it goes only with a card folder that After import has emptied. Continuous mode ignores it.
   - **In place:** there is nothing to mount; `root` is the folder itself and `materialize` returns the path, so nothing is read twice. `require_dcim` does not apply; the folder is scanned whole. `not_camera`, `unmount_when_done`, "Safe to remove" and `card.removable` do not apply, and `done` reads "Imported". `card.detected` fires when a new or changed folder has settled.
   - **Rows:** a drop-folder job lists only the files it acted on (new, failed and ignored, each ignored file once per card); the files already imported, a renamed or moved one included (a file with the basename, size and mtime of an imported one in another folder, or with another name but the XXH128 recorded for an imported file of its size and mtime), and the ignored files an earlier job listed are counted as skipped, not listed, since the folder is permanent and a camera roll of 20,000 photos would otherwise be re-listed on every burst. A card whose after-import policy is `move` or `delete` when the job starts is the exception, since the step can take only files that have rows: its job also lists a file the scan skipped as already imported when an earlier job of the card imported it under its own path, size and mtime (a `job_files` row `imported`, or `skipped` as a duplicate whose twin landed; being in the dedupe index is not enough, so a member a merge replaced and a file found at the destination stay unlisted), and lists a sidecar an earlier job listed again when it is attached to a clip this job imports anew. A file taken for a moved or renamed copy of an imported one (the same basename, size and mtime in another folder, or equal bytes under another name) is never listed, under any policy, so it stays in the folder. Size and mtime alone prove nothing: a Sony burst's shots share both. A file with another basename is read once, only when an imported file with its size and mtime has a recorded checksum, and an imported file without one (no exporter hashed it, e.g. rclone or Immich alone) is never matched by content, so a renamed copy of it imports as new; a file whose read fails imports as new with one warn line, `Could not compare <relpath> with an earlier import: <error>; it is imported as new`. The same basename, size and mtime in two folders is taken for a move even when they are two shots (two bodies, a reset counter). The content is read once per worker run (a restart reads it once more), and the worker keeps the hashes of up to 50,000 files it has read this way, the oldest dropped first. "Forget history" on a drop card records the card's newest job as a floor (`volumes.history_floor`, migration 0006), and the ignored-once rule counts only the jobs above it, so the next import lists the folder's ignored files again, as a first import does. Cards keep their full inventory.
   - **Files stay where they are.** By default (`after_import: keep`) AIM never writes into the drop folder and the compose example mounts it read-only; deleting would travel back to the sender under a two-way sync tool. Dedupe makes leaving them safe, provided the writer keeps mtimes (Syncthing and `rsync -a` do; a tool that rewrites them causes re-imports, like a camera with a reset clock).
@@ -349,7 +349,7 @@ export interface Exporter {
 
 - Each instance's result is recorded per file in `export_results`.
 - A file is recorded per instance (`imported_file_exporters`) as each one succeeds or skips it, and goes into `imported_files` once every instance its job ran for it has. A new instance, or one a manual import left out, gets the file on the next insert.
-- "Retry failed" re-runs only the instances that failed for each file.
+- "Retry failed" re-runs only the instances that failed for each file. A job that already has a retry is not retried again; the worker answers 409 `Retried as #N` naming the latest retry of its chain, whatever that retry's outcome (D7, R823). The files a cut-short retry left cancelled are retryable from that retry, for the instances it had planned them for (R838).
 - If an instance fails `validate()` at job start, that instance is skipped with an error and the others still run.
 
 **Built-in: Folder** (`folder`)
@@ -367,7 +367,7 @@ export interface Exporter {
   2. Call `checkBulkUpload` in batches of up to 1,000 `{id, checksum}` items. Files the server already has become `skipped`, with the existing asset ID kept.
   3. Call `uploadAsset` for the rest, with `assetData` from `fs.openAsBlob(path)` and `fileCreatedAt` from the capture date (`fileModifiedAt` from mtime). Pass `xImmichChecksum` so a race with another uploader still dedupes. Limit concurrency with `p-limit`.
 - Albums: render `album_template` per file. Find or create albums with `getAllAlbums` / `createAlbum`, cached per job. Then `addAssetsToAlbum` with the asset IDs, including skipped duplicates, so re-imports still land in the album.
-- `test()` calls `getServerVersion` and `getMyUser` (which proves the key works) and warns if the server's major version differs from the SDK's.
+- `test()` calls `getServerVersion` and `getMyUser` (which proves the key works) and fails with `Immich server major N differs from AIM's SDK major M; use the Immich (CLI) exporter` if the server's major version differs from the SDK's; each job asks the version once before it reads any file and fails the destination with the same sentence (one warn line in the job log, then every file failed).
 - Never deletes anything, on the server or the card.
 - Optional `immich-cli` exporter: the same config, but shells out to `immich upload -j`. Useful as a fallback if the SDK and server drift apart.
 
@@ -603,7 +603,7 @@ The folder exporter can prove every copy matches the card, using XXH3-128 from `
 
 ## Notifications
 
-Notifiers use the same plugin pattern as exporters: a `Notifier` base class with a zod `Config`, `test()` and `send(event)`, with instances configured in Settings. Built-ins are ntfy, Gotify and a generic webhook.
+Notifiers use the same plugin pattern as exporters: a `Notifier` base class with a zod `Config`, `test()` and `send(event)`, with instances configured in Settings. Built-ins are ntfy, Gotify, a generic webhook and Apprise.
 
 **Events**
 
@@ -623,9 +623,9 @@ Notifiers use the same plugin pattern as exporters: a `Notifier` base class with
 **Built-ins**
 
 - `ntfy`: server URL, topic, optional token. Priority: high for `job.problem`, default otherwise. Adds a click action to `job_url`.
-- `gotify`: server URL and app token. Priority setting per event.
+- `gotify`: server URL and app token. Priority setting per event. An event left empty keeps the default or problem level.
 - `webhook`: URL, method, extra headers (secret), plus an option to send the raw JSON event body. This covers Home Assistant, Discord via a bridge, and so on.
-- Optional plugin later: `apprise`, which covers 100+ services through one config URL.
+- `apprise`: an Apprise API server's address, and either a saved config key or the Apprise URLs to notify (a secret); it covers 100+ services.
 
 **Delivery**
 
@@ -925,7 +925,7 @@ Show everything inline by default. "See details…" is used only on really long 
 - Table columns: date, card (nickname), exporters (icons, red if one failed), status badge, files (on card / imported / skipped / ignored / failed), size, capture date range, duration.
 - Filters: status, card, exporter, date range, and a filename search (searches `job_files`). Paginate 50 per page.
 - Job detail (`/jobs/:id`):
-  - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos / videos / audio, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 then "Show all"). Clicking one jumps to its row in the Files tab.
+  - Summary tiles: files on card, imported, skipped, ignored, failed, bytes, photos / videos / audio, duration, average speed. Below them, a strip of low-res thumbnails (96 px square tiles, lazy-loaded, the first 60 tiles, then the rest as the strip scrolls ("Load more (N more)" for the keyboard)). Clicking one jumps to its row in the Files tab.
   - The settings used (from the snapshot), as a small key/value table.
   - **Files tab**: every file found on the card in a compact table of path, size and state. Filter links with counts run across the top (`All 340 · Imported 118 · Skipped 210 · Ignored 12 · Failed 0`), Partial and Skipped only when there is something to filter, and a toggle switches to a folder tree that mirrors the card. Each row's "See details…" expands inline: capture date, camera, checksum, reason, each exporter's result (destination path or Immich asset link, verified) and the full error. "Already imported" links to the job that imported it. Search by filename; download the current view as CSV. A drop-folder job lists only the files it acted on, each ignored file once per card; its Skipped count comes from the job and has no rows behind it, and its All link reads Listed while some skipped files have no rows (a `move` or `delete` card lists the already-imported files its step takes, so only the rest have none).
   - The full log, with a download link.

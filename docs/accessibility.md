@@ -42,7 +42,7 @@ In each state:
 - **The keyboard walk** (`tabThrough`), at 375×812 in dark and at 1280×800 in light, presses Tab
   from the top of the page. Every stop must be on screen, have an accessible name and show a focus
   indicator it does not have unfocused; every enabled control on the page must be reached; the
-  first stop is "Skip to content". The specs check the stops by name, and press Enter and Space on
+  the specs check that the first stop is "Skip to content" and the other stops by name, and press Enter and Space on
   the controls that open something (the Cancel prompt, the Import menu, `<details>`, Retry failed,
   the Files filters) and check where the focus goes.
 - **The page's title and its one h1**, in each page group.
@@ -88,7 +88,9 @@ corepack pnpm cypress:component --spec src/components/ui/contrast.cy.tsx
 The commands live in `apps/web/cypress/support/a11y.ts`: `cy.checkA11y()`, `cy.emulateColorScheme()`,
 `cy.emulateReducedMotion()`, `cy.tabThrough({ atLeast })` and `cy.pressKey('Enter' | 'Space')`.
 They emulate media features and keys through Chromium's DevTools protocol, so they run in Electron
-and Chrome only. The specs use the helpers in `support/looks.ts`: `checkEveryLook()` (axe in the four
+and Chrome only. `cy.restoreMotion()` gives the browser its own `prefers-reduced-motion` back; the visual pass calls it after it
+reads what moves, and an `afterEach` clears every emulation at the end of a test. An outline whose colour is transparent counts as
+no outline in the keyboard walk. The specs use the helpers in `support/looks.ts`: `checkEveryLook()` (axe in the four
 looks) and `tabThroughBothSizes({ atLeast })` (the walk at both sizes, yielding the desktop stops).
 
 ### The visual pass
@@ -277,9 +279,10 @@ thumbnail named "photo".
 Measured by `contrast.cy.tsx`, from the colours the browser computes (Tailwind 4's zinc, blue,
 green, amber and red, painted as the screen shows them), on the page's white or zinc-950 unless the
 pair says otherwise. Text needs 4.5:1 (all of it is 12 or 14 px); what marks a control, its state or
-its focus needs 3:1. The hovered buttons, the focus ring, the progress bar and the drag handle are
+its focus needs 3:1. The hovered buttons, the focus ring and the progress bar are
 measured on their components' classes, which a test holds the components to (see
-[In the component tests](#in-the-component-tests)); every other pair is measured on the component.
+[In the component tests](#in-the-component-tests)); the drag handle's pair is a copy too, and `PipelineList.cy.tsx` measures the
+handle itself; every other pair is measured on the component.
 
 | Pair | Used by | Light | Dark | Needs |
 | --- | --- | --- | --- | --- |
