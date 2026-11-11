@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 
 /**
@@ -23,17 +24,37 @@ const holding = new WeakSet<object>();
 const jobKeys = new WeakMap<object, Set<string>>();
 
 /**
- * The registry key of a destination: case-folded on EVERY platform (R789). The worker runs on Linux, but its destination may ignore
- * case (an exFAT or NTFS drive, an SMB share), so two names that differ only in case may be one file: the second takes `_n`. A false
- * match costs a `_n` on a destination that keeps case; a missed one lets a replacing copy remove a file already reported done.
+ * The registry key of a destination's name, case-folded on EVERY platform (R789) and in Unicode normal form C (R794 2). The worker runs
+ * on Linux, but its destination may ignore case (an exFAT or NTFS drive, an SMB share) or treat a name in NFC and the same name in NFD
+ * as one (an APFS or HFS+ volume, a Samba share), so two names that differ only so may be one file: the second takes `_n`. A false
+ * match costs a `_n` on a destination that tells them apart; a missed one lets a replacing copy remove a file already reported done.
  */
 export function foldCase(key: string): string {
-  return key.toLowerCase();
+  return key.toLowerCase().normalize('NFC');
 }
 
-/** The registry key of a folder path: absolute, and case-folded (`foldCase`). */
+/**
+ * `p` with its deepest existing folder resolved through links (R794 2): a root reached through a symbolic link, a bind mount's link or
+ * an 8.3 short name is the same destination as its target. The part below that folder does not exist yet and is kept as written.
+ */
+function resolvedPath(p: string): string {
+  const absolute = path.resolve(p);
+  const rest: string[] = [];
+  for (let dir = absolute; ; dir = path.dirname(dir)) {
+    try {
+      return path.join(realpathSync.native(dir), ...rest);
+    } catch {
+      // Not there yet (or not readable): look one folder up, and keep this name as written.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return absolute;
+    rest.unshift(path.basename(dir));
+  }
+}
+
+/** The registry key of a folder path: absolute, the existing part of its folder resolved through links, case-folded and normalised (`foldCase`). */
 export function claimKey(p: string): string {
-  return foldCase(path.resolve(p));
+  return foldCase(resolvedPath(p));
 }
 
 /** Keeps every claim of the job `job` (its signal) held until `releaseJobClaims(job)` (R791): the job queue calls it when the job starts. */

@@ -14,7 +14,7 @@ import { freeBytes, isMountpoint } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
-import { DestinationClaims, claimKey } from './claims.ts';
+import { DestinationClaims, claimKey, foldCase } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import type { ProofFile } from './folder-ascmhl.ts';
 import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSources } from './sidecar-paths.ts';
@@ -462,9 +462,9 @@ class FolderExport {
   private readonly cfg: FolderConfig;
   private readonly ctx: ExportContext;
   private readonly sidecarCopies: Map<string, MediaFile> | undefined;
-  /** The destinations a transform-made sidecar was placed at this run (lower-cased): a second file's sidecar of one name is left out. */
+  /** The destinations a transform-made sidecar was placed at this run (case-folded and normalised, `foldCase`): a second file's sidecar of one name is left out. */
   private readonly derivedPlaced = new Set<string>();
-  /** The destinations a CARD sidecar was placed at this run (lower-cased): a later file's transform sidecar never overwrites one (R787). */
+  /** The destinations a CARD sidecar was placed at this run (case-folded and normalised): a later file's transform sidecar never overwrites one (R787). */
   private readonly cardPlaced = new Set<string>();
 
   /** `sidecarCopies`: where each sidecar that landed went (its destination, with its clip), for the ASC MHL generation. */
@@ -838,9 +838,9 @@ class FolderExport {
     // A card sidecar and a transform's sidecar written to one name (collision overwrite writes both, the last rename wins): the card's bytes
     // may be gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
     for (const [relpath, landedAt] of at.placed) {
-      if (!this.derivedPlaced.has(landedAt.toLowerCase())) continue;
+      if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
-      this.cardPlaced.delete(landedAt.toLowerCase());
+      this.cardPlaced.delete(foldCase(landedAt));
       this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
     }
     return lost.find((message) => message !== undefined);
@@ -854,7 +854,7 @@ class FolderExport {
   private async copyDerivedSidecar(from: string, at: SidecarCopy, again: boolean): Promise<undefined> {
     const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, path.basename(from), path.basename(at.dest), at.suffix));
     // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
-    const claim = to.toLowerCase();
+    const claim = foldCase(to);
     if (this.derivedPlaced.has(claim)) {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} was already placed for another file of this job`);
       return undefined;
@@ -897,7 +897,7 @@ class FolderExport {
       this.sidecarCopies?.set(landedAt, at.file);
       if (wasPlaced) {
         at.placed.set(relpath, landedAt);
-        this.cardPlaced.add(landedAt.toLowerCase());
+        this.cardPlaced.add(foldCase(landedAt));
       }
       return undefined;
     } catch (err) {
