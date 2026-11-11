@@ -690,6 +690,30 @@ describe('export', () => {
         expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
       });
 
+      it('never replaces a card sidecar an earlier instance of the job placed and recorded, not even with a transform’s sidecar of a later instance that replaces files (R794 3)', async () => {
+        const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
+        const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
+        await cardFile(XMP_NAME, '<camera/>');
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, '<stamp/>');
+        // An older JPEG is at the destination from another job. A RAW+JPEG pair: the RAW has the camera's .xmp, the JPEG a transform's, and
+        // the second instance's JPEG copy replaces the old one (the first instance took `_1` beside it), so its sidecars are written in replace mode.
+        await runExport({}, [await cardFile(JPG, 'old jpg')], context({ jobId: 1 }));
+        const raw = await cardFile(ARW, 'new raw, longer', { sidecars: [XMP_NAME] });
+        const jpg = await cardFile(JPG, 'new jpg, longer', { derivedSidecars: [made] });
+        // One job: the instances run in turn, with contexts that share its signal, and are handed the same files, as the importer does.
+        const ctx = context({ jobId: 2 });
+        const [first] = await runExport({ sidecars: true, collision: 'suffix' }, [raw, jpg], ctx);
+        // The second instance cannot place card sidecars (the option is off), but its transform sidecar of the same name is its own to write.
+        const [, second] = await runExport({ sidecars: false, collision: 'overwrite' }, [raw, jpg], ctx);
+        expect(first?.sidecars).toEqual([XMP_NAME]);
+        expect(second).toMatchObject({ status: 'done', location: dated('DSC04512.JPG') });
+        // The first instance's record says the card's sidecar is at this name, so its bytes must still be there.
+        expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
+        expect(ctx.logs.some((l) => l.includes('DSC04512.xmp') && l.includes('earlier instance of this job'))).toBe(true);
+      });
+
       it('says so when a card sidecar is written over a transform’s sidecar of an earlier file, and does not count it as copied (R787)', async () => {
         const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
