@@ -2176,6 +2176,248 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
 
   });
 
+  describe('a name is removed only while it is still the file that was linked, and a change fails the file (R799)', () => {
+    /**
+     * Runs `act` once, the first time `name` is examined after the file was linked into place (the destination exists): a writer that
+     * changes the drop folder between the link and the removal of its name, as an FTP server re-receiving a reused name does.
+     */
+    function afterLink(name: string, dest: string, act: () => Promise<void>): void {
+      const real = fs.promises.lstat.bind(fs.promises);
+      let acted = false;
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, o?: unknown) => {
+        if (!acted && String(p) === name && existsSync(dest)) {
+          acted = true;
+          await act();
+        }
+        return real(p, o as never);
+      }) as never);
+    }
+
+    it('keeps the name and fails the file when the drop file was rewritten in place between the link and the removal (same inode, other bytes)', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      afterLink(src, dated('DSC04512.ARW'), () => writeFile(src, 'RAW BYTES'));
+      const ctx = dropCtx('move');
+      const [result] = await runExport({}, [file], ctx);
+      expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
+      expect(result?.error).toMatch(/^DSC04512\.ARW changed in the drop folder while it was being exported/);
+      // The name stays, with what was written; the file is failed, so the step never takes it.
+      expect(await text(src)).toBe('RAW BYTES');
+      expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
+    });
+
+    it('keeps the name and fails the file when only the time changed (the same inode touched)', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const src = file.path;
+      afterLink(src, dated('DSC04512.ARW'), () => utimes(src, (MTIME + 60_000) / 1000, (MTIME + 60_000) / 1000));
+      const [result] = await runExport({}, [file], dropCtx('delete'));
+      expect(result).toMatchObject({ status: 'failed' });
+      expect(result?.error).toMatch(/changed in the drop folder/);
+      expect(existsSync(src)).toBe(true);
+    });
+
+    it('still removes the name of an unchanged file', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'done' });
+      expect(existsSync(file.sourcePath!)).toBe(false);
+    });
+
+    it('fails the file when the SIDECAR was rewritten after its clip’s name was removed: the clip’s destination is its own file, the sidecar stays (the clip name is gone)', async () => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      afterLink(xmp.path, dated('DSC04512.xmp'), () => writeFile(xmp.path, '<XMP/>'));
+      const ctx = dropCtx('move');
+      const [result] = await runExport({ sidecars: true }, [file], ctx);
+      expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
+      expect(result?.error).toMatch(/^DSC04512\.xmp changed in the drop folder while it was being exported/);
+      // The clip's name went first (R798); its bytes are at the destination, in a file that nothing shares.
+      expect(existsSync(file.sourcePath!)).toBe(false);
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect(await text(xmp.path)).toBe('<XMP/>');
+      // The rewritten sidecar is not reported placed: what is at its destination is not the file the job read.
+      expect(result?.sidecars ?? []).toEqual([]);
+    });
+
+    it('fails the file when the sidecar’s name cannot be removed and was rewritten while its link was turned into a copy, though the clip’s name is already gone (R797, R799)', async () => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      const unlink = fs.promises.unlink.bind(fs.promises);
+      vi.spyOn(fs.promises, 'unlink').mockImplementation(async (p) => {
+        if (String(p) !== xmp.path) return unlink(p);
+        await writeFile(xmp.path, '<XMP/>');
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      });
+      const [result] = await runExport({ sidecars: true }, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
+      expect(result?.error).toMatch(/^DSC04512.xmp changed in the drop folder/);
+      // The clip's name went first (R798) and its destination holds its own bytes; the sidecar's name stays, rewritten.
+      expect(existsSync(file.sourcePath!)).toBe(false);
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect(await text(xmp.path)).toBe('<XMP/>');
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW', 'DSC04512.xmp']);
+    });
+
+    it('keeps the sidecar names, and gives their destinations files of their own, when another file holds the clip’s name by then', async () => {
+      devices(false);
+      const xmp = await dropFile(XMP, '<xmp/>');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath] });
+      const clip = file.path;
+      afterLink(clip, dated('DSC04512.ARW'), async () => {
+        await rm(clip);
+        await writeFile(clip, 'a newer file under the same name');
+      });
+      const ctx = dropCtx('move');
+      const [result] = await runExport({ sidecars: true }, [file], ctx);
+      // The clip's own bytes are at the destination: done. Its name is another file's now and is left alone, and so are the sidecar names.
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect(await text(clip)).toBe('a newer file under the same name');
+      expect(await text(xmp.path)).toBe('<xmp/>');
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect((await stat(xmp.path)).ino).not.toBe((await stat(dated('DSC04512.xmp'))).ino);
+      expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('not the file that was linked'))).toBe(true);
+    });
+  });
+
+  describe('a mismatch found while the file fails for another reason is logged and never turns the failure into a "changed" one (R797, R799)', () => {
+    /** Rewrites the file the first time its destination is opened for the detach copy: the drop name and the destination are one inode. */
+    function rewriteAtDetach(dest: string, bytes: string): void {
+      const create = fs.createReadStream;
+      let done = false;
+      vi.spyOn(fs, 'createReadStream').mockImplementation(((p: fs.PathLike, o?: unknown) => {
+        if (!done && String(p) === dest) {
+          done = true;
+          fs.writeFileSync(dest, bytes);
+        }
+        return create(p, o as never);
+      }) as never);
+    }
+
+    it('lost essential sidecar: the clip fails with the missing file’s message, its name stays, and nothing is replaced', async () => {
+      devices(false);
+      const clip = await dropFile('CONTENTS/VIDEO/0001AB.MXF', 'video', { kind: 'video', sidecars: ['CONTENTS/AUDIO/0001AB00.MXF'] });
+      rewriteAtDetach(dated('0001AB.MXF'), 'VIDEO');
+      const ctx = dropCtx('move');
+      const [result] = await runExport({}, [clip], ctx);
+      expect(result).toMatchObject({ status: 'failed', location: dated('0001AB.MXF') });
+      expect(result?.error).toMatch(/^Sidecar CONTENTS\/AUDIO\/0001AB00\.MXF not copied/);
+      expect(result?.error).not.toMatch(/changed in the drop folder/);
+      expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
+      // The copy that did not match was discarded; the name stays in the drop folder, the same file as the destination.
+      expect(await text(clip.sourcePath!)).toBe('VIDEO');
+      expect(await readdir(dated())).toEqual(['0001AB.MXF']);
+    });
+
+    it('an export that throws after the link: the error stays the thrown one', async () => {
+      devices(false);
+      // A derived sidecar with no path throws inside the copy, after the clip was linked into place.
+      const file = await dropFile(ARW, 'raw bytes', { derivedSidecars: [undefined as unknown as string] });
+      rewriteAtDetach(dated('DSC04512.ARW'), 'RAW BYTES');
+      const ctx = dropCtx('move');
+      const [result] = await runExport({}, [file], ctx);
+      expect(result?.status).toBe('failed');
+      expect(result?.error).not.toMatch(/changed in the drop folder/);
+      expect(ctx.logs.some((l) => l.startsWith('warn: ') && l.includes('changed in the drop folder'))).toBe(true);
+      expect(await text(file.sourcePath!)).toBe('RAW BYTES');
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+  });
+
+  describe('a Retry that finds its destination still linked to the drop file turns it into a copy first (R797, R799)', () => {
+    /** The first run's leftover: the destination is a hard link to the drop name (its detach failed, say), and the drop name stayed. */
+    async function linkedFromFirstRun(content: string, extra: Partial<MediaFile> = {}): Promise<MediaFile> {
+      const file = await dropFile(ARW, content, extra);
+      await mkdir(dated(), { recursive: true });
+      await fs.promises.link(file.path, dated('DSC04512.ARW'));
+      // A Retry carries the checksum the first run recorded.
+      file.checksum = (await hashFile(file.path)).xxh128;
+      return file;
+    }
+
+    it('gives the destination a file of its own, with its time and no .part, before anything else', async () => {
+      devices(false);
+      const file = await linkedFromFirstRun('raw bytes');
+      const src = file.path;
+      expect((await stat(src)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'skipped', location: dated('DSC04512.ARW'), verified: true });
+      expect((await stat(src)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect(await text(src)).toBe('raw bytes');
+      expect(Math.round((await stat(dated('DSC04512.ARW'))).mtimeMs)).toBe(MTIME);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+
+    it('does the same when the destination was found by size alone (verify off)', async () => {
+      devices(false);
+      const file = await linkedFromFirstRun('raw bytes');
+      const [result] = await runExport({ verify: 'off' }, [file], dropCtx('delete'));
+      expect(result).toMatchObject({ status: 'skipped' });
+      expect((await stat(file.path)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+    });
+
+    it('fails the file, and replaces nothing, when the drop file changed while the link was turned into a copy', async () => {
+      devices(false);
+      const file = await linkedFromFirstRun('raw bytes');
+      const src = file.path;
+      const dest = dated('DSC04512.ARW');
+      const create = fs.createReadStream;
+      let done = false;
+      vi.spyOn(fs, 'createReadStream').mockImplementation(((p: fs.PathLike, o?: unknown) => {
+        // The detach copy reads the destination: the drop name and it are one inode, rewritten in place just then.
+        if (!done && String(p) === dest) {
+          done = true;
+          fs.writeFileSync(dest, 'RAW BYTES');
+        }
+        return create(p, o as never);
+      }) as never);
+      const [result] = await runExport({ verify: 'off' }, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'failed', location: dest });
+      expect(result?.error).toMatch(/^DSC04512\.ARW changed in the drop folder/);
+      expect(await text(src)).toBe('RAW BYTES');
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+
+    it('leaves a destination that is a file of its own alone', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      await mkdir(dated(), { recursive: true });
+      await fs.promises.copyFile(file.path, dated('DSC04512.ARW'));
+      const before = (await stat(dated('DSC04512.ARW'))).ino;
+      file.checksum = (await hashFile(file.path)).xxh128;
+      const [result] = await runExport({}, [file], dropCtx('move'));
+      expect(result).toMatchObject({ status: 'skipped' });
+      expect((await stat(dated('DSC04512.ARW'))).ino).toBe(before);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+
+    it('never touches the file of a card that is no drop folder', async () => {
+      devices(false);
+      const file = await linkedFromFirstRun('raw bytes');
+      const [result] = await runExport({}, [file], context());
+      expect(result).toMatchObject({ status: 'skipped' });
+      expect((await stat(file.path)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+    });
+
+    it('does not copy a file over itself when a second instance on the same root finds the first one’s copy', async () => {
+      devices(false);
+      const file = await dropFile(ARW, 'raw bytes');
+      const ctx = dropCtx('keep');
+      await runExport({}, [file], ctx);
+      const before = (await stat(dated('DSC04512.ARW'))).ino;
+      // `file.path` is the first instance's copy now, which is the second one's destination as well.
+      const [again] = await runExport({}, [file], ctx);
+      expect(again).toMatchObject({ status: 'skipped' });
+      expect((await stat(dated('DSC04512.ARW'))).ino).toBe(before);
+      expect(await readdir(dated())).toEqual(['DSC04512.ARW']);
+    });
+  });
+
   it('copies a photo when the instance is the sole destination of videos only', async () => {
     devices(false);
     const file = await dropFile(ARW, 'raw bytes');
