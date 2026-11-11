@@ -33,16 +33,20 @@ The repository is three packages in a pnpm workspace:
 | `@aim/worker` | `apps/worker` | The long-running process: finds cards, imports, exports, notifies; a loopback API on `127.0.0.1:8001` |
 | `@aim/web` | `apps/web` | The Next.js app: login, pages, the API the browser calls, a relay of the worker's event stream |
 
-`corepack pnpm dev` starts the worker and the web app together. Point both at a config folder and at fake cards, so no hardware is needed:
+`corepack pnpm dev` (`scripts/dev.mjs`) starts the worker and the web app together, with no hardware and no Docker. Each process runs from its own package
+folder, so do not give it relative paths: it sets three variables for you, unless you set them, all under `.aim/dev/` in the checkout (ignored by git):
+`AIM_CONFIG_DIR` (`.aim/dev/config`, the database, settings and worker token), `AIM_FAKE_DEVICES` (`.aim/dev/devices`, where each subfolder is a plugged-in card) and
+`AIM_ALLOWED_ROOTS` (`.aim/dev/import`, the folder the directory picker offers). If you set one yourself, use an absolute path.
 
 ```sh
-node scripts/make-fixture-cards.mjs          # the fixture cards, generated into test/fixtures/cards/
-AIM_CONFIG_DIR=./.aim AIM_FAKE_DEVICES=./test/fixtures/cards AIM_AUTH=off corepack pnpm dev
+node scripts/make-fixture-cards.mjs basic                      # a fake card, generated into test/fixtures/cards/
+corepack pnpm dev                                              # web on http://localhost:3000, worker on 127.0.0.1:8001
+cp -r test/fixtures/cards/basic .aim/dev/devices/basic         # "plug in" the card, from a second terminal
 ```
 
-Open `http://localhost:3000`. Each folder under `test/fixtures/cards` is a card that is "plugged in". Under Settings add a Folder
-destination on a scratch folder (set `AIM_ALLOWED_ROOTS` to it so the directory picker offers it), and the card imports into it. `.aim/` is ignored by git. The environment variables are in
-the [README](README.md#environment-reference); the day-to-day behaviour is in [docs/operations.md](docs/operations.md).
+Open `http://localhost:3000`, create the login at `/setup`, and under Settings add a Folder destination whose root is the `.aim/dev/import` path that `dev` prints on its first
+line; the card then imports into it. Delete the card's folder to unplug it. On Windows, copy the card's folder with Explorer or `Copy-Item -Recurse` instead of `cp -r`. [docs/operations.md](docs/operations.md#run-it-locally) has the full steps, and the other variables are in the
+[README](README.md#environment-reference).
 
 To run the real thing in a container, `docker compose up -d --build` as the README's quick start says.
 
@@ -83,7 +87,7 @@ corepack pnpm test:scripts
 ```
 
 If you touched a web component, also `corepack pnpm cypress:component`. If you changed the dependencies, regenerate the notices with
-`node scripts/third-party.mjs` and commit `THIRD-PARTY-NOTICES.md` (`test:scripts` fails on a stale one).
+`node scripts/third-party.mjs --refresh` and commit `THIRD-PARTY-NOTICES.md` and `scripts/third-party-licenses.json` (`test:scripts` fails on a stale one or a missing licence).
 
 `corepack pnpm preflight` is the whole push pipeline in one command (lint, typecheck, the scripts, the Vitest suite with coverage, the
 component suite, the image and its end-to-end tests, then a SonarQube scan). The scan needs the maintainer's SonarQube server, so without
@@ -157,8 +161,8 @@ Three properties come before any feature, and a change that weakens one will not
 
 1. **AIM never writes to a card.** Every mount is read-only, after `blockdev --setro`, and only for the card filesystems on the allowlist. The exception is
    a drop folder whose After import rule is move or delete, and the Folder exporter's fast path for those files.
-2. **A file is recorded as imported only after every enabled destination has it**, and a drop folder's After import step takes a file only when its
-   own bytes landed at every enabled destination that keeps a copy. When in doubt, a file stays.
+2. **A file is recorded as imported only after every exporter instance that ran for it did it or skipped it**, and a drop folder's After import step takes a file only on
+   a stricter proof (see [docs/architecture.md](docs/architecture.md#invariants) and [docs/operations.md](docs/operations.md#after-import-move-or-delete)). When in doubt, a file stays.
 3. **A secret never leaves for another host**, and the Immich API key never reaches the browser.
 
 ## Docs

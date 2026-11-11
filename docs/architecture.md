@@ -75,7 +75,7 @@ The wiring order is the way to read it:
 
 Every route needs `Authorization: Bearer <token>`. The token is 32 random bytes in hex, written at start to `<config>/worker.token` with mode 0600, which
 is how the web process learns it. The routes are few: `GET /health`, `/state` and `/events`; commands (`POST /devices/:id/import`, `/devices/:id/unmount`,
-`/jobs/:id/cancel`, `/jobs/:id/retry`, `PATCH /volumes/:id`, `DELETE /volumes/:id/history`); `POST /settings/reload` and `/settings/validate`; `GET /plugins`;
+`/jobs/:id/cancel`, `/jobs/:id/retry`, `PATCH /volumes/:id`, `DELETE /volumes/:id` and `/volumes/:id/history`, `POST /notifications/read`, `POST /layout/preview`); `POST /settings/reload` and `/settings/validate`; `GET /plugins`;
 `POST /plugins/test`; `GET /fs/dirs`; `GET /rclone/remotes`; the upload routes; `POST /thumbs/clear`; and the test routes (`/test/plug`, `/test/unplug`, `/test/reset`)
 that exist only with `AIM_TEST_HOOKS=1`. [api.md](api.md) lists the web app's side of the same operations.
 
@@ -130,8 +130,8 @@ sequenceDiagram
 
 ## The import pipeline
 
-`runImport` in `apps/worker/src/importer.ts` runs the phases in order, each as a function of the job's state. A cancel is checked between phases and between files; a
-fatal error ends the job `failed`; neither stops the finish phase.
+`runImport` in `apps/worker/src/importer.ts` runs these steps in order, each as a function of the job's state. Most of them set the displayed phase of the job (`JOB_PHASES` in `packages/core/src/events.ts`); the
+duplicate check has none. A cancel is checked between steps and between files; a fatal error ends the job `failed`; neither stops the finish phase.
 
 ```mermaid
 flowchart TD
@@ -139,7 +139,7 @@ flowchart TD
   scan["scanning<br/>list files, classify each:<br/>pending, skipped, ignored, failed;<br/>write the inventory (job_files)"] --> download
   download["receiving / downloading<br/>make each file readable on disk<br/>(PTP and uploads: into the work folder)"] --> dates
   dates["reading_dates<br/>exiftool: capture date, camera, body"] --> dup
-  dup["duplicates<br/>skip a file whose content equals one already<br/>imported from the same camera body"] --> transform
+  dup["duplicates (no phase of its own)<br/>skip a file whose content equals one already<br/>imported from the same camera body"] --> transform
   transform["transforming<br/>transform instances make derived files;<br/>groups merge (timelapse, HDR, panorama)"] --> export
   export["copying / uploading<br/>each exporter instance in turn,<br/>a result per file"] --> finish
   finish["finishing<br/>settle statuses, update the dedupe index,<br/>checksums, thumbnails,<br/>the job row and the notification"]
@@ -155,15 +155,15 @@ flowchart TD
    `<config>/work/<job id>` first; the folder is checked for room, and when the transforms will not fit they are skipped with one warning.
 4. **Reading dates.** exiftool (four processes) gives each file its capture date, camera and body serial. A date that is missing or implausible
    falls back to the file's time and is counted as suspicious.
-5. **Duplicates.** A dual-slot camera may write each shot to both cards. A file whose xxh128 equals one already imported from the same body is skipped as
+5. **Duplicates** (a step with no phase of its own). A dual-slot camera may write each shot to both cards. A file whose xxh128 equals one already imported from the same body is skipped as
    `duplicate`, before any transform or exporter.
 6. **Transforming.** Each enabled transform instance turns a file (or a group of files) into derived files, which carry a `variant` name and ride on the original's row. A
    transform that fails leaves the file to go on as it was.
 7. **Exporting.** The exporter instances run one after another in the order of the list. Each gets the files it takes (by media kind) and yields a result per file:
    `done`, `skipped` or `failed`, with a location. Later instances can see the earlier ones' results (the manifest and webhook use this). A folder-like instance is
    shown as `copying`, a network one as `uploading`.
-8. **Finishing.** Remaining files are settled as cancelled or failed. A file enters the dedupe index (`imported_files`) only after every enabled instance returned
-   `done` or `skipped` for it; each instance's own record goes to `imported_file_exporters`, which is how an exporter added later still receives earlier files. The
+8. **Finishing.** Remaining files are settled as cancelled or failed. A file enters the dedupe index (`imported_files`) once every instance that ran for it returned
+   `done` or `skipped` (see invariant 2 for which instances those are); each instance's own record goes to `imported_file_exporters`, which is how an exporter added later still receives earlier files. The
    counters and the job status (`success`, `partial`, `failed`, `cancelled`) are derived from the rows. Thumbnails are made, the card is released, the terminal row is written,
    and `job.finished` or `job.problem` is sent.
 
@@ -183,13 +183,13 @@ folder's job ends `success` or `partial` (`DropFolders.finish` in `devices-drop.
 flowchart TD
   end1["job ends success or partial"] --> rows["read the job's job_files rows,<br/>plus the sidecars of the clips it may take"]
   rows --> keepers["keepersOf: the card's enabled exporter instances<br/>that keep bytes, per media kind<br/>(Manifest, Webhook, Script never count)"]
-  keepers --> proof["Landing: for each file, a done result for its own bytes<br/>at every such instance; an earlier job's proof is checked<br/>against the destination again"]
+  keepers --> proof["Landing: for each file, a done result for its own bytes<br/>at every such instance; an earlier job's proof at a local destination<br/>is checked against the destination again"]
   proof --> group["judge each clip and its sidecars as one group;<br/>a file not proven, or a group with a member that stays, stays"]
   group --> act["source.afterImport: move to the done folder, or delete;<br/>remove the card folder when only the marker is left"]
   act --> log["one line in the job log: handled, kept and why"]
 ```
 
-The proof lives in `importer/landing.ts` and is read from the database (`export_results`, `sidecar_copies`); the file operations are in `sources/after-import.ts`. The default is to
+The proof lives in `importer/landing.ts` and is read from the database (`export_results`, `sidecar_copies`); the file operations are in `sources/after-import.ts`. It may also copy an owed sidecar beside the clip's copy at a destination that lacks it, and the re-check of an earlier job's proof applies to local destinations (Folder, Media server) only. The default is to
 keep: a file with no proof, a group with an unproven sidecar, a file that changed since the job read it, or an error at any step, all leave the file where it is.
 
 ## The web app
@@ -234,7 +234,11 @@ The following hold everywhere, and the code is arranged around them.
 
 1. **A card is never written to.** Block devices are set read-only (`blockdev --setro`) and mounted `-o ro`, for the allowlisted filesystems only; gphoto2 is never given a
    delete, set-config or capture flag. The one writer of a source is the drop folder's after-import step.
-2. **A file is recorded as imported only once every enabled destination has it.** The dedupe index and the after-import step both read per-file records, never an assumption.
+2. **A file is recorded as imported only once every exporter instance that ran for it did it or skipped it** (`settleFile` and `runsFor` in `importer/state.ts`). Which instances ran for a
+   file is not always every enabled one: an instance whose type does not take the file's kind is left out; a manual "Import ▾" runs only the instances it named; a Retry runs only the
+   ones that failed; and a file already imported runs only for the instances with no record of it. Each instance's own record goes to `imported_file_exporters`, so an exporter added later,
+   or one an Import ▾ left out, still gets the earlier files on the next insert. The dedupe index is written from the run's results and read by the next scan. The after-import step
+   asks for more than the index does, and reads per-file records of what landed where; its rule is in [operations.md](operations.md#after-import-move-or-delete).
 3. **Commands run through `sys.ts`.** `execFile`, an argument array, a time-out, and no shell.
 4. **One writer per table.** The worker for the import tables, the web for users, sessions and settings.
 5. **Secrets are masked** at every boundary that leaves the worker, and never leave for a host the owner did not name.

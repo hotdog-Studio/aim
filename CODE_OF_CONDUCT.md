@@ -52,7 +52,7 @@ decisions when appropriate.
 
 This Code of Conduct applies within all community spaces, and also applies when
 an individual is officially representing the community in public spaces.
-Examples of representing our community include using an official email address,
+Examples of representing our community include using an official e-mail address,
 posting via an official social media account, or acting as an appointed
 representative at an online or offline event.
 
@@ -60,11 +60,11 @@ representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement, privately, by
-contacting the maintainer through the contact details on their GitHub profile,
-which the repository's contributors list links to. No contact address is published in this repository.
-Please do not use the security advisory form for a conduct report: it is for
-security problems only (see SECURITY.md). All complaints will be reviewed and
-investigated promptly and fairly.
+contacting the maintainer, Thomas Southcott, through the contact details on his
+GitHub profile, <https://github.com/thomassouthcott>. No contact address is
+published in this repository. Please do not use the security advisory form for
+a conduct report: it is for security problems only (see SECURITY.md). All
+complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
 reporter of any incident.

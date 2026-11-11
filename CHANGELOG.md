@@ -7,9 +7,9 @@ releases are the git tags `v1.0.0` to `v1.17.1`; the tag `v0.1.0` is the first p
 
 ## [Unreleased]
 
-### 1.17.2 and 1.17.3 (the sprint's third and fourth waves, not tagged yet)
+The sprint's third and fourth waves, planned as `v1.17.2` and `v1.17.3`, not tagged yet.
 
-#### Added
+### Added
 
 - The real-tool tests (rclone, restic, ffmpeg, Hugin, dnglab and the rest) run as a stage of the main `Jenkinsfile` instead of only by hand.
 - A fake camera joins the push end-to-end stack, with camera and phone journeys, and a first-destination journey through the Settings UI.
@@ -21,7 +21,7 @@ releases are the git tags `v1.0.0` to `v1.17.1`; the tag `v0.1.0` is the first p
 - The open-source set: `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, this changelog, `THIRD-PARTY-NOTICES.md` (generated, and
   checked by `test:scripts`), `docs/architecture.md`, and issue and pull request templates.
 
-#### Changed
+### Changed
 
 - A releasing build whose loop-device stage was skipped is marked UNSTABLE and pushes no tag and no image.
 
@@ -83,14 +83,14 @@ Sprint 16 (`v1.16.0` to `v1.16.3`), clean-up and quality.
 - Over PTP the camera-folders rule applies only when the device has camera folders, and a camera's card carries its name.
 - Start-up warnings about proxy variables that AIM's own requests would ignore, or that would send its loopback calls to the proxy.
 - Same-shot metadata: a RAW is the source for its pair and for every merge.
-- The settings revision (migration 0012) and jobs that keep their volume id without a foreign key (migration 0013).
+- The settings revision (migration 0012), jobs that keep their volume id without a foreign key (migration 0013), and a variant column on `export_results` (migration 0014).
 
 ### Fixed
 
 - A drop folder's job lists the files it imported before, so the After import step takes them; an arrival is never stored as seen.
 - Many flaky timer-bound tests now drive an injected clock.
 
-## [1.15.x] - 2026-11-08
+## [1.15.x] - 2026-11-09
 
 Sprint 15 (`v1.15.0` to `v1.15.4`), built-in exporters.
 
@@ -241,7 +241,7 @@ Sprint 2 (`v1.2.0`), Folder import end to end.
 - Streaming copies hashed with XXH3-128 and SHA-1, a job queue with per-card and global limits, Retry for failed files, Cancel, and a graceful shutdown.
 - The plugin registry with drop-in loading.
 
-## [1.1.x] - 2026-10-25
+## [1.1.x] - 2026-10-26
 
 Sprint 1 (`v1.1.0`), detect, mount and scan.
 

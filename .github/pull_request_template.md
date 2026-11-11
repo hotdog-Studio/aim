@@ -14,7 +14,7 @@
 - [ ] A web component changed: `corepack pnpm cypress:component` passes
 - [ ] A new behaviour or a fixed bug has a test that was seen to fail without the change
 - [ ] A user-visible change updates the docs (README, docs/operations.md, docs/plugins.md, docs/api.md)
-- [ ] The dependencies changed: `node scripts/third-party.mjs` was run and `THIRD-PARTY-NOTICES.md` is committed
+- [ ] The dependencies changed: `node scripts/third-party.mjs --refresh` was run and `THIRD-PARTY-NOTICES.md` and `scripts/third-party-licenses.json` are committed
 - [ ] Nothing writes to a card, and nothing moves or deletes a file that was not recorded as copied
 - [ ] No secret, token or personal path is in the change, the tests or the fixtures
 - [ ] The commit messages start with `feat`, `fix`, `test`, `chore` or `docs`

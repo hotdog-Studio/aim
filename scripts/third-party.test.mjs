@@ -1,51 +1,168 @@
-// Tests for scripts/third-party.mjs, and the check itself over this checkout: THIRD-PARTY-NOTICES.md is what the production dependency
-// tree gives now (Task 176). Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
+// Tests for scripts/third-party.mjs, and the check itself over this checkout: THIRD-PARTY-NOTICES.md covers every package the image ships,
+// Linux x64 and arm64 builds included (Task 176). Run with `node --test scripts/third-party.test.mjs` (`corepack pnpm test:scripts`
+// runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { current, generate, isPlatformBuild, render, rowsOf } from './third-party.mjs';
+import {
+  baseId,
+  current,
+  generate,
+  homepageOf,
+  installedPackage,
+  licenseOf,
+  missingFrom,
+  parseLockfile,
+  readMap,
+  render,
+  rowsOf,
+  shippedFrom,
+  shippedIds,
+  shipsOn,
+} from './third-party.mjs';
 
-const REPORT = {
-  MIT: [
-    { name: 'zod', versions: ['4.6.7'], paths: ['/p/zod'], homepage: 'https://zod.dev' },
-    { name: '@node-rs/argon2-win32-x64-msvc', versions: ['2.2.2'], paths: ['/p/argon2-win'], homepage: 'https://napi.rs' },
-    { name: 'a|b', versions: ['1.0.0'], paths: ['/p/ab'] },
-  ],
-  'GNU Affero General Public License version 3': [{ name: '@immich/sdk', versions: ['3.3.5'], paths: ['/p/immich'], homepage: 'https://immich.app' }],
-  ISC: [{ name: 'semver', versions: ['7.7.2', '5.7.2'], paths: ['/p/semver7', '/p/semver5'] }],
-};
-const PACKAGE_JSON = { '/p/argon2-win': { os: ['win32'], cpu: ['x64'] } };
-const readPackage = (dir) => PACKAGE_JSON[dir] ?? {};
-const rows = rowsOf(REPORT, readPackage);
+const root = path.resolve(import.meta.dirname, '..');
 
-describe('rowsOf', () => {
-  it('leaves out a package built for one platform and sorts the rest by name, then version', () => {
+const LOCK = `
+importers:
+
+  .:
+    devDependencies:
+      lint:
+        specifier: ^1
+        version: 1.0.0
+
+  apps/worker:
+    dependencies:
+      '@aim/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      img:
+        specifier: ^1
+        version: 1.0.0(@types/node@24.0.0)
+
+packages:
+
+  img@1.0.0:
+    resolution: {integrity: sha512-x}
+
+  img-linux-x64@1.0.0:
+    resolution: {integrity: sha512-x}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  img-linux-arm64-musl@1.0.0:
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  img-win32@1.0.0:
+    cpu: [x64]
+    os: [win32]
+
+  perl-tool@2.0.0:
+    os: ['!win32']
+
+  win-only-child@1.0.0:
+    resolution: {integrity: sha512-x}
+
+snapshots:
+
+  img@1.0.0(@types/node@24.0.0):
+    dependencies:
+      shared: 3.0.0
+    optionalDependencies:
+      img-linux-x64: 1.0.0
+      img-linux-arm64-musl: 1.0.0
+      img-win32: 1.0.0
+      perl-tool: 2.0.0
+
+  img-linux-x64@1.0.0: {}
+
+  img-win32@1.0.0:
+    dependencies:
+      win-only-child: 1.0.0
+
+  shared@3.0.0: {}
+
+  lint@1.0.0: {}
+`;
+const lock = parseLockfile(LOCK);
+
+describe('the lockfile reader', () => {
+  it('reads sections, quoted keys and inline values', () => {
+    assert.equal(lock.importers['apps/worker'].dependencies['@aim/core'].version, 'link:../../packages/core');
+    assert.equal(lock.packages['img-linux-x64@1.0.0'].libc, '[glibc]');
+    assert.deepEqual(lock.snapshots['img-linux-x64@1.0.0'], '{}');
+  });
+
+  it('cuts the peer suffix off a reference', () => {
+    assert.deepEqual([baseId('img@1.0.0(@types/node@24.0.0)'), baseId('a@1.0.0')], ['img@1.0.0', 'a@1.0.0']);
+  });
+});
+
+describe('what the image loads', () => {
+  it('accepts the Linux x64 and arm64 glibc builds and anything with no platform, and refuses the rest', () => {
+    const ships = (entry) => shipsOn(entry);
     assert.deepEqual(
-      rows.map((r) => `${r.name}@${r.version}`),
-      ['@immich/sdk@3.3.5', 'a|b@1.0.0', 'semver@5.7.2', 'semver@7.7.2', 'zod@4.6.7'],
+      [
+        ships({}),
+        ships({ os: '[linux]', cpu: '[x64]', libc: '[glibc]' }),
+        ships({ os: '[linux]', cpu: '[arm64]', libc: '[glibc]' }),
+        ships({ os: "['!win32']" }),
+        ships({ os: '[linux]', cpu: '[arm64]', libc: '[musl]' }),
+        ships({ os: '[win32]', cpu: '[x64]' }),
+        ships({ os: '[darwin]' }),
+        ships({ os: '[linux]', cpu: '[arm]' }),
+      ],
+      [true, true, true, true, false, false, false, false],
     );
   });
 
-  it('keeps a package whose package.json cannot be read', () => {
-    const unreadable = rowsOf({ MIT: [{ name: 'x', versions: ['1.0.0'], paths: ['/p/x'] }] }, () => undefined);
-    assert.equal(unreadable.length, 1);
+  it('lists the production packages reachable through the loadable builds, not the dev ones, links or other platforms', () => {
+    assert.deepEqual(shippedIds(lock), ['img-linux-x64@1.0.0', 'img@1.0.0', 'perl-tool@2.0.0', 'shared@3.0.0']);
   });
+});
 
-  it('tells a platform build by its os or cpu field', () => {
-    assert.deepEqual([isPlatformBuild({ os: ['linux'] }), isPlatformBuild({ cpu: ['arm64'] }), isPlatformBuild({}), isPlatformBuild(undefined)], [true, true, false, false]);
+describe('licence and home page of a package.json', () => {
+  it('reads a string, an old object and a list, and falls back to the repository for the home page', () => {
+    assert.deepEqual([licenseOf({ license: 'MIT' }), licenseOf({ license: { type: 'ISC' } }), licenseOf({ licenses: [{ type: 'MIT' }, 'ISC'] }), licenseOf({})], ['MIT', 'ISC', 'MIT OR ISC', 'UNKNOWN']);
+    assert.equal(homepageOf({ homepage: 'https://a.example' }), 'https://a.example');
+    assert.equal(homepageOf({ repository: { url: 'git+https://github.com/o/r.git' } }), 'https://github.com/o/r');
+    assert.equal(homepageOf({}), '');
   });
 });
 
 describe('render', () => {
+  const map = {
+    'zod@4.6.7': { license: 'MIT', homepage: 'https://zod.dev' },
+    'a|b@1.0.0': { license: 'MIT', homepage: '' },
+    '@immich/sdk@3.3.5': { license: 'GNU Affero General Public License version 3', homepage: 'https://immich.app' },
+    '@img/sharp-libvips-linux-x64@1.3.4': { license: 'LGPL-3.0-or-later', homepage: 'https://sharp.example' },
+    'semver@7.7.2': { license: 'ISC', homepage: '' },
+    'semver@5.7.2': { license: 'ISC', homepage: '' },
+  };
+  const ids = Object.keys(map);
+  const rows = rowsOf(ids, map);
   const text = render(rows);
 
-  it('lists the copyleft packages first, then every package, in one table row each', () => {
+  it('sorts rows by name, then version, and gives a package the map lacks no row', () => {
+    assert.deepEqual(
+      rows.map((r) => `${r.name}@${r.version}`),
+      ['@img/sharp-libvips-linux-x64@1.3.4', '@immich/sdk@3.3.5', 'a|b@1.0.0', 'semver@5.7.2', 'semver@7.7.2', 'zod@4.6.7'],
+    );
+    assert.deepEqual(missingFrom([...ids, 'new@1.0.0'], map), ['new@1.0.0']);
+  });
+
+  it('lists every copyleft package first, the LGPL native build with the AGPL one, then every package in one table row each', () => {
     const copyleft = text.slice(text.indexOf('## Packages under a copyleft licence'), text.indexOf('## Production dependencies'));
     assert.match(copyleft, /\| @immich\/sdk \| 3\.3\.5 \| GNU Affero General Public License version 3 \| https:\/\/immich\.app \|/);
+    assert.match(copyleft, /\| @img\/sharp-libvips-linux-x64 \| 1\.3\.4 \| LGPL-3\.0-or-later \|/);
     assert.doesNotMatch(copyleft, /zod/);
     assert.match(text, /\| zod \| 4\.6\.7 \| MIT \| https:\/\/zod\.dev \|/);
-    assert.match(text, /5 packages\./);
+    assert.match(text, /6 packages\./);
   });
 
   it('escapes a pipe in a cell and ends with one newline', () => {
@@ -54,29 +171,60 @@ describe('render', () => {
   });
 
   it('says so when no package is under a copyleft licence', () => {
-    assert.match(render(rowsOf({ MIT: REPORT.MIT.slice(0, 1) }, readPackage)), /## Packages under a copyleft licence\n\nNone\./);
+    assert.match(render(rowsOf(['zod@4.6.7'], map)), /## Packages under a copyleft licence\n\nNone\./);
   });
 
-  it('holds no machine-specific path and names no organisation as the holder', () => {
+  it('holds no machine-specific path', () => {
     assert.doesNotMatch(text, /[A-Za-z]:\\|\/Users\/|\/home\//);
-    assert.doesNotMatch(text, /hotdog/i);
   });
 });
 
 describe('THIRD-PARTY-NOTICES.md of this checkout', () => {
-  const root = path.resolve(import.meta.dirname, '..');
+  const ids = shippedFrom(root);
+  const map = readMap(root);
 
-  it('is what the production dependency tree gives now (run `node scripts/third-party.mjs` after a dependency change)', () => {
+  it('has a licence entry for every package the image ships (run `node scripts/third-party.mjs --refresh` after a dependency change)', () => {
+    assert.deepEqual(missingFrom(ids, map), []);
+  });
+
+  it('keeps no licence entry for a package that is not shipped', () => {
+    const shipped = new Set(ids);
+    assert.deepEqual(Object.keys(map).filter((id) => !shipped.has(id)), []);
+  });
+
+  it('is what the lockfile and the licence map give now', () => {
     assert.equal(current(root), generate(root));
   });
 
-  it('names the AGPL-3.0 package the worker imports', () => {
-    assert.match(current(root), /\| @immich\/sdk \| [^|]+ \| GNU Affero General Public License version 3 \|/);
+  it('lists the Linux x64 and arm64 builds of sharp, libvips, argon2 and Next, and no Windows or macOS build', () => {
+    for (const id of ids.filter((i) => /^@(?:img\/sharp|next\/swc|node-rs\/argon2)-/.test(i))) {
+      assert.match(id, /linux-(?:x64|arm64)(?:-gnu)?@/, id);
+    }
+    for (const id of ['@img/sharp-libvips-linux-x64@1.3.4', '@img/sharp-libvips-linux-arm64@1.3.4']) {
+      assert.ok(ids.includes(id), `${id} is shipped`);
+    }
+    assert.ok(ids.some((i) => i.startsWith('@next/swc-linux-x64-gnu@')) && ids.some((i) => i.startsWith('@node-rs/argon2-linux-arm64-gnu@')));
+    assert.ok(ids.some((i) => i.startsWith('@immich/sdk@')));
+  });
+
+  it('puts the AGPL package and the LGPL libvips builds in the copyleft table', () => {
+    const text = current(root);
+    const copyleft = text.slice(text.indexOf('## Packages under a copyleft licence'), text.indexOf('## Production dependencies'));
+    assert.match(copyleft, /\| @immich\/sdk \| [^|]+ \| GNU Affero General Public License version 3 \|/);
+    assert.match(copyleft, /\| @img\/sharp-libvips-linux-x64 \| [^|]+ \| LGPL-3\.0-or-later \|/);
+    assert.match(copyleft, /\| @img\/sharp-libvips-linux-arm64 \| [^|]+ \| LGPL-3\.0-or-later \|/);
+  });
+
+  it('agrees with the package.json of every shipped package this machine installed', () => {
+    for (const id of ids) {
+      const at = id.lastIndexOf('@');
+      const pkg = installedPackage(root, id.slice(0, at), id.slice(at + 1));
+      if (pkg !== undefined) assert.equal(map[id].license, licenseOf(pkg), id);
+    }
   });
 });
 
 describe('the licence of the project itself', () => {
-  const root = path.resolve(import.meta.dirname, '..');
   const read = (file) => readFileSync(path.join(root, file), 'utf8');
 
   it('is MIT, held by Thomas Southcott', () => {
@@ -89,9 +237,10 @@ describe('the licence of the project itself', () => {
     }
   });
 
-  it('is not credited to a made-up organisation in any open-source document', () => {
-    for (const file of ['LICENSE', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-NOTICES.md', 'docs/architecture.md']) {
-      assert.doesNotMatch(read(file), /hotdog\.studio/i, file);
-    }
+  it('is not credited to a made-up organisation in any open-source document, template or the README', () => {
+    const templates = readdirSync(path.join(root, '.github', 'ISSUE_TEMPLATE')).map((f) => `.github/ISSUE_TEMPLATE/${f}`);
+    const files = ['LICENSE', 'README.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-NOTICES.md', 'docs/architecture.md', '.github/pull_request_template.md', ...templates];
+    // The GitHub organisation's name inside an address is allowed (it spells `hotdog-Studio`, with a hyphen); a holder, author or contact is not.
+    for (const file of files) assert.doesNotMatch(read(file), /hotdog[ .]?studio/i, file);
   });
 });

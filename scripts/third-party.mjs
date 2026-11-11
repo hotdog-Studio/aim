@@ -1,57 +1,212 @@
-// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the production dependency tree (Task 176, D23, D39).
+// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the lockfile: what the image ships (Task 176, D23, D39).
 //
-//   node scripts/third-party.mjs            # rewrite THIRD-PARTY-NOTICES.md
-//   node scripts/third-party.mjs --check    # exit 1 when the file on disk is not what the tree gives now
+//   node scripts/third-party.mjs            # rewrite THIRD-PARTY-NOTICES.md from pnpm-lock.yaml and scripts/third-party-licenses.json
+//   node scripts/third-party.mjs --check    # exit 1 when the file on disk is not what they give
+//   node scripts/third-party.mjs --refresh  # add the licence of every shipped package the map lacks (installed package.json, else the npm
+//                                           # registry), drop the ones no longer shipped, then rewrite the file
 //
-// The list is `corepack pnpm licenses list --prod --json`: every package the workspaces ship, with its licence as the package
-// declares it. A package built for one platform only (a `package.json` with an `os` or `cpu` field: the native bindings that
-// Next.js, argon2 and sharp pick by platform) is left out, because the list would otherwise differ between the Windows machine
-// that edits it and the Linux container that checks it; the file says so. `scripts/third-party.test.mjs` runs the check in
-// `corepack pnpm test:scripts`, so a dependency change that does not regenerate the file fails there.
-import { spawnSync } from 'node:child_process';
+// The set is every package reachable from the workspaces' `dependencies` and `optionalDependencies` in `pnpm-lock.yaml` (not the dev
+// dependencies), minus the builds a target of the image cannot load. The image is `node:24-bookworm-slim` for linux/amd64 and
+// linux/arm64 (glibc), so the Linux x64 and arm64 builds of sharp, libvips, argon2 and Next's compiler ARE listed, with their licences,
+// and the win32, darwin, musl and 32-bit builds are not. The lockfile is the same on every machine, so the file is too, with no installed
+// tree needed. A licence cannot be read from the lockfile, nor from a package that this machine did not install, so
+// `scripts/third-party-licenses.json` caches each shipped package's declared licence and home page; `scripts/third-party.test.mjs` fails
+// when a shipped package is missing from it, so a dependency change that does not run `--refresh` fails `corepack pnpm test:scripts`.
 import console from 'node:console';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { resolveCommand } from './sdd/lib.mjs';
+
+const { fetch } = globalThis;
 
 export const NOTICES = 'THIRD-PARTY-NOTICES.md';
+export const LICENSE_MAP = 'scripts/third-party-licenses.json';
+export const LOCKFILE = 'pnpm-lock.yaml';
+
+/** The platforms the image runs on: Debian bookworm (glibc) on amd64 and arm64 (`Dockerfile`). */
+export const IMAGE_TARGETS = [
+  { os: 'linux', cpu: 'x64', libc: 'glibc' },
+  { os: 'linux', cpu: 'arm64', libc: 'glibc' },
+];
 
 /** A licence that asks more of a distributor than the permissive ones: any (A/L)GPL spelling, the long names included. */
 const COPYLEFT = /\b[AL]?GPL\b|General Public License/i;
 
 const byText = (a, b) => (a < b ? -1 : Number(a > b));
 
-/** The `package.json` at `dir`, or undefined when it cannot be read. */
-export function readPackageJson(dir) {
-  try {
-    return JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether a package is built for some platforms only (`os` or `cpu` set). */
-export const isPlatformBuild = (pkg) => pkg !== undefined && (pkg.os !== undefined || pkg.cpu !== undefined);
+// ── The lockfile ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * The rows of the notices from pnpm's report (`{ "<licence>": [{ name, versions, paths, homepage }] }`): one per package and version,
- * sorted by name then version. `readPackage(dir)` gives the `package.json` found at a package's path.
+ * The lockfile as nested objects: the subset of YAML pnpm writes (two-space indents, `key: value`, inline `{}` / `[a, b]` kept as text).
+ * A key with no value holds the lines indented under it.
  */
-export function rowsOf(report, readPackage = readPackageJson) {
-  const rows = [];
-  for (const [license, packages] of Object.entries(report)) {
-    for (const p of packages) {
-      for (const [i, version] of p.versions.entries()) {
-        // `versions` and `paths` run in step; a report that lists one path for several versions is judged by that path.
-        const dir = p.paths[i] ?? p.paths[0];
-        if (dir !== undefined && isPlatformBuild(readPackage(dir))) continue;
-        rows.push({ name: p.name, version, license, homepage: p.homepage ?? '' });
-      }
+export function parseLockfile(text) {
+  const root = {};
+  const stack = [{ indent: -1, node: root }];
+  for (const raw of text.replaceAll('\r\n', '\n').split('\n')) {
+    if (raw.trim() === '' || raw.trimStart().startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const body = raw.trim();
+    const split = body.endsWith(':') ? body.length - 1 : body.indexOf(': ');
+    const key = unquote(body.slice(0, split));
+    const value = body.endsWith(':') ? undefined : body.slice(split + 2).trim();
+    while (stack.at(-1).indent >= indent) stack.pop();
+    const parent = stack.at(-1).node;
+    if (value === undefined) {
+      const child = {};
+      parent[key] = child;
+      stack.push({ indent, node: child });
+    } else {
+      parent[key] = unquote(value);
     }
   }
+  return root;
+}
+
+const unquote = (s) => (s.length >= 2 && s.startsWith("'") && s.endsWith("'") ? s.slice(1, -1) : s);
+
+/** `name@version` of a lockfile key or reference, the peer-dependency suffix `(…)` cut off. */
+export function baseId(id) {
+  const cut = id.indexOf('(');
+  return cut < 0 ? id : id.slice(0, cut);
+}
+
+/** `[name, version]` from `name@version`; the name may start with `@`. */
+function splitId(id) {
+  const at = id.lastIndexOf('@');
+  return [id.slice(0, at), id.slice(at + 1)];
+}
+
+/** A flow list `[a, b]` as an array; undefined for no such field. */
+function listOf(text) {
+  if (typeof text !== 'string') return undefined;
+  return text.replace(/^\[|\]$/g, '').split(',').map((s) => unquote(s.trim())).filter(Boolean);
+}
+
+/** Whether a `[linux]` / `[!win32]` list lets `value` through (a list of only `!x` entries lets every other value in; an absent list lets all). */
+function allows(list, value) {
+  if (list === undefined) return true;
+  if (list.includes(`!${value}`)) return false;
+  const positive = list.filter((entry) => !entry.startsWith('!'));
+  return positive.length === 0 || positive.includes(value);
+}
+
+/** Whether a package whose lockfile entry has these `os`, `cpu` and `libc` lists loads on at least one target of the image. */
+export function shipsOn(entry, targets = IMAGE_TARGETS) {
+  const os = listOf(entry?.os);
+  const cpu = listOf(entry?.cpu);
+  const libc = listOf(entry?.libc);
+  return targets.some((t) => allows(os, t.os) && allows(cpu, t.cpu) && allows(libc, t.libc));
+}
+
+/**
+ * The production packages the image ships, as sorted `name@version` ids: reachable from the importers' `dependencies` and
+ * `optionalDependencies` through the snapshots' `dependencies` and `optionalDependencies`, never through a package that no target loads.
+ */
+export function shippedIds(lock, targets = IMAGE_TARGETS) {
+  const snapshots = lock.snapshots ?? {};
+  const packages = lock.packages ?? {};
+  const seen = new Set();
+  const queue = [];
+  const visit = (name, version) => {
+    if (version.startsWith('link:')) return;
+    const id = `${name}@${version}`;
+    if (seen.has(id) || !shipsOn(packages[baseId(id)], targets)) return;
+    seen.add(id);
+    queue.push(id);
+  };
+  for (const importer of Object.values(lock.importers ?? {})) {
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      for (const [name, ref] of Object.entries(importer[group] ?? {})) visit(name, ref.version);
+    }
+  }
+  for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+    const snapshot = snapshots[id] ?? {};
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      for (const [name, version] of Object.entries(snapshot[group] ?? {})) visit(name, version);
+    }
+  }
+  return [...new Set([...seen].map(baseId))].toSorted(byText);
+}
+
+// ── Licences ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The licence text a `package.json` declares: its `license` string, an old `{ type }` object, or a `licenses` list; "UNKNOWN" for none. */
+export function licenseOf(pkg) {
+  const l = pkg.license ?? pkg.licenses;
+  if (typeof l === 'string') return l;
+  if (Array.isArray(l)) return l.map((x) => (typeof x === 'string' ? x : x.type)).join(' OR ');
+  return typeof l?.type === 'string' ? l.type : 'UNKNOWN';
+}
+
+/** The home page a package.json names: `homepage`, else its repository's address as a plain https link; empty for neither. */
+export function homepageOf(pkg) {
+  if (typeof pkg.homepage === 'string') return pkg.homepage;
+  const repo = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url;
+  if (typeof repo !== 'string') return '';
+  return repo.replace(/^git\+/, '').replace(/^git:\/\//, 'https://').replace(/\.git$/, '');
+}
+
+/** `{ license, homepage }` of a package.json. */
+export const infoOf = (pkg) => ({ license: licenseOf(pkg), homepage: homepageOf(pkg) });
+
+/** The `package.json` of `name@version` as pnpm installed it under `root`, or undefined when this machine did not install it. */
+export function installedPackage(root, name, version) {
+  const store = path.join(root, 'node_modules', '.pnpm');
+  if (!existsSync(store)) return undefined;
+  const prefix = `${name.replace('/', '+')}@${version}`;
+  for (const dir of readdirSync(store)) {
+    if (dir !== prefix && !dir.startsWith(`${prefix}_`)) continue;
+    try {
+      return JSON.parse(readFileSync(path.join(store, dir, 'node_modules', name, 'package.json'), 'utf8'));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** The registry's record of one version. */
+async function registryPackage(name, version) {
+  const res = await fetch(`https://registry.npmjs.org/${name.replace('/', '%2F')}/${version}`);
+  if (!res.ok) throw new Error(`${name}@${version}: the npm registry answered ${res.status}`);
+  return res.json();
+}
+
+export const readMap = (root) => JSON.parse(readFileSync(path.join(root, LICENSE_MAP), 'utf8'));
+
+/** The map as the file holds it: sorted keys, two-space indent, one trailing newline. */
+const mapText = (map) => `${JSON.stringify(Object.fromEntries(Object.entries(map).toSorted(([a], [b]) => byText(a, b))), null, 2)}\n`;
+
+/** Adds the packages of `ids` that `map` lacks (from the installed tree, else the registry), and drops the rest. Returns the new map. */
+export async function refreshMap(root, ids, map, fetchInfo = registryPackage) {
+  const next = {};
+  for (const id of ids) {
+    if (map[id] !== undefined) {
+      next[id] = map[id];
+      continue;
+    }
+    const [name, version] = splitId(id);
+    next[id] = infoOf(installedPackage(root, name, version) ?? (await fetchInfo(name, version))); // NOSONAR S9382: one request at a time, politely
+  }
+  return next;
+}
+
+// ── The file ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The rows of the notices for `ids`, from the licence map; a package the map lacks has no row (the test names it). */
+export function rowsOf(ids, map) {
+  const rows = ids.flatMap((id) => {
+    const info = map[id];
+    if (info === undefined) return [];
+    const [name, version] = splitId(id);
+    return [{ name, version, license: info.license, homepage: info.homepage }];
+  });
   return rows.toSorted((a, b) => byText(a.name, b.name) || byText(a.version, b.version));
 }
+
+/** The shipped ids with no entry in the map. */
+export const missingFrom = (ids, map) => ids.filter((id) => map[id] === undefined);
 
 const cell = (text) => text.replaceAll('|', String.raw`\|`).replaceAll('\n', ' ');
 
@@ -65,16 +220,18 @@ export function render(rows) {
   const lines = [
     '# Third-party notices',
     '',
-    'AIM is released under the MIT licence ([LICENSE](LICENSE)). The packages below are part of its production dependency tree and keep their own',
-    'licences; each package carries its licence text, and its home page is the place to find its source. This file is generated by',
-    '`node scripts/third-party.mjs` from `corepack pnpm licenses list --prod`, and `corepack pnpm test:scripts` fails when it is out of date.',
+    'AIM is released under the MIT licence ([LICENSE](LICENSE)). The packages below are what the production image ships, from the lockfile: the JavaScript',
+    'packages the worker and the web app depend on, and the native builds of them for Linux on x64 and arm64 (the platforms of the image). Each keeps its',
+    'own licence; each package carries its licence text, and its home page is the place to find its source. This file is generated by `node scripts/third-party.mjs`',
+    'from `pnpm-lock.yaml` and `scripts/third-party-licenses.json`, and `corepack pnpm test:scripts` fails when it is out of date or a shipped package has no licence entry.',
     '',
     '## Packages under a copyleft licence',
     '',
     ...(copyleft.length === 0 ? ['None.'] : [...TABLE_HEAD, ...copyleft.map(row)]),
     '',
     'The worker imports `@immich/sdk` (AGPL-3.0) to talk to Immich servers, so a published image would carry that package and this notice.',
-    '`eslint-plugin-sonarjs` (LGPL-3.0-only) is a development dependency of the lint step; it is not in the production tree and not in the image.',
+    '`sharp` links the libvips library, which its `@img/sharp-libvips-*` packages carry under the LGPL. `eslint-plugin-sonarjs` (LGPL-3.0-only) is a development',
+    'dependency of the lint step; it is not in the production tree and not in the image.',
     '',
     '## Production dependencies',
     '',
@@ -83,12 +240,11 @@ export function render(rows) {
     ...TABLE_HEAD,
     ...rows.map(row),
     '',
-    '## Left out of the list',
+    '## Not in the list',
     '',
-    '- Native builds that one platform installs and another does not (a `package.json` with an `os` or `cpu` field): the bindings of Next.js (`@next/swc-*`) and argon2 (`@node-rs/argon2-*`),',
-    '  `exiftool-vendored.exe` and `.pl`, and the builds of `sharp` with the libvips library it links (Apache-2.0, with LGPL-3.0-or-later for libvips). Their parent packages are in the list.',
-    '- The image also installs system programs: ffmpeg, libheif, Hugin, enfuse, enblend, gphoto2, exfatprogs, tini and Perl from Debian, and rclone, restic, dnglab and the Immich CLI',
-    '  (`@immich/cli`, from npm) at the versions its `Dockerfile` pins. Each keeps its own licence; none is listed here.',
+    '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences.',
+    '- The programs the image installs: ffmpeg, libheif, Hugin, enfuse, enblend, gphoto2, exfatprogs, tini and Perl from Debian, and rclone, restic, dnglab and the Immich CLI',
+    '  (`@immich/cli`, from npm) at the versions its `Dockerfile` pins. Each keeps its own licence.',
     '',
     '## Bundled assets',
     '',
@@ -99,28 +255,29 @@ export function render(rows) {
   return lines.join('\n');
 }
 
-/** Runs `corepack pnpm licenses list --prod --json` in `root` and parses the report. */
-export function pnpmReport(root) {
-  const { file, args } = resolveCommand(['corepack', 'pnpm', 'licenses', 'list', '--prod', '--json']);
-  const r = spawnSync(file, args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error(`pnpm licenses list failed (${r.status ?? r.error?.message}): ${(r.stderr ?? '').trim()}`);
-  return JSON.parse(r.stdout);
-}
+/** The ids of what the image ships, from the lockfile of the checkout at `root`. */
+export const shippedFrom = (root) => shippedIds(parseLockfile(readFileSync(path.join(root, LOCKFILE), 'utf8')));
 
-/** The notices for the checkout at `root`, as it stands. */
-export const generate = (root) => render(rowsOf(pnpmReport(root)));
+/** The notices for the checkout at `root`, as its lockfile and licence map stand. */
+export const generate = (root) => render(rowsOf(shippedFrom(root), readMap(root)));
 
 /** The notices file on disk at `root`, with line endings as git stores them. */
 export const current = (root) => readFileSync(path.join(root, NOTICES), 'utf8').replaceAll('\r\n', '\n');
 
 if (import.meta.main) {
   const root = path.resolve(import.meta.dirname, '..');
+  if (process.argv.includes('--refresh')) {
+    const ids = shippedFrom(root);
+    const map = await refreshMap(root, ids, existsSync(path.join(root, LICENSE_MAP)) ? readMap(root) : {});
+    writeFileSync(path.join(root, LICENSE_MAP), mapText(map));
+    console.log(`${LICENSE_MAP}: ${ids.length} packages`);
+  }
   const text = generate(root);
   if (process.argv.includes('--check')) {
     if (current(root) === text) {
       console.log(`${NOTICES} is current`);
     } else {
-      console.error(`${NOTICES} is out of date: run \`node scripts/third-party.mjs\` and commit it`);
+      console.error(`${NOTICES} is out of date: run \`node scripts/third-party.mjs --refresh\` and commit it`);
       process.exit(1);
     }
   } else {
