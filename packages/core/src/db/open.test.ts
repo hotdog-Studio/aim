@@ -199,31 +199,45 @@ function beforeBackfill(): { db: ReturnType<typeof openDb>; run: (sql: string) =
   return { db, run };
 }
 
-test('migration 0003 backfill leaves out a result with a NULL exporter, a file with a NULL size or mtime, a job with no card, and a result of another job (NULL cases)', () => {
+/** What each guard of the 0003 backfill's WHERE and join is for: one file that is whole in every way but the one named. */
+const BACKFILL_GUARDS: Array<[string, { exporter?: string | null; size?: number | null; mtime?: number | null; relpath?: string | null; jobVolume?: string | null; resultJob?: number; indexed?: boolean; status?: string }]> = [
+  ['a result with no exporter id', { exporter: null }],
+  ['a file with no size', { size: null }],
+  ['a file with no mtime', { mtime: null }],
+  ['a file with no relpath', { relpath: null }],
+  ['a job with no card', { jobVolume: null }],
+  ['a result recorded under another job than the file row’s', { resultJob: 2 }],
+  ['a file the index does not hold (Forget history)', { indexed: false }],
+  ['a failed result', { status: 'failed' }],
+];
+
+function backfilledRows(spoil: (typeof BACKFILL_GUARDS)[number][1]): unknown[] {
   const { db, run } = beforeBackfill();
   try {
-    run("insert into jobs (id, volume_id, status) values (1, 'v', 'success'), (2, null, 'success'), (3, 'v', 'success')");
-    run(`insert into job_files (id, job_id, relpath, size, mtime, status) values
-      (1, 1, 'DCIM/OK.JPG', 10, 100, 'imported'), (2, 1, 'DCIM/NOSIZE.JPG', null, 200, 'imported'),
-      (3, 1, 'DCIM/NOMTIME.JPG', 30, null, 'imported'), (4, 2, 'DCIM/NOCARD.JPG', 40, 400, 'imported'),
-      (5, 3, 'DCIM/OTHER.JPG', 50, 500, 'imported')`);
-    // Every file but the last two is on the index where its columns allow; the last result names a file row of job 3 under job 1.
-    run(`insert into export_results (job_id, file_rowid, exporter_id, status) values
-      (1, 1, 'nas', 'done'), (1, 1, null, 'done'), (1, 2, 'nas', 'done'), (1, 3, 'nas', 'done'), (2, 4, 'nas', 'done'), (1, 5, 'nas', 'done')`);
-    run(`insert into imported_files (volume_id, relpath, size, mtime, job_id, imported_at) values
-      ('v', 'DCIM/OK.JPG', 10, 100, 1, '2026-10-01T10:00:00.000Z'), ('v', 'DCIM/OTHER.JPG', 50, 500, 3, '2026-10-01T10:00:03.000Z')`);
-
+    const q = (v: string | number | null): string => (v === null ? 'null' : typeof v === 'number' ? String(v) : `'${v}'`);
+    const pick = <T>(key: keyof typeof spoil, whole: T): T | null => (key in spoil ? (spoil[key] as T | null) : whole);
+    run("insert into jobs (id, volume_id, status) values (1, " + q(pick('jobVolume', 'v')) + ", 'success'), (2, 'v', 'success')");
+    run(`insert into job_files (id, job_id, relpath, size, mtime, status) values (1, 1, ${q(pick('relpath', 'DCIM/A.JPG'))}, ${q(pick('size', 10))}, ${q(pick('mtime', 100))}, 'imported')`);
+    run(`insert into export_results (job_id, file_rowid, exporter_id, status) values (${q(spoil.resultJob ?? 1)}, 1, ${q(pick('exporter', 'nas'))}, ${q(spoil.status ?? 'done')})`);
+    if (spoil.indexed !== false) {
+      run("insert into imported_files (volume_id, relpath, size, mtime, job_id, imported_at) values ('v', 'DCIM/A.JPG', 10, 100, 1, '2026-10-01T10:00:00.000Z')");
+    }
     migrateDb(db);
-
-    expect(db.sqlite.prepare('select relpath, exporter_id, job_id from imported_file_exporters').all()).toEqual([
-      { relpath: 'DCIM/OK.JPG', exporter_id: 'nas', job_id: 1 },
-    ]);
+    return db.sqlite.prepare('select relpath, exporter_id, job_id from imported_file_exporters').all();
   } finally {
     db.sqlite.close();
   }
+}
+
+test('migration 0003 backfill records a file that is whole in every way (the control of the guard cases)', () => {
+  expect(backfilledRows({})).toEqual([{ relpath: 'DCIM/A.JPG', exporter_id: 'nas', job_id: 1 }]);
 });
 
-test('migration 0003 backfill counts a file a failed result of the same exporter and job undoes, and keeps one row per key across two jobs (multi-row, two-job cases)', () => {
+test.each(BACKFILL_GUARDS)('migration 0003 backfill leaves out %s, however whole the rest of the file is', (_guard, spoil) => {
+  expect(backfilledRows(spoil)).toEqual([]);
+});
+
+test('migration 0003 backfill leaves out a file that one result of its exporter and job did and another failed, and keeps one row per key across two jobs (multi-row, two-job cases)', () => {
   const { db, run } = beforeBackfill();
   try {
     run("insert into jobs (id, volume_id, status) values (4, 'v', 'partial'), (6, 'v', 'success')");
@@ -239,15 +253,18 @@ test('migration 0003 backfill counts a file a failed result of the same exporter
 
     migrateDb(db);
 
-    const rows = db.sqlite.prepare('select relpath, size, exporter_id, job_id from imported_file_exporters order by relpath, size, exporter_id').all();
-    // B.JPG: one result done and one failed for the same exporter and job, so it is not recorded. A.JPG under 'nas' was
-    // landed by both jobs: one row stands (the older job's, as the grouping reads the results by job), with 'backup' beside it.
-    expect(rows).toEqual([
-      { relpath: 'DCIM/A.JPG', size: 10, exporter_id: 'backup', job_id: 4 },
-      { relpath: 'DCIM/A.JPG', size: 10, exporter_id: 'nas', job_id: 4 },
-      { relpath: 'DCIM/C.JPG', size: 30, exporter_id: 'nas', job_id: 4 },
-      { relpath: 'DCIM/C.JPG', size: 31, exporter_id: 'nas', job_id: 6 },
+    const rows = db.sqlite.prepare('select relpath, size, exporter_id, job_id from imported_file_exporters order by relpath, size, exporter_id').all() as Array<{ relpath: string; size: number; exporter_id: string; job_id: number }>;
+    // B.JPG: one result done and one failed for the same exporter and job, so it is not recorded. A.JPG under 'nas' was landed by both jobs:
+    // the migration guarantees ONE row for the key and one of the two jobs on it (which one is the grouping's tie-break, not pinned), with
+    // 'backup' beside it from job 4; C.JPG changed between the jobs, so each version has its own row.
+    expect(rows.map((r) => ({ relpath: r.relpath, size: r.size, exporter_id: r.exporter_id }))).toEqual([
+      { relpath: 'DCIM/A.JPG', size: 10, exporter_id: 'backup' },
+      { relpath: 'DCIM/A.JPG', size: 10, exporter_id: 'nas' },
+      { relpath: 'DCIM/C.JPG', size: 30, exporter_id: 'nas' },
+      { relpath: 'DCIM/C.JPG', size: 31, exporter_id: 'nas' },
     ]);
+    expect([4, 6]).toContain(rows[1]!.job_id);
+    expect([rows[0]!.job_id, rows[2]!.job_id, rows[3]!.job_id]).toEqual([4, 4, 6]);
   } finally {
     db.sqlite.close();
   }

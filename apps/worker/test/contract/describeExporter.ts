@@ -43,6 +43,12 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
     let exporter: Exporter;
     /** The bound each case below actually runs under, by its name: what vitest gave the case, not what this file passed. */
     const boundOf = new Map<string, number>();
+    /** The cases registered below, by title: what the meta-test must have seen run. */
+    const registered: string[] = [];
+    const contractIt = (title: string, fn: () => Promise<void>, timeout?: number): void => {
+      registered.push(title);
+      it(title, fn, timeout);
+    };
 
     beforeEach(async ({ task }) => {
       boundOf.set(task.name, task.timeout);
@@ -54,13 +60,13 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
       await fixture.teardown();
     }, bound);
 
-    it('has a stable validate()', async () => {
+    contractIt('has a stable validate()', async () => {
       const first = await exporter.validate(fixture.ctx);
       const second = await exporter.validate(fixture.ctx);
       expect(second).toEqual(first);
     }, bound);
 
-    it('yields exactly one result per file, with a location unless failed', async () => {
+    contractIt('yields exactly one result per file, with a location unless failed', async () => {
       const results = await collect(exporter, fixture);
       expect(results).toHaveLength(fixture.files.length);
       const byPath = (a: string, b: string): number => a.localeCompare(b);
@@ -71,7 +77,7 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
       }
     }, bound);
 
-    it('reports a per-file error as failed without throwing', async () => {
+    contractIt('reports a per-file error as failed without throwing', async () => {
       const { breakFile, files } = fixture;
       if (breakFile === undefined) return;
       const broken = files[1];
@@ -88,12 +94,12 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
       }
     }, bound);
 
-    it('reports progress at least once', async () => {
+    contractIt('reports progress at least once', async () => {
       await collect(exporter, fixture);
       expect(fixture.ctx.progressCalls.length).toBeGreaterThan(0);
     }, bound);
 
-    it('stops without yielding the remaining files once cancelled', async () => {
+    contractIt('stops without yielding the remaining files once cancelled', async () => {
       const results: FileResult[] = [];
       for await (const r of exporter.export(fixture.files, fixture.ctx)) {
         results.push(r);
@@ -102,7 +108,7 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
       expect(results).toHaveLength(1);
     }, bound);
 
-    it('skips every file on a second export of the same files', async () => {
+    contractIt('skips every file on a second export of the same files', async () => {
       await collect(exporter, fixture);
       const again = await collect(exporter, fixture);
       expect(again).toHaveLength(fixture.files.length);
@@ -116,7 +122,8 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
     if (bound !== undefined) {
       it('ran every case above under the declared child-process bound', ({ task }) => {
         const others = [...boundOf].filter(([name]) => name !== task.name);
-        expect(others).toHaveLength(6);
+        expect(others.map(([name]) => name)).toEqual(registered);
+        expect(registered.length).toBeGreaterThan(0);
         expect(others.filter(([, timeout]) => timeout !== bound)).toEqual([]);
       }, bound);
     }

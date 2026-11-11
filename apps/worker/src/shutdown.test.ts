@@ -195,7 +195,7 @@ describe('stop() with a job that outlives the grace', () => {
     const lateEndWritten = (): boolean => worker.db.select().from(jobs).where(eq(jobs.id, lateJob)).get()?.files_done === 1;
     worker.plugins.register(
       notifierType('slow', async () => {
-        while (!lateEndWritten()) await delay(10);
+        while (!lateEndWritten()) await delay(10); // NOSONAR S9382: waits for one write the run makes after the release, polling the row
       }),
     );
     await until(worker, () => worker.devices.list().some((d) => d.id === 'fake-card' && d.state === 'waiting'));
@@ -226,11 +226,12 @@ describe('stop() with a job that outlives the grace', () => {
     });
     const dispatch = vi.spyOn(worker.notify, 'dispatch');
 
-    const started = Date.now();
     await worker.stop(500);
     // Stopped already: a second stop would only wait for nothing.
     workers = workers.filter((w) => w !== worker);
-    expect(Date.now() - started).toBeLessThan(5000);
+    // The stop did not wait for the deaf run: only failRunning's frame releases it, and that frame is in already (a stop that waited would never
+    // return, and the case's own bound ends it). No wall-clock figure: it would only measure the box.
+    expect(terminal.map((v) => v.status)).toEqual(['failed']);
     const rowAtStop = readJob(configDir, jobId);
     // The run, released, has ended too: the queue holds nothing.
     await worker.queue.drain();
