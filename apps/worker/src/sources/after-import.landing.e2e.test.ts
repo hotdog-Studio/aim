@@ -357,6 +357,73 @@ describe('the step takes only what landed at every destination that keeps bytes 
     expect(stepLine(job.id)).toContain('1 kept (not at every destination)');
   });
 
+  it('D51: under move, a sidecar no destination copies moves with its clip into the done folder; nothing is left alone', { timeout: 40_000 }, async () => {
+    // A second destination that records the job, so the Folder is not the file's only destination: it copies (no link fast path) and the step moves the clip.
+    configure([folder('nas', nas), instance('witness', 'witness', 1)]);
+    const { job } = await imported('unowed-move', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    }, { after_import: 'move' });
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('unowed-move')).toEqual([]);
+    expect((await tree(dropDir)).filter((f) => f.startsWith('.aim-done/unowed-move/'))).toEqual(['.aim-done/unowed-move/REC001.MP4', '.aim-done/unowed-move/REC001.xmp']);
+    expect(await tree(nas)).not.toContain('2026/2026-10-23/REC001.xmp');
+  });
+
+  it('D51: under delete, the same sidecar stays: AIM never deletes bytes it did not copy', { timeout: 40_000 }, async () => {
+    configure([folder('nas', nas)]);
+    const { job } = await imported('unowed-delete', async (dir) => {
+      await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+    });
+    expect(job).toMatchObject({ status: 'success', files_done: 1 });
+    expect(await left('unowed-delete')).toEqual(['unowed-delete/REC001.xmp']);
+  });
+
+  describe('a Retry’s step treats a clip and its sidecars in the drop folder as one group (R883)', () => {
+    /** A card with a clip and its `.xmp`, whose first job is `partial` (the flaky destination refuses it): both stay for a Retry. */
+    async function firstJob(name: string): Promise<{ id: string; job: JobRow }> {
+      configure([folder('nas', nas, { sidecars: true }), instance('shaky', 'flaky', 1)]);
+      down = true;
+      try {
+        const done = await imported(name, async (dir) => {
+          await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
+        });
+        expect(done.job.status).toBe('partial');
+        expect(await left(name)).toEqual([`${name}/REC001.MP4`, `${name}/REC001.xmp`]);
+        return done;
+      } finally {
+        down = false;
+      }
+    }
+
+    it('takes the clip and the sidecar the first job placed (verified at its destination) together', { timeout: 60_000 }, async () => {
+      const { id, job } = await firstJob('group-ok');
+      expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      expect(await left('group-ok')).toEqual([]);
+    });
+
+    it('keeps both when the sidecar’s record cannot be re-checked (an old row with no location)', { timeout: 60_000 }, async () => {
+      const { id, job } = await firstJob('group-old');
+      worker.db.update(sidecarCopies).set({ location: null }).where(eq(sidecarCopies.volume_id, id)).run();
+      expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(id, 2);
+      expect(retried).toMatchObject({ status: 'success' });
+      expect(await left('group-old')).toEqual(['group-old/REC001.MP4', 'group-old/REC001.xmp']);
+      expect(stepLine(retried.id)).toContain('2 kept (not at every destination)');
+    });
+
+    it('keeps both when the sidecar’s destination was replaced since', { timeout: 60_000 }, async () => {
+      const { id, job } = await firstJob('group-replaced');
+      const record = worker.db.select().from(sidecarCopies).where(eq(sidecarCopies.volume_id, id)).all()[0]!;
+      await writeFile(record.location!, '<x:other/>');
+      expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
+      const retried = await worker.finishedJob(id, 2);
+      expect(await left('group-replaced')).toEqual(['group-replaced/REC001.MP4', 'group-replaced/REC001.xmp']);
+      expect(stepLine(retried.id)).toContain('kept');
+    });
+  });
+
   it('C1-01: a default Folder takes the RAW and leaves its voice memo and edits; with sidecars on all three go', { timeout: 60_000 }, async () => {
     const photoCard = (name: string) => async (dir: string): Promise<void> => {
       await rm(path.join(dir, 'REC001.MP4'));

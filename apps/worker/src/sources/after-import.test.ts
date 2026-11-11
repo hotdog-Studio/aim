@@ -1,7 +1,7 @@
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable } from './after-import.ts';
+import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable, sidecarsOfClips } from './after-import.ts';
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
 
 const MTIME = Date.parse('2026-10-23T14:30:00Z');
@@ -147,6 +147,38 @@ describe('entriesToHandle: a clip goes only together with its owed sidecars (D48
   it('does not let a sidecar of another stem hold a clip back', () => {
     const rows = [row('DCIM/A.CR3', 'imported'), sidecar('DCIM/B.xmp', false, true)];
     expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+  });
+});
+
+describe('entriesToHandle: a sidecar no destination copies moves with its clip and stays on delete (D51, R883)', () => {
+  const unowed = (relpath: string): AfterImportRow => ({ ...row(relpath, 'ignored', 'sidecar', false), owed: false });
+
+  it('moves the un-owed sidecar with a clip that goes: nothing is left alone', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), unowed('DCIM/A.xmp')];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+    expect(keptRows(rows, 'move')).toBe(0);
+  });
+
+  it('leaves it under delete: AIM never deletes bytes it did not copy', () => {
+    const rows = [row('DCIM/A.CR3', 'imported'), unowed('DCIM/A.xmp')];
+    expect(entriesToHandle(rows, 'delete').map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+    expect(entriesToHandle(rows).map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
+    expect(keptRows(rows, 'delete')).toBe(1);
+  });
+
+  it('moves it only with a clip that goes', () => {
+    const rows = [row('DCIM/A.CR3', 'failed', 'read_error'), unowed('DCIM/A.xmp'), row('DCIM/B.CR3', 'imported', null, false), unowed('DCIM/B.xmp')];
+    expect(entriesToHandle(rows, 'move')).toEqual([]);
+  });
+
+  it('moves it with a clip imported before too: the sidecar was never offered to a destination, so there is nothing to prove', () => {
+    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported'), unowed('DCIM/A.xmp')];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3', 'DCIM/A.xmp']);
+  });
+
+  it('does not make an owed sidecar of a clip imported before hold the clip back, and does not take it', () => {
+    const rows = [row('DCIM/A.CR3', 'skipped', 'already_imported'), { ...row('DCIM/A.xmp', 'ignored', 'sidecar', false), owed: true }];
+    expect(entriesToHandle(rows, 'move').map((e) => e.relpath)).toEqual(['DCIM/A.CR3']);
   });
 });
 
@@ -391,5 +423,26 @@ describe('dropFolderWritable', () => {
     await chmod(ro, 0o555);
     expect(await dropFolderWritable(ro)).toBe(false);
     await chmod(ro, 0o755);
+  });
+});
+
+describe('sidecarsOfClips: the group of a clip in the folder (R883)', () => {
+  it('finds the files the pairing table ties to the clips, with their size and time now, and nothing else', async () => {
+    await put('phone/DCIM/A.CR3');
+    await put('phone/DCIM/A.xmp', '<x/>');
+    await put('phone/DCIM/B.xmp', '<y/>');
+    await put('phone/DCIM/A.txt');
+    await put('phone/DCIM/.hidden/A.xmp');
+    const found = await sidecarsOfClips(path.join(drop, 'phone'), true, ['DCIM/A.CR3']);
+    expect(found).toEqual([{ relpath: 'DCIM/A.xmp', size: 4, mtime: MTIME }]);
+  });
+
+  it('lists the top level only for the root card, and none for a folder that is not there or no clip', async () => {
+    await put('top.CR3');
+    await put('top.xmp');
+    await put('inner/top.xmp');
+    expect((await sidecarsOfClips(drop, false, ['top.CR3'])).map((e) => e.relpath)).toEqual(['top.xmp']);
+    expect(await sidecarsOfClips(path.join(drop, 'missing'), true, ['top.CR3'])).toEqual([]);
+    expect(await sidecarsOfClips(drop, false, [])).toEqual([]);
   });
 });

@@ -7,8 +7,8 @@ import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
-import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, keptRows, runAfterImport } from './after-import.ts';
-import type { AfterImportHook, AfterImportOutcome, AfterImportRow } from './after-import.ts';
+import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, keptRows, runAfterImport, sidecarsOfClips } from './after-import.ts';
+import type { AfterImportEntry, AfterImportHook, AfterImportOutcome, AfterImportRow } from './after-import.ts';
 import { DirSession } from './dir-session.ts';
 import type { ManagerHooks } from './hooks.ts';
 import { compareCodeUnits, errorText, walkDir } from './walk.ts';
@@ -373,6 +373,12 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    * job imports the newcomer; with no `jobRevision` (R312) nothing may be stored. A card folder removed
    * leaves the dashboard at the next poll. Never rejects.
    */
+  async groupSidecars(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]> {
+    const root = info.id === DROP_ROOT_VOLUME_ID;
+    // The root card is the files at the top of the drop folder only; a card is its folder, all the way down.
+    return sidecarsOfClips(root ? this.deps.dir : path.join(this.deps.dir, info.id.slice(DROP_VOLUME_PREFIX.length)), !root, clips);
+  }
+
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
     // A walk that began before the step must not store its result either way; `walkedAfter` bumps again when it refreshes the record, but a card
@@ -383,8 +389,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
       doneDir: this.deps.doneDir ?? DEFAULT_DONE_DIR,
       card: root ? '' : info.id.slice(DROP_VOLUME_PREFIX.length),
       policy,
-      entries: entriesToHandle(rows),
-      kept: keptRows(rows),
+      entries: entriesToHandle(rows, policy),
+      kept: keptRows(rows, policy),
       // A card that keeps receiving files keeps its folder, as the camera's FTP login points into it.
       removeCardFolder: !root && this.deps.continuousMs === undefined,
     });

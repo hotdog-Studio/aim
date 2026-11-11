@@ -305,14 +305,16 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect((await tree(path.join(worker.configDir, 'nas'))).some((file) => file.endsWith('.xmp'))).toBe(true);
   });
 
-  it('leaves the sidecar of a re-copied clip when no destination copied it: the Folder exporter’s sidecars option is off (C1-01)', { timeout: 40_000 }, async () => {
+  it('handles the sidecar of a re-copied clip by the policy when no destination copied it: the Folder exporter’s sidecars option is off (C1-01, D51)', { timeout: 40_000 }, async () => {
     const id = await importedThenSwitched('recopied-off', 13);
     const card = path.join(dropDir, 'recopied-off');
     await appendFile(path.join(card, 'REC001.MP4'), Buffer.alloc(5, 0x44));
     await rescanAndSettle();
     const job = await worker.finishedJob(id, 2);
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
-    expect((await tree(dropDir)).filter((f) => f.startsWith('recopied-off/'))).toEqual(['recopied-off/REC001.xmp']);
+    const xmps = (await tree(dropDir)).filter((f) => f.endsWith('.xmp') && f.includes('recopied-off/'));
+    // Under move the sidecar nobody copied goes into the done folder with its clip and nothing is left alone; under delete AIM never deletes bytes it did not copy (D51).
+    expect(xmps).toEqual([policy === 'move' ? '.aim-done/recopied-off/REC001.xmp' : 'recopied-off/REC001.xmp']);
   });
 
   it('takes a renamed copy whose bytes the scan proved equal to an imported file that landed, and leaves the sidecar nobody copied (RX-11, D2, R720)', { timeout: 40_000 }, async () => {

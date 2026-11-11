@@ -387,6 +387,8 @@ export class RcloneExport {
    * the clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
    * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there (a
    * retry), so only its essential files are wanted. `placed` collects the relpaths this run copied to the remote (`FileResult.sidecars`, D1, R745).
+   * It reports no `sidecarAt` location: rclone never overwrites a file (R862, a name taken takes `_n`), so a later job cannot replace a placed sidecar, and the
+   * record the importer writes carries the remote's identity only (D49, R870), which the step compares with the instance's now.
    */
   private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean, placed: string[]): Promise<string | undefined> {
     const wanted = (file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (this.cfg.sidecars && !again));

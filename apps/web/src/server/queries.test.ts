@@ -576,6 +576,19 @@ describe('listJobFiles', () => {
     expect(listJobFiles(db, 2, fq({ per_page: 2, page: 5 }))).toMatchObject({ items: [], total: 3 });
   });
 
+  it('never carries the destination a result recorded: a restic repository or an Immich address may hold credentials (R884)', () => {
+    db.sqlite.prepare("UPDATE export_results SET destination = 'https://user:secret@immich.lan' WHERE job_id = 2").run();
+    const everywhere = [
+      listJobFiles(db, 2, fq()).items,
+      allJobFiles(db, 2, fq()),
+      [getJobFile(db, 2, 12)!],
+    ].flat();
+    const results = everywhere.flatMap((f) => f.results);
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.filter((r) => 'destination' in r)).toEqual([]);
+    expect(JSON.stringify(everywhere)).not.toContain('secret');
+  });
+
   it('reads the export results of the page’s own files only', () => {
     const prepare = vi.spyOn(db.sqlite, 'prepare');
     const r = listJobFiles(db, 2, fq({ per_page: 1 }));
@@ -938,7 +951,7 @@ describe('jobFilesCsv', () => {
       id: 1, job_id: 1, relpath: null, size: 5, mtime: null, taken_at: null, camera: null, thumb: 0, checksum: null,
       status: 'imported', reason: null, previous_job_id: null, error: null, support: null, merged_head: null, results: [], ...o,
     });
-    const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null, variant: null, destination: null };
+    const result = { job_id: 1, file_rowid: 1, exporter_id: 'nas', status: 'done', verified: 1, error: null, variant: null };
     const csv = jobFilesCsv(
       [
         file({ relpath: '=HYPERLINK("http://x")', camera: '+cmd' }),

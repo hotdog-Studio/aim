@@ -57,8 +57,14 @@ export interface JobDetail extends Omit<JobListItem, 'exporter_summary'> {
   snapshot: Record<string, unknown> | null;
 }
 
+/**
+ * An export result as the web shows it. `destination` is left out on purpose (R884): the worker records where a result landed (a restic
+ * repository, an Immich address) to compare it later, and that may hold credentials, so it is never in a payload, an event or the UI.
+ */
+export type ExportResultView = Omit<ExportResultRow, 'destination'>;
+
 export interface JobFileItem extends JobFileRow {
-  results: ExportResultRow[];
+  results: ExportResultView[];
 }
 
 /** The files filters the list, the tree and the csv share; paging and format are the list's own. */
@@ -458,12 +464,12 @@ const RESULTS_CHUNK = 500;
 
 /** Each file with its export results, read for these files only (a page, not the whole job). */
 function attachResults(db: Db, jobId: number, files: JobFileRow[]): JobFileItem[] {
-  const byFile = new Map<number, ExportResultRow[]>();
+  const byFile = new Map<number, ExportResultView[]>();
   for (let start = 0; start < files.length; start += RESULTS_CHUNK) {
     const ids = files.slice(start, start + RESULTS_CHUNK).map((f) => f.id);
     const results = db.sqlite
-      .prepare(`SELECT * FROM export_results WHERE job_id = ? AND file_rowid IN (${placeholders(ids)}) ORDER BY rowid`)
-      .all(jobId, ...ids) as ExportResultRow[];
+      .prepare(`SELECT job_id, file_rowid, exporter_id, status, location, verified, error, variant FROM export_results WHERE job_id = ? AND file_rowid IN (${placeholders(ids)}) ORDER BY rowid`)
+      .all(jobId, ...ids) as ExportResultView[];
     for (const r of results) {
       if (r.file_rowid === null) continue; // never: IN matches no NULL; this narrows the type
       const list = byFile.get(r.file_rowid) ?? [];
@@ -627,7 +633,7 @@ interface CsvLine {
  * (`proxy:`, R143), so it lands on its variant's line too, never on the original's. Results of
  * exporters without columns are left out.
  */
-function csvLines(results: readonly ExportResultRow[], exporters: readonly CsvExporter[]): CsvLine[] {
+function csvLines(results: readonly ExportResultView[], exporters: readonly CsvExporter[]): CsvLine[] {
   const typeOf = new Map(exporters.map((e) => [e.id, e.type]));
   const lines: CsvLine[] = [{ variant: '', results: new Map() }];
   for (const r of results) {

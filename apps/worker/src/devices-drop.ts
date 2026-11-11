@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { jobFiles, volumes } from '@aim/core/db';
-import type { Db, VolumeRow } from '@aim/core/db';
+import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { parseRevision, revisionOf } from '@aim/core/drop';
 import type { DropStateInput } from '@aim/core/drop';
 import type { DeviceState, JobStatus } from '@aim/core/events';
@@ -18,7 +18,7 @@ import { parseDropState } from './drop-state.ts';
 import type { LogLevel } from './bus.ts';
 import { messageOf } from './errors.ts';
 import { USER_CANCEL } from './jobs.ts';
-import { hasAfterImport } from './sources/after-import.ts';
+import { hasAfterImport, listsGroups } from './sources/after-import.ts';
 import type { AfterImportOutcome } from './sources/after-import.ts';
 import { isoAt } from './timing.ts';
 import { volumeRow } from './volume-rows.ts';
@@ -412,7 +412,8 @@ export class DropFolders {
     const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;
     try {
-      const jobRows = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      const listed = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      const jobRows = [...listed, ...(await this.groupRows(device, source, listed, jobId))];
       // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
       // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).
       // Each location it looks at is claimed for the job before it is read, so a job running now that renders the same path takes `_n` instead of
@@ -437,6 +438,20 @@ export class DropFolders {
       this.host.log(jobId, 'warn', `After import failed: ${messageOf(e)}; the files stay`);
       return undefined;
     }
+  }
+
+  /**
+   * The sidecars of the job's imported clips that are in the folder but have no row in the job (a Retry lists none; one may have arrived since),
+   * as `ignored` / `sidecar` rows of the job, so the step judges a clip and its sidecars as one group (D48, R883). The rows are not stored.
+   */
+  private async groupRows(device: Device, source: Source, listed: readonly JobFileRow[], jobId: number): Promise<JobFileRow[]> {
+    if (!listsGroups(source)) return [];
+    const clips = listed.flatMap((r) => (r.status === 'imported' && r.relpath !== null ? [r.relpath] : []));
+    const known = new Set(listed.map((r) => r.relpath));
+    const found = await source.groupSidecars(device.info, clips);
+    return found
+      .filter((f) => !known.has(f.relpath))
+      .map((f) => ({ id: -1, job_id: jobId, relpath: f.relpath, size: f.size, mtime: f.mtime, taken_at: null, camera: null, thumb: 0, checksum: null, status: 'ignored', reason: 'sidecar', previous_job_id: null, error: null, support: null, merged_head: null }));
   }
 
   /** The folder as the step left it is the revision acted on, and the one its latest job (a retry of it too) stands for. */
