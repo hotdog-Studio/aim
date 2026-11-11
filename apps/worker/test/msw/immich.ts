@@ -34,6 +34,12 @@ export interface ImmichState {
   uploads: ImmichUpload[];
   /** `PUT /api/albums/:id/assets` bodies, in arrival order. */
   albumAdds: Array<{ albumId: string; ids: string[] }>;
+  /** The name of every `POST /api/albums`, in arrival order: Immich allows two albums of one name, the `albums` map does not. */
+  albumCreates: string[];
+  /** `GET /api/server/version` requests so far. */
+  versionCalls: number;
+  /** How long `GET /api/albums` takes to answer, so two jobs' album steps can overlap. */
+  albumListDelayMs?: number;
   /** Requests a well-behaved client never makes (any DELETE). */
   violations: string[];
 }
@@ -49,6 +55,8 @@ export function immichState(overrides: Partial<ImmichState> = {}): ImmichState {
     inFlight: { now: 0, max: 0 },
     uploads: [],
     albumAdds: [],
+    albumCreates: [],
+    versionCalls: 0,
     violations: [],
     ...overrides,
   };
@@ -166,13 +174,18 @@ export function immichHandlers(state: ImmichState): RequestHandler[] {
         state.inFlight.now--;
       }
     }),
-    http.get('*/api/albums', ({ request }) => {
-      return denied(state, request) ?? HttpResponse.json([...state.albums].map(([name, album]) => albumDto(name, album)));
+    http.get('*/api/albums', async ({ request }) => {
+      const refused = denied(state, request);
+      if (refused !== undefined) return refused;
+      const listed = [...state.albums].map(([name, album]) => albumDto(name, album));
+      if (state.albumListDelayMs !== undefined) await delay(state.albumListDelayMs); // the list is the answer as of the request
+      return HttpResponse.json(listed);
     }),
     http.post<never, { albumName: string; assetIds?: string[] }>('*/api/albums', async ({ request }) => {
       const refused = denied(state, request);
       if (refused !== undefined) return refused;
       const { albumName, assetIds = [] } = await request.json();
+      state.albumCreates.push(albumName);
       const album = { id: randomUUID(), assetIds: [...assetIds] };
       state.albums.set(albumName, album);
       return HttpResponse.json(albumDto(albumName, album), { status: 201 });
@@ -180,7 +193,10 @@ export function immichHandlers(state: ImmichState): RequestHandler[] {
     http.put<{ id: string }, { ids: string[] }>('*/api/albums/:id/assets', async ({ request, params }) => {
       return denied(state, request) ?? addToAlbum(state, params.id, (await request.json()).ids);
     }),
-    http.get('*/api/server/version', () => HttpResponse.json(serverVersion(state))),
+    http.get('*/api/server/version', () => {
+      state.versionCalls++;
+      return HttpResponse.json(serverVersion(state));
+    }),
     http.get('*/api/users/me', ({ request }) => {
       return denied(state, request) ?? HttpResponse.json({ id: randomUUID(), name: 'tom', email: 'tom@example.com' });
     }),

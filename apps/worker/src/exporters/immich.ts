@@ -350,6 +350,30 @@ interface CallFailure {
 
 type Checked = { skipped: FileResult[]; uploads: Hashed[] } | CallFailure;
 
+/** What a job on a server of another major is told (D19): the CLI exporter carries its own, matching, client. */
+export const majorMismatch = (server: number): string =>
+  `Immich server major ${server} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`;
+
+/** The tail of each server's album step, keyed by server and key: two jobs' list-then-create steps run one after the other (C3-06). */
+const albumSteps = new Map<string, Promise<unknown>>();
+const noop = (): undefined => undefined;
+
+/**
+ * Runs `step` after every album step already queued for `key`. Immich allows two albums of one name, so two concurrent jobs that
+ * each listed the albums, found none and created it would split a shoot over two; one after the other, the second job's list holds
+ * the first's album. The map keeps only the tail.
+ */
+async function inAlbumQueue<T>(key: string, step: () => Promise<T>): Promise<T> {
+  const run = (albumSteps.get(key) ?? Promise.resolve()).then(step);
+  const tail = run.then(noop, noop); // the caller sees a failure of its own step; the next in line only waits for it to end
+  albumSteps.set(key, tail);
+  try {
+    return await run;
+  } finally {
+    if (albumSteps.get(key) === tail) albumSteps.delete(key);
+  }
+}
+
 const callFailure = (err: unknown): CallFailure => ({ error: describeError(err), refused: isUnauthorized(err) });
 const failure = (file: MediaFile, error: string): FileResult => ({ file, status: 'failed', error });
 const CANCELLED = 'Cancelled';
@@ -380,14 +404,33 @@ class ImmichExport {
     this.opts = { ...this.albumOpts, signal: this.abort.signal };
   }
 
-  /** Every file's result, `CHECK_BATCH` files at a time. A refused key fails every file left. */
+  /**
+   * Every file's result, `CHECK_BATCH` files at a time. A server of another major (D19) or one that cannot answer the version call
+   * fails every file, before any is read; a refused key fails every file left.
+   */
   async *results(files: MediaFile[]): AsyncGenerator<FileResult> {
+    const unfit = await this.versionProblem();
+    if (unfit !== undefined) {
+      yield* files.map((file) => failure(file, unfit));
+      return;
+    }
     for (let at = 0; at < files.length && !this.stopped(); at += CHECK_BATCH) {
       const refused = yield* this.batch(files.slice(at, at + CHECK_BATCH));
       if (refused) {
         yield* files.slice(at + CHECK_BATCH).map((file) => failure(file, INVALID_KEY));
         return;
       }
+    }
+  }
+
+  /** Why this job cannot use the server: its major is not the SDK's, or the version call failed; undefined when it fits. Asked once per job (D19). */
+  private async versionProblem(): Promise<string | undefined> {
+    if (this.stopped()) return undefined;
+    try {
+      const { major } = await getServerVersion(this.opts);
+      return major === IMMICH_SDK_MAJOR ? undefined : majorMismatch(major);
+    } catch (err) {
+      return describeError(err);
     }
   }
 
@@ -560,22 +603,44 @@ class ImmichExport {
     this.albums.set(name, ids);
   }
 
-  /** Albums are listed once per call; a missing one is created. Failures are logged and never fail a file. */
+  /**
+   * Albums are listed once per call and a missing one is created, one job at a time per server (C3-06); then the files are added.
+   * Failures are logged and never fail a file.
+   */
   private async fillAlbums(): Promise<void> {
     if (this.albums.size === 0) return;
+    const key = `${this.albumOpts.baseUrl}
+${this.cfg.api_key}`;
+    const ids = await inAlbumQueue(key, () => this.albumIds());
+    if (ids === undefined) return;
+    for (const [name, assets] of this.albums) {
+      const id = ids.get(name);
+      if (id !== undefined) await this.addToAlbum(name, id, [...assets]); // NOSONAR S9382: the adds go one at a time, as the log lines are read in order
+    }
+  }
+
+  /** Album name → id for every album this call needs that exists or could be created; undefined when the albums cannot be listed. */
+  private async albumIds(): Promise<Map<string, string> | undefined> {
     let existing: Map<string, string>;
     try {
       existing = new Map((await getAllAlbums({}, this.albumOpts)).map((a) => [a.albumName, a.id]));
     } catch (err) {
       this.ctx.log('warn', `Immich albums could not be listed, so no file was added to one: ${describeError(err)}`);
-      return;
+      return undefined;
     }
-    for (const [name, ids] of this.albums) await this.fillAlbum(name, [...ids], existing.get(name));
+    for (const name of this.albums.keys()) {
+      if (existing.has(name)) continue;
+      try {
+        existing.set(name, (await createAlbum({ createAlbumDto: { albumName: name } }, this.albumOpts)).id); // NOSONAR S9382: one create at a time, inside the server's queue
+      } catch (err) {
+        this.ctx.log('warn', `Immich album "${name}" not updated: ${describeError(err)}`);
+      }
+    }
+    return existing;
   }
 
-  private async fillAlbum(name: string, ids: string[], existingId: string | undefined): Promise<void> {
+  private async addToAlbum(name: string, id: string, ids: string[]): Promise<void> {
     try {
-      const id = existingId ?? (await createAlbum({ createAlbumDto: { albumName: name } }, this.albumOpts)).id;
       await addAssetsToAlbum({ id, bulkIdsDto: { ids } }, this.albumOpts);
     } catch (err) {
       this.ctx.log('warn', `Immich album "${name}" not updated: ${describeError(err)}`);

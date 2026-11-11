@@ -594,6 +594,98 @@ describe('export', () => {
   });
 });
 
+describe('the server version at job start (D19, G-001)', () => {
+  const OTHER = IMMICH_SDK_MAJOR + 1;
+  const MESSAGE = `Immich server major ${OTHER} differs from AIM's SDK major ${IMMICH_SDK_MAJOR}; use the Immich (CLI) exporter`;
+
+  it('fails every file of the instance with the named message, and neither checks nor uploads, when the major differs', async () => {
+    state.serverVersion = `${OTHER}.0.0`;
+    const files = await cardFiles(3);
+
+    const results = await run(files);
+
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual(files.map(() => ['failed', MESSAGE]));
+    expect(state.uploads).toEqual([]);
+    expect(state.versionCalls).toBe(1);
+    expect(state.albumCreates).toEqual([]);
+  });
+
+  it('asks the server once per job however many batches the files make', async () => {
+    const results = await run(knownFiles(2500)); // three duplicate-check batches, each skipped unread
+
+    expect(results.size).toBe(2500);
+    expect([...results.values()].every((r) => r.status === 'skipped')).toBe(true);
+    expect(state.versionCalls).toBe(1);
+  });
+
+  it('asks again for each job: the server may have been upgraded between two', async () => {
+    await run(knownFiles(1));
+    state.serverVersion = `${OTHER}.1.0`;
+    const results = await run(knownFiles(1));
+
+    expect(state.versionCalls).toBe(2);
+    expect([...results.values()].map((r) => r.error)).toEqual([MESSAGE]);
+  });
+
+  it('fails the instance as any connection failure when the version call fails, and goes no further', async () => {
+    server.use(http.get('*/api/server/version', () => HttpResponse.json({ message: 'down' }, { status: 502 })));
+
+    const results = await run(await cardFiles(2));
+
+    expect([...results.values()].map((r) => [r.status, r.error])).toEqual([
+      ['failed', 'HTTP 502 Bad Gateway: down'],
+      ['failed', 'HTTP 502 Bad Gateway: down'],
+    ]);
+    expect(state.uploads).toEqual([]);
+  });
+
+  it('keeps going when the server is the SDK major, whatever its minor', async () => {
+    state.serverVersion = `${IMMICH_SDK_MAJOR}.99.0`;
+    const results = await run(await cardFiles(1));
+
+    expect([...results.values()].map((r) => r.status)).toEqual(['done']);
+  });
+});
+
+describe('albums shared by concurrent jobs (C3-06)', () => {
+  const taken = (count: number): Promise<MediaFile[]> => cardFiles(count);
+
+  it('creates one album when two jobs on one server reach their album step together', async () => {
+    state.albumListDelayMs = 40; // both lists are answered before either job has created anything
+    const [first, second] = await Promise.all([taken(2), taken(3)]);
+
+    await Promise.all([run(first, { album_template: '{import_date}' }), run(second, { album_template: '{import_date}' })]);
+
+    expect(state.albumCreates).toHaveLength(1);
+    const album = [...state.albums.values()];
+    expect(album).toHaveLength(1);
+    // Both jobs' files joined the one album (the second job's files are the first's bytes again: their ids are the same assets).
+    expect(state.albumAdds.map((a) => a.albumId)).toEqual([album[0]!.id, album[0]!.id]);
+  });
+
+  it('creates one album per instance on servers told apart by key, and again once the album is gone', async () => {
+    state.albumListDelayMs = 10;
+    const files = await taken(1);
+    await run(files, { album_template: 'Shoot' });
+    state.albums.clear(); // the owner deleted it in Immich
+    await run(files, { album_template: 'Shoot' });
+
+    expect(state.albumCreates).toEqual(['Shoot', 'Shoot']);
+    expect(state.albums.get('Shoot')!.assetIds).toHaveLength(1);
+  });
+
+  it('lets a job go on after another job’s album step failed', async () => {
+    server.use(http.post('*/api/albums', () => HttpResponse.json({ message: 'no' }, { status: 500 }), { once: true }));
+    const failed = await run(await taken(1), { album_template: 'Shoot' });
+    expect([...failed.values()].map((r) => r.status)).toEqual(['done']);
+    expect(ctx.logs.at(-1)).toBe('warn: Immich album "Shoot" not updated: HTTP 500 Internal Server Error: no');
+
+    const next = await run(await taken(1), { album_template: 'Shoot' });
+    expect([...next.values()].map((r) => r.status)).toEqual(['skipped']);
+    expect(state.albums.get('Shoot')!.assetIds).toHaveLength(1);
+  });
+});
+
 describe('validate', () => {
   it('accepts a parseable URL and a key', async () => {
     expect(await exporterWith().validate()).toEqual([]);
