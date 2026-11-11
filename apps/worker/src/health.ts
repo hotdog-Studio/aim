@@ -1,3 +1,5 @@
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 import type { HealthView } from '@aim/core/events';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, TestResult } from '@aim/core/plugins';
@@ -21,8 +23,25 @@ export interface HealthMonitorDeps {
   now?: () => Date;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
   freeBytes?: (root: string) => Promise<number>;
+  /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem` (R114). */
+  onMounted?: (p: string) => Promise<boolean>;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
+}
+
+/** `p`, or the closest folder above it that exists (the filesystem root at the last). */
+async function nearestExisting(p: string): Promise<string> {
+  let dir = path.resolve(p);
+  for (;;) {
+    try {
+      await stat(dir); // NOSONAR S9382: each step depends on the one before
+      return dir;
+    } catch {
+      const parent = path.dirname(dir);
+      if (parent === dir) return dir;
+      dir = parent;
+    }
+  }
 }
 
 type ImmichHealth = HealthView['immich'][string];
@@ -92,6 +111,7 @@ export class HealthMonitor {
   private readonly lowDiskBytes: number;
   private readonly now: () => Date;
   private readonly freeBytes: (root: string) => Promise<number>;
+  private readonly onMounted: (p: string) => Promise<boolean>;
   /** Instance id → the root of its last low-disk alert and when it went out (epoch ms). */
   private readonly alerted = new Map<string, { root: string; at: number }>();
   private last: Checked = { immich: {}, roots: {} };
@@ -108,6 +128,7 @@ export class HealthMonitor {
     this.lowDiskBytes = deps.lowDiskBytes ?? DEFAULT_LOW_DISK_BYTES;
     this.now = deps.now ?? (() => new Date());
     this.freeBytes = deps.freeBytes ?? freeBytes;
+    this.onMounted = deps.onMounted ?? onMountedFilesystem;
     this.shown = comparable(this.view());
   }
 
@@ -202,20 +223,23 @@ export class HealthMonitor {
   /**
    * Free space of the instance's root, and whether it sits on a mounted filesystem other than the
    * root one (R114, R117: not the folder exporter's literal `require_mountpoint`); a root that
-   * cannot be read is empty and unmounted and raises no alert (`exists: false` when it is not there yet, SW-A-16). A folder instance whose config
-   * does not parse is left out.
+   * cannot be read is empty and unmounted and raises no alert. One that is not there yet is also
+   * `exists: false`, but only when its nearest existing ancestor is on a mounted filesystem: below
+   * an unmounted share's missing mountpoint it still reads "not mounted" (SW-A-16). A folder
+   * instance whose config does not parse is left out.
    */
   private async checkRoot(instance: ExporterInstance): Promise<RootHealth | undefined> {
     const root = this.rootOf(instance);
     if (root === undefined) return undefined;
     let health: RootHealth;
     try {
-      const [free, mounted] = await Promise.all([this.freeBytes(root), onMountedFilesystem(root)]);
+      const [free, mounted] = await Promise.all([this.freeBytes(root), this.onMounted(root)]);
       health = { path: root, free_bytes: free, mounted };
     } catch (e) {
       // A root that is not there yet is not an alarm: the Folder exporter creates it on the first copy (SW-A-16).
-      const missing = (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
-      return { path: root, free_bytes: 0, mounted: false, ...(missing ? { exists: false as const } : {}) };
+      const gone = (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+      const notCreated = gone && (await this.onMounted(await nearestExisting(root)));
+      return { path: root, free_bytes: 0, mounted: false, ...(notCreated ? { exists: false as const } : {}) };
     }
     this.warnLowDisk(instance.id, root, health.free_bytes);
     return health;

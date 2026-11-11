@@ -148,9 +148,10 @@ describe('listVolumes', () => {
         { volume_id: 'v1', relpath: 'a', size: 2, mtime: 1, exporter_id: 'nas' }, // another size is another file
         { volume_id: 'v2', relpath: 'z', size: 1, mtime: 1, exporter_id: 'nas' },
       ])
+        { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1, exporter_id: 'nas' }, // the same key on another card is its own file
       .run();
     const counts = Object.fromEntries(listVolumes(db, defaultSettings()).map((v) => [v.id, v.file_count]));
-    expect(counts).toEqual({ v1: 4, v2: 1, v3: 0 });
+    expect(counts).toEqual({ v1: 4, v2: 2, v3: 0 });
   });
 
   it('counts jobs and files and reports rule errors', () => {

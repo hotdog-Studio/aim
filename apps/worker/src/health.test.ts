@@ -183,11 +183,31 @@ describe('HealthMonitor', () => {
     expect(m.view().roots).toEqual({ nas: { path: top, free_bytes: expect.any(Number), mounted: false } });
   });
 
-  it('a root that does not exist yet is free_bytes 0, unmounted and exists false, and raises no alert (SW-A-16)', async () => {
-    const missing = path.join(dir, 'missing');
-    const m = monitorWith([nas(missing)], { lowDiskBytes: Number.MAX_SAFE_INTEGER });
+  it('a root that does not exist yet, below a mounted filesystem, is exists false and raises no alert (SW-A-16)', async () => {
+    const missing = path.join(dir, 'missing', 'deeper');
+    const asked: string[] = [];
+    const m = monitorWith([nas(missing)], {
+      lowDiskBytes: Number.MAX_SAFE_INTEGER,
+      // The tmp dir stands in for a mounted share: the probe says so for it, and only it.
+      onMounted: (p) => {
+        asked.push(p);
+        return Promise.resolve(p === dir);
+      },
+    });
     await m.check();
     expect(m.view().roots).toEqual({ nas: { path: missing, free_bytes: 0, mounted: false, exists: false } });
+    expect(asked).toContain(dir); // the nearest existing ancestor, two levels up
+    expect(dispatched).toEqual([]);
+  });
+
+  it('a root below an unmounted share, whose mountpoint is missing, still reads not mounted: no exists flag (SW-A-16)', async () => {
+    const missing = path.join(dir, 'share', 'AIM');
+    const m = monitorWith([nas(missing)], {
+      lowDiskBytes: Number.MAX_SAFE_INTEGER,
+      onMounted: () => Promise.resolve(false), // nothing above the root is a mount
+    });
+    await m.check();
+    expect(m.view().roots).toEqual({ nas: { path: missing, free_bytes: 0, mounted: false } });
     expect(dispatched).toEqual([]);
   });
 
@@ -545,7 +565,7 @@ describe('health in the worker', () => {
       // No reload and no paused flip: only a health check can push the next frame.
       await rm(root, { recursive: true });
       const state = await stateWhere(stream, (s) => s.health.roots.nas?.free_bytes === 0);
-      expect(state.health.roots.nas).toEqual({ path: root, free_bytes: 0, mounted: false, exists: false });
+      expect(state.health.roots.nas).toEqual({ path: root, free_bytes: 0, mounted: false });
     } finally {
       await stream.return?.();
     }
