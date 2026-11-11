@@ -460,6 +460,10 @@ function sidecarsOf(st: JobState, p: PendingFile, sidecarOf: Map<SourceFile, Pen
  * A camera sidecar that could not be downloaded is logged here, with the camera's reason, and a clip's optional sidecar is then taken
  * off the clip, so the exporters do not look for a file that is not there and log the same loss again (SW-B-06). An essential one
  * stays: its clip fails at the exporter, which says why.
+ *
+ * This prunes the scan's own `sidecars` list in place, so it relies on an order: the list is read again only after the download phase
+ * (`buildMediaFile` copies it when the export items are made, and the byte totals are counted after the downloads). Pinned by the
+ * "logs a camera sidecar ... once" test: were the list read earlier, the exporter would log the loss a second time.
  */
 function lostSidecar(st: JobState, parent: PendingFile | undefined, relpath: string, error: string): void {
   st.log('warn', `Sidecar ${relpath} not downloaded: ${error}`);

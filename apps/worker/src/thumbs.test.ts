@@ -759,6 +759,42 @@ describe('thumbsForJob', () => {
       expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 6 made)']);
     });
 
+    /** `unreadable`, counting its calls. */
+    const counted = () => {
+      const make = unreadable();
+      const counter = { calls: 0 };
+      const counting: typeof makeThumb = (...args) => {
+        counter.calls++;
+        return make(...args);
+      };
+      return { counter, counting };
+    };
+
+    it('ends the files in flight at the pull silently too, and stops the rest, when two are made at once', async () => {
+      const { db, jobId } = memoryDb();
+      const files = cardFiles(db, jobId, 5);
+      const { counter, counting } = counted();
+      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 2, makeThumb: counting }, jobId, files);
+      expect(made).toBe(0);
+      expect(counter.calls).toBe(2);
+      expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 5 made)']);
+    });
+
+    it("stops every remaining file when one file's folder is gone, though the others' folders are there", async () => {
+      const { db, jobId } = memoryDb();
+      const files = cardFiles(db, jobId, 3);
+      // The first file's folder is gone; the others sit in a folder that exists.
+      const there = path.join(dir, 'card', 'DCIM', '101X');
+      await mkdir(there, { recursive: true });
+      files[1] = { ...files[1]!, path: path.join(there, '1.JPG') };
+      files[2] = { ...files[2]!, path: path.join(there, '2.JPG') };
+      const { counter, counting } = counted();
+      const made = await thumbsForJob({ db, configDir: dir, size: 160, bus: new Bus(), concurrency: 1, makeThumb: counting }, jobId, files);
+      expect(made).toBe(0);
+      expect(counter.calls).toBe(1);
+      expect(linesOf(db, jobId)).toEqual(['warn: Thumbnails stopped: the card was removed (0 of 3 made)']);
+    });
+
     it('still warns per file for a file that is missing from a card that is there', async () => {
       const { db, jobId } = memoryDb();
       const files = cardFiles(db, jobId, 2);

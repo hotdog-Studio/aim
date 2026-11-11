@@ -1037,8 +1037,8 @@ describe('PtpSource.open', () => {
     expect(await source.poll()).toEqual([{ ...CAMERA, busy: true }]);
     clock.now = listedAt + 300_000;
     await source.poll();
-    // Past twice the top rung since that listing: the camera has been quiet, so the ladder starts at 30 s again.
-    clock.now += 600_001;
+    // One ms past twice the top rung since that listing: the camera has been quiet, so the ladder starts at 30 s again.
+    clock.now = listedAt + 600_001;
     await listBusy();
     listedAt = clock.now;
     const asked = summaries();

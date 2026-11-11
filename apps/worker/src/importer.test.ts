@@ -1440,6 +1440,29 @@ describe('a camera that downloads in batches (R147, R159)', () => {
     expect(about[0]).toContain('not downloaded');
   });
 
+  it("fails the clip when an essential sidecar (a P2 audio channel) cannot be downloaded: the importer's line and the exporter's both stay (SW-B-06)", async () => {
+    await sidecarsOn('nas-sidecar-essential');
+    const contents = path.join(cards, 'cam', 'CONTENTS');
+    await mkdir(path.join(contents, 'VIDEO'), { recursive: true });
+    await mkdir(path.join(contents, 'AUDIO'), { recursive: true });
+    await writeFile(path.join(contents, 'VIDEO', '0001AB.MXF'), 'video');
+    await writeFile(path.join(contents, 'AUDIO', '0001AB00.MXF'), 'audio');
+    cam.fail = '0001AB00.MXF';
+    try {
+      const { row } = await importAgain();
+      // The channel is the clip's essential sidecar: its loss fails the clip, as before.
+      expect(statusOf(worker, row.id)['0001AB.MXF']).toBe('failed');
+      const lines = logOf(worker, row.id).filter((line) => line.includes('0001AB00.MXF') && line.startsWith('warn'));
+      expect(lines).toEqual([
+        expect.stringContaining('not downloaded'),
+        expect.stringContaining('not copied'),
+      ]);
+    } finally {
+      cam.fail = undefined;
+      await rm(contents, { recursive: true, force: true });
+    }
+  });
+
   it("counts a sidecar in the work dir's space check (DO5)", async () => {
     await sidecarsOn('nas-sidecar-space');
     const { row, calls } = await withSidecar(() => importAgain({ freeBytes: async () => 3 * LISTED_SIZE }));

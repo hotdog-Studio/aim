@@ -213,50 +213,85 @@ async function folderGone(file: string): Promise<boolean> {
   }
 }
 
+/** What one `thumbsForJob` run knows while its files are made, one at a time per slot. */
+interface ThumbRun {
+  deps: ThumbsDeps;
+  jobId: number;
+  make: typeof makeThumb;
+  log: ReturnType<typeof jobLogger>;
+  made: number;
+  /** A cancel (or a pulled card with its job) aborted the signal: no further file was started. */
+  stopped: boolean;
+  /** The card was pulled under the thumbnails (SW-B-05): one line says so, and no further file is tried. */
+  vanished: boolean;
+}
+
+/**
+ * Says why a file has no thumbnail. A file whose folder is gone is not told per file: the card (or a share) went, so the run is marked
+ * `vanished` and ends with one line, and no further file is tried. The wording says "card" because that is what goes in practice; a
+ * destination share that drops reads the same, as nothing more can be read from it either.
+ */
+async function explainMissing(run: ThumbRun, file: ThumbFile, reason: string | undefined): Promise<void> {
+  if (reason === undefined) return;
+  if (await folderGone(file.path)) run.vanished = true;
+  else run.log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
+}
+
+/** One file's thumbnail: made and flagged on its row, or skipped (a cancel, a vanished card) or explained. */
+async function thumbOne(run: ThumbRun, file: ThumbFile): Promise<void> {
+  const { deps } = run;
+  if (deps.signal?.aborted) {
+    run.stopped = true;
+    return;
+  }
+  if (run.vanished) return;
+  let reason: string | undefined;
+  const warn = (r: string): void => {
+    reason = r;
+  };
+  if (!(await run.make(file, thumbPath(deps.configDir, run.jobId, file.rowid), deps.size, warn))) {
+    await explainMissing(run, file, reason);
+    return;
+  }
+  deps.db.update(jobFiles).set({ thumb: 1 }).where(eq(jobFiles.id, file.rowid)).run();
+  run.made++;
+}
+
+/** The run's last line: the card removed, the cancel, or the plain count. */
+function closingLine(run: ThumbRun, total: number): [level: 'info' | 'warn', line: string] {
+  if (run.vanished) return ['warn', `Thumbnails stopped: the card was removed (${run.made} of ${total} made)`];
+  if (run.stopped) return ['info', `Thumbnails stopped by the cancel: ${run.made} of ${total} made`];
+  return ['info', `Made ${run.made} of ${total} thumbnails`];
+}
+
 /**
  * Thumbnails for a job's landed files, `concurrency` at a time; each one made sets its row's
  * `job_files.thumb`, and each one that could not be made or flagged is a warn line. Stops
- * starting new ones once `signal` aborts. Resolves with how many were made once every one
- * started has ended, so none still reads a file its job has moved on from.
+ * starting new ones once `signal` aborts, or once a file's folder is gone (one line then, SW-B-05).
+ * Resolves with how many were made once every one started has ended, so none still reads a file
+ * its job has moved on from.
  */
 export async function thumbsForJob(deps: ThumbsDeps, jobId: number, allFiles: ThumbFile[]): Promise<number> {
   // Audio files are skipped without a word and out of the count: they never have a thumbnail.
   const files = allFiles.filter((f) => f.kind !== 'audio');
   if (files.length === 0) return 0;
   const limit = pLimit(deps.concurrency ?? DEFAULT_CONCURRENCY);
-  const make = deps.makeThumb ?? makeThumb;
-  const log = jobLogger(deps.db, deps.bus, jobId);
-  let made = 0;
-  let stopped = false;
-  /** The card was pulled under the thumbnails (SW-B-05): one line says so, and no further file is tried. */
-  let vanished = false;
-  const ended = await Promise.allSettled(
-    files.map((file) =>
-      limit(async () => {
-        if (deps.signal?.aborted) {
-          stopped = true;
-          return;
-        }
-        if (vanished) return;
-        let reason: string | undefined;
-        if (!(await make(file, thumbPath(deps.configDir, jobId, file.rowid), deps.size, (r) => (reason = r)))) {
-          if (reason === undefined) return;
-          if (await folderGone(file.path)) vanished = true;
-          else log('warn', `No thumbnail for ${file.relpath}: ${reason}`);
-          return;
-        }
-        deps.db.update(jobFiles).set({ thumb: 1 }).where(eq(jobFiles.id, file.rowid)).run();
-        made++;
-      }),
-    ),
-  );
+  const run: ThumbRun = {
+    deps,
+    jobId,
+    make: deps.makeThumb ?? makeThumb,
+    log: jobLogger(deps.db, deps.bus, jobId),
+    made: 0,
+    stopped: false,
+    vanished: false,
+  };
+  const ended = await Promise.allSettled(files.map((file) => limit(() => thumbOne(run, file))));
   ended.forEach((result, i) => {
-    if (result.status === 'rejected') log('warn', `Thumbnail of ${files[i]!.relpath} failed: ${reasonOf(result.reason)}`);
+    if (result.status === 'rejected') run.log('warn', `Thumbnail of ${files[i]!.relpath} failed: ${reasonOf(result.reason)}`);
   });
-  if (vanished) log('warn', `Thumbnails stopped: the card was removed (${made} of ${files.length} made)`);
-  else if (stopped) log('info', `Thumbnails stopped by the cancel: ${made} of ${files.length} made`);
-  else log('info', `Made ${made} of ${files.length} thumbnails`);
-  return made;
+  const [level, line] = closingLine(run, files.length);
+  run.log(level, line);
+  return run.made;
 }
 
 /** Removes every thumbnail and marks every file as having none. */
