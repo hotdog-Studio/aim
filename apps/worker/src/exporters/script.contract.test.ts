@@ -56,7 +56,7 @@ async function setup(): Promise<ExporterFixture> {
   };
 }
 
-describeExporter('script', setup);
+describeExporter('script', setup, { spawnsChildren: true });
 
 describe('the script contract fixture', () => {
   it('fails only the file it is told to break, with exit 0, and skips them all on a repeat', async () => {

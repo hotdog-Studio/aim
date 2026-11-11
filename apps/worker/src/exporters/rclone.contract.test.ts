@@ -58,5 +58,5 @@ describe.skipIf(!(await commandExists('rclone')))('rclone on a local remote', ()
     };
   }
 
-  describeExporter('rclone', setup);
+  describeExporter('rclone', setup, { spawnsChildren: true });
 });

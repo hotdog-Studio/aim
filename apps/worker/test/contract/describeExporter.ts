@@ -12,6 +12,17 @@ export interface ExporterFixture {
   breakFile?(f: MediaFile): Promise<void>;
 }
 
+export interface DescribeExporterOptions {
+  /**
+   * The exporter runs child processes (rclone's rcd, a script): each case and hook gets the 20 s bound the sprint conventions
+   * require for such cases, because the gate runs them under load and a first call can start the process.
+   */
+  spawnsChildren?: boolean;
+}
+
+/** The bound of a case that waits on a child process (the conventions' 20 s). */
+export const CHILD_PROCESS_TIMEOUT_MS = 20_000;
+
 async function collect(exporter: Exporter, fixture: ExporterFixture): Promise<FileResult[]> {
   const results: FileResult[] = [];
   for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
@@ -22,7 +33,8 @@ async function collect(exporter: Exporter, fixture: ExporterFixture): Promise<Fi
  * Behaviour every exporter must have. Copy this into a new plugin's tests and call it
  * with a `setup()` that builds a fresh fixture (files, config, context) per case.
  */
-export function describeExporter(name: string, setup: () => Promise<ExporterFixture>): void {
+export function describeExporter(name: string, setup: () => Promise<ExporterFixture>, options: DescribeExporterOptions = {}): void {
+  const bound = options.spawnsChildren ? CHILD_PROCESS_TIMEOUT_MS : undefined;
   describe(`${name} exporter contract`, () => {
     let fixture: ExporterFixture;
     let exporter: Exporter;
@@ -30,17 +42,23 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
     beforeEach(async () => {
       fixture = await setup();
       exporter = fixture.type.create('contract', fixture.type.config.parse(fixture.config));
-    });
+    }, bound);
 
     afterEach(async () => {
       await fixture.teardown();
-    });
+    }, bound);
+
+    if (bound !== undefined) {
+      it('runs its cases under the child-process bound', ({ task }) => {
+        expect(task.timeout).toBe(CHILD_PROCESS_TIMEOUT_MS);
+      }, bound);
+    }
 
     it('has a stable validate()', async () => {
       const first = await exporter.validate(fixture.ctx);
       const second = await exporter.validate(fixture.ctx);
       expect(second).toEqual(first);
-    });
+    }, bound);
 
     it('yields exactly one result per file, with a location unless failed', async () => {
       const results = await collect(exporter, fixture);
@@ -51,7 +69,7 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
         expect(['done', 'skipped']).toContain(r.status);
         expect(r.location).toBeTruthy();
       }
-    });
+    }, bound);
 
     it('reports a per-file error as failed without throwing', async () => {
       const { breakFile, files } = fixture;
@@ -68,12 +86,12 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
           expect(r.status).toBe('done');
         }
       }
-    });
+    }, bound);
 
     it('reports progress at least once', async () => {
       await collect(exporter, fixture);
       expect(fixture.ctx.progressCalls.length).toBeGreaterThan(0);
-    });
+    }, bound);
 
     it('stops without yielding the remaining files once cancelled', async () => {
       const results: FileResult[] = [];
@@ -82,7 +100,7 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
         fixture.ctx.cancel();
       }
       expect(results).toHaveLength(1);
-    });
+    }, bound);
 
     it('skips every file on a second export of the same files', async () => {
       await collect(exporter, fixture);
@@ -92,6 +110,6 @@ export function describeExporter(name: string, setup: () => Promise<ExporterFixt
         expect(r.status).toBe('skipped');
         expect(r.location).toBeTruthy();
       }
-    });
+    }, bound);
   });
 }
