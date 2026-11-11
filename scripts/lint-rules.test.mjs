@@ -102,7 +102,7 @@ describe('the samples are linted whatever the environment says', () => {
       for (const ci of ['true', undefined]) {
         if (ci === undefined) delete process.env.CI;
         else process.env.CI = ci;
-        const found = (await lint(sample, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === 'sonarjs/no-misleading-array-reverse');
+        const found = (await lint(sample, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === 'sonarjs/no-misleading-array-reverse'); // NOSONAR S9382 one environment at a time: process.env is shared
         assert.equal(found.length, 1, `CI=${String(ci)}`);
       }
     } finally {
