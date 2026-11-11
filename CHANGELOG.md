@@ -3,31 +3,40 @@
 All notable changes to AIM are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs/versioning.md)): the minor number is the sprint, and each
 green build of a sprint's branch is a patch release. There is one section per minor version, with its patch releases summarised. The
-releases are the git tags `v1.0.0` to `v1.17.1`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
+releases are the git tags `v1.0.0` to `v1.17.2`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
 
 ## [Unreleased]
 
-The sprint's third and fourth waves, planned as `v1.17.2` and `v1.17.3`, not tagged yet.
+The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
 
 ### Added
 
-- The real-tool tests (rclone, restic, ffmpeg, Hugin, dnglab and the rest) run as a stage of the main `Jenkinsfile` instead of only by hand.
-- A fake camera joins the push end-to-end stack, with camera and phone journeys, and a first-destination journey through the Settings UI.
-- `corepack pnpm lint` carries the SonarQube rules that kept failing the quality gate (complexity, nested conditionals and templates, mutating sorts,
-  bare command names, a test with no assertion, backtracking regular expressions) as errors.
-- `corepack pnpm test:scripts` checks that every ruling number cited in code resolves to the rulings register, and that no component test counts
-  `/api/state` requests without holding them.
-- The sprint controller's tools are committed under `scripts/sdd/`.
+- An API reference for the web app's HTTP API: [`docs/api.md`](docs/api.md), and OpenAPI 3.1 documents for it ([`docs/openapi.yaml`](docs/openapi.yaml)) and for
+  the worker's loopback API ([`docs/openapi-worker.yaml`](docs/openapi-worker.yaml)). Tests keep them true: every route is in the document and the
+  other way round, and a request body that has a zod schema is generated from it.
 - The open-source set: `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, this changelog, `THIRD-PARTY-NOTICES.md` (generated, and
   checked by `test:scripts`), `docs/architecture.md`, and issue and pull request templates.
+- A demo: `node scripts/demo.mjs up` starts AIM on any machine that runs Docker, with a stand-in card reader, a fake camera, two drop folders, an rclone
+  remote and stand-in destination servers, and `history` plays a tour of jobs ([`docs/demo.md`](docs/demo.md)).
+- `corepack pnpm dev` starts the worker and the web app together, with a config folder, fake devices and allowed roots under `.aim/dev/`.
+- Test hooks for any stack: `POST /api/test/seed` writes finished jobs, volumes and notifications at fixed times, `reset` works without
+  `AIM_FAKE_DEVICES`, and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
+- A card that shows "No camera folders" offers **Import ▾** on the Dashboard. A manual Import of it reads the whole card for that one job; an automatic
+  import still skips it, and the card's rules are not changed.
+- New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
+  the Dashboard's card rows, importing by hand and running AIM locally; the README names the ways in and the ten built-in transforms.
 
 ### Changed
 
-- A releasing build whose loop-device stage was skipped is marked UNSTABLE and pushes no tag and no image.
+- The operations guide, the README and the specification no longer say what the code does not do: a date taken from a file's modified time renders
+  in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
+  "Activity list", and the CI description is Jenkins' stages.
+- The operations guide says what a worker restart does to an rclone remote's folders: they are listed and offered again, and with auto-import on the
+  job skips every file already imported (a drop folder keeps a stored fingerprint, so it shows as Imported without a job).
 
 ## [1.17.x] - 2026-11-11
 
-Sprint 17, hardening from a full review of the project. Waves 1 and 2 are tagged `v1.17.0` and `v1.17.1`.
+Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged `v1.17.0`, `v1.17.1` and `v1.17.2`.
 
 ### Security
 
@@ -57,12 +66,20 @@ Sprint 17, hardening from a full review of the project. Waves 1 and 2 are tagged
 - The web process restarts on its own with a back-off, without stopping an import.
 - A `v<version>` footer (hidden for a development build), and the job log is pruned daily as well as at start.
 - Migrations 0015 (`sidecar_copies`, the record of which destination placed which sidecar) and 0016 (the sidecar copy's location, hash and destination, and a destination on `export_results`).
+- The real-tool tests (rclone, restic, ffmpeg, Hugin, dnglab and the rest) run as a stage of the main `Jenkinsfile` instead of only by hand.
+- A fake camera joins the push end-to-end stack, with camera and phone journeys, and a first-destination journey through the Settings UI.
+- `corepack pnpm lint` carries the SonarQube rules that kept failing the quality gate (complexity, nested conditionals and templates, mutating sorts,
+  bare command names, a test with no assertion, backtracking regular expressions) as errors.
+- `corepack pnpm test:scripts` checks that every ruling number cited in code resolves to the rulings register, and that no component test counts
+  `/api/state` requests without holding them.
+- The sprint controller's tools are committed under `scripts/sdd/`.
 
 ### Changed
 
 - An automatic drop job waits until its folder settles; a manual Import imports at once.
 - The Immich (CLI) exporter honours Cancel at any point.
 - When the work folder has no room for the transforms, they are skipped with one warning and the originals are exported; the job succeeds.
+- A releasing build whose loop-device stage was skipped is marked UNSTABLE and pushes no tag and no image.
 
 ### Fixed
 
@@ -70,6 +87,7 @@ Sprint 17, hardening from a full review of the project. Waves 1 and 2 are tagged
 - A timelapse's `creation_time` is the true UTC instant of its first frame.
 - The GPX geotag leaves a location-stripped share copy without a position.
 - A cut Retry plans from the evidence of what landed, and a renamed copy is recognised by name or by content.
+- The lint-rule tests lint their samples whatever `CI` says, so they pass on Jenkins as they do locally.
 
 ## [1.16.x] - 2026-11-10
 
@@ -260,8 +278,8 @@ Sprint 0 (`v1.0.0`), the core that compiles and tests.
 - The monorepo, the shared core package (the SQLite schema and migrations, settings schemas with secret masking, the layout engine, the plugin and
   event contracts), and the Jenkins and SonarQube pipeline.
 
-[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.17.1...HEAD
-[1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.1
+[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.17.2...HEAD
+[1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.2
 [1.16.x]: https://github.com/hotdog-Studio/aim/compare/v1.15.4...v1.16.3
 [1.15.x]: https://github.com/hotdog-Studio/aim/compare/v1.14.9...v1.15.4
 [1.14.x]: https://github.com/hotdog-Studio/aim/compare/v1.13.2...v1.14.9
