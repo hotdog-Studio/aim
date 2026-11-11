@@ -2768,8 +2768,9 @@ the check records.
   step finds a clip's sidecars in the drop folder by the pairing table, not only in the job's rows, so a Retry (whose job lists no
   sidecars) and a clip imported by an earlier job (After import was `keep`, or Sidecars was off) are judged with them too. The
   sidecar's destination, size and hash are recorded with the placement, and an earlier job's record is checked like a clip's.
-  When a clip was imported earlier and a sidecar that a destination should now hold has no standing record there, the step has
-  that destination place it before it takes the pair, where the destination's own import would have put it for that clip: a
+  When a sidecar that a destination should now hold has no standing record there and every clip it pairs with was imported earlier
+  (or is a duplicate of an imported file) and has its own proof standing, the step has that destination place it before it takes
+  the pair (a group that also holds a clip of this job, or a clip that will not go, is judged by its records and stays), where the destination's own import would have put it for that clip: a
   Folder, Media server or rclone destination copies it next to the clip's recorded copy under the name that copy gives it (the
   clip's stem and its `_n` if it has one), and with a layout that keeps the card's folders (`{card_path}`) into the sidecar's
   own card folder (a Sony proxy goes to SUB, not CLIP). The copy never goes over an existing name: if the name is taken, the
@@ -2806,10 +2807,11 @@ the check records.
   The step acts on a clip and its sidecars as a unit. Before the first file of a group moves, the step checks every one of
   them: if one has changed since the job read it, cannot be looked at (an error other than "gone"), sits in a folder that is a
   link out of the card folder, or (with `move`) would go to a done folder that is a link leading out of the drop folder, is
-  not writable, or has a file in its way (the done folder or a folder above it is a file, judged the same on every platform), the whole group stays, before any file moves. (A member that is already gone is not a problem, and `delete` has no done folder to
-  check.) The clips then move first and the sidecars after them, and the group stops at its first member that stays: the files
-  after it are not tried. If a file had already moved, the job log lists what stayed behind it as `left behind a moved file of
-  its group: <files>`.
+  not writable, or has a file in its way (the done folder or a folder above it is a file, judged the same on every platform), the whole group stays, before any file moves. (A member that is already gone is not itself a problem, but with `move` its
+  done folder is still checked, and `delete` has no done folder to check.) The clips then move first and the sidecars after them,
+  and the group stops at its first member that stays: the files after it are not tried. If AIM itself had already moved or
+  deleted a file of the group, the job log lists what stayed behind it as `left behind a moved file of its group: <files>`; a
+  member that was already gone makes no such split, because nothing was moved.
 - When the drop folder and a Folder destination are on one device, the Folder exporter does not
   copy the file: it links it into the destination and removes its name in the drop folder (see
   [Destinations](#destinations)), so the step finds it gone and has nothing to move or delete. This
