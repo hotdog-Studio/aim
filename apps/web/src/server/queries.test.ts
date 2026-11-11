@@ -452,6 +452,25 @@ describe('countRetryableFiles (R141)', () => {
     expect(countRetryableFiles(db, 4)).toBe(0);
   });
 
+  it("counts a cut retry's merged member beside its first file, as the worker plans both (O10, N4)", () => {
+    const exporters = [{ id: 'nas', type: 'stub', name: 'NAS', order: 0, enabled: true, config: {} }];
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+    // Job 3 failed its first file at nas; the merge settled GOPR0002 on it. Retry 4 planned both and was cut before either.
+    db.insert(exportResults).values({ job_id: 3, file_rowid: 15, exporter_id: 'nas', status: 'failed' }).run();
+    db.insert(jobFiles)
+      .values({ id: 16, job_id: 3, relpath: 'GP/GOPR0002.MP4', size: 9, status: 'skipped', reason: 'merged', merged_head: 'GP/GOPR0001.MP4' })
+      .run();
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
+    db.insert(jobFiles)
+      .values([
+        { id: 40, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
+        { id: 41, job_id: 4, relpath: 'GP/GOPR0002.MP4', size: 9, status: 'cancelled' },
+      ])
+      .run();
+    expect(countRetryableFiles(db, 4)).toBe(2);
+    expect(getJob(db, 4)!.files_retryable).toBe(2);
+  });
+
   it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
     db.insert(jobFiles)
       .values([

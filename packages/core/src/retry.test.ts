@@ -123,6 +123,52 @@ describe('retryRows in a retry that was cut short (R838)', () => {
     expect(planOf(db, second)).toEqual([['A', ['cloud']]]);
   });
 
+  /**
+   * A merge's first file H and its member M (O10): job 1 failed H at backup (nas landed it) and settled M `skipped` / `merged` on H. Its
+   * retry planned both for backup, gave each a row of its own, and was cut with `head` results for H; both rows are left cancelled.
+   */
+  function cutMerge(head: Array<[string, string, string?]>): number {
+    const original = jobOf(db, 'partial');
+    row(db, original, 'H.JPG', 'partial', [['nas', 'done'], ['backup', 'failed']]);
+    db.insert(jobFiles).values({ job_id: original, relpath: 'M.JPG', size: 5, mtime: 7, status: 'skipped', reason: 'merged', merged_head: 'H.JPG' }).run();
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'H.JPG', 'cancelled', head);
+    row(db, retry, 'M.JPG', 'cancelled');
+    return retry;
+  }
+
+  it("owes a merged member's row what the retry planned for its first file: both are planned and counted (O10, N4)", () => {
+    fresh();
+    const retry = cutMerge([]);
+    expect(planOf(db, retry)).toEqual([['H.JPG', ['backup']], ['M.JPG', ['backup']]]);
+    expect(retryableCount(db, retry, enabled)).toBe(2);
+  });
+
+  it('owes the member alone when the retry landed its first file before the cut', () => {
+    fresh();
+    expect(planOf(db, cutMerge([['backup', 'done']]))).toEqual([['M.JPG', ['backup']]]);
+  });
+
+  it('follows a member through a chain of cut retries', () => {
+    fresh();
+    const first = cutMerge([['backup', 'done']]);
+    const second = jobOf(db, 'cancelled', first);
+    row(db, second, 'M.JPG', 'cancelled');
+    expect(planOf(db, second)).toEqual([['M.JPG', ['backup']]]);
+  });
+
+  it("gives a member only to the first of two rows that share its first file's relpath (a camera's two slots)", () => {
+    fresh();
+    const original = jobOf(db, 'partial');
+    row(db, original, 'H.JPG', 'partial', [['backup', 'failed']]);
+    const slot2 = db.insert(jobFiles).values({ job_id: original, relpath: 'H.JPG', size: 6, mtime: 7, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+    db.insert(exportResults).values({ job_id: original, file_rowid: slot2, exporter_id: 'cloud', status: 'failed' }).run();
+    db.insert(jobFiles).values({ job_id: original, relpath: 'M.JPG', size: 5, mtime: 7, status: 'skipped', reason: 'merged', merged_head: 'H.JPG' }).run();
+    const retry = jobOf(db, 'cancelled', original);
+    row(db, retry, 'M.JPG', 'cancelled');
+    expect(planOf(db, retry)).toEqual([['M.JPG', ['backup']]]);
+  });
+
   it('keeps the rows that ended partial or failed beside the cancelled ones, in row order', () => {
     fresh();
     const original = jobOf(db, 'partial');

@@ -228,6 +228,43 @@ describe('the files a cut retry never reached (R838)', () => {
     await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
   });
 
+  /**
+   * O10, N4: job 1 failed the merge's first file H at backup (nas landed it) and settled its member M `skipped` / `merged` on H. Its
+   * retry planned both for backup (each with a row of its own) and was cut with `head` results for H, both rows left `cancelled`.
+   */
+  function cutMerge(db: Db, head: Array<{ exporter_id: string; status: string }>): { original: number; retry: number } {
+    const original = db.insert(jobs).values({ volume_id: 'v1', status: 'partial' }).returning({ id: jobs.id }).get().id;
+    const h = db.insert(jobFiles).values({ job_id: original, relpath: 'H.JPG', size: 5, mtime: 7, status: 'partial' }).returning({ id: jobFiles.id }).get().id;
+    db.insert(exportResults).values([
+      { job_id: original, file_rowid: h, exporter_id: 'nas', status: 'done' },
+      { job_id: original, file_rowid: h, exporter_id: 'backup', status: 'failed', error: 'disk full' },
+    ]).run();
+    db.insert(jobFiles).values({ job_id: original, relpath: 'M.JPG', size: 5, mtime: 7, status: 'skipped', reason: 'merged', merged_head: 'H.JPG' }).run();
+    const retry = db.insert(jobs).values({ volume_id: 'v1', status: 'cancelled', retry_of: original }).returning({ id: jobs.id }).get().id;
+    const again = db.insert(jobFiles).values({ job_id: retry, relpath: 'H.JPG', size: 5, mtime: 7, status: 'cancelled' }).returning({ id: jobFiles.id }).get().id;
+    for (const result of head) db.insert(exportResults).values({ job_id: retry, file_rowid: again, ...result }).run(); // NOSONAR S9382 fixture rows, inserted in order
+    db.insert(jobFiles).values({ job_id: retry, relpath: 'M.JPG', size: 5, mtime: 7, status: 'cancelled' }).run();
+    return { original, retry };
+  }
+
+  it("plans a merged member's cut row with its first file, for the instances the cut retry planned the first file for (O10, N4)", async () => {
+    const db = memoryDb();
+    const { original, retry } = cutMerge(db, []);
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances, f.members, f.memberOf])).toEqual([
+      ['H.JPG', ['backup'], 1, undefined],
+      ['M.JPG', ['backup'], undefined, 'H.JPG'],
+    ]);
+    await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
+    await expect(requestRetry(deps(db), original)).rejects.toThrow(`Retried as #${retry}`);
+  });
+
+  it('plans the member alone when the cut retry landed its first file: the chain still offers Retry for it', async () => {
+    const db = memoryDb();
+    const { retry } = cutMerge(db, [{ exporter_id: 'backup', status: 'done' }]);
+    expect(planRetry(db, retry).files.map((f) => [f.relpath, f.instances, f.memberOf])).toEqual([['M.JPG', ['backup'], 'H.JPG']]);
+    await expect(requestRetry(deps(db), retry)).resolves.toBe(99);
+  });
+
   it('plans a row the cut reached no instance of for everything its retry planned, nothing having landed it', () => {
     const db = memoryDb();
     const { retry } = halfDone(db, {});
