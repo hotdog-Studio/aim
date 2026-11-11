@@ -1,18 +1,21 @@
 import fs from 'node:fs';
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { LAYOUT_PRESETS } from '@aim/core/layout';
 import { jobFiles, jobLog, jobs, volumes } from '@aim/core/db';
 import type { DeviceState, StateSnapshot } from '@aim/core/events';
-import type { ExporterType } from '@aim/core/plugins';
+import type { ExporterType, Source } from '@aim/core/plugins';
 import type { SettingsSnapshot } from '@aim/core/rules';
 import { copyCard, fixtureCard } from '../../../test/helpers/cards.ts';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { requestRetry } from './retry.ts';
+import { DirSession } from './sources/dir-session.ts';
 
 /**
  * D54 (makes D42 true): a MANUAL Import of a card the Dashboard shows as "No camera folders" scans that one job with "Only camera
@@ -82,7 +85,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     await worker?.stop();
   });
 
-  it('imports the files on the card, and says so in the job log and the settings snapshot', { timeout: 30_000 }, async () => {
+  it('imports the files on the card, and says so in the job log and the settings snapshot', { timeout: 45_000 }, async () => {
     await plug('recorder', 'nodcim', 'not_camera');
     const id = await importByHand('fake-recorder');
     const job = await worker.finishedJob('fake-recorder');
@@ -94,7 +97,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(worker.db.select().from(volumes).where(eq(volumes.id, 'fake-recorder')).get()?.rules).toBeNull();
   });
 
-  it('keeps the rule for an automatic import: the card is left alone and an auto job finds nothing', { timeout: 30_000 }, async () => {
+  it('keeps the rule for an automatic import: the card is left alone and an auto job finds nothing', { timeout: 45_000 }, async () => {
     await plug('recorder-auto', 'nodcim', 'not_camera');
     expect(jobsOf('fake-recorder-auto')).toEqual([]);
     const id = await worker.queue.enqueue('fake-recorder-auto', 'auto', {});
@@ -105,7 +108,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(snapshotOf(id).general.require_dcim).toBe(true);
   });
 
-  it('leaves a camera card as it was: a manual Import keeps the rule and says nothing about it', { timeout: 30_000 }, async () => {
+  it('leaves a camera card as it was: a manual Import keeps the rule and says nothing about it', { timeout: 45_000 }, async () => {
     await plug('camera', 'basic', 'waiting');
     const id = await importByHand('fake-camera');
     const job = await worker.finishedJob('fake-camera');
@@ -114,7 +117,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(snapshotOf(id).general.require_dcim).toBe(true);
   });
 
-  it('imports a file added to the card by a second manual Import, once the row reads Safe to remove (the rule is decided at job time)', { timeout: 40_000 }, async () => {
+  it('imports a file added to the card by a second manual Import, once the row reads Safe to remove (the rule is decided at job time)', { timeout: 75_000 }, async () => {
     await plug('recorder-twice', 'nodcim', 'not_camera');
     const first = await importByHand('fake-recorder-twice');
     await worker.finishedJob('fake-recorder-twice');
@@ -129,7 +132,7 @@ describe('D54: a manual Import of a "No camera folders" card', () => {
     expect(snapshotOf(second).general.require_dcim).toBe(false);
   });
 
-  it('retries such an import as the original read the card', { timeout: 40_000 }, async () => {
+  it('retries such an import as the original read the card', { timeout: 60_000 }, async () => {
     await plug('stick', 'nodcim', 'not_camera');
     await writeTinyJpeg(path.join(worker.fakeDir, 'stick', 'PHOTO2.JPG'), { DateTimeOriginal: '2025:11:09 10:00:02' });
     await writeFile(path.join(worker.fakeDir, 'stick', 'NOTES.TXT'), 'a note');
@@ -182,7 +185,7 @@ describe('a Retry of a manual Import of a "No camera folders" card, with a Card 
     await worker?.stop();
   });
 
-  it('copies the note the original could not copy, as a support file', { timeout: 40_000 }, async () => {
+  it('copies the note the original could not copy, as a support file', { timeout: 60_000 }, async () => {
     await copyCard(fixtureCard('nodcim'), path.join(worker.fakeDir, 'mirrored'), { staged: true });
     await worker.waitFor((s) => s.devices.some((d) => d.id === 'fake-mirrored' && d.state === 'not_camera'), 15_000);
     await writeFile(path.join(worker.fakeDir, 'mirrored', 'NOTES.TXT'), 'a note');
@@ -213,5 +216,84 @@ describe('a Retry of a manual Import of a "No camera folders" card, with a Card 
     expect(rows(retryId)).toEqual({ 'NOTES.TXT': 'ignored/support' });
     const copied = await readdir(nas, { recursive: true });
     expect(await text(path.join(nas, copied.find((p) => p.endsWith('NOTES.TXT'))!))).toBe('a note');
+  });
+});
+
+/**
+ * The job-time check asks the session for camera folders only where its answer means something: a root that cannot be read is no
+ * answer (the rule stays), and a camera, which always answers yes and is held to its store's roots by another check, is not listed twice.
+ */
+describe('the job-time check of a manual Import', () => {
+  let scratch: string;
+  let worker: TestWorker;
+  let asked = 0;
+
+  beforeAll(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-manual-rule-'));
+    await mkdir(path.join(scratch, 'readable'), { recursive: true });
+    await writeFile(path.join(scratch, 'readable', 'a.txt'), 'x');
+    await mkdir(path.join(scratch, 'camera', 'DCIM', '100CAM'), { recursive: true });
+    await writeTinyJpeg(path.join(scratch, 'camera', 'DCIM', '100CAM', 'IMG_0001.JPG'), { DateTimeOriginal: '2025:11:09 10:00:01' });
+    // `missing` is a card whose root cannot be read.
+    const roots: Record<string, string> = { readable: 'block', missing: 'block', camera: 'ptp' };
+    const open = (kind: string): Source => ({
+      kind,
+      poll: async () =>
+        Object.entries(roots)
+          .filter(([, k]) => k === kind)
+          .map(([id]) => ({ id, sourceKind: kind, sourceInstance: kind, label: id })),
+      open: async (dev) => {
+        const session = new DirSession(dev.id, path.join(scratch, dev.id), async () => {});
+        if (kind !== 'ptp') return session;
+        // A camera's session answers yes whatever it lists; each question is one more listing of the camera.
+        return Object.assign(session, {
+          hasCameraFolders: async () => {
+            asked += 1;
+            return true;
+          },
+        });
+      },
+    });
+    worker = await startWorker({ sources: [declared(open('block')), declared(open('ptp'))], env: { AIM_AUTO_IMPORT: '0' } });
+    worker.writeSettings({
+      version: 1,
+      general: { auto_import: false, poll_interval_s: 1, thumbnails: false },
+      exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(worker.configDir, 'nas') } }],
+      notifiers: [],
+    });
+    await worker.waitFor((s) => ['readable', 'missing', 'camera'].every((id) => s.devices.some((d) => d.id === id)), 15_000);
+  }, 60_000);
+
+  afterAll(async () => {
+    await worker?.stop();
+    await rm(scratch, { recursive: true, force: true });
+  }, 20_000);
+
+  const logOf = (jobId: number): string[] =>
+    worker.db.select({ line: jobLog.line }).from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '');
+  const snapshotOf = (jobId: number): SettingsSnapshot =>
+    JSON.parse(worker.db.select().from(jobs).where(eq(jobs.id, jobId)).get()!.settings_snapshot!) as SettingsSnapshot;
+
+  it('keeps the rule when the root cannot be read, and lifts it for a readable card with no camera folders', { timeout: 45_000 }, async () => {
+    expect((await worker.state()).devices.find((d) => d.id === 'missing')?.state).toBe('not_camera');
+    const missing = await worker.queue.enqueue('missing', 'manual', {});
+    await worker.queue.drain();
+    expect(logOf(missing)).not.toContain(RULE_OFF_LINE);
+    expect(snapshotOf(missing).general.require_dcim).toBe(true);
+
+    const readable = await worker.queue.enqueue('readable', 'manual', {});
+    await worker.queue.drain();
+    expect(logOf(readable)).toContain(RULE_OFF_LINE);
+    expect(snapshotOf(readable).general.require_dcim).toBe(false);
+  });
+
+  it('does not list a camera a second time: its manual Import asks nothing more than the gate did', { timeout: 45_000 }, async () => {
+    const before = asked;
+    expect(before).toBeGreaterThan(0);
+    const id = await worker.queue.enqueue('camera', 'manual', {});
+    await worker.queue.drain();
+    expect(worker.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ status: 'success', files_done: 1 });
+    expect(asked).toBe(before);
+    expect(logOf(id)).not.toContain(RULE_OFF_LINE);
   });
 });

@@ -1,4 +1,4 @@
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -117,11 +117,14 @@ function retryRule(st: JobState, resolved: ResolvedSettings): ResolvedSettings {
  * that cannot answer keeps it too. Asked here, not taken from the Dashboard state at the click, so every manual Import of the card
  * (a second one after the first ended, one after a failed first job) reads it the same way.
  */
-async function manualRule(st: JobState, resolved: ResolvedSettings, session: SourceSession, cameraFolders: boolean): Promise<ResolvedSettings> {
+async function manualRule(st: JobState, resolved: ResolvedSettings, session: SourceSession, cameraFolders: boolean, camera: boolean): Promise<ResolvedSettings> {
   const { job } = st;
-  if (!cameraFolders || job.trigger !== 'manual' || job.retryOf !== undefined || !resolved.general.require_dcim) return resolved;
+  // A camera answers true to `hasCameraFolders` always and is held to its store's roots by `ruleForStore`: it is not listed a second time here.
+  if (!cameraFolders || camera || job.trigger !== 'manual' || job.retryOf !== undefined || !resolved.general.require_dcim) return resolved;
   try {
     if (await session.hasCameraFolders()) return resolved;
+    // A root that cannot be read is no answer: `hasCameraFolders` reports it as "none", and the rule stays.
+    if (session.root !== undefined) await readdir(session.root);
   } catch {
     return resolved;
   }
@@ -154,10 +157,11 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   // SHA-1 only when an enabled instance's type reads it (R657); the Folder exporter hashes it beside the xxh128 over bytes it streams anyway.
   const wantSha1 = instances.some((i) => deps.plugins.exporters.get(i.type)?.wantsSha1 === true);
   // Only a source that has camera folders is held to them: a drop folder, an upload or a drop-in source that says otherwise is scanned whole.
-  const cameraFolders = deps.devices.get(job.volumeId)?.entry.capabilities.cameraFolders === true;
+  const capabilities = deps.devices.get(job.volumeId)?.entry.capabilities;
+  const cameraFolders = capabilities?.cameraFolders === true;
   // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
   const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules));
-  const ruled = await manualRule(st, resolved, session, cameraFolders);
+  const ruled = await manualRule(st, resolved, session, cameraFolders, capabilities?.camera === true);
   return { volume, resolved: await ruleForStore(ruled, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
 }
 
