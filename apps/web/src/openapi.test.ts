@@ -48,14 +48,17 @@ function exportsOf(source: string): string[] {
   for (const line of source.split('\n').filter((l) => l.startsWith('export'))) {
     const words = line.replace('{', ' { ').split(' ').filter((w) => w !== '');
     if (words[1] === 'default') names.push('default');
-    else if (words[1] === '{') names.push(...line.slice(line.indexOf('{') + 1, line.indexOf('}')).split(',').map((part) => part.trim().split(' ').at(-1)!).filter((n) => n !== ''));
-    else {
+    else if (words[1] !== '{') {
       const [, first, second, third] = words;
       const name = first === 'async' ? third : second;
       const word = name ?? '';
       const end = word.search(/\W/);
       names.push(end < 0 ? word : word.slice(0, end));
     }
+  }
+  // `export { A, B as C }`, which may span lines.
+  for (const block of source.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+    names.push(...block[1]!.split(',').map((part) => part.trim().split(/\s+/).at(-1)!).filter((n) => n !== ''));
   }
   return names;
 }
@@ -127,6 +130,19 @@ describe('docs/openapi.yaml', () => {
       return [...bad.map((n) => `${rel}: ${n} must be \`export const\``), ...other.map((n) => `${rel}: unexpected export ${n}`)];
     });
     expect(odd).toEqual([]);
+  });
+
+  it('sees every shape of export, including a block that spans lines', () => {
+    const source = [
+      "export const runtime = 'nodejs';",
+      'export async function GET() {}',
+      'export default 1;',
+      'export {',
+      '  POST,',
+      '  inner as PUT,',
+      "} from './x.ts';",
+    ].join('\n');
+    expect(exportsOf(source).toSorted()).toEqual(['GET', 'POST', 'PUT', 'default', 'runtime']);
   });
 
   it('gives each operation an id, a summary, a tag and a response, and every operationId once', () => {

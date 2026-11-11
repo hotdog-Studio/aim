@@ -54,15 +54,16 @@ Keep the login on for anything reachable from beyond your own machine.
 
 ## An example with curl
 
-The password comes from the environment so it is not left in the shell history or on a command
-line. The address is the host port of the README's compose example.
+The examples need `curl` and `jq`. The password comes from the environment so it is not left in the
+shell history or on any command line. The address is the host port of the README's compose example.
 
 ```sh
 BASE=http://localhost:8090
 
-# Sign in. jq builds the JSON, so a quote or backslash in the password is escaped, and curl reads it
-# from stdin, so it is not on a command line. The cookie is kept in a jar; the CSRF token is printed.
-CSRF=$(jq -n --arg u "$AIM_USERNAME" --arg p "$AIM_PASSWORD" '{username: $u, password: $p}' |
+# Sign in. jq reads the variables from its own environment and builds the JSON, so a quote or backslash
+# in the password is escaped and neither jq nor curl has it on a command line (curl reads stdin). The
+# cookie is kept in a jar; the CSRF token is printed.
+CSRF=$(jq -n '{username: $ENV.AIM_USERNAME, password: $ENV.AIM_PASSWORD}' |
   curl -sS -c jar.txt -H 'Content-Type: application/json' -d @- "$BASE/api/auth/login" | jq -r .csrf)
 
 # Read: the cookie is enough.
@@ -244,7 +245,7 @@ Helpers for the settings forms.
 
 Routes for the end-to-end suite; they answer 404 unless the web process has `AIM_TEST_HOOKS=1`. Never
 turn that on outside a test stack: `reset` deletes everything. With hooks off the answer is 404 before
-any other check; `plug` and `unplug` answer 409 when the worker's test folders are not set, and `plug`
+any other check; `plug`, `unplug` and `reset` answer 409 when the worker's test folders are not set, and `plug`
 when the card is already plugged in.
 
 | Operation | Needs | What it does |
