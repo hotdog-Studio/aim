@@ -22,13 +22,16 @@ const THRESHOLD = 0.1;
 /** `&`, `<`, `>`, `"` and `'` as text in HTML. */
 export const escapeHtml = (text) => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 
+/** Names in one order wherever the run is: `en` collation, not the machine's locale. */
+const byName = (a, b) => a.localeCompare(b, 'en');
+
 /** Every file under `dir` with the extension, as sorted POSIX paths relative to it; none when `dir` is not there. */
 export async function filesUnder(dir, ext) {
   const entries = await readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []);
   return entries
     .filter((e) => e.isFile() && e.name.endsWith(ext))
     .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
-    .toSorted();
+    .toSorted(byName);
 }
 
 /**
@@ -102,7 +105,7 @@ function attribute(tag, name) {
   if (start < 0) return '';
   const from = start + name.length + 3;
   const raw = tag.slice(from, tag.indexOf('"', from));
-  return raw.replaceAll('&#10;', String.fromCharCode(10)).replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&#39;', "'").replaceAll('&amp;', '&');
+  return raw.replaceAll('&#10;', '\n').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&apos;', "'").replaceAll('&#39;', "'").replaceAll('&amp;', '&');
 }
 
 /** The `<testcase>`s of a junit report that failed, as `{ spec, name, message }`. Reads the reporter's plain XML by its tags, not with a parser. */
@@ -116,7 +119,7 @@ export function failuresIn(xml, spec = '') {
     const failure = body.indexOf('<failure');
     if (failure < 0) continue;
     const tag = body.slice(failure, body.indexOf('>', failure) + 1);
-    out.push({ spec, name: attribute(open, 'name'), message: attribute(tag, 'message').split(String.fromCharCode(10))[0].slice(0, 300) });
+    out.push({ spec, name: attribute(open, 'name'), message: attribute(tag, 'message').split('\n')[0].slice(0, 300) });
   }
   return out;
 }
@@ -442,12 +445,13 @@ export async function writeIndex(runDir, previousDir, options) {
 }
 
 if (import.meta.main) {
-  const [runDir, ...flags] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const [runDir, ...flags] = args;
   const subset = flags.includes('--subset');
   const at = flags.indexOf('--previous');
   const previous = at < 0 ? undefined : flags[at + 1];
   const known = flags.filter((f, i) => f === '--subset' || f === '--previous' || (i === at + 1 && previous !== undefined));
-  if (runDir === undefined || known.length !== flags.length || (at >= 0 && previous === undefined)) {
+  if (args.length === 0 || known.length !== flags.length || (at >= 0 && previous === undefined)) {
     console.error('usage: node scripts/showcase-index.mjs <run folder> [--previous <older run folder>] [--subset]');
     process.exitCode = 2;
   } else {

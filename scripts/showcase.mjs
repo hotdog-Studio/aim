@@ -75,7 +75,7 @@ export function showcaseAt(date) {
 /** The run folders under `results`, oldest first (names that look like `runName`'s), complete or not. */
 export async function runsIn(results) {
   const names = await readdir(results).catch(() => []);
-  return names.filter((n) => /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ$/.test(n)).toSorted();
+  return names.filter((n) => /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ$/.test(n)).toSorted((a, b) => a.localeCompare(b, 'en'));
 }
 
 const exists = (p) => stat(p).then(() => true, () => false);
@@ -121,9 +121,9 @@ export async function previousRun(results, current) {
 /**
  * Removes what does not count and the oldest runs; resolves with the names removed. A folder that never finished goes first. The five
  * newest full runs stay, and the five newest subset runs stay on their own count, so a few `--spec` runs never push a full run out. `current` is
- * the run in progress, which is never removed.
+ * the name of the run in progress, which is never removed (none by default: no run has the name '').
  */
-export async function pruneRuns(results, keep = KEEP_RUNS, current = undefined) {
+export async function pruneRuns(results, keep = KEEP_RUNS, current = '') {
   const all = await runsIn(results);
   const finished = await describeRuns(results);
   const known = new Set(finished.map((r) => r.name));
@@ -245,7 +245,7 @@ async function startStack(sh, image, args, { e2e, mark, ready, free: isFree }) {
   // A stack a --keep run left up goes first; any other user of a port is an error.
   await sh.exitCode('docker', composeArgs('down', '--remove-orphans'), { env: stackEnv(image) });
   const ports = Object.values(PORTS);
-  const free = await Promise.all(ports.map(isFree));
+  const free = await Promise.all(ports.map((port) => isFree(port)));
   const busy = ports.filter((_, i) => !free[i]);
   if (busy.length > 0) throw new Error(`port ${busy.join(', ')} on 127.0.0.1 is in use by something that is not the showcase`);
   await ensureImage(sh, image, args.build);
@@ -268,7 +268,7 @@ export const LOGIN_OFF_SPEC = 'login-off';
 /** The specs of the showcase folder (names without `.cy.ts`), sorted. */
 export async function specNames(folder = path.join(ROOT, 'apps', 'web', 'cypress', 'e2e', 'showcase')) {
   const names = await readdir(folder).catch(() => []);
-  return names.filter((n) => n.endsWith('.cy.ts')).map((n) => n.slice(0, -'.cy.ts'.length)).toSorted();
+  return names.filter((n) => n.endsWith('.cy.ts')).map((n) => n.slice(0, -'.cy.ts'.length)).toSorted((a, b) => a.localeCompare(b, 'en'));
 }
 
 /** Which of the specs run in the main stage and whether the login-off stage runs, for the specs asked for (all when none). */
@@ -401,7 +401,10 @@ export async function main(argv, env = process.env, seams = {}) {
     name,
     () => {
       say(`${name}: taking the stack down`);
-      Promise.all([takeDown(), ...extras.map((down) => down())]).finally(() => (seams.exit ?? process.exit)(130));
+      // A teardown that fails must not stop the exit, and must not become an unhandled rejection after it: say so and go on.
+      Promise.all([takeDown(), ...extras.map((down) => down())])
+        .catch((e) => console.error(`showcase: could not take the stack down: ${e instanceof Error ? e.message : String(e)}`))
+        .finally(() => (seams.exit ?? process.exit)(130));
     },
   ]);
   for (const [name, handler] of handlers) signals.once(name, handler);

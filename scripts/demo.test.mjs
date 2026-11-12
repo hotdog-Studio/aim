@@ -12,7 +12,7 @@ import { parseArgs as parseCardArgs, staleCards } from './make-demo-cards.mjs';
 
 const { fetch } = globalThis;
 const ROOT = path.join(import.meta.dirname, '..');
-const NEWLINE = String.fromCharCode(10);
+const NEWLINE = '\n';
 const text = (...parts) => readFile(path.join(ROOT, ...parts), 'utf8');
 
 describe('demo.mjs arguments', () => {

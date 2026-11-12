@@ -20,7 +20,14 @@ const sonarRules = {
   // eslint-plugin-sonarjs has no S7747 / S7755; unicorn's rules are the same checks.
   'unicorn/no-useless-spread': 'error', // S7747 (a for-of over a copy of a Set or array)
   'unicorn/prefer-at': 'error', // S7755 (arr[arr.length - 1])
+  'unicorn/prefer-code-point': 'error', // S7758 (String.fromCharCode)
+  'sonarjs/single-char-in-character-classes': 'error', // S6397 (`[\w]`)
 };
+
+// S2871: a `.sort()` / `.toSorted()` with no compare function sorts by UTF-16 code unit, not alphabetically. Sonar fires it in product code and scripts, so
+// that is where it is an error. sonarjs's rule reads types (the typed files); in the scripts, which have none, a syntax check stands in for it.
+// The test files (88 places at Sprint 17 Wave 4) sort lists to compare them, where any one order does.
+const NO_COMPARE_SORT = "CallExpression[callee.property.name=/^(sort|toSorted)$/][arguments.length=0]";
 
 const testFiles = ['**/*.test.{ts,tsx,mjs}', '**/*.cy.{ts,tsx}', 'apps/worker/test/**', 'apps/web/test/**', 'apps/web/cypress/**', 'test/**'];
 
@@ -49,6 +56,16 @@ export default tseslint.config(
         tsconfigRootDir: import.meta.dirname,
       },
     },
+  },
+  {
+    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}'],
+    ignores: testFiles,
+    rules: { 'sonarjs/no-alphabetical-sort': 'error' }, // S2871
+  },
+  {
+    files: ['**/*.{js,mjs}'],
+    ignores: testFiles,
+    rules: { 'no-restricted-syntax': ['error', { selector: NO_COMPARE_SORT, message: 'Give .sort() / .toSorted() a compare function, such as (a, b) => a.localeCompare(b) (S2871)' }] },
   },
   {
     files: testFiles,

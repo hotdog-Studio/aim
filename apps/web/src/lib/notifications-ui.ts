@@ -10,7 +10,7 @@ export const NOTIFICATIONS = '/notifications';
 export const TONES: Record<NotificationLevel, Tone> = { info: 'info', warn: 'warn', error: 'fail' };
 
 /** A run's length in a notification's text, as `formatDuration` writes it: `in 51 s`, `in 4 min 12 s`, `in 1 h 02 min`. */
-const DURATION = / in (\d+ h \d\d min|\d+ min \d\d s|\d+ s)(?![\w])/;
+const DURATION = / in (\d+ h \d\d min|\d+ min \d\d s|\d+ s)(?!\w)/;
 
 /** A piece of a notification's body: its text, and whether it is the run's duration (which depends on how fast the run was). */
 export interface BodyPart {

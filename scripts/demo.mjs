@@ -227,9 +227,11 @@ async function up(sh, env, flags) {
   const demo = path.join(ROOT, 'demo');
   await makeDirs(demo);
   // The fixture cards are built by this checkout's own tools (needs `corepack pnpm install` once); the demo cards in the lane's container.
-  for (const script of ['make-fixture-cards.mjs', 'make-demo-cards.mjs']) {
-    const code = await sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', script)]);
-    if (code !== 0) say(`${script} failed (exit ${code}); the cards it makes will be missing`);
+  // The two scripts write to different folders and do not depend on each other (the showcase runs them together too).
+  const scripts = ['make-fixture-cards.mjs', 'make-demo-cards.mjs'];
+  const codes = await Promise.all(scripts.map((script) => sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', script)])));
+  for (const [i, script] of scripts.entries()) {
+    if (codes[i] !== 0) say(`${script} failed (exit ${codes[i]}); the cards it makes will be missing`);
   }
   await ensureImage(sh, env, flags.has('build'));
   const code = await sh.exitCode('docker', composeArgs('up', '-d', '--build', '--wait'), { env: stackEnvOf(env) });

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import console from 'node:console';
 import { EventEmitter } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { setImmediate } from 'node:timers';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import { COMPOSE_FILES, LOGIN_OFF_SPEC, PORTS, PROJECT, ROOT, assertE2eFree, completeRuns, composeArgs, describeRuns, cypressArgs, cypressEnv, main, parseArgs, previousRun, pruneRuns, runName, runsIn, showcaseAt, specNames, stackEnv, stages } from './showcase.mjs';
 
 describe('showcase.mjs arguments and names', () => {
@@ -19,6 +21,11 @@ describe('showcase.mjs arguments and names', () => {
   it('names a run by its UTC time, so runs sort by name', () => {
     assert.equal(runName(new Date('2026-11-11T12:30:05.123Z')), '2026-11-11T12-30-05Z');
     assert.ok(runName(new Date('2026-11-11T12:30:05Z')) < runName(new Date('2026-11-12T00:00:00Z')));
+  });
+
+  it('sorts run names by localeCompare in the order of their code units (the run folders are timestamps, so the two agree)', () => {
+    const names = Array.from({ length: 2000 }, (_, i) => runName(new Date(Date.UTC(2026, 0, 1) + ((i * 7_919_113) % 40_000_000_000))));
+    assert.deepEqual(names.toSorted((a, b) => a.localeCompare(b, 'en')), names.toSorted());
   });
 
   it('counts the seeded history back from today 12:00 UTC, so it always stays inside the worker\'s 90 days', () => {
@@ -220,6 +227,46 @@ describe('showcase.mjs leaves nothing behind', () => {
       assert.equal(await exited, 130);
       assert.equal(downs(sh).length, 2, 'the stack was taken down on the signal');
     } finally {
+      await rm(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('still ends with 130, and says so, when taking the stack down fails on Ctrl-C (the failure is not an unhandled rejection)', async () => {
+    const box = await sandbox();
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const error = mock.method(console, 'error', () => undefined);
+    try {
+      let stop;
+      const exited = new Promise((resolve) => {
+        stop = resolve;
+      });
+      let downsAsked = 0;
+      const sh = fakeShell({
+        exit: (c) => {
+          if (c.includes('cypress.mjs')) return new Promise(() => undefined);
+          if (c.includes('-p aim-showcase down')) {
+            downsAsked += 1;
+            // The first is the start-up down; the signal's is the second.
+            if (downsAsked === 2) return Promise.reject(new Error('docker is gone'));
+          }
+          return 0;
+        },
+      });
+      const signals = new EventEmitter();
+      main([], {}, { ...box, sh, signals, exit: stop }).catch(() => undefined);
+      await untilCalled(sh, 'cypress.mjs');
+      signals.emit('SIGINT');
+      assert.equal(await exited, 130);
+      // An unhandled rejection is raised after the microtasks that follow.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(unhandled, []);
+      assert.match(String(error.mock.calls.map((c) => c.arguments[0]).join('\n')), /could not take the stack down: docker is gone/);
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      error.mock.restore();
       await rm(box.dir, { recursive: true, force: true });
     }
   });

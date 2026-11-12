@@ -31,7 +31,7 @@ export const CAMERA_ROOTS = [
 ];
 
 async function* files(root, rel = '') {
-  for (const name of (await readdir(path.join(root, rel))).sort()) {
+  for (const name of (await readdir(path.join(root, rel))).sort((a, b) => a.localeCompare(b, 'en'))) {
     const relpath = rel === '' ? name : `${rel}/${name}`;
     const st = await lstat(path.join(root, relpath));
     if (st.isDirectory()) yield* files(root, relpath);

@@ -200,5 +200,6 @@ export function registerTestHooks(app: FastifyInstance, deps: TestHookDeps): voi
     return reply.code(204).send();
   });
 
-  app.post('/test/seed', async (request) => seedHistory(deps.db, parseSeedBody(request.body, (deps.now ?? Date.now)())));
+  // Not async: it hands back the seeding's promise, and a body the schema refuses throws before it, which Fastify answers as it does a rejection.
+  app.post('/test/seed', (request) => seedHistory(deps.db, parseSeedBody(request.body, (deps.now ?? Date.now)())));
 }

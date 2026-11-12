@@ -183,7 +183,7 @@ const slug = (title: string): string =>
 /** Four hex digits of the whole title (FNV-1a), so two titles that start alike do not share a root. */
 function short(text: string): string {
   let h = 2166136261;
-  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  for (const char of text) h = Math.imul(h ^ (char.codePointAt(0) ?? 0), 16777619);
   return (h >>> 0).toString(16).padStart(8, '0').slice(0, 4);
 }
 

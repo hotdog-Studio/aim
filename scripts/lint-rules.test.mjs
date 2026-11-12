@@ -60,6 +60,10 @@ const SONAR_RULES = [
   ['S5852', 'sonarjs/super-linear-regex', 'export const trim = (s: string) => s.replace(/^-+|-+$/g, \'\');\n', 'export const trim = (s: string) => s.trim();\n'],
   ['S7747', 'unicorn/no-useless-spread', 'export const f = (s: Set<number>) => { let n = 0; for (const x of [...s]) n += x; return n; };\n', 'export const f = (s: Set<number>) => { let n = 0; for (const x of s) n += x; return n; };\n'],
   ['S7755', 'unicorn/prefer-at', 'export const last = (a: number[]) => a[a.length - 1];\n', 'export const last = (a: number[]) => a.at(-1);\n'],
+  ['S2871', 'sonarjs/no-alphabetical-sort', 'export const f = (a: string[]) => a.toSorted();\n', "export const f = (a: string[]) => a.toSorted((x, y) => x.localeCompare(y, 'en'));\n"],
+  ['S7758', 'unicorn/prefer-code-point', 'export const f = (s: string) => String.fromCharCode(s.length);\n', 'export const f = (s: string) => String.fromCodePoint(s.length);\n'],
+  ['S7758', 'unicorn/prefer-code-point', 'export const f = (s: string) => s.charCodeAt(0);\n', 'export const f = (s: string) => s.codePointAt(0);\n'],
+  ['S6397', 'sonarjs/single-char-in-character-classes', 'export const f = (s: string) => / in (?![\\w])/.test(s);\n', 'export const f = (s: string) => / in (?!\\w)/.test(s);\n'],
 ];
 
 describe('the Sonar rules that failed gates are lint errors', () => {
@@ -71,6 +75,19 @@ describe('the Sonar rules that failed gates are lint errors', () => {
       assert.deepEqual((await lint(good, 'apps/worker/src/bus.ts')).filter((m) => m.ruleId === rule), []);
     });
   }
+
+  it('S2871 in the scripts, which have no types: a .sort() or .toSorted() with no compare function is an error, in a script and not in its test', async () => {
+    const bare = 'export const f = (names) => names.toSorted();\nexport const g = (names) => names.sort();\n';
+    const compared = "export const f = (names) => names.toSorted((a, b) => a.localeCompare(b, 'en'));\n";
+    for (const file of ['scripts/showcase.mjs', 'demo/plugins/demo-reader.mjs']) {
+      const found = (await lint(bare, file)).filter((m) => m.ruleId === 'no-restricted-syntax');
+      assert.equal(found.length, 2, file);
+      assert.equal(found[0].severity, 2);
+      assert.match(found[0].message, /S2871/);
+      assert.deepEqual((await lint(compared, file)).filter((m) => m.ruleId === 'no-restricted-syntax'), [], file);
+    }
+    assert.deepEqual((await lint(bare, 'scripts/showcase.test.mjs')).filter((m) => m.ruleId === 'no-restricted-syntax'), []);
+  });
 
   it('S2699 sonarjs/assertions-in-tests: a test with no direct assertion is an error, in a unit test and a Cypress spec', async () => {
     const bare = "import { it } from 'vitest';\nit('does a thing', () => { run(); });\n";
