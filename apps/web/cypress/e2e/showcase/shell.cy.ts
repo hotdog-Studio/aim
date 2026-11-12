@@ -1,6 +1,6 @@
 // Showcase: what every page shares (inventory rows 11-13, 15-18, 20, 105): the theme toggle, the bell, toasts and the two 404 pages.
 // Rows 9 and 10 (the top bar in every look) are in every spec's pictures; row 19 (the tab icon) and row 21 are not shot (see the
-// report). Row 26 (Service down) is produced by a real outage: the stack's container is killed under the open page.
+// report). Row 26 (Service down) is produced by real outages: the stack's container is killed under the open page, or paused.
 import type { Look } from '../../support/looks.ts';
 import { addDemo, insert, prepare, seed, shoot } from '../../support/showcase.ts';
 
@@ -99,21 +99,60 @@ describe('showcase: shell', () => {
     shoot('shell/job-not-found', { base: true });
   });
 
-  // The badge leaves "ok" when the page's event stream ends (Dashboard: `streamSeen ? live.connected : serviceOk`). A killed worker ends it
-  // at once (the browser sees the reset); a paused or frozen one leaves it open and silent, so the outage here is a kill, not a pause.
+  // The badge follows the page's event stream (Dashboard: `live.reached ? live.connected : serviceOk`). A killed worker ends the stream
+  // at once (the browser sees the reset). A paused or frozen one leaves it open and silent; the hub takes 45 s without a frame (the
+  // worker pings every 15 s) as a lost stream.
   describe('the service goes away', () => {
-    // A failed test must not leave the stack dead for the specs after it.
+    // A failed test must not leave the stack dead or paused for the specs after it.
     afterEach(() => {
+      cy.task('stackUnpause', undefined, { log: false });
       cy.task('restartStack', { timeoutMs: 120_000 }, { log: false, timeout: 130_000 });
     });
 
+    /** Visits the dashboard with the page's EventSource recorded, so a spec can wait for the stream itself to be open. */
+    function visitRecordingStreams(): void {
+      cy.visit('/', {
+        onBeforeLoad(win) {
+          const Real = win.EventSource;
+          const made: EventSource[] = [];
+          (win as unknown as { __streams: EventSource[] }).__streams = made;
+          class Recording extends Real {
+            constructor(url: string | URL, init?: EventSourceInit) {
+              super(url, init);
+              made.push(this);
+            }
+          }
+          win.EventSource = Recording;
+        },
+      });
+    }
+
+    /** The server renders "ok" before any stream exists: only an OPEN stream (readyState 1) makes the badge's "ok" the stream's own. */
+    function streamOpen(): void {
+      cy.window({ log: false }).should((win) => {
+        const made = (win as unknown as { __streams?: EventSource[] }).__streams ?? [];
+        expect(made.some((es) => es.readyState === 1), 'an open event stream').to.equal(true);
+      });
+      cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+    }
+
     it('the status strip reads "Service down" once the worker is gone', () => {
       prepare('shell');
-      cy.visit('/');
-      cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+      visitRecordingStreams();
+      streamOpen();
       cy.task('stackKill', undefined, { log: false });
       cy.contains('Service').find('[data-tone]').should('have.text', 'down').and('have.attr', 'data-tone', 'fail');
       shoot('shell/service-down');
+    });
+
+    it('the status strip reads "Service down" when the worker hangs and the stream goes silent', () => {
+      prepare('shell');
+      visitRecordingStreams();
+      streamOpen();
+      cy.task('stackPause', undefined, { log: false });
+      // The hub's watchdog: 45 s without a frame; the page has no error to go by, the stream is open and quiet.
+      cy.contains('Service').find('[data-tone]', { timeout: 60_000 }).should('have.text', 'down').and('have.attr', 'data-tone', 'fail');
+      shoot('shell/service-hung');
     });
   });
 });

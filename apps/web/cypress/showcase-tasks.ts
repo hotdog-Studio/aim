@@ -64,6 +64,10 @@ export type ShowcaseTasks = {
   demoSettings(): Promise<AppSettings>;
   /** `docker compose kill aim`: the container, and the worker in it, are gone at once (SIGKILL, no grace), as in a crash. */
   stackKill(): Promise<null>;
+  /** `docker compose pause aim`: the container freezes with its sockets open and nothing answering, as a hung worker or a dead network does. */
+  stackPause(): Promise<null>;
+  /** `docker compose unpause aim`; a container that is not paused is fine. */
+  stackUnpause(): Promise<null>;
   /** `docker compose restart aim`, then waits until the web answers `/api/health` 200 again. */
   restartStack(poll: { timeoutMs: number }): Promise<null>;
   /** Makes a folder under the stack's /import (a state's exporter root), so the status strip reads its free space from the first look, not "folder not created yet" until the import has made it and the next health check has seen it. */
@@ -215,6 +219,14 @@ export function showcaseTasks(
     },
     async stackKill() {
       await execFileAsync('docker', ['compose', '-p', composeProject, 'kill', 'aim']);
+      return null;
+    },
+    async stackPause() {
+      await execFileAsync('docker', ['compose', '-p', composeProject, 'pause', 'aim']);
+      return null;
+    },
+    async stackUnpause() {
+      await execFileAsync('docker', ['compose', '-p', composeProject, 'unpause', 'aim']).catch(() => undefined); // not paused: nothing to do
       return null;
     },
     async restartStack({ timeoutMs }) {
