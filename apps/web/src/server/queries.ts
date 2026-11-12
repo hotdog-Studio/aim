@@ -671,7 +671,7 @@ export function jobFilesCsv(items: JobFileItem[], exporters: readonly CsvExporte
       }),
     ]),
   );
-  return [header, ...rows].map((row) => row.map(csvField).join(',')).join('\r\n') + '\r\n';
+  return [header, ...rows].map((row) => row.map((field) => csvField(field)).join(',')).join('\r\n') + '\r\n';
 }
 
 // --- thumbnails -----------------------------------------------------------

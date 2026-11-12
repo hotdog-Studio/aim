@@ -280,9 +280,9 @@ export function Toasts(): ReactElement {
   );
   return (
     <div data-toasts="" ref={setRegion} className={REGION}>
-      <div data-toasts-alerts="">{shown.filter((t) => t.level === 'error').map(toast)}</div>
+      <div data-toasts-alerts="">{shown.filter((t) => t.level === 'error').map((t) => toast(t))}</div>
       <output data-toasts-polite="" aria-atomic="false" className="block">
-        {shown.filter((t) => t.level !== 'error').map(toast)}
+        {shown.filter((t) => t.level !== 'error').map((t) => toast(t))}
         {hidden > 0 && (
           <p data-toast-more="" className={`${TOAST} ${STACKED}`}>
             <Link href={NOTIFICATIONS}>

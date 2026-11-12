@@ -4,6 +4,7 @@ import type { Algorithm } from '@node-rs/argon2';
 import { sessions, users } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
+import { promised } from '@aim/core/util';
 import { count, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { AUTOMATIC_HEADER } from '../lib/automatic-header.ts';
@@ -17,7 +18,7 @@ const ARGON2ID = 2 as Algorithm;
 export const PasswordSchema = z.string().min(8);
 
 export async function hashPassword(pw: string): Promise<string> {
-  return hash(pw, { algorithm: ARGON2ID });
+  return await hash(pw, { algorithm: ARGON2ID });
 }
 
 export async function verifyPassword(passwordHash: string, pw: string): Promise<boolean> {
@@ -71,30 +72,33 @@ const randomToken = (): string => randomBytes(32).toString('base64url');
  * is time order; a row whose `expires_at` does not parse may stay until its cookie comes back,
  * when the lookup fails it closed.
  */
-export async function createSession(
+export function createSession(
   db: Db,
   userId: number,
   opts: { remember: boolean; ip?: string; userAgent?: string; now?: Date },
 ): Promise<NewSession> {
-  const now = opts.now ?? new Date();
-  db.delete(sessions).where(lte(sessions.expires_at, now.toISOString())).run();
-  const token = randomToken();
-  const csrf = randomToken();
-  const lifetime = opts.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
-  const expiresAt = new Date(now.getTime() + lifetime).toISOString();
-  db.insert(sessions)
-    .values({
-      token_hash: hashToken(token),
-      user_id: userId,
-      csrf,
-      created_at: now.toISOString(),
-      expires_at: expiresAt,
-      ip: opts.ip ?? null,
-      user_agent: opts.userAgent ?? null,
-      remember: opts.remember ? 1 : 0,
-    })
-    .run();
-  return { token, csrf, expiresAt };
+  // The database is synchronous; a failed insert rejects the promise, as it did when this function was `async`.
+  return promised(() => {
+    const now = opts.now ?? new Date();
+    db.delete(sessions).where(lte(sessions.expires_at, now.toISOString())).run();
+    const token = randomToken();
+    const csrf = randomToken();
+    const lifetime = opts.remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
+    const expiresAt = new Date(now.getTime() + lifetime).toISOString();
+    db.insert(sessions)
+      .values({
+        token_hash: hashToken(token),
+        user_id: userId,
+        csrf,
+        created_at: now.toISOString(),
+        expires_at: expiresAt,
+        ip: opts.ip ?? null,
+        user_agent: opts.userAgent ?? null,
+        remember: opts.remember ? 1 : 0,
+      })
+      .run();
+    return { token, csrf, expiresAt };
+  });
 }
 
 /**
@@ -250,12 +254,14 @@ export function clearSessionCookie(): string {
   return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
 }
 
-export async function deleteSession(db: Db, tokenHash: string): Promise<void> {
-  db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
+export function deleteSession(db: Db, tokenHash: string): Promise<void> {
+  return promised(() => {
+    db.delete(sessions).where(eq(sessions.token_hash, tokenHash)).run();
+  });
 }
 
-export async function deleteAllSessions(db: Db, userId: number): Promise<number> {
-  return db.delete(sessions).where(eq(sessions.user_id, userId)).run().changes;
+export function deleteAllSessions(db: Db, userId: number): Promise<number> {
+  return promised(() => db.delete(sessions).where(eq(sessions.user_id, userId)).run().changes);
 }
 
 /** Creates the AIM_USERNAME user or overwrites its password hash; never deletes (sessions reference it). */
@@ -287,8 +293,8 @@ export function envUserResets(username: string, env: Record<string, string | und
   return username !== '' && env.AIM_USERNAME === username && !!password && PasswordSchema.safeParse(password).success;
 }
 
-export async function userCount(db: Db): Promise<number> {
-  return db.select({ n: count() }).from(users).get()?.n ?? 0;
+export function userCount(db: Db): Promise<number> {
+  return promised(() => db.select({ n: count() }).from(users).get()?.n ?? 0);
 }
 
 /**

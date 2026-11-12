@@ -136,6 +136,15 @@ describe('createSession', () => {
     const rows = db.select().from(sessions).where(eq(sessions.token_hash, hashToken(long.token))).all();
     expect(rows[0]?.remember).toBe(1);
   });
+
+  it('rejects, and does not throw at the call, when the work fails (the contract of the async function it was)', async () => {
+    const uid = addUser();
+    let pending: Promise<unknown> | undefined;
+    expect(() => {
+      pending = createSession(db, uid, { remember: false, now: new Date(Number.NaN) });
+    }).not.toThrow();
+    await expect(pending).rejects.toBeInstanceOf(RangeError);
+  });
 });
 
 describe('the session sweep at login', () => {

@@ -141,7 +141,7 @@ export function valueFromText(control: Control, text: string, prop: JsonSchema):
 export function textOf(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  if (Array.isArray(value)) return value.map(textOf).join('\n');
+  if (Array.isArray(value)) return value.map((item) => textOf(item)).join('\n');
   return value === undefined || value === null ? '' : JSON.stringify(value);
 }
 
@@ -159,7 +159,7 @@ export function optionsUrl(source: string): string | undefined {
 /** The choices an `options` source answers: its `remotes`, else its first list, else none. */
 export function optionsFrom(body: unknown): string[] {
   let list: unknown = body;
-  if (isRecord(body)) list = Array.isArray(body['remotes']) ? body['remotes'] : Object.values(body).find(Array.isArray);
+  if (isRecord(body)) list = Array.isArray(body['remotes']) ? body['remotes'] : Object.values(body).find((entry) => Array.isArray(entry));
   if (!Array.isArray(list)) return [];
   return list.filter((v): v is string | number => typeof v === 'string' || typeof v === 'number').map(String);
 }

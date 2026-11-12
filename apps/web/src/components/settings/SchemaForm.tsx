@@ -155,7 +155,7 @@ function SecretInput({ prop, value, label, help, error, onChange }: Readonly<Fie
 }
 
 function EnumSelect({ prop, value, label, help, error, onChange }: Readonly<FieldProps>): ReactElement {
-  const options = (prop['enum'] as unknown[]).map(textOf);
+  const options = (prop['enum'] as unknown[]).map((option) => textOf(option));
   const current = value === undefined ? '' : textOf(value);
   const hasDefault = prop['default'] !== undefined;
   return (

@@ -13,7 +13,7 @@ const byOrder = (a: { order: number }, b: { order: number }): number => a.order 
 
 /** The settings' exporters as refs, in pipeline order (list order between equal `order`s). */
 export function exporterRefs(settings: AppSettings): ExporterRef[] {
-  return settings.exporters.map(refOf).toSorted(byOrder);
+  return settings.exporters.map((exporter) => refOf(exporter)).toSorted(byOrder);
 }
 
 /**
@@ -53,8 +53,8 @@ function rulesExporter(exporter: ExporterInstance): RulesExporter {
 export function rulesContext(settings: AppSettings): RulesContext {
   const { auto_import, require_dcim, extensions } = settings.general;
   return {
-    exporters: settings.exporters.toSorted(byOrder).map(rulesExporter),
-    transforms: settings.transforms.toSorted(byOrder).map(refOf),
+    exporters: settings.exporters.toSorted(byOrder).map((exporter) => rulesExporter(exporter)),
+    transforms: settings.transforms.toSorted(byOrder).map((transform) => refOf(transform)),
     general: { auto_import, require_dcim, extensions },
   };
 }
