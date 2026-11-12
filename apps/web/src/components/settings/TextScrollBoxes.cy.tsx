@@ -36,7 +36,7 @@ const CASES: readonly Case[] = [
       />
     ),
   },
-  { name: 'the config of an instance of an unknown type', label: 'Config', box: 'pre', node: () => <UnknownConfig config={{ token: LONG }} /> },
+  { name: 'the config of an instance of an unknown type', label: 'Config of Old', box: 'pre', node: () => <UnknownConfig name="Old" config={{ token: LONG }} /> },
   { name: 'the layout preview', label: 'Folder preview', box: '.overflow-x-auto', node: () => <TreePreview tree={tree} paths={['/import/a.jpg', '/import/b.arw']} /> },
 ];
 
@@ -57,8 +57,28 @@ describe('the settings boxes that scroll sideways', () => {
 
     it(`makes ${c.name} a named region the keyboard reaches, with a focus ring`, () => {
       cy.mount(c.node());
-      cy.get(`[aria-label="${c.label}"]`).should('have.attr', 'role', 'region').and('have.attr', 'tabindex', '0');
+      cy.get(c.box).should('have.attr', 'role', 'region').and('have.attr', 'tabindex', '0');
       cy.tabThrough({ atLeast: 1 }).should('deep.equal', [c.label]);
     });
   }
+
+  // The read-only value is named by the label shown above it, not by a second copy of its text.
+  it('names a read-only value by its visible label', () => {
+    cy.mount(CASES[0]!.node());
+    cy.get('pre').should('not.have.attr', 'aria-label');
+    cy.get('pre')
+      .invoke('attr', 'aria-labelledby')
+      .then((id) => cy.get(`[id="${String(id)}"]`).should('have.text', 'Headers'));
+  });
+
+  // Two unknown instances on one page are two regions in a screen reader's list: each is named after its instance.
+  it('names each unknown instance’s config after the instance', () => {
+    cy.mount(
+      <>
+        <UnknownConfig name="Old" config={{ a: 1 }} />
+        <UnknownConfig name="Gone" config={{ b: 2 }} />
+      </>,
+    );
+    cy.tabThrough({ atLeast: 2 }).should('deep.equal', ['Config of Old', 'Config of Gone']);
+  });
 });

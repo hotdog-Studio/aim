@@ -6,6 +6,7 @@ import { api, errorMessages } from '../../lib/api.ts';
 import { STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
+import { FOCUS_RING } from '../ui/focusRing.ts';
 import { ERROR } from '../ui/text.ts';
 
 /** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
@@ -17,7 +18,7 @@ export interface ShowFileDetail {
 
 const TILE =
   'flex size-24 items-center justify-center overflow-hidden rounded-sm border border-zinc-300 bg-zinc-100 text-zinc-600 ' +
-  'hover:border-blue-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ' +
+  `hover:border-blue-600 ${FOCUS_RING} ` +
   'dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400';
 
 /**

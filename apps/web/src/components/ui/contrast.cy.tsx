@@ -13,10 +13,14 @@ import type { Paint } from '../../../cypress/support/contrast.ts';
 import { TOAST } from '../Toasts.tsx';
 import { TopBar, UNREAD_PILL } from '../TopBar.tsx';
 import { FileTree } from '../job/FileTree.tsx';
+import { LogView } from '../job/LogView.tsx';
 import { ThumbStrip } from '../job/ThumbStrip.tsx';
 import { ExporterChips } from '../jobs/ExporterChips.tsx';
 import { Pagination } from '../jobs/Pagination.tsx';
+import { SchemaForm } from '../settings/SchemaForm.tsx';
 import { TokenPalette } from '../settings/TokenPalette.tsx';
+import { TreePreview } from '../settings/TreePreview.tsx';
+import { UnknownConfig } from '../settings/UnknownConfig.tsx';
 import { Badge } from './Badge.tsx';
 import { Button } from './Button.tsx';
 import { Details } from './Details.tsx';
@@ -45,7 +49,7 @@ const HOVERED = {
 } as const;
 type Variant = keyof typeof HOVERED;
 
-/** The ring Button, ThumbStrip's tiles and TokenPalette's chips draw at focus-visible, in both schemes. */
+/** The ring Button, ThumbStrip's tiles, TokenPalette's chips and the text-only scroll regions draw at focus-visible, in both schemes. */
 const RING = ['outline-2', 'outline-offset-1', 'outline-blue-600'];
 /** ProgressBar's track and fill. */
 const TRACK = ['bg-zinc-200', 'dark:bg-zinc-800'];
@@ -314,11 +318,22 @@ describe('the copied samples, as their components write them', () => {
     }
   });
 
-  it('draws the sampled ring at focus-visible on a button, a thumbnail tile and a token chip, and no other', () => {
+  it('draws the sampled ring at focus-visible on a button, a thumbnail tile, a token chip and each text-only scroll region, and no other', () => {
+    cy.intercept('GET', '/api/jobs/1/log', { body: [] });
     const owners: Array<[string, ReactElement, string]> = [
       ['Button', <Button key="b">Save</Button>, 'button'],
       ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false }]} total={1} />, 'a'],
       ['TokenPalette', <TokenPalette key="p" onInsert={() => undefined} />, 'fieldset button'],
+      // The scroll regions: a box with nothing focusable in it is a Tab stop (ui/scrollRegion.ts).
+      ['LogView', <LogView key="l" jobId={1} live={false} tz="UTC" />, '[data-log]'],
+      ['Table (Settings used)', <Table key="t" label="Settings used"><tbody><tr><td>a</td></tr></tbody></Table>, '[role=region]'],
+      [
+        'SchemaForm (read-only value)',
+        <SchemaForm key="s" schema={{ type: 'object', properties: { headers: { type: 'object' } } }} value={{ headers: { a: 'b' } }} errors={[]} pathPrefix="c" onChange={() => undefined} />,
+        'pre',
+      ],
+      ['UnknownConfig', <UnknownConfig key="u" name="Old" config={{ a: 1 }} />, 'pre'],
+      ['TreePreview', <TreePreview key="v" tree={{ name: '', children: [{ name: 'a', count: 1 }] }} paths={['/a']} />, '[role=region]'],
     ];
     for (const [owner, node, pick] of owners) {
       cy.mount(node);

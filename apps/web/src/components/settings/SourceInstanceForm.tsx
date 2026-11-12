@@ -56,7 +56,7 @@ export function SourceInstanceForm({
           onChange={(config) => onChange({ ...instance, config })}
         />
       ) : (
-        <UnknownConfig config={instance.config} />
+        <UnknownConfig name={instance.name || instance.id} config={instance.config} />
       )}
     </div>
   );

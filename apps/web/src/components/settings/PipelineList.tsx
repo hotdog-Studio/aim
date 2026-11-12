@@ -135,7 +135,7 @@ function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): 
           onChange={onChange}
         />
       ) : (
-        <UnknownConfig config={instance.config} />
+        <UnknownConfig name={instance.name || instance.id} config={instance.config} />
       )}
     </li>
   );

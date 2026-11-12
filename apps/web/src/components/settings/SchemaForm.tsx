@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TestOption } from '@aim/core/plugins';
 import { isMasked } from '@aim/core/secrets';
@@ -22,7 +22,8 @@ import {
 import type { Control, JsonSchema } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { SCROLL_RING, scrollRegion } from '../ui/scrollRegion.ts';
+import { FOCUS_RING } from '../ui/focusRing.ts';
+import { scrollRegion } from '../ui/scrollRegion.ts';
 import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 
 /**
@@ -291,12 +292,15 @@ function TestOptionsSelect({
 
 /** A value no control edits (a record, a list of objects, a secret that is not text), shown as JSON. */
 function ReadOnly({ value, label, help, error }: Readonly<FieldProps>): ReactElement {
+  const labelId = useId();
   return (
     <div>
-      <span className={`mb-0.5 block ${MUTED}`}>{label}</span>
+      <span id={labelId} className={`mb-0.5 block ${MUTED}`}>
+        {label}
+      </span>
       <pre
-        {...scrollRegion(label)}
-        className={`overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800 ${SCROLL_RING}`}
+        {...scrollRegion({ labelledBy: labelId })}
+        className={`overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800 ${FOCUS_RING}`}
       >
         {value === undefined ? '—' : JSON.stringify(value, null, 2)}
       </pre>

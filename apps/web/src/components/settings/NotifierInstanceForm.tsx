@@ -123,7 +123,7 @@ export function NotifierInstanceForm({
           <TestButton label="Send test" run={test} subject={instance.config} />
         </>
       ) : (
-        <UnknownConfig config={instance.config} />
+        <UnknownConfig name={instance.name || instance.id} config={instance.config} />
       )}
     </div>
   );

@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, ReactElement } from 'react';
+import { FOCUS_RING } from './focusRing.ts';
 
 type Variant = 'primary' | 'default' | 'danger';
 type Size = 'sm' | 'md';
@@ -7,8 +8,7 @@ type Size = 'sm' | 'md';
 export type ButtonProps = { variant?: Variant; size?: Size; loading?: boolean } & ComponentPropsWithRef<'button'>;
 
 const BASE =
-  'inline-flex items-center gap-1 rounded-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ' +
-  'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600';
+  'inline-flex items-center gap-1 rounded-sm border cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ' + FOCUS_RING;
 
 const VARIANTS: Record<Variant, string> = {
   default:

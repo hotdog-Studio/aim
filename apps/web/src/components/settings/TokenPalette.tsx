@@ -1,5 +1,6 @@
 import type { ReactElement } from 'react';
 import { TOKEN_GROUPS } from '@aim/core/layout';
+import { FOCUS_RING } from '../ui/focusRing.ts';
 import { HINT } from '../ui/text.ts';
 
 const GROUPS = [
@@ -12,7 +13,7 @@ const GROUPS = [
 /** At least 24 px tall: four pixels apart, the rows of chips are each other's neighbours (WCAG 2.5.8). */
 const CHIP =
   'min-h-6 cursor-pointer rounded-sm border border-zinc-300 px-1 font-mono text-xs hover:bg-zinc-100 ' +
-  'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600 ' +
+  `${FOCUS_RING} ` +
   'dark:border-zinc-700 dark:hover:bg-zinc-800';
 
 /** The template tokens by group (core's `TOKEN_GROUPS`), each a chip; `onInsert` gets the bare token name. */
