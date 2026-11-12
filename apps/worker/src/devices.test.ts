@@ -67,6 +67,8 @@ function make(sources?: Array<Source | SourceEntry>, extra: Partial<DeviceManage
     notify: (ev) => notified.push(ev),
     now: () => clock,
     log: (_level, line) => logs.push(line),
+    // The step asks whether a settings repair dropped a destination (D58); no repair is the usual case, a test of the hold says otherwise.
+    droppedDestinations: () => [],
     ...extra,
   });
 }
@@ -2206,6 +2208,77 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     const dm = await running(src);
     await dm.jobFinished(ID, 'success');
     expect(jobLines(1)).toEqual([['info', 'After import: 0 files deleted; 3 kept (not at every destination)']]);
+  });
+
+  describe('while a settings repair has dropped a destination (D58)', () => {
+    const heldLines = (): string[] => jobLines(1).map(([, line]) => line ?? '');
+
+    it('hands nothing to the source and writes one line naming the destination, for a job that landed files', async () => {
+      const src = source('delete', () => outcome());
+      db.insert(volumes).values({ id: ID }).run();
+      const dm = make([src], { droppedDestinations: () => ["'Backup NAS'"] });
+      await dm.tick();
+      await dm.openSession(ID);
+      jobRows(1);
+      await dm.jobFinished(ID, 'success');
+      expect(src.calls).toEqual([]);
+      expect(jobLines(1)).toEqual([['warn', "After import: the files stay until Settings are saved, because a destination was dropped from the settings: 'Backup NAS'"]]);
+      expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
+    });
+
+    it('names three destinations and counts the rest', async () => {
+      const src = source('move', () => outcome());
+      db.insert(volumes).values({ id: ID }).run();
+      const dm = make([src], { droppedDestinations: () => ["'A'", "'B'", "'C'", "'D'", "'E'"] });
+      await dm.tick();
+      await dm.openSession(ID);
+      jobRows(1);
+      await dm.jobFinished(ID, 'success');
+      expect(src.calls).toEqual([]);
+      expect(heldLines()).toEqual(["After import: the files stay until Settings are saved, because destinations were dropped from the settings: 'A', 'B', 'C' and 2 more"]);
+    });
+
+    it('says nothing for a job that had nothing the step would take (every file failed or was ignored)', async () => {
+      const src = source('delete', () => outcome());
+      db.insert(volumes).values({ id: ID }).run();
+      const dm = make([src], { droppedDestinations: () => ["'Backup NAS'"] });
+      await dm.tick();
+      await dm.openSession(ID);
+      db.insert(jobs).values({ id: 1, volume_id: ID, status: 'success' }).run();
+      db.insert(jobFiles).values([
+        { job_id: 1, relpath: 'c.jpg', size: 3, mtime: 1, status: 'failed', reason: 'read_error' },
+        { job_id: 1, relpath: 'notes.txt', size: 3, mtime: 1, status: 'ignored', reason: 'file_type' },
+      ]).run();
+      await dm.jobFinished(ID, 'success');
+      expect(src.calls).toEqual([]);
+      expect(heldLines()).toEqual([]);
+    });
+
+    it('keeps the files when the dependency is missing: the step does not run and the log says it failed', async () => {
+      const src = source('delete', () => outcome());
+      db.insert(volumes).values({ id: ID }).run();
+      const dm = make([src], { droppedDestinations: undefined });
+      await dm.tick();
+      await dm.openSession(ID);
+      jobRows(1);
+      await dm.jobFinished(ID, 'success');
+      expect(src.calls).toEqual([]);
+      expect(jobLines(1)).toEqual([['warn', expect.stringMatching(/^After import failed: .*; the files stay$/)]]);
+      expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
+    });
+
+    it('keeps the files when the dependency throws, and still ends the job', async () => {
+      const src = source('delete', () => outcome());
+      db.insert(volumes).values({ id: ID }).run();
+      const dm = make([src], { droppedDestinations: () => { throw new Error('settings unreadable'); } });
+      await dm.tick();
+      await dm.openSession(ID);
+      jobRows(1);
+      await dm.jobFinished(ID, 'success');
+      expect(src.calls).toEqual([]);
+      expect(jobLines(1)).toEqual([['warn', 'After import failed: settings unreadable; the files stay']]);
+      expect(dm.get(ID)).toMatchObject({ state: 'done', jobId: undefined });
+    });
   });
 
   it('does not admit the folder again at the revision the step left: no second job', async () => {

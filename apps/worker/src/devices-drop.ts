@@ -72,11 +72,11 @@ const DROPPED_NAMED = 3;
  * The job-log line of a step that is held because a settings repair dropped a destination (D58): the files were proven only against the
  * destinations that survived, so none may leave the folder until the owner saves Settings again.
  */
-export function heldLine(dropped: readonly string[]): string {
+function heldLine(dropped: readonly string[]): string {
   const shown = dropped.slice(0, DROPPED_NAMED).join(', ');
   const more = dropped.length > DROPPED_NAMED ? ` and ${dropped.length - DROPPED_NAMED} more` : '';
   const which = dropped.length === 1 ? 'a destination was' : 'destinations were';
-  return `After import: nothing was moved or deleted, because ${which} dropped from the settings (${shown}${more}); save Settings again to lift this`;
+  return `After import: the files stay until Settings are saved, because ${which} dropped from the settings: ${shown}${more}`;
 }
 
 /** The job-log line of an auto job's first hold: why it is not starting (R829's companion, the review's Minor 3). */
@@ -430,15 +430,16 @@ export class DropFolders {
     const rules = parseRules(volumeRow(this.host.db, device.info.id)?.rules);
     const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;
-    // A destination the owner configured is missing from the settings in use (a repair dropped it): a file would be proven against the others only, so
-    // nothing is moved or deleted until Settings are saved again (D58). Asked now, when the job ends, so a save while the job ran lifts it.
-    const dropped = this.host.droppedDestinations();
-    if (dropped.length > 0) {
-      this.host.log(jobId, 'warn', heldLine(dropped));
-      return undefined;
-    }
     try {
+      // A destination the owner configured is missing from the settings in use (a repair dropped it): a file would be proven against the others only, so
+      // nothing is moved or deleted until Settings are saved again (D58). Asked now, when the job ends, so a save while the job ran lifts it; an error
+      // here ends in "the files stay" below, like any other failure of the step. The line is for a job that had something the step would take.
+      const dropped = this.host.droppedDestinations();
       const listed = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
+      if (dropped.length > 0) {
+        if (listed.some((r) => r.relpath !== null && reached(r))) this.host.log(jobId, 'warn', heldLine(dropped));
+        return undefined;
+      }
       const jobRows = [...listed, ...(await this.groupRows(device, source, listed, jobId))];
       // Each row is proven against the destinations that keep bytes before the source sees it: a file whose own bytes are not at every one stays (D1).
       // An earlier job's proof for a destination that may overwrite is looked at again first (R794 1).

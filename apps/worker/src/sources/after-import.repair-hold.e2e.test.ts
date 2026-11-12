@@ -83,7 +83,7 @@ describe('After import holds while a settings repair has dropped a destination (
     expect(await tree(nas)).toContain('2026/2026-10-23/REC001.MP4');
     expect(await left('held')).toContain('held/REC001.MP4');
     const hold = lines(held.job.id).filter((l) => l.includes(HOLD));
-    expect(hold).toEqual(["After import: nothing was moved or deleted, because a destination was dropped from the settings ('Backup NAS'); save Settings again to lift this"]);
+    expect(hold).toEqual(["After import: the files stay until Settings are saved, because a destination was dropped from the settings: 'Backup NAS'"]);
     // No other line of the step: it did not run.
     expect(lines(held.job.id).filter((l) => l.startsWith('After import: '))).toEqual(hold);
 
