@@ -191,7 +191,16 @@ describe('dev.mjs', () => {
   });
 
   it('ends with the worker, stopping the web app', { timeout: 15_000 }, async () => {
-    const crash = { argv: [process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(join(dir, 'crashed'))}, '1'); process.exit(37)`], cwd: dir };
+    // The worker crashes once the web app is up: a crash that came first would race the stand-in's start, and a stop
+    // that reached it before its handlers were in place would end it with no web.ready to read (about 1 run in 4 on Linux).
+    const crashOnceWebIsUp = `const fs = require('fs');
+      const ready = ${JSON.stringify(join(dir, 'web.ready'))};
+      const deadline = Date.now() + 10000;
+      setInterval(() => {
+        if (fs.existsSync(ready)) process.exit(37);
+        if (Date.now() > deadline) process.exit(98);
+      }, 20);`;
+    const crash = { argv: [process.execPath, '-e', crashOnceWebIsUp], cwd: dir };
     const { exited } = startDev([crash, standin('web')]);
     const result = await exited;
     assert.equal(result.code, 37);
