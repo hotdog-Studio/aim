@@ -85,7 +85,9 @@ function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
 /** How long the page's height must hold still to count as settled, how often it is looked at, and how long it may take. */
 const STILL_MS = 400;
 const LOOK_MS = 100;
-const SETTLE_LIMIT_MS = 15_000;
+const SETTLE_LIMIT_MS = 12_000;
+/** What `cy.then` gives a settle: more than the limit, so a page that never stills is shot as it is, not failed. */
+const SETTLE_TIMEOUT_MS = SETTLE_LIMIT_MS + 8000;
 
 /** A duration in a notification's text ("in 3 s.") depends on how fast the run was; every one reads "in N s". */
 const HAS_DURATION = /\bin [0-9.]+ ?(?:ms|s|min)\b/;
@@ -108,7 +110,9 @@ function normalizeDurations(doc: Document): void {
 function settled(win: Window, loading: boolean): Promise<void> {
   const doc = win.document;
   const height = (): number => doc.documentElement.scrollHeight;
-  const busy = (): boolean => !loading && ((doc.body.textContent ?? '').includes('Loading…') || doc.querySelector('[aria-busy="true"]') !== null);
+  // A "Loading…" in a closed <details> or a hidden panel is not on screen: only a visible one means the page is not ready.
+  const showsLoading = (): boolean => [...doc.querySelectorAll('p, span, li, td')].some((e) => e.children.length === 0 && (e.textContent ?? '').trim() === 'Loading…' && e.checkVisibility());
+  const busy = (): boolean => !loading && (showsLoading() || doc.querySelector('[aria-busy="true"]') !== null);
   return doc.fonts.ready.then(
     () =>
       new Promise<void>((done) => {
@@ -160,7 +164,7 @@ export function shoot(id: string, { base = false, blackout = [], toasts = false,
   for (const look of looks) {
     showLook(look);
     cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
-    cy.window({ log: false }).then((win) => settled(win, loading));
+    cy.window({ log: false }).then({ timeout: SETTLE_TIMEOUT_MS }, (win) => settled(win, loading));
     cy.scrollTo(0, 0, { log: false, ensureScrollable: false });
     cy.screenshot(`${id}/${look.viewport}-${look.scheme}`, { capture: windowOnly ? 'viewport' : 'fullPage', overwrite: true, log: false });
     if (look.viewport === 'desktop' && look.scheme === 'light') axeReport(id);
