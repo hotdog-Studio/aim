@@ -28,7 +28,7 @@ describe('showcase: jobs', () => {
     cy.get('tbody tr').should('have.length', 2);
     cy.get('tbody tr').first().contains('div', /^retry of #\d+$/).should('be.visible');
     cy.get('tbody tr').last().contains('[data-tone]', /^partial$/).should('be.visible');
-    shoot('jobs/partial-and-retry');
+    shoot('jobs/partial-and-retry', { unmask: ['[data-capture]'] });
   });
 
   it('a row in every status', () => {

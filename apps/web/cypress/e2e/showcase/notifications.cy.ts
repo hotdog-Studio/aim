@@ -18,8 +18,7 @@ describe('showcase: notifications', () => {
 
   it('an unread info entry, then read under All', () => {
     prepare('notifications');
-    seed({ notifications: [{ count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in N s.' }] });
-    // No frozen clock here: this state reloads the page, and the first load under a frozen Date is where React reported error 418.
+    seed({ notifications: [{ count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in 1 s.' }] });
     cy.visit('/notifications');
     cy.contains('li', 'basic imported').contains('[data-tone]', 'info').should('be.visible');
     cy.contains('Shown here only').should('be.visible');
@@ -36,7 +35,7 @@ describe('showcase: notifications', () => {
     prepare('notifications');
     seed({
       notifications: [
-        { count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in N s.' },
+        { count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in 1 s.' },
         { count: 1, event: 'job.problem', read: false, level: 'warn', title: 'basic imported with problems', body: '1 file failed' },
         { count: 1, event: 'system.error', read: false, title: 'Immich is unreachable' },
       ],
@@ -102,7 +101,7 @@ describe('showcase: notifications', () => {
     shoot('settings-plugins/notifier-last-delivery-failed');
   });
 
-it('a live entry arriving at the top of the page', () => {
+  it('a live entry arriving at the top of the page', () => {
     prepare('notifications');
     cy.visit('/notifications');
     cy.contains('p', 'No unread notifications').should('be.visible');

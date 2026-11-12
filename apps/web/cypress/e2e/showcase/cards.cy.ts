@@ -109,7 +109,7 @@ describe('showcase: cards', () => {
     shoot('cards/deleted');
   });
 
-it('a card with rules wears the rules tag on the Dashboard', () => {
+  it('a card with rules wears the rules tag on the Dashboard', () => {
     cardsWithBasic('cards');
     cy.get('@row').contains('summary', 'Rules').click();
     cy.get('@row').contains('label', 'nas · Folder template').find('input').clear().type('{{}YYYY}/{{}card}');

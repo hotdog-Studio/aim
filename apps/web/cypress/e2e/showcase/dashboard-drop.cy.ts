@@ -39,7 +39,7 @@ describe('showcase: dashboard drop folders', () => {
     shoot('dashboard-drop/moved-after-import');
   });
 
-it('top-level files are the card named after the drop folder', () => {
+  it('top-level files are the card named after the drop folder', () => {
     prepare('drop', { sources: ['inbox'] });
     cy.visit('/');
     dropFileInto('inbox', 'nodcim', 'REC001.MP4', '');

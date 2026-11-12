@@ -32,7 +32,7 @@ describe('showcase: stored sources', () => {
     shoot('sources/rclone-remote');
   });
 
-it('a drop-in source with no capabilities: a plain folder, imported, nothing to unmount', () => {
+  it('a drop-in source with no capabilities: a plain folder, imported, nothing to unmount', () => {
     prepare('sources');
     cy.readSettings().then((settings) => {
       const plain = { id: 'plain', type: 'dir-source', name: 'Plain folder', enabled: true, order: settings.sources.length, config: { dir: '/import/plain' } };

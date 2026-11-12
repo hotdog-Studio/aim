@@ -233,7 +233,7 @@ function headHtml(model) {
   const states = new Set(shots.map((s) => s.id));
   const screens = new Set(shots.map((s) => s.screen));
   const against = `against <b>${escapeHtml(previous)}</b>: changed <b>${compare.changed.length}</b>, new <b>${compare.added.length}</b>, missing <b>${compare.missing.length}</b>, same <b>${compare.same}</b>`;
-  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', '<a href="#masks">Masks</a>', '<a href="#looks">Looks</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
+  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', '<a href="#masks">Masks</a>', '<a href="#looks">Looks</a>', '<a href="#unsettled">Never settled</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
   if (model.visualPass?.length > 0) links.push('<a href="#visual-pass">Visual pass</a>');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -248,9 +248,10 @@ function headHtml(model) {
   ];
 }
 
-function changesHtml({ compare, previous }) {
-  const out = ['<h2 id="changes">Changes against the previous run</h2>'];
-  if (previous === undefined) return [...out, '<p class="muted">This is the first run kept, so there is nothing to compare with.</p>'];
+function changesHtml({ compare, previous, subset }) {
+  const out = ['<h2 id="changes">Changes against the previous full run</h2>'];
+  if (subset) out.push('<p class="muted">This run took some of the specs (--spec): its states are compared with the latest full run, and the states it did not take are not listed as missing.</p>');
+  if (previous === undefined) return [...out, '<p class="muted">There is no earlier full run, so there is nothing to compare with.</p>'];
   if (compare.changed.length + compare.added.length + compare.missing.length === 0) return [...out, '<p>Nothing changed.</p>'];
   out.push('<table><thead><tr><th>Picture</th><th>What</th><th>Diff</th></tr></thead><tbody>');
   for (const c of compare.changed) {
@@ -288,6 +289,14 @@ function disagreeHtml({ disagree = [] }) {
   return [...out, '<table><thead><tr><th>Picture</th><th>What</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
 }
 
+function unsettledHtml({ unsettled = [] }) {
+  const out = ['<h2 id="unsettled">States that never settled</h2>'];
+  if (unsettled.length === 0) return [...out, '<p>None: every look waited for a page whose height held still.</p>'];
+  out.push('<p class="muted">The page was still changing after 12 s and was shot as it was: its pictures may differ from run to run, or from each other.</p>');
+  const rows = unsettled.map((u) => `<tr><td><code>${escapeHtml(u.id)}/${escapeHtml(u.look)}</code></td><td>${escapeHtml(u.spec ?? '')}</td></tr>`);
+  return [...out, '<table><thead><tr><th>Picture</th><th>Spec</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
+}
+
 function screensHtml({ shots, compare, axe }) {
   const status = new Map([...compare.changed.map((c) => [c.shot.file, 'changed']), ...compare.added.map((s) => [s.file, 'new'])]);
   const out = [];
@@ -304,7 +313,7 @@ function screensHtml({ shots, compare, axe }) {
 
 /** The index page's HTML for the model `buildModel` makes. */
 export function renderIndex(model) {
-  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...masksHtml(model), ...disagreeHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
+  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...masksHtml(model), ...disagreeHtml(model), ...unsettledHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
   return parts.join('\n');
 }
 
@@ -398,7 +407,7 @@ export async function looksThatDisagree(runDir, shots) {
 }
 
 /** Everything the page shows, read from the run folder (and the previous run's pictures). */
-export async function buildModel(runDir, previousDir) {
+export async function buildModel(runDir, previousDir, { subset = false } = {}) {
   const failureShots = await gatherShots(runDir);
   const shots = await scanShots(runDir);
   const records = await readRecords(runDir);
@@ -407,7 +416,8 @@ export async function buildModel(runDir, previousDir) {
     run: { name: path.basename(runDir) },
     previous: previousDir === undefined ? undefined : path.basename(previousDir),
     shots,
-    compare: await compareRuns(runDir, previousDir, shots),
+    subset,
+    compare: subset ? { ...(await compareRuns(runDir, previousDir, shots)), missing: [] } : await compareRuns(runDir, previousDir, shots),
     failures: await readFailures(runDir),
     failureShots,
     badMasks: await badMasks(runDir, shots),
@@ -415,12 +425,13 @@ export async function buildModel(runDir, previousDir) {
     visualPass: await filesUnder(path.join(runDir, 'visual-pass'), '.png'),
     tests: await countTests(runDir),
     axe,
+    unsettled: records.filter((r) => r.kind === 'unsettled'),
   };
 }
 
 /** Writes index.html and index.css into the run folder; resolves the model. */
-export async function writeIndex(runDir, previousDir) {
-  const model = await buildModel(runDir, previousDir);
+export async function writeIndex(runDir, previousDir, options) {
+  const model = await buildModel(runDir, previousDir, options);
   await writeFile(path.join(runDir, 'index.css'), CSS);
   await writeFile(path.join(runDir, 'index.html'), renderIndex(model));
   await writeFile(
@@ -431,12 +442,16 @@ export async function writeIndex(runDir, previousDir) {
 }
 
 if (import.meta.main) {
-  const [runDir, flag, previous] = process.argv.slice(2);
-  if (runDir === undefined || (flag !== undefined && (flag !== '--previous' || previous === undefined))) {
-    console.error('usage: node scripts/showcase-index.mjs <run folder> [--previous <older run folder>]');
+  const [runDir, ...flags] = process.argv.slice(2);
+  const subset = flags.includes('--subset');
+  const at = flags.indexOf('--previous');
+  const previous = at < 0 ? undefined : flags[at + 1];
+  const known = flags.filter((f, i) => f === '--subset' || f === '--previous' || (i === at + 1 && previous !== undefined));
+  if (runDir === undefined || known.length !== flags.length || (at >= 0 && previous === undefined)) {
+    console.error('usage: node scripts/showcase-index.mjs <run folder> [--previous <older run folder>] [--subset]');
     process.exitCode = 2;
   } else {
-    const model = await writeIndex(path.resolve(runDir), previous === undefined ? undefined : path.resolve(previous));
+    const model = await writeIndex(path.resolve(runDir), previous === undefined ? undefined : path.resolve(previous), { subset });
     console.log(`showcase: ${model.shots.length} pictures, ${model.compare.changed.length} changed, ${model.compare.added.length} new, ${model.compare.missing.length} missing, ${model.failures.length} failed tests; ${path.join(runDir, 'index.html')}`);
   }
 }

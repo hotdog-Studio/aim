@@ -64,6 +64,8 @@ export type ShowcaseTasks = {
   restartStack(poll: { timeoutMs: number }): Promise<null>;
   /** Makes a folder under the stack's /import (a state's exporter root), so the status strip reads its free space from the first look, not "folder not created yet" until the import has made it and the next health check has seen it. */
   makeRoot(rel: string): Promise<null>;
+  /** Claims a state's export root for this run: an error naming both states when another state already holds it. */
+  claimRoot(claim: { dir: string; owner: string }): Promise<null>;
   /** Waits until the worker has no job queued or running (what a spec that failed halfway left behind), as the session sees it. */
   waitIdle(poll: { cookie: string; timeoutMs: number }): Promise<null>;
   /** Appends a line to the run's records file. */
@@ -129,6 +131,8 @@ export function showcaseTasks(
     execFileAsync('docker', ['compose', '-p', composeProject, 'exec', '-T', 'aim', 'rm', '-rf', `/drop/${rel}`]),
 ): ShowcaseTasks {
   const e2e = path.join(repoRoot, 'e2e');
+  /** The export roots the states of this run hold, by folder name. */
+  const claims = new Map<string, string>();
   const cardPath = (card: ShowcaseCard): string => {
     const root = card.from === 'demo' ? 'demo-cards' : 'cards';
     return path.join(repoRoot, 'test', 'fixtures', root, plain(card.name, 'card'));
@@ -205,6 +209,12 @@ export function showcaseTasks(
         );
       await until(healthy, Date.now() + timeoutMs, `The stack did not answer /api/health within ${timeoutMs} ms of its restart`);
       return null;
+    },
+    claimRoot({ dir, owner }) {
+      const held = claims.get(dir);
+      if (held !== undefined && held !== owner) return Promise.reject(new Error(`Two states would use the export root /import/${dir}: "${held}" and "${owner}"`));
+      claims.set(dir, owner);
+      return Promise.resolve(null);
     },
     async makeRoot(rel) {
       const dir = path.join(e2e, 'import', ...rel.split('/').map((s) => plain(s, 'folder name')));

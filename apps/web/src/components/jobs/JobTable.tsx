@@ -74,7 +74,7 @@ export function JobTable({
             <td className="num whitespace-nowrap" data-volatile={moving(job) ? true : undefined}>
               {formatBytes(job.bytes_done ?? 0)}
             </td>
-            <td className="font-mono whitespace-nowrap" data-volatile>
+            <td className="font-mono whitespace-nowrap" data-volatile data-capture>
               {formatCaptureRange(job.date_min, job.date_max)}
             </td>
             <td className="num whitespace-nowrap" data-volatile>

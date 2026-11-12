@@ -142,7 +142,7 @@ describe('showcase: settings general', () => {
     shoot('settings-general/account-logout-everywhere');
   });
 
-it('the offer to add the default types a customised list leaves out', () => {
+  it('the offer to add the default types a customised list leaves out', () => {
     prepare('settings');
     setGeneral({ extensions: 'jpg,dng' });
     cy.visit('/settings');

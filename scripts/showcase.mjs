@@ -17,7 +17,7 @@
 // apps/web/cypress/e2e/showcase in the local Chrome, writes results/showcase/<timestamp>/ (shots/, index.html, index.css, diff/, the
 // stack's log) and keeps the last five runs. docs/testing.md has the details. Needs Node 24, Docker and Google Chrome.
 import console from 'node:console';
-import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -80,28 +80,55 @@ export async function runsIn(results) {
 
 const exists = (p) => stat(p).then(() => true, () => false);
 
-/** A run is complete when it holds pictures: a run that failed to start leaves none, and is neither kept nor compared with. */
-export async function completeRuns(results) {
-  const names = await runsIn(results);
-  const flags = await Promise.all(names.map((n) => exists(path.join(results, n, 'shots'))));
-  return names.filter((_, i) => flags[i]);
-}
-
-/** The newest complete run other than `current`: the one a new run is compared with. */
-export async function previousRun(results, current) {
-  return (await completeRuns(results)).findLast((n) => n !== current);
+/** What a run's `run.json` says of it: the specs it was asked for (none: a full run), or undefined when it cannot be read. */
+async function specsOf(results, name) {
+  try {
+    const info = JSON.parse(await readFile(path.join(results, name, 'run.json'), 'utf8'));
+    return Array.isArray(info.specs) ? info.specs : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Removes what does not count and the oldest runs so `keep` complete runs remain; resolves with the names removed. A folder with no
- * pictures (a run that never got going) goes first and is not counted toward the keep.
+ * The runs that are finished: they hold pictures and a readable `run.json` (a run that failed to start, or died before it finished,
+ * has neither), as `{ name, subset }`, oldest first. A subset run is one that took some of the specs (`--spec`).
+ */
+export async function describeRuns(results) {
+  const names = await runsIn(results);
+  const found = await Promise.all(
+    names.map(async (name) => {
+      const specs = (await exists(path.join(results, name, 'shots'))) ? await specsOf(results, name) : undefined;
+      return specs === undefined ? undefined : { name, subset: specs.length > 0 };
+    }),
+  );
+  return found.filter((r) => r !== undefined);
+}
+
+/** The names of the finished runs, subset runs among them. */
+export async function completeRuns(results) {
+  return (await describeRuns(results)).map((r) => r.name);
+}
+
+/**
+ * The newest finished FULL run other than `current`: what the next run is compared with, a subset run included (it compares its own
+ * states with it). A subset run is never a baseline: it holds a few states, and a full run compared with it would list the rest as new.
+ */
+export async function previousRun(results, current) {
+  return (await describeRuns(results)).findLast((r) => !r.subset && r.name !== current)?.name;
+}
+
+/**
+ * Removes what does not count and the oldest runs; resolves with the names removed. A folder that never finished goes first. The five
+ * newest full runs stay, and the five newest subset runs stay on their own count, so a few `--spec` runs never push a full run out.
  */
 export async function pruneRuns(results, keep = KEEP_RUNS) {
   const all = await runsIn(results);
-  const complete = new Set(await completeRuns(results));
-  const hollow = all.filter((n) => !complete.has(n));
-  const old = [...complete].slice(0, Math.max(0, complete.size - keep));
-  const drop = [...hollow, ...old];
+  const finished = await describeRuns(results);
+  const known = new Set(finished.map((r) => r.name));
+  const hollow = all.filter((n) => !known.has(n));
+  const oldest = (runs) => runs.slice(0, Math.max(0, runs.length - keep)).map((r) => r.name);
+  const drop = [...hollow, ...oldest(finished.filter((r) => !r.subset)), ...oldest(finished.filter((r) => r.subset))];
   await Promise.all(drop.map((n) => rm(path.join(results, n), { recursive: true, force: true })));
   return drop;
 }
@@ -168,7 +195,14 @@ export const E2E_PROJECTS = ['aim-e2e', 'aim-e2e-showcase', PROJECT];
 
 /** Refuses to go on when a stack that mounts ./e2e is up: emptying ./e2e under it would delete its database. */
 export async function assertE2eFree(sh) {
-  const asked = await Promise.all(E2E_PROJECTS.map(async (project) => [project, (await sh.run('docker', ['compose', '-p', project, 'ps', '-q'], { capture: true })).output.trim()]));
+  const ask = async (project) => {
+    const files = project === PROJECT ? COMPOSE_FILES : ['docker-compose.e2e.yml'];
+    const { code, output } = await sh.run('docker', ['compose', ...files.flatMap((file) => ['-f', file]), '-p', project, 'ps', '-q'], { capture: true });
+    // Not knowing is not "nothing is up": a compose error or a hung daemon must not let ./e2e be emptied.
+    if (code !== 0) throw new Error(`could not tell whether the compose project ${project} is up (docker compose ps exited ${code}); the showcase will not empty ./e2e without knowing`);
+    return [project, output.trim()];
+  };
+  const asked = await Promise.all(E2E_PROJECTS.map(ask));
   const up = asked.find(([, output]) => output !== '');
   if (up !== undefined) throw new Error(`the compose project ${up[0]} is up and has ./e2e mounted: take it down first (docker compose -p ${up[0]} down); the showcase empties ./e2e`);
 }
@@ -252,7 +286,7 @@ async function runCypress(sh, { runDir, specs, at }) {
  * empties ./e2e, so it never runs while a stack of the showcase is meant to stay up (--keep, --reuse), and it refuses while any stack that
  * mounts ./e2e is up.
  */
-async function visualPass(sh, { image, runDir, e2e }) {
+async function visualPass(sh, { image, runDir, e2e, register }) {
   const project = 'aim-e2e-showcase';
   const port = 8098;
   const stack = { APP_IMAGE: image, AIM_E2E_PORT: String(port), AIM_E2E_ROOT: ROOT };
@@ -260,6 +294,8 @@ async function visualPass(sh, { image, runDir, e2e }) {
   await emptyStackFolders(sh, image, e2e);
   await Promise.all(['config', 'fake', 'import', 'drop', 'camera'].map((d) => mkdir(path.join(e2e, d), { recursive: true })));
   say('visual pass: starting the e2e stack for the accessibility specs');
+  // Registered before the stack is asked for, with the signal path: a Ctrl-C ends the process, which skips the finally below.
+  const down = register(() => sh.exitCode('docker', compose('down', '--remove-orphans'), { env: stack }));
   try {
     const up = await sh.exitCode('docker', compose('up', '-d', '--wait'), { env: stack });
     if (up !== 0) {
@@ -272,7 +308,7 @@ async function visualPass(sh, { image, runDir, e2e }) {
     await cp(path.join(ROOT, 'apps', 'web', 'cypress', 'screenshots'), path.join(runDir, 'visual-pass'), { recursive: true }).catch(() => undefined);
     return code;
   } finally {
-    await sh.exitCode('docker', compose('down', '--remove-orphans'), { env: stack });
+    await down();
   }
 }
 
@@ -309,7 +345,9 @@ async function finish({ sh, args, plan, image, runDir, at, started, results }, c
     return 1;
   }
   const previous = await previousRun(results, path.basename(runDir));
-  const indexArgs = [path.join(ROOT, 'scripts', 'showcase-index.mjs'), runDir, ...(previous === undefined ? [] : ['--previous', path.join(results, previous)])];
+  const against = previous === undefined ? [] : ['--previous', path.join(results, previous)];
+  const subset = args.specs.length > 0 ? ['--subset'] : [];
+  const indexArgs = [path.join(ROOT, 'scripts', 'showcase-index.mjs'), runDir, ...against, ...subset];
   const index = await sh.exitCode(process.execPath, indexArgs);
   const pruned = await pruneRuns(results);
   if (pruned.length > 0) say(`removed the oldest runs: ${pruned.join(', ')}`);
@@ -343,6 +381,14 @@ export async function main(argv, env = process.env, seams = {}) {
 
   // The stack goes down on any way out, unless --keep: an error, a failed start, Ctrl-C or SIGTERM.
   const state = { stack: args.reuse, down: false };
+  /** Teardowns of stacks started later (the visual pass's), each run once, by the signal path or by its own finally. */
+  const extras = [];
+  const register = (teardown) => {
+    let running;
+    const once = () => (running ??= teardown());
+    extras.push(once);
+    return once;
+  };
   const takeDown = async () => {
     if (!state.stack || args.keep || state.down) return;
     state.down = true;
@@ -353,7 +399,7 @@ export async function main(argv, env = process.env, seams = {}) {
     name,
     () => {
       say(`${name}: taking the stack down`);
-      takeDown().finally(() => (seams.exit ?? process.exit)(130));
+      Promise.all([takeDown(), ...extras.map((down) => down())]).finally(() => (seams.exit ?? process.exit)(130));
     },
   ]);
   for (const [name, handler] of handlers) signals.once(name, handler);
@@ -370,7 +416,7 @@ export async function main(argv, env = process.env, seams = {}) {
     const codes = await runStages(run, takeDown);
     const withVisualPass = args.visualPass && args.specs.length === 0 && !args.keep;
     if (args.visualPass && args.specs.length === 0 && args.keep) say('visual pass skipped: it empties ./e2e, under the stack --keep leaves up');
-    if (withVisualPass) codes.push(await visualPass(sh, { image, runDir, e2e }));
+    if (withVisualPass) codes.push(await visualPass(sh, { image, runDir, e2e, register }));
     return await finish(run, codes, withVisualPass);
   } finally {
     await takeDown();

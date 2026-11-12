@@ -1,7 +1,7 @@
-// Showcase: the job page (inventory rows 84-87, 89-99, 103). Rows 88 (queued then running with "Live only"), 100-102 and 104 are not
-// produced here (see the report).
+// Showcase: the job page (inventory rows 84-103: every state of the page, and every reason a file can carry that a stack can produce).
+// Row 104 (no settings snapshot) cannot be produced on a fresh database (see the report).
 import type { JobItem } from '../../support/commands.ts';
-import type { ExportRoot } from '../../support/stack.ts';
+import { BASIC_PICK, type ExportRoot } from '../../support/stack.ts';
 import { addDemo, addTransform, dropFileInto, dropInto, eject, insert, prepare, seed, shoot, showcaseRoot, visitJob } from '../../support/showcase.ts';
 
 const WEB_BASE = 'https://photos.example.test/';
@@ -29,7 +29,8 @@ describe('showcase: job page', () => {
     importBasic().then((job) => visitJob(job.id));
     cy.get('section[aria-label="Thumbnails"] a').should('have.length', 5);
     cy.contains('h2', 'Settings used').should('be.visible');
-    shoot('job-page/success', { base: true });
+    // The fixture card's capture date is fixed, so it shows (a seeded job's would move with the day and stays masked).
+    shoot('job-page/success', { base: true, unmask: ['[data-capture]'] });
     cy.contains('button', 'Open destination folder').click();
     cy.get('input[aria-label="Destination folder"]').should('be.visible');
     shoot('job-page/destination-open');
@@ -126,7 +127,8 @@ describe('showcase: job page', () => {
     insert('noexif');
     cy.waitForJob().then((job) => visitJob(job.id));
     cy.contains(/suspicious date/i).should('be.visible');
-    shoot('job-page/suspicious-dates');
+    // The state is its dates: `noexif`'s are fixed (a 1970 mtime), so the capture range shows.
+    shoot('job-page/suspicious-dates', { unmask: ['[data-capture]'] });
   });
 
   it('60 thumbnails and the rest as the strip scrolls', () => {
@@ -180,9 +182,12 @@ describe('showcase: job page', () => {
     visitNewest();
     cy.get('section[aria-label="Thumbnails"] a').should('have.length.at.least', 1);
     shoot('job-page/brackets-variants');
+    // The merged sources carry their own reason.
+    cy.contains('tr[id^="file-"]', 'merged').find('summary').click();
+    shoot('job-page/reasons-merged');
   });
 
-it('a job queued behind another, with a log line only the stream has', () => {
+  it('a job queued behind another, with a log line only the stream has', () => {
     const out = prepare('job', { general: { max_concurrent_jobs: 1 } });
     out.then((root) => cy.addExporter('slow-exporter', 'slow', { root: `${root.stack}/slow`, delay_ms: 4000 }));
     cy.visit('/');
@@ -256,5 +261,75 @@ it('a job queued behind another, with a log line only the stream has', () => {
     });
     cy.contains('Loading…').should('be.visible');
     shoot('job-page/log-loading', { loading: true });
+  });
+
+  /** The newest job's page, its file rows' details all open, and `reason` shown in the Reason column. */
+  function openReasons(reason: string): void {
+    visitNewest();
+    cy.contains('tr[id^="file-"]', reason).should('be.visible');
+    cy.get('tr[id^="file-"] summary').each(($s) => cy.wrap($s).click());
+  }
+
+  it('the reason "support": a card with support files', () => {
+    prepare('job');
+    insert('sony-xavc');
+    cy.waitForJob().its('status').should('be.oneOf', ['success', 'partial']);
+    openReasons('support');
+    shoot('job-page/reasons-support');
+  });
+
+  it('the reason "at_destination": the files are already where they would go', () => {
+    prepare('job');
+    cy.visit('/');
+    importBasic().then((first) => {
+      // The card forgotten and put in again: nothing remembers it, but its files are in the destination already.
+      cy.apiRequest('DELETE', '/api/volumes/demo-basic/history').its('status').should('be.oneOf', [200, 204]);
+      cy.contains('li', 'basic').contains('Safe to remove').should('be.visible');
+      eject('basic');
+      cy.contains('li', 'basic').should('not.exist');
+      insert('basic');
+      cy.waitForJob({ after: first.id }).should('include', { files_skipped: 5 });
+    });
+    openReasons('at_destination');
+    shoot('job-page/reasons-at-destination');
+  });
+
+  it('the reason "not_taken": no exporter of the job takes the kind of file', () => {
+    prepare('job', { folder: false });
+    addDemo('exporters', 'immich');
+    insert('zoom-recorder');
+    cy.waitForJob().its('status').should('be.oneOf', ['success', 'partial']);
+    openReasons('not_taken');
+    cy.contains('No exporter of this job takes this kind of file.').should('be.visible');
+    shoot('job-page/reasons-not-taken');
+  });
+
+  it('the reason "not_received": an upload that went on without its files', () => {
+    cy.holdUpload();
+    prepare('job');
+    cy.visit('/');
+    cy.contains('button', 'Upload photos…').click();
+    cy.contains('h2', 'Upload photos').closest('section').as('panel');
+    cy.uploadFiles(BASIC_PICK);
+    cy.get('@panel').contains('button', 'Start upload').click();
+    cy.contains('li span', /^Upload$/).closest('li').contains('p', /^receiving · /).should('be.visible');
+    cy.get('@panel').contains('button', 'Import what arrived').click();
+    cy.releaseUpload();
+    cy.waitForJob({ timeout: 120_000 }).its('status').should('be.oneOf', ['success', 'partial', 'failed']);
+    openReasons('not_received');
+    shoot('job-page/reasons-not-received');
+  });
+
+  // How many files had been copied when the card was pulled depends on timing: the counts differ from run to run, the reason does not.
+  it('the reason "read_error": the card was pulled mid-copy', () => {
+    const out = prepare('job');
+    out.then((root) => cy.addExporter('slow-exporter', 'slow', { root: `${root.stack}/slow`, delay_ms: 2000 }));
+    cy.visit('/');
+    insert('big');
+    cy.contains('li', 'big').contains('p', /^copying · /, { timeout: 40_000 }).should('be.visible');
+    eject('big');
+    cy.waitForJob().its('status').should('be.oneOf', ['failed', 'partial']);
+    openReasons('read_error');
+    shoot('job-page/reasons-read-error', { blackout: ['dl dd'] });
   });
 });

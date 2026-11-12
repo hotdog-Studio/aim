@@ -192,7 +192,7 @@ describe('showcase: dashboard cards', () => {
     shoot('dashboard/card-unmounted');
   });
 
-it('auto-import saved, but the worker did not reload', () => {
+  it('auto-import saved, but the worker did not reload', () => {
     prepare('dash');
     cy.visit('/');
     cy.intercept('PUT', '/api/settings', (req) => {

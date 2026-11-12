@@ -611,12 +611,14 @@ hooks file also mounts the drop-in fixtures `slow-exporter`, `slow-transform`, `
 `url-exporter`, `proxy-transform`, `missing-create` and `throws-on-import`, and keeps the stack's folders under `./e2e`, so the e2e
 specs' own `cy.resetAim()`, `cy.dropCard` and camera tasks work unchanged). It then runs `apps/web/cypress/e2e/showcase/*.cy.ts` in
 Chrome, restarts the stack with `AIM_AUTH=off` for `login-off.cy.ts` (a page with no login), takes the stack down, and runs the
-accessibility specs' visual pass (below). The stack goes down on any way out: an error, a failed start, Ctrl-C or SIGTERM (unless
-`--keep`), and a run that took no picture leaves no run folder behind. It refuses to empty `./e2e` while any stack that mounts it (`aim-e2e`,
-`aim-e2e-showcase`, `aim-showcase`) is up. The push run and the nightly lanes never pick the showcase specs up
+accessibility specs' visual pass (below). Whichever stack is up goes down on any way out: an error, a failed start, Ctrl-C or SIGTERM
+(unless `--keep`), the visual pass's e2e stack included, and a run that took no picture leaves no run folder behind. It refuses to empty
+`./e2e` while any stack that mounts it (`aim-e2e`, `aim-e2e-showcase`, `aim-showcase`) is up, and when it cannot tell (a compose error or a
+daemon that does not answer) it refuses too. The push run and the nightly lanes never pick the showcase specs up
 (`cypress.config.ts` excludes them unless `AIM_E2E_SHOWCASE=1`).
 
-**What it writes**, to `results/showcase/<UTC time>/` (gitignored; the last five runs are kept):
+**What it writes**, to `results/showcase/<UTC time>/` (gitignored; the five newest full runs are kept, and the five newest `--spec` runs on a count of their own, so a few
+`--spec` runs never push a full run out):
 
 - `index.html` and `index.css`: a contact sheet grouped by screen, each state with its looks; no inline style or script. Open
   `index.html` in a browser.
@@ -624,12 +626,16 @@ accessibility specs' visual pass (below). The stack goes down on any way out: an
   repeats a fixed toast stack). The looks are `desktop-light`, `desktop-dark` (1280×800),
   `phone-light`, `phone-dark` (375×812), and for the base state of each page also `narrow-light`, `narrow-dark` (320 px wide) and
   `zoom-light`, `zoom-dark` (640×400).
-- The diff against the previous run: the index lists the changed, new and missing pictures, and `diff/` holds a picture of the
-  changed pixels for each (`pixelmatch`, `pngjs`). It is information only: nothing fails because a picture changed.
+- The diff against the latest earlier **full** run: the index lists the changed, new and missing pictures, and `diff/` holds a picture
+  of the changed pixels for each (`pixelmatch`, `pngjs`). A `--spec` run is never a baseline; it is compared with the same latest full
+  run for the states it took, and the states it did not take are not listed as missing. It is information only: nothing fails because a
+  picture changed.
 - axe, report only: each state is checked once at 1280×800 in light, and the index lists the violations beside the state. Nothing
   fails on them; the push gate's a11y suite stays the gate.
-- Two checks on the pictures themselves, in the index: a light and a dark picture of one size must be equally tall (else one was shot
-  before the page settled), and no mask may be a block of solid black as wide as the picture and 40 rows tall.
+- Three checks on the pictures themselves, in the index: a light and a dark picture of one size must be equally tall (else one was shot
+  before the page settled), no mask may be a block of solid black as wide as the picture and 40 rows tall, and "States that never
+  settled" lists every look whose page was still changing after 12 s and was shot as it was (such a state's pictures may differ from run
+  to run, and the height check is what notices it otherwise).
 - The states that failed to produce, from the junit report in `junit/`, with Cypress's failure screenshot in `raw/`; `stack.log`;
   `run.json` and `manifest.json`; and `visual-pass/`, the accessibility specs' pictures and measurements.
 
@@ -639,17 +645,22 @@ silently show another state. History is seeded with `POST /test/seed`, counted b
 (`cy.clock(…, ['Date'])`, never the timers) where "N min ago" renders. Animations, transitions and the caret are switched off, and
 toasts are hidden unless the state is about them. Text that changes by itself (times, durations, rates, free space) carries
 `data-volatile` on that text alone (not on the line around it) where it renders, and every picture paints it solid black by a style the
-shoot injects (not `cy.screenshot`'s blackout, which mis-places its boxes in a scrolling box). A duration in a notification's text reads
-"in N s", a progress bar reads 40 %, and the browser's user agent is fixed, so the upload card does not say which host took the
+shoot injects (not `cy.screenshot`'s blackout, which mis-places its boxes in a scrolling box). A duration in a notification's or toast's text
+is a span of its own with the same attribute (the rest of the text is the worker's, unchanged), a progress bar reads 40 %, and the browser's user agent is fixed, so the upload card does not say which host took the
 pictures. Every look first waits for the page to settle: fonts in, nothing reading "Loading…", its height unchanged for 400 ms. Export
-roots are named by spec and state (`/import/<spec>-<test title>`), not by a counter or the clock, because every run starts from an empty
-`./e2e`. A state the run's timing decides (how many files a cancel had copied) is seeded instead of produced. Job ids restart at 1 after a reset and the stack runs in UTC.
+roots are named by spec and state (`/import/<spec>-<start of the test title>-<4 hex of the whole title>`, about 50 characters at most), not by
+a counter or the clock, because every run starts from an empty `./e2e`; a state claims its root with the run, and a second state that
+would use the same root fails at once, naming both. A few states show a value the page marks volatile everywhere else (a fixture
+card's capture date, which is fixed) by taking the attribute off for that state alone (`shoot`'s `unmask`). A state the run's timing decides (how many files a cancel had copied) is seeded instead of produced. Job ids restart at 1 after a reset and the stack runs in UTC.
 
 **The accessibility visual pass.** The last stage starts the e2e stack (`docker-compose.e2e.yml`, project `aim-e2e-showcase`, port
 8098) and runs `cypress/e2e/a11y/*.cy.ts` with `CYPRESS_A11Y_SHOTS=1` in Chrome, copying `apps/web/cypress/screenshots/` into the
 run's `visual-pass/`, so the visual pass no longer needs a manual run that the next Cypress run empties. A run with `--spec`,
 `--no-visual-pass`, `--keep` or `--reuse` leaves it out. After the login-off stage a kept stack stays on `AIM_AUTH=off`; start a new run
-(or `docker compose -p aim-showcase up -d` without `AIM_SHOWCASE_AUTH`) to get the login back.
+to get the login back (`corepack pnpm showcase` takes the stack down first), or bring the stack up again with its own files and no
+`AIM_SHOWCASE_AUTH`: `AIM_DEMO_IMAGE=aim-showcase AIM_DEMO_PORT=8095 AIM_DEMO_SINK_PORT=8096 AIM_DEMO_NTFY_PORT=8097 docker compose -f
+docker-compose.demo.yml -f docker-compose.demo.hooks.yml -p aim-showcase up -d --wait` from the checkout. (A bare `docker compose -p aim-showcase
+up -d` would start the production `docker-compose.yml` under the showcase's project name.)
 
 | Variable | Read by | What it does |
 | --- | --- | --- |

@@ -74,7 +74,7 @@ export default async function JobPage({ params }: JobRoute) {
             <>
               {' '}
               · captured{' '}
-              <span className="font-mono" data-volatile>
+              <span className="font-mono" data-volatile data-capture>
                 {captured}
               </span>
             </>

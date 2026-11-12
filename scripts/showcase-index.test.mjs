@@ -136,6 +136,39 @@ describe('showcase-index: looks shot before the page settled', () => {
   });
 });
 
+describe('showcase-index: a run that took some of the specs, and states that never settled', () => {
+  it('lists no missing picture for a subset run, which is only compared with the states it took', async () => {
+    const prev = path.join(tmp, 'prev');
+    const run = path.join(tmp, 'run');
+    await put(prev, 'shots/s/a/desktop-light.png', picture(4, 4, [10, 10, 10]));
+    await put(prev, 'shots/other/b/desktop-light.png', picture(4, 4, [10, 10, 10]));
+    await put(run, 'shots/s/a/desktop-light.png', picture(4, 4, [200, 10, 10]));
+    const full = await writeIndex(run, prev);
+    assert.deepEqual(full.compare.missing, ['shots/other/b/desktop-light.png']);
+    const subset = await writeIndex(run, prev, { subset: true });
+    assert.deepEqual(subset.compare.missing, []);
+    assert.equal(subset.compare.changed.length, 1);
+    assert.match(await readFile(path.join(run, 'index.html'), 'utf8'), /compared with the latest full run/);
+  });
+
+  it('lists the looks that hit the settle cap under their own heading', async () => {
+    await put(tmp, 'shots/s/slow/desktop-light.png', picture(2, 2, [1, 2, 3]));
+    await put(tmp, 'records.jsonl', `${JSON.stringify({ kind: 'unsettled', id: 's/slow', look: 'desktop-light', spec: 'cypress/e2e/showcase/x.cy.ts' })}\n`);
+    await writeIndex(tmp, undefined);
+    const html = await readFile(path.join(tmp, 'index.html'), 'utf8');
+    assert.match(html, /States that never settled/);
+    assert.match(html, /<code>s\/slow\/desktop-light<\/code>/);
+    const clean = await mkdtemp(path.join(os.tmpdir(), 'showcase-clean-'));
+    try {
+      await put(clean, 'shots/s/a/desktop-light.png', picture(2, 2, [1, 2, 3]));
+      await writeIndex(clean, undefined);
+      assert.match(await readFile(path.join(clean, 'index.html'), 'utf8'), /None: every look waited/);
+    } finally {
+      await rm(clean, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('showcase-index: the page', () => {
   it('writes an index with no inline style or script (a CSP may forbid both), the shots, the axe results and the failures', async () => {
     await put(tmp, 'raw/x.cy.ts/jobs/empty/desktop-light.png', picture(2, 2, [1, 2, 3]));

@@ -9,6 +9,7 @@ import { api } from '../lib/api.ts';
 import { NOTIFICATIONS, TONES, linkLabel } from '../lib/notifications-ui.ts';
 import { Badge } from './ui/Badge.tsx';
 import { Button } from './ui/Button.tsx';
+import { NotificationBody } from './notifications/NotificationBody.tsx';
 import { Link } from './ui/Link.ts';
 
 /** How many toasts show at once (R324); the rest collapse into one "N more" line. */
@@ -138,7 +139,11 @@ function Toast({
           Close<span className="sr-only"> {toast.title}</span>
         </Button>
       </div>
-      {toast.body && <p>{toast.body}</p>}
+      {toast.body && (
+        <p>
+          <NotificationBody text={toast.body} />
+        </p>
+      )}
       {toast.href && (
         <p>
           <Link

@@ -44,6 +44,11 @@ export interface ShootOptions {
   looks?: readonly Look[];
   /** The state is a "Loading…" one: do not wait for it to go. */
   loading?: boolean;
+  /**
+   * Elements whose `data-volatile` is taken off for this state only, so they show: a state whose content is a value the page marks
+   * volatile everywhere else (the capture date of a fixture card, which is fixed: `[data-capture]`).
+   */
+  unmask?: string[];
 }
 
 /** No animation, transition or caret in the picture (the page may also move on its own while it loads). */
@@ -70,7 +75,7 @@ function freezeBars(doc: Document): void {
   }
 }
 
-function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
+function calm(doc: Document, toasts: boolean, masked: readonly string[], unmasked: readonly string[]): void {
   let style = doc.getElementById('showcase-calm');
   if (style === null) {
     style = doc.createElement('style');
@@ -79,7 +84,7 @@ function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
   }
   style.textContent = CALM + mask([VOLATILE, ...masked]) + (toasts ? '' : NO_TOASTS);
   freezeBars(doc);
-  normalizeDurations(doc);
+  for (const selector of unmasked) for (const el of doc.querySelectorAll(selector)) el.removeAttribute('data-volatile');
 }
 
 /** How long the page's height must hold still to count as settled, how often it is looked at, and how long it may take. */
@@ -89,25 +94,13 @@ const SETTLE_LIMIT_MS = 12_000;
 /** What `cy.then` gives a settle: more than the limit, so a page that never stills is shot as it is, not failed. */
 const SETTLE_TIMEOUT_MS = SETTLE_LIMIT_MS + 8000;
 
-/** A duration in a notification's text ("in 3 s.") depends on how fast the run was; every one reads "in N s". */
-const HAS_DURATION = /\bin [0-9.]+ ?(?:ms|s|min)\b/;
-const DURATION = new RegExp(HAS_DURATION.source, 'g');
-
-function normalizeDurations(doc: Document): void {
-  for (const p of doc.querySelectorAll('[data-toasts] p, main li > p')) {
-    for (const node of p.childNodes) {
-      const text = node.textContent ?? '';
-      if (node.nodeType === Node.TEXT_NODE && HAS_DURATION.test(text)) node.textContent = text.replace(DURATION, 'in N s');
-    }
-  }
-}
-
 /**
  * Resolves once the page is the same page every look will see: fonts in, nothing reading "Loading…", and its height unchanged for
  * STILL_MS. The first look of a state used to be shot while the log and the files table were still laying out (a shorter picture, a
- * corrupt box); a look after a resize or a scheme change waits the same way.
+ * corrupt box); a look after a resize or a scheme change waits the same way. Resolves false when the limit passed first: the page
+ * never settled and is shot as it is (the shot is recorded as unsettled, M-7).
  */
-function settled(win: Window, loading: boolean): Promise<void> {
+function settled(win: Window, loading: boolean): Promise<boolean> {
   const doc = win.document;
   const height = (): number => doc.documentElement.scrollHeight;
   // A "Loading…" in a closed <details> or a hidden panel is not on screen: only a visible one means the page is not ready.
@@ -115,7 +108,7 @@ function settled(win: Window, loading: boolean): Promise<void> {
   const busy = (): boolean => !loading && (showsLoading() || doc.querySelector('[aria-busy="true"]') !== null);
   return doc.fonts.ready.then(
     () =>
-      new Promise<void>((done) => {
+      new Promise<boolean>((done) => {
         const started = Date.now();
         let last = -1;
         let since = Date.now();
@@ -125,7 +118,8 @@ function settled(win: Window, loading: boolean): Promise<void> {
             last = now;
             since = Date.now();
           }
-          if (Date.now() - since >= STILL_MS || Date.now() - started > SETTLE_LIMIT_MS) done();
+          if (Date.now() - since >= STILL_MS) done(true);
+          else if (Date.now() - started > SETTLE_LIMIT_MS) done(false);
           else win.setTimeout(look, LOOK_MS);
         };
         look();
@@ -157,14 +151,18 @@ function record(line: ShowcaseRecord): void {
  * `<viewport>-<scheme>.png`. The state must be asserted before it is shot, so a picture can never silently show the wrong state.
  * The page is put back at the desktop size in light afterwards.
  */
-export function shoot(id: string, { base = false, blackout = [], toasts = false, windowOnly = false, looks: only, loading = false }: ShootOptions = {}): void {
+export function shoot(id: string, { base = false, blackout = [], toasts = false, windowOnly = false, looks: only, loading = false, unmask = [] }: ShootOptions = {}): void {
   const looks = only ?? (base ? BASE_LOOKS : LOOKS);
   // The calm style goes in first, so what it freezes is frozen before any look; every look then waits for the same settled page.
-  cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
+  cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout, unmask));
   for (const look of looks) {
     showLook(look);
-    cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
-    cy.window({ log: false }).then({ timeout: SETTLE_TIMEOUT_MS }, (win) => settled(win, loading));
+    cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout, unmask));
+    cy.window({ log: false })
+      .then({ timeout: SETTLE_TIMEOUT_MS }, (win) => settled(win, loading))
+      .then((ok) => {
+        if (!ok) record({ kind: 'unsettled', id, look: `${look.viewport}-${look.scheme}`, spec: Cypress.spec.relative });
+      });
     cy.scrollTo(0, 0, { log: false, ensureScrollable: false });
     cy.screenshot(`${id}/${look.viewport}-${look.scheme}`, { capture: windowOnly ? 'viewport' : 'fullPage', overwrite: true, log: false });
     if (look.viewport === 'desktop' && look.scheme === 'light') axeReport(id);
@@ -173,21 +171,33 @@ export function shoot(id: string, { base = false, blackout = [], toasts = false,
   showLook(LOOKS[0]!);
 }
 
-/** A test's title as a folder name: lower case, words joined by dashes, at most 50 characters. */
+/** A test's title as a folder name: lower case, words joined by dashes, at most 30 characters. */
 const slug = (title: string): string =>
   title
     .toLowerCase()
     .replaceAll(/[^a-z0-9]+/g, '-')
     .replaceAll(/(^-|-$)/g, '')
-    .slice(0, 50);
+    .slice(0, 30)
+    .replace(/-$/, '');
+
+/** Four hex digits of the whole title (FNV-1a), so two titles that start alike do not share a root. */
+function short(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(16).padStart(8, '0').slice(0, 4);
+}
 
 /**
- * A directory of this state's own for its exporters' roots: `<spec>-<the test's title>`, the same on every run and whatever else is
- * added to or skipped in the file (a counter would shift, and with it the status strip in every later picture; SH-15). One state
- * has one root: its exporters sit in subfolders (`nas`, `slow`, `backup`).
+ * A directory of this state's own for its exporters' roots: `<spec>-<start of the test's title>-<4 hex of the whole title>`, at most about
+ * 50 characters, the same on every run and whatever else is added to or skipped in the file (a counter would shift, and with it the status
+ * strip in every later picture; SH-15). One state has one root: its exporters sit in subfolders (`nas`, `slow`, `backup`). The root is
+ * claimed with the run's node side, which fails the test at once if another state of the run has the same root.
  */
 export function showcaseRoot(spec: string): ExportRoot {
-  const dir = `${spec}-${slug(Cypress.currentTest.title)}`;
+  const title = Cypress.currentTest.title;
+  const owner = `${Cypress.spec.relative}: ${title}`;
+  const dir = `${spec}-${slug(title)}-${short(owner)}`;
+  cy.task('claimRoot', { dir, owner }, { log: false });
   return { stack: `/import/${dir}`, repo: `e2e/import/${dir}` };
 }
 

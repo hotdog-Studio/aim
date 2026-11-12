@@ -506,6 +506,32 @@ describe('countRetryableFiles (R141)', () => {
     expect(countRetryableFiles(db, 4)).toBe(0);
   });
 
+  it("does not count a mirrored row for an instance its twin landed in the cut retry", () => {
+    const exporters = ['nas', 'cloud'].map((id, order) => ({ id, type: 'stub', name: id, order, enabled: true, config: {} }));
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters }) }).run();
+    // Job 3's two slots hold one file, failed at nas and at cloud. Retry 4 landed slot 1 at nas, then was cut.
+    db.insert(jobFiles).values({ id: 16, job_id: 3, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'failed' }).run();
+    db.insert(exportResults)
+      .values([
+        { job_id: 3, file_rowid: 15, exporter_id: 'nas', status: 'failed' },
+        { job_id: 3, file_rowid: 16, exporter_id: 'cloud', status: 'failed' },
+      ])
+      .run();
+    db.insert(jobs).values({ id: 4, volume_id: 'v2', status: 'cancelled', retry_of: 3 }).run();
+    db.insert(jobFiles)
+      .values([
+        { id: 40, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
+        { id: 41, job_id: 4, relpath: 'GP/GOPR0001.MP4', size: 9, status: 'cancelled' },
+      ])
+      .run();
+    db.insert(exportResults).values({ job_id: 4, file_rowid: 40, exporter_id: 'nas', status: 'done' }).run();
+    expect(countRetryableFiles(db, 4)).toBe(2);
+    // With cloud disabled nothing is owed: nas holds the bytes both rows carry.
+    db.delete(settings).run();
+    db.insert(settings).values({ key: 'app', value: JSON.stringify({ version: 1, exporters: [exporters[0]] }) }).run();
+    expect(countRetryableFiles(db, 4)).toBe(0);
+  });
+
   it('counts a support file whose copy failed, which keeps its reason, but not one that landed (Task 96)', () => {
     db.insert(jobFiles)
       .values([

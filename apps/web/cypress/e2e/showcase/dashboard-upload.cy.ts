@@ -65,7 +65,7 @@ describe('showcase: dashboard upload', () => {
     shoot('dashboard-upload/nothing-new');
   });
 
-it('files dragged over the panel: the ring', () => {
+  it('files dragged over the panel: the ring', () => {
     openPanel();
     cy.window()
       .then((win) => {

@@ -8,6 +8,7 @@ import { TONES, linkLabel } from '../../lib/notifications-ui.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Button } from '../ui/Button.tsx';
 import { Details } from '../ui/Details.tsx';
+import { NotificationBody } from './NotificationBody.tsx';
 import { Link } from '../ui/Link.ts';
 import { HINT, MUTED } from '../ui/text.ts';
 
@@ -117,7 +118,11 @@ export function NotificationEntry({
           <Ago ts={entry.ts} />
         </span>
       </div>
-      {entry.body && <p className={grey}>{entry.body}</p>}
+      {entry.body && (
+        <p className={grey}>
+          <NotificationBody text={entry.body} />
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {entry.href && (
           <Link href={entry.href} onClick={follow} onAuxClick={followAux}>

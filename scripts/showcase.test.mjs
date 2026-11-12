@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers';
 import { describe, it } from 'node:test';
-import { COMPOSE_FILES, LOGIN_OFF_SPEC, PORTS, PROJECT, ROOT, assertE2eFree, completeRuns, composeArgs, cypressArgs, cypressEnv, main, parseArgs, previousRun, pruneRuns, runName, runsIn, showcaseAt, specNames, stackEnv, stages } from './showcase.mjs';
+import { COMPOSE_FILES, LOGIN_OFF_SPEC, PORTS, PROJECT, ROOT, assertE2eFree, completeRuns, composeArgs, describeRuns, cypressArgs, cypressEnv, main, parseArgs, previousRun, pruneRuns, runName, runsIn, showcaseAt, specNames, stackEnv, stages } from './showcase.mjs';
 
 describe('showcase.mjs arguments and names', () => {
   it('parses the options and refuses an unknown one', () => {
@@ -71,15 +71,20 @@ describe('showcase.mjs picks its specs', () => {
 describe('showcase.mjs keeps the last five runs', () => {
   const NAMES = ['2026-11-01T10-00-00Z', '2026-11-02T10-00-00Z', '2026-11-03T10-00-00Z', '2026-11-04T10-00-00Z', '2026-11-05T10-00-00Z', '2026-11-06T10-00-00Z', '2026-11-07T10-00-00Z'];
 
-  async function runs(names, hollow = []) {
+  /** A results folder: `full` and `subset` runs finished (pictures and a run.json), `hollow` ones not. */
+  async function runs({ full = [], subset = [], hollow = [] }) {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'showcase-runs-'));
-    await Promise.all(names.map((n) => mkdir(path.join(dir, n, 'shots'), { recursive: true })));
+    const finish = async (name, specs) => {
+      await mkdir(path.join(dir, name, 'shots'), { recursive: true });
+      await writeFile(path.join(dir, name, 'run.json'), JSON.stringify({ specs }));
+    };
+    await Promise.all([...full.map((n) => finish(n, [])), ...subset.map((n) => finish(n, ['jobs']))]);
     await Promise.all(hollow.map((n) => mkdir(path.join(dir, n), { recursive: true })));
     return dir;
   }
 
   it('removes the oldest run folders and nothing else', async () => {
-    const dir = await runs(NAMES);
+    const dir = await runs({ full: NAMES });
     try {
       await mkdir(path.join(dir, 'scratch'));
       assert.deepEqual(await runsIn(dir), NAMES);
@@ -91,14 +96,44 @@ describe('showcase.mjs keeps the last five runs', () => {
     }
   });
 
-  it('does not count a run with no pictures, never compares with it, and removes it', async () => {
+  it('does not count a run that never finished, never compares with it, and removes it', async () => {
     const hollow = '2026-11-09T10-00-00Z';
-    const dir = await runs(NAMES.slice(0, 5), [hollow]);
+    const dir = await runs({ full: NAMES.slice(0, 5), hollow: [hollow] });
     try {
+      await mkdir(path.join(dir, '2026-11-08T10-00-00Z', 'shots'), { recursive: true }); // pictures but no run.json: it died before it finished
       assert.deepEqual(await completeRuns(dir), NAMES.slice(0, 5));
-      assert.equal(await previousRun(dir, '2026-11-10T10-00-00Z'), NAMES[4], 'the newest run that has pictures, not the newer empty one');
-      assert.deepEqual(await pruneRuns(dir), [hollow], 'the empty folder goes and the five good runs stay');
+      assert.equal(await previousRun(dir, '2026-11-10T10-00-00Z'), NAMES[4], 'the newest finished run, not a newer one that did not finish');
+      assert.deepEqual((await pruneRuns(dir)).toSorted(), ['2026-11-08T10-00-00Z', hollow], 'the unfinished folders go and the five good runs stay');
       assert.deepEqual(await runsIn(dir), NAMES.slice(0, 5));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('never takes a --spec run as the baseline: the latest earlier FULL run is what a run is compared with', async () => {
+    const dir = await runs({ full: NAMES.slice(0, 3), subset: [NAMES[3], NAMES[5]] });
+    try {
+      assert.deepEqual(await describeRuns(dir), [
+        { name: NAMES[0], subset: false },
+        { name: NAMES[1], subset: false },
+        { name: NAMES[2], subset: false },
+        { name: NAMES[3], subset: true },
+        { name: NAMES[5], subset: true },
+      ]);
+      assert.equal(await previousRun(dir, '2026-11-09T10-00-00Z'), NAMES[2], 'newer subset runs are skipped');
+      assert.equal(await previousRun(dir, NAMES[2]), NAMES[1], 'a run is not its own baseline');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the five newest full runs and the five newest --spec runs on separate counts, so --spec runs never push a full run out', async () => {
+    const subset = ['2026-11-11T10-00-00Z', '2026-11-12T10-00-00Z', '2026-11-13T10-00-00Z', '2026-11-14T10-00-00Z', '2026-11-15T10-00-00Z', '2026-11-16T10-00-00Z', '2026-11-17T10-00-00Z'];
+    const dir = await runs({ full: NAMES.slice(0, 5), subset });
+    try {
+      const removed = await pruneRuns(dir);
+      assert.deepEqual(removed.toSorted(), subset.slice(0, 2), 'only the two oldest subset runs go; all five full runs stay although seven newer subset runs exist');
+      assert.deepEqual((await runsIn(dir)).filter((n) => NAMES.includes(n)), NAMES.slice(0, 5));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -114,7 +149,7 @@ function fakeShell(script = {}) {
     text,
     run: async (cmd, args) => {
       calls.push(text(cmd, args));
-      return { code: 0, output: script.output?.(text(cmd, args)) ?? '' };
+      return { code: script.code?.(text(cmd, args)) ?? 0, output: script.output?.(text(cmd, args)) ?? '' };
     },
     exitCode: async (cmd, args, options) => {
       calls.push(text(cmd, args));
@@ -197,7 +232,7 @@ describe('showcase.mjs leaves nothing behind', () => {
       const code = await main(['--keep', '--no-build'], {}, { ...box, sh, signals: new EventEmitter() });
       assert.equal(code, 0);
       assert.equal(downs(sh).length, 1, 'only the one before the start');
-      assert.ok(!sh.calls.some((c) => c.includes('docker-compose.e2e.yml')), 'no e2e stack for the visual pass');
+      assert.ok(!sh.calls.some((c) => c.includes('-p aim-e2e-showcase up')), 'no e2e stack for the visual pass');
       assert.equal(sh.calls.filter((c) => c.includes('rm -rf /e2e/config')).length, 1, './e2e was emptied once, at the start');
     } finally {
       await rm(box.dir, { recursive: true, force: true });
@@ -210,6 +245,55 @@ describe('showcase.mjs leaves nothing behind', () => {
     const free = fakeShell();
     await assertE2eFree(free);
     assert.equal(free.calls.length, 3, 'each project that mounts it was asked');
+  });
+
+  it('fails closed: a compose error is not "nothing is up", and ./e2e is not emptied', async () => {
+    const broken = fakeShell({ code: (c) => (c.includes('-p aim-e2e ps -q') ? 1 : 0) });
+    await assert.rejects(assertE2eFree(broken), /could not tell whether the compose project aim-e2e is up \(docker compose ps exited 1\)/);
+    const box = await sandbox();
+    try {
+      const sh = fakeShell({ code: (c) => (c.includes('ps -q') ? 1 : 0) });
+      await assert.rejects(main(['--no-build'], {}, { ...box, sh, signals: new EventEmitter() }), /could not tell whether/);
+      assert.ok(!sh.calls.some((c) => c.includes('rm -rf')), 'nothing was deleted');
+    } finally {
+      await rm(box.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('asks each project with the compose files that define it', async () => {
+    const sh = fakeShell();
+    await assertE2eFree(sh);
+    assert.ok(sh.calls.some((c) => c.includes('-f docker-compose.e2e.yml -p aim-e2e ps -q')));
+    assert.ok(sh.calls.some((c) => c.includes('-f docker-compose.demo.yml -f docker-compose.demo.hooks.yml -p aim-showcase ps -q')));
+  });
+
+  it('takes the visual pass e2e stack down when Ctrl-C arrives during it, and ends with 130', async () => {
+    const box = await sandbox();
+    try {
+      let stop;
+      const exited = new Promise((resolve) => {
+        stop = resolve;
+      });
+      const sh = fakeShell({
+        exit: async (c, options) => {
+          if (c.includes('cypress.mjs') && options.env?.AIM_SHOWCASE_DIR !== undefined) await mkdir(path.join(options.env.AIM_SHOWCASE_DIR, 'shots', 'a', 'b'), { recursive: true });
+          // The accessibility specs are what the visual pass runs: they never finish.
+          if (c.includes('cypress/e2e/a11y')) return new Promise(() => undefined);
+          return 0;
+        },
+      });
+      const signals = new EventEmitter();
+      main([], {}, { ...box, sh, signals, exit: stop }).catch(() => undefined);
+      await untilCalled(sh, 'cypress/e2e/a11y');
+      const e2eDowns = () => sh.calls.filter((c) => c.includes('-p aim-e2e-showcase down'));
+      assert.equal(e2eDowns().length, 0, 'the e2e stack is up and nothing has taken it down yet');
+      signals.emit('SIGINT');
+      assert.equal(await exited, 130);
+      assert.equal(e2eDowns().length, 1, 'the signal took the visual pass stack down, which the process ending would have skipped');
+      assert.equal(downs(sh).length, 2, 'the showcase stack came down after its stages, before the visual pass; nothing more to do for it');
+    } finally {
+      await rm(box.dir, { recursive: true, force: true });
+    }
   });
 
   it('does not empty ./e2e when the start finds such a stack', async () => {

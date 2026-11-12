@@ -127,7 +127,7 @@ describe('showcase: settings odd lists', () => {
     shoot('settings-plugins/exporter-test-ok');
   });
 
-it('a drop folder on a read-only mount: "after import" refused at save', () => {
+  it('a drop folder on a read-only mount: "after import" refused at save', () => {
     prepare('plugins');
     cy.visit('/settings');
     addType('Source', /^drop$/);
