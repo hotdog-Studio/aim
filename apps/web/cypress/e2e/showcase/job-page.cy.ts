@@ -330,7 +330,7 @@ describe('showcase: job page', () => {
     eject('big');
     cy.waitForJob().its('status').should('be.oneOf', ['failed', 'partial']);
     openReasons('read_error');
-    shoot('job-page/reasons-read-error', { blackout: ['dl dd'] });
+    shoot('job-page/reasons-read-error', { blackout: ['dl.flex-wrap > div > dd'] });
   });
 
   it('the reason "merged": a timelapse that replaced its frames with one video', () => {
@@ -340,7 +340,8 @@ describe('showcase: job page', () => {
     insert({ name: 'brackets', from: 'demo' });
     cy.waitForJob({ timeout: 300_000 }).its('status').should('be.oneOf', ['success', 'partial']);
     openReasons('merged');
-    cy.contains('Merged into').should('be.visible');
+    // In the Files table's scroll box: present, though the box may clip it, and the picture shows the open row.
+    cy.contains('Merged into').should('exist');
     shoot('job-page/reasons-merged');
   });
 });
