@@ -3,55 +3,37 @@
 All notable changes to AIM are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs/versioning.md)): the minor number is the sprint, and each
 green build of a sprint's branch is a patch release. There is one section per minor version, with its patch releases summarised. The
-releases are the git tags `v1.0.0` to `v1.17.2`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
+releases are the git tags `v1.0.0` to `v1.17.3`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
 
 ## [Unreleased]
 
-The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
-
-### Added
-
-- An API reference for the web app's HTTP API: [`docs/api.md`](docs/api.md), and OpenAPI 3.1 documents for it ([`docs/openapi.yaml`](docs/openapi.yaml)) and for
-  the worker's loopback API ([`docs/openapi-worker.yaml`](docs/openapi-worker.yaml)). Tests keep them true: every route is in the document and the
-  other way round, and a request body that has a zod schema is generated from it.
-- The open-source set: `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, this changelog, `THIRD-PARTY-NOTICES.md` (generated, and
-  checked by `test:scripts`), `docs/architecture.md`, and issue and pull request templates.
-- A demo: `node scripts/demo.mjs up` starts AIM from a checkout with Docker and Node 24, with a stand-in card reader, a fake camera, two drop folders, an rclone
-  remote and stand-in destination servers, and `history` plays a tour of jobs ([`docs/demo.md`](docs/demo.md)).
-- `corepack pnpm dev` starts the worker and the web app together, with a config folder, fake devices and allowed roots under `.aim/dev/`.
-- Test hooks: `POST /api/test/seed` writes finished jobs, volumes and notifications at fixed times, `seed` and `reset` work on a stack without
-  `AIM_FAKE_DEVICES` (`plug` and `unplug` still need it), and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
-- A card that shows "No camera folders" offers **Import ▾** on the Dashboard. A manual Import of it reads the whole card for that one job; an automatic
-  import still skips it, and the card's rules are not changed.
-- A local showcase: `corepack pnpm showcase` takes a screenshot of every state of every screen a stack can produce, in four looks (desktop and phone, light and dark),
-  runs axe on each state and lists what changed since the last run in one page ([`docs/testing.md`](docs/testing.md#the-local-showcase)). It is run by hand and is no part
-  of any gate. Its two "Service down" states come from real outages, a killed container and a paused one.
-- The worker sends a `ping` event on the live update stream every 15 seconds (it was a `: ping` comment, which a browser does not show a page), and the page takes 45
-  seconds without any event as a lost stream and reconnects, so the Service badge reads "down" within a minute when the worker hangs or the network drops without a reset.
-  A reverse proxy that buffers `/api/events` holds the pings back and now makes the badge flip to "down" every 45 seconds: switch buffering off for that path ([`docs/deploy.md`](docs/deploy.md)).
-- New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
-  the Dashboard's card rows, importing by hand and running AIM locally; the README names the ways in and the ten built-in transforms.
+The sprint's final wave, planned as `v1.17.4`, not tagged yet.
 
 ### Changed
 
-- When a card sidecar and a metadata transform's sidecar render to one destination name at a Folder or Media server destination, the card's is written first and the
-  transform's over it, whatever the collision rule; the card's is then not counted as copied, so a move or delete after import keeps the clip and its sidecars. Only
-  the card sidecar the same import just wrote is replaced, never a file that was there before.
-- A copy's modified time is set on its temporary file before the rename, so a destination that refuses the change fails the copy without leaving a file under the final name.
-- The operations guide, the README and the specification no longer say what the code does not do: a date taken from a file's modified time renders
-  in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
-  "Activity list", and the CI description is Jenkins' stages.
-- The operations guide says what a worker restart does to an rclone remote's folders: they are listed and offered again, and with auto-import on the
-  job skips the files already imported (a destination that lacks one still gets it); a drop folder keeps a stored fingerprint, so it shows as Imported without a job.
+- After import moves and deletes nothing while a settings repair has dropped a destination (an exporter instance that failed its schema, an `exporters` field that is not a list, or a
+  settings document that could not be read). The files were proven only against the destinations that survived; the job log says why in one line, saving Settings lifts the hold, and
+  meanwhile the Folder exporter copies a drop folder's originals instead of linking them into place.
+- No automatic request extends a session any more: the live update stream (connecting and reconnecting), the checks the page makes when it drops or opens, a live job log's polling and
+  its re-read when the job ends, and the notifications list's catch-up after a reconnect. An open tab left idle now signs out on schedule (12 hours, or 30 days with "Remember me"), and a person who
+  only watches a live job log, without touching the page, is signed out when the lifetime ends. A page load, a click or a save still extends it. A client that polls on its own can send
+  `X-AIM-Automatic: 1` to be authenticated without extending the session.
+- The After import log line for a sidecar that is not proven says that the sidecar stays, and that the clips it goes with that are still in the folder stay with it.
+- A plugin's exporter sees `MediaFile.replacedSidecars`, the card sidecars a transform's sidecar took the name of.
+- `corepack pnpm lint` also refuses an `async` function with no `await` (S7503) and a function passed straight to `.map`, `.filter` and the like (S7727) outside the tests; the places that had
+  them are fixed, with no change in behaviour, and `promised()` in `@aim/core/util` turns a synchronous body behind a Promise-returning interface into a rejection when it throws.
 
 ### Fixed
 
-- The Service badge stayed "ok" when the live update stream failed before it ever opened.
-- The rules form's list of reasons the server refused the rules is a valid list for screen readers.
+- A drop-folder clip that a Folder or Media server destination linked into place is no longer taken from the drop folder while a camera sidecar of it was not copied (the copy failed, its name at
+  the destination was held by another file, or a metadata transform's `.xmp` took the name). The clip and its sidecars stay together for the After import step, and the destination gets a file of its own.
+- The job page's log box, a read-only value on the Settings page, the config block of an unknown plugin instance and the layout preview are scroll boxes a keyboard can reach: each is a Tab stop
+  with a name and a focus ring. A long read-only value on a phone scrolls in its box instead of widening the page.
+- The slow demo plugins' tests no longer depend on timing.
 
 ## [1.17.x] - 2026-11-11
 
-Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged `v1.17.0`, `v1.17.1` and `v1.17.2`.
+Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is in [Unreleased].
 
 ### Security
 
@@ -62,7 +44,7 @@ Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged 
   other filesystem reads "Unsupported filesystem" and is not mounted. Devices behind the worker's own mounts are skipped.
 - An open event stream ends within 15 seconds of its session being revoked or expiring.
 - Setup, login and every other mutating route refuse a cross-site "simple" request; a body must be `application/json`.
-- With the login off (`AIM_AUTH=off`), AIM accepts only the host of `AIM_PUBLIC_URL` (or localhost) and sends `frame-ancestors 'none'`.
+- With the login off (`AIM_AUTH=off`), AIM accepts any Host while `AIM_PUBLIC_URL` is unset, and a request that changes something needs an `Origin` of the same host and port as the request; setting `AIM_PUBLIC_URL` pins both to its address. AIM sends `frame-ancestors 'none'` in every mode. A DNS-rebinding page is stopped only by setting `AIM_PUBLIC_URL`.
 - Login blocks at the fifth failed attempt in 15 minutes.
 - Restic refuses an rclone connection string that would send its password to another host; notifiers and webhooks do not follow redirects; a URL's
   user name and password are kept out of stored errors.
@@ -88,6 +70,26 @@ Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged 
 - `corepack pnpm test:scripts` checks that every ruling number cited in code resolves to the rulings register, and that no component test counts
   `/api/state` requests without holding them.
 - The sprint controller's tools are committed under `scripts/sdd/`.
+- An API reference for the web app's HTTP API: [`docs/api.md`](docs/api.md), and OpenAPI 3.1 documents for it ([`docs/openapi.yaml`](docs/openapi.yaml)) and for
+  the worker's loopback API ([`docs/openapi-worker.yaml`](docs/openapi-worker.yaml)). Tests keep them true: every route is in the document and the
+  other way round, and a request body that has a zod schema is generated from it.
+- The open-source set: `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, this changelog, `THIRD-PARTY-NOTICES.md` (generated, and
+  checked by `test:scripts`), `docs/architecture.md`, and issue and pull request templates.
+- A demo: `node scripts/demo.mjs up` starts AIM from a checkout with Docker and Node 24, with a stand-in card reader, a fake camera, two drop folders, an rclone
+  remote and stand-in destination servers, and `history` plays a tour of jobs ([`docs/demo.md`](docs/demo.md)).
+- `corepack pnpm dev` starts the worker and the web app together, with a config folder, fake devices and allowed roots under `.aim/dev/`.
+- Test hooks: `POST /api/test/seed` writes finished jobs, volumes and notifications at fixed times, `seed` and `reset` work on a stack without
+  `AIM_FAKE_DEVICES` (`plug` and `unplug` still need it), and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
+- A card that shows "No camera folders" offers **Import ▾** on the Dashboard. A manual Import of it reads the whole card for that one job; an automatic
+  import still skips it, and the card's rules are not changed.
+- A local showcase: `corepack pnpm showcase` takes a screenshot of every state of every screen a stack can produce, in four looks (desktop and phone, light and dark),
+  runs axe on each state and lists what changed since the last run in one page ([`docs/testing.md`](docs/testing.md#the-local-showcase)). It is run by hand and is no part
+  of any gate. Its two "Service down" states come from real outages, a killed container and a paused one.
+- The worker sends a `ping` event on the live update stream every 15 seconds (it was a `: ping` comment, which a browser does not show a page), and the page takes 45
+  seconds without any event as a lost stream and reconnects, so the Service badge reads "down" within a minute when the worker hangs or the network drops without a reset.
+  A reverse proxy that buffers `/api/events` holds the pings back and now makes the badge flip to "down" every 45 seconds: switch buffering off for that path ([`docs/deploy.md`](docs/deploy.md)).
+- New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
+  the Dashboard's card rows, importing by hand and running AIM locally; the README names the ways in and the ten built-in transforms.
 
 ### Changed
 
@@ -95,6 +97,16 @@ Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged 
 - The Immich (CLI) exporter honours Cancel at any point.
 - When the work folder has no room for the transforms, they are skipped with one warning and the originals are exported; the job succeeds.
 - A releasing build whose loop-device stage was skipped is marked UNSTABLE and pushes no tag and no image.
+- When a card sidecar and a metadata transform's sidecar render to one destination name at a Folder or Media server destination, the card's is written first and the
+  transform's over it, whatever the collision rule; the card's is then not counted as copied, so a move or delete after import keeps the clip and its sidecars. Only
+  the card sidecar the same import just wrote is replaced, never a file that was there before.
+- A copy's modified time is set on its temporary file before the rename, so a destination that refuses the change fails the copy without leaving a file under the final name.
+- The operations guide, the README and the specification no longer say what the code does not do: a date taken from a file's modified time renders
+  in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
+  "Activity list", and the CI description is Jenkins' stages.
+- The operations guide says what a worker restart does to an rclone remote's folders: they are listed and offered again, and with auto-import on the
+  job skips the files already imported (a destination that lacks one still gets it); a drop folder keeps a stored fingerprint, so it shows as Imported without a job.
+- `corepack pnpm lint` also refuses a sort of names with no compare function (S2871; names are sorted with `localeCompare(b, 'en')`, so an output file lists in one order on every machine), `String.fromCharCode` and `charCodeAt` (S7758) and a one-character class such as `[\w]` (S6397).
 
 ### Fixed
 
@@ -103,6 +115,10 @@ Sprint 17, hardening from a full review of the project. Waves 1 to 3 are tagged 
 - The GPX geotag leaves a location-stripped share copy without a position.
 - A cut Retry plans from the evidence of what landed, and a renamed copy is recognised by name or by content.
 - The lint-rule tests lint their samples whatever `CI` says, so they pass on Jenkins as they do locally.
+- The Service badge stayed "ok" when the live update stream failed before it ever opened.
+- The rules form's list of reasons the server refused the rules is a valid list for screen readers.
+- A Ctrl-C or SIGTERM during `corepack pnpm showcase` whose teardown fails is reported on stderr, where it was lost as an unhandled rejection; the run still ends with 130.
+- Three tests that raced were made to wait for what they check (a supervised child's start, an over-limit request's close on Windows, a card leaving "detected"); none was a defect in AIM.
 
 ## [1.16.x] - 2026-11-10
 
@@ -293,8 +309,8 @@ Sprint 0 (`v1.0.0`), the core that compiles and tests.
 - The monorepo, the shared core package (the SQLite schema and migrations, settings schemas with secret masking, the layout engine, the plugin and
   event contracts), and the Jenkins and SonarQube pipeline.
 
-[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.17.2...HEAD
-[1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.2
+[Unreleased]: https://github.com/hotdog-Studio/aim/compare/v1.17.3...HEAD
+[1.17.x]: https://github.com/hotdog-Studio/aim/compare/v1.16.3...v1.17.3
 [1.16.x]: https://github.com/hotdog-Studio/aim/compare/v1.15.4...v1.16.3
 [1.15.x]: https://github.com/hotdog-Studio/aim/compare/v1.14.9...v1.15.4
 [1.14.x]: https://github.com/hotdog-Studio/aim/compare/v1.13.2...v1.14.9

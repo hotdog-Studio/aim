@@ -1470,8 +1470,9 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   the first Folder instance to make a local copy of it, no other enabled destination of the card takes the file's kind
   (photo, video or audio), one that only records the job (Manifest, Webhook, Script) included, whether or not the job runs
   it (an Import to some destinations does not make the Folder the only one), and the file has no derived files still to
-  export (a proxy, a preview or a converted copy made by a transform): the Folder is the file's only destination and
-  nothing more of the file is owed. AIM makes a second
+  export (a proxy, a preview or a converted copy made by a transform), and no settings repair has dropped a destination: the Folder is the
+  file's only destination and nothing more of the file is owed. While a settings repair has dropped a destination, the Folder exporter copies a drop
+  folder's originals instead of linking them into place, whatever the card's After import says. AIM makes a second
   name for the file (a hard link) in a hidden `.part` beside its final name, checks that the file is
   still the size and time the job read, reads it once to hash it (`verify` and `sha1` work as for a
   copy; `reread` reads it again), sets its modified time, and only then gives it the final name, with the collision rules

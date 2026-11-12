@@ -67,7 +67,7 @@ scripts/start.mjs            # container entrypoint: runs both, restarts a dead 
   | Endpoint | Purpose |
   | --- | --- |
   | `GET /state` | Devices, running jobs, queue, the unread notification count |
-  | `GET /events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events |
+  | `GET /events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events, and a `ping` every 15 s that carries no state |
   | `POST /devices/:id/import` | Start an import, with optional exporter override |
   | `POST /devices/:id/unmount` | Unmount now |
   | `POST /jobs/:id/cancel` | Cancel a job |
@@ -827,7 +827,7 @@ The API is JSON under `/api`. All routes require a session unless marked public.
 | POST | `/api/auth/logout` | Ends this session; `?all=1` ends all sessions |
 | POST | `/api/auth/password` | Change password `{current, new}` |
 | GET | `/api/state` | Snapshot: devices, running jobs, queue, the unread notification count |
-| GET | `/api/events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events |
+| GET | `/api/events` | SSE stream: `state` first, then `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read` events, and a `ping` every 15 s that carries no state |
 | POST | `/api/devices/{id}/import` | Start a manual import; optional `{exporters: [ids]}` override |
 | POST | `/api/devices/{id}/unmount` | Unmount now |
 | GET | `/api/volumes` | Every card ever seen, with job counts |

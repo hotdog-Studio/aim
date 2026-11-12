@@ -82,7 +82,9 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
 run and not at the end of a gate: cognitive complexity above 15 (S3776), a nested conditional expression (S3358), a nested
 template literal (S4624), a mutating `.sort()` or `.reverse()` on a value used again (S4043), a bare command name passed to a
 process call (S4036), a shell string (S4721), a redundant `| undefined` on an optional property (S4782), regular expressions
-that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747), `arr[arr.length - 1]` (S7755), an `async` function with no `await` (S7503; ESLint's
+that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747), `arr[arr.length - 1]` (S7755), `String.fromCharCode` and `charCodeAt` (S7758; unicorn's `prefer-code-point`), a one-character class such as `[\w]` (S6397), a `.sort()` or
+`.toSorted()` of names with no compare function (S2871: write `(a, b) => a.localeCompare(b, 'en')`, so an output file lists in one order on every machine; typed code has
+sonarjs's rule, the untyped scripts and `demo/` a syntax check; the test files may sort without one), an `async` function with no `await` (S7503; ESLint's
 `require-await`) and a function passed straight to `.map`, `.filter` and the like, which would also get the index (S7727; unicorn's
 `no-array-callback-reference`: write `.map((x) => f(x))`; a timer's `every` is told apart with the rule's `ignore: ['ticker']` option). The last two are
 errors in the product code and the scripts, not in the test files. A synchronous body that an interface asks to return a Promise goes in `promised()` from
