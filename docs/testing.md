@@ -263,7 +263,7 @@ page to the newest 1000 and to 90 days by their time, and the job-log pruner (at
 finished more than 90 days ago; the jobs and their files stay. A seed writes no `imported_files`, `imported_file_exporters` or
 `sidecar_copies` row and no file checksum, and its results name the exporter `seed-folder` under `/seed/`, so it can never let the
 After import step of a drop folder take a real file; do not name an exporter instance `seed-folder`. The seed sends no live event: a page
-shows it on its next fetch.
+shows it on its next fetch. [The local showcase](#the-local-showcase) counts every seed back from today at 12:00 UTC (`AIM_SHOWCASE_AT`).
 
 Two more drop-ins in `apps/worker/test/fixtures/plugins/` hold a phase for a spec that needs to see or cancel it; the e2e compose file
 does not mount them, so mount them into `/config/plugins` the way it mounts `slow-exporter.mjs`. `slow-transform.mjs` holds the
@@ -652,6 +652,12 @@ roots are named by spec and state (`/import/<spec>-<start of the test title>-<4 
 a counter or the clock, because every run starts from an empty `./e2e`; a state claims its root with the run, and a second state that
 would use the same root fails at once, naming both. A few states show a value the page marks volatile everywhere else (a fixture
 card's capture date, which is fixed) by taking the attribute off for that state alone (`shoot`'s `unmask`). A state the run's timing decides (how many files a cancel had copied) is seeded instead of produced. Job ids restart at 1 after a reset and the stack runs in UTC.
+
+**The Service badge's two outages are real ones.** `shell/service-down` kills the stack's container under the open page (`stackKill`, `docker compose kill`), so
+the event stream ends and the badge reads "down"; `shell/service-hung` pauses it (`stackPause`), which leaves the browser's connection open and silent, so the badge
+reads "down" only after the page's 45-second silence bound (the worker's `ping` event every 15 seconds stops arriving, D55), and the state takes about 50 seconds.
+Both first wait for an open event stream (the badge's "ok" before that is the server's word, not the stream's), and an `afterEach` unpauses and restarts the stack
+so a failed state leaves it usable. They are the last tests of their spec, so no other state's export root moves.
 
 **The accessibility visual pass.** The last stage starts the e2e stack (`docker-compose.e2e.yml`, project `aim-e2e-showcase`, port
 8098) and runs `cypress/e2e/a11y/*.cy.ts` with `CYPRESS_A11Y_SHOTS=1` in Chrome, copying `apps/web/cypress/screenshots/` into the

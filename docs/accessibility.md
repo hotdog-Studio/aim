@@ -95,7 +95,7 @@ looks) and `tabThroughBothSizes({ atLeast })` (the walk at both sizes, yielding 
 
 ### The visual pass
 
-`corepack pnpm showcase` runs the visual pass on every run and keeps its pictures and measurements in
+`corepack pnpm showcase` runs the visual pass on every full run (not with `--spec`, `--no-visual-pass`, `--keep` or `--reuse`) and keeps its pictures and measurements in
 `results/showcase/<run>/visual-pass/`, with a contact sheet in that run's `index.html`
 ([the local showcase](testing.md#the-local-showcase)); it is by hand and never in a gate. To run it alone:
 with `CYPRESS_A11Y_SHOTS=1` the same specs take the visual pass as well. Every `checkEveryLook()`
@@ -255,6 +255,7 @@ What was checked and found fine:
 | 12 | At 320 px the Files table squeezed each path to three characters a line | legibility | `FileRow.tsx` | Fixed in 6229fc1: the path keeps 10rem and the table scrolls in its box. Its box now holds the cells' screen-reader text too, which had widened the page once the table was wider than it (`Table.tsx`) |
 | 13 | "Try again", a button that reads as a link in the middle of an error sentence, was told from the red text only by its blue | 1.4.1 | `SchemaForm.tsx`, when a select's choices fail to load | Fixed in 6229fc1: underlined |
 | 14 | The Files tab's "See details…" summaries all read alike in a list of the page's controls | 2.4.6 | `FileRow.tsx` | Fixed in 6229fc1: "See details… of DCIM/…" for screen readers |
+| 15 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed (R983): the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
 
 ### What the suite's first run found
 

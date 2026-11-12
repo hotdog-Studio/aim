@@ -88,8 +88,8 @@ paths:
       tags: [State]
       summary: Server-sent events
       description: |
-        Starts with a `state` frame, then one frame per change as JSON `AimEvent`s, with a `: ping`
-        comment every 15 seconds. Progress frames are limited to two per second per job.
+        Starts with a `state` frame, then one frame per change as JSON `AimEvent`s, with a `ping` event
+        (`{"type":"ping"}`, no state) every 15 seconds on a quiet stream. Progress frames are limited to two per second per job.
       responses:
         '200':
           description: The stream.

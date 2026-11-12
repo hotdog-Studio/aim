@@ -82,8 +82,9 @@ curl -sS -b jar.txt -H "X-AIM-CSRF: $CSRF" -X POST "$BASE/api/auth/logout"
 
 Follow the live state instead of polling it: `curl -N -b jar.txt "$BASE/api/events"` keeps a
 `text/event-stream` open and prints one `data:` line per change (a `state` frame first, then `device`,
-`job`, `log` and `notification` frames, with a `: ping` comment every 15 seconds). The stream ends
-when the session is revoked or expires.
+`job`, `log` and `notification` frames, and a `{"type":"ping"}` frame every 15 seconds that carries no state). The
+stream ends when the session is revoked or expires. A client that gets nothing for about 45 seconds (three pings) should take
+the stream as lost and reconnect, as the web app does: a frozen worker or a dropped network can leave the connection open and silent.
 
 ### Reading and saving the settings
 

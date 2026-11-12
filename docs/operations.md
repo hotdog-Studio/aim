@@ -1128,7 +1128,8 @@ and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](depl
   running) and says `N folders could not be swept for partial copies; the next start tries again`, so a share that is mounted
   later is swept at the next start. A folder that does not exist has nothing to sweep.
 - Partial copies are hidden files named `.<name>.<12 hex digits>.part`. They are safe to delete by
-  hand while no job runs.
+  hand while no job runs. A copy gets the source's modified time on its `.part`, after it is verified and before the rename, so the final name
+  never carries another writer's time; a destination that refuses the change fails the copy every time, with the final name untouched.
 - On Windows, a failed copy can leave its `.part` file behind while its file handle is still
   closing. Only the sweep after a crash removes it.
 
@@ -1465,8 +1466,8 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   nothing more of the file is owed. AIM makes a second
   name for the file (a hard link) in a hidden `.part` beside its final name, checks that the file is
   still the size and time the job read, reads it once to hash it (`verify` and `sha1` work as for a
-  copy; `reread` reads it again), and only then gives it the final name, with the collision rules
-  above, and sets its modified time. Nothing at the destination is touched before the file is
+  copy; `reread` reads it again), sets its modified time, and only then gives it the final name, with the collision rules
+  above. Nothing at the destination is touched before the file is
   verified, also under `collision: overwrite`. The clip's name in the drop folder is removed once the
   whole export of the file in this instance has succeeded, and its sidecars' names (which are linked
   and removed the same way) only after that, so a clip that stays keeps its sidecars' names, and a crash or a
@@ -3080,8 +3081,7 @@ the check records.
   is off by default, so by default nothing owes an `.xmp` or a voice memo beside a photo. Immich, Immich (CLI) and Restic never
   place a card's sidecars and do not count for them. A sidecar that no enabled destination copies is not part of the proof: with
   After import = `move` it moves with its clip into the done folder, so nothing is left alone; with `delete` the clip goes and the
-  sidecar stays, because AIM never deletes bytes it did not copy. A card sidecar whose destination name
-  a metadata transform's sidecar also took is not counted as copied: it stays, and its clip stays with it. A sidecar that pairs with
+  sidecar stays, because AIM never deletes bytes it did not copy. A sidecar that pairs with
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
   that takes only the other kind (videos only, say) never receives it, and a sidecar that no destination
   taking the clip's kind can place is treated as above (it moves with its clip under `move`, and stays under `delete`). When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,

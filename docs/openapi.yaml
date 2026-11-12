@@ -243,7 +243,8 @@ paths:
       summary: Server-sent events
       description: |
         A `text/event-stream` that stays open. Each `data:` line is one JSON `AimEvent`; the first is
-        a `state` frame. A `: ping` comment arrives every 15 seconds, and the stream ends when the
+        a `state` frame. A `ping` event (`{"type":"ping"}`, no state) arrives every 15 seconds on a quiet stream, so a client
+        that has heard nothing for about 45 seconds can take the stream as lost (the web app does); the stream ends when the
         session is revoked or expires.
       responses:
         '200':
@@ -1513,6 +1514,11 @@ components:
           properties:
             type: {const: notifications_read}
             unread: {type: integer}
+        - type: object
+          required: [type]
+          description: Sent every 15 seconds so a quiet stream can be told from a lost one; it carries no state.
+          properties:
+            type: {const: ping}
     JobCore:
       description: A `jobs` row as the web sends it (never `settings_snapshot`).
       type: object

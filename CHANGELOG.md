@@ -23,16 +23,30 @@ The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
   `AIM_FAKE_DEVICES` (`plug` and `unplug` still need it), and two drop-in plugins hold the `transforming` and `uploading` phases for a screenshot.
 - A card that shows "No camera folders" offers **Import ▾** on the Dashboard. A manual Import of it reads the whole card for that one job; an automatic
   import still skips it, and the card's rules are not changed.
+- A local showcase: `corepack pnpm showcase` takes a screenshot of every state of every screen a stack can produce, in four looks (desktop and phone, light and dark),
+  runs axe on each state and lists what changed since the last run in one page ([`docs/testing.md`](docs/testing.md#the-local-showcase)). It is run by hand and is no part
+  of any gate. Its two "Service down" states come from real outages, a killed container and a paused one.
+- The worker sends a `ping` event on the live update stream every 15 seconds (it was a `: ping` comment, which a browser does not show a page), and the page takes 45
+  seconds without any event as a lost stream and reconnects, so the Service badge reads "down" within a minute when the worker hangs or the network drops without a reset.
 - New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
   the Dashboard's card rows, importing by hand and running AIM locally; the README names the ways in and the ten built-in transforms.
 
 ### Changed
 
+- When a card sidecar and a metadata transform's sidecar render to one destination name at a Folder or Media server destination, the card's is written first and the
+  transform's over it, whatever the collision rule; the card's is then not counted as copied, so a move or delete after import keeps the clip and its sidecars. Only
+  the card sidecar the same import just wrote is replaced, never a file that was there before.
+- A copy's modified time is set on its temporary file before the rename, and a destination that refuses the change now fails the copy.
 - The operations guide, the README and the specification no longer say what the code does not do: a date taken from a file's modified time renders
   in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
   "Activity list", and the CI description is Jenkins' stages.
 - The operations guide says what a worker restart does to an rclone remote's folders: they are listed and offered again, and with auto-import on the
   job skips the files already imported (a destination that lacks one still gets it); a drop folder keeps a stored fingerprint, so it shows as Imported without a job.
+
+### Fixed
+
+- The Service badge stayed "ok" when the live update stream failed before it ever opened.
+- The rules form's list of reasons the server refused the rules is a valid list for screen readers.
 
 ## [1.17.x] - 2026-11-11
 
