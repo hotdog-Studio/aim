@@ -502,7 +502,9 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
   would place sidecars under one name (a RAW and a JPEG of one shot), the first keeps it and the other is
   left out with an information line.
 - A sidecar replaces a card sidecar of the same name (compared without case): the stage takes that card file
-  out of the source's `sidecars` (and lists it in `replacedSidecars`, so an exporter that links the file into place knows the card's file is still owed and stays in the drop folder with its clip), so the copy set holds one file under that name. It also replaces a sidecar of
+  out of the source's `sidecars` and lists it in `replacedSidecars` (so an exporter that links the file into place
+  knows the card's file is still owed and stays in the drop folder with its clip), so the copy set holds one file
+  under that name. It also replaces a sidecar of
   that name an earlier instance made (the last wins); the file a transform is given lists the earlier ones in
   `derivedSidecars`, so a later instance can start from them.
 - The Immich exporter sends a `.xmp` as the asset's `sidecarData`. Immich takes one XMP sidecar per asset;

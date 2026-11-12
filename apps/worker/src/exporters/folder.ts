@@ -771,17 +771,28 @@ class FolderExport {
    */
   private async settleLinks(linked: boolean, clip: Removal, removals: readonly Removal[], unplaced: readonly string[]): Promise<Changed | undefined> {
     if (linked && unplaced.length > 0) {
-      this.ctx.log(
-        'info',
-        `${path.basename(clip.name)}: its sidecar ${unplaced.join(', ')} was not placed at the destination, so the clip stays in the drop folder with its sidecars; the destination gets a copy of its own`,
-      );
       // Only a destination that still is the drop file: a sidecar's name a transform's sidecar replaced is another file already (D56, D57).
       const sharing: Removal[] = [];
       for (const link of [...removals, clip]) if ((await linkState(link)) !== 'other') sharing.push(link); // NOSONAR S9382 sequential
-      return this.detachLinks(sharing);
+      const changed = await this.detachLinks(sharing);
+      // A clip that changed in the drop folder meanwhile: the destination name this job linked is its own and goes, as `removeSources` does (R872).
+      const clipChanged = changed?.dests.includes(clip.dest) === true;
+      if (clipChanged) await fs.promises.unlink(clip.dest).catch(() => undefined);
+      this.ctx.log(
+        'info',
+        `${path.basename(clip.name)}: its sidecar ${unplaced.join(', ')} was not placed at the destination (not copied, or a transform's sidecar took its name), so the clip stays in the drop folder with its sidecars; ${await this.linkOutcome(clip, clipChanged)}`,
+      );
+      return changed;
     }
     const removed = await this.removeSources(linked ? [clip, ...removals] : removals);
     return mergeChanged(removed.changed, await this.detachLinks(removed.shared));
+  }
+
+  /** What became of the clip's destination name once its drop-folder name was kept: the line of `settleLinks`, said after the links were turned into copies. */
+  private async linkOutcome(clip: Removal, clipChanged: boolean): Promise<string> {
+    if (clipChanged) return 'the clip changed in the drop folder, so its destination name was removed and a Retry copies it again';
+    if (await sharesInode(clip.name, clip.dest)) return 'the destination still shares its file with it (a copy of its own could not be made)';
+    return 'the destination has a copy of its own';
   }
 
   /**
@@ -1002,7 +1013,8 @@ class FolderExport {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
       this.cardPlaced.delete(foldCase(landedAt));
-      this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
+      // A linked clip says it once, for the clip (`settleLinks`).
+      if (!at.linked) this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
     }
     return lost.find((message) => message !== undefined);
   }

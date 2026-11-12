@@ -2267,6 +2267,9 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
     expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar DCIM/100MSDCF/DSC04512.xmp') && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+    // One line about the sidecar, not two: the copy step's own note is left out for a linked clip, and the line says what became of the link.
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('DSC04512.xmp'))).toHaveLength(1);
+    expect(ctx.logs.some((l) => l.includes('the destination has a copy of its own'))).toBe(true);
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
@@ -2323,6 +2326,66 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(dated('DSC04512.xmp'))).toBe('a longer file of another card');
     expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + xmp.relpath) && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  describe('the clip is kept for the step because a card sidecar was not placed, and its links cannot all be turned into copies (D48, D56, R872)', () => {
+    /** A clip with an `.xmp` that is refused (its destination name holds a longer file) and a `.thm` that is placed, on the fast path. */
+    async function refusedXmpCard(): Promise<{ file: MediaFile; xmp: MediaFile; thm: MediaFile }> {
+      const xmp = await dropFile(XMP, '<camera/>');
+      const thm = await dropFile('DCIM/100MSDCF/DSC04512.thm', 'thumb');
+      const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath, thm.relpath] });
+      await mkdir(dated(), { recursive: true });
+      await writeFile(dated('DSC04512.xmp'), 'a longer file of another card');
+      return { file, xmp, thm };
+    }
+
+    it('leaves every drop name and the verified link as they are when the copy that would replace the link fails, and says so', async () => {
+      devices(false);
+      const { file, xmp, thm } = await refusedXmpCard();
+      const src = file.sourcePath!;
+      const rename = fs.promises.rename.bind(fs.promises);
+      // The first rename to the clip's name is the link taking it; the detach copy replaces an existing name and is refused.
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (existsSync(String(to)) && String(from).includes('.part')) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        return rename(from, to);
+      });
+      const ctx = dropCtx('delete');
+      const [result] = await runExport({ sidecars: true }, [file], ctx);
+      expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+      expect([await text(src), await text(xmp.path), await text(thm.path)]).toEqual(['raw bytes', '<camera/>', 'thumb']);
+      // The links stand: whole, verified files that share their bytes with the names that stay.
+      expect((await stat(src)).ino).toBe((await stat(dated('DSC04512.ARW'))).ino);
+      expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+      expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
+      const said = ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + xmp.relpath));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('still shares its file');
+    });
+
+    it('removes the clip’s destination name, fails the file and keeps every drop name when the clip was rewritten in the drop folder meanwhile (R872)', async () => {
+      devices(false);
+      const { file, xmp, thm } = await refusedXmpCard();
+      const src = file.sourcePath!;
+      const real = fs.promises.lstat.bind(fs.promises);
+      let acted = false;
+      vi.spyOn(fs.promises, 'lstat').mockImplementation((async (p: fs.PathLike, o?: unknown) => {
+        // The first time the clip's drop name is examined after the link was made, a writer rewrites it in place.
+        if (!acted && String(p) === src && existsSync(dated('DSC04512.ARW'))) {
+          acted = true;
+          await writeFile(src, 'RAW BYTES');
+        }
+        return real(p, o as never);
+      }) as never);
+      const ctx = dropCtx('delete');
+      const [result] = await runExport({ sidecars: true }, [file], ctx);
+      expect(result).toMatchObject({ status: 'failed', location: dated('DSC04512.ARW') });
+      expect(result?.error).toMatch(/^DSC04512\.ARW changed in the drop folder/);
+      expect([await text(src), await text(xmp.path), await text(thm.path)]).toEqual(['RAW BYTES', '<camera/>', 'thumb']);
+      // No changed bytes stand as verified: the linked name is gone, so no later edit reaches it and a Retry lands a verified copy.
+      expect(existsSync(dated('DSC04512.ARW'))).toBe(false);
+      expect(result?.sidecars).toEqual([thm.relpath]);
+      expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
+    });
   });
 
   it('copies with after_import keep on one device', async () => {
