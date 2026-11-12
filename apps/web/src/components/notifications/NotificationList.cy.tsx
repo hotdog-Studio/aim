@@ -90,6 +90,12 @@ describe('<NotificationList>', () => {
   });
 
   describe('an entry', () => {
+    it('puts the duration in its body in a span of its own, the text unchanged', () => {
+      mountList([entry(5, { body: '5 files (13.7 KB) in 2 min 05 s.' })]);
+      cy.get(row('Card 5 imported')).find('p').should('contain.text', '5 files (13.7 KB) in 2 min 05 s.');
+      cy.get(`${row('Card 5 imported')} p [data-volatile]`).should('have.length', 1).and('have.text', '2 min 05 s');
+    });
+
     it('shows each level as a badge with its word, then title, body and the exact time', () => {
       mountList([
         entry(3, { level: 'error', title: 'Card C import failed', body: 'Device removed.' }),

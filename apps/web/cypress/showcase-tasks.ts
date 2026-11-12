@@ -5,7 +5,7 @@
 // demo's drop-in card reader), a drop folder is a stored source (./e2e/drop/inbox, ./e2e/drop/moved) that must outlive a reset, and
 // the rclone source reads ./e2e/remote.
 import { execFile } from 'node:child_process';
-import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -23,6 +23,8 @@ export type DropSource = (typeof DROP_SOURCES)[number];
 export interface ShowcaseCard {
   name: string;
   from?: 'cards' | 'demo';
+  /** Every file of the card gets this time (an ISO instant) instead of its own: a card whose dates the app calls suspicious (1990 to 2000). */
+  mtime?: string;
 }
 
 /** A card copied into a stored drop source's folder as `folder` (the card's name when left out); `marked` puts `.aim-ready` beside its files. */
@@ -105,8 +107,16 @@ async function until(look: () => Promise<boolean>, deadline: number, what: strin
   await until(look, deadline, what);
 }
 
+/** Every file under `dir` given the time `iso` (access and modification); an error unless it is an ISO instant. */
+async function stamp(dir: string, iso: string): Promise<void> {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) throw new Error(`The card's file time is an ISO instant: "${iso}"`);
+  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  await Promise.all(entries.filter((e) => e.isFile()).map((e) => utimes(path.join(e.parentPath, e.name), at, at)));
+}
+
 /** `src` copied to `<parent>/<name>` through `<parent>/.plug-<name>` and one rename, so no poll sees half a card. */
-async function copyStaged(src: string, parent: string, name: string, marker?: string): Promise<void> {
+async function copyStaged(src: string, parent: string, name: string, marker?: string, mtime?: string): Promise<void> {
   const to = path.join(parent, name);
   if (await exists(to)) throw new Error(`${to} is there already`);
   const staging = path.join(parent, `.plug-${name}`);
@@ -114,6 +124,7 @@ async function copyStaged(src: string, parent: string, name: string, marker?: st
   await mkdir(parent, { recursive: true });
   await cp(src, staging, { recursive: true, preserveTimestamps: true });
   if (marker !== undefined) await writeFile(path.join(staging, marker), '');
+  if (mtime !== undefined) await stamp(staging, mtime);
   await renameWithRetry(staging, to);
 }
 
@@ -154,7 +165,7 @@ export function showcaseTasks(
 
   return {
     async readerPlug(card) {
-      await copyStaged(cardPath(card), path.join(e2e, FOLDER.reader), card.name);
+      await copyStaged(cardPath(card), path.join(e2e, FOLDER.reader), card.name, undefined, card.mtime);
       return null;
     },
     async readerUnplug(name) {

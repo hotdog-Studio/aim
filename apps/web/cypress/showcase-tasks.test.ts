@@ -1,6 +1,6 @@
 // The local showcase's node side outside Cypress (Task 180): the root claim that makes two states sharing an export root fail at once.
 // Vitest runs this file in the web project (like tasks.test.ts); the Cypress specs are *.cy.ts.
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -32,6 +32,31 @@ describe('claimRoot', () => {
   it('keeps each run to its own claims', async () => {
     await tasks().claimRoot({ dir: 'x-1', owner: 'one' });
     await expect(tasks().claimRoot({ dir: 'x-1', owner: 'another run' })).resolves.toBeNull();
+  });
+});
+
+describe('readerPlug', () => {
+  async function card(name: string): Promise<void> {
+    const dir = path.join(repoRoot, 'test', 'fixtures', 'cards', name, 'DCIM', '100OLD');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'OLD00001.JPG'), 'jpeg');
+    await utimes(path.join(dir, 'OLD00001.JPG'), new Date('2026-10-23T10:00:00Z'), new Date('2026-10-23T10:00:00Z'));
+  }
+
+  it('keeps the file times of the card', async () => {
+    await card('plain');
+    await tasks().readerPlug({ name: 'plain' });
+    const file = path.join(repoRoot, 'e2e', 'reader', 'plain', 'DCIM', '100OLD', 'OLD00001.JPG');
+    expect((await stat(file)).mtime.toISOString()).toBe('2026-10-23T10:00:00.000Z');
+  });
+
+  it('stamps every file of the card with the time asked for, so a state can show a date the app calls suspicious', async () => {
+    await card('old');
+    await tasks().readerPlug({ name: 'old', mtime: '1999-06-15T12:00:00Z' });
+    const file = path.join(repoRoot, 'e2e', 'reader', 'old', 'DCIM', '100OLD', 'OLD00001.JPG');
+    expect((await stat(file)).mtime.toISOString()).toBe('1999-06-15T12:00:00.000Z');
+    await card('later');
+    await expect(tasks().readerPlug({ name: 'later', mtime: 'last week' })).rejects.toThrow('is an ISO instant');
   });
 });
 

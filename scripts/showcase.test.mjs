@@ -110,6 +110,23 @@ describe('showcase.mjs keeps the last five runs', () => {
     }
   });
 
+  it('never prunes the run in progress, even when every state failed before a picture (raw/ and no shots/)', async () => {
+    const current = '2026-11-10T10-00-00Z';
+    const dir = await runs({ full: NAMES.slice(0, 5) });
+    try {
+      // Every state failed: Cypress left only failure screenshots in raw/, and the index has made no shots/ folder.
+      await mkdir(path.join(dir, current, 'raw', 'jobs.cy.ts'), { recursive: true });
+      await writeFile(path.join(dir, current, 'raw', 'jobs.cy.ts', 'a test (failed).png'), '');
+      await writeFile(path.join(dir, current, 'run.json'), JSON.stringify({ specs: [] }));
+      assert.deepEqual(await pruneRuns(dir, 5, current), [], 'the current run and the five finished ones all stay');
+      assert.deepEqual(await runsIn(dir), [...NAMES.slice(0, 5), current]);
+      // Another unfinished folder is still cleared, and a run is not spared by name alone once it is no longer the current one.
+      assert.deepEqual(await pruneRuns(dir), [current], 'without the name it is an unfinished folder like any other');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('never takes a --spec run as the baseline: the latest earlier FULL run is what a run is compared with', async () => {
     const dir = await runs({ full: NAMES.slice(0, 3), subset: [NAMES[3], NAMES[5]] });
     try {

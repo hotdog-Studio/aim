@@ -122,15 +122,18 @@ describe('showcase: job page', () => {
     shoot('job-page/interrupted');
   });
 
+  // What the app calls a suspicious date (apps/worker/src/dates.ts): a capture date before 2001 that it could still use (an EXIF date, or a file
+  // time from 1990). `noexif` is no example: its 1970 time is "no usable date" and the file goes to the Unsorted folder with no date at all. The
+  // same card with its file time set to 1999 has a usable date the app flags.
   it('suspicious dates under the tiles', () => {
     prepare('job');
-    insert('noexif');
+    insert({ name: 'noexif', mtime: '1999-06-15T12:00:00Z' });
     cy.waitForJob().then((job) => visitJob(job.id));
-    cy.contains(/suspicious date/i).should('be.visible');
-    // The state is its date: the file has no EXIF date, so its row's details give the capture date it was filed under, a fixed one (the
-    // fixture's mtime), and the header's capture range (also fixed here) shows too.
+    cy.contains('p', '1 file has a suspicious date').should('be.visible');
+    // The header's capture range and the row's capture date both read the date the file was filed under: 1999-06-15, a fixed date here.
+    cy.contains('captured').find('[data-capture]').should('have.text', '1999-06-15');
     cy.get('tr[id^="file-"] summary').click();
-    cy.contains('dt', 'Capture date').should('be.visible');
+    cy.contains('dt', 'Capture date').next('dd').should('contain.text', '1999-06-15');
     shoot('job-page/suspicious-dates', { unmask: ['[data-capture]'] });
   });
 

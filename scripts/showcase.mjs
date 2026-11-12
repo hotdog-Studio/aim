@@ -120,13 +120,15 @@ export async function previousRun(results, current) {
 
 /**
  * Removes what does not count and the oldest runs; resolves with the names removed. A folder that never finished goes first. The five
- * newest full runs stay, and the five newest subset runs stay on their own count, so a few `--spec` runs never push a full run out.
+ * newest full runs stay, and the five newest subset runs stay on their own count, so a few `--spec` runs never push a full run out. `current` is
+ * the run in progress, which is never removed.
  */
-export async function pruneRuns(results, keep = KEEP_RUNS) {
+export async function pruneRuns(results, keep = KEEP_RUNS, current = undefined) {
   const all = await runsIn(results);
   const finished = await describeRuns(results);
   const known = new Set(finished.map((r) => r.name));
-  const hollow = all.filter((n) => !known.has(n));
+  // The run in progress is never removed: when every state failed before a picture it has raw/ and no shots/, and would count as unfinished.
+  const hollow = all.filter((n) => !known.has(n) && n !== current);
   const oldest = (runs) => runs.slice(0, Math.max(0, runs.length - keep)).map((r) => r.name);
   const drop = [...hollow, ...oldest(finished.filter((r) => !r.subset)), ...oldest(finished.filter((r) => r.subset))];
   await Promise.all(drop.map((n) => rm(path.join(results, n), { recursive: true, force: true })));
@@ -349,7 +351,7 @@ async function finish({ sh, args, plan, image, runDir, at, started, results }, c
   const subset = args.specs.length > 0 ? ['--subset'] : [];
   const indexArgs = [path.join(ROOT, 'scripts', 'showcase-index.mjs'), runDir, ...against, ...subset];
   const index = await sh.exitCode(process.execPath, indexArgs);
-  const pruned = await pruneRuns(results);
+  const pruned = await pruneRuns(results, KEEP_RUNS, path.basename(runDir));
   if (pruned.length > 0) say(`removed the oldest runs: ${pruned.join(', ')}`);
   say(`index: ${path.join(runDir, 'index.html')}`);
   if (args.keep) {

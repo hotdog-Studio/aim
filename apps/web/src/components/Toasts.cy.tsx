@@ -232,6 +232,25 @@ describe('<Toasts>', () => {
       });
     });
 
+    // formatDuration writes three forms ("51 s", "4 min 12 s", "1 h 02 min"); the span marks the duration alone, the text reads as the worker wrote it.
+    for (const duration of ['51 s', '4 min 12 s', '1 h 02 min']) {
+      it(`puts the duration "${duration}" of a body in a span of its own and leaves the text as it reads`, () => {
+        mountToasts(0);
+        openStream();
+        emit(frame(entry(9, { body: `9 files (1.2 GB) in ${duration}.` })));
+        cy.get(TOAST).find('p').should('contain.text', `9 files (1.2 GB) in ${duration}.`);
+        cy.get(`${TOAST} p [data-volatile]`).should('have.length', 1).and('have.text', duration);
+      });
+    }
+
+    it('marks nothing in a body that has no duration', () => {
+      mountToasts(0);
+      openStream();
+      emit(frame(entry(9, { body: 'Immich is unreachable.' })));
+      cy.get(TOAST).find('p').should('contain.text', 'Immich is unreachable.');
+      cy.get(`${TOAST} [data-volatile]`).should('not.exist');
+    });
+
     it("raises none for a delivery's update of an entry, seen or not", () => {
       mountToasts();
       openStream();
