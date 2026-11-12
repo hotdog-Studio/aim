@@ -64,8 +64,9 @@ describe('cards and rules', () => {
     openRules();
     cy.get('@override').type('{{}YYYY');
     cy.get('@row').contains('button', 'Save').click();
+    // The alert wraps a plain list (R983): a role on the <ul> itself would take away its list role.
     cy.get('@row')
-      .find('ul[role=alert]')
+      .find('[role=alert] > ul')
       .should('be.visible')
       .and('have.text', 'exporter_overrides.nas.folder_template: Unbalanced or malformed token near "{YYYY"');
     cy.get('@row').contains('output', /^Saved$/).should('not.exist');
