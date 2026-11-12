@@ -82,7 +82,11 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
 run and not at the end of a gate: cognitive complexity above 15 (S3776), a nested conditional expression (S3358), a nested
 template literal (S4624), a mutating `.sort()` or `.reverse()` on a value used again (S4043), a bare command name passed to a
 process call (S4036), a shell string (S4721), a redundant `| undefined` on an optional property (S4782), regular expressions
-that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747) and `arr[arr.length - 1]` (S7755); in test
+that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747), `arr[arr.length - 1]` (S7755), an `async` function with no `await` (S7503; ESLint's
+`require-await`) and a function passed straight to `.map`, `.filter` and the like, which would also get the index (S7727; unicorn's
+`no-array-callback-reference`: write `.map((x) => f(x))`; a timer's `every` is told apart with the rule's `ignore: ['ticker']` option). The last two are
+errors in the product code and the scripts, not in the test files. A synchronous body that an interface asks to return a Promise goes in `promised()` from
+`@aim/core/util`, so a throw still rejects. In test
 files, a test with no direct assertion (S2699) and a test file with no test (S2187). `eslint-plugin-sonarjs` has no rule for S7747 or
 S7755, so `eslint-plugin-unicorn`'s `no-useless-spread` and `prefer-at` carry them (the plugin is pinned to major 65 until the
 repo moves to ESLint 10). The sources and tests under `packages/core/src`, `apps/worker/src`, `apps/web/src` and

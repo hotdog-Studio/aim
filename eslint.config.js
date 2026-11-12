@@ -68,6 +68,18 @@ export default tseslint.config(
     rules: { 'no-restricted-syntax': ['error', { selector: NO_COMPARE_SORT, message: 'Give .sort() / .toSorted() a compare function, such as (a, b) => a.localeCompare(b) (S2871)' }] },
   },
   {
+    // The owner's D59. S7503 is an `async` function with no `await` (core `require-await` is the same check and reads no types).
+    // S7727 is a function passed straight to an array method, which gets (item, index, array): wrap it, as `.map((x) => f(x))`.
+    // The test files (553 and 49 places at Sprint 17 Wave 5) use `async` for an interface and pass helpers to `.map`: exempt, as from S2871.
+    files: ['**/*.{ts,tsx,js,mjs}'],
+    ignores: testFiles,
+    rules: {
+      'require-await': 'error', // S7503
+      // `ticker.every(ms, fn)` (apps/web/src/server/event-guard.ts) is a timer with an `every` method, not an array method; the rule cannot tell.
+      'unicorn/no-array-callback-reference': ['error', { ignore: ['ticker'] }], // S7727
+    },
+  },
+  {
     files: testFiles,
     rules: {
       'sonarjs/assertions-in-tests': 'error', // S2699

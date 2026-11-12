@@ -63,6 +63,8 @@ const SONAR_RULES = [
   ['S2871', 'sonarjs/no-alphabetical-sort', 'export const f = (a: string[]) => a.toSorted();\n', "export const f = (a: string[]) => a.toSorted((x, y) => x.localeCompare(y, 'en'));\n"],
   ['S7758', 'unicorn/prefer-code-point', 'export const f = (s: string) => String.fromCharCode(s.length);\n', 'export const f = (s: string) => String.fromCodePoint(s.length);\n'],
   ['S7758', 'unicorn/prefer-code-point', 'export const f = (s: string) => s.charCodeAt(0);\n', 'export const f = (s: string) => s.codePointAt(0);\n'],
+  ['S7503', 'require-await', 'export const f = async (a: number) => a + 1;\n', 'export const f = async (a: number) => (await Promise.resolve(a)) + 1;\n'],
+  ['S7727', 'unicorn/no-array-callback-reference', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map(double);\n', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map((n) => double(n));\n'],
   ['S6397', 'sonarjs/single-char-in-character-classes', 'export const f = (s: string) => / in (?![\\w])/.test(s);\n', 'export const f = (s: string) => / in (?!\\w)/.test(s);\n'],
 ];
 
@@ -87,6 +89,28 @@ describe('the Sonar rules that failed gates are lint errors', () => {
       assert.deepEqual((await lint(compared, file)).filter((m) => m.ruleId === 'no-restricted-syntax'), [], file);
     }
     assert.deepEqual((await lint(bare, 'scripts/showcase.test.mjs')).filter((m) => m.ruleId === 'no-restricted-syntax'), []);
+  });
+
+  it("S7503 and S7727 in the scripts and the demo plugin: an error there, and not in a test file (the owner's D59)", async () => {
+    const bad = 'const double = (n) => n * 2;\nexport const f = async (a) => a.map(double);\n';
+    const good = 'const double = (n) => n * 2;\nexport const f = (a) => Promise.resolve(a.map((n) => double(n)));\n';
+    const ids = ['require-await', 'unicorn/no-array-callback-reference'];
+    const flagged = async (text, file) => (await lint(text, file)).filter((m) => ids.includes(m.ruleId));
+    for (const file of ['scripts/showcase.mjs', 'demo/plugins/demo-reader.mjs']) {
+      const found = await flagged(bad, file);
+      assert.deepEqual(found.map((m) => m.ruleId).toSorted((a, b) => a.localeCompare(b, 'en')), ['require-await', 'unicorn/no-array-callback-reference'], file);
+      assert.ok(found.every((m) => m.severity === 2), file);
+      assert.deepEqual(await flagged(good, file), [], file);
+    }
+    for (const file of ['scripts/showcase.test.mjs', 'apps/worker/src/bus.test.ts']) {
+      assert.deepEqual(await flagged(bad, file), [], file);
+    }
+  });
+
+  it("S7727 leaves a timer's `every` alone (the web server's ticker is not an array)", async () => {
+    const text = 'const ticker = { every: (ms: number, fn: () => void) => ms + (fn(), 0) };\nconst MS = 5;\nexport const f = () => ticker.every(MS, () => undefined);\n';
+    const found = (await lint(text, 'apps/web/src/server/event-guard.ts')).filter((m) => m.ruleId === 'unicorn/no-array-callback-reference');
+    assert.deepEqual(found, []);
   });
 
   it('S2699 sonarjs/assertions-in-tests: a test with no direct assertion is an error, in a unit test and a Cypress spec', async () => {
