@@ -261,7 +261,9 @@ describe('the job-time check of a manual Import', () => {
       exporters: [{ id: 'nas', type: 'folder', name: 'NAS', order: 0, enabled: true, config: { root: path.join(worker.configDir, 'nas') } }],
       notifiers: [],
     });
-    await worker.waitFor((s) => ['readable', 'missing', 'camera'].every((id) => s.devices.some((d) => d.id === id)), 15_000);
+    // Each card has been through the gate (its open and its camera-folders check), not only listed: `detected` is the state
+    // before that check, and under load a card is listed a while before it leaves it.
+    await worker.waitFor((s) => ['readable', 'missing', 'camera'].every((id) => s.devices.some((d) => d.id === id && d.state !== 'detected')), 15_000);
   }, 60_000);
 
   afterAll(async () => {
