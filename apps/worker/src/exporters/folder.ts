@@ -959,8 +959,9 @@ class FolderExport {
     // with EPERM. Writes to different names stay concurrent. The card's copy is waited for whether it placed, found the name taken, or failed.
     const cardWrites = new Map<string, Array<Promise<string | undefined>>>();
     const cardCopies = wanted.map((relpath) => {
-      const copy = this.copySidecar(relpath, at, again);
+      // The name first: a copy that is started has to be attached to the map and the wait below, whatever else is evaluated after it.
       const name = foldCase(this.cardSidecarPath(relpath, at));
+      const copy = this.copySidecar(relpath, at, again);
       cardWrites.set(name, [...(cardWrites.get(name) ?? []), copy]);
       return copy;
     });
@@ -972,8 +973,8 @@ class FolderExport {
         return this.copyDerivedSidecar(from, at, again);
       }),
     ]);
-    // A card sidecar and a transform's sidecar written to one name (collision overwrite writes the transform's over the card's): the card's bytes
-    // are gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1, D56).
+    // A card sidecar and a transform's sidecar written to one name (the transform's is written over the card's: D56 when the clip replaces an older
+    // copy, D57 for any collision rule): the card's bytes are gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
     for (const [relpath, { location: landedAt }] of at.placed) {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
@@ -1008,14 +1009,35 @@ class FolderExport {
     }
     // A card sidecar an earlier file placed here is reported placed (R787): a transform's sidecar of the same name must not overwrite its bytes.
     // This file's own card sidecar of the name was written just before (`copySidecars`) and is the one the transform's takes the name from (Owner D56).
-    const ownCard = [...at.placed.values()].some((placed) => foldCase(placed.location) === claim);
-    if (this.cardPlaced.has(claim) && !ownCard) {
+    // `own` is this file's placement at the name, not "a card sidecar that overwrote an earlier file's": a card sidecar is paired to one parent (scan.ts),
+    // a clip's destination name is unique in a job (the claims), and the stage drops a card sidecar of a transform's basename, so no second file's card
+    // sidecar of the name can be in `at.placed` (an earlier file's is only in `cardPlaced`, which stays protected).
+    const own = [...at.placed].find(([, placed]) => foldCase(placed.location) === claim);
+    if (this.cardPlaced.has(claim) && own === undefined) {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} holds a sidecar from the card`);
       return undefined;
     }
+    // Owner D57: whatever the collision rule, the transform's sidecar replaces the card sidecar THIS import just placed at the name, and nothing that was
+    // there before the import. A first copy places exclusively, so the replace is allowed only for a name that still holds exactly the bytes this
+    // instance placed (its recorded hash): the card's copy found it free, the job's claims keep every other import in this process off it, and a file
+    // that is there now was put there since, so it stays. A name that does not exist (a case-sensitive destination, `DSC.XMP` against `DSC.xmp`) is a
+    // plain exclusive create.
+    let place = at.place;
+    if (own !== undefined && place !== 'replace' && (await statOrUndefined(to)) !== undefined) {
+      const [relpath, placedCard] = own;
+      const holdsCard = placedCard.xxh128 !== undefined && (await hashFile(to).then((h) => h.xxh128 === placedCard.xxh128, () => false));
+      if (!holdsCard) {
+        // The name was changed after the card sidecar was placed: the bytes recorded for it are not there, so it is not reported either.
+        at.placed.delete(relpath);
+        this.cardPlaced.delete(claim);
+        this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${to} no longer holds the card's sidecar ${relpath}, which is not counted as copied`);
+        return undefined;
+      }
+      place = 'replace';
+    }
     this.derivedPlaced.add(claim);
     try {
-      const how: SidecarHow = { place: at.place, verify: this.cfg.verify !== 'off', again, essential: false, link: false, claim: this.claimSidecar, earlier: this.claimedEarlier };
+      const how: SidecarHow = { place, verify: this.cfg.verify !== 'off', again, essential: false, link: false, claim: this.claimSidecar, earlier: this.claimedEarlier };
       const { path: landedAt } = await copySidecarFrom(from, to, how);
       this.sidecarCopies?.set(landedAt, at.file);
     } catch (err) {

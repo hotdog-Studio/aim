@@ -673,18 +673,26 @@ describe('export', () => {
         return renamed;
       }
 
-      /** One clip with the camera's `.xmp` and a transform's `.xmp` of the same name, copied over an older version of the clip (so under replace). */
-      async function exportCardAndTransformSidecar(): Promise<{ result: FileResult | undefined; logs: string[]; leftovers: string[] }> {
+      type CollisionRule = 'overwrite' | 'suffix' | 'skip';
+
+      /**
+       * One clip with the camera's `.xmp` and a transform's `.xmp` of the same name. `older`: the destination already holds another version of the
+       * clip, so the new copy replaces it and its sidecars are written in replace mode; otherwise the clip is new at its name and they are created
+       * exclusively. `beforeExport` runs after the sources are made, for a test that puts a file at the destination first.
+       */
+      async function exportCardAndTransformSidecar(
+        { collision = 'overwrite', older = true, beforeExport }: { collision?: CollisionRule; older?: boolean; beforeExport?: () => Promise<void> } = {},
+      ): Promise<{ result: FileResult | undefined; logs: string[]; leftovers: string[] }> {
         const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
         await cardFile(XMP_NAME, '<camera/>');
         const made = path.join(dir, 'work', 'DSC04512.xmp');
         await mkdir(path.dirname(made), { recursive: true });
         await writeFile(made, '<stamp/>');
-        // The destination already holds another version of the clip, so the new copy replaces it and its sidecars are written in replace mode.
-        await runExport({ sidecars: true, collision: 'overwrite' }, [await cardFile(ARW, 'first')]);
+        if (older) await runExport({ sidecars: true, collision: 'overwrite' }, [await cardFile(ARW, 'first')]);
+        await beforeExport?.();
         const clip = await cardFile(ARW, 'second, longer', { sidecars: [XMP_NAME], derivedSidecars: [made] });
         const ctx = context();
-        const [result] = await runExport({ sidecars: true, collision: 'overwrite' }, [clip], ctx);
+        const [result] = await runExport({ sidecars: true, collision }, [clip], ctx);
         const leftovers = (await readdir(dated())).filter((n) => n.endsWith('.part'));
         return { result, logs: ctx.logs, leftovers };
       }
@@ -746,6 +754,94 @@ describe('export', () => {
         expect(result?.sidecars ?? []).toEqual([]);
         expect(existsSync(dated('DSC04512.xmp'))).toBe(false);
         expect(leftovers).toEqual([]);
+      });
+
+      describe.each(['overwrite', 'suffix', 'skip'] as const)('a clip new at its name under collision %s (Owner D57)', (collision) => {
+        const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
+        const JPG = 'DCIM/100MSDCF/DSC04512.JPG';
+
+        it('has the transform’s sidecar replace the card sidecar this import just wrote: the transform’s wins, the card’s is not listed, nothing is left over', async () => {
+          const { result, logs, leftovers } = await exportCardAndTransformSidecar({ collision, older: false });
+          expect(result?.status).toBe('done');
+          expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+          expect(result?.sidecars ?? []).toEqual([]);
+          expect(logs.filter((l) => l.startsWith('warn'))).toEqual([]);
+          expect(leftovers).toEqual([]);
+        });
+
+        it('never replaces a file that was at the sidecar name before the import: neither the card’s nor the transform’s sidecar is written', async () => {
+          const { result, logs, leftovers } = await exportCardAndTransformSidecar({
+            collision,
+            older: false,
+            beforeExport: async () => {
+              await mkdir(dated(), { recursive: true });
+              await writeFile(dated('DSC04512.xmp'), 'a file that was here first');
+            },
+          });
+          expect(result?.status).toBe('done');
+          expect(await text(dated('DSC04512.xmp'))).toBe('a file that was here first');
+          expect(result?.sidecars ?? []).toEqual([]);
+          expect(logs.filter((l) => l.startsWith('warn'))).toHaveLength(2);
+          expect(leftovers).toEqual([]);
+        });
+
+        it('keeps a card sidecar an earlier file of the job placed: a later file’s transform sidecar of its name is left out, the card’s bytes stay (R787)', async () => {
+          await cardFile(XMP_NAME, '<camera/>');
+          const made = path.join(dir, 'work', 'DSC04512.xmp');
+          await mkdir(path.dirname(made), { recursive: true });
+          await writeFile(made, '<stamp/>');
+          // A RAW+JPEG pair, both new at their names: the RAW has the camera's .xmp, only the JPEG gets a transform's, and both render to DSC04512.xmp.
+          const raw = await cardFile(ARW, 'new raw, longer', { sidecars: [XMP_NAME] });
+          const jpg = await cardFile(JPG, 'new jpg, longer', { derivedSidecars: [made] });
+          const [first, second] = await runExport({ sidecars: true, collision }, [raw, jpg]);
+          expect([first?.status, second?.status]).toEqual(['done', 'done']);
+          expect(first?.sidecars).toEqual([XMP_NAME]);
+          expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
+        });
+      });
+
+      it('lists the card sidecar when the transform’s replacing write of a new clip’s sidecar was refused: the card’s bytes are still what is there (Owner D57, R787)', async () => {
+        const renamed = watchRenamesTo('DSC04512.xmp', ['<stamp/>']);
+        const { result, logs, leftovers } = await exportCardAndTransformSidecar({ collision: 'suffix', older: false });
+        expect(result?.status).toBe('done');
+        expect(renamed).toEqual(['<stamp/>']);
+        expect(result?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.xmp']);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
+        expect(logs.filter((l) => l.startsWith('warn') && l.includes('made by a transform not copied'))).toHaveLength(1);
+        expect(leftovers).toEqual([]);
+      });
+
+      it('does not replace the name when it no longer holds the card sidecar this import placed: it was changed in between, so the card’s is not listed and the other bytes stay (Owner D57)', async () => {
+        // Someone rewrites the card sidecar's name after it was placed and before the transform's write reads it.
+        const real = vi.mocked(hashFile).getMockImplementation()!;
+        vi.mocked(hashFile).mockImplementation(async (file, ...rest) => {
+          if (String(file) === dated('DSC04512.xmp')) await writeFile(file, 'changed meanwhile');
+          return real(file, ...rest);
+        });
+        const { result, logs, leftovers } = await exportCardAndTransformSidecar({ collision: 'suffix', older: false });
+        expect(result?.status).toBe('done');
+        expect(await text(dated('DSC04512.xmp'))).toBe('changed meanwhile');
+        // The card sidecar's bytes are not at the name any more, so it is not reported placed either.
+        expect(result?.sidecars ?? []).toEqual([]);
+        expect(logs.filter((l) => l.startsWith('warn') && l.includes('DSC04512.xmp'))).not.toHaveLength(0);
+        expect(leftovers).toEqual([]);
+      });
+
+      // On a case-sensitive file system `DSC04512.XMP` and `DSC04512.xmp` are two files. The exporter's claims fold case (`foldCase`), so the two count as
+      // one name: the transform's sidecar is written, and the card's is not listed although its own file is intact. That is the safe side: the card
+      // sidecar and its clip stay on the card.
+      it('treats a card sidecar and a transform’s sidecar whose names differ only in case as one name: both files kept on a case-sensitive destination, one on a case-insensitive one, the card’s not listed', async () => {
+        const upper = 'DCIM/100MSDCF/DSC04512.XMP';
+        await cardFile(upper, '<camera/>');
+        const made = path.join(dir, 'work', 'DSC04512.xmp');
+        await mkdir(path.dirname(made), { recursive: true });
+        await writeFile(made, '<stamp/>');
+        const [result] = await runExport({ sidecars: true, collision: 'suffix' }, [await cardFile(ARW, 'raw', { sidecars: [upper], derivedSidecars: [made] })]);
+        expect(result?.status).toBe('done');
+        expect(result?.sidecars ?? []).toEqual([]);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        // The card's bytes: their own file on a case-sensitive destination, the one file (overwritten) on a case-insensitive one.
+        expect(existsSync(dated('DSC04512.XMP')) && (await text(dated('DSC04512.XMP'))) === '<camera/>').toBe(posix);
       });
 
       it('keeps a card sidecar one file placed when a later file’s transform sidecar takes its name under collision overwrite: the card’s bytes stay at the name (R787)', async () => {
@@ -2121,6 +2217,26 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
       expect(await text(src)).toBe('raw bytes');
       expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
     });
+  });
+
+  it('keeps the drop folder’s card sidecar, and does not list it, when a transform’s sidecar replaces its linked copy at the destination (Owner D56, D57, D48)', async () => {
+    devices(false);
+    await dropFile(XMP, '<camera/>');
+    const made = path.join(dir, 'work', 'DSC04512.xmp');
+    await mkdir(path.dirname(made), { recursive: true });
+    await writeFile(made, '<stamp/>');
+    const file = await dropFile(ARW, 'raw bytes', { sidecars: [XMP], derivedSidecars: [made] });
+    const cardXmp = path.join(card, ...XMP.split('/'));
+    const ctx = dropCtx('move');
+    const [result] = await runExport({ sidecars: true }, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    // The destination's name holds the transform's bytes: a name of its own, not the drop file's inode the card sidecar was linked as.
+    expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+    // The card's sidecar is not counted as copied, so the step after the import leaves it (and the clip) on the card; its drop name was not removed.
+    expect(result?.sidecars ?? []).toEqual([]);
+    expect(await text(cardXmp)).toBe('<camera/>');
+    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('DSC04512.xmp') && l.includes('stays in its folder'))).toBe(true);
+    expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
   it('copies with after_import keep on one device', async () => {

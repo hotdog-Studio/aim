@@ -494,7 +494,9 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
   file's stem (`DSC04512.xmp` for `DSC04512.ARW`, whatever a layout renames it to, `_1` included), whatever
   their `sidecars` option says, and count them in the job's bytes. The Folder exporter's ASC MHL generation
   lists them and verifies them like an essential sidecar. A failed copy is a warning in the job log; the file
-  is still `done`. A name a different file already holds is never overwritten. When two files of one job
+  is still `done`. A name a different file already holds is never overwritten, except
+  that a sidecar a transform made replaces the card sidecar of the same name that the same import just copied
+  there (the card's is then not counted as copied, and stays on the card with its clip). When two files of one job
   would place sidecars under one name (a RAW and a JPEG of one shot), the first keeps it and the other is
   left out with an information line.
 - A sidecar replaces a card sidecar of the same name (compared without case): the stage takes that card file
