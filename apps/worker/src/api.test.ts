@@ -1,4 +1,5 @@
 import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { request } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -34,6 +35,33 @@ async function plugCard(w: TestWorker, name: string): Promise<void> {
   await mkdir(path.join(staging, 'DCIM', '100X'), { recursive: true });
   await writeFile(path.join(staging, 'DCIM', '100X', 'A.JPG'), 'x');
   await rename(staging, path.join(w.fakeDir, name));
+}
+
+/**
+ * A POST whose Content-Length claims `bytes` and sends none of them, read to its end. Fastify refuses a body over its limit
+ * from the header alone, so nothing is left unread when it closes the connection. A real 2 MiB body was: on Windows the
+ * close then resets the socket while the client is still sending, and fetch fails with ECONNRESET (about 1 post in 8).
+ */
+function postClaiming(w: TestWorker, route: string, bytes: number): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = request(`${w.url}${route}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${w.token}`, 'Content-Type': 'application/json', 'Content-Length': String(bytes) },
+    });
+    req.on('response', (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        req.destroy();
+        resolve({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on('error', reject);
+    req.flushHeaders();
+  });
 }
 
 describe('auth', () => {
@@ -212,12 +240,9 @@ describe('health and state', () => {
     });
     expect(malformed.status).toBe(400);
     expect(await malformed.json()).toEqual({ error: expect.stringContaining('JSON') });
-    const huge = await fetch(`${worker.url}/notifications/read`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${worker.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: [1], pad: 'x'.repeat(2 * 1024 * 1024) }),
-    });
+    const huge = await postClaiming(worker, '/notifications/read', 2 * 1024 * 1024);
     expect(huge.status).toBe(413);
+    expect(JSON.parse(huge.body)).toEqual({ error: expect.stringMatching(/too large/i) });
   });
 
   it('lists the running job and the queued ones from the job queue', async () => {
