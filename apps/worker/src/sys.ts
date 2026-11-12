@@ -65,7 +65,7 @@ export class SysError extends Error {
 }
 
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */
-function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   const { signal } = opts;
   const aborted = (stderr: string): SysError => new SysError(cmd, args, null, stderr, `${cmd} ${args.join(' ')} aborted`, 'aborted');
   if (signal?.aborted) return Promise.reject(aborted(''));

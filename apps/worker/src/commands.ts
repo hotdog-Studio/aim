@@ -154,8 +154,8 @@ const NOTHING_TO_UNMOUNT = 'Nothing to unmount';
 
 const PreviewBodySchema = LayoutPreviewBodySchema.extend({ layout: FolderLayoutSchema });
 
-/** Runs the synchronous `fn` as a promise: its throw becomes a rejection, as in an async function. */
-function promised<T>(fn: () => T): Promise<T> {
+/** Runs the synchronous `fn` a microtask later, as a promise: its throw becomes a rejection. (`promised()` of `@aim/core/util` runs it at the call.) */
+function afterTick<T>(fn: () => T): Promise<T> {
   return Promise.resolve().then(fn);
 }
 
@@ -404,7 +404,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     },
 
     forgetHistory: (id) =>
-      promised(() => {
+      afterTick(() => {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
         // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
@@ -424,7 +424,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       }),
 
     deleteVolume: (id) =>
-      promised(() => {
+      afterTick(() => {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
         if (devices.get(id) !== undefined) throw new ConflictError(isDropVolume(id) ? DROP_PRESENT : CARD_PRESENT);
         if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
@@ -445,14 +445,14 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       }),
 
     markNotificationsRead: (body) =>
-      promised(() => {
+      afterTick(() => {
         const result = markRead(db, MarkReadBodySchema.parse(body), new Date());
         deps.bus.emit({ type: 'notifications_read', unread: result.unread });
         return result;
       }),
 
     layoutPreview: (body) =>
-      promised(() => {
+      afterTick(() => {
         const { layout, root } = PreviewBodySchema.parse(body);
         return previewLayout(layout, previewSamples(db, deps.tz), root ?? '/');
       }),
@@ -471,7 +471,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     clearThumbs: () => clearThumbs(db, deps.configDir),
 
-    checkUpload: (body) => promised(() => classifyUpload(db, settings.get(), UploadManifestSchema.parse(body)).check),
+    checkUpload: (body) => afterTick(() => classifyUpload(db, settings.get(), UploadManifestSchema.parse(body)).check),
 
     async createUpload(body) {
       const { volumeId, manifest, check } = classifyUpload(db, settings.get(), UploadManifestSchema.parse(body));
@@ -487,7 +487,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       return { job_id: jobId, send: check.send };
     },
 
-    uploadOffsets: (jobId) => promised(() => uploads.offsets(jobId)),
+    uploadOffsets: (jobId) => afterTick(() => uploads.offsets(jobId)),
 
     async uploadChunk(jobId, n, range, body) {
       try {
@@ -499,6 +499,6 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
       }
     },
 
-    finishUpload: (jobId) => promised(() => uploads.finish(jobId)),
+    finishUpload: (jobId) => afterTick(() => uploads.finish(jobId)),
   };
 }

@@ -70,7 +70,7 @@ export default tseslint.config(
   {
     // The owner's D59. S7503 is an `async` function with no `await` (core `require-await` is the same check and reads no types).
     // S7727 is a function passed straight to an array method, which gets (item, index, array): wrap it, as `.map((x) => f(x))`.
-    // The test files (553 and 49 places at Sprint 17 Wave 5) use `async` for an interface and pass helpers to `.map`: exempt, as from S2871.
+    // The test files are exempt, as from S2871: they use `async` for an interface and pass helpers to `.map`, and Sonar does not flag these shapes in them.
     files: ['**/*.{ts,tsx,js,mjs}'],
     ignores: testFiles,
     rules: {

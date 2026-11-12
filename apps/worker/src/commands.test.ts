@@ -545,6 +545,12 @@ describe('worker commands', { timeout: 20_000 }, () => {
   });
 
   describe('GET /fs/dirs', () => {
+    it('answers a query the schema refuses with 400 and its field errors (the handler throws before it returns a promise)', async () => {
+      const res = await worker.get('/fs/dirs?path=a&path=b');
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ errors: [{ path: 'path' }] });
+    });
+
     it('lists the allowed roots without a path', async () => {
       const res = await worker.get('/fs/dirs');
       expect(res.status).toBe(200);

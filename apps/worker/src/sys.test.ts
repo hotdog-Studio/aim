@@ -3,7 +3,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commandExists, descendantsOf, deviceHeld, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
+import { commandExists, descendantsOf, deviceHeld, realRun, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
 
 const node = process.execPath;
 
@@ -110,6 +110,14 @@ describe('run', () => {
         await rm(dir, { recursive: true, force: true });
       }
     }, 20_000);
+
+    it('realRun on a signal that already aborted rejects, and does not throw at the call (it is not an async function)', async () => {
+      let pending: Promise<unknown> | undefined;
+      expect(() => {
+        pending = realRun('node', ['-e', '0'], { signal: AbortSignal.abort() });
+      }).not.toThrow();
+      await expect(pending).rejects.toMatchObject({ kind: 'aborted' });
+    });
 
     it('starts no child for a signal that already aborted', async () => {
       const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-aborted-'));
