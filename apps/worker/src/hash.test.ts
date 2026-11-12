@@ -128,6 +128,41 @@ describe('hashingCopy', () => {
       expect(await leftOver()).toEqual(['dst.bin', 'src.bin']);
     });
 
+    it('gives the part its time before the rename, so the name never carries another time than its own bytes (G6)', async () => {
+      const mtime = 1_700_000_000_000;
+      const atRename: number[] = [];
+      const rename = fs.promises.rename.bind(fs.promises);
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        atRename.push(Math.round((await stat(from)).mtimeMs));
+        return rename(from, to);
+      });
+      await writeFile(dst, 'old');
+      await hashingCopy(src, dst, { place: 'replace', mtime });
+      // The rename carries the part's time over the name, on this file system (POSIX and Windows alike).
+      expect(atRename).toEqual([mtime]);
+      expect(Math.round((await stat(dst)).mtimeMs)).toBe(mtime);
+    });
+
+    it('leaves the name with the later writer’s bytes and time when it renames over the first writer between its rename and its end (G6)', async () => {
+      const other = path.join(dir, 'other.bin');
+      await writeFile(other, 'other bytes');
+      const first = 1_600_000_000_000;
+      const second = 1_700_000_000_000;
+      const rename = fs.promises.rename.bind(fs.promises);
+      let raced = false;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        await rename(from, to);
+        if (raced) return;
+        // The first writer has just renamed over `dst`: a second writer replaces it entire before the first goes on.
+        raced = true;
+        await hashingCopy(other, dst, { place: 'replace', mtime: second });
+      });
+      await hashingCopy(src, dst, { place: 'replace', mtime: first });
+      expect(await readFile(dst, 'utf8')).toBe('other bytes');
+      expect(Math.round((await stat(dst)).mtimeMs)).toBe(second);
+      expect(await leftOver()).toEqual(['dst.bin', 'other.bin', 'src.bin']);
+    });
+
     it('falls back to an exclusive create and a rename where hard links are unsupported', async () => {
       const link = vi.spyOn(fs.promises, 'link').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM' }));
       await hashingCopy(src, dst, { mtime: 1_700_000_000_000 });

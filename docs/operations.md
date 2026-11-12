@@ -3075,9 +3075,12 @@ the check records.
   one clip only (a `.wav` paired with a RAW) is copied only by the destinations that take that clip's kind, so a destination
   that takes only the other kind (videos only, say) never receives it, and a sidecar that no destination
   taking the clip's kind can place is treated as above (it moves with its clip under `move`, and stays under `delete`). When a card sidecar and one a metadata transform wrote would take the same name at a Folder or Media server destination,
-  which of the two keeps the name depends on which was placed first: if the transform's did (or it came in the same file's
-  export), the card's is not counted as copied and stays in the drop folder; if an earlier file's card sidecar did, the
-  transform's is left out and the card's counts. On rclone the first to claim the name keeps it; the other waits for the
+  which of the two keeps the name depends on which was placed first. Within one file's export the card's is written first and
+  the transform's over it when the Folder's collision rule is "overwrite", on every platform (two sidecars of different names are
+  still written together): the transform's sidecar wins the name, so the card's is not counted as copied and stays in the drop
+  folder, and its clip stays with it (a transform's sidecar that cannot be written leaves the card's, and then the card's counts).
+  If an earlier file's card sidecar placed the name, the transform's is left out and the card's counts; if an earlier file's transform
+  sidecar did, the card's is written over it and is not counted. On rclone the first to claim the name keeps it; the other waits for the
   outcome and is left out if the first was copied, or takes the name if the first failed. A later Folder
   instance of the same job that replaces files never overwrites a sidecar an earlier instance placed: an optional sidecar of the
   same name is left out, an essential one takes the next free `_n`. At a Folder or Media server

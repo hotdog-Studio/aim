@@ -656,40 +656,21 @@ describe('export', () => {
       });
 
       /**
-       * Controls how the renames that give a sidecar the name `name` run (the card's sidecar and a transform's sidecar of one name are copied at
-       * once, `copySidecars`): one at a time, each followed by its mtime step, so the order of the two is the only thing left to chance; and
-       * a part holding one of the `refuse` texts is refused with the EPERM Windows raises for a rename over a name the other writer still has
-       * open. Without this, the outcome depends on the OS: on Windows the loser of an overlap fails (about 1 run in 40), elsewhere both succeed.
+       * Watches the renames that give a file the name `name`, and returns the text of each part in the order it was renamed (a rename of a part
+       * holding one of `refuse` is refused with the EPERM Windows raises for a rename over a name another writer still has open). `copySidecars`
+       * orders a card sidecar and a transform's sidecar of one name (Owner D56), so this is what a test reads the order from.
        */
-      function controlRenamesTo(name: string, refuse: readonly string[] = []): void {
+      function watchRenamesTo(name: string, refuse: readonly string[] = []): string[] {
+        const renamed: string[] = [];
         const rename = fs.promises.rename.bind(fs.promises);
-        const utimes = fs.promises.utimes.bind(fs.promises);
-        let held: Promise<void> = Promise.resolve();
-        let release: () => void = () => undefined;
         vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
           if (path.basename(String(to)) !== name) return rename(from, to);
-          const before = held;
-          let open: () => void = () => undefined;
-          held = new Promise<void>((resolve) => {
-            open = resolve;
-          });
-          await before;
-          release = open;
-          try {
-            if (refuse.includes(await readFile(from, 'utf8'))) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: 'EPERM' });
-            await rename(from, to);
-          } catch (err) {
-            open();
-            throw err;
-          }
+          const body = await readFile(from, 'utf8');
+          renamed.push(body);
+          if (refuse.includes(body)) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: 'EPERM' });
+          return rename(from, to);
         });
-        vi.spyOn(fs.promises, 'utimes').mockImplementation(async (file, atime, mtime) => {
-          try {
-            await utimes(file, atime, mtime);
-          } finally {
-            if (path.basename(String(file)) === name) release();
-          }
-        });
+        return renamed;
       }
 
       /** One clip with the camera's `.xmp` and a transform's `.xmp` of the same name, copied over an older version of the clip (so under replace). */
@@ -708,30 +689,50 @@ describe('export', () => {
         return { result, logs: ctx.logs, leftovers };
       }
 
-      it('does not list a card sidecar whose name a transform’s sidecar also takes under collision overwrite: one of them is overwritten, whole (M3)', async () => {
-        controlRenamesTo('DSC04512.xmp');
+      it('writes a transform’s sidecar over a card sidecar of the same name under collision overwrite, in that order: the transform’s wins, the card’s is not listed (M3, Owner D56)', async () => {
+        const renamed = watchRenamesTo('DSC04512.xmp');
         const { result, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
-        // Whichever write came last, the card's bytes may not be what is at that name, so the card sidecar is not reported placed.
+        expect(renamed).toEqual(['<camera/>', '<stamp/>']);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        // The card's bytes are not what is at that name, so it is not reported placed and stays on the card (R787).
         expect(result?.sidecars ?? []).toEqual([]);
-        expect(['<camera/>', '<stamp/>']).toContain(await text(dated('DSC04512.xmp')));
         expect(leftovers).toEqual([]);
       });
 
-      it('lists the card sidecar when the transform’s sidecar could not take the name (its rename was refused): the card’s bytes are what is there (M3, D1)', async () => {
-        controlRenamesTo('DSC04512.xmp', ['<stamp/>']);
+      it('keeps that order when the card’s copy is the slow one: the transform’s sidecar waits for it, it does not finish first (Owner D56)', async () => {
+        // The card's sidecar is read late; with both copies started together it would be renamed after the transform's and win the name.
+        const cardSidecar = path.join(card, 'DCIM', '100MSDCF', 'DSC04512.xmp');
+        const stat = fs.promises.stat.bind(fs.promises);
+        vi.spyOn(fs.promises, 'stat').mockImplementation(async (file, ...rest) => {
+          if (String(file) === cardSidecar) await new Promise((resolve) => setTimeout(resolve, 150));
+          return stat(file, ...(rest as []));
+        });
+        const renamed = watchRenamesTo('DSC04512.xmp');
+        const { result, leftovers } = await exportCardAndTransformSidecar();
+        expect(result?.status).toBe('done');
+        expect(renamed).toEqual(['<camera/>', '<stamp/>']);
+        expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+        expect(result?.sidecars ?? []).toEqual([]);
+        expect(leftovers).toEqual([]);
+      });
+
+      it('lists the card sidecar when the transform’s sidecar could not take the name (its rename was refused): the card’s bytes are what is there (R787, M3)', async () => {
+        const renamed = watchRenamesTo('DSC04512.xmp', ['<stamp/>']);
         const { result, logs, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
+        expect(renamed).toEqual(['<camera/>', '<stamp/>']);
         expect(result?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.xmp']);
         expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
         expect(logs.filter((l) => l.startsWith('warn') && l.includes('made by a transform not copied'))).toHaveLength(1);
         expect(leftovers).toEqual([]);
       });
 
-      it('does not list the card sidecar when its own rename was refused: the transform’s sidecar is what is there (M3)', async () => {
-        controlRenamesTo('DSC04512.xmp', ['<camera/>']);
+      it('lets the transform’s sidecar take the name when the card’s rename was refused: it is not listed, the transform’s bytes are there (M3)', async () => {
+        const renamed = watchRenamesTo('DSC04512.xmp', ['<camera/>']);
         const { result, logs, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
+        expect(renamed).toEqual(['<camera/>', '<stamp/>']);
         expect(result?.sidecars ?? []).toEqual([]);
         expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
         expect(logs.filter((l) => l.startsWith('warn') && l.includes('Sidecar DCIM/100MSDCF/DSC04512.xmp not copied'))).toHaveLength(1);
@@ -739,7 +740,7 @@ describe('export', () => {
       });
 
       it('leaves no file at the name, and lists no sidecar, when both renames were refused: the clip is still done and no part is left (M3)', async () => {
-        controlRenamesTo('DSC04512.xmp', ['<camera/>', '<stamp/>']);
+        watchRenamesTo('DSC04512.xmp', ['<camera/>', '<stamp/>']);
         const { result, leftovers } = await exportCardAndTransformSidecar();
         expect(result?.status).toBe('done');
         expect(result?.sidecars ?? []).toEqual([]);

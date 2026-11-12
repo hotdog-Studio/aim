@@ -954,13 +954,26 @@ class FolderExport {
    */
   private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
     const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
+    // A card sidecar and a transform's sidecar that render to one name are written in turn, the card's first and the transform's over it
+    // (Owner D56), on every platform: started together, the last rename would win by chance, and on Windows the loser of an overlap is refused
+    // with EPERM. Writes to different names stay concurrent. The card's copy is waited for whether it placed, found the name taken, or failed.
+    const cardWrites = new Map<string, Array<Promise<string | undefined>>>();
+    const cardCopies = wanted.map((relpath) => {
+      const copy = this.copySidecar(relpath, at, again);
+      const name = foldCase(this.cardSidecarPath(relpath, at));
+      cardWrites.set(name, [...(cardWrites.get(name) ?? []), copy]);
+      return copy;
+    });
     const lost = await Promise.all([
-      ...wanted.map((relpath) => this.copySidecar(relpath, at, again)),
+      ...cardCopies,
       // What a transform made for the file always follows it, whatever the option says (R537); it never fails the clip.
-      ...(at.file.derivedSidecars ?? []).map((from) => this.copyDerivedSidecar(from, at, again)),
+      ...(at.file.derivedSidecars ?? []).map(async (from) => {
+        await Promise.allSettled(cardWrites.get(foldCase(this.derivedSidecarPath(from, at))) ?? []);
+        return this.copyDerivedSidecar(from, at, again);
+      }),
     ]);
-    // A card sidecar and a transform's sidecar written to one name (collision overwrite writes both, the last rename wins): the card's bytes
-    // may be gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1).
+    // A card sidecar and a transform's sidecar written to one name (collision overwrite writes the transform's over the card's): the card's bytes
+    // are gone from the destination, so it is not reported placed and stays in the drop folder (M3, D1, D56).
     for (const [relpath, { location: landedAt }] of at.placed) {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
@@ -970,13 +983,23 @@ class FolderExport {
     return lost.find((message) => message !== undefined);
   }
 
+  /** The destination name a card sidecar renders to (before any `_n` an essential file takes). */
+  private cardSidecarPath(relpath: string, at: SidecarCopy): string {
+    return path.join(this.sidecarFolder(at, relpath), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
+  }
+
+  /** The destination name a transform's sidecar renders to: beside the clip's copy, under the clip's stem. */
+  private derivedSidecarPath(from: string, at: SidecarCopy): string {
+    return path.join(path.dirname(at.dest), sidecarName(at.file.relpath, path.basename(from), path.basename(at.dest), at.suffix));
+  }
+
   /**
    * A sidecar a transform made (R537) lands beside the clip's copy under the clip's stem (`sidecarName`: `DSC.xmp` of `DSC.ARW`,
    * whatever the layout renamed the clip to). It is read from the work dir, verified like an essential file, and a failure is a
    * warning that leaves the clip done: the stamp is a bonus, the clip is what was imported.
    */
   private async copyDerivedSidecar(from: string, at: SidecarCopy, again: boolean): Promise<undefined> {
-    const to = path.join(path.dirname(at.dest), sidecarName(at.file.relpath, path.basename(from), path.basename(at.dest), at.suffix));
+    const to = this.derivedSidecarPath(from, at);
     // A RAW and a JPEG of one shot share a stem, so their sidecars share a name: the first placed keeps it, the other is left out quietly.
     const claim = foldCase(to);
     if (this.derivedPlaced.has(claim)) {
@@ -984,7 +1007,9 @@ class FolderExport {
       return undefined;
     }
     // A card sidecar an earlier file placed here is reported placed (R787): a transform's sidecar of the same name must not overwrite its bytes.
-    if (this.cardPlaced.has(claim)) {
+    // This file's own card sidecar of the name was written just before (`copySidecars`) and is the one the transform's takes the name from (Owner D56).
+    const ownCard = [...at.placed.values()].some((placed) => foldCase(placed.location) === claim);
+    if (this.cardPlaced.has(claim) && !ownCard) {
       this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${at.file.relpath} not copied: ${to} holds a sidecar from the card`);
       return undefined;
     }
@@ -1007,7 +1032,7 @@ class FolderExport {
    * (`sidecarSources`).
    */
   private async copySidecar(relpath: string, at: SidecarCopy, again: boolean): Promise<string | undefined> {
-    const to = path.join(this.sidecarFolder(at, relpath), sidecarName(at.file.relpath, relpath, path.basename(at.dest), at.suffix));
+    const to = this.cardSidecarPath(relpath, at);
     // `file.path` is `dest` by now: the places are those of the clip as it was read.
     const clip = { relpath: at.file.relpath, path: at.src, sourcePath: at.file.sourcePath };
     const essential = isEssentialSidecar(relpath);

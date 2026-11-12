@@ -184,7 +184,7 @@ async function fsyncFile(file: string): Promise<void> {
 
 /**
  * Streams src to a hidden, uniquely named `.part` beside dst while hashing, fsyncs, runs
- * `verify`, then gives it the name dst (see `place`) and restores mtime. On any error or abort
+ * `verify`, restores mtime on the part, then gives it the name dst (see `place`). On any error or abort
  * before that the .part is removed and dst is left untouched, so an unverified .part never takes
  * the final name. Errors from reading `src` are tagged with `markSourceError`.
  */
@@ -203,8 +203,10 @@ export async function hashingCopy(
     await fsyncFile(part);
     const hashes = hasher.result();
     await opts.verify?.(part, hashes);
+    // The time goes on the verified part, not on the name after the rename: a rename keeps it, and a writer that renames over `dst` in between
+    // never leaves its bytes under another writer's time (G6). A time that cannot be set fails the copy before `dst` is touched.
+    await applyMtime(part, opts.mtime);
     await placeFinal(part, dst, opts.place);
-    await applyMtime(dst, opts.mtime);
     return hashes;
   } catch (error) {
     if (origin() === 'src') markSourceError(error);
