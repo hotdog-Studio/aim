@@ -70,7 +70,7 @@ export interface WorkerOptions {
   /** Default 127.0.0.1. */
   host?: string;
   env?: NodeJS.ProcessEnv;
-  /** Gap between SSE `: ping` comments. Default 15000. */
+  /** Gap between SSE `ping` data events. Default 15000. */
   pingMs?: number;
   /** Gap between health checks. Default 60000. */
   healthIntervalMs?: number;

@@ -18,6 +18,7 @@ const EVENT_TYPES: ReadonlySet<string> = new Set<AimEvent['type']>([
   'state',
   'notification',
   'notifications_read',
+  'ping',
 ]);
 
 /**
@@ -50,7 +51,7 @@ function upsert<T extends { id: string | number }>(list: T[], item: T): T[] {
 }
 
 /**
- * Pure reducer for worker events; `log` is the hook's concern, not part of the snapshot.
+ * Pure reducer for worker events; `log` is the hook's concern, not part of the snapshot, and a `ping` changes nothing.
  * `health` and `paused` (and `queue`, but for dropping a finished job's id) change only
  * through a `state` frame: the worker sends no event of their own. A notification frame
  * changes only the unread count here; its entry is the toasts' and the page's concern.
@@ -76,6 +77,7 @@ export function applyEvent(state: StateSnapshot, e: AimEvent): StateSnapshot {
     case 'notifications_read':
       return { ...state, unread_notifications: e.unread };
     case 'log':
+    case 'ping':
       return state;
   }
 }

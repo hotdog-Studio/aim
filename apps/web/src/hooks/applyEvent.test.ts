@@ -92,6 +92,13 @@ describe('jobs leaving the live set', () => {
 });
 
 describe('parseFrame', () => {
+  it('reads a ping, which changes no state', () => {
+    const ping = parseFrame('{"type":"ping"}');
+    expect(ping).toEqual({ type: 'ping' });
+    const before = base({ paused: true, devices: [device('a')] });
+    expect(applyEvent(before, ping!)).toBe(before);
+  });
+
   it('reads a frame of a known event type', () => {
     expect(parseFrame('{"type":"device_removed","id":"a"}')).toEqual({ type: 'device_removed', id: 'a' });
     const state = base({ paused: true });

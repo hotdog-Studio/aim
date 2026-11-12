@@ -4,6 +4,8 @@ import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
 
 const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 10_000;
+/** Three of the worker's 15 s pings: a stream that has said nothing for this long is taken as lost, however it looks to the browser. */
+export const STREAM_SILENCE_MS = 45_000;
 
 /** What the hub tells a subscriber, in the order it happens. */
 export type StreamSignal =
@@ -115,10 +117,17 @@ export class EventHub {
     let es: EventSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let backoff = BACKOFF_START_MS;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     // The current open, and whether a state frame has arrived since it.
     let current: { stateFrame: boolean; countFrame: boolean } | undefined;
 
+    /** Runs on every sign of life (a connect, an open, any frame); 45 s without one is a lost stream, as an error is. */
+    const heard = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(onError, STREAM_SILENCE_MS);
+    };
     const onOpen = () => {
+      heard();
       const open = { stateFrame: false, countFrame: false };
       current = open;
       backoff = BACKOFF_START_MS;
@@ -139,8 +148,9 @@ export class EventHub {
         .catch(() => undefined);
     };
     const onMessage = (m: MessageEvent<string>) => {
+      heard(); // any frame, a ping or one this UI skips, shows the stream is alive
       const event = parseFrame(m.data);
-      if (!event) return;
+      if (!event || event.type === 'ping') return;
       if (event.type === 'state') {
         if (current) current.stateFrame = true;
         this.synced = true;
@@ -159,6 +169,7 @@ export class EventHub {
       timer = setTimeout(connect, delay);
     };
     const onError = () => {
+      clearTimeout(watchdog);
       es?.close();
       this.setConnected(false);
       // An EventSource cannot see the status code, so ask whether the session is what failed.
@@ -171,6 +182,7 @@ export class EventHub {
         .catch(() => undefined);
     };
     function connect() {
+      heard(); // a connection that never opens is as lost as one that opens and goes quiet
       es = new EventSource('/api/events');
       es.onopen = onOpen;
       es.onmessage = onMessage;
@@ -182,6 +194,7 @@ export class EventHub {
       cancelled = true;
       es?.close();
       clearTimeout(timer);
+      clearTimeout(watchdog);
       this.connected = false;
       this.synced = false;
     };

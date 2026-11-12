@@ -111,6 +111,21 @@ describe('GET /api/events', () => {
     expect(text).toBe('data: {"a":1}\n\ndata: {"b":2}\n\n');
   });
 
+  it('passes a ping data event through like any frame: the route filters no event by type', async () => {
+    await startStub(['{"type":"state"}', '{"type":"ping"}', '{"type":"future-event"}']);
+    const res = await get();
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('future-event')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    await reader.cancel();
+    expect(text).toBe('data: {"type":"state"}\n\ndata: {"type":"ping"}\n\ndata: {"type":"future-event"}\n\n');
+  });
+
   it('closes the upstream stream when the client aborts', async () => {
     const s = await startStub(['{"a":1}']);
     const ac = new AbortController();

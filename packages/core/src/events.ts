@@ -35,7 +35,8 @@ export interface StateSnapshot { devices: DeviceView[]; jobs: JobView[]; queue: 
 /**
  * `notification`: a kept entry, new (`update: false`) or again with a delivery's outcome
  * (`update: true`: not a new entry); `notifications_read`: entries were marked read. Both
- * carry the unread count after the change.
+ * carry the unread count after the change. `ping`: sent every 15 s (the worker's `pingMs`) on an otherwise
+ * quiet stream, so the browser can tell a silent stream from a lost one; it carries no state.
  */
 export type AimEvent =
   | { type: 'device'; device: DeviceView }
@@ -44,7 +45,8 @@ export type AimEvent =
   | { type: 'log'; job_id: number; ts: string; level: string; line: string }
   | { type: 'state'; state: StateSnapshot }
   | { type: 'notification'; notification: NotificationView; unread: number; update: boolean }
-  | { type: 'notifications_read'; unread: number };
+  | { type: 'notifications_read'; unread: number }
+  | { type: 'ping' };
 
 export const ImportCommandSchema = z.object({ exporters: z.array(z.string()).optional() });
 export type ImportCommand = z.infer<typeof ImportCommandSchema>;

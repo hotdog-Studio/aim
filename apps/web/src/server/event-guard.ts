@@ -2,7 +2,7 @@
  * The event stream's session guard (C5-01). `/api/events` checks the session once, at connect; a
  * stream then lives as long as the tab, so logout, "Log out everywhere" and expiry would leave it
  * delivering device names, paths and notification text to a signed-out browser. The guard re-checks
- * the session on a timer, no longer than the worker's 15 s `: ping` apart, and closes the stream when
+ * the session on a timer, no longer than the worker's 15 s `ping` event apart, and closes the stream when
  * the session is gone. The browser's EventSource then errors, probes `/api/state`, gets 401 and goes
  * to /login.
  */

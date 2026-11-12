@@ -429,4 +429,71 @@ describe('EventsProvider', () => {
     cy.contains('button', 'Sign out').click();
     cy.then(() => expect(FakeEventSource.latest().closed).to.equal(true));
   });
+  describe('the silence watchdog: three missed pings are a lost stream', () => {
+    const SILENCE = 45_000;
+
+    it('marks the stream lost after 45 s with no event, not before, and reconnects with the backoff', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+      const delays = fakeBackoff();
+      mountWith(0, <Consumer name="a" />);
+      open();
+      cy.wait('@state');
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+      cy.tick(SILENCE - 1);
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+      cy.tick(1);
+      cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
+      cy.then(() => expect(FakeEventSource.latest().closed, 'the silent stream is closed').to.equal(true));
+      cy.wait('@state'); // the session probe, as after an error
+      backoffsArmed(delays, 1);
+      cy.tick(1_000);
+      streamsOpened(2).then(() => FakeEventSource.latest().open());
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+    });
+
+    it('is reset by any event, a ping included, and counts from the last one', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+      fakeBackoff();
+      mountWith(0, <Consumer name="a" />);
+      open();
+      cy.wait('@state');
+      cy.tick(40_000);
+      emit({ type: 'ping' });
+      cy.tick(40_000); // 80 s since the open, 40 s since the ping
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+      emit(notification(1, 1));
+      cy.tick(40_000);
+      emit('not json'); // a frame the hub skips still proves the stream is alive
+      cy.tick(40_000);
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+      cy.tick(SILENCE - 40_000);
+      cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
+    });
+
+    it('counts a stream that never opens as lost after 45 s', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+      fakeBackoff();
+      mountWith(0, <Consumer name="a" />);
+      streamsOpened(1);
+      cy.tick(SILENCE - 1);
+      cy.then(() => expect(FakeEventSource.latest().closed).to.equal(false));
+      cy.tick(1);
+      cy.then(() => expect(FakeEventSource.latest().closed, 'the connection that never opened is dropped').to.equal(true));
+      cy.wait('@state');
+    });
+
+    it('wakes nothing else: a ping is no frame for the listeners, no refetch, no unread change', () => {
+      cy.intercept('GET', '/api/state', { body: { ...emptyState, unread_notifications: 2 } }).as('state');
+      mountWith(2, <Frames />, <Count />, <Consumer name="a" />, <Reconnects />);
+      open();
+      cy.wait('@state');
+      emit({ type: 'ping' });
+      emit({ type: 'ping' });
+      emit(notification(5, 3));
+      cy.get('[data-cy=unread]').should('have.text', '3');
+      cy.get('[data-cy=frames]').should('have.text', 'notification'); // the pings are not among them
+      cy.get('[data-cy=reconnects]').should('have.text', '0');
+      cy.get('@state.all').should('have.length', 1);
+    });
+  });
 });

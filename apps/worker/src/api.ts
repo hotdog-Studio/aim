@@ -5,7 +5,7 @@ import type { FastifyInstance, FastifyPluginCallback } from 'fastify';
 import { ZodError, z } from 'zod';
 import { schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import type { ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } from '@aim/core/events';
+import type { AimEvent, ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } from '@aim/core/events';
 import { LayoutError } from '@aim/core/layout';
 import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
@@ -308,7 +308,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     };
     write(`data: ${JSON.stringify({ type: 'state', state: deps.state() })}\n\n`);
     const off = deps.bus.on((e) => write(`data: ${JSON.stringify(e)}\n\n`));
-    const ping = setInterval(() => write(': ping\n\n'), deps.pingMs);
+    // A data event, not a `: ping` comment: a browser's EventSource shows a script no comments, so a comment cannot tell the
+    // page that the stream is alive. The page treats three missed pings as a lost stream.
+    const ping = setInterval(() => write(`data: ${JSON.stringify({ type: 'ping' } satisfies AimEvent)}\n\n`), deps.pingMs);
     const release = () => {
       off();
       clearInterval(ping);

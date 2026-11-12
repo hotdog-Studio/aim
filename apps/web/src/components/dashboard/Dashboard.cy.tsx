@@ -698,6 +698,26 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
   });
 
+  it('reads "down" when the stream goes silent for 45 s, and "ok" again when it reconnects', () => {
+    cy.intercept('GET', '/api/state', { body: state() }).as('state');
+    cy.clock(Date.now(), ['setTimeout', 'clearTimeout']); // the hub's silence watchdog and its backoff
+    mountDashboard();
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.wait('@state');
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+    cy.tick(40_000);
+    cy.then(() => FakeEventSource.latest().emit({ type: 'ping' })); // a ping is a sign of life
+    cy.tick(40_000);
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+    cy.tick(5_000); // 45 s since the ping
+    cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+    cy.wait('@state'); // the session probe; its answer arms the 1 s backoff
+    cy.wait(200); // a real wait: the page is to have acted on the answer before the clock moves
+    cy.tick(1_000);
+    streamsOpened(2).then(() => FakeEventSource.latest().open());
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+  });
+
   it('holds one stream per tab inside the events provider, and still follows it (R322)', () => {
     function Bell(): ReactElement {
       return <output data-cy="unread">{useUnreadCount()}</output>;

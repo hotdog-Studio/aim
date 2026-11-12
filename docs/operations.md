@@ -782,6 +782,14 @@ above and below it keep the loaded page's numbers until you reload.
 - The strip updates when a root's free space changes at the precision it shows (`123 GB`), when a
   check result changes, or when a notifier's result changes.
 - A deleted notifier's last result is dropped from the health view.
+- The `Service` badge in the strip follows the page's live update stream (`/api/events`). Until the stream has opened or failed once, it
+  shows what the server said when it rendered the page. After that it reads `down` whenever the stream is not open: it shows `down` as soon
+  as the browser sees the stream end (the worker or the web server stopped), and `ok` again when the page has reconnected (the page
+  retries after 1 second, then 2, up to 10).
+- A worker that hangs without closing the connection is noticed too. The worker sends a `ping` event on the stream every 15 seconds, and
+  the page treats 45 seconds (three pings) with nothing on the stream, from any event, as a lost stream: the badge reads `down` within
+  about a minute, and the page reconnects. The same holds for a connection that never opens. A reverse proxy that buffers the stream
+  holds the pings back and makes the badge flip every 45 seconds: switch buffering off for `/api/events` (see [deploy.md](deploy.md)).
 
 ## For plugin authors
 

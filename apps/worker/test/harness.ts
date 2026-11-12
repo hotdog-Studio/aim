@@ -42,7 +42,7 @@ export interface TestWorker extends WorkerHandle {
   put(path: string, body: Uint8Array, headers?: Record<string, string>): Promise<Response>;
   /** `GET /state`, parsed. */
   state(): Promise<StateSnapshot>;
-  /** Parsed `data:` frames of `/events`; comment frames such as `: ping` are skipped. */
+  /** Parsed `data:` frames of `/events`; comment frames are skipped; `ping` events are parsed like any other. */
   events(): AsyncIterable<AimEvent>;
   /** Polls `GET /state` every 50 ms until `pred` holds. */
   waitFor(pred: (s: StateSnapshot) => boolean, ms?: number): Promise<StateSnapshot>;

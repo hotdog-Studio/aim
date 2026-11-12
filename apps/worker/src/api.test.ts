@@ -330,26 +330,34 @@ describe('GET /events', () => {
     });
   }, 10_000);
 
-  it('sends a ping comment every pingMs', async () => {
-    worker = await startWorker({ pingMs: 50 });
+  it('sends a ping data event every pingMs, not a comment', async () => {
+    worker = await startWorker({ pingMs: 15_000 });
+    // Only the interval is faked, after the worker is up: the stream's own timer is made by the request.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const res = await worker.get('/events');
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('text/event-stream');
     expect(res.headers.get('cache-control')).toBe('no-cache');
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
-    let text = '';
+    const PING = 'data: {"type":"ping"}\n\n';
     try {
-      while (!text.includes(': ping\n\n')) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        text += decoder.decode(value, { stream: true });
-      }
+      const first = decoder.decode((await reader.read()).value, { stream: true });
+      expect(first.startsWith('data: {"type":"state"')).toBe(true);
+      // One tick short of the interval: nothing on the stream (a real 150 ms wait, the clock being faked).
+      let pending = reader.read();
+      vi.advanceTimersByTime(14_999);
+      expect(await Promise.race([pending.then(() => 'chunk'), delay(150).then(() => 'quiet')])).toBe('quiet');
+      vi.advanceTimersByTime(1);
+      expect(decoder.decode((await pending).value, { stream: true })).toBe(PING);
+      // And again one interval later.
+      pending = reader.read();
+      vi.advanceTimersByTime(15_000);
+      expect(decoder.decode((await pending).value, { stream: true })).toBe(PING);
     } finally {
+      vi.useRealTimers();
       await reader.cancel();
     }
-    expect(text.startsWith('data: {"type":"state"')).toBe(true);
-    expect(text).toContain('\n\n: ping\n\n');
   });
 
   it('unsubscribes from the bus when the client aborts', async () => {
