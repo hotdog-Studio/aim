@@ -86,7 +86,7 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
   function finish() {
     clearTimer(killTimer);
     clearRestarts();
-    if (forwardedCodes.size > 0 && exitCodes.every(stoppedCleanly)) exit(0);
+    if (forwardedCodes.size > 0 && exitCodes.every((code) => stoppedCleanly(code))) exit(0);
     else exit(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1);
   }
 

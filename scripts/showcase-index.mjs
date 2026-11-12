@@ -200,7 +200,7 @@ th, td { border-bottom: 1px solid var(--line); padding: 4px 8px; text-align: lef
 code { font-family: ui-monospace, monospace; font-size: 13px; }
 `;
 
-const href = (file) => file.split('/').map(encodeURIComponent).join('/');
+const href = (file) => file.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 
 /** One picture as a figure: a link to the file, a thumbnail (the stylesheet sizes it), and a caption with the diff status. */
 function figure(file, alt, caption, status) {

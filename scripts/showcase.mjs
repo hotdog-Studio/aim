@@ -204,7 +204,7 @@ export async function assertE2eFree(sh) {
     if (code !== 0) throw new Error(`could not tell whether the compose project ${project} is up (docker compose ps exited ${code}); the showcase will not empty ./e2e without knowing`);
     return [project, output.trim()];
   };
-  const asked = await Promise.all(E2E_PROJECTS.map(ask));
+  const asked = await Promise.all(E2E_PROJECTS.map((project) => ask(project)));
   const up = asked.find(([, output]) => output !== '');
   if (up !== undefined) throw new Error(`the compose project ${up[0]} is up and has ./e2e mounted: take it down first (docker compose -p ${up[0]} down); the showcase empties ./e2e`);
 }
@@ -280,7 +280,7 @@ export function stages(all, asked) {
 
 async function runCypress(sh, { runDir, specs, at }) {
   const script = path.join(ROOT, 'scripts', 'cypress.mjs');
-  return sh.exitCode(process.execPath, [script, 'e2e', ...cypressArgs({ runDir, specs })], { env: cypressEnv({ runDir, at }) });
+  return await sh.exitCode(process.execPath, [script, 'e2e', ...cypressArgs({ runDir, specs })], { env: cypressEnv({ runDir, at }) });
 }
 
 /**

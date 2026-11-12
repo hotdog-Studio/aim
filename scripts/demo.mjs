@@ -251,7 +251,7 @@ async function plug(args) {
 
 async function unplug(args) {
   const reader = path.join(ROOT, 'demo', 'reader');
-  const names = args.length > 0 ? args.map(cardName) : (await readdir(reader, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
+  const names = args.length > 0 ? args.map((name) => cardName(name)) : (await readdir(reader, { withFileTypes: true })).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name);
   await Promise.all(names.map((name) => rm(path.join(reader, name), { recursive: true, force: true })));
   say(names.length === 0 ? 'the card reader is empty' : `took out: ${names.join(', ')}`);
 }
@@ -322,7 +322,7 @@ async function jobsOf(env, session) {
 
 /** The newest job of `volume` newer than `after`, once it has ended (or `until` says to stop waiting). */
 async function waitJob(env, session, volume, after, { limitS = 180, running = false } = {}) {
-  return until(`job for ${volume}`, limitS, async () => {
+  return await until(`job for ${volume}`, limitS, async () => {
     const job = (await jobsOf(env, session)).find((j) => j.volume_id === volume && j.id > after);
     if (job === undefined) return undefined;
     return TERMINAL.has(job.status) || (running && job.status === 'running') ? job : undefined;
@@ -344,7 +344,7 @@ const COPY_PHASES = new Set(['transforming', 'copying', 'uploading']);
  * Resolves `{ midway, job }`: the live view when midway, else the ended job's row.
  */
 async function waitMidway(env, session, volume, after) {
-  return until(`job for ${volume} to be running`, 180, async () => {
+  return await until(`job for ${volume} to be running`, 180, async () => {
     const live = await runningView(env, session, volume, after);
     // Partway: in the copy (a file counts as done only when the last destination has it, so the count stays 0 for most of the copy), not in the scan before it or the finish after it.
     if (live !== undefined && COPY_PHASES.has(live.phase)) return { midway: true, job: live };
@@ -487,25 +487,25 @@ export async function main(argv, env = process.env) {
   const sh = runner(ROOT, env);
   switch (command) {
     case 'up':
-      return up(sh, demo, flags);
+      return await up(sh, demo, flags);
     case 'plug':
-      return plug(args);
+      return await plug(args);
     case 'unplug':
-      return unplug(args);
+      return await unplug(args);
     case 'camera':
-      return camera(args);
+      return await camera(args);
     case 'drop':
-      return drop(args);
+      return await drop(args);
     case 'remote':
-      return remote(args);
+      return await remote(args);
     case 'history':
-      return history(demo, sh);
+      return await history(demo, sh);
     case 'cards':
-      return cards();
+      return await cards();
     case 'down':
-      return down(sh, demo, false);
+      return await down(sh, demo, false);
     case 'reset':
-      return down(sh, demo, true);
+      return await down(sh, demo, true);
     default:
       return console.log(USAGE);
   }

@@ -127,7 +127,7 @@ export function shippedIds(lock, targets = IMAGE_TARGETS) {
       for (const [name, version] of Object.entries(snapshot[group] ?? {})) visit(name, version);
     }
   }
-  return [...new Set([...seen].map(baseId))].toSorted(byText);
+  return [...new Set([...seen].map((id) => baseId(id)))].toSorted(byText);
 }
 
 // ── Licences ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -229,7 +229,7 @@ export function render(rows) {
     '',
     '## Packages under a copyleft licence',
     '',
-    ...(copyleft.length === 0 ? ['None.'] : [...TABLE_HEAD, ...copyleft.map(row)]),
+    ...(copyleft.length === 0 ? ['None.'] : [...TABLE_HEAD, ...copyleft.map((entry) => row(entry))]),
     '',
     'The worker imports `@immich/sdk` (AGPL-3.0) to talk to Immich servers, so a published image would carry that package and this notice; the image also installs the Immich CLI (`@immich/cli`), under the same licence.',
     '`sharp` links the libvips library, which its `@img/sharp-libvips-*` packages carry under the LGPL. `eslint-plugin-sonarjs` (LGPL-3.0-only) is a development',
@@ -240,7 +240,7 @@ export function render(rows) {
     `${rows.length} packages.`,
     '',
     ...TABLE_HEAD,
-    ...rows.map(row),
+    ...rows.map((entry) => row(entry)),
     '',
     '## Not in the list',
     '',

@@ -14,6 +14,12 @@ import { z } from 'zod';
  * in the production image. A drop-in cannot import `@aim/core`, so it writes the `SourceSession` itself.
  */
 
+/** The promise of a synchronous body: what it returns resolves, what it throws rejects, and nothing throws at the call (what an `async` function gives). */
+const promised = (body) =>
+  new Promise((resolve) => {
+    resolve(body());
+  });
+
 /**
  * The folders at a card's top level (one or two segments) whose files are a camera's: `CAMERA_ROOTS` of `@aim/core/media`, which
  * `demo-reader.test.ts` compares this list with.
@@ -123,16 +129,17 @@ export default {
       }
       return cards;
     },
-    async open(dev) {
-      const root = path.join(config.dir, dev.label ?? dev.id.replace(/^demo-/, ''));
-      return {
-        volumeId: dev.id,
-        root,
-        hasCameraFolders: () => hasCameraFolders(root),
-        list: () => files(root),
-        materialize: async (f) => path.join(root, f.relpath),
-        close: async () => {},
-      };
-    },
+    open: (dev) =>
+      promised(() => {
+        const root = path.join(config.dir, dev.label ?? dev.id.replace(/^demo-/, ''));
+        return {
+          volumeId: dev.id,
+          root,
+          hasCameraFolders: () => hasCameraFolders(root),
+          list: () => files(root),
+          materialize: (f) => promised(() => path.join(root, f.relpath)),
+          close: async () => {},
+        };
+      }),
   }),
 };

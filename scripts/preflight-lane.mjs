@@ -30,7 +30,7 @@ removeOnSignal({ proc: process, remove: removeContainer, exit: (code) => process
 
 async function lane() {
   const tree = workingTree(runSync, ROOT);
-  return runLane({
+  return await runLane({
     ensureImage: () => ensureLaneImage({ runner: { run, runSync }, tree }),
     start,
     tree,
