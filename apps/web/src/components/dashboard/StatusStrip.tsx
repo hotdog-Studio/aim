@@ -50,7 +50,9 @@ export function StatusStrip({
       {roots.map(([id, root]) => (
         <span key={id}>
           <span className="font-mono">{root.path}</span>{' '}
-          <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
+          <span data-volatile>
+            <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
+          </span>
         </span>
       ))}
       {repairs.length > 0 && (

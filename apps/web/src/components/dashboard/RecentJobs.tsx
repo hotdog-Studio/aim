@@ -30,7 +30,7 @@ export function RecentJobs({ jobs, tz }: Readonly<{ jobs: JobListItem[]; tz: str
             {jobs.map((job) => (
               <tr key={job.id}>
                 <td className="font-mono whitespace-nowrap">
-                  <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at, tz)}</Link>
+                  <Link href={`/jobs/${job.id}`} data-volatile>{formatTimestamp(job.started_at, tz)}</Link>
                 </td>
                 <td>{job.nickname ?? job.label ?? job.volume_id ?? '—'}</td>
                 <td>

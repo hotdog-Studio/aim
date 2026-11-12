@@ -1,0 +1,101 @@
+// Showcase: what every page shares (inventory rows 11-13, 15-18, 20, 105): the theme toggle, the bell, toasts and the two 404 pages.
+// Rows 9 and 10 (the top bar in every look) are in every spec's pictures; row 19 (the tab icon) is not shot, and row 26 (Service down)
+// and row 21 are not produced (see the report).
+import type { Look } from '../../support/looks.ts';
+import { addDemo, insert, prepare, seed, shoot } from '../../support/showcase.ts';
+
+/** 640x400 (1280x800 at 200 % zoom), where a toast stack shows one toast. */
+const ZOOM: readonly Look[] = [
+  { viewport: 'zoom', scheme: 'light' },
+  { viewport: 'zoom', scheme: 'dark' },
+];
+const BELL = 'header a[href="/notifications"]';
+
+/** A flaky transform on photos: the first file it is given throws, so the job ends partial from a transform alone. */
+function addFlaky(): void {
+  addDemo('transforms', 'proxy', { id: 'flaky', type: 'flaky-transform', name: 'Flaky transform', apply_to: { kinds: ['photo'] }, config: {} });
+}
+
+describe('showcase: shell', () => {
+  it('the theme toggle forced to Dark', () => {
+    prepare('shell');
+    cy.visit('/');
+    cy.contains('button', /^Dark$/).click();
+    cy.contains('button', /^Dark$/).should('have.attr', 'aria-pressed', 'true');
+    shoot('shell/theme-forced-dark');
+  });
+
+  it('the bell with unread notifications', () => {
+    prepare('shell');
+    seed({ notifications: [{ count: 3, event: 'job.finished', read: false }] });
+    cy.visit('/');
+    cy.get(BELL).should('have.attr', 'title', 'Notifications, 3 unread');
+    shoot('shell/bell-unread');
+  });
+
+  it('the bell at 99+', () => {
+    prepare('shell');
+    seed({ notifications: [{ count: 120, event: 'job.finished', read: false }] });
+    cy.visit('/');
+    cy.get(BELL).should('have.attr', 'title', 'Notifications, 120 unread');
+    cy.get(BELL).should('contain.text', '99+');
+    shoot('shell/bell-99-plus');
+  });
+
+  it('an info toast for a finished job', () => {
+    prepare('shell');
+    cy.visit('/');
+    insert('basic');
+    cy.contains('[data-toast]', 'basic imported', { timeout: 60_000 }).contains('[data-tone]', 'info').should('be.visible');
+    shoot('shell/toast-info', { toasts: true, windowOnly: true, blackout: ['[data-toast] p'] });
+  });
+
+  it('a warn toast and an error toast, the error on top', () => {
+    prepare('shell');
+    addFlaky();
+    cy.visit('/');
+    insert('basic');
+    cy.contains('[data-toast]', 'basic', { timeout: 60_000 }).contains('[data-tone]', 'warn').should('be.visible');
+    insert('many');
+    cy.contains('[data-toast]', 'many', { timeout: 120_000 }).should('be.visible');
+    cy.contains('li', 'many').contains('[data-tone="ok"]', 'Safe to remove', { timeout: 120_000 }).should('be.visible');
+    shoot('shell/toast-warn', { toasts: true, windowOnly: true, blackout: ['[data-toast] p'] });
+  });
+
+  it('three toasts and "N more"', () => {
+    prepare('shell', { general: { max_concurrent_jobs: 4 } });
+    addFlaky();
+    cy.visit('/');
+    for (const card of ['basic', 'second-camera', 'noexif', 'many', 'dupes']) insert(card);
+    for (const card of ['basic', 'second-camera', 'noexif', 'many', 'dupes']) cy.contains('li', card).contains('[data-tone="ok"]', 'Safe to remove', { timeout: 120_000 }).should('be.visible');
+    cy.get('[data-toast-more]').should('be.visible');
+    cy.get('[data-toast]').should('have.length', 3);
+    shoot('shell/toasts-three-and-more', { toasts: true, windowOnly: true, blackout: ['[data-toast] p', '[data-toast-more]'] });
+  });
+
+  it('a short viewport: one toast and "N more"', () => {
+    prepare('shell', { general: { max_concurrent_jobs: 4 } });
+    addFlaky();
+    cy.visit('/');
+    for (const card of ['basic', 'second-camera', 'noexif', 'many', 'dupes']) insert(card);
+    for (const card of ['basic', 'second-camera', 'noexif', 'many', 'dupes']) cy.contains('li', card).contains('[data-tone="ok"]', 'Safe to remove', { timeout: 120_000 }).should('be.visible');
+    cy.viewport(640, 400);
+    cy.get('[data-toast-more]').should('exist');
+    cy.get('[data-toast]').should('have.length', 1);
+    shoot('shell/toast-short-viewport', { toasts: true, windowOnly: true, blackout: ['[data-toast] p', '[data-toast-more]'], looks: ZOOM });
+  });
+
+  it('a page that does not exist', () => {
+    prepare('shell');
+    cy.visit('/no-such-page', { failOnStatusCode: false });
+    cy.title().should('equal', 'Page not found · AIM');
+    shoot('shell/not-found', { base: true });
+  });
+
+  it('a job id that is no job', () => {
+    prepare('shell');
+    cy.visit('/jobs/999999', { failOnStatusCode: false });
+    cy.contains('p', 'No such job.').should('be.visible');
+    shoot('shell/job-not-found', { base: true });
+  });
+});

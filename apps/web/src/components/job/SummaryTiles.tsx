@@ -3,6 +3,9 @@ import { formatAverageRate, formatBytes, formatElapsed } from '../../lib/format.
 import type { JobDetail } from '../../server/queries.ts';
 import { MUTED, WARNING } from '../ui/text.ts';
 
+/** The tiles whose value depends on how fast this run was (the showcase blacks them out, SH-15). */
+const VOLATILE: ReadonlySet<string> = new Set(['Duration', 'Average speed']);
+
 /** Whether a job's message is the worker's flag for files with suspicious capture dates. */
 export function mentionsSuspiciousDates(message: string | null): boolean {
   return message !== null && /suspicious date/i.test(message);
@@ -34,7 +37,9 @@ export function SummaryTiles({ job }: Readonly<{ job: JobDetail }>): ReactElemen
         {tiles.map(([label, value]) => (
           <div key={label} className="rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700">
             <dt className={`text-xs ${MUTED}`}>{label}</dt>
-            <dd className="font-mono">{value}</dd>
+            <dd className="font-mono" data-volatile={VOLATILE.has(label) ? true : undefined}>
+              {value}
+            </dd>
           </div>
         ))}
       </dl>

@@ -17,6 +17,8 @@ e2e/config/
 e2e/drop/
 e2e/fake/
 e2e/import/
+e2e/reader/
+e2e/remote/
 test/fixtures/cards/*/
 results/
 # Cypress failure screenshots (Jenkins archives them from here)

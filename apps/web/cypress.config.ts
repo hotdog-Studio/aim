@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { defineConfig } from 'cypress';
 import { e2eTasks } from './cypress/tasks.ts';
+import { showcaseTasks } from './cypress/showcase-tasks.ts';
 
 // Two testing types; paths here are relative to apps/web.
 // - component: the client components, mounted by the Next preset. Cypress has no Turbopack
@@ -15,6 +16,17 @@ import { e2eTasks } from './cypress/tasks.ts';
 const junit = (dir: string) =>
   process.env.CI ? { reporter: 'junit', reporterOptions: { mochaFile: `../../results/${dir}/[hash].xml` } } : {};
 const nightly = process.env.AIM_E2E_NIGHTLY === '1';
+// The local showcase (Task 180, D29/D36): `corepack pnpm showcase` sets AIM_E2E_SHOWCASE=1, which runs cypress/e2e/showcase/** and only
+// those, against its own stack (docker-compose.demo.yml + docker-compose.demo.hooks.yml), and AIM_SHOWCASE_DIR, the run's folder:
+// every screenshot is written under <dir>/raw/<spec>/<screen>/<state>/<look>.png, which scripts/showcase-index.mjs moves to
+// <dir>/shots/<screen>/<state>/<look>.png. The push run and the nightly lanes never pick them up.
+const showcase = process.env.AIM_E2E_SHOWCASE === '1';
+const showcaseDir = process.env.AIM_SHOWCASE_DIR ?? path.resolve('..', '..', 'results', 'showcase', 'scratch');
+
+function specPattern(): string {
+  if (showcase) return 'cypress/e2e/showcase/**/*.cy.ts';
+  return nightly ? 'cypress/e2e/nightly/**/*.cy.ts' : 'cypress/e2e/**/*.cy.ts';
+}
 
 export default defineConfig({
   component: {
@@ -31,8 +43,13 @@ export default defineConfig({
   },
   e2e: {
     baseUrl: process.env.CYPRESS_BASE_URL ?? 'http://127.0.0.1:8000',
-    specPattern: nightly ? 'cypress/e2e/nightly/**/*.cy.ts' : 'cypress/e2e/**/*.cy.ts',
-    excludeSpecPattern: nightly ? [] : ['cypress/e2e/nightly/**'],
+    specPattern: specPattern(),
+    excludeSpecPattern: nightly || showcase ? [] : ['cypress/e2e/nightly/**', 'cypress/e2e/showcase/**'],
+    screenshotsFolder: showcase ? path.join(showcaseDir, 'raw') : 'cypress/screenshots',
+    // The showcase runs Cypress twice (the login-off stage too) into one folder; a second run must not empty what the first took.
+    trashAssetsBeforeRuns: !showcase,
+    // A camera task copies a card through `docker compose exec`, which a busy host answers slowly.
+    taskTimeout: showcase ? 180_000 : 60_000,
     supportFile: 'cypress/support/e2e.ts',
     // A desktop size, for the component block's reason: the job pages are wide tables.
     viewportWidth: 1280,
@@ -51,11 +68,21 @@ export default defineConfig({
       immichUrl: process.env.AIM_E2E_IMMICH_URL ?? 'http://127.0.0.1:2283',
       ntfyUrl: process.env.AIM_E2E_NTFY_URL ?? 'http://127.0.0.1:2586',
       a11yShots: process.env.CYPRESS_A11Y_SHOTS === '1',
+      // The showcase's frozen instant and the instant its seeded history counts back from (an ISO string; scripts/showcase.mjs).
+      showcaseAt: process.env.AIM_SHOWCASE_AT ?? '',
     },
     setupNodeEvents(on, config) {
       // cy.task paths are relative to the repo root, two levels up (R182); its polls ask the stack
       // at the base URL the specs visit.
-      on('task', e2eTasks(path.resolve(config.projectRoot, '..', '..'), config.baseUrl ?? ''));
+      const repoRoot = path.resolve(config.projectRoot, '..', '..');
+      const tasks = e2eTasks(repoRoot, config.baseUrl ?? '');
+      if (!showcase) {
+        on('task', tasks);
+        return;
+      }
+      const mine = showcaseTasks(repoRoot, showcaseDir, config.baseUrl ?? '', process.env.AIM_E2E_ALIAS ?? 'aim-showcase');
+      // Stored drop sources keep their folders: the e2e reset would remove `inbox` and `moved` with the rest of ./e2e/drop.
+      on('task', { ...tasks, ...mine, dropClear: mine.showcaseClear });
     },
     ...junit('cypress-e2e'),
   },

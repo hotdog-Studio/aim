@@ -37,7 +37,7 @@ function HistoryTable({ volumeId, page, tz }: Readonly<{ volumeId: string; page:
           {page.items.map((job) => (
             <tr key={job.id}>
               <td className="font-mono whitespace-nowrap">
-                <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at, tz)}</Link>
+                <Link href={`/jobs/${job.id}`} data-volatile>{formatTimestamp(job.started_at, tz)}</Link>
               </td>
               <td>
                 <StatusBadge status={job.status} />

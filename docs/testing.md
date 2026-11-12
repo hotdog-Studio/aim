@@ -427,6 +427,7 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | `corepack pnpm preflight:lane` | The worker's real-tool suites (`scripts/lane-suites.mjs`) pass in the lane image `aim-lane-test:<hash>` as an unprivileged user, against real rclone, restic, dnglab, ffmpeg, libheif, Hugin, enfuse, enblend, `ascmhl-debug` and the real `immich` CLI, run against the fake Immich served on a loopback port. It fails, never skips, when a tool is missing. | Docker |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid -p`, `blockdev --setro`, `mount -o ro`) works on exFAT, FAT32, NTFS and HFS+ images attached as loop devices, including a card pulled mid-copy, and never writes to a dirty ext4 image. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
+| `corepack pnpm showcase` | Not a preflight and in no gate: a screenshot of every state a stack can produce, to look at by hand ([the local showcase](#the-local-showcase)). | Docker and Google Chrome |
 
 - `preflight:image` and `preflight:linux` depend on GitHub's release assets for `better-sqlite3`'s prebuilt
   binary and fall back to a source build (a compiler toolchain) when that download fails.
@@ -585,6 +586,69 @@ nothing, so there is no releasing-branch test).
 The nightly specs live under `cypress/e2e/nightly/`, which the push runs leave out. They run only
 with `AIM_E2E_NIGHTLY=1`, and each needs its lane's stack. A host that runs Loop E2E sees the host's
 own removable disks too, so it should have no camera cards attached.
+
+## The local showcase
+
+`corepack pnpm showcase` takes a screenshot of every state of every screen that a stack can produce, so a person can look through
+the whole UI in one page. It is **local only**: it is not part of `preflight`, `preflight:linux`, `preflight:image` or any Jenkinsfile,
+and has no Jenkins job (the owner's rule, D29 and D36: "i never want to run it on jenkins"). `scripts/showcase.test.mjs`, part of
+`test:scripts`, fails if any of those mentions it. Run it by hand when the UI changed and a look is wanted; it needs Docker, Node 24
+and Google Chrome (the local one; Cypress's Electron times out on screenshots after a colour-scheme change, see
+[accessibility](accessibility.md#the-visual-pass)), and takes about half an hour.
+
+```sh
+corepack pnpm showcase                              # everything
+corepack pnpm showcase --spec dashboard-cards,jobs  # only the specs whose names contain these
+corepack pnpm showcase --keep                       # leave the stack up at http://127.0.0.1:8095
+corepack pnpm showcase --reuse --spec jobs          # run specs against the stack a --keep run left up (writing specs)
+corepack pnpm showcase --no-visual-pass --no-build  # skip the a11y visual pass; use the image as it is
+```
+
+**What it does.** It builds the image `aim-showcase` (`AIM_SHOWCASE_IMAGE` names another), empties `./e2e` through the image, builds
+the fixture and demo cards, starts [the demo stack](demo.md) with the test hooks on (`docker-compose.demo.yml` plus
+`docker-compose.demo.hooks.yml`, compose project `aim-showcase`, ports 8095 for AIM, 8096 for the webhook sink, 8097 for ntfy; the
+hooks file also mounts the drop-in fixtures `slow-exporter`, `slow-transform`, `slow-upload-exporter`, `flaky-transform`,
+`url-exporter`, `proxy-transform`, `missing-create` and `throws-on-import`, and keeps the stack's folders under `./e2e`, so the e2e
+specs' own `cy.resetAim()`, `cy.dropCard` and camera tasks work unchanged). It then runs `apps/web/cypress/e2e/showcase/*.cy.ts` in
+Chrome, restarts the stack with `AIM_AUTH=off` for `login-off.cy.ts` (a page with no login), takes the stack down, and runs the
+accessibility specs' visual pass (below). The push run and the nightly lanes never pick the showcase specs up
+(`cypress.config.ts` excludes them unless `AIM_E2E_SHOWCASE=1`).
+
+**What it writes**, to `results/showcase/<UTC time>/` (gitignored; the last five runs are kept):
+
+- `index.html` and `index.css`: a contact sheet grouped by screen, each state with its looks; no inline style or script. Open
+  `index.html` in a browser.
+- `shots/<screen>/<state>/<look>.png`: every picture, full page. The looks are `desktop-light`, `desktop-dark` (1280×800),
+  `phone-light`, `phone-dark` (375×812), and for the base state of each page also `narrow-light`, `narrow-dark` (320 px wide) and
+  `zoom-light`, `zoom-dark` (640×400).
+- The diff against the previous run: the index lists the changed, new and missing pictures, and `diff/` holds a picture of the
+  changed pixels for each (`pixelmatch`, `pngjs`). It is information only: nothing fails because a picture changed.
+- axe, report only: each state is checked once at 1280×800 in light, and the index lists the violations beside the state. Nothing
+  fails on them; the push gate's a11y suite stays the gate.
+- The states that failed to produce, from the junit report in `junit/`, with Cypress's failure screenshot in `raw/`; `stack.log`;
+  `run.json` and `manifest.json`; and `visual-pass/`, the accessibility specs' pictures and measurements.
+
+**How a shot stays the same from run to run.** Every spec asserts what shows the state before it shoots, so a picture cannot
+silently show another state. History is seeded with `POST /test/seed`, counted back from a fixed instant, today at 12:00 UTC
+(`AIM_SHOWCASE_AT`; it moves with the day because the worker deletes seeded rows older than 90 days). The browser clock is frozen
+(`cy.clock(…, ['Date'])`, never the timers) where "N min ago" renders. Animations, transitions and the caret are switched off, and
+toasts are hidden unless the state is about them. Text that changes by itself (times, durations, rates, free space) carries
+`data-volatile` where it renders and is blacked out in every picture. Export roots are named by spec and count (`/import/<spec>-<n>`),
+not by the clock, because every run starts from an empty `./e2e`. Job ids restart at 1 after a reset and the stack runs in UTC.
+
+**The accessibility visual pass.** The last stage starts the e2e stack (`docker-compose.e2e.yml`, project `aim-e2e-showcase`, port
+8098) and runs `cypress/e2e/a11y/*.cy.ts` with `CYPRESS_A11Y_SHOTS=1` in Chrome, copying `apps/web/cypress/screenshots/` into the
+run's `visual-pass/`, so the visual pass no longer needs a manual run that the next Cypress run empties. A run with `--spec` or
+`--no-visual-pass` leaves it out.
+
+| Variable | Read by | What it does |
+| --- | --- | --- |
+| `AIM_E2E_SHOWCASE` | Cypress e2e | `1` runs `cypress/e2e/showcase/**` and only those; `scripts/showcase.mjs` sets it |
+| `AIM_SHOWCASE_DIR` | Cypress e2e | The run's folder, where shots, records and the junit report go |
+| `AIM_SHOWCASE_AT` | the showcase specs | The ISO instant seeded history counts back from, and the frozen clock's base |
+| `AIM_SHOWCASE_IMAGE` | `scripts/showcase.mjs` | The image to run (default `aim-showcase`, built from the working tree) |
+| `AIM_SHOWCASE_AUTH` | `docker-compose.demo.hooks.yml` | `off` for the login-off stage; `on` otherwise |
+| `GPHOTO2_STATE_FILE` | the fake `gphoto2` | The camera's state file in the stack (BUSY, MODEL, …), which the camera tasks write |
 
 ## Variables the test runners read
 

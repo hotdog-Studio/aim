@@ -118,7 +118,7 @@ function Progress({ job, name, quiet }: Readonly<{ job: JobView; name: string; q
       {quiet ? (
         <PausedLine job={job} givesUpAt={quiet.gives_up_at} />
       ) : (
-        <p className="font-mono">
+        <p className="font-mono" data-volatile>
           {`${job.phase} · ${job.files_done}/${job.files_total} · ${formatRate(job.rate_bps)} · ETA ${formatEta(job.eta_s)}`}
         </p>
       )}

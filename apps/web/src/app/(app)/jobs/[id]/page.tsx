@@ -68,8 +68,8 @@ export default async function JobPage({ params }: JobRoute) {
           <ExporterChips summary={job.exporter_summary} exporters={exporters} />
         </h1>
         <p className="text-zinc-600 dark:text-zinc-400">
-          Started <span className="font-mono">{formatTimestamp(job.started_at, tz)}</span> · finished{' '}
-          <span className="font-mono">{formatTimestamp(job.finished_at, tz)}</span>
+          Started <span className="font-mono" data-volatile>{formatTimestamp(job.started_at, tz)}</span> · finished{' '}
+          <span className="font-mono" data-volatile>{formatTimestamp(job.finished_at, tz)}</span>
           {captured !== '—' && (
             <>
               {' '}

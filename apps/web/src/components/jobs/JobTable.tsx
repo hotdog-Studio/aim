@@ -49,7 +49,7 @@ export function JobTable({
         {items.map((job) => (
           <tr key={job.id}>
             <td className="font-mono whitespace-nowrap">
-              <Link href={`/jobs/${job.id}`}>{formatTimestamp(job.started_at, tz)}</Link>
+              <Link href={`/jobs/${job.id}`} data-volatile>{formatTimestamp(job.started_at, tz)}</Link>
             </td>
             <td>
               {job.nickname ?? job.label ?? job.volume_id ?? '—'}
@@ -68,7 +68,9 @@ export function JobTable({
             <td className="num whitespace-nowrap">{filesCell(job)}</td>
             <td className="num whitespace-nowrap">{formatBytes(job.bytes_done ?? 0)}</td>
             <td className="font-mono whitespace-nowrap">{formatCaptureRange(job.date_min, job.date_max)}</td>
-            <td className="num whitespace-nowrap">{formatElapsed(job.started_at, job.finished_at)}</td>
+            <td className="num whitespace-nowrap" data-volatile>
+              {formatElapsed(job.started_at, job.finished_at)}
+            </td>
           </tr>
         ))}
       </tbody>

@@ -19,7 +19,7 @@ import { HINT, MUTED } from '../ui/text.ts';
 function Ago({ ts }: Readonly<{ ts: string }>): ReactElement | null {
   const now = useMinuteClock();
   const ago = now === 0 ? '' : formatAgo(ts, now);
-  return ago ? <span className={MUTED}> ({ago})</span> : null;
+  return ago ? <span className={MUTED} data-volatile> ({ago})</span> : null;
 }
 
 /** A delivery's time: the clock only when it is the entry's day, else with the date. */
@@ -111,7 +111,7 @@ export function NotificationEntry({
         <Badge tone={TONES[entry.level]}>{entry.level}</Badge>
         <span className={`font-semibold ${grey}`}>{entry.title}</span>
         <span className="text-xs">
-          <time dateTime={entry.ts} className="font-mono">
+          <time dateTime={entry.ts} className="font-mono" data-volatile>
             {formatTimestamp(entry.ts, tz)}
           </time>
           <Ago ts={entry.ts} />

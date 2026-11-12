@@ -24,7 +24,9 @@ export function UploadStatusLine(): ReactElement | null {
   if (state.jobId === undefined || !UPLOADING.has(state.phase)) return null;
   return (
     <p className="py-1 font-mono text-xs">
-      <Link href="/">{uploadProgress(state)}</Link>
+      <Link href="/" data-volatile>
+        {uploadProgress(state)}
+      </Link>
     </p>
   );
 }

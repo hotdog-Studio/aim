@@ -427,7 +427,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/` and `scripts/` live. The image sets it. |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
 | `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` | The web server's port and address inside the container. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. |
-| `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, one of which deletes every row in the database. Never set it on a real install. |
+| `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, which delete every row in the database or write history into it (`POST /test/seed`). Never set it on a real install; only the e2e stack and the local showcase's stack (`docker-compose.demo.hooks.yml`, [testing](docs/testing.md#the-local-showcase)) set it, never [the demo](docs/demo.md) a person runs. |
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
 | `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists: the first is the worker, the rest are web processes it restarts. Its tests only. |
 | `AIM_START_KILL_AFTER_MS` | `38000` | How long the supervisor waits after stopping a process before it kills it. A value that is not a positive whole number of milliseconds is ignored with a warning; one above 2147483647 is cut to it. Its tests only. |

@@ -28,7 +28,8 @@
     "preflight:linux": "node scripts/preflight-linux.mjs",
     "preflight:image": "node scripts/preflight-image.mjs",
     "preflight:loop": "node scripts/preflight-loop.mjs",
-    "preflight:nightly": "node scripts/preflight-nightly.mjs"
+    "preflight:nightly": "node scripts/preflight-nightly.mjs",
+    "showcase": "node scripts/showcase.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",
@@ -40,6 +41,8 @@
     "eslint-plugin-sonarjs": "^4.2.2",
     "eslint-plugin-unicorn": "^65.0.1",
     "exiftool-vendored": "^39.0.1",
+    "pixelmatch": "7.1.0",
+    "pngjs": "7.0.0",
     "prettier": "^3.9.10",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.72.0",

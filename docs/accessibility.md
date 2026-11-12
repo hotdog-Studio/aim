@@ -95,7 +95,10 @@ looks) and `tabThroughBothSizes({ atLeast })` (the walk at both sizes, yielding 
 
 ### The visual pass
 
-With `CYPRESS_A11Y_SHOTS=1` the same specs take the visual pass as well. Every `checkEveryLook()`
+`corepack pnpm showcase` runs the visual pass on every run and keeps its pictures and measurements in
+`results/showcase/<run>/visual-pass/`, with a contact sheet in that run's `index.html`
+([the local showcase](testing.md#the-local-showcase)); it is by hand and never in a gate. To run it alone:
+with `CYPRESS_A11Y_SHOTS=1` the same specs take the visual pass as well. Every `checkEveryLook()`
 also runs axe at 320×640 and at 640×400 (1280×800 at 200 % zoom), screenshots the page in all eight
 looks, and records what the page measures beside it; every `tabThroughBothSizes()` screenshots each
 kind of control focused, in light and dark. Run it in Chrome:
@@ -173,7 +176,7 @@ a graphic and text too short to judge. The checklist:
 
 ### By page group
 
-A number is a finding in the table below; "—" means the item was checked there and nothing was found.
+A number is a finding in the table below; "—" means the item was checked there and nothing was found. The table has no Upload, Notifications or Sources column yet: they are added at the next review of the pictures in a showcase run's `visual-pass/`, which is a person's work.
 
 | Item | Sign-in | Dashboard | Jobs | Job page | Cards | Settings | Not found |
 | --- | --- | --- | --- | --- | --- | --- | --- |

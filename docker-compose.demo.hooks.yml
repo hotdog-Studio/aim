@@ -1,0 +1,36 @@
+# The local showcase's stack (Task 180, D29/D36, SH-08/SH-13): docker-compose.demo.yml with the test hooks on, the drop-in fixtures the
+# states need and the data folders the Cypress tasks already know. NEVER part of the demo a person runs (scripts/demo.mjs does not use
+# it), of preflight, or of any Jenkinsfile; scripts/showcase.mjs starts it:
+#
+#   docker compose -f docker-compose.demo.yml -f docker-compose.demo.hooks.yml -p aim-showcase up -d --wait
+#
+# The folders are ./e2e/* (gitignored, outlive `down`), so the e2e specs' support code (`cy.dropCard`, `cy.plugCamera`, `cy.resetAim`,
+# `readTree`, `stackSql`) works here unchanged; showcase runs and the e2e stack must not run at once (scripts/showcase.mjs checks the
+# port). A bind of the same container path replaces the demo file's (compose merges `volumes` by target).
+services:
+  aim:
+    environment:
+      - AIM_TEST_HOOKS=1
+      # `on` except for the login-off stage (scripts/showcase.mjs restarts the stack with AIM_SHOWCASE_AUTH=off).
+      - AIM_AUTH=${AIM_SHOWCASE_AUTH:-on}
+      # The e2e specs' own account (support/stack.ts): the stack creates it at start, and `cy.resetAim()` logs in as it before it resets.
+      - AIM_USERNAME=tom
+      - AIM_PASSWORD=change-me-1
+    volumes:
+      - ${AIM_DEMO_ROOT:-.}/e2e/config:/config
+      - ${AIM_DEMO_ROOT:-.}/e2e/import:/import
+      - ${AIM_DEMO_ROOT:-.}/e2e/drop:/drop
+      - ${AIM_DEMO_ROOT:-.}/e2e/reader:/reader
+      - ${AIM_DEMO_ROOT:-.}/e2e/remote:/remote
+      - ${AIM_DEMO_ROOT:-.}/e2e/camera:/camera
+      # The fixture cards, for the camera tasks (they copy a card into the camera's store inside the container).
+      - ${AIM_DEMO_ROOT:-.}/test/fixtures/cards:/cards:ro
+      # The drop-ins of the e2e stack, plus the Task 178 holds and the two broken plug-ins (Settings shows what failed to load).
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/proxy-transform.mjs:/config/plugins/proxy-transform.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-exporter.mjs:/config/plugins/slow-exporter.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/flaky-transform.mjs:/config/plugins/flaky-transform.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/url-exporter.mjs:/config/plugins/url-exporter.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-transform.mjs:/config/plugins/slow-transform.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-upload-exporter.mjs:/config/plugins/slow-upload-exporter.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/missing-create.mjs:/config/plugins/missing-create.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/throws-on-import.mjs:/config/plugins/throws-on-import.mjs:ro

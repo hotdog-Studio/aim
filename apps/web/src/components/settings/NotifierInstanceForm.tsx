@@ -83,7 +83,7 @@ export function NotifierInstanceForm({
       />
       {failedDelivery && (
         <p className={`text-xs ${MUTED}`}>
-          <span className="font-mono">{formatTimestamp(failedDelivery.at, tz)}</span>
+          <span className="font-mono" data-volatile>{formatTimestamp(failedDelivery.at, tz)}</span>
           {failedDelivery.error && ` · ${failedDelivery.error}`}
         </p>
       )}

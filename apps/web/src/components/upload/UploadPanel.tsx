@@ -311,7 +311,11 @@ function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
   return (
     <>
       {phase === 'queued' && <p className={MUTED}>Queued behind other imports</p>}
-      {sending && <p className={MONO}>{uploadProgress(state)}</p>}
+      {sending && (
+        <p className={MONO} data-volatile>
+          {uploadProgress(state)}
+        </p>
+      )}
       {repick && <p className={WARNING}>{RESUME_PROMPT}</p>}
       {phase === 'done' && <p className={MUTED}>Upload sent. The import carries on like any other job.</p>}
     </>

@@ -70,6 +70,7 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
   return (
     <li
       data-pending="true"
+      data-volatile
       title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'}
       className="text-zinc-500 dark:text-zinc-400"
     >
@@ -172,7 +173,9 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
         {(rows?.length ?? 0) + pending.length > 0 && (
           <ol className="font-mono text-xs whitespace-pre-wrap">
             {rows?.map((r) => (
-              <li key={r.rowid}>{lineText(r, tz)}</li>
+              <li key={r.rowid} data-volatile>
+                {lineText(r, tz)}
+              </li>
             ))}
             {pending.map(({ key, line }) => (
               <PendingLine key={key} line={line} liveOnly={checked.has(line)} tz={tz} />
