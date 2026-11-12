@@ -54,6 +54,8 @@ export class EventHub {
   /** Whether `snapshot` is the worker's: a `state` frame or an applied `/api/state` answer has arrived on this connection. */
   private synced = false;
   private connected = false;
+  /** Whether the stream has opened or failed at least once: from then on `connected` is the live truth, not a default. */
+  private reached = false;
   /** Whether the stream has opened at least once: the next open is then a reconnect. */
   private opened = false;
   private readonly subscribers = new Set<Subscriber>();
@@ -68,8 +70,8 @@ export class EventHub {
   }
 
   /** The stream's flag and, once the worker's state has arrived on it, the live snapshot. */
-  peek(): { connected: boolean; snapshot: StateSnapshot | undefined } {
-    return { connected: this.connected, snapshot: this.synced ? this.snapshot : undefined };
+  peek(): { connected: boolean; reached: boolean; snapshot: StateSnapshot | undefined } {
+    return { connected: this.connected, reached: this.reached, snapshot: this.synced ? this.snapshot : undefined };
   }
 
   /** Stable, so `useSyncExternalStore` can take it. Returns the unsubscribe. */
@@ -90,6 +92,7 @@ export class EventHub {
 
   private setConnected(connected: boolean): void {
     this.connected = connected;
+    this.reached = true;
     if (!connected) this.synced = false;
     if (connected) {
       this.emit({ type: 'open', reconnect: this.opened });

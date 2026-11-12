@@ -1,5 +1,5 @@
 // Showcase: the Dashboard and its card rows (inventory rows 22-25, 27-33, 35-42, 45, 46). The camera, drop folders and upload
-// panel have their own specs. Rows 26 (service down) and 34 (sub-second phases) are in shell.cy.ts and not produced (see the report).
+// panel have their own specs. Row 26 (service down) is shot in shell.cy.ts; row 34 (sub-second phases) is not produced (see the report).
 import { addDemo, cardRow, insert, prepare, shoot, showcaseRoot } from '../../support/showcase.ts';
 
 const SLOW_MS = 2000;

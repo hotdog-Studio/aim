@@ -677,6 +677,27 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
   });
 
+  it('reads "down" when the stream fails before it ever opened, and "ok" once it opens (W4f)', () => {
+    cy.intercept('GET', '/api/state', { statusCode: 503, body: { error: 'Import service restarting' } });
+    mountDashboard();
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok'); // the server's word, until the stream has said anything
+    streamsOpened(1).then(() => FakeEventSource.latest().fail());
+    cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+    cy.then(() => FakeEventSource.latest().open());
+    cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+  });
+
+  it('reads "down" when the stream opens and fails in the same tick (W4f)', () => {
+    cy.intercept('GET', '/api/state', { statusCode: 503, body: { error: 'Import service restarting' } });
+    mountDashboard();
+    streamsOpened(1).then(() => {
+      const es = FakeEventSource.latest();
+      es.open();
+      es.fail();
+    });
+    cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+  });
+
   it('holds one stream per tab inside the events provider, and still follows it (R322)', () => {
     function Bell(): ReactElement {
       return <output data-cy="unread">{useUnreadCount()}</output>;

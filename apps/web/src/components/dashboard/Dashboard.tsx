@@ -170,10 +170,9 @@ export function Dashboard({ initial, recent, exporters, autoImport, serviceOk, t
   const [autoSaving, setAutoSaving] = useState(false);
   const [autoError, setAutoError] = useState<string>();
   const [autoNotReloaded, setAutoNotReloaded] = useState(false);
-  // Until the stream first opens, trust the server render; from then on, the stream.
-  const [streamSeen, setStreamSeen] = useState(false);
-  if (live.connected && !streamSeen) setStreamSeen(true);
-  const serviceUp = streamSeen ? live.connected : serviceOk;
+  // Until the stream has opened or failed once, trust the server render; from then on, the stream (a stream that fails before it
+  // ever opened, or opens and fails in one render, is a service that is down).
+  const serviceUp = live.reached ? live.connected : serviceOk;
   // The worker's own `paused`, or no exporter enabled: then auto-import never starts.
   const paused = live.paused || !exporters.some((e) => e.enabled);
 

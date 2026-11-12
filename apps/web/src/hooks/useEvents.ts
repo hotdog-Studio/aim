@@ -16,6 +16,8 @@ export interface LogLine {
 
 export interface LiveState extends StateSnapshot {
   connected: boolean;
+  /** The stream has opened or failed at least once, so `connected` says how it is; before that it is only the default `false`. */
+  reached: boolean;
   lastLog: LogLine[];
   /** How many jobs have left the live set (ended) since the hook started, each counted once; with `jobId`, that job only. */
   jobsEnded: number;
@@ -54,11 +56,11 @@ function withJobLive(initial: StateSnapshot, jobId: number | undefined): StateSn
 function advance(s: LiveState, next: StateSnapshot, jobId: number | undefined): LiveState {
   const departed = departedJobs(liveJobIds(s), liveJobIds(next));
   const ended = jobId === undefined ? departed.length : departed.filter((id) => id === jobId).length;
-  return { ...next, connected: s.connected, lastLog: s.lastLog, jobsEnded: s.jobsEnded + ended };
+  return { ...next, connected: s.connected, reached: s.reached, lastLog: s.lastLog, jobsEnded: s.jobsEnded + ended };
 }
 
 // State updaters, kept at module level so the effect's handlers stay shallow.
-const withConnected = (connected: boolean): Update => (s) => ({ ...s, connected });
+const withConnected = (connected: boolean): Update => (s) => ({ ...s, connected, reached: true });
 const withSnapshot = (snap: StateSnapshot, jobId: number | undefined): Update => (s) => advance(s, snap, jobId);
 const withLog = (entry: LogLine): Update => (s) => ({ ...s, lastLog: [...s.lastLog, entry].slice(-LOG_RING) });
 const withEvent = (e: AimEvent, jobId: number | undefined): Update => (s) => advance(s, applyEvent(s, e), jobId);
@@ -83,7 +85,7 @@ function updateFor(e: AimEvent, jobId: number | undefined): Update {
  */
 export function useEvents(initial: StateSnapshot = emptyState, options: EventsOptions = {}): LiveState {
   const [jobId] = useState(options.jobId);
-  const [live, setLive] = useState<LiveState>(() => ({ ...withJobLive(initial, jobId), connected: false, lastLog: [], jobsEnded: 0 }));
+  const [live, setLive] = useState<LiveState>(() => ({ ...withJobLive(initial, jobId), connected: false, reached: false, lastLog: [], jobsEnded: 0 }));
   const shared = useEventHub();
   // Under a provider the tab's hub is read and none is made; a bare hook (a component spec) makes its own, once.
   const [hub] = useState(() => shared ?? new EventHub());
@@ -104,8 +106,8 @@ export function useEvents(initial: StateSnapshot = emptyState, options: EventsOp
 
   useEffect(() => {
     // Where the stream already is: connected, and the worker's state if it has it.
-    const { connected, snapshot } = hub.peek();
-    if (connected) setLive(withConnected(true));
+    const { connected, reached, snapshot } = hub.peek();
+    if (reached) setLive(withConnected(connected));
     if (snapshot) setLive(withSnapshot(snapshot, jobId));
     return hub.subscribe(
       (signal) => {
