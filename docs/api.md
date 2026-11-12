@@ -25,7 +25,10 @@ Every operation but four needs a session. There are two things to send:
 
 1. **The session cookie.** `POST /api/auth/login` answers `Set-Cookie: aim_session=...` (HttpOnly,
    SameSite=Lax, and `Secure` over HTTPS). A session lasts 12 hours, or 30 days when the login sends
-   `"remember": true`, and slides forward while it is used. The cookie value is never in a body.
+   `"remember": true`, and slides forward when a person uses it: a request slides it at most once every
+   5 minutes. A client that polls or reconnects on its own can send `X-AIM-Automatic: 1` on those
+   requests (the web app does); the request is still fully authenticated, but it does not slide the
+   session, and `GET /api/events` never does. The cookie value is never in a body.
 2. **The CSRF token, on every mutation.** The login answers `{ "csrf": "...", "username": "..." }`.
    Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
    never needs it. A missing or wrong token is 403 `CSRF token mismatch`.

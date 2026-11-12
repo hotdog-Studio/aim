@@ -22,6 +22,12 @@ export function csrfToken(): string | undefined {
   return meta?.content || undefined;
 }
 
+/**
+ * Marks a request the page sends on its own (a timer, a reconnect, a probe), not for a person's action:
+ * the server still authenticates it in full but does not slide the session for it (the owner's D60).
+ */
+export const AUTOMATIC_HEADER = 'X-AIM-Automatic';
+
 /** The caller's headers plus X-AIM-CSRF when the page carries a token. */
 function withCsrf(init: HeadersInit | undefined): Headers {
   const headers = new Headers(init);
@@ -55,9 +61,13 @@ async function answerOf<T>(res: Response): Promise<T> {
   return (await res.json()) as T;
 }
 
-export async function api<T>(path: string, init: Omit<RequestInit, 'body'> & { json?: unknown } = {}): Promise<T> {
-  const { json, headers: initHeaders, ...rest } = init;
+export async function api<T>(
+  path: string,
+  init: Omit<RequestInit, 'body'> & { json?: unknown; automatic?: boolean } = {},
+): Promise<T> {
+  const { json, automatic, headers: initHeaders, ...rest } = init;
   const headers = withCsrf(initHeaders);
+  if (automatic) headers.set(AUTOMATIC_HEADER, '1');
   const req: RequestInit = { ...rest, headers, credentials: 'same-origin' };
   if (json !== undefined) {
     headers.set('Content-Type', 'application/json');
@@ -103,10 +113,16 @@ export function errorMessages(err: unknown, scope?: string): string[] {
 /**
  * Whether the session is gone: `/api/state` answers 401. Any other answer, or no answer at all
  * (offline, the web app restarting, nothing within 5 s), is not proof of that, so it is false.
+ * `automatic` marks a probe the page sends on its own (the event hub's), which must not slide the session (D60);
+ * the default is a person's page load (the top bar's), which does.
  */
-export async function sessionExpired(): Promise<boolean> {
+export async function sessionExpired(opts: { automatic?: boolean } = {}): Promise<boolean> {
   try {
-    const res = await fetch('/api/state', { credentials: 'same-origin', signal: AbortSignal.timeout(SESSION_PROBE_MS) });
+    const res = await fetch('/api/state', {
+      credentials: 'same-origin',
+      signal: AbortSignal.timeout(SESSION_PROBE_MS),
+      ...(opts.automatic ? { headers: { [AUTOMATIC_HEADER]: '1' } } : {}),
+    });
     return res.status === 401;
   } catch {
     return false;

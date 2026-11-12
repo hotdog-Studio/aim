@@ -468,9 +468,11 @@ describe('<NotificationList>', () => {
         cy.contains('li', 'Card 1 imported').should('be.visible');
         cy.get('@list.all').should('have.length', 0);
         reconnect();
-        cy.wait('@list')
-          .its('request.url')
-          .should('match', /\/api\/notifications\?show=all&event=job\.finished&page=1&per_page=50$/);
+        cy.wait('@list').then(({ request }) => {
+          expect(request.url).to.match(/\/api\/notifications\?show=all&event=job\.finished&page=1&per_page=50$/);
+          // A reconnect's resync is the page's own, no person's: it must not slide the session (D60).
+          expect(request.headers['x-aim-automatic']).to.equal('1');
+        });
         cy.get('ul.space-y-1 > li').should('have.length', 2);
         cy.contains('li', 'Card 1 imported').should('not.exist');
         cy.get(`${row('Card 4 imported')} span.font-semibold`).should('have.class', 'text-zinc-600');

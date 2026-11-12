@@ -672,7 +672,7 @@ There is one admin account. Login uses a username and password, with a server-si
 
 - Generate a random 32-byte token. Store only its SHA-256 hash in the `sessions` table.
 - Cookie: `aim_session`, `HttpOnly`, `SameSite=Lax`, and `Secure` when the request came over HTTPS (honour `X-Forwarded-Proto`).
-- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on activity. An open live event stream does not count as activity; it ends within 15 s of its session ending (sign-out, "Log out everywhere", expiry).
+- Lifetime: 30 days with "remember me", 12 h without. Slide the expiry on a person's activity. Nothing automatic counts: not an open live event stream, not a (re)connect of it, and not a request marked `X-AIM-Automatic: 1` (the event hub's `/api/state` probes, the live log's poll, a notifications resync); such a request is authenticated in full and moves no expiry. The stream ends within 15 s of its session ending (sign-out, "Log out everywhere", expiry).
 - Logout deletes the session row. "Log out everywhere" deletes all of them.
 
 **Hardening**

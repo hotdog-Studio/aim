@@ -118,9 +118,10 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
   useEffect(() => {
     let stale = false;
     let held: JobLogEntry[] = [];
-    const read = async (url: string): Promise<void> => {
+    // The first read is the page's load; each poll after it is the timer's, and no person's (D60).
+    const read = async (url: string, automatic = false): Promise<void> => {
       const asked = new Set(streamedNow.current);
-      const fresh = await api<JobLogEntry[]>(url);
+      const fresh = await api<JobLogEntry[]>(url, { automatic });
       if (stale) return;
       held = mergeRows(held, fresh);
       setRows(held);
@@ -131,7 +132,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
       if (!stale) setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
     });
     // A failed poll is simply tried again by the next one.
-    const timer = live ? setInterval(() => void read(logUrl(jobId, held.at(-1)?.ts)).catch(() => undefined), POLL_MS) : undefined;
+    const timer = live ? setInterval(() => void read(logUrl(jobId, held.at(-1)?.ts), true).catch(() => undefined), POLL_MS) : undefined;
     return () => {
       stale = true;
       clearInterval(timer);

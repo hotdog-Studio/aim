@@ -155,6 +155,28 @@ describe('apiRaw', () => {
   });
 });
 
+describe("automatic requests (the owner's D60)", () => {
+  const headerOf = () => new Headers((fetchMock.mock.calls[0]![1] as RequestInit).headers).get('x-aim-automatic');
+
+  it('api() sends the automatic marker only when asked', async () => {
+    stubFetch(reply(200, {}));
+    await api('/api/x');
+    expect(headerOf()).toBeNull();
+    stubFetch(reply(200, {}));
+    await api('/api/x', { automatic: true });
+    expect(headerOf()).toBe('1');
+  });
+
+  it('sessionExpired marks its probe automatic only when asked, so the top bar page-load probe slides', async () => {
+    stubFetch(reply(200, {}));
+    await sessionExpired();
+    expect(headerOf()).toBeNull();
+    stubFetch(reply(401, {}));
+    expect(await sessionExpired({ automatic: true })).toBe(true);
+    expect(headerOf()).toBe('1');
+  });
+});
+
 describe('sessionExpired', () => {
   it('is true when /api/state answers 401', async () => {
     stubFetch(reply(401, { error: 'Not signed in' }));

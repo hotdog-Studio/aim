@@ -1,5 +1,5 @@
 import type { AimEvent, StateSnapshot } from '@aim/core/events';
-import { sessionExpired } from '../lib/api.ts';
+import { AUTOMATIC_HEADER, sessionExpired } from '../lib/api.ts';
 import { applyEvent, emptyState, parseFrame } from './applyEvent.ts';
 
 const BACKOFF_START_MS = 1000;
@@ -28,10 +28,13 @@ interface Subscriber extends SubscribeOptions {
 /** Where the hub sends the tab when the session is gone; an object so a spec can observe the navigation without leaving the page. */
 export const navigation = { toLogin: (): void => window.location.assign('/login') };
 
-/** `GET /api/state`; undefined when it fails or answers non-2xx. */
+/**
+ * `GET /api/state`; undefined when it fails or answers non-2xx. Marked automatic: the hub asks on every
+ * open, and no person is behind it, so it must not slide the session (the owner's D60).
+ */
 async function fetchSnapshot(): Promise<StateSnapshot | undefined> {
   try {
-    const r = await fetch('/api/state', { credentials: 'same-origin' });
+    const r = await fetch('/api/state', { credentials: 'same-origin', headers: { [AUTOMATIC_HEADER]: '1' } });
     return r.ok ? ((await r.json()) as StateSnapshot) : undefined;
   } catch {
     return undefined;
@@ -173,7 +176,7 @@ export class EventHub {
       es?.close();
       this.setConnected(false);
       // An EventSource cannot see the status code, so ask whether the session is what failed.
-      sessionExpired()
+      sessionExpired({ automatic: true })
         .then((expired) => {
           if (cancelled) return;
           if (expired) this.sessionGone();

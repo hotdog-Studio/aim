@@ -2,12 +2,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { migrateDb, sessions, settings, users } from '@aim/core/db';
+import { jobs, migrateDb, sessions, settings, users } from '@aim/core/db';
 import type { PluginDescription } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { startStubWorker } from '../../../test/stub-worker.ts';
 import type { StubRoutes, StubWorker } from '../../../test/stub-worker.ts';
-import { CSRF_HEADER, SESSION_COOKIE, SESSION_SHORT_MS, createSession } from '../../server/auth.ts';
+import { AUTOMATIC_HEADER, CSRF_HEADER, SESSION_COOKIE, SESSION_SHORT_MS, createSession } from '../../server/auth.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 import type { RouteHandler } from '../../server/http.ts';
 import { resetWorkerClientForTests, workerToken } from '../../server/worker-client.ts';
@@ -16,6 +16,7 @@ import * as unmountRoute from './devices/[id]/unmount/route.ts';
 import * as exportersTest from './exporters/test/route.ts';
 import * as fsDirs from './fs/dirs/route.ts';
 import * as cancelRoute from './jobs/[id]/cancel/route.ts';
+import * as jobLog from './jobs/[id]/log/route.ts';
 import * as retryRoute from './jobs/[id]/retry/route.ts';
 import * as layoutPreview from './layout/preview/route.ts';
 import * as notificationsRead from './notifications/read/route.ts';
@@ -54,11 +55,13 @@ interface CallOpts {
   csrf?: boolean | string;
   /** false sends no session cookie. */
   session?: boolean;
+  /** Extra request headers. */
+  headers?: Record<string, string>;
 }
 
 function call(route: RouteHandler, method: string, url: string, o: CallOpts = {}): Promise<Response> {
   // The Origin a same-origin browser POST carries: AIM_AUTH=off refuses a mutation without it (D9).
-  const headers: Record<string, string> = { origin: 'http://localhost' };
+  const headers: Record<string, string> = { origin: 'http://localhost', ...o.headers };
   if (o.session !== false) headers.cookie = cookie;
   if (o.csrf !== false) headers[CSRF_HEADER] = typeof o.csrf === 'string' ? o.csrf : csrf;
   const init: RequestInit = { method, headers };
@@ -223,6 +226,52 @@ describe('command routes', () => {
     const res = await call(state.GET, 'GET', '/api/state', { session: false });
     expect(res.status).toBe(401);
     expect(s.calls).toEqual([]);
+  });
+
+  // The owner's D60: only a person's actions slide the session. The event hub's /api/state probes (on open
+  // and on error) and the live log's poll say they are automatic; a plain load of the same route still slides.
+  describe('the automatic marker (D60)', () => {
+    /** A session last slid 20 minutes ago (past the 5-minute interval): the expiry a plain request would move. */
+    function dueSession(): string {
+      const due = new Date(Date.now() + SESSION_SHORT_MS - 20 * 60_000).toISOString();
+      getDb().update(sessions).set({ expires_at: due }).run();
+      return due;
+    }
+    const expiry = () => getDb().select().from(sessions).get()!.expires_at;
+    const MARKED = { [AUTOMATIC_HEADER]: '1' };
+
+    it('GET /api/state with the marker leaves expires_at alone and sets no cookie', async () => {
+      await startStub({ 'GET /state': () => ({ status: 200, body: {} }) });
+      const due = dueSession();
+      const res = await call(state.GET, 'GET', '/api/state', { headers: MARKED });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('set-cookie')).toBeNull();
+      expect(expiry()).toBe(due);
+    });
+
+    it('a plain GET /api/state still slides the session and sends the refresh cookie', async () => {
+      await startStub({ 'GET /state': () => ({ status: 200, body: {} }) });
+      const due = dueSession();
+      const res = await call(state.GET, 'GET', '/api/state');
+      expect(res.status).toBe(200);
+      expect(Date.parse(expiry())).toBeGreaterThan(Date.parse(due));
+      expect(res.headers.get('set-cookie')).toContain(`${SESSION_COOKIE}=`);
+    });
+
+    it('the marker does not stand in for a session: GET /api/state is still 401 and never reaches the worker', async () => {
+      const s = await startStub({ 'GET /state': () => ({ status: 200, body: {} }) });
+      const res = await call(state.GET, 'GET', '/api/state', { session: false, headers: MARKED });
+      expect(res.status).toBe(401);
+      expect(s.calls).toEqual([]);
+    });
+
+    it("the live log's poll, marked, does not slide the session either", async () => {
+      getDb().insert(jobs).values({ id: 7, volume_id: 'v1', status: 'running', started_at: '2026-10-01T10:00:00Z' }).run();
+      const due = dueSession();
+      const res = await call(jobLog.GET, 'GET', '/api/jobs/7/log', { params: { id: '7' }, headers: MARKED });
+      expect(res.status).toBe(200);
+      expect(expiry()).toBe(due);
+    });
   });
 
   it('forwards the validated import body and relays 202 { job_id }', async () => {

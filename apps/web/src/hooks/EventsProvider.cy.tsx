@@ -325,14 +325,15 @@ describe('EventsProvider', () => {
     const delays = fakeBackoff();
     mountWith(0, <Consumer key="a" name="a" />, <Consumer key="b" name="b" />);
     open();
-    cy.wait('@state');
+    // Neither the open's fetch nor the error's session probe has a person behind it: both are marked automatic (D60).
+    cy.wait('@state').its('request.headers').should('have.property', 'x-aim-automatic', '1');
     cy.get('@state.all').should('have.length', 1);
     cy.then(() => FakeEventSource.latest().fail());
     cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
     cy.get('[data-cy=b-connected]').should('have.text', 'disconnected');
     // The error's session probe is the second request; its answer is what arms the one backoff timer, and a tick
     // before that would move a clock with nothing on it.
-    cy.wait('@state');
+    cy.wait('@state').its('request.headers').should('have.property', 'x-aim-automatic', '1');
     backoffsArmed(delays, 1);
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());

@@ -121,7 +121,8 @@ describe('<TopBar>', () => {
 
   it('touches the session with one /api/state call on mount', () => {
     cy.mount(<TopBar username="admin" active="dashboard" />);
-    cy.wait('@state');
+    // A page load is a person's action: this probe slides the session, so it carries no automatic marker (D60).
+    cy.wait('@state').its('request.headers').should('not.have.property', 'x-aim-automatic');
     cy.get('@state.all').should('have.length', 1);
   });
 

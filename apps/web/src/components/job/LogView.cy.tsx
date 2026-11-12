@@ -165,7 +165,8 @@ describe('<LogView>', () => {
       cy.intercept(LOG, (req) => req.reply(req.query.after ? [suspicious, copied] : [scanning, suspicious])).as('log');
       cy.clock(Date.now(), ['setInterval', 'clearInterval']);
       cy.mount(log(stubRouter(), true));
-      cy.wait('@log');
+      // The page's first read is a person's load and slides the session; each poll is the timer's and does not (D60).
+      cy.wait('@log').its('request.headers').should('not.have.property', 'x-aim-automatic');
       cy.get('li').should('have.length', 2);
       streamsOpened(1).then(() => {
         const es = FakeEventSource.latest();
@@ -178,7 +179,10 @@ describe('<LogView>', () => {
 
       cy.tick(5000);
       // The cursor is the last stored line's ts; the poll's copy of that line is not shown twice.
-      cy.wait('@log').its('request.url').should('include', `after=${encodeURIComponent(suspicious.ts)}`);
+      cy.wait('@log').then(({ request }) => {
+        expect(request.url).to.include(`after=${encodeURIComponent(suspicious.ts)}`);
+        expect(request.headers['x-aim-automatic']).to.equal('1');
+      });
       cy.contains('li', 'Copied DSC04512.ARW').should('not.have.attr', 'data-pending');
       cy.get('li').then((items) => {
         expect([...items].map((li) => li.textContent)).to.deep.equal([

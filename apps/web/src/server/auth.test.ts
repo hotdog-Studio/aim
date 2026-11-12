@@ -7,6 +7,7 @@ import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import { eq } from 'drizzle-orm';
 import {
+  AUTOMATIC_HEADER,
   CSRF_HEADER,
   PasswordSchema,
   SESSION_COOKIE,
@@ -331,6 +332,80 @@ describe('sliding cookie refresh', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('automatic requests do not slide the session (the owner\'s D60)', () => {
+  const MARKED = { headers: { [AUTOMATIC_HEADER]: '1' } };
+
+  it('requireSession with slide:false leaves expires_at and sets no refresh cookie', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(at(10 * MIN)); // past the 5-minute slide interval
+      const info = requireSession(withCookie(s.token), { slide: false });
+      expect(info.slid).toBe(false);
+      expect(info.refreshCookie).toBeUndefined();
+      expect(info.user.id).toBe(uid);
+      expect(db.select().from(sessions).get()!.expires_at).toBe(s.expiresAt);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a request that carries the automatic marker leaves expires_at, for a short and a remembered session', async () => {
+    const uid = addUser();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const remember of [false, true]) {
+        db.delete(sessions).run();
+        const s = await createSession(db, uid, { remember, now: T0 });
+        vi.setSystemTime(at(10 * MIN));
+        const info = requireSession(withCookie(s.token, MARKED));
+        expect(info.slid, String(remember)).toBe(false);
+        expect(info.refreshCookie).toBeUndefined();
+        expect(db.select().from(sessions).get()!.expires_at).toBe(s.expiresAt);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a plain request past the interval still slides, and a marker with another value does not count', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(at(10 * MIN));
+      expect(requireSession(withCookie(s.token, { headers: { [AUTOMATIC_HEADER]: '0' } })).slid).toBe(true);
+      vi.setSystemTime(at(20 * MIN));
+      expect(requireSession(withCookie(s.token)).slid).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the marker weakens nothing: no cookie, a bad token and an expired session are refused as before', async () => {
+    const uid = addUser();
+    const s = await createSession(db, uid, { remember: false, now: T0 });
+    expect(refusalOf(() => requireSession(new Request('http://localhost/api/x', MARKED)))).toMatchObject({ status: 401 });
+    expect(refusalOf(() => requireSession(withCookie('bad', MARKED)))).toMatchObject({ status: 401 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(at(SESSION_SHORT_MS + MIN));
+      expect(refusalOf(() => requireSession(withCookie(s.token, MARKED)))).toMatchObject({ status: 401 });
+      expect(db.select().from(sessions).all()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the marker does not skip the login-off Host check', async () => {
+    vi.stubEnv('AIM_AUTH', 'off');
+    vi.stubEnv('AIM_PUBLIC_URL', 'https://aim.example');
+    const err = refusalOf(() => requireSession(new Request('http://evil.example/api/x', MARKED)));
+    expect(err).toMatchObject({ status: 403, message: 'Host not allowed' });
   });
 });
 

@@ -275,6 +275,28 @@ describe('GET /api/events', () => {
       await next;
     });
 
+    // The owner's D60: only a person's actions slide the session. D55's watchdog makes reconnects routine,
+    // so a connect must not push expires_at out, or an idle tab would never expire (final review CW-1).
+    it.each([false, true])('a connect does not slide the session (remember: %s)', async (remember) => {
+      await startStub(['{"a":1}']);
+      manualTicker();
+      getDb().delete(sessions).run();
+      // Last slid 20 minutes ago: past the 5-minute slide interval, so a plain request would slide it.
+      const old = await createSession(getDb(), userId, { remember, now: new Date(Date.now() - 20 * 60_000) });
+      const res = await get(undefined, `${SESSION_COOKIE}=${old.token}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('set-cookie')).toBeNull();
+      expect(getDb().select().from(sessions).get()!.expires_at).toBe(old.expiresAt);
+      await res.body!.cancel();
+    });
+
+    it('a connect with no valid session is still refused', async () => {
+      const s = await startStub(['{"a":1}']);
+      const res = await get(undefined, `${SESSION_COOKIE}=not-a-token`);
+      expect(res.status).toBe(401);
+      expect(s.calls).toEqual([]);
+    });
+
     it('stops checking when the client goes away', async () => {
       const s = await startStub(['{"a":1}']);
       const ticker = manualTicker();

@@ -33,6 +33,13 @@ export function hashToken(token: string): string {
 
 export const SESSION_COOKIE = 'aim_session';
 export const CSRF_HEADER = 'x-aim-csrf';
+/**
+ * Sent as `1` by the web app's own timers and reconnects (the event hub's `/api/state` probes, the live
+ * log's poll): such a request is fully authenticated but does not slide the session (the owner's D60), so
+ * an open tab nobody touches expires as usual. Only a person's actions slide it. The header can only
+ * lower what a request does to the session, so a client that sends it gains nothing.
+ */
+export const AUTOMATIC_HEADER = 'x-aim-automatic';
 export const SESSION_SHORT_MS = 12 * 3_600_000;
 export const SESSION_LONG_MS = 30 * 86_400_000;
 const SLIDE_AFTER_MS = 5 * 60_000;
@@ -154,10 +161,10 @@ function cookieValue(header: string | null, name: string): string | undefined {
   return undefined;
 }
 
-export function getSession(req: Request, now?: Date): SessionInfo | null {
+export function getSession(req: Request, now?: Date, opts: { slide?: boolean } = {}): SessionInfo | null {
   const token = cookieValue(req.headers.get('cookie'), SESSION_COOKIE);
   if (!token) return null;
-  const info = getSessionByToken(token, now);
+  const info = getSessionByToken(token, now, opts);
   if (info?.slid) info.refreshCookie = sessionCookie(token, info.expiresAt, isSecureRequest(req));
   return info;
 }
@@ -193,16 +200,19 @@ function requireLoginOffOrigin(req: Request): void {
 
 /**
  * The session of a request. It throws an HttpError: 401 without a valid session, or the login-off Host/Origin refusal (403).
+ * It slides the session's expiry (and the response then carries the refreshed cookie) unless `opts.slide` is false or the
+ * request carries AUTOMATIC_HEADER: a stream connect and the web app's own timers must not (the owner's D60).
  * The lookup is synchronous (SQLite), so this is no promise: a route calls it plainly inside its async handler, where a throw is
  * a rejection `handle` turns into the answer.
  */
-export function requireSession(req: Request): SessionInfo {
+export function requireSession(req: Request, opts: { slide?: boolean } = {}): SessionInfo {
   let session: SessionInfo | null;
   if (authDisabled()) {
     requireLoginOffOrigin(req);
     session = anonymousSession();
   } else {
-    session = getSession(req);
+    const slide = opts.slide !== false && req.headers.get(AUTOMATIC_HEADER) !== '1';
+    session = getSession(req, undefined, { slide });
   }
   if (!session) throw new HttpError(401, 'Unauthorized');
   resolved.set(req, session);

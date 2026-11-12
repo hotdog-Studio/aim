@@ -46,9 +46,12 @@ Set `TZ` to an IANA zone name such as `Europe/London`. When it is unset, AIM use
   working while it lasts.
 - A client's failures are forgotten 15 minutes after its last one. Idle clients are dropped from
   memory, at most once every 15 minutes, when the next login fails.
-- A session lasts 12 hours, or 30 days with "Remember me". The UI's requests extend it, at most
-  once every 5 minutes. An open live update stream does not extend it (connecting or reconnecting is a request like any other): a tab
-  left open and idle expires like any other session.
+- A session lasts 12 hours, or 30 days with "Remember me". What a person does extends it, at most
+  once every 5 minutes: loading a page, clicking, saving. Nothing a page does on its own extends it:
+  the live update stream (connecting and reconnecting included), the checks the page makes when that
+  stream drops or opens, a running job's log polling and the notifications list catching up after a
+  reconnect all prove the session without moving its end. A tab left open and idle therefore
+  expires after the 12 hours or 30 days, however often its stream reconnects.
 - Each login, and the first-run setup, deletes every expired session of every user.
 - When a session has ended, every app page, Settings and Cards included, returns to the login page:
   the page's event stream finds the session gone and sends the tab there. The stream ends with its

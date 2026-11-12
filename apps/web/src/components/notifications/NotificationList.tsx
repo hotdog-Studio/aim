@@ -55,7 +55,7 @@ export function NotificationList({
   useStreamReconnect(() => {
     // The ids held now: an entry the list gains before the answer comes is a live one, and stays.
     const askedWith = new Set(items.map((n) => n.id));
-    api<{ items: NotificationView[] }>(notificationsApiHref(query))
+    api<{ items: NotificationView[] }>(notificationsApiHref(query), { automatic: true })
       .then((page) => setItems((current) => resynced(current, page.items, query, askedWith)))
       .catch(() => undefined);
   });
