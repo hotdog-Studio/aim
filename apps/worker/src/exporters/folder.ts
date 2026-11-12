@@ -1020,10 +1020,12 @@ class FolderExport {
     // Owner D57: whatever the collision rule, the transform's sidecar replaces the card sidecar THIS import just placed at the name, and nothing that was
     // there before the import. A first copy places exclusively, so the replace is allowed only for a name that still holds exactly the bytes this
     // instance placed (its recorded hash): the card's copy found it free, the job's claims keep every other import in this process off it, and a file
-    // that is there now was put there since, so it stays. A name that does not exist (a case-sensitive destination, `DSC.XMP` against `DSC.xmp`) is a
-    // plain exclusive create.
+    // that is there now was put there since, so it stays. The card sidecar must be the file at THIS path: names are matched without case for the order
+    // and the claims, but on a case-sensitive destination `DSC.XMP` and `DSC.xmp` are two files, and a `DSC.xmp` that is there is not the one this import
+    // wrote (it may be an older file with the same bytes). So the card's location must be `to` exactly, or (a case-insensitive destination) the very same
+    // file by inode; a file system that reports no inode gets the plain exclusive create. Any other name is a plain exclusive create: free, or refused as taken.
     let place = at.place;
-    if (own !== undefined && place !== 'replace' && (await statOrUndefined(to)) !== undefined) {
+    if (own !== undefined && place !== 'replace' && (await statOrUndefined(to)) !== undefined && (own[1].location === to || (await sharesInode(own[1].location, to)))) {
       const [relpath, placedCard] = own;
       const holdsCard = placedCard.xxh128 !== undefined && (await hashFile(to).then((h) => h.xxh128 === placedCard.xxh128, () => false));
       if (!holdsCard) {

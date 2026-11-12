@@ -37,6 +37,16 @@ const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12
 const ARW = 'DCIM/100MSDCF/DSC04512.ARW';
 const posix = process.platform !== 'win32';
 const referenceTool = await commandExists('ascmhl-debug');
+/** Whether the file system under the temp dir tells `a` from `A` (not macOS's default, not Windows, usually Linux): probed, not assumed from the platform. */
+const caseSensitive = await (async () => {
+  const probe = await mkdtemp(path.join(tmpdir(), 'aim-case-'));
+  try {
+    await writeFile(path.join(probe, 'a'), '');
+    return !existsSync(path.join(probe, 'A'));
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+})();
 
 let dir: string;
 let card: string;
@@ -681,9 +691,9 @@ describe('export', () => {
        * exclusively. `beforeExport` runs after the sources are made, for a test that puts a file at the destination first.
        */
       async function exportCardAndTransformSidecar(
-        { collision = 'overwrite', older = true, beforeExport }: { collision?: CollisionRule; older?: boolean; beforeExport?: () => Promise<void> } = {},
+        { collision = 'overwrite', older = true, beforeExport, cardSidecar = 'DCIM/100MSDCF/DSC04512.xmp' }: { collision?: CollisionRule; older?: boolean; beforeExport?: () => Promise<void>; cardSidecar?: string } = {},
       ): Promise<{ result: FileResult | undefined; logs: string[]; leftovers: string[] }> {
-        const XMP_NAME = 'DCIM/100MSDCF/DSC04512.xmp';
+        const XMP_NAME = cardSidecar;
         await cardFile(XMP_NAME, '<camera/>');
         const made = path.join(dir, 'work', 'DSC04512.xmp');
         await mkdir(path.dirname(made), { recursive: true });
@@ -828,20 +838,37 @@ describe('export', () => {
       });
 
       // On a case-sensitive file system `DSC04512.XMP` and `DSC04512.xmp` are two files. The exporter's claims fold case (`foldCase`), so the two count as
-      // one name: the transform's sidecar is written, and the card's is not listed although its own file is intact. That is the safe side: the card
-      // sidecar and its clip stay on the card.
+      // one name for the card-then-transform order and for the post-pass, but a transform's write only ever replaces the card sidecar at its OWN exact
+      // path (Owner D57): a different-cased file is another file. The destination's case-sensitivity is probed (`caseSensitive`), not read from the platform.
       it('treats a card sidecar and a transform’s sidecar whose names differ only in case as one name: both files kept on a case-sensitive destination, one on a case-insensitive one, the card’s not listed', async () => {
-        const upper = 'DCIM/100MSDCF/DSC04512.XMP';
-        await cardFile(upper, '<camera/>');
-        const made = path.join(dir, 'work', 'DSC04512.xmp');
-        await mkdir(path.dirname(made), { recursive: true });
-        await writeFile(made, '<stamp/>');
-        const [result] = await runExport({ sidecars: true, collision: 'suffix' }, [await cardFile(ARW, 'raw', { sidecars: [upper], derivedSidecars: [made] })]);
+        const { result } = await exportCardAndTransformSidecar({ collision: 'suffix', older: false, cardSidecar: 'DCIM/100MSDCF/DSC04512.XMP' });
         expect(result?.status).toBe('done');
         expect(result?.sidecars ?? []).toEqual([]);
         expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
         // The card's bytes: their own file on a case-sensitive destination, the one file (overwritten) on a case-insensitive one.
-        expect(existsSync(dated('DSC04512.XMP')) && (await text(dated('DSC04512.XMP'))) === '<camera/>').toBe(posix);
+        expect(existsSync(dated('DSC04512.XMP')) && (await text(dated('DSC04512.XMP'))) === '<camera/>').toBe(caseSensitive);
+      });
+
+      // The card's `.XMP` and a `.xmp` that was at the destination before the import and holds the very same bytes: on a case-sensitive destination they are two
+      // files, and the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file (D57).
+      it.skipIf(!caseSensitive)('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57)', async () => {
+        const { result, logs, leftovers } = await exportCardAndTransformSidecar({
+          collision: 'suffix',
+          older: false,
+          cardSidecar: 'DCIM/100MSDCF/DSC04512.XMP',
+          beforeExport: async () => {
+            await mkdir(dated(), { recursive: true });
+            await writeFile(dated('DSC04512.xmp'), '<camera/>');
+          },
+        });
+        expect(result?.status).toBe('done');
+        // The older file is untouched and the transform's sidecar is refused (the name is taken)...
+        expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
+        expect(logs.filter((l) => l.startsWith('warn') && l.includes('made by a transform not copied'))).toHaveLength(1);
+        // ...and the card's own file is at its own name with its own bytes, so it is listed: nothing overwrote it.
+        expect(await text(dated('DSC04512.XMP'))).toBe('<camera/>');
+        expect(result?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.XMP']);
+        expect(leftovers).toEqual([]);
       });
 
       it('keeps a card sidecar one file placed when a later file’s transform sidecar takes its name under collision overwrite: the card’s bytes stay at the name (R787)', async () => {

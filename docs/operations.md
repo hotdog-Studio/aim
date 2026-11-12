@@ -3082,8 +3082,9 @@ the check records.
   the name before the import, or one that changed it since, is never replaced by it (the collision rule's own replacing of an older copy of the clip
   and its sidecars is a separate thing). A transform's sidecar that cannot be written leaves the card's, and then the card's counts. If an earlier
   file's card sidecar placed the name, the transform's is left out and the card's counts; if an earlier file's transform
-  sidecar did, the card's is written over it and is not counted. Names that differ only in case are one name for this (the card's is not counted
-  either way), though a case-sensitive destination keeps two files. On rclone the first to claim the name keeps it; the other waits for the
+  sidecar did, the card's is written over it (a clip that replaces an older copy) or refused (a clip new at its name) and is not counted either way.
+  Names that differ only in case count as one name for the order and for what is counted (the card's is not counted), but a case-sensitive destination keeps two
+  files, and the transform's sidecar then never replaces a file of its own case that was there before the import. On rclone the first to claim the name keeps it; the other waits for the
   outcome and is left out if the first was copied, or takes the name if the first failed. A later Folder
   instance of the same job that replaces files never overwrites a sidecar an earlier instance placed: an optional sidecar of the
   same name is left out, an essential one takes the next free `_n`. At a Folder or Media server
