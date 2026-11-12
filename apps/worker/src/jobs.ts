@@ -3,6 +3,7 @@ import { jobs, volumes } from '@aim/core/db';
 import type { Db, JobRow } from '@aim/core/db';
 import type { JobStatus, JobView } from '@aim/core/events';
 import type { NotifyEvent, NotifyEventName } from '@aim/core/notifications';
+import { promised } from '@aim/core/util';
 import type { Bus, LogLevel } from './bus.ts';
 import { jobLogger } from './context.ts';
 import { ConflictError, NotFoundError, messageOf } from './errors.ts';
@@ -133,11 +134,12 @@ export class JobQueue {
    * Inserts the queued row and resolves with its id. The pick is scheduled for later, so the
    * caller always has the id before `run` starts.
    */
-  async enqueue(
-    volumeId: string,
-    trigger: 'auto' | 'manual',
-    opts: { exporters?: string[]; retryOf?: number } = {},
-  ): Promise<number> {
+  enqueue(volumeId: string, trigger: 'auto' | 'manual', opts: { exporters?: string[]; retryOf?: number } = {}): Promise<number> {
+    // A refusal (stopping, busy) rejects the promise, as it did when this method was `async`; it does not throw at the call.
+    return promised(() => this.enqueueNow(volumeId, trigger, opts));
+  }
+
+  private enqueueNow(volumeId: string, trigger: 'auto' | 'manual', opts: { exporters?: string[]; retryOf?: number }): number {
     if (this.stopped) throw new ConflictError('Worker is stopping');
     if (this.isBusy(volumeId)) throw new ConflictError(JOB_BUSY_MESSAGE);
     const row = this.deps.db

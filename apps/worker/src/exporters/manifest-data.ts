@@ -64,7 +64,7 @@ function compareCodeUnits(a: string, b: string): number {
  * same key, however the files are ordered, so a receiver can answer a repeat with 208 or 409.
  */
 export function idempotencyKey(jobId: number, files: ReadonlyArray<Pick<MediaFile, 'relpath' | 'variant'>>): string {
-  const names = files.map(nameOf).sort(compareCodeUnits);
+  const names = files.map((file) => nameOf(file)).sort(compareCodeUnits);
   return createHash('sha256').update(`${jobId}\n${names.join('\n')}`).digest('hex');
 }
 
@@ -90,7 +90,7 @@ function entryOf(file: MediaFile, earlier: readonly EarlierResult[]): ManifestFi
     ...(file.variant === undefined ? {} : { variant: file.variant }),
     ...(file.derivedFrom === undefined ? {} : { derived_from: file.derivedFrom }),
     hashes,
-    locations: earlier.map(locationOf),
+    locations: earlier.map((result) => locationOf(result)),
   };
 }
 

@@ -65,10 +65,10 @@ export class SysError extends Error {
 }
 
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */
-async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   const { signal } = opts;
   const aborted = (stderr: string): SysError => new SysError(cmd, args, null, stderr, `${cmd} ${args.join(' ')} aborted`, 'aborted');
-  if (signal?.aborted) throw aborted('');
+  if (signal?.aborted) return Promise.reject(aborted(''));
   return new Promise((resolve, reject) => {
     let cancelled = false;
     let killer: TreeKiller | undefined;
@@ -126,7 +126,7 @@ async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Prom
 let runner: Runner | null = null;
 
 export async function run(cmd: string, args: string[], opts?: RunOptions): Promise<RunResult> {
-  return runner ? runner(cmd, args, opts) : realRun(cmd, args, opts);
+  return await (runner ? runner(cmd, args, opts) : realRun(cmd, args, opts));
 }
 
 export type Runner = typeof run;
@@ -401,7 +401,7 @@ let streamRunner: StreamRunner | null = null;
 
 /** Like `run`, but spawn-based and streaming: see `StreamOptions`. */
 export async function stream(cmd: string, args: string[], opts?: StreamOptions): Promise<StreamResult> {
-  return streamRunner ? streamRunner(cmd, args, opts) : realStream(cmd, args, opts);
+  return await (streamRunner ? streamRunner(cmd, args, opts) : realStream(cmd, args, opts));
 }
 
 export type StreamRunner = typeof stream;

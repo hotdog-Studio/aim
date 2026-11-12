@@ -374,7 +374,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    * top of the drop folder only; a card is its folder, all the way down.
    */
   async groupSidecars(info: DeviceInfo, clips: readonly string[]): Promise<AfterImportEntry[]> {
-    return sidecarsOfClips(this.cardFolder(info), info.id !== DROP_ROOT_VOLUME_ID, clips);
+    return await sidecarsOfClips(this.cardFolder(info), info.id !== DROP_ROOT_VOLUME_ID, clips);
   }
 
   /** The path of the card's file `relpath` in the drop folder (`AfterImportHook.fileOf`, D52: the step copies an owed sidecar from it). */
@@ -458,7 +458,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   /** The filter of a continuous card's session, which also records the files ready now as offered to a job. */
   private readyOnly(id: string): (file: SourceFile) => boolean {
     const ready = this.walked.get(id)?.receiving?.ready;
-    this.offered.set(id, new Set([...(ready?.values() ?? [])].map(offeredKey)));
+    this.offered.set(id, new Set([...(ready?.values() ?? [])].map((file) => offeredKey(file))));
     return (file) => {
       const held = this.walked.get(id)?.receiving?.ready.get(file.relpath);
       return held !== undefined && stampOf(held) === stampOf(file);
@@ -637,7 +637,7 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     if (!sameList(unreadable, before)) {
       this.deps.log(
         unreadable.length > 0
-          ? `drop: ${card.folder}: unreadable, counted as empty: ${named(found.map(unreadableText))}`
+          ? `drop: ${card.folder}: unreadable, counted as empty: ${named(found.map((unreadable) => unreadableText(unreadable)))}`
           : `drop: ${card.folder}: every entry is readable again`,
       );
     }

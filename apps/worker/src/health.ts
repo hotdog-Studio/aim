@@ -260,7 +260,7 @@ export class HealthMonitor {
     const { type, config } = parseConfig(this.deps.registry, instance);
     const exporter = type.create(instance.id, config);
     if (exporter.test === undefined) throw new Error('This exporter has no connection test');
-    return bounded(exporter.test.bind(exporter), TEST_TIMEOUT_MS);
+    return await bounded(exporter.test.bind(exporter), TEST_TIMEOUT_MS);
   }
 
   /**

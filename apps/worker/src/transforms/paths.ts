@@ -117,5 +117,5 @@ function stemParts(stem: string, ext: string): { folder: string[]; name: string 
 export function derivedPath(ctx: Pick<ExportContext, 'workDir'>, typeId: string, instanceId: string, file: Pick<MediaFile, 'relpath' | 'variant'>, ext: string): string {
   const { folders, stem, ext: sourceExt } = splitRelpath(file.relpath);
   const { folder, name } = stemParts(stem, ext);
-  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map(safeSegment), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', ...folder, name);
+  return path.join(ctx.workDir, `${typeId}-${slug(instanceId)}`, ...folders.map((segment) => safeSegment(segment)), extensionSegment(sourceExt), slug(file.variant ?? '') || 'original', ...folder, name);
 }

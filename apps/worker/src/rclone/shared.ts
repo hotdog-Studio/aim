@@ -84,7 +84,7 @@ const bwlimitOf = (e: ExporterInstance): string =>
 /** A warning naming the instances when `limited` (by order) set more than one bandwidth limit. */
 function bwlimitConflict(limited: ExporterInstance[]): string | undefined {
   const [first] = limited;
-  if (first === undefined || new Set(limited.map(bwlimitOf)).size < 2) return undefined;
+  if (first === undefined || new Set(limited.map((instance) => bwlimitOf(instance))).size < 2) return undefined;
   const set = limited.map((e) => `"${e.name}" ${bwlimitOf(e)}`).join(', ');
   return `rclone instances set different bandwidth limits (${set}); rclone keeps one for all, so "${first.name}"'s ${bwlimitOf(first)} applies`;
 }

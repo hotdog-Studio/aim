@@ -334,7 +334,7 @@ function attachSidecar(source: MediaFile, sidecar: string): void {
   if (source.sidecars !== undefined) {
     const named = (relpath: string): boolean => path.posix.basename(relpath).toLowerCase() === name;
     // The card's file stays in the drop folder (it is not copied), so the exporters are told it was taken out: a linked clip must not leave it alone there (D48, D56).
-    const replaced = source.sidecars.filter(named);
+    const replaced = source.sidecars.filter((relpath) => named(relpath));
     if (replaced.length > 0) source.replacedSidecars = [...(source.replacedSidecars ?? []), ...replaced];
     source.sidecars = source.sidecars.filter((relpath) => !named(relpath));
     if (source.sidecars.length === 0) delete source.sidecars;

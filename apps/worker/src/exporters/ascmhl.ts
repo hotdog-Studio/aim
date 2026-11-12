@@ -203,7 +203,7 @@ function generationXml(entries: AscMhlEntry[], creator: AscMhlCreator, now: Date
       '    </ignore>',
       '  </processinfo>',
       '  <hashes>',
-      entries.map(hashElement).join('\n'),
+      entries.map((entry) => hashElement(entry)).join('\n'),
       '  </hashes>',
       '</hashlist>',
     ].join('\n') + '\n'

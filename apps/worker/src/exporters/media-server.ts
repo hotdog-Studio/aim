@@ -267,7 +267,7 @@ const countOf = (n: number): string => `${n} ${n === 1 ? 'library' : 'libraries'
 function writtenFolders(config: MediaServerConfig): string[] {
   const videos = config.preset === 'card_mirror' || (config.videos_root ?? '').trim() === '' ? config.root : config.videos_root!;
   const roots = config.photos ? [videos, config.root] : [videos];
-  return [...new Set(roots.map(staticFolder))];
+  return [...new Set(roots.map((root) => staticFolder(root)))];
 }
 
 /** Plex only: the Test's warning when the chosen library does not index where the job writes, or undefined. */

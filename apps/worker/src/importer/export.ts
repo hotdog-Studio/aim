@@ -417,7 +417,7 @@ function itemFor(r: FileResult, byRow: ReadonlyMap<number, Item[]>, reported: Re
   const items = byRow.get(r.file.fileRowId) ?? [];
   const isCopyOf = ({ file }: Item): boolean =>
     !reported.has(file) && file.variant === r.file.variant && file.relpath === r.file.relpath;
-  return items.find((i) => i.file === r.file) ?? items.find(isCopyOf);
+  return items.find((i) => i.file === r.file) ?? items.find((item) => isCopyOf(item));
 }
 
 /**

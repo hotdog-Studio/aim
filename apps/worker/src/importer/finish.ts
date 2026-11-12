@@ -70,7 +70,7 @@ async function recordChecksum(st: JobState, p: PendingFile & { media: NonNullabl
  * body known. Never for a file without one, which no earlier job could match.
  */
 async function recordChecksums(st: JobState): Promise<void> {
-  const files = st.pending.filter(lacksChecksum).filter((p): p is PendingFile & { media: NonNullable<PendingFile['media']> } => p.media !== undefined);
+  const files = st.pending.filter((pending) => lacksChecksum(pending)).filter((p): p is PendingFile & { media: NonNullable<PendingFile['media']> } => p.media !== undefined);
   if (files.length === 0 || st.token.cancelled) return;
   st.log('info', `Reading ${files.length} ${files.length === 1 ? 'file' : 'files'} once more for the checksum that finds a copy of it later`);
   const limit = pLimit(2);

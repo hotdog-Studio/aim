@@ -205,7 +205,7 @@ function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Ex
   // that failed only if neither has a sidecar, and a sidecar is never left beside the one clip that stayed while the others went (Note 3).
   const stays = new Set(named.filter((row) => row.status !== 'ignored' && !taken0(row)).map((row) => stemKey(row.relpath)));
   const clipStems = new Set(named.filter((row) => row.status !== 'ignored').map((row) => stemKey(row.relpath)));
-  const links = named.filter(isSidecar).map((row) => parentKeysOf(row.relpath).filter((key) => clipStems.has(key)));
+  const links = named.filter((row) => isSidecar(row)).map((row) => parentKeysOf(row.relpath).filter((key) => clipStems.has(key)));
   for (let grew = true; grew; ) {
     grew = false;
     for (const stems of links) {
@@ -219,7 +219,7 @@ function selectRows(rows: readonly AfterImportRow[], proven: boolean, policy: Ex
   }
   const linked = new Set(links.flat());
   const taken = (row: AfterImportRow): boolean => taken0(row) && !(linked.has(stemKey(row.relpath ?? '')) && stays.has(stemKey(row.relpath ?? '')));
-  const landedRows = named.filter(taken);
+  const landedRows = named.filter((row) => taken(row));
   const takenClips = new Set(landedRows.map((row) => stemKey(row.relpath)));
   const staying = stays;
   const movesAlong = (row: AfterImportRow): boolean => proven && policy === 'move' && row.owed === false;
@@ -255,7 +255,7 @@ export function keptRows(rows: readonly AfterImportRow[], policy: Exclude<AfterI
  * that cannot be read gives none. `recursive` false lists the folder's top level only (the root card).
  */
 export async function sidecarsOfClips(folder: string, recursive: boolean, clips: readonly string[]): Promise<AfterImportEntry[]> {
-  const stems = new Set(clips.map(stemKey));
+  const stems = new Set(clips.map((relpath) => stemKey(relpath)));
   if (stems.size === 0) return [];
   let entries;
   try {

@@ -168,7 +168,7 @@ export class SettingsStore {
     for (const line of replaced) this.log('settings: ' + line);
     // The extensions migration is in `replaced` but not in `repairs`: it loses nothing and is written back below. One instance can fail
     // the schema in several ways with the same words; the owner reads each line once.
-    this.repaired = [...new Set(repairs.map(describeRepair))];
+    this.repaired = [...new Set(repairs.map((repair) => describeRepair(repair)))];
     this.dropped = [...new Set(repairs.flatMap((r) => destinationLost(r) ?? []))];
     if (migrated !== undefined) this.writeBack(text, migrated);
     return parsed;

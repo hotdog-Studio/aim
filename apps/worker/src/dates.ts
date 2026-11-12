@@ -225,7 +225,7 @@ export async function readDates(
 ): Promise<FileDates[]> {
   const limit = pLimit(opts.concurrency ?? 4);
   const read = opts.read ?? defaultRead;
-  return Promise.all(
+  return await Promise.all(
     files.map((file) =>
       limit(async (): Promise<FileDates> => {
         let tags: Tags = {} as Tags;

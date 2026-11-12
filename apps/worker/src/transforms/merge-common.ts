@@ -354,7 +354,7 @@ export async function deriveFused(job: FuseJob, group: readonly MediaFile[], ctx
   // The same every run (overwritten), apart per instance, folder, source extension and variant (R564).
   const out = derivedPath(ctx, job.typeId, job.instanceId, first, job.suffix);
   const run: MergeRun = { group, out, relpath: relpathWith(first, job.suffix), variant: job.variant, bar, ctx };
-  return mergeInto(run, (scratch) => blend(job, run, scratch));
+  return await mergeInto(run, (scratch) => blend(job, run, scratch));
 }
 
 /** The transformer of a job: one group per call. */

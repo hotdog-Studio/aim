@@ -48,8 +48,8 @@ function rowOf(jobId: number, f: ManifestFile): string {
     f.derived_from ?? '',
     f.hashes.xxh128 ?? '',
     f.hashes.sha1 ?? '',
-    f.locations.map(locationText).join(';'),
-  ].map(textField);
+    f.locations.map((location) => locationText(location)).join(';'),
+  ].map((value) => textField(value));
   return [String(jobId), text[0], String(f.size), ...text.slice(1)].join(',');
 }
 
@@ -147,7 +147,7 @@ function locationOf(text: string): ManifestLocation | undefined {
 
 function locationsOf(text: string): ManifestLocation[] | undefined {
   if (text === '') return [];
-  const parsed = text.split(';').map(locationOf);
+  const parsed = text.split(';').map((part) => locationOf(part));
   return parsed.every((l) => l !== undefined) ? parsed : undefined;
 }
 
@@ -186,7 +186,7 @@ export function parseManifestCsv(text: string): { jobId: number; files: Manifest
   const rows = rowsOf(text);
   const [header, ...body] = rows ?? [];
   if (header?.join(',') !== CSV_HEADER || body.length === 0) return undefined;
-  const entries = body.map(entryOf);
+  const entries = body.map((raw) => entryOf(raw));
   if (!entries.every((e) => e !== undefined)) return undefined;
   const jobId = entries[0]!.jobId;
   if (entries.some((e) => e.jobId !== jobId)) return undefined;

@@ -35,7 +35,7 @@ function withoutTrailingSlash(value: string): string {
 
 /** Keys in a fixed order at every depth, so two equal configs print equal whatever order their fields were written in. */
 function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
+  if (Array.isArray(value)) return value.map((item) => canonical(item));
   if (typeof value !== 'object' || value === null) return value;
   return Object.fromEntries(
     Object.entries(value)

@@ -64,7 +64,7 @@ export async function linkPluginModules(dir: string, modulesDir: string, warn: (
 
 /** Import every `*.mjs` in `dir`; each failure is recorded in `reg.errors` and never thrown. */
 export async function loadDropIns(dir: string, reg: PluginRegistry): Promise<void> {
-  const loaded = await Promise.all((await dropInFiles(dir)).map(importDropIn));
+  const loaded = await Promise.all((await dropInFiles(dir)).map((file) => importDropIn(file)));
   // Registered in file-name order so a duplicate id resolves the same way every start.
   for (const item of loaded) {
     if ('plugin' in item) reg.register(item.plugin, false, item.file);

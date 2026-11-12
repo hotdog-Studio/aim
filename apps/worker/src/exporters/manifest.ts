@@ -219,7 +219,7 @@ async function planFor(files: MediaFile[], targets: Targets, ctx: ExportContext)
   const built = buildManifest(files, ctx);
   const stored = await findStored(targets, ctx.jobId);
   if (stored === undefined) return { listed: new Set(), manifest: built };
-  const listed = new Set(stored.files.map(nameOf));
+  const listed = new Set(stored.files.map((file) => nameOf(file)));
   const now = new Map(built.files.map((f) => [nameOf(f), f]));
   const kept = stored.files.map((f) => refreshed(f, now.get(nameOf(f))));
   const fresh = built.files.filter((f) => !listed.has(nameOf(f)));
@@ -232,7 +232,7 @@ async function planFor(files: MediaFile[], targets: Targets, ctx: ExportContext)
   if (fresh.length > 0 || kept.some((f, i) => f !== stored.files[i])) return { listed, manifest };
   // The stats are independent of one another, and Promise.all keeps the paths in order.
   const paths = pathsOf(targets);
-  const present = await Promise.all(paths.map(exists));
+  const present = await Promise.all(paths.map((file) => exists(file)));
   const missing = paths.filter((_file, i) => !present[i]);
   return missing.length > 0 ? { listed, manifest, only: missing } : { listed };
 }

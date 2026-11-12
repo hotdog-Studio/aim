@@ -1,6 +1,7 @@
 import { lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { isCameraPath } from '@aim/core/media';
+import { promised } from '@aim/core/util';
 import type { SourceFile, SourceSession } from '@aim/core/plugins';
 import { walkDir } from './walk.ts';
 
@@ -90,9 +91,11 @@ export class DirSession implements SourceSession {
   }
 
   /** Files are read in place, so no work directory is taken. */
-  async materialize(f: SourceFile): Promise<string> {
-    this.assertOpen();
-    return path.join(this.root, f.relpath);
+  materialize(f: SourceFile): Promise<string> {
+    return promised(() => {
+      this.assertOpen();
+      return path.join(this.root, f.relpath);
+    });
   }
 
   async close(): Promise<void> {

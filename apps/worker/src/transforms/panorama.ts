@@ -373,9 +373,9 @@ async function derive(job: Job, group: readonly MediaFile[], ctx: ExportContext)
   if (new Set(group.map((f) => stemKey(f.relpath))).size < 2) return passThrough(LABELS, group, 'a panorama needs at least two different pictures', bar, ctx);
   // `<workDir>/panorama-<instance>/<folders>/<EXT>/<variant or original>/<stem>.panorama.jpg`, the same every run (overwritten; R564).
   const out = derivedPath(ctx, PANORAMA_TYPE, job.instanceId, first, '.panorama.jpg');
-  if (![...group.map((f) => f.path), out].every(fitsProject)) return passThrough(LABELS, group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
+  if (![...group.map((f) => f.path), out].every((file) => fitsProject(file))) return passThrough(LABELS, group, 'a double quote or a line break in a name cannot be written into a Hugin project (panoramas do not support such names)', bar, ctx);
   const run: MergeRun = { group, out, relpath: relpathWith(first, '.panorama.jpg'), variant: PANORAMA_VARIANT, bar, ctx };
-  return mergeInto(run, (scratch) => stitch(job, run, scratch));
+  return await mergeInto(run, (scratch) => stitch(job, run, scratch));
 }
 
 function makeTransformer(instanceId: string, config: PanoramaConfig, deps: PanoramaDeps, group?: ResolvedGroup): Transformer {

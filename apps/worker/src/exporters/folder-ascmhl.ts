@@ -77,9 +77,9 @@ const READ_CONCURRENCY = 4;
  */
 async function entriesOf(ctx: ExportContext, files: readonly ProofFile[]): Promise<Array<AscMhlEntry | undefined>> {
   const limit = pLimit(READ_CONCURRENCY);
-  return Promise.all(
+  return await Promise.all(
     files.map((file) =>
-      limit(async () => {
+      limit(() => {
         if (ctx.cancelled()) return undefined;
         ctx.progress(0, `ASC MHL: ${file.name}`);
         return entryOf(ctx, file);

@@ -189,23 +189,23 @@ function commandRoutes(app: FastifyInstance, commands: WorkerCommands): void {
     reply.code(202).send(await commands.retry(jobIdOf(request.params))),
   );
 
-  app.patch<{ Params: IdParams; Body: VolumePatch }>('/volumes/:id', async (request) =>
+  app.patch<{ Params: IdParams; Body: VolumePatch }>('/volumes/:id', (request) =>
     commands.patchVolume(request.params.id, request.body),
   );
 
-  app.delete<{ Params: IdParams }>('/volumes/:id/history', async (request) =>
+  app.delete<{ Params: IdParams }>('/volumes/:id/history', (request) =>
     commands.forgetHistory(request.params.id),
   );
 
-  app.delete<{ Params: IdParams }>('/volumes/:id', async (request) => commands.deleteVolume(request.params.id));
+  app.delete<{ Params: IdParams }>('/volumes/:id', (request) => commands.deleteVolume(request.params.id));
 
-  app.post('/notifications/read', async (request) => commands.markNotificationsRead(request.body));
+  app.post('/notifications/read', (request) => commands.markNotificationsRead(request.body));
 
-  app.post<{ Body: LayoutPreviewBody }>('/layout/preview', async (request) => commands.layoutPreview(request.body));
+  app.post<{ Body: LayoutPreviewBody }>('/layout/preview', (request) => commands.layoutPreview(request.body));
 
-  app.post<{ Body: PluginTestBody }>('/plugins/test', async (request) => commands.pluginTest(request.body));
+  app.post<{ Body: PluginTestBody }>('/plugins/test', (request) => commands.pluginTest(request.body));
 
-  app.get('/fs/dirs', async (request) => commands.listDirs(DirsQuerySchema.parse(request.query).path));
+  app.get('/fs/dirs', (request) => commands.listDirs(DirsQuerySchema.parse(request.query).path));
 
   app.get('/rclone/remotes', async () => ({ remotes: await commands.rcloneRemotes() }));
 
@@ -267,16 +267,17 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   // Open SSE streams. The sockets are destroyed by close(), and their close events (and so the
   // handlers) arrive later, so close() releases the streams itself, first.
   const streams = new Set<() => void>();
-  app.addHook('preClose', async () => {
+  app.addHook('preClose', (done) => {
     // Each release deletes its own entry. Deleting the current entry while iterating a Set is
     // well defined: the iteration goes on with the entries not visited yet.
     for (const release of streams) release();
+    done();
   });
 
-  app.addHook('onRequest', async (request, reply) => {
-    if (!authorized(request.headers.authorization, expected)) {
-      return reply.code(401).send({ error: 'unauthorized' });
-    }
+  // A hook with a `done` callback: an answered request (401) does not call it, and a throw goes to the error handler as a rejection would.
+  app.addHook('onRequest', (request, reply, done) => {
+    if (authorized(request.headers.authorization, expected)) done();
+    else reply.code(401).send({ error: 'unauthorized' });
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -290,9 +291,9 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     reply.code(404).send({ error: `Route ${request.method} ${request.url} not found` }),
   );
 
-  app.get('/health', async () => ({ version: deps.version, schema: schemaVersion(deps.db) }));
+  app.get('/health', () => ({ version: deps.version, schema: schemaVersion(deps.db) }));
 
-  app.get('/state', async () => deps.state());
+  app.get('/state', () => deps.state());
 
   app.get('/events', (request, reply) => {
     reply.hijack();
@@ -321,7 +322,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     request.raw.on('close', release);
   });
 
-  app.post('/settings/reload', async (_request, reply) => {
+  app.post('/settings/reload', (_request, reply) => {
     deps.settings.reload();
     return reply.code(204).send();
   });
@@ -330,7 +331,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     errors: await validateSettings(request.body, deps),
   }));
 
-  app.get('/plugins', async () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
+  app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
 
   commandRoutes(app, deps.commands);
   uploadRoutes(app, deps.commands);

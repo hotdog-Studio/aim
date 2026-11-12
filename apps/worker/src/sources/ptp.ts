@@ -2,6 +2,7 @@ import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isCameraPath } from '@aim/core/media';
+import { promised } from '@aim/core/util';
 import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type {
   DeviceInfo,
@@ -203,7 +204,7 @@ const NOT_DOWNLOADED = 'gphoto2 did not download this file';
 /** Every gphoto2 call: the argument guard first, and English messages for the parsers (R157). */
 async function gphoto2(run: Runner, args: string[], opts: RunOptions): Promise<RunResult> {
   assertSafeArgs(args);
-  return run('gphoto2', args, { ...opts, env: { ...opts.env, LC_ALL: 'C' } });
+  return await run('gphoto2', args, { ...opts, env: { ...opts.env, LC_ALL: 'C' } });
 }
 
 /** gphoto2's own error line (`*** Error (-7: 'PTP I/O Error') ***` → `Error (-7: 'PTP I/O Error')`), else the message. */
@@ -609,7 +610,7 @@ const folderSegments = (folder: string): string[] => folder.split('/').filter((s
 
 /** R164: a listed file whose folder or name could lead its download anywhere but its own folder. */
 function unsafePath(f: PtpFile): boolean {
-  return folderSegments(f.folder).some(unsafeSegment) || unsafeSegment(f.name);
+  return folderSegments(f.folder).some((segment) => unsafeSegment(segment)) || unsafeSegment(f.name);
 }
 
 /** The camera folder under the work dir, store included (R163). */
@@ -836,10 +837,12 @@ export class PtpSession implements SourceSession {
     );
   }
 
-  async close(): Promise<void> {
-    // Nothing to release: no gphoto2 process outlives its call. The source is told once, so it knows the camera is idle.
-    const onClose = this.onClose;
-    this.onClose = undefined;
-    onClose?.();
+  close(): Promise<void> {
+    return promised(() => {
+      // Nothing to release: no gphoto2 process outlives its call. The source is told once, so it knows the camera is idle.
+      const onClose = this.onClose;
+      this.onClose = undefined;
+      onClose?.();
+    });
   }
 }

@@ -1,6 +1,7 @@
 import { readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { DeviceInfo, Source, SourceCapabilities } from '@aim/core/plugins';
+import { promised } from '@aim/core/util';
 import { DirSession } from './dir-session.ts';
 import { walkDir } from './walk.ts';
 
@@ -46,8 +47,10 @@ export class FakeSource implements Source {
     return devices;
   }
 
-  async open(dev: DeviceInfo): Promise<DirSession> {
-    const name = dev.label ?? dev.id.replace(/^fake-/, '');
-    return new DirSession(dev.id, path.join(this.dir, name), async () => {});
+  open(dev: DeviceInfo): Promise<DirSession> {
+    return promised(() => {
+      const name = dev.label ?? dev.id.replace(/^fake-/, '');
+      return new DirSession(dev.id, path.join(this.dir, name), async () => {});
+    });
   }
 }

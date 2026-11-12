@@ -44,7 +44,7 @@ const isTimetableEntry = (entry: string): boolean => isBandwidth(TIMETABLE_ENTRY
  * single spaces. Checked here, as one bad value would keep the shared rcd from starting.
  */
 function isBwlimit(text: string): boolean {
-  return text === '' || isBandwidth(text) || text.split(' ').every(isTimetableEntry);
+  return text === '' || isBandwidth(text) || text.split(' ').every((entry) => isTimetableEntry(entry));
 }
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
