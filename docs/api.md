@@ -28,8 +28,8 @@ Every operation but four needs a session. There are two things to send:
    `"remember": true`, and slides forward when a person uses it: a request slides it at most once every
    5 minutes. A client that polls or reconnects on its own should send `X-AIM-Automatic: 1` on those
    requests (the web app does); the request is still fully authenticated, but it does not slide the
-   session, and `GET /api/events` never does. The rule is stated once in
-   [operations.md](operations.md#login-and-sessions) and matches this. The cookie value is never in a body.
+   session, and `GET /api/events` never does. See [Login and sessions](operations.md#login-and-sessions)
+   for what extends a session. The cookie value is never in a body.
 2. **The CSRF token, on every mutation.** The login answers `{ "csrf": "...", "username": "..." }`.
    Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
    never needs it. A missing or wrong token is 403 `CSRF token mismatch`.

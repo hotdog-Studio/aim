@@ -137,6 +137,23 @@ describe('<LogView>', () => {
     cy.wrap(FakeEventSource).its('instances').should('have.length', 0);
   });
 
+  it("reads another job's log plainly after a first one: a change of job is a person's navigation, not a re-read (D60)", () => {
+    cy.intercept(LOG, { body: [scanning] }).as('log');
+    cy.intercept({ method: 'GET', pathname: '/api/jobs/2/log' }, { body: [scanning] }).as('log2');
+    cy.clock(Date.now(), ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout']);
+    const router = stubRouter();
+    const show = (jobId: number) => (
+      <WithRouter router={router}>
+        <LogView jobId={jobId} live={false} tz="UTC" />
+      </WithRouter>
+    );
+    cy.mount(show(1)).then(({ rerender }) => {
+      cy.wait('@log').its('request.headers').should('not.have.property', 'x-aim-automatic');
+      rerender(show(2));
+    });
+    cy.wait('@log2').its('request.headers').should('not.have.property', 'x-aim-automatic');
+  });
+
   it('says so when the job logged nothing, and shows a failed fetch inline', () => {
     cy.intercept(LOG, { body: [] });
     cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
