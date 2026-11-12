@@ -340,11 +340,14 @@ export function RulesForm({ volumeId, rules, context, onSaved }: Readonly<RulesF
         {savedAs === form && <output className={MUTED}>Saved</output>}
       </div>
       {errors.length > 0 && (
-        <ul role="alert" className={ERROR}>
-          {errors.map((message) => (
-            <li key={message}>{message}</li>
-          ))}
-        </ul>
+        // The alert is a wrapper: a `role` on the `<ul>` itself would replace its list role and leave its `<li>`s in no list (axe `listitem`).
+        <div role="alert" className={ERROR}>
+          <ul>
+            {errors.map((message) => (
+              <li key={message}>{message}</li>
+            ))}
+          </ul>
+        </div>
       )}
     </form>
   );

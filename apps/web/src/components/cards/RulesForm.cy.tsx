@@ -240,6 +240,24 @@ describe('<RulesForm>', () => {
     cy.contains('Saved').should('not.exist');
   });
 
+  // axe's `listitem` rule: a `role` on the `<ul>` replaced its list role, so its `<li>`s sat in no list (the showcase's cards/rules-error).
+  for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe with the reasons the server refused the rules, ${scheme}`, () => {
+      cy.intercept(PATCH, {
+        statusCode: 400,
+        body: { errors: [{ path: 'rules', message: 'Exporter "nas" no longer exists' }, { path: 'rules.extensions', message: 'Too long' }] },
+      }).as('patch');
+      cy.emulateColorScheme(scheme);
+      mountForm();
+      cy.contains('label', 'NAS').find('input[type=checkbox]').check();
+      cy.contains('button', 'Save').click();
+      cy.wait('@patch');
+      cy.get('[role=alert]').should('contain.text', 'Too long');
+      cy.get('[role=alert] li').should('have.length', 2);
+      cy.checkA11y();
+    });
+  }
+
   it('shows a refusal without field errors as its message', () => {
     cy.intercept(PATCH, { statusCode: 404, body: { error: 'Unknown card v1' } }).as('patch');
     mountForm();
