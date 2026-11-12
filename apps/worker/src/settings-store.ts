@@ -22,10 +22,29 @@ function shortName(name: string | undefined): string | undefined {
 export function describeRepair(repair: SettingsRepair): string {
   if (repair.kind === 'unreadable') return repair.message;
   if (repair.kind === 'default_used') return `${repair.path}: ${repair.message}; the default is used`;
-  const name = shortName(repair.name);
-  const who = name === undefined ? `number ${repair.index + 1}` : `'${name}'`;
   const type = repair.type === undefined ? '' : ` (${repair.type.slice(0, MAX_NAME)})`;
-  return `${LABELS[repair.list]} ${who}${type} was not in use: ${repair.message}`;
+  return `${LABELS[repair.list]} ${whoOf(repair)}${type} was not in use: ${repair.message}`;
+}
+
+/** A dropped instance by its stored name (`'NAS'`), or by its place in the stored list (`number 2`) when it has no name. */
+function whoOf(repair: Extract<SettingsRepair, { kind: 'instance_dropped' }>): string {
+  const name = shortName(repair.name);
+  return name === undefined ? `number ${repair.index + 1}` : `'${name}'`;
+}
+
+/** What `droppedDestinations` says when the repair took away the exporters as a whole, not one instance. */
+const EVERY_DESTINATION = 'every destination';
+
+/**
+ * The destination a repair took away, worded for the job log, or undefined when it took none (D58). Only the exporters matter: a
+ * dropped exporter instance is a copy the owner configured and the job no longer makes; a whole document that could not be read, or an
+ * `exporters` field that is not a list, took them all. A dropped transform, notifier or source, or a general field that fell back to
+ * its default, loses no copy of a file.
+ */
+function destinationLost(repair: SettingsRepair): string | undefined {
+  if (repair.kind === 'unreadable') return EVERY_DESTINATION;
+  if (repair.kind === 'default_used') return repair.path === 'exporters' ? EVERY_DESTINATION : undefined;
+  return repair.list === 'exporters' ? whoOf(repair) : undefined;
 }
 
 /**
@@ -38,6 +57,7 @@ export function describeRepair(repair: SettingsRepair): string {
 export class SettingsStore {
   private current: AppSettings | undefined;
   private repaired: string[] = [];
+  private dropped: string[] = [];
   private readonly listeners = new Set<(s: AppSettings) => void>();
   private readonly db: Db;
   private readonly env: NodeJS.ProcessEnv;
@@ -96,6 +116,17 @@ export class SettingsStore {
     return [...this.repaired];
   }
 
+  /**
+   * The destinations the lenient read took away (D58), each by its stored name or place (`'NAS'`, `number 2`), `every destination` when the
+   * document could not be read or its exporters were not a list; empty when nothing was lost. While any is listed, the after-import step
+   * of a drop folder moves and deletes nothing: the files stay until the owner saves Settings again, and the reload that follows clears it.
+   * Harmless repairs (a dropped notifier, transform or source, a field back at its default) are not listed.
+   */
+  droppedDestinations(): string[] {
+    this.load();
+    return [...this.dropped];
+  }
+
   enabledExporters(): ExporterInstance[] {
     return this.get()
       .exporters.filter((e) => e.enabled)
@@ -138,6 +169,7 @@ export class SettingsStore {
     // The extensions migration is in `replaced` but not in `repairs`: it loses nothing and is written back below. One instance can fail
     // the schema in several ways with the same words; the owner reads each line once.
     this.repaired = [...new Set(repairs.map(describeRepair))];
+    this.dropped = [...new Set(repairs.flatMap((r) => destinationLost(r) ?? []))];
     if (migrated !== undefined) this.writeBack(text, migrated);
     return parsed;
   }

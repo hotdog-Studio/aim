@@ -160,7 +160,8 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const capabilities = deps.devices.get(job.volumeId)?.entry.capabilities;
   const cameraFolders = capabilities?.cameraFolders === true;
   // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
-  const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules));
+  // While a settings repair has dropped a destination the policy told is keep, and the step holds (D58).
+  const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules), deps.settings.droppedDestinations().length > 0);
   const ruled = await manualRule(st, resolved, session, cameraFolders, capabilities?.camera === true);
   return { volume, resolved: await ruleForStore(ruled, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
 }

@@ -65,6 +65,20 @@ export interface DropMemory {
 /** How many sidecars the step names when it says why their clips stay. */
 const UNPROVEN_LINES = 10;
 
+/** How many dropped destinations the hold line names before "and N more". */
+const DROPPED_NAMED = 3;
+
+/**
+ * The job-log line of a step that is held because a settings repair dropped a destination (D58): the files were proven only against the
+ * destinations that survived, so none may leave the folder until the owner saves Settings again.
+ */
+export function heldLine(dropped: readonly string[]): string {
+  const shown = dropped.slice(0, DROPPED_NAMED).join(', ');
+  const more = dropped.length > DROPPED_NAMED ? ` and ${dropped.length - DROPPED_NAMED} more` : '';
+  const which = dropped.length === 1 ? 'a destination was' : 'destinations were';
+  return `After import: nothing was moved or deleted, because ${which} dropped from the settings (${shown}${more}); save Settings again to lift this`;
+}
+
 /** The job-log line of an auto job's first hold: why it is not starting (R829's companion, the review's Minor 3). */
 export const HELD_LOG_LINE = 'Waiting for the drop folder to settle';
 
@@ -104,6 +118,8 @@ export interface DropHost {
   gate: DropGate;
   /** The card's keepers (D1, R744): the enabled instances that keep bytes, per kind, by the card's rules. */
   keepers(rules: CardRules | null): Keepers;
+  /** The destinations a settings repair dropped, by name (D58); empty when none: the after-import step takes nothing while any is listed. */
+  droppedDestinations(): readonly string[];
   /** The cancel signal of a running job (R871). */
   jobSignal(jobId: number): AbortSignal | undefined;
 }
@@ -414,6 +430,13 @@ export class DropFolders {
     const rules = parseRules(volumeRow(this.host.db, device.info.id)?.rules);
     const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;
+    // A destination the owner configured is missing from the settings in use (a repair dropped it): a file would be proven against the others only, so
+    // nothing is moved or deleted until Settings are saved again (D58). Asked now, when the job ends, so a save while the job ran lifts it.
+    const dropped = this.host.droppedDestinations();
+    if (dropped.length > 0) {
+      this.host.log(jobId, 'warn', heldLine(dropped));
+      return undefined;
+    }
     try {
       const listed = this.host.db.select().from(jobFiles).where(eq(jobFiles.job_id, jobId)).all();
       const jobRows = [...listed, ...(await this.groupRows(device, source, listed, jobId))];

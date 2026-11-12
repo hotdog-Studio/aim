@@ -775,6 +775,8 @@ above and below it keep the loaded page's numbers until you reload.
   dropped instance is not in use, so jobs run without that destination until you fix it. A save in Settings clears the warning,
   but it does not bring back what was dropped: add a missing destination (or other item) again, then save. The list is the page as
   it loaded; it does not update after a save.
+  While a destination is dropped, a drop folder's After import moves and deletes nothing (see
+  [After import](#after-import-move-or-delete)); saving Settings lifts the hold.
 - A root with less than 5 GiB free raises a `system.error`, `Only <free> free on <root>`, at most
   once an hour per instance (the check looks at `root` only, not the videos or audio root).
 - Pointing an instance at a new root alerts at once. Disabling or deleting an instance forgets its
@@ -3078,6 +3080,13 @@ the check records.
   new one. A file the job did not list, one it ignored
   (its extension, a hidden file) and one that is no longer the one the job read, with another size or modified time, stay.
   A failed or cancelled job runs nothing.
+- The step also runs nothing while a settings repair has dropped a destination (an exporter that failed its schema when the stored
+  settings were read; see [Settings repaired](#health-checks-and-the-status-strip)): the files were proven only against the
+  destinations that survived, so none leaves the drop folder, whatever the policy says. The job log then has one line, "After import:
+  nothing was moved or deleted, because a destination was dropped from the settings ('NAS'); save Settings again to lift this", and the
+  Folder exporter copies the files instead of linking them into place. Saving Settings clears the repair and the next job's step runs as
+  usual; the files the held job left stay in the folder, and a later job takes one only once every destination holds it. A dropped notifier,
+  transform or source, or a field that fell back to its default, does not hold the step.
 - A sidecar (`.xmp`, `.wav`, `.AAE`, `.SRT`, ...) goes only with its clip, and only when every enabled destination that
   keeps a copy of the clip and can place that sidecar did place it. Folder, Media server and rclone always place a clip's
   essential files (a P2 clip's audio channels) and the other sidecars only with their "Sidecars" option on (the Folder also with "Copy every file of the card" on), which

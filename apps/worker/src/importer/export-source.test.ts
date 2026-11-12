@@ -25,4 +25,11 @@ describe('exportSourceOf (R668)', () => {
     expect(exportSourceOf(dropLike('move'), { after_import: 'delete' })).toEqual({ kind: 'drop', after_import: 'delete' });
     expect(exportSourceOf(dropLike('delete'), { after_import: 'keep' })).toEqual({ kind: 'drop', after_import: 'keep' });
   });
+
+  it('tells keep while a settings repair has dropped a destination (D58): no exporter links an original away, the step takes nothing', () => {
+    expect(exportSourceOf(dropLike('delete'), null, true)).toEqual({ kind: 'drop', after_import: 'keep' });
+    expect(exportSourceOf(dropLike('move'), { after_import: 'delete' }, true)).toEqual({ kind: 'drop', after_import: 'keep' });
+    expect(exportSourceOf(dropLike('delete'), null, false)).toEqual({ kind: 'drop', after_import: 'delete' });
+    expect(exportSourceOf(plain, { after_import: 'move' }, true)).toBeUndefined();
+  });
 });

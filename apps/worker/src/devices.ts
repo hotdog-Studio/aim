@@ -67,6 +67,11 @@ export interface DeviceManagerDeps {
    * drop folder proves each file against. Omitted: no instance keeps bytes, so the step takes nothing.
    */
   keepers?: (rules: CardRules | null) => Keepers;
+  /**
+   * The destinations a settings repair dropped, by name (D58): while any is listed the after-import step of a drop folder moves and deletes
+   * nothing and says why in the job log. Omitted: none.
+   */
+  droppedDestinations?: () => readonly string[];
   /** The cancel signal of a running job, which the after-import step claims destinations for and stops its reads on (R871). Omitted: none. */
   jobSignal?: (jobId: number) => AbortSignal | undefined;
 }
@@ -206,6 +211,7 @@ export class DeviceManager {
       log: (jobId, level, line) => jobLogger(deps.db, deps.bus, jobId, () => new Date(this.now()))(level, line),
       gate: this.gate,
       keepers: (rules) => deps.keepers?.(rules) ?? NO_KEEPERS,
+      droppedDestinations: () => deps.droppedDestinations?.() ?? [],
       jobSignal: (jobId) => deps.jobSignal?.(jobId),
     });
     // A card waiting for its volume's previous job starts when that job's terminal event comes: the queue has taken it off its

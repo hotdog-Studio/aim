@@ -344,11 +344,13 @@ function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile)
 
 /**
  * What the exporters are told of a card's source (R668): for a drop folder card, its effective `after_import` (the card's rule over
- * the instance's setting, asked of the source itself); nothing for any other source, so no other exporter sees a `source`.
+ * the instance's setting, asked of the source itself); nothing for any other source, so no other exporter sees a `source`. While a settings
+ * repair has dropped a destination (`held`, D58) the policy told is `keep` whatever the rule says: the Folder exporter then copies and does not
+ * link the original into place, which would take it out of the drop folder before any other destination had it.
  */
-export function exportSourceOf(source: Source | undefined, rules: CardRules | null): ExportContext['source'] {
+export function exportSourceOf(source: Source | undefined, rules: CardRules | null, held = false): ExportContext['source'] {
   if (source === undefined || !hasAfterImport(source)) return undefined;
-  return { kind: 'drop', after_import: source.afterImportFor(rules) };
+  return { kind: 'drop', after_import: held ? 'keep' : source.afterImportFor(rules) };
 }
 
 /**

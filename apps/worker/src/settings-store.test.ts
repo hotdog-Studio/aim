@@ -348,3 +348,55 @@ describe('describeRepair (SW-A-01)', () => {
     expect(line).toBe(`Destination '${'x'.repeat(60)}...' was not in use: m`);
   });
 });
+
+describe('SettingsStore.droppedDestinations (D58)', () => {
+  const load = (doc: unknown): SettingsStore => {
+    writeRow(doc);
+    const store = new SettingsStore(db, {}, { log });
+    store.load();
+    return store;
+  };
+
+  it('is empty for a document that needed no repair, and for a first run', () => {
+    expect(new SettingsStore(db, {}, { log }).droppedDestinations()).toEqual([]);
+    expect(load({ version: 1, exporters: [exporter('nas', { config: { root: '/mnt/nas' } })] }).droppedDestinations()).toEqual([]);
+  });
+
+  it('names each dropped exporter by its stored name, and by its place when it has none', () => {
+    const store = load({ version: 1, exporters: [{ id: 'a' }, { id: 'ok', type: 'folder', name: 'OK', config: {} }, { id: 'c', name: 'Backup NAS' }] });
+    expect(store.droppedDestinations()).toEqual(['number 1', "'Backup NAS'"]);
+  });
+
+  it('names an exporter once when it failed the schema in several ways', () => {
+    expect(load({ version: 1, exporters: [{ id: 5, name: 'Desk', type: 7 }] }).droppedDestinations()).toEqual(["'Desk'"]);
+  });
+
+  it('does not count a harmless repair: a dropped notifier, transform or source, or a general field that fell back to its default', () => {
+    const store = load({
+      version: 1,
+      general: { poll_interval_s: 99 },
+      notifiers: [{ id: 'n', name: 'Phone' }],
+      transforms: [{ id: 't', name: 'Proxy' }],
+      sources: [{ id: 's', name: 'Cards' }],
+    });
+    expect(store.repairs().length).toBeGreaterThanOrEqual(4);
+    expect(store.droppedDestinations()).toEqual([]);
+  });
+
+  it('counts an exporters field that is not a list, and a document that could not be read, as every destination dropped', () => {
+    expect(load({ version: 1, exporters: 'oops' }).droppedDestinations()).toEqual(['every destination']);
+    expect(load('{not json').droppedDestinations()).toEqual(['every destination']);
+  });
+
+  it('follows the stored document: a reload after the owner saved it again lifts the hold', () => {
+    const store = load({ version: 1, exporters: [{ id: 'bad', name: 'x' }] });
+    expect(store.droppedDestinations()).toEqual(["'x'"]);
+    writeRow({ version: 1, exporters: [] });
+    store.reload();
+    expect(store.droppedDestinations()).toEqual([]);
+  });
+
+  it('is not triggered by the earlier-default extensions migration', () => {
+    expect(load({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } }).droppedDestinations()).toEqual([]);
+  });
+});
