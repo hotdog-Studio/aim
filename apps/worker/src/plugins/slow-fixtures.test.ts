@@ -22,6 +22,12 @@ import { PluginRegistry } from './registry.ts';
 const PLUGINS = fileURLToPath(new URL('../../test/fixtures/plugins', import.meta.url));
 const NAMES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.JPG'];
 
+/** Every context a case made, cancelled after it: a case that fails inside a 10 s wait must not leave the fixture's interval running. */
+const contexts: Array<{ cancel(): void }> = [];
+afterEach(() => {
+  for (const ctx of contexts.splice(0)) ctx.cancel();
+});
+
 async function loaded(): Promise<PluginRegistry> {
   const reg = new PluginRegistry();
   await loadDropIns(PLUGINS, reg);
@@ -58,6 +64,7 @@ async function cardFiles(): Promise<{ card: string; files: MediaFile[] }> {
 async function transformFixture(delayMs: number): Promise<TransformerFixture> {
   const { card, files } = await cardFiles();
   const ctx = makeTestContext();
+  contexts.push(ctx);
   return {
     type: await slowTransform(),
     config: { delay_ms: delayMs },
@@ -73,6 +80,7 @@ async function transformFixture(delayMs: number): Promise<TransformerFixture> {
 async function uploadFixture(delayMs: number): Promise<ExporterFixture> {
   const { card, files } = await cardFiles();
   const ctx = makeTestContext();
+  contexts.push(ctx);
   return {
     type: await slowUpload(),
     config: { delay_ms: delayMs },
@@ -90,37 +98,51 @@ async function uploadFixture(delayMs: number): Promise<ExporterFixture> {
  * returns a promise for the first one, so a test can cancel once the fixture has entered its wait instead of on a timer, and can assert
  * the order of what happened rather than how long it took.
  */
-function watchWaits(ctx: Pick<ExportContext, 'progress'>, events: string[]): { entered: Promise<void> } {
+function watchWaits(ctx: Pick<ExportContext, 'progress'>, events: string[]): { entered: Promise<void>; sinceWait(): number } {
   const { promise: entered, resolve } = Promise.withResolvers<void>();
   const progress = ctx.progress.bind(ctx);
+  let waitStarted = performance.now();
   ctx.progress = (bytes, currentFile) => {
     progress(bytes, currentFile);
     if (bytes === 0) {
+      waitStarted = performance.now();
       events.push(`wait ${String(currentFile)}`);
       resolve();
     }
   };
-  return { entered };
+  return { entered, sinceWait: () => performance.now() - waitStarted };
 }
+
+/**
+ * The least a wait of `DELAY_MS` may be seen to last, by the monotonic clock: the fixture's own clock and this one may differ by a
+ * millisecond or two. Only a lower bound is asserted, which a slow machine cannot break; a fixture whose wait returned at once would.
+ */
+const DELAY_MS = 60;
+const WAIT_AT_LEAST_MS = DELAY_MS - 5;
 
 describeTransformer('slow-transform (the demo drop-in fixture)', () => transformFixture(5));
 describeExporter('slow-upload-exporter (the demo drop-in fixture)', () => uploadFixture(5));
 
 describe('the slow-transform drop-in', () => {
   it('waits delay_ms before each file and yields it, then a copy as the "slow" variant in the work dir', async () => {
-    const fixture = await transformFixture(60);
+    const fixture = await transformFixture(DELAY_MS);
     try {
       const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
       const events: string[] = [];
-      watchWaits(fixture.ctx, events);
+      const { sinceWait } = watchWaits(fixture.ctx, events);
+      const waited: number[] = [];
       const out: Array<Partial<MediaFile>> = [];
       for await (const f of transformer.transform(fixture.files, fixture.ctx)) {
         const yielded = f as Partial<MediaFile>;
+        if (yielded.variant !== 'slow') waited.push(sinceWait());
         events.push(`yield ${yielded.relpath}${yielded.variant === 'slow' ? ' (slow)' : ''}`);
         out.push(yielded);
       }
       // Each file's wait comes before that file's yields, and a file's yields come before the next file's wait.
       expect(events).toEqual(NAMES.flatMap((n) => [`wait DCIM/100MSDCF/${n}`, `yield DCIM/100MSDCF/${n}`, `yield DCIM/100MSDCF/${n} (slow)`]));
+      // Each file was held for delay_ms before it came back.
+      expect(waited).toHaveLength(NAMES.length);
+      for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(WAIT_AT_LEAST_MS);
       const derived = out.filter((f) => f.variant === 'slow');
       expect(out).toHaveLength(6);
       expect(derived.map((f) => [f.relpath, path.basename(String(f.path))])).toEqual(NAMES.map((n) => [`DCIM/100MSDCF/${n}`, `DCIM_100MSDCF_${n.replace('.JPG', '.slow.JPG')}`]));
@@ -179,17 +201,22 @@ describe('the slow-transform drop-in', () => {
 
 describe('the slow-upload-exporter drop-in', () => {
   it('declares no local copy, waits delay_ms before each file and reports it done at a slow-upload:// address', async () => {
-    const fixture = await uploadFixture(60);
+    const fixture = await uploadFixture(DELAY_MS);
     try {
       expect((fixture.type as ExporterType).producesLocalCopy).toBeUndefined();
       const exporter = fixture.type.create('up1', fixture.type.config.parse(fixture.config));
       const events: string[] = [];
-      watchWaits(fixture.ctx, events);
+      const { sinceWait } = watchWaits(fixture.ctx, events);
+      const waited: number[] = [];
       const results: FileResult[] = [];
       for await (const r of exporter.export(fixture.files, fixture.ctx)) {
+        waited.push(sinceWait());
         events.push(`report ${r.file.relpath}`);
         results.push(r);
       }
+      // Each file was held for delay_ms before it was reported.
+      expect(waited).toHaveLength(NAMES.length);
+      for (const ms of waited) expect(ms).toBeGreaterThanOrEqual(WAIT_AT_LEAST_MS);
       // Each file's wait comes before that file's report.
       expect(events).toEqual(NAMES.flatMap((n) => [`wait DCIM/100MSDCF/${n}`, `report DCIM/100MSDCF/${n}`]));
       expect(results.map((r) => [r.status, r.location])).toEqual(NAMES.map((n) => ['done', `slow-upload://up1/original/DCIM/100MSDCF/${n}`]));
