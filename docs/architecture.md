@@ -93,14 +93,14 @@ sequenceDiagram
   W-->>R: data: state snapshot
   W-->>R: device, job, log, notification events
   R-->>B: the same bytes
-  W-->>R: ": ping" every 15 s
+  W-->>R: data: {"type":"ping"} every 15 s
   Note over R: every 15 s the relay checks that the session still exists,<br/>and ends the stream when it was revoked or expired
 ```
 
 The worker's `Bus` throttles a job's progress to two events a second. Event types (`packages/core/src/events.ts`): `state` (the whole picture, sent first on
-every connection and when health or "paused" changes), `device`, `device_removed`, `job`, `log`, `notification` and `notifications_read`. In the browser one
+every connection and when health or "paused" changes), `device`, `device_removed`, `job`, `log`, `notification`, `notifications_read` and `ping` (sent every 15 s, no state: it lets the browser tell a silent stream from a lost one). In the browser one
 `EventsProvider` per tab owns the connection and `applyEvent` folds each event into the state that components read through `useEvents`. When the
-connection drops it reconnects and fetches `/api/state` again to resync.
+connection drops, or 45 s pass with no event at all, it reconnects and fetches `/api/state` again to resync.
 
 ## From a plugged card to a finished job
 

@@ -255,7 +255,6 @@ What was checked and found fine:
 | 12 | At 320 px the Files table squeezed each path to three characters a line | legibility | `FileRow.tsx` | Fixed in 6229fc1: the path keeps 10rem and the table scrolls in its box. Its box now holds the cells' screen-reader text too, which had widened the page once the table was wider than it (`Table.tsx`) |
 | 13 | "Try again", a button that reads as a link in the middle of an error sentence, was told from the red text only by its blue | 1.4.1 | `SchemaForm.tsx`, when a select's choices fail to load | Fixed in 6229fc1: underlined |
 | 14 | The Files tab's "See details…" summaries all read alike in a list of the page's controls | 2.4.6 | `FileRow.tsx` | Fixed in 6229fc1: "See details… of DCIM/…" for screen readers |
-| 15 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed (R983): the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
 
 ### What the suite's first run found
 
@@ -265,6 +264,15 @@ lines, "not a mountpoint"); the Settings used table, which scrolls and held no c
 region in the Tab order; no skip link; Next's own 404 page with no way back; the focus dropped to the
 page when the Cancel prompt opened and when "Show all" revealed more thumbnails; and every
 thumbnail named "photo".
+
+## What the local showcase found (2026-11-12)
+
+[The local showcase](testing.md#the-local-showcase) runs axe once on each state it shoots and reports what it finds in its index. Its first full run
+found one problem, in a state the suite above does not reach.
+
+| # | Finding | WCAG | Where | Outcome |
+| --- | --- | --- | --- | --- |
+| 1 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed (R983): the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
 
 ## Known exceptions
 

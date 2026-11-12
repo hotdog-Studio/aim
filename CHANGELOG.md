@@ -28,6 +28,7 @@ The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
   of any gate. Its two "Service down" states come from real outages, a killed container and a paused one.
 - The worker sends a `ping` event on the live update stream every 15 seconds (it was a `: ping` comment, which a browser does not show a page), and the page takes 45
   seconds without any event as a lost stream and reconnects, so the Service badge reads "down" within a minute when the worker hangs or the network drops without a reset.
+  A reverse proxy that buffers `/api/events` holds the pings back and now makes the badge flip to "down" every 45 seconds: switch buffering off for that path ([`docs/deploy.md`](docs/deploy.md)).
 - New sections in the operations guide for a card's rules, destination layout, notifier settings, destination fields, the Jobs page and a job's page,
   the Dashboard's card rows, importing by hand and running AIM locally; the README names the ways in and the ten built-in transforms.
 
@@ -36,7 +37,7 @@ The sprint's fourth wave, planned as `v1.17.3`, not tagged yet.
 - When a card sidecar and a metadata transform's sidecar render to one destination name at a Folder or Media server destination, the card's is written first and the
   transform's over it, whatever the collision rule; the card's is then not counted as copied, so a move or delete after import keeps the clip and its sidecars. Only
   the card sidecar the same import just wrote is replaced, never a file that was there before.
-- A copy's modified time is set on its temporary file before the rename, and a destination that refuses the change now fails the copy.
+- A copy's modified time is set on its temporary file before the rename, so a destination that refuses the change fails the copy without leaving a file under the final name.
 - The operations guide, the README and the specification no longer say what the code does not do: a date taken from a file's modified time renders
   in `TZ` (there is no `{mtime}` token), `AIM_EXTENSIONS` only seeds the first start, the shipped compose file has the login off, the Jobs page is not an
   "Activity list", and the CI description is Jenkins' stages.
