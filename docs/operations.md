@@ -1471,7 +1471,10 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   verified, also under `collision: overwrite`. The clip's name in the drop folder is removed once the
   whole export of the file in this instance has succeeded, and its sidecars' names (which are linked
   and removed the same way) only after that, so a clip that stays keeps its sidecars' names, and a crash or a
-  failure at any earlier point leaves the original where it was. If the name has to stay all the same (it cannot be
+  failure at any earlier point leaves the original where it was. A clip whose card sidecar was not copied (the copy failed, its
+  name at the destination is held by another file, or a metadata transform's sidecar took the name) keeps its drop-folder
+  name, and so do all its sidecars: the destination is given a file of its own, as below, and the After import step decides the
+  clip and its sidecars together. If the name has to stay all the same (it cannot be
   removed, or the clip failed for a missing essential file and is kept for a Retry), the destination is given a file of
   its own, so that a later rewrite of the file in the drop folder does not change the copy, once the copy is made and
   checked. That copy is checked against the file the job read; if the file in the drop folder changed meanwhile, the file

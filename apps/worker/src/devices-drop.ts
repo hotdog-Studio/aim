@@ -453,7 +453,7 @@ export class DropFolders {
   private logUnproven(jobId: number, rows: readonly AfterImportRow[]): void {
     const unproven = rows.flatMap((r) => (r.owed === true && r.landed !== true && r.relpath !== null ? [r.relpath] : []));
     for (const relpath of unproven.slice(0, UNPROVEN_LINES)) {
-      this.host.log(jobId, 'info', `${relpath} is not proven at every destination that should hold it; it and the clips it goes with stay in the drop folder`);
+      this.host.log(jobId, 'info', `${relpath} is not proven at every destination that should hold it; it stays in the drop folder, and so do the clips it goes with that are still there`);
     }
     if (unproven.length > UNPROVEN_LINES) this.host.log(jobId, 'info', `and ${unproven.length - UNPROVEN_LINES} more sidecars that are not proven stay with their clips`);
   }

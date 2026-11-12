@@ -19,6 +19,8 @@ import type { AppSettings, GroupSettings } from './settings.ts';
  * `derivedSidecars`: files a transform made for this file (a metadata stamp's `.xmp`), as absolute paths in the job's work dir (R537).
  * Every exporter that copies files copies them beside the file under its stem, whatever its `sidecars` option says, and one replaces a
  * card sidecar of the same name; the stage sets them on the file the transform was given, never on a derived file of their own.
+ * `replacedSidecars`: the relpaths of card sidecars the stage took out of `sidecars` because a transform's sidecar took their name (`derivedSidecars`). They are
+ * not copied (the transform's is), and an exporter that links the file into place leaves the card's names alone while one of them is owed (D48, D56).
  * `bracket`: what the capture tells about bracketing (Task 109), read with the dates. `kind`, `index` (the shot's place in the series,
  * as the maker numbers it) and `size` (the series' length) come from the maker's bracketing tags and are present only when the camera
  * says the shot is bracketed; `ev` is the exposure compensation (the bracket's offset for the shot), kept for any photo that has one,
@@ -29,7 +31,7 @@ export interface MediaBracket { kind?: 'exposure' | 'focus'; index?: number; siz
  * One file of a job. `locationRemoved` is set by a transform whose copy has no place any more (the share copy with "Remove location" or
  * "Remove all metadata"): the metadata stamp does not geotag such a file from a GPX track, and a plugin that copies it with `{ ...file }` keeps it.
  */
-export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; locationRemoved?: true; bracket?: MediaBracket }
+export interface MediaFile { path: string; sourcePath?: string; relpath: string; size: number; mtime: number; taken_at?: string; taken?: WallClock; camera?: string; make?: string; body?: string; kind: MediaKind; checksum?: string; sha1?: string; fileRowId: number; sidecars?: string[]; derivedSidecars?: string[]; replacedSidecars?: string[]; cameraProxy?: string; support?: true; derivedFrom?: string; variant?: string; locationRemoved?: true; bracket?: MediaBracket }
 /**
  * `sidecars` (D1, R745): the relpaths, from the `MediaFile.sidecars` the exporter was given, whose bytes it itself placed at the destination
  * for this file. An exporter reports only what it placed: a sidecar it declined, could not copy, or found already there stays unlisted. The

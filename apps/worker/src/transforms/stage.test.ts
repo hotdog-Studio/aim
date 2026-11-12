@@ -758,6 +758,9 @@ describe('runTransforms', () => {
       expect(files[0]!.sidecars).toEqual([`${DCIM}/A.THM`]);
       expect(files[0]!.derivedSidecars).toEqual([path.join(workDir, 'A.xmp')]);
       expect(files[1]!.sidecars).toEqual([`${DCIM}/B.THM`]);
+      // The card's file the sidecar replaced is remembered, so an exporter knows one is owed (D48, D56); a file with none replaced has the field unset.
+      expect(files[0]!.replacedSidecars).toEqual([`${DCIM}/a.XMP`]);
+      expect(files[1]!.replacedSidecars).toBeUndefined();
     });
 
     it('does not list a sidecar twice when the transform runs again over the same file', async () => {

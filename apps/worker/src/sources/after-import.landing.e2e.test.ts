@@ -13,6 +13,7 @@ import { fixtureCard, stageCard } from '../../../../test/helpers/cards.ts';
 import { startWorker } from '../../test/harness.ts';
 import type { TestWorker } from '../../test/harness.ts';
 import { tree } from '../../test/helpers/tree.ts';
+import { endExiftool } from '../dates.ts';
 import { claimedCount } from '../exporters/claims.ts';
 
 const SETTLE_MS = 5000;
@@ -297,7 +298,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
   }, 60_000);
 
   afterAll(async () => {
-    await worker?.stop();
+    await Promise.all([worker?.stop(), endExiftool()]);
   });
 
   it('C1-01: leaves a sidecar the Folder exporter never copied (its sidecars option is off), takes the clip', { timeout: 40_000 }, async () => {
@@ -376,6 +377,49 @@ describe('the step takes only what landed at every destination that keeps bytes 
     });
     expect(job).toMatchObject({ status: 'success', files_done: 1 });
     expect(await left('unowed-delete')).toEqual(['unowed-delete/REC001.xmp']);
+  });
+
+  describe('a clip whose card sidecar the transform’s sidecar replaced stays with it (D48, D56, D57, I-1 of the final review)', () => {
+    const ARW_FIXTURE = path.join(fixtureCard('pair-sidecar'), 'DCIM', '100MSDCF', 'DSC.ARW');
+    const XMP_FIXTURE = path.join(fixtureCard('pair-sidecar'), 'DCIM', '100MSDCF', 'DSC.xmp');
+    const stamp = { id: 'stamp', type: 'metadata', name: 'Stamp', apply_to: { kinds: ['photo'], extensions: ['arw'] }, config: { artist: 'Jane Doe' } };
+
+    /** A card of one RAW with the camera's own `.xmp` (other bytes per card, so no card's clip is a duplicate of an earlier one). */
+    const rawCard = async (dir: string): Promise<void> => {
+      await rm(path.join(dir, 'REC001.MP4'));
+      await copyFile(ARW_FIXTURE, path.join(dir, 'DSC.ARW'));
+      await appendFile(path.join(dir, 'DSC.ARW'), Buffer.alloc(10 + cards, 0x42));
+      await copyFile(XMP_FIXTURE, path.join(dir, 'DSC.xmp'));
+    };
+    const logOf = (jobId: number): string[] => worker.db.select().from(jobLog).where(eq(jobLog.job_id, jobId)).all().map((r) => r.line ?? '');
+
+    it('keeps the RAW and its .xmp in the drop folder, says the sidecar is not proven, and lands the clip as a file of its own', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'nas-stamped');
+      configure([folder('nas', root, { sidecars: true })], [stamp]);
+      const { job } = await imported('raw-stamped', rawCard);
+      expect(job).toMatchObject({ status: 'success', files_done: 1 });
+      // Neither file left the drop folder: the clip is not taken ahead of the sidecar that the transform's replaced at the destination.
+      expect(await left('raw-stamped')).toEqual(['raw-stamped/DSC.ARW', 'raw-stamped/DSC.xmp']);
+      expect(logOf(job.id).some((l) => l.startsWith('DSC.xmp is not proven at every destination that should hold it'))).toBe(true);
+      expect(stepLine(job.id)).toContain('2 kept (not at every destination)');
+      // The destination holds the clip (its own bytes, not the drop file's inode) and the transform's .xmp over the card's.
+      const dest = (await tree(root)).filter((f) => f.endsWith('.ARW') || f.endsWith('.xmp'));
+      expect(dest.map((f) => path.posix.basename(f)).sort()).toEqual(['DSC.ARW', 'DSC.xmp']);
+      const arw = path.join(root, dest.find((f) => f.endsWith('.ARW'))!);
+      expect((await readFile(arw)).equals(await readFile(path.join(dropDir, 'raw-stamped', 'DSC.ARW')))).toBe(true);
+      expect((await stat(arw)).ino).not.toBe((await stat(path.join(dropDir, 'raw-stamped', 'DSC.ARW'))).ino);
+      expect(await readFile(path.join(root, dest.find((f) => f.endsWith('.xmp'))!), 'utf8')).toContain('Jane Doe');
+    });
+
+    it('control: without the transform the card’s .xmp is placed and the step takes both files', { timeout: 60_000 }, async () => {
+      const root = path.join(worker.configDir, 'nas-plain');
+      configure([folder('nas', root, { sidecars: true })]);
+      const { job } = await imported('raw-plain', rawCard);
+      expect(job).toMatchObject({ status: 'success', files_done: 1 });
+      expect(await left('raw-plain')).toEqual([]);
+      expect((await tree(root)).filter((f) => f.endsWith('.ARW') || f.endsWith('.xmp')).map((f) => path.posix.basename(f)).sort()).toEqual(['DSC.ARW', 'DSC.xmp']);
+      expect(logOf(job.id).some((l) => l.includes('is not proven at every destination'))).toBe(false);
+    });
   });
 
   describe('a Retry’s step treats a clip and its sidecars in the drop folder as one group (R883)', () => {

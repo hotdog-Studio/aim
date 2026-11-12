@@ -186,6 +186,8 @@ interface MediaFile {
                          // only an exporter whose config has `copy_all_files: true` is ever given one
   derivedSidecars?: string[]; // sidecars a transform made for it (absolute paths in the work dir); every exporter that
                          // copies files copies them beside it under its stem, whatever its `sidecars` option says
+  replacedSidecars?: string[]; // card sidecars the stage took out of `sidecars` because a transform's sidecar took their name
+                         // (they are not copied; a clip linked into place keeps its drop-folder names while one is owed)
   derivedFrom?: string;  // a derived file's source relpath
   variant?: string;      // a derived file's variant, such as 'proxy'
   locationRemoved?: true; // set by a transform whose copy has no place (the share copy with Remove location or Remove
@@ -500,7 +502,7 @@ yield { path: xmpInWorkDir, role: 'sidecar' };      // a sidecar of `file`
   would place sidecars under one name (a RAW and a JPEG of one shot), the first keeps it and the other is
   left out with an information line.
 - A sidecar replaces a card sidecar of the same name (compared without case): the stage takes that card file
-  out of the source's `sidecars`, so the copy set holds one file under that name. It also replaces a sidecar of
+  out of the source's `sidecars` (and lists it in `replacedSidecars`, so an exporter that links the file into place knows the card's file is still owed and stays in the drop folder with its clip), so the copy set holds one file under that name. It also replaces a sidecar of
   that name an earlier instance made (the last wins); the file a transform is given lists the earlier ones in
   `derivedSidecars`, so a later instance can start from them.
 - The Immich exporter sends a `.xmp` as the asset's `sidecarData`. Immich takes one XMP sidecar per asset;

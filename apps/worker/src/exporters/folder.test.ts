@@ -2259,10 +2259,69 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
     // The destination's name holds the transform's bytes: a name of its own, not the drop file's inode the card sidecar was linked as.
     expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
-    // The card's sidecar is not counted as copied, so the step after the import leaves it (and the clip) on the card; its drop name was not removed.
+    // The card's sidecar is not counted as copied, so the step after the import leaves it and the clip on the card: neither drop name is removed (D48, D56).
     expect(result?.sidecars ?? []).toEqual([]);
     expect(await text(cardXmp)).toBe('<camera/>');
-    expect(ctx.logs.some((l) => l.startsWith('info: ') && l.includes('DSC04512.xmp') && l.includes('stays in its folder'))).toBe(true);
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    // The destination clip is a file of its own, no longer the drop file's inode, and no .part is left.
+    expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+    expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar DCIM/100MSDCF/DSC04512.xmp') && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+    expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  it('keeps the clip’s drop-folder name, and the card sidecar’s, when the stage took the card sidecar out of the list because a transform’s sidecar took its name (D48, D56)', async () => {
+    devices(false);
+    await dropFile(XMP, '<camera/>');
+    const made = path.join(dir, 'work', 'DSC04512.xmp');
+    await mkdir(path.dirname(made), { recursive: true });
+    await writeFile(made, '<stamp/>');
+    // As the stage hands it over: the card's .xmp is no longer in the file's sidecars, only recorded as replaced.
+    const file = await dropFile(ARW, 'raw bytes', { derivedSidecars: [made], replacedSidecars: [XMP] });
+    const ctx = dropCtx('delete');
+    const [result] = await runExport({ sidecars: true }, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    expect(await text(dated('DSC04512.xmp'))).toBe('<stamp/>');
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await text(path.join(card, ...XMP.split('/')))).toBe('<camera/>');
+    expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + XMP) && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+  });
+
+  it('removes the clip’s name as before when the replaced card sidecar is one this instance never copies (sidecars off)', async () => {
+    devices(false);
+    await dropFile(XMP, '<camera/>');
+    const made = path.join(dir, 'work', 'DSC04512.xmp');
+    await mkdir(path.dirname(made), { recursive: true });
+    await writeFile(made, '<stamp/>');
+    const file = await dropFile(ARW, 'raw bytes', { derivedSidecars: [made], replacedSidecars: [XMP] });
+    const src = file.sourcePath!;
+    const [result] = await runExport({ sidecars: false }, [file], dropCtx('delete'));
+    expect(result).toMatchObject({ status: 'done' });
+    expect(existsSync(src)).toBe(false);
+  });
+
+  it('keeps the clip’s drop-folder name, and its other sidecar’s, when an optional sidecar was refused because its destination name holds a file of another size (D48, D56)', async () => {
+    devices(false);
+    const xmp = await dropFile(XMP, '<camera/>');
+    const jpg = await dropFile('DCIM/100MSDCF/DSC04512.thm', 'thumb');
+    const file = await dropFile(ARW, 'raw bytes', { sidecars: [xmp.relpath, jpg.relpath] });
+    // Another import's file holds the .xmp's name, with another length: the sidecar is refused, the clip is not.
+    await mkdir(dated(), { recursive: true });
+    await writeFile(dated('DSC04512.xmp'), 'a longer file of another card');
+    const ctx = dropCtx('delete');
+    const [result] = await runExport({ sidecars: true }, [file], ctx);
+    expect(result).toMatchObject({ status: 'done', location: dated('DSC04512.ARW') });
+    expect(result?.sidecars).toEqual([jpg.relpath]);
+    // Nothing is removed from the drop folder: the step decides the clip and both sidecars together.
+    expect(await text(file.sourcePath!)).toBe('raw bytes');
+    expect(await text(xmp.path)).toBe('<camera/>');
+    expect(await text(jpg.path)).toBe('thumb');
+    // Every destination file is a file of its own: none shares an inode with a name that stays.
+    expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
+    expect((await stat(jpg.path)).ino).not.toBe((await stat(dated('DSC04512.thm'))).ino);
+    expect(await text(dated('DSC04512.xmp'))).toBe('a longer file of another card');
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + xmp.relpath) && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 

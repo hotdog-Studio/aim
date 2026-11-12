@@ -749,9 +749,10 @@ class FolderExport {
       if (linked) await this.detachLinks([...removals, clip]);
       return { file, status: 'failed', location: dest, error: lost, ...placedList() };
     }
-    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706).
-    const removed = await this.removeSources(linked ? [clip, ...removals] : removals);
-    const changed = mergeChanged(removed.changed, await this.detachLinks(removed.shared));
+    // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706), unless a wanted card
+    // sidecar of the clip was not placed: then none goes, as the step decides a clip and all its sidecars together (D48, D56).
+    const unplaced = linked ? this.owedSidecars(file).filter((relpath) => !placed.has(relpath)) : [];
+    const changed = await this.settleLinks(linked, clip, removals, unplaced);
     // A name that was rewritten in place after the link, or while its link was turned into a copy: the destination is not what the job read,
     // and the drop folder keeps the file (R797, R799). A sidecar that changed is not reported placed.
     if (changed !== undefined) {
@@ -759,6 +760,28 @@ class FolderExport {
       return { file, status: 'failed', location: dest, error: changed.message, ...placedList() };
     }
     return { file, status: 'done', location: dest, verified: this.cfg.verify !== 'off', ...placedList() };
+  }
+
+  /**
+   * What becomes of the drop-folder names a clip and its sidecars were linked from once the export of the file has succeeded: they are removed
+   * (`removeSources`), unless a card sidecar the clip was owed (`unplaced`: refused, failed, or replaced by a transform's sidecar at its name) is
+   * not at the destination. Then no name is removed, whether the clip's or a sidecar's: the sidecar would stay alone in the drop folder, and the After import
+   * step must judge the clip and all its sidecars together (D48, D56). The links become copies, as for a lost essential file. Returns what changed
+   * in the drop folder meanwhile (R797, R799).
+   */
+  private async settleLinks(linked: boolean, clip: Removal, removals: readonly Removal[], unplaced: readonly string[]): Promise<Changed | undefined> {
+    if (linked && unplaced.length > 0) {
+      this.ctx.log(
+        'info',
+        `${path.basename(clip.name)}: its sidecar ${unplaced.join(', ')} was not placed at the destination, so the clip stays in the drop folder with its sidecars; the destination gets a copy of its own`,
+      );
+      // Only a destination that still is the drop file: a sidecar's name a transform's sidecar replaced is another file already (D56, D57).
+      const sharing: Removal[] = [];
+      for (const link of [...removals, clip]) if ((await linkState(link)) !== 'other') sharing.push(link); // NOSONAR S9382 sequential
+      return this.detachLinks(sharing);
+    }
+    const removed = await this.removeSources(linked ? [clip, ...removals] : removals);
+    return mergeChanged(removed.changed, await this.detachLinks(removed.shared));
   }
 
   /**
@@ -953,7 +976,7 @@ class FolderExport {
    * (a retry), so only its essential files are wanted, and one already there as it should be is left alone.
    */
   private async copySidecars(at: SidecarCopy, again = false): Promise<string | undefined> {
-    const wanted = (at.file.sidecars ?? []).filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
+    const wanted = this.wantedSidecars(at.file.sidecars, again);
     // A card sidecar and a transform's sidecar that render to one name are written in turn, the card's first and the transform's over it
     // (Owner D56), on every platform: started together, the last rename would win by chance, and on Windows the loser of an overlap is refused
     // with EPERM. Writes to different names stay concurrent. The card's copy is waited for whether it placed, found the name taken, or failed.
@@ -982,6 +1005,19 @@ class FolderExport {
       this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
     }
     return lost.find((message) => message !== undefined);
+  }
+
+  /** Of the card sidecars `relpaths`, those this instance is to place: the essential ones always, the rest with `sidecars` or `copy_all_files` (D47); on a retry (`again`) only the essential ones. */
+  private wantedSidecars(relpaths: readonly string[] = [], again = false): string[] {
+    return relpaths.filter((relpath) => isEssentialSidecar(relpath) || (copiesSidecars(this.cfg) && !again));
+  }
+
+  /**
+   * The card sidecars this instance owes a clip on a first copy: the ones it copies, and the ones the stage took out of `sidecars` because a transform's
+   * sidecar took their name (`replacedSidecars`), which it would have copied otherwise. Each is placed, or the clip's drop-folder names stay (D48, D56).
+   */
+  private owedSidecars(file: MediaFile): string[] {
+    return [...this.wantedSidecars(file.sidecars), ...this.wantedSidecars(file.replacedSidecars)];
   }
 
   /** The destination name a card sidecar renders to (before any `_n` an essential file takes). */

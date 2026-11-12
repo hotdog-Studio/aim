@@ -332,7 +332,11 @@ async function sidecarPath(out: { path?: unknown }): Promise<string> {
 function attachSidecar(source: MediaFile, sidecar: string): void {
   const name = path.basename(sidecar).toLowerCase();
   if (source.sidecars !== undefined) {
-    source.sidecars = source.sidecars.filter((relpath) => path.posix.basename(relpath).toLowerCase() !== name);
+    const named = (relpath: string): boolean => path.posix.basename(relpath).toLowerCase() === name;
+    // The card's file stays in the drop folder (it is not copied), so the exporters are told it was taken out: a linked clip must not leave it alone there (D48, D56).
+    const replaced = source.sidecars.filter(named);
+    if (replaced.length > 0) source.replacedSidecars = [...(source.replacedSidecars ?? []), ...replaced];
+    source.sidecars = source.sidecars.filter((relpath) => !named(relpath));
     if (source.sidecars.length === 0) delete source.sidecars;
   }
   // One file per name: a second instance's `<stem>.xmp` replaces the first's (they would race for one destination), a rerun's its own.
@@ -371,6 +375,7 @@ async function adopt(out: Partial<MediaFile>, source: MediaFile): Promise<MediaF
   // source's belong beside the source.
   delete file.sidecars;
   delete file.derivedSidecars;
+  delete file.replacedSidecars;
   delete file.cameraProxy;
   delete file.sourcePath;
   // A hash a plugin hands over is its source's (no plugin knows one for the file it just made);
