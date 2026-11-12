@@ -256,7 +256,7 @@ function failuresHtml({ failures, failureShots = [] }) {
 function masksHtml({ badMasks: bad = [] }) {
   const out = ['<h2 id="masks">Masks that look wrong</h2>'];
   if (bad.length === 0) return [...out, '<p>None: every mask is a line of text.</p>'];
-  const rows = bad.map((b) => `<tr><td><code>${escapeHtml(b.shot.id)}/${escapeHtml(b.shot.look)}</code></td><td>${(b.fraction * 100).toFixed(1)} % black, a block ${b.tallest} px tall</td></tr>`);
+  const rows = bad.map((b) => `<tr><td><code>${escapeHtml(b.shot.id)}/${escapeHtml(b.shot.look)}</code></td><td>${(b.fraction * 100).toFixed(1)} % black, a block of black over ${MASK_WIDE_PX} px wide and ${b.wideRows} px tall</td></tr>`);
   return [...out, '<table><thead><tr><th>Picture</th><th>What</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
 }
 
@@ -280,38 +280,50 @@ export function renderIndex(model) {
   return parts.join('\n');
 }
 
-/** A mask is a line of text: no solid black block is taller than this many pixels, and none covers more of the picture than MASK_AREA. */
-export const MASK_MAX_RUN = 120;
-export const MASK_AREA = 0.04;
+/** A mask is a piece of a line of text: a run of solid black this wide for more than MASK_MAX_ROWS rows in a row is a block that swallows the page. */
+export const MASK_WIDE_PX = 400;
+export const MASK_MAX_ROWS = 60;
 
 /**
- * Measures the masks (the showcase paints a volatile text solid #000) in a picture: the share of pixels that are exactly #000 and the
- * longest vertical run of them. A mask that swallows a block of the page, or lies far off its text, shows as either; real pages carry no
- * pure black (the dark theme's page is #09090b).
+ * Measures the masks (the showcase paints a volatile text solid #000) in a picture: the longest stretch of rows that each hold a black run
+ * of MASK_WIDE_PX or more (`wideRows`), and the share of pixels that are exactly #000. Real pages carry no pure black (the dark theme's
+ * page is #09090b). A column of masked dates down a table is tall but narrow and passes; a mask that spans a block of the page does not.
+ * A phone picture is narrower than MASK_WIDE_PX and so never flags.
  */
-export function maskReport(png) {
-  const { width, height, data } = png;
+/** One row of a picture: how many pixels are exactly #000, and the longest run of them. */
+function blackInRow({ width, data }, y) {
   let black = 0;
-  let tallest = 0;
-  const run = new Uint32Array(width);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const i = (y * width + x) * 4;
-      const isBlack = data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 255;
-      run[x] = isBlack ? run[x] + 1 : 0;
-      if (isBlack) black += 1;
-      if (run[x] > tallest) tallest = run[x];
-    }
+  let run = 0;
+  let longest = 0;
+  for (let x = 0; x < width; x += 1) {
+    const i = (y * width + x) * 4;
+    const isBlack = data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 255;
+    run = isBlack ? run + 1 : 0;
+    black += isBlack ? 1 : 0;
+    longest = Math.max(longest, run);
   }
-  return { fraction: black / (width * height), tallest };
+  return { black, longest };
 }
 
-/** The shots whose masks are off (see maskReport), as `{ shot, fraction, tallest }`. */
+export function maskReport(png) {
+  let black = 0;
+  let wideRows = 0;
+  let streak = 0;
+  for (let y = 0; y < png.height; y += 1) {
+    const row = blackInRow(png, y);
+    black += row.black;
+    streak = row.longest >= MASK_WIDE_PX ? streak + 1 : 0;
+    wideRows = Math.max(wideRows, streak);
+  }
+  return { fraction: black / (png.width * png.height), wideRows };
+}
+
+/** The shots whose masks are off (see maskReport), as `{ shot, fraction, wideRows }`. */
 export async function badMasks(runDir, shots) {
   const bad = [];
   for (const shot of shots) {
     const report = maskReport(PNG.sync.read(await readFile(path.join(runDir, shot.file)))); // NOSONAR a picture at a time keeps memory flat
-    if (report.fraction > MASK_AREA || report.tallest > MASK_MAX_RUN) bad.push({ shot, ...report });
+    if (report.wideRows > MASK_MAX_ROWS) bad.push({ shot, ...report });
   }
   return bad;
 }

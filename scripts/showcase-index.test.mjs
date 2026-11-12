@@ -106,9 +106,11 @@ describe('showcase-index: the masks', () => {
     await put(tmp, 'shots/s/line/desktop-light.png', withBox(1000, 2000, { x: 10, y: 10, w: 120, h: 16 }));
     await put(tmp, 'shots/s/tall/desktop-light.png', withBox(1000, 2000, { x: 10, y: 1500, w: 900, h: 500 }));
     await put(tmp, 'shots/s/wide/desktop-light.png', withBox(1000, 200, { x: 0, y: 0, w: 1000, h: 100 }));
+    // A column of masked dates down a table: 470 px tall, 120 px wide.
+    await put(tmp, 'shots/s/column/desktop-light.png', withBox(1000, 2000, { x: 10, y: 300, w: 120, h: 470 }));
     const bad = await badMasks(tmp, await scanShots(tmp));
     assert.deepEqual(bad.map((b) => b.shot.id).toSorted(), ['s/tall', 's/wide']);
-    assert.equal(bad.find((b) => b.shot.id === 's/tall').tallest, 500);
+    assert.equal(bad.find((b) => b.shot.id === 's/tall').wideRows, 500);
   });
 });
 
