@@ -18,7 +18,10 @@ info:
     **Authentication.** `POST /api/auth/login` answers a `Set-Cookie: aim_session=...` (HttpOnly,
     SameSite=Lax, `Secure` over HTTPS) and a `csrf` token. Every other operation but the four marked
     public needs that cookie; without it the answer is 401 `{ "error": "Unauthorized" }`. A session
-    lasts 12 hours, or 30 days with `remember`, and slides while it is used.
+    lasts 12 hours, or 30 days with `remember`, and slides when a person uses it: a request slides it
+    at most once every 5 minutes. A request a client sends on its own (a poll, a reconnect, a state
+    check) should carry `X-AIM-Automatic: 1`: it is authenticated in full, but it does not slide the
+    session. `GET /api/events` never slides it. The web app's rule is in `docs/operations.md`.
 
     **CSRF.** Every `POST`, `PUT`, `PATCH` and `DELETE` also carries the session's `csrf` token in the
     `X-AIM-CSRF` header (403 `CSRF token mismatch` otherwise). A body, when an operation takes one,
@@ -227,6 +230,8 @@ paths:
       tags: [State]
       summary: The live state
       description: The worker's snapshot of devices, jobs, queue, health and the unread count; the first frame of the event stream.
+      parameters:
+        - $ref: '#/components/parameters/AutomaticRequest'
       responses:
         '200':
           description: The snapshot.
@@ -245,7 +250,8 @@ paths:
         A `text/event-stream` that stays open. Each `data:` line is one JSON `AimEvent`; the first is
         a `state` frame. A `ping` event (`{"type":"ping"}`, no state) arrives every 15 seconds, so a client
         that has heard nothing for about 45 seconds can take the stream as lost (the web app does); the stream ends when the
-        session is revoked or expires.
+        session is revoked or expires. Opening or reopening the stream never slides the session (an
+        EventSource cannot send `X-AIM-Automatic`, so this operation has no such header: it never slides).
       responses:
         '200':
           description: The stream.
@@ -498,6 +504,7 @@ paths:
       tags: [Jobs]
       summary: A job's log
       parameters:
+        - $ref: '#/components/parameters/AutomaticRequest'
         - name: after
           in: query
           description: Only lines at or after this ISO timestamp (the reader de-duplicates by `rowid`).
@@ -806,6 +813,7 @@ paths:
       summary: The kept notifications
       description: Newest first. By default only the unread ones.
       parameters:
+        - $ref: '#/components/parameters/AutomaticRequest'
         - name: show
           in: query
           schema: {$ref: '#/components/schemas/NotificationsQuery/properties/show'}
@@ -1189,6 +1197,14 @@ components:
       description: '`aim_session=<token>; Path=/; HttpOnly; SameSite=Lax; Expires=<date>`, plus `Secure` over HTTPS. The token is never in a body.'
       schema: {type: string}
   parameters:
+    AutomaticRequest:
+      name: X-AIM-Automatic
+      in: header
+      required: false
+      description: |
+        Send `1` on a request made on its own (a timer, a poll, a reconnect), not for a person's action.
+        The request is still authenticated in full; it does not slide the session.
+      schema: {type: string, enum: ['1']}
     DeviceId:
       name: id
       in: path

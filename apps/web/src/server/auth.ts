@@ -6,6 +6,7 @@ import type { Db } from '@aim/core/db';
 import { HttpError } from '@aim/core/events';
 import { count, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
+import { AUTOMATIC_HEADER } from '../lib/automatic-header.ts';
 import { getDb } from './db.ts';
 import { authDisabled } from './env.ts';
 import { hostAllowed, originAllowed } from './host-guard.ts';
@@ -39,7 +40,7 @@ export const CSRF_HEADER = 'x-aim-csrf';
  * an open tab nobody touches expires as usual. Only a person's actions slide it. The header can only
  * lower what a request does to the session, so a client that sends it gains nothing.
  */
-export const AUTOMATIC_HEADER = 'x-aim-automatic';
+export { AUTOMATIC_HEADER };
 export const SESSION_SHORT_MS = 12 * 3_600_000;
 export const SESSION_LONG_MS = 30 * 86_400_000;
 const SLIDE_AFTER_MS = 5 * 60_000;

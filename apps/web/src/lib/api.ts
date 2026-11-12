@@ -1,3 +1,4 @@
+import { AUTOMATIC_HEADER } from './automatic-header.ts';
 import { isRecord } from './json.ts';
 import type { FieldError } from '@aim/core/util';
 
@@ -22,11 +23,7 @@ export function csrfToken(): string | undefined {
   return meta?.content || undefined;
 }
 
-/**
- * Marks a request the page sends on its own (a timer, a reconnect, a probe), not for a person's action:
- * the server still authenticates it in full but does not slide the session for it (the owner's D60).
- */
-export const AUTOMATIC_HEADER = 'X-AIM-Automatic';
+export { AUTOMATIC_HEADER };
 
 /** The caller's headers plus X-AIM-CSRF when the page carries a token. */
 function withCsrf(init: HeadersInit | undefined): Headers {

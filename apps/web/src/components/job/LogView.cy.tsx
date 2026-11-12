@@ -196,6 +196,23 @@ describe('<LogView>', () => {
       cy.get('li').should('have.length', 3);
     });
 
+    it('re-reads the whole log without sliding the session when the job ends in an open tab (D60)', () => {
+      cy.intercept('GET', '/api/state', { body: stillRunning });
+      cy.intercept(LOG, { body: [scanning] }).as('log');
+      cy.clock(Date.now(), ['setInterval', 'clearInterval']);
+      const router = stubRouter();
+      cy.mount(log(router, true)).then(({ rerender }) => {
+        streamsOpened(1);
+        // The page's own load: a person's, so it carries no marker.
+        cy.wait('@log').its('request.headers').should('not.have.property', 'x-aim-automatic');
+        rerender(log(router, false)); // the job ended: no person did anything
+      });
+      cy.wait('@log').then(({ request }) => {
+        expect(request.url).to.not.include('after=');
+        expect(request.headers['x-aim-automatic']).to.equal('1');
+      });
+    });
+
     it('stops polling and closes the stream once the job is no longer live', () => {
       cy.intercept('GET', '/api/state', { body: stillRunning });
       cy.intercept(LOG, { body: [scanning] }).as('log');

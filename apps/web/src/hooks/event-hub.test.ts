@@ -43,12 +43,14 @@ afterEach(() => {
 describe('EventHub /api/state probes', () => {
   it('marks the open-time snapshot fetch as automatic', async () => {
     fetchMock.mockResolvedValue(new Response(JSON.stringify(emptyState), { status: 200 }));
-    stop = new EventHub().start();
+    const hub = new EventHub();
+    stop = hub.start();
     FakeEventSource.last!.onopen!();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/state');
     expect(headersOf(fetchMock.mock.calls[0]!)).toMatchObject({ 'x-aim-automatic': '1' });
-    await vi.waitFor(() => expect(fetchMock.mock.results[0]!.type).toBe('return'));
+    await vi.advanceTimersByTimeAsync(0); // the answer is taken in, so the marked probe was a working one
+    expect(hub.peek().snapshot).toEqual(emptyState);
   });
 
   it('marks the error-time session probe as automatic, and still goes to /login on a 401', async () => {
@@ -59,6 +61,7 @@ describe('EventHub /api/state probes', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0]![0]).toBe('/api/state');
     expect(headersOf(fetchMock.mock.calls[0]!)).toMatchObject({ 'x-aim-automatic': '1' });
-    await vi.waitFor(() => expect(toLogin).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toLogin).toHaveBeenCalledTimes(1);
   });
 });

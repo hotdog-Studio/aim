@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, RefObject } from 'react';
 import { emptyState } from '../../hooks/applyEvent.ts';
 import { useEvents } from '../../hooks/useEvents.ts';
 import type { LogLine } from '../../hooks/useEvents.ts';
@@ -23,6 +23,9 @@ export interface LogViewProps {
   /** The container's zone, in which the lines' times show (R78). */
   tz: string;
 }
+
+/** What `LogView` hands its panel: the streamed lines, and the job whose log the tab has already read (set by `LogView` once the panel's first read is sent). */
+type PanelProps = LogViewProps & { streamed: LogLine[]; readJob: RefObject<number | undefined> };
 
 /** Log order: by time, then by rowid (insertion) within a millisecond. */
 function byLogOrder(a: JobLogEntry, b: JobLogEntry): number {
@@ -90,7 +93,7 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
  * once, marked pending, and give way to the stored row with the same ts and line when a poll
  * (every 5 s, from the last stored line's ts) brings it.
  */
-function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { streamed: LogLine[] }>): ReactElement {
+function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>): ReactElement {
   const [rows, setRows] = useState<JobLogEntry[]>();
   const [error, setError] = useState<string>();
   // The streamed lines as they stood when the last answered read was sent: any still pending is Live only.
@@ -118,7 +121,9 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
   useEffect(() => {
     let stale = false;
     let held: JobLogEntry[] = [];
-    // The first read is the page's load; each poll after it is the timer's, and no person's (D60).
+    // Only the first read of a job in this tab is the page's load, a person's (D60). Each poll is the timer's, and so is
+    // the re-read when `live` flips for a job already read (it ended while the tab was open).
+    const rerun = readJob.current === jobId;
     const read = async (url: string, automatic = false): Promise<void> => {
       const asked = new Set(streamedNow.current);
       const fresh = await api<JobLogEntry[]>(url, { automatic });
@@ -128,7 +133,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
       setError(undefined);
       setChecked(asked);
     };
-    read(logUrl(jobId)).catch((err: unknown) => {
+    read(logUrl(jobId), rerun).catch((err: unknown) => {
       if (!stale) setError(`Could not load the log: ${err instanceof ApiError ? err.message : 'cannot reach AIM'}`);
     });
     // A failed poll is simply tried again by the next one.
@@ -194,7 +199,7 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
 }
 
 /** A live job's log: the same panel, fed the event stream's log lines. */
-function LiveLog(props: Readonly<LogViewProps>): ReactElement {
+function LiveLog(props: Readonly<LogViewProps & { readJob: RefObject<number | undefined> }>): ReactElement {
   const { lastLog } = useEvents(emptyState, { jobId: props.jobId });
   return <LogPanel {...props} streamed={lastLog} />;
 }
@@ -207,5 +212,11 @@ function LiveLog(props: Readonly<LogViewProps>): ReactElement {
  * R132), which turns `live` false; another job ending does not.
  */
 export function LogView(props: Readonly<LogViewProps>): ReactElement {
-  return props.live ? <LiveLog {...props} /> : <LogPanel {...props} streamed={NO_LINES} />;
+  // The panel is a different component live and not, so a job ending remounts it: this ref outlives that. Effects run
+  // child first, so the panel's first read of a job sees it unset; a later panel for the same job sees it set (D60).
+  const readJob = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    readJob.current = props.jobId;
+  }, [props.jobId]);
+  return props.live ? <LiveLog {...props} readJob={readJob} /> : <LogPanel {...props} streamed={NO_LINES} readJob={readJob} />;
 }
