@@ -6,7 +6,7 @@ import { eq } from 'drizzle-orm';
 import { jobs, settings } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
 import type { JobView } from '@aim/core/events';
-import type { ExporterType, FileResult, MediaFile, TransformerType } from '@aim/core/plugins';
+import type { ExporterType, ExportContext, FileResult, MediaFile, TransformerType } from '@aim/core/plugins';
 import { describeExporter } from '../../test/contract/describeExporter.ts';
 import type { ExporterFixture } from '../../test/contract/describeExporter.ts';
 import { describeTransformer } from '../../test/contract/describeTransformer.ts';
@@ -85,6 +85,24 @@ async function uploadFixture(delayMs: number): Promise<ExporterFixture> {
   };
 }
 
+/**
+ * Both fixtures call `ctx.progress(0, relpath)` just before they start a file's wait. This records every such call in `events` and
+ * returns a promise for the first one, so a test can cancel once the fixture has entered its wait instead of on a timer, and can assert
+ * the order of what happened rather than how long it took.
+ */
+function watchWaits(ctx: Pick<ExportContext, 'progress'>, events: string[]): { entered: Promise<void> } {
+  const { promise: entered, resolve } = Promise.withResolvers<void>();
+  const progress = ctx.progress.bind(ctx);
+  ctx.progress = (bytes, currentFile) => {
+    progress(bytes, currentFile);
+    if (bytes === 0) {
+      events.push(`wait ${String(currentFile)}`);
+      resolve();
+    }
+  };
+  return { entered };
+}
+
 describeTransformer('slow-transform (the demo drop-in fixture)', () => transformFixture(5));
 describeExporter('slow-upload-exporter (the demo drop-in fixture)', () => uploadFixture(5));
 
@@ -93,10 +111,16 @@ describe('the slow-transform drop-in', () => {
     const fixture = await transformFixture(60);
     try {
       const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
-      const started = Date.now();
+      const events: string[] = [];
+      watchWaits(fixture.ctx, events);
       const out: Array<Partial<MediaFile>> = [];
-      for await (const f of transformer.transform(fixture.files, fixture.ctx)) out.push(f as Partial<MediaFile>);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(3 * 60 - 20);
+      for await (const f of transformer.transform(fixture.files, fixture.ctx)) {
+        const yielded = f as Partial<MediaFile>;
+        events.push(`yield ${yielded.relpath}${yielded.variant === 'slow' ? ' (slow)' : ''}`);
+        out.push(yielded);
+      }
+      // Each file's wait comes before that file's yields, and a file's yields come before the next file's wait.
+      expect(events).toEqual(NAMES.flatMap((n) => [`wait DCIM/100MSDCF/${n}`, `yield DCIM/100MSDCF/${n}`, `yield DCIM/100MSDCF/${n} (slow)`]));
       const derived = out.filter((f) => f.variant === 'slow');
       expect(out).toHaveLength(6);
       expect(derived.map((f) => [f.relpath, path.basename(String(f.path))])).toEqual(NAMES.map((n) => [`DCIM/100MSDCF/${n}`, `DCIM_100MSDCF_${n.replace('.JPG', '.slow.JPG')}`]));
@@ -129,12 +153,20 @@ describe('the slow-transform drop-in', () => {
     const fixture = await transformFixture(10_000);
     try {
       const transformer = fixture.type.create('slow', fixture.type.config.parse(fixture.config));
-      const started = Date.now();
-      setTimeout(() => fixture.ctx.cancel(), 50);
-      const out: unknown[] = [];
-      for await (const f of transformer.transform(fixture.files, fixture.ctx)) out.push(f);
-      expect(Date.now() - started).toBeLessThan(2000);
-      expect(out).toEqual([]);
+      const events: string[] = [];
+      const { entered } = watchWaits(fixture.ctx, events);
+      const run = (async () => {
+        const out: unknown[] = [];
+        for await (const f of transformer.transform(fixture.files, fixture.ctx)) out.push(f);
+        events.push('returned');
+        return out;
+      })();
+      await entered;
+      events.push('cancel');
+      fixture.ctx.cancel();
+      // The wait is 10 s: the run can only end because of the cancel, and a run that ignored it would hit the test's own timeout.
+      expect(await run).toEqual([]);
+      expect(events).toEqual(['wait DCIM/100MSDCF/DSC00001.JPG', 'cancel', 'returned']);
     } finally {
       await fixture.teardown();
     }
@@ -151,10 +183,15 @@ describe('the slow-upload-exporter drop-in', () => {
     try {
       expect((fixture.type as ExporterType).producesLocalCopy).toBeUndefined();
       const exporter = fixture.type.create('up1', fixture.type.config.parse(fixture.config));
-      const started = Date.now();
+      const events: string[] = [];
+      watchWaits(fixture.ctx, events);
       const results: FileResult[] = [];
-      for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(3 * 60 - 20);
+      for await (const r of exporter.export(fixture.files, fixture.ctx)) {
+        events.push(`report ${r.file.relpath}`);
+        results.push(r);
+      }
+      // Each file's wait comes before that file's report.
+      expect(events).toEqual(NAMES.flatMap((n) => [`wait DCIM/100MSDCF/${n}`, `report DCIM/100MSDCF/${n}`]));
       expect(results.map((r) => [r.status, r.location])).toEqual(NAMES.map((n) => ['done', `slow-upload://up1/original/DCIM/100MSDCF/${n}`]));
     } finally {
       await fixture.teardown();
@@ -165,12 +202,20 @@ describe('the slow-upload-exporter drop-in', () => {
     const fixture = await uploadFixture(10_000);
     try {
       const exporter = fixture.type.create('up1', fixture.type.config.parse(fixture.config));
-      const started = Date.now();
-      setTimeout(() => fixture.ctx.cancel(), 50);
-      const results: FileResult[] = [];
-      for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
-      expect(Date.now() - started).toBeLessThan(2000);
-      expect(results).toEqual([]);
+      const events: string[] = [];
+      const { entered } = watchWaits(fixture.ctx, events);
+      const run = (async () => {
+        const results: FileResult[] = [];
+        for await (const r of exporter.export(fixture.files, fixture.ctx)) results.push(r);
+        events.push('returned');
+        return results;
+      })();
+      await entered;
+      events.push('cancel');
+      fixture.ctx.cancel();
+      // The wait is 10 s: the run can only end because of the cancel, and a run that ignored it would hit the test's own timeout.
+      expect(await run).toEqual([]);
+      expect(events).toEqual(['wait DCIM/100MSDCF/DSC00001.JPG', 'cancel', 'returned']);
     } finally {
       await fixture.teardown();
     }
