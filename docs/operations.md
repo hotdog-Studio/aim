@@ -788,7 +788,9 @@ above and below it keep the loaded page's numbers until you reload.
   retries after 1 second, then 2, up to 10).
 - A worker that hangs without closing the connection is noticed too. The worker sends a `ping` event on the stream every 15 seconds, and
   the page treats 45 seconds (three pings) with nothing on the stream, from any event, as a lost stream: the badge reads `down` within
-  about a minute, and the page reconnects. The same holds for a connection that never opens. A reverse proxy that buffers the stream
+  about a minute, and the page reconnects. The same holds for a connection that never opens. The 45 seconds hold for a visible tab on an
+  awake computer: a hidden tab's timers are slowed by the browser, so `down` can come later there, and when a sleeping computer or a
+  frozen tab resumes, the badge can read `down` for a moment before the queued pings arrive and the page reconnects. A reverse proxy that buffers the stream
   holds the pings back and makes the badge flip every 45 seconds: switch buffering off for `/api/events` (see [deploy.md](deploy.md)).
 
 ## For plugin authors

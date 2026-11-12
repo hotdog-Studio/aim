@@ -482,6 +482,44 @@ describe('EventsProvider', () => {
       cy.wait('@state');
     });
 
+    it('leaves no timer behind when the provider unmounts: nothing reconnects or changes after 45 s', () => {
+      cy.intercept('GET', '/api/state', { body: emptyState }).as('state');
+      fakeBackoff();
+      function Toggle(): ReactElement {
+        const [shown, setShown] = useState(true);
+        return (
+          <>
+            <button onClick={() => setShown(false)}>Unmount</button>
+            {shown && (
+              <EventsProvider initialUnread={0}>
+                <Consumer name="a" />
+              </EventsProvider>
+            )}
+          </>
+        );
+      }
+      cy.mount(
+        <WithRouter router={stubRouter()}>
+          <Toggle />
+        </WithRouter>,
+      );
+      open();
+      cy.wait('@state');
+      cy.get('[data-cy=a-connected]').should('have.text', 'connected');
+      cy.contains('button', 'Unmount').click();
+      cy.get('[data-cy=a-connected]').should('not.exist');
+      cy.then(() => expect(FakeEventSource.latest().closed, 'the unmount closes the stream').to.equal(true));
+      // A watchdog still armed would run the error path when the clock passes it, and that starts with a session probe
+      // (a fetch of /api/state, made synchronously), then, after the backoff, a second stream.
+      cy.window({ log: false }).then((win) => {
+        cy.spy(win, 'fetch').as('fetch');
+      });
+      cy.tick(SILENCE * 2);
+      cy.get('@fetch').should('not.have.been.called');
+      cy.tick(1_000);
+      cy.then(() => expect(FakeEventSource.instances, 'no reconnect').to.have.length(1));
+    });
+
     it('wakes nothing else: a ping is no frame for the listeners, no refetch, no unread change', () => {
       cy.intercept('GET', '/api/state', { body: { ...emptyState, unread_notifications: 2 } }).as('state');
       mountWith(2, <Frames />, <Count />, <Consumer name="a" />, <Reconnects />);

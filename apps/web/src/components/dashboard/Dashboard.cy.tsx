@@ -701,6 +701,15 @@ describe('<Dashboard>', () => {
   it('reads "down" when the stream goes silent for 45 s, and "ok" again when it reconnects', () => {
     cy.intercept('GET', '/api/state', { body: state() }).as('state');
     cy.clock(Date.now(), ['setTimeout', 'clearTimeout']); // the hub's silence watchdog and its backoff
+    // The delays of the timers the page starts, as EventsProvider.cy.tsx's fakeBackoff records them: the 1 s backoff is armed once the session probe is answered.
+    const delays: number[] = [];
+    cy.window({ log: false }).then((win) => {
+      const set = win.setTimeout;
+      win.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        delays.push(delay ?? 0);
+        return Reflect.apply(set, win, [handler, delay, ...args]);
+      }) as typeof win.setTimeout;
+    });
     mountDashboard();
     streamsOpened(1).then(() => FakeEventSource.latest().open());
     cy.wait('@state');
@@ -712,7 +721,9 @@ describe('<Dashboard>', () => {
     cy.tick(5_000); // 45 s since the ping
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
     cy.wait('@state'); // the session probe; its answer arms the 1 s backoff
-    cy.wait(200); // a real wait: the page is to have acted on the answer before the clock moves
+    cy.wrap(delays, { log: false }).should((started) => {
+      expect(started.filter((ms) => ms === 1_000)).to.have.length(1);
+    });
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
