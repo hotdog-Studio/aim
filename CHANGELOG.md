@@ -29,7 +29,7 @@ The sprint's final wave, planned as `v1.17.4`, not tagged yet.
   the destination was held by another file, or a metadata transform's `.xmp` took the name). The clip and its sidecars stay together for the After import step, and the destination gets a file of its own.
 - The job page's log box, a read-only value on the Settings page, the config block of an unknown plugin instance and the layout preview are scroll boxes a keyboard can reach: each is a Tab stop
   with a name and a focus ring. A long read-only value on a phone scrolls in its box instead of widening the page.
-- The slow demo plugins' tests no longer depend on timing.
+- The tests of the slow fixture plugins (`apps/worker/test/fixtures/plugins/`) no longer depend on timing.
 
 ## [1.17.x] - 2026-11-11
 

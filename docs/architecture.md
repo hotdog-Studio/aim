@@ -181,7 +181,9 @@ folder's job ends `success` or `partial` (`DropFolders.finish` in `devices-drop.
 
 ```mermaid
 flowchart TD
-  end1["job ends success or partial"] --> rows["read the job's job_files rows,<br/>plus the sidecars of the clips it may take"]
+  end1["job ends success or partial"] --> held{"a settings repair<br/>dropped a destination?"}
+  held -- yes --> hold["hold: nothing moved or deleted,<br/>one warn line in the job log"]
+  held -- no --> rows["read the job's job_files rows,<br/>plus the sidecars of the clips it may take"]
   rows --> keepers["keepersOf: the card's enabled exporter instances<br/>that keep bytes, per media kind<br/>(Manifest, Webhook, Script never count)"]
   keepers --> proof["Landing: for each file, a done result for its own bytes<br/>at every such instance; an earlier job's proof at a local destination<br/>is checked against the destination again"]
   proof --> group["judge each clip and its sidecars as one group;<br/>a file not proven, or a group with a member that stays, stays"]
@@ -190,7 +192,9 @@ flowchart TD
 ```
 
 The proof lives in `importer/landing.ts` and is read from the database (`export_results`, `sidecar_copies`); the file operations are in `sources/after-import.ts`. It may also copy an owed sidecar beside the clip's copy at a destination that lacks it, and the re-check of an earlier job's proof applies to local destinations (Folder, Media server) only. The default is to
-keep: a file with no proof, a group with an unproven sidecar, a file that changed since the job read it, or an error at any step, all leave the file where it is.
+keep: a file with no proof, a group with an unproven sidecar, a file that changed since the job read it, or an error at any step, all leave the file where it is. So does a settings repair that has
+dropped a destination (an exporter instance that failed its schema, an `exporters` field that is not a list, an unreadable settings document): the files were proven only against the destinations
+that survived, so the step holds (`SettingsStore.droppedDestinations`), the Folder exporter copies instead of linking, and saving Settings lifts it.
 
 ## The web app
 
