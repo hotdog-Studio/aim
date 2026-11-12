@@ -8,6 +8,7 @@ import type { LogLine } from '../../hooks/useEvents.ts';
 import { ApiError, api } from '../../lib/api.ts';
 import { formatTimestamp } from '../../lib/format.ts';
 import type { JobLogEntry } from '../../server/queries.ts';
+import { SCROLL_RING, scrollRegion } from '../ui/scrollRegion.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
 
 const POLL_MS = 5000;
@@ -171,7 +172,8 @@ function LogPanel({ jobId, live, tz, streamed, readJob }: Readonly<PanelProps>):
       <div
         ref={box}
         data-log
-        className="max-h-[60vh] overflow-auto rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700"
+        {...scrollRegion('Job log')}
+        className={`max-h-[60vh] overflow-auto rounded-sm border border-zinc-300 px-2 py-1 dark:border-zinc-700 ${SCROLL_RING}`}
         onScroll={(e) => {
           const el = e.currentTarget;
           const followed = el.scrollTop === followedTo.current;

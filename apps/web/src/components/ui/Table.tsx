@@ -1,4 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
+import { SCROLL_RING, scrollRegion } from './scrollRegion.ts';
 
 // Compact rows, hairline dividers, a sticky header, text left and `num` cells right in mono.
 const TABLE =
@@ -29,9 +30,10 @@ export function Table({
   // depends on the viewport and the font, which a render cannot know, and a stop that does nothing costs
   // less than rows no keyboard can reach. Only a table without a link or button gets a `label`, so only
   // that table is a stop (SettingsUsed, the one such table).
-  const region = label === undefined ? {} : { role: 'region', 'aria-label': label, tabIndex: 0 };
+  const region = label === undefined ? {} : scrollRegion(label);
+  const ring = label === undefined ? '' : ` ${SCROLL_RING}`;
   return (
-    <div className="relative max-h-[80vh] overflow-auto" {...region}>
+    <div className={`relative max-h-[80vh] overflow-auto${ring}`} {...region}>
       <table className={className ? `${TABLE} ${className}` : TABLE}>{children}</table>
     </div>
   );

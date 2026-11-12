@@ -193,9 +193,9 @@ A number is a finding in the table below; "—" means the item was checked there
 
 What was checked and found fine:
 
-- **Focus**: links, text fields, selects, checkboxes, `<summary>` and the scrolling regions keep the
-  browser's own two-tone ring (dark in light, light in dark); buttons, thumbnail tiles and token
-  chips draw a 2 px blue-600 ring, 5.25:1 against the page in light and 3.79:1 in dark. Every kind of
+- **Focus**: links, text fields, selects, checkboxes and `<summary>` keep the
+  browser's own two-tone ring (dark in light, light in dark); buttons, thumbnail tiles, token
+  chips and the scrolling regions (the job log, the Settings used table, the settings page's read-only values and folder preview) draw a 2 px blue-600 ring, 5.25:1 against the page in light and 3.79:1 in dark. Every kind of
   control matched `:focus-visible` when focused from the keyboard, and showed its ring in both
   schemes. The skip link shows, bordered, in the top left corner.
 - **Colour alone**: status badges carry their word ("partial", "failed"); the pressed Files filter
@@ -268,11 +268,12 @@ thumbnail named "photo".
 ## What the local showcase found (2026-11-12)
 
 [The local showcase](testing.md#the-local-showcase) runs axe once on each state it shoots and reports what it finds in its index. Its first full run
-found one problem, in a state the suite above does not reach.
+found two problems, in states the suite above does not reach.
 
 | # | Finding | WCAG | Where | Outcome |
 | --- | --- | --- | --- | --- |
 | 1 | The rules form's list of reasons the server refused the rules had `role="alert"` on the `<ul>`, which replaced its list role, so its `<li>`s sat in no list (axe `listitem`, serious) | 1.3.1 | `RulesForm.tsx`, after a refused save of a card's rules | Fixed (R983): the alert is a `div role="alert"` around a plain `<ul>`; `RulesForm.cy.tsx` runs axe on that state, light and dark. Found by the local showcase's axe report (`cards/rules-error`); the suite above did not reach the state |
+| 2 | The job log's box (`max-h-[60vh] overflow-auto`) scrolls a long log and held nothing a keyboard can focus, so a keyboard user could not scroll it (axe `scrollable-region-focusable`, serious) | 2.1.1 | `LogView.tsx`, on the job page of a job with a long log (`job-page/reasons-read-error`) | Fixed: the box is a `region` named "Job log" and a Tab stop, with the 2 px blue ring; `LogView.cy.tsx` runs axe on a log long enough to scroll, light and dark, and walks the Tab order. The search for the same shape found three more boxes that hold only text and can scroll sideways, each now a named region in the Tab order with the same ring and a test in `TextScrollBoxes.cy.tsx`: the read-only JSON of a setting no control edits (`SchemaForm.tsx`), the config of an instance of an unknown type (`UnknownConfig.tsx`) and the layout preview (`TreePreview.tsx`). The settings form's grid items also got `min-w-0`, so a long read-only line scrolls in its box instead of widening the page. The other scrolling boxes hold a link or a button in every state they can show (the tables of jobs, recent jobs, a card's history and a job's files; the top bar's nav), or are not scroll containers; the Settings used table already was a named region. The shared pattern is `ui/scrollRegion.ts` |
 
 ## Known exceptions
 

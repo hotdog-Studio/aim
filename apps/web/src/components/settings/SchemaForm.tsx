@@ -22,6 +22,7 @@ import {
 import type { Control, JsonSchema } from '../../lib/schema-form.ts';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
+import { SCROLL_RING, scrollRegion } from '../ui/scrollRegion.ts';
 import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 
 /**
@@ -293,7 +294,10 @@ function ReadOnly({ value, label, help, error }: Readonly<FieldProps>): ReactEle
   return (
     <div>
       <span className={`mb-0.5 block ${MUTED}`}>{label}</span>
-      <pre className="overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800">
+      <pre
+        {...scrollRegion(label)}
+        className={`overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800 ${SCROLL_RING}`}
+      >
         {value === undefined ? '—' : JSON.stringify(value, null, 2)}
       </pre>
       <p className={HINT}>{help ? `${help} Not editable here.` : 'Not editable here.'}</p>
@@ -398,7 +402,7 @@ export function SchemaForm({
       {propertiesOf(schema).map(([key, prop]) => {
         const wide = WIDE.has(widgetOf(prop, registered)) || isPathKey(key);
         return (
-          <div key={key} className={wide ? 'sm:col-span-2' : undefined}>
+          <div key={key} className={wide ? 'min-w-0 sm:col-span-2' : 'min-w-0'}>
             <SchemaField
               name={key}
               prop={prop}

@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { SCROLL_RING, scrollRegion } from '../ui/scrollRegion.ts';
 import { HINT } from '../ui/text.ts';
 
 /**
@@ -12,7 +13,10 @@ export function UnknownConfig({ config }: Readonly<{ config: Record<string, unkn
       <p className={HINT}>
         Settings cannot be saved while it is here: remove it, or put its plugin back. Its config, read-only:
       </p>
-      <pre className="overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800">
+      <pre
+        {...scrollRegion('Config')}
+        className={`overflow-x-auto rounded-sm border border-zinc-200 p-1 font-mono text-xs dark:border-zinc-800 ${SCROLL_RING}`}
+      >
         {JSON.stringify(config, null, 2)}
       </pre>
     </div>

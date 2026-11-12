@@ -176,6 +176,39 @@ describe('<LogView>', () => {
       });
   });
 
+  // A long log scrolls inside its box, and the box holds nothing a keyboard can focus: without a Tab stop of its own it cannot be
+  // scrolled without a mouse (axe's scrollable-region-focusable, serious; the showcase's job-page/reasons-read-error).
+  describe('as a scroll box for keyboard users', () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({ ...scanning, rowid: i + 1, line: `line ${i + 1}` }));
+
+    for (const scheme of ['light', 'dark'] as const) {
+      it(`passes axe with a log long enough to scroll, ${scheme}`, () => {
+        cy.intercept(LOG, { body: many });
+        cy.emulateColorScheme(scheme);
+        cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
+        cy.contains('li', 'line 200');
+        cy.get('[data-log]').should(($box) => expect($box[0]!.scrollHeight).to.be.greaterThan($box[0]!.clientHeight));
+        cy.checkA11y();
+      });
+    }
+
+    it('is a region named "Job log" and a Tab stop after the download link, with a visible focus ring', () => {
+      cy.intercept(LOG, { body: many });
+      cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
+      cy.contains('li', 'line 200');
+      cy.get('[data-log]').should('have.attr', 'role', 'region').and('have.attr', 'aria-label', 'Job log').and('have.attr', 'tabindex', '0');
+      cy.tabThrough({ atLeast: 2 }).should('deep.equal', ['Download log', 'Job log']);
+    });
+
+    it('does not take the focus by itself, and keeps following the end of a log it is not focused on', () => {
+      cy.intercept(LOG, { body: many });
+      cy.mount(<LogView jobId={1} live={false} tz="UTC" />);
+      cy.contains('li', 'line 200').parents('[data-log]').should(($box) => expect(atBottom($box)).to.equal(true));
+      cy.get('[data-log]').should('not.have.focus');
+      cy.focused().should('not.exist');
+    });
+  });
+
   describe('while the job is live', () => {
     it('shows this job’s streamed lines at once as pending, polls ?after= every 5 s and settles them', () => {
       cy.intercept('GET', '/api/state', { body: stillRunning });
