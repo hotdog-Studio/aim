@@ -222,7 +222,10 @@ export function prepare(spec: string, { sources = [], folder = true, general = {
       cy.saveSettings(next);
     });
   });
-  if (folder) cy.addFolderExporter('nas', `${out.stack}/nas`);
+  if (folder) {
+    cy.task('makeRoot', `${out.stack.slice('/import/'.length)}/nas`, { log: false });
+    cy.addFolderExporter('nas', `${out.stack}/nas`);
+  }
   return cy.wrap(out, { log: false });
 }
 

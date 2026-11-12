@@ -41,7 +41,7 @@ it('a drop-in source with no capabilities: a plain folder, imported, nothing to 
     cy.visit('/');
     cy.task('plainPlug', { name: 'basic' });
     cy.contains('li', 'basic', { timeout: 60_000 }).as('row');
-    cy.get('@row').contains('Directory').should('be.visible');
+    cy.get('@row').contains('Plain folder').should('be.visible');
     cy.get('@row').contains('[data-tone="ok"]', 'Imported', { timeout: 60_000 }).should('be.visible');
     cy.get('@row').contains('button', 'Unmount').should('not.exist');
     shoot('sources/drop-in-source');

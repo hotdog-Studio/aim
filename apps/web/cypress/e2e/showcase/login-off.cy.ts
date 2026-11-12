@@ -7,9 +7,15 @@ import { shoot } from '../../support/showcase.ts';
 function resetLoginOff(): void {
   cy.task('dropClear', undefined, { log: false });
   cy.task('cameraUnplug', undefined, { log: false });
-  cy.task('resetStack', { session: { cookie: '', csrf: 'off' }, intervalMs: 250, timeoutMs: 30_000 }, { log: false, timeout: 80_000 }).then((answer) => {
-    expect((answer as { status: number }).status, 'POST /api/test/reset').to.eq(204);
-  });
+  // With the login off a mutation must carry the app's own Origin (D9, C5-07) as well as the token, which a Node-side request lacks.
+  cy.request({
+    method: 'POST',
+    url: '/api/test/reset',
+    headers: { 'x-aim-csrf': 'off', origin: Cypress.config('baseUrl') ?? '' },
+    timeout: 45_000,
+  })
+    .its('status')
+    .should('eq', 204);
 }
 
 describe('showcase: login off', () => {

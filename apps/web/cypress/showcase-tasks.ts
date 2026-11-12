@@ -62,6 +62,8 @@ export type ShowcaseTasks = {
   demoSettings(): Promise<AppSettings>;
   /** `docker compose restart aim`, then waits until the web answers `/api/health` 200 again. */
   restartStack(poll: { timeoutMs: number }): Promise<null>;
+  /** Makes a folder under the stack's /import (a state's exporter root), so the status strip reads its free space from the first look, not "folder not created yet" until the import has made it and the next health check has seen it. */
+  makeRoot(rel: string): Promise<null>;
   /** Waits until the worker has no job queued or running (what a spec that failed halfway left behind), as the session sees it. */
   waitIdle(poll: { cookie: string; timeoutMs: number }): Promise<null>;
   /** Appends a line to the run's records file. */
@@ -202,6 +204,11 @@ export function showcaseTasks(
           () => false,
         );
       await until(healthy, Date.now() + timeoutMs, `The stack did not answer /api/health within ${timeoutMs} ms of its restart`);
+      return null;
+    },
+    async makeRoot(rel) {
+      const dir = path.join(e2e, 'import', ...rel.split('/').map((s) => plain(s, 'folder name')));
+      await mkdir(dir, { recursive: true });
       return null;
     },
     async waitIdle({ cookie, timeoutMs }) {

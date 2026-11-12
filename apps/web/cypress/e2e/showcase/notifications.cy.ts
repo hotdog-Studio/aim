@@ -19,14 +19,14 @@ describe('showcase: notifications', () => {
   it('an unread info entry, then read under All', () => {
     prepare('notifications');
     seed({ notifications: [{ count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in 1 s.' }] });
-    freezeClock(5);
+    // No frozen clock here: this state reloads the page, and the first load under a frozen Date is where React reported error 418.
     cy.visit('/notifications');
     cy.contains('li', 'basic imported').contains('[data-tone]', 'info').should('be.visible');
     cy.contains('Shown here only').should('be.visible');
     shoot('notifications/unread-entry', { base: true });
     cy.contains('button', 'Mark all read').click();
     cy.contains('button', 'Mark all read').should('not.exist');
-    cy.reload();
+    cy.visit('/notifications');
     cy.contains('nav[aria-label=Show] a', 'All').click();
     cy.contains('li', 'basic imported').should('have.attr', 'data-read', 'true');
     shoot('notifications/read-entry');
