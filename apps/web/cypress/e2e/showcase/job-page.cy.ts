@@ -127,7 +127,10 @@ describe('showcase: job page', () => {
     insert('noexif');
     cy.waitForJob().then((job) => visitJob(job.id));
     cy.contains(/suspicious date/i).should('be.visible');
-    // The state is its dates: `noexif`'s are fixed (a 1970 mtime), so the capture range shows.
+    // The state is its date: the file has no EXIF date, so its row's details give the capture date it was filed under, a fixed one (the
+    // fixture's mtime), and the header's capture range (also fixed here) shows too.
+    cy.get('tr[id^="file-"] summary').click();
+    cy.contains('dt', 'Capture date').should('be.visible');
     shoot('job-page/suspicious-dates', { unmask: ['[data-capture]'] });
   });
 
@@ -182,9 +185,6 @@ describe('showcase: job page', () => {
     visitNewest();
     cy.get('section[aria-label="Thumbnails"] a').should('have.length.at.least', 1);
     shoot('job-page/brackets-variants');
-    // The merged sources carry their own reason.
-    cy.contains('tr[id^="file-"]', 'merged').find('summary').click();
-    shoot('job-page/reasons-merged');
   });
 
   it('a job queued behind another, with a log line only the stream has', () => {
@@ -331,5 +331,16 @@ describe('showcase: job page', () => {
     cy.waitForJob().its('status').should('be.oneOf', ['failed', 'partial']);
     openReasons('read_error');
     shoot('job-page/reasons-read-error', { blackout: ['dl dd'] });
+  });
+
+  it('the reason "merged": a timelapse that replaced its frames with one video', () => {
+    prepare('job');
+    // With "keep original" off the grouped frames are dropped for the merged file, and each frame's row says so.
+    addDemo('transforms', 'timelapse', { keep_original: false });
+    insert({ name: 'brackets', from: 'demo' });
+    cy.waitForJob({ timeout: 300_000 }).its('status').should('be.oneOf', ['success', 'partial']);
+    openReasons('merged');
+    cy.contains('Merged into').should('be.visible');
+    shoot('job-page/reasons-merged');
   });
 });
