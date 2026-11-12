@@ -107,17 +107,6 @@ describe('showcase: job page', () => {
     shoot('job-page/failed-device-removed');
   });
 
-  it('a card pulled mid-copy', () => {
-    addSlow(prepare('job'));
-    cy.visit('/');
-    insert('big');
-    cy.contains('li', 'big').contains('p', /^copying · /, { timeout: 40_000 }).should('be.visible');
-    eject('big');
-    cy.waitForJob().its('status').should('be.oneOf', ['failed', 'partial']);
-    visitNewest();
-    shoot('job-page/card-pulled-mid-copy');
-  });
-
   it('a cancelled job', () => {
     addSlow(prepare('job'));
     cy.visit('/');

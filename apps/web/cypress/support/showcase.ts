@@ -49,6 +49,25 @@ const CALM = '*,*::before,*::after{animation:none!important;transition:none!impo
 
 const NO_TOASTS = '[data-toasts]{display:none!important}';
 
+/**
+ * A progress bar moves with the copy: every one reads 40 % in a picture. The page rewrites them as frames arrive, so an observer puts
+ * them back at once (a microtask, before the next paint).
+ */
+function freezeBars(doc: Document): void {
+  const set = (): void => {
+    for (const bar of doc.querySelectorAll('progress')) {
+      if (bar.getAttribute('max') !== '100') bar.setAttribute('max', '100');
+      if (bar.getAttribute('value') !== '40') bar.setAttribute('value', '40');
+    }
+  };
+  set();
+  if (doc.documentElement.dataset.barsFrozen === undefined) {
+    doc.documentElement.dataset.barsFrozen = '';
+    const Observer = doc.defaultView?.MutationObserver;
+    if (Observer !== undefined) new Observer(set).observe(doc.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['value', 'max'] });
+  }
+}
+
 function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
   let style = doc.getElementById('showcase-calm');
   if (style === null) {
@@ -57,11 +76,7 @@ function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
     doc.head.append(style);
   }
   style.textContent = CALM + mask([VOLATILE, ...masked]) + (toasts ? '' : NO_TOASTS);
-  // A progress bar moves with the copy: every one reads the same fraction in a picture.
-  for (const bar of doc.querySelectorAll('progress')) {
-    bar.max = 100;
-    bar.value = 40;
-  }
+  freezeBars(doc);
 }
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];

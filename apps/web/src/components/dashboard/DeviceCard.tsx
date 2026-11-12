@@ -125,12 +125,17 @@ function Progress({ job, name, quiet }: Readonly<{ job: JobView; name: string; q
           <span data-volatile>{formatEta(job.eta_s)}</span>
         </p>
       )}
-      {job.current_file && <p className="truncate font-mono text-zinc-600 dark:text-zinc-400">{job.current_file}</p>}
+      {job.current_file && (
+        <p className="truncate font-mono text-zinc-600 dark:text-zinc-400" data-volatile>
+          {job.current_file}
+        </p>
+      )}
       {job.exporters.length > 0 && (
         <ul className="text-zinc-600 dark:text-zinc-400">
           {job.exporters.map((x) => (
             <li key={x.id}>
-              {`${x.name}: ${x.status} · ${x.files_done}/${x.files_total} · ${formatBytes(x.bytes_done)}`}
+              {`${x.name}: ${x.status} · `}
+              <span data-volatile>{`${x.files_done}/${x.files_total} · ${formatBytes(x.bytes_done)}`}</span>
             </li>
           ))}
         </ul>
