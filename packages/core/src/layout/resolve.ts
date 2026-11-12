@@ -115,7 +115,7 @@ const isCardMirror = (layout: FolderLayout): boolean => layout.preset === 'card_
 
 /** The folders of a file's place on the card, each made safe as a segment (`..` becomes `_`); none at the card's root. */
 export function cardPathFolders(cardPath: string | undefined): string[] {
-  return cardPathSegments(cardPath).map(sanitizeSegment);
+  return cardPathSegments(cardPath).map((segment) => sanitizeSegment(segment));
 }
 
 /**
@@ -130,7 +130,7 @@ function folderOf(layout: FolderLayout, ctx: TokenContext, date: WallClock | und
   return splitTemplate(layout.folder_template)
     .flatMap((piece) => renderTemplate(piece, withDate).split(CARD_PATH_SEPARATOR))
     .filter((rendered) => rendered.trim() !== '')
-    .map(sanitizeSegment);
+    .map((segment) => sanitizeSegment(segment));
 }
 
 /**
@@ -256,7 +256,7 @@ function sortTree(branch: TreeNode): void {
     if (aFolder !== bFolder) return aFolder ? -1 : 1;
     return a.name.localeCompare(b.name, 'en');
   });
-  branch.children.forEach(sortTree);
+  branch.children.forEach((child) => sortTree(child));
 }
 
 export function previewLayout(layout: FolderLayout, samples: TokenContext[], root = '/'): { paths: string[]; tree: TreeNode } {

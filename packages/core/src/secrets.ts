@@ -96,7 +96,7 @@ function applyAt(value: unknown, stored: unknown, path: readonly string[], fn: L
 /** Mask every non-empty string leaf; other leaves pass through. */
 function maskDeep(v: unknown): unknown {
   if (typeof v === 'string') return v === '' ? v : maskSecret(v);
-  if (Array.isArray(v)) return v.map(maskDeep);
+  if (Array.isArray(v)) return v.map((item) => maskDeep(item));
   if (isRecord(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskDeep(x)]));
   return v;
 }

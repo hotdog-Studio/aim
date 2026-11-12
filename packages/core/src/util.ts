@@ -8,3 +8,14 @@ export interface FieldError {
   path: string;
   message: string;
 }
+
+/**
+ * The promise of a synchronous body, as an `async` function's is: what `body` returns resolves it, what it throws rejects it, and
+ * nothing throws at the call. For a method an interface asks to return a Promise where the work is synchronous (S7503: an `async` with no
+ * `await`); a caller that writes `.catch(...)` or `Promise.all([...])` never sees a throw. `body` runs at the call.
+ */
+export function promised<T>(body: () => T): Promise<Awaited<T>> {
+  return new Promise<Awaited<T>>((resolve) => {
+    resolve(body() as Awaited<T>);
+  });
+}
