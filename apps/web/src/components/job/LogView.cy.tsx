@@ -233,9 +233,10 @@ describe('<LogView>', () => {
       cy.contains('li', 'Job queue error')
         .should('have.attr', 'data-pending', 'true')
         .and('have.class', 'text-zinc-500')
-        .find('span')
+        .find('span:not([data-volatile])')
         .should('have.text', 'Live only');
-      cy.get('li span').should('have.length', 1);
+      // The only other span is each line's time, which the showcase masks (SH-15).
+      cy.get('li span:not([data-volatile])').should('have.length', 1);
     });
 
     it('scrolls to new lines only while the box is scrolled to the bottom', () => {

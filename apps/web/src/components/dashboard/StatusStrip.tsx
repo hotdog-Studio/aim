@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { HealthView } from '@aim/core/events';
 import { formatBytes } from '../../lib/format.ts';
 import { Badge } from '../ui/Badge.tsx';
@@ -14,9 +14,14 @@ export interface StatusStripProps {
 }
 
 /** A root's badge: free space and whether it is mounted, or that its folder is not there yet (SW-A-16). */
-function rootText(root: HealthView['roots'][string]): string {
+function rootText(root: HealthView['roots'][string]): ReactNode {
   if (root.exists === false) return 'folder not created yet';
-  return `${formatBytes(root.free_bytes)} free${root.mounted ? '' : ' · not mounted'}`;
+  return (
+    <>
+      <span data-volatile>{formatBytes(root.free_bytes)}</span>
+      {` free${root.mounted ? '' : ' · not mounted'}`}
+    </>
+  );
 }
 
 /**
@@ -50,9 +55,7 @@ export function StatusStrip({
       {roots.map(([id, root]) => (
         <span key={id}>
           <span className="font-mono">{root.path}</span>{' '}
-          <span data-volatile>
-            <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
-          </span>
+          <Badge tone={root.mounted ? 'muted' : 'warn'}>{rootText(root)}</Badge>
         </span>
       ))}
       {repairs.length > 0 && (

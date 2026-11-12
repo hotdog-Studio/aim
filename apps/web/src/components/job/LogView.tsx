@@ -52,8 +52,14 @@ function pendingLines(streamed: LogLine[], rows: JobLogEntry[], jobId: number): 
     });
 }
 
-function lineText(l: { ts: string | null; level: string | null; line: string | null }, tz: string): string {
-  return `${formatTimestamp(l.ts, tz, { seconds: true })} [${l.level ?? ''}] ${l.line ?? ''}`;
+/** One log line: its time (the showcase masks that alone, SH-15), the level and the text, as one run of text. */
+function LineText({ l, tz }: Readonly<{ l: { ts: string | null; level: string | null; line: string | null }; tz: string }>): ReactElement {
+  return (
+    <>
+      <span data-volatile>{formatTimestamp(l.ts, tz, { seconds: true })}</span>
+      {` [${l.level ?? ''}] ${l.line ?? ''}`}
+    </>
+  );
 }
 
 function logUrl(jobId: number, after?: string | null): string {
@@ -70,11 +76,10 @@ function PendingLine({ line, liveOnly, tz }: Readonly<{ line: LogLine; liveOnly:
   return (
     <li
       data-pending="true"
-      data-volatile
       title={liveOnly ? 'Not in the stored log: gone on reload' : 'Not stored yet'}
       className="text-zinc-500 dark:text-zinc-400"
     >
-      {lineText(line, tz)}
+      <LineText l={line} tz={tz} />
       {liveOnly && <span className={`ml-2 ${MUTED}`}>Live only</span>}
     </li>
   );
@@ -173,8 +178,8 @@ function LogPanel({ jobId, live, tz, streamed }: Readonly<LogViewProps & { strea
         {(rows?.length ?? 0) + pending.length > 0 && (
           <ol className="font-mono text-xs whitespace-pre-wrap">
             {rows?.map((r) => (
-              <li key={r.rowid} data-volatile>
-                {lineText(r, tz)}
+              <li key={r.rowid}>
+                <LineText l={r} tz={tz} />
               </li>
             ))}
             {pending.map(({ key, line }) => (

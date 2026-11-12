@@ -26,8 +26,11 @@ export function KeptList({
         {folders.map((folder) => (
           <li key={folder.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className={MONO}>{folder.name}</span>
-            <span className={HINT} data-volatile>
-              {`kept ${formatTimestamp(folder.keptAt, tz)} · last sent ${folder.lastSent === null ? 'never' : formatTimestamp(folder.lastSent, tz)}`}
+            <span className={HINT}>
+              {'kept '}
+              <span data-volatile>{formatTimestamp(folder.keptAt, tz)}</span>
+              {' · last sent '}
+              {folder.lastSent === null ? 'never' : <span data-volatile>{formatTimestamp(folder.lastSent, tz)}</span>}
             </span>
             <Button size="sm" aria-label={`Send what's new from ${folder.name}`} onClick={() => onSend(folder)}>
               {SEND_NEW}

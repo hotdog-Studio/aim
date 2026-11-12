@@ -9,10 +9,15 @@ import { useUpload } from './UploadProvider.tsx';
 /** The phases in which this browser has an upload under way. */
 const UPLOADING = new Set<EnginePhase>(['queued', 'receiving', 'paused', 'finishing']);
 
-/** `Uploading · 118/203 · 4.2 MB/s`, or `Uploading · paused`. */
-export function uploadProgress(state: EngineState): string {
-  if (state.phase === 'paused') return 'Uploading · paused';
-  return `Uploading · ${state.filesDone}/${state.check?.send.length ?? 0} · ${formatRate(state.rateBps)}`;
+/** `Uploading · 118/203 · 4.2 MB/s`, or `Uploading · paused`; the rate alone is marked volatile for the showcase (SH-15). */
+export function UploadProgress({ state }: Readonly<{ state: EngineState }>): ReactElement {
+  if (state.phase === 'paused') return <>Uploading · paused</>;
+  return (
+    <>
+      {`Uploading · ${state.filesDone}/${state.check?.send.length ?? 0} · `}
+      <span data-volatile>{formatRate(state.rateBps)}</span>
+    </>
+  );
 }
 
 /**
@@ -24,8 +29,8 @@ export function UploadStatusLine(): ReactElement | null {
   if (state.jobId === undefined || !UPLOADING.has(state.phase)) return null;
   return (
     <p className="py-1 font-mono text-xs">
-      <Link href="/" data-volatile>
-        {uploadProgress(state)}
+      <Link href="/">
+        <UploadProgress state={state} />
       </Link>
     </p>
   );

@@ -23,7 +23,7 @@ import { MONO } from './text.ts';
 import { useDropZone } from './useDropZone.ts';
 import { useKeptFolders } from './useKeptFolders.ts';
 import { useUpload } from './UploadProvider.tsx';
-import { uploadProgress } from './UploadStatusLine.tsx';
+import { UploadProgress } from './UploadStatusLine.tsx';
 
 const KEEP_OPEN = 'Keep this page open and your device awake until the upload finishes.';
 const RESUME_PROMPT = 'Pick the same photos again to resume; what already arrived is kept.';
@@ -312,8 +312,8 @@ function JobLines({ state }: Readonly<{ state: EngineState }>): ReactElement {
     <>
       {phase === 'queued' && <p className={MUTED}>Queued behind other imports</p>}
       {sending && (
-        <p className={MONO} data-volatile>
-          {uploadProgress(state)}
+        <p className={MONO}>
+          <UploadProgress state={state} />
         </p>
       )}
       {repick && <p className={WARNING}>{RESUME_PROMPT}</p>}

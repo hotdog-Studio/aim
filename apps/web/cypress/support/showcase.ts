@@ -16,6 +16,12 @@ export function showcaseAt(): string {
 /** Text whose value changes from run to run (a time, a rate, a duration, free space): marked `data-volatile` where it renders (SH-15). */
 const VOLATILE = '[data-volatile]';
 
+/** A mask: the element's own box painted solid and its text hidden. CSS, not `cy.screenshot({ blackout })`, which places its boxes by the element's position on the page and so mis-places them inside a scrolling box and in a stitched full-page picture. */
+const mask = (selectors: readonly string[]): string => {
+  const boxes = selectors.flatMap((s) => [s, s + ' *']);
+  return boxes.join(',') + '{color:transparent!important;background:#000!important;border-color:#000!important;text-shadow:none!important}';
+};
+
 /** The base state of a page also shows at 320 px and at 640x400 (1280x800 at 200 % zoom), as the visual pass's looks have it (D31). */
 const BASE_LOOKS: readonly Look[] = [
   ...LOOKS,
@@ -28,7 +34,7 @@ const BASE_LOOKS: readonly Look[] = [
 export interface ShootOptions {
   /** The page's base state: also 320 px and 640x400. */
   base?: boolean;
-  /** Further selectors to black out besides `[data-volatile]`. */
+  /** Further selectors to mask besides `[data-volatile]`. */
   blackout?: string[];
   /** Leave the toasts in the picture (they hold times and come and go by themselves, so they are hidden unless the state is about them). */
   toasts?: boolean;
@@ -43,14 +49,19 @@ const CALM = '*,*::before,*::after{animation:none!important;transition:none!impo
 
 const NO_TOASTS = '[data-toasts]{display:none!important}';
 
-function calm(doc: Document, toasts: boolean): void {
+function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
   let style = doc.getElementById('showcase-calm');
   if (style === null) {
     style = doc.createElement('style');
     style.id = 'showcase-calm';
     doc.head.append(style);
   }
-  style.textContent = toasts ? CALM : CALM + NO_TOASTS;
+  style.textContent = CALM + mask([VOLATILE, ...masked]) + (toasts ? '' : NO_TOASTS);
+  // A progress bar moves with the copy: every one reads the same fraction in a picture.
+  for (const bar of doc.querySelectorAll('progress')) {
+    bar.max = 100;
+    bar.value = 40;
+  }
 }
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
@@ -81,10 +92,10 @@ export function shoot(id: string, { base = false, blackout = [], toasts = false,
   const looks = only ?? (base ? BASE_LOOKS : LOOKS);
   for (const look of looks) {
     showLook(look);
-    cy.document({ log: false }).then((doc) => calm(doc, toasts));
+    cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
     // Fonts are in and the layout has run for the new size before the picture.
     cy.window({ log: false }).then((win) => win.document.fonts.ready.then(() => new Promise<void>((done) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => done())))));
-    cy.screenshot(`${id}/${look.viewport}-${look.scheme}`, { capture: windowOnly ? 'viewport' : 'fullPage', blackout: [VOLATILE, ...blackout], overwrite: true, log: false });
+    cy.screenshot(`${id}/${look.viewport}-${look.scheme}`, { capture: windowOnly ? 'viewport' : 'fullPage', overwrite: true, log: false });
     if (look.viewport === 'desktop' && look.scheme === 'light') axeReport(id);
   }
   record({ kind: 'shot', id, base, looks: looks.length, spec: Cypress.spec.relative });

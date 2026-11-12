@@ -212,7 +212,7 @@ function headHtml(model) {
   const states = new Set(shots.map((s) => s.id));
   const screens = new Set(shots.map((s) => s.screen));
   const against = `against <b>${escapeHtml(previous)}</b>: changed <b>${compare.changed.length}</b>, new <b>${compare.added.length}</b>, missing <b>${compare.missing.length}</b>, same <b>${compare.same}</b>`;
-  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
+  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', '<a href="#masks">Masks</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
   if (model.visualPass?.length > 0) links.push('<a href="#visual-pass">Visual pass</a>');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -253,6 +253,13 @@ function failuresHtml({ failures, failureShots = [] }) {
   return out;
 }
 
+function masksHtml({ badMasks: bad = [] }) {
+  const out = ['<h2 id="masks">Masks that look wrong</h2>'];
+  if (bad.length === 0) return [...out, '<p>None: every mask is a line of text.</p>'];
+  const rows = bad.map((b) => `<tr><td><code>${escapeHtml(b.shot.id)}/${escapeHtml(b.shot.look)}</code></td><td>${(b.fraction * 100).toFixed(1)} % black, a block ${b.tallest} px tall</td></tr>`);
+  return [...out, '<table><thead><tr><th>Picture</th><th>What</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
+}
+
 function screensHtml({ shots, compare, axe }) {
   const status = new Map([...compare.changed.map((c) => [c.shot.file, 'changed']), ...compare.added.map((s) => [s.file, 'new'])]);
   const out = [];
@@ -269,8 +276,44 @@ function screensHtml({ shots, compare, axe }) {
 
 /** The index page's HTML for the model `buildModel` makes. */
 export function renderIndex(model) {
-  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
+  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...masksHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
   return parts.join('\n');
+}
+
+/** A mask is a line of text: no solid black block is taller than this many pixels, and none covers more of the picture than MASK_AREA. */
+export const MASK_MAX_RUN = 120;
+export const MASK_AREA = 0.04;
+
+/**
+ * Measures the masks (the showcase paints a volatile text solid #000) in a picture: the share of pixels that are exactly #000 and the
+ * longest vertical run of them. A mask that swallows a block of the page, or lies far off its text, shows as either; real pages carry no
+ * pure black (the dark theme's page is #09090b).
+ */
+export function maskReport(png) {
+  const { width, height, data } = png;
+  let black = 0;
+  let tallest = 0;
+  const run = new Uint32Array(width);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = (y * width + x) * 4;
+      const isBlack = data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 255;
+      run[x] = isBlack ? run[x] + 1 : 0;
+      if (isBlack) black += 1;
+      if (run[x] > tallest) tallest = run[x];
+    }
+  }
+  return { fraction: black / (width * height), tallest };
+}
+
+/** The shots whose masks are off (see maskReport), as `{ shot, fraction, tallest }`. */
+export async function badMasks(runDir, shots) {
+  const bad = [];
+  for (const shot of shots) {
+    const report = maskReport(PNG.sync.read(await readFile(path.join(runDir, shot.file)))); // NOSONAR a picture at a time keeps memory flat
+    if (report.fraction > MASK_AREA || report.tallest > MASK_MAX_RUN) bad.push({ shot, ...report });
+  }
+  return bad;
 }
 
 /** Everything the page shows, read from the run folder (and the previous run's pictures). */
@@ -286,6 +329,7 @@ export async function buildModel(runDir, previousDir) {
     compare: await compareRuns(runDir, previousDir, shots),
     failures: await readFailures(runDir),
     failureShots,
+    badMasks: await badMasks(runDir, shots),
     visualPass: await filesUnder(path.join(runDir, 'visual-pass'), '.png'),
     tests: await countTests(runDir),
     axe,

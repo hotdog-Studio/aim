@@ -122,8 +122,10 @@ export function CardRow({ volume: initial, rules: initialRules, context, tz }: R
           ))}
         </ul>
       )}
-      <p className={MUTED} data-volatile>
-        {`last seen ${formatTimestamp(volume.last_seen, tz)} · ${counted(volume.job_count, 'import')} · ${counted(volume.file_count, 'file')}`}
+      <p className={MUTED}>
+        {'last seen '}
+        <span data-volatile>{formatTimestamp(volume.last_seen, tz)}</span>
+        {` · ${counted(volume.job_count, 'import')} · ${counted(volume.file_count, 'file')}`}
       </p>
       <div className="mt-1 flex flex-wrap items-start gap-x-4 gap-y-1">
         <div className="min-w-0 flex-1 space-y-1">

@@ -46,8 +46,8 @@ describe('showcase: dashboard cards', () => {
 
   it('status strip: a root that is not mounted', () => {
     prepare('dash', { folder: false });
-    // A folder that exists (scripts/showcase.mjs makes it) and is no mount point.
-    cy.addFolderExporter('nas', '/import/exists', { require_mountpoint: true });
+    // /tmp is on the container's own disk (the hooks overlay allows it as a root): not a mount, whereas /import/<folder> is on one.
+    cy.addFolderExporter('nas', '/tmp', { require_mountpoint: true });
     cy.visit('/');
     cy.contains('[data-tone="warn"]', 'not mounted').should('be.visible');
     shoot('dashboard/strip-not-mounted');
