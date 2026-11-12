@@ -62,6 +62,8 @@ export type ShowcaseTasks = {
   showcaseClear(): Promise<null>;
   /** The demo's whole settings document (demo/settings.json): its sources, exporters, transforms and notifiers. */
   demoSettings(): Promise<AppSettings>;
+  /** `docker compose kill aim`: the container, and the worker in it, are gone at once (SIGKILL, no grace), as in a crash. */
+  stackKill(): Promise<null>;
   /** `docker compose restart aim`, then waits until the web answers `/api/health` 200 again. */
   restartStack(poll: { timeoutMs: number }): Promise<null>;
   /** Makes a folder under the stack's /import (a state's exporter root), so the status strip reads its free space from the first look, not "folder not created yet" until the import has made it and the next health check has seen it. */
@@ -210,6 +212,10 @@ export function showcaseTasks(
     },
     async demoSettings() {
       return JSON.parse(await readFile(path.join(repoRoot, 'demo', 'settings.json'), 'utf8')) as AppSettings;
+    },
+    async stackKill() {
+      await execFileAsync('docker', ['compose', '-p', composeProject, 'kill', 'aim']);
+      return null;
     },
     async restartStack({ timeoutMs }) {
       await execFileAsync('docker', ['compose', '-p', composeProject, 'restart', 'aim']);

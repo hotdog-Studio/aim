@@ -1,6 +1,6 @@
 // Showcase: what every page shares (inventory rows 11-13, 15-18, 20, 105): the theme toggle, the bell, toasts and the two 404 pages.
-// Rows 9 and 10 (the top bar in every look) are in every spec's pictures; row 19 (the tab icon) is not shot, and row 26 (Service down)
-// and row 21 are not produced (see the report).
+// Rows 9 and 10 (the top bar in every look) are in every spec's pictures; row 19 (the tab icon) and row 21 are not shot (see the
+// report). Row 26 (Service down) is produced by a real outage: the stack's container is killed under the open page.
 import type { Look } from '../../support/looks.ts';
 import { addDemo, insert, prepare, seed, shoot } from '../../support/showcase.ts';
 
@@ -97,5 +97,23 @@ describe('showcase: shell', () => {
     cy.visit('/jobs/999999', { failOnStatusCode: false });
     cy.contains('p', 'No such job.').should('be.visible');
     shoot('shell/job-not-found', { base: true });
+  });
+
+  // The badge leaves "ok" when the page's event stream ends (Dashboard: `streamSeen ? live.connected : serviceOk`). A killed worker ends it
+  // at once (the browser sees the reset); a paused or frozen one leaves it open and silent, so the outage here is a kill, not a pause.
+  describe('the service goes away', () => {
+    // A failed test must not leave the stack dead for the specs after it.
+    afterEach(() => {
+      cy.task('restartStack', { timeoutMs: 120_000 }, { log: false, timeout: 130_000 });
+    });
+
+    it('the status strip reads "Service down" once the worker is gone', () => {
+      prepare('shell');
+      cy.visit('/');
+      cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
+      cy.task('stackKill', undefined, { log: false });
+      cy.contains('Service').find('[data-tone]').should('have.text', 'down').and('have.attr', 'data-tone', 'fail');
+      shoot('shell/service-down');
+    });
   });
 });
