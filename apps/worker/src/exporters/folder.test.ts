@@ -2266,7 +2266,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     // The destination clip is a file of its own, no longer the drop file's inode, and no .part is left.
     expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
     expect(await text(dated('DSC04512.ARW'))).toBe('raw bytes');
-    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar DCIM/100MSDCF/DSC04512.xmp') && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar DCIM/100MSDCF/DSC04512.xmp') && l.includes("DSC04512.xmp was not placed at the destination: a transform's sidecar took its name") && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
     // One line about the sidecar, not two: the copy step's own note is left out for a linked clip, and the line says what became of the link.
     expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('DSC04512.xmp'))).toHaveLength(1);
     expect(ctx.logs.some((l) => l.includes('the destination has a copy of its own'))).toBe(true);
@@ -2288,7 +2288,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect(await text(file.sourcePath!)).toBe('raw bytes');
     expect(await text(path.join(card, ...XMP.split('/')))).toBe('<camera/>');
     expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
-    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + XMP) && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + XMP) && l.includes(XMP + " was not placed at the destination: a transform's sidecar took its name") && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
   });
 
   it('removes the clip’s name as before when the replaced card sidecar is one this instance never copies (sidecars off)', async () => {
@@ -2324,7 +2324,7 @@ describe('the link fast path (Task 138, R668, R706): the file is linked into pla
     expect((await stat(file.sourcePath!)).ino).not.toBe((await stat(dated('DSC04512.ARW'))).ino);
     expect((await stat(jpg.path)).ino).not.toBe((await stat(dated('DSC04512.thm'))).ino);
     expect(await text(dated('DSC04512.xmp'))).toBe('a longer file of another card');
-    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + xmp.relpath) && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
+    expect(ctx.logs.filter((l) => l.startsWith('info: ') && l.includes('its sidecar ' + xmp.relpath) && l.includes(xmp.relpath + ' was not placed at the destination: it was not copied (see the warning above)') && l.includes('the clip stays in the drop folder'))).toHaveLength(1);
     expect((await readdir(dated())).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 

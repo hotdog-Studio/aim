@@ -518,6 +518,8 @@ interface SidecarCopy {
   readonly removals: Removal[];
   /** Collects the card's sidecars this export placed at the destination, by relpath, with where each landed (`FileResult.sidecars`, D1, R745). */
   readonly placed: Map<string, SidecarPlacement>;
+  /** The relpaths of card sidecars that were placed and then lost their name to a transform's sidecar (so they left `placed`): why a linked clip names them unplaced. */
+  readonly tookName: Set<string>;
 }
 
 type CopyTarget = { kind: 'copy'; dest: string; replacing: boolean };
@@ -601,7 +603,7 @@ class FolderExport {
         // (`verify: off`) may be another photo of that size: they keep reading the card's (R39).
         if (target.verified) file.path = target.dest;
         const placed = new Map<string, SidecarPlacement>();
-        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed }, true);
+        const lost = await this.copySidecars({ file, src, dest: target.dest, suffix: collisionSuffix(dest, target.dest), place: 'exclusive', linked: false, removals: [], placed, tookName: new Set() }, true);
         const sidecars = placementsOf(placed);
         if (lost !== undefined) return { file, status: 'failed', location: target.dest, error: lost, ...sidecars };
         return { file, status: 'skipped', location: target.dest, verified: target.verified, ...sidecars };
@@ -734,9 +736,10 @@ class FolderExport {
     const removals: Removal[] = [];
     const clip: Removal = { name: src, dest, size: file.size, mtime: file.mtime, xxh128: hashes.xxh128 };
     const placed = new Map<string, SidecarPlacement>();
+    const tookName = new Set<string>();
     let lost: string | undefined;
     try {
-      lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed });
+      lost = await this.copySidecars({ file, src, dest, suffix, place, linked, removals, placed, tookName });
       if (this.cfg.write_manifest) await this.writeManifest(dest, hashes.xxh128, replacing);
     } catch (err) {
       // The file is linked but its export did not finish: the drop name stays, so the destination must not keep sharing its file (R797).
@@ -751,7 +754,7 @@ class FolderExport {
     }
     // Everything of this file's export has succeeded: only now does the drop folder lose the names it linked from (R706), unless a wanted card
     // sidecar of the clip was not placed: then none goes, as the step decides a clip and all its sidecars together (D48, D56).
-    const unplaced = linked ? this.owedSidecars(file).filter((relpath) => !placed.has(relpath)) : [];
+    const unplaced = linked ? this.owedSidecars(file).filter((relpath) => !placed.has(relpath)).map((relpath) => this.unplacedWhy(file, relpath, tookName)) : [];
     const changed = await this.settleLinks(linked, clip, removals, unplaced);
     // A name that was rewritten in place after the link, or while its link was turned into a copy: the destination is not what the job read,
     // and the drop folder keeps the file (R797, R799). A sidecar that changed is not reported placed.
@@ -780,12 +783,18 @@ class FolderExport {
       if (clipChanged) await fs.promises.unlink(clip.dest).catch(() => undefined);
       this.ctx.log(
         'info',
-        `${path.basename(clip.name)}: its sidecar ${unplaced.join(', ')} was not placed at the destination (not copied, or a transform's sidecar took its name), so the clip stays in the drop folder with its sidecars; ${await this.linkOutcome(clip, clipChanged)}`,
+        `${path.basename(clip.name)}: ${unplaced.join('; ')}, so the clip stays in the drop folder with its sidecars; ${await this.linkOutcome(clip, clipChanged)}`,
       );
       return changed;
     }
     const removed = await this.removeSources(linked ? [clip, ...removals] : removals);
     return mergeChanged(removed.changed, await this.detachLinks(removed.shared));
+  }
+
+  /** One unplaced card sidecar of a linked clip, with the cause: a transform's sidecar took its name (taken out of the list by the stage, or written over the card's), else it was not copied (its own warning is above). */
+  private unplacedWhy(file: MediaFile, relpath: string, tookName: ReadonlySet<string>): string {
+    const taken = file.replacedSidecars?.includes(relpath) === true || tookName.has(relpath);
+    return `its sidecar ${relpath} was not placed at the destination: ${taken ? "a transform's sidecar took its name" : 'it was not copied (see the warning above)'}`;
   }
 
   /** What became of the clip's destination name once its drop-folder name was kept: the line of `settleLinks`, said after the links were turned into copies. */
@@ -1012,6 +1021,7 @@ class FolderExport {
     for (const [relpath, { location: landedAt }] of at.placed) {
       if (!this.derivedPlaced.has(foldCase(landedAt))) continue;
       at.placed.delete(relpath);
+      at.tookName.add(relpath);
       this.cardPlaced.delete(foldCase(landedAt));
       // A linked clip says it once, for the clip (`settleLinks`).
       if (!at.linked) this.ctx.log('info', `Sidecar ${relpath} was written to ${landedAt}, which a transform's sidecar also took; it is not counted as copied and stays in the drop folder`);
@@ -1079,6 +1089,7 @@ class FolderExport {
       if (!holdsCard) {
         // The name was changed after the card sidecar was placed: the bytes recorded for it are not there, so it is not reported either.
         at.placed.delete(relpath);
+        at.tookName.add(relpath);
         this.cardPlaced.delete(claim);
         this.ctx.log('warn', `Sidecar ${path.basename(from)} made by a transform not copied: ${to} no longer holds the card's sidecar ${relpath}, which is not counted as copied`);
         return undefined;
