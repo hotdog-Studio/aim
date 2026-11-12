@@ -10,6 +10,9 @@ import { StatusBadge } from './StatusBadge.tsx';
 
 const FILES_ORDER = 'To import / imported / skipped / ignored / failed';
 
+/** A job still copying or waiting: its counts change by the second (the showcase masks them, SH-15). */
+const moving = (job: JobListItem): boolean => job.status === 'running' || job.status === 'queued';
+
 /** `340 / 118 / 210 / 12 / 0`: to import, imported, skipped, ignored, failed. */
 function filesCell(job: JobListItem): string {
   return [job.files_total, job.files_done, job.files_skipped, job.files_ignored, job.files_failed]
@@ -65,9 +68,15 @@ export function JobTable({
             <td>
               <StatusBadge status={job.status} />
             </td>
-            <td className="num whitespace-nowrap">{filesCell(job)}</td>
-            <td className="num whitespace-nowrap">{formatBytes(job.bytes_done ?? 0)}</td>
-            <td className="font-mono whitespace-nowrap">{formatCaptureRange(job.date_min, job.date_max)}</td>
+            <td className="num whitespace-nowrap" data-volatile={moving(job) ? true : undefined}>
+              {filesCell(job)}
+            </td>
+            <td className="num whitespace-nowrap" data-volatile={moving(job) ? true : undefined}>
+              {formatBytes(job.bytes_done ?? 0)}
+            </td>
+            <td className="font-mono whitespace-nowrap" data-volatile>
+              {formatCaptureRange(job.date_min, job.date_max)}
+            </td>
             <td className="num whitespace-nowrap" data-volatile>
               {formatElapsed(job.started_at, job.finished_at)}
             </td>

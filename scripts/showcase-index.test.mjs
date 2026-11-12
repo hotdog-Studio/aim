@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { PNG } from 'pngjs';
-import { badMasks, compareRuns, escapeHtml, failuresIn, filesUnder, gatherShots, readRecords, renderIndex, scanShots, writeIndex } from './showcase-index.mjs';
+import { badMasks, compareRuns, escapeHtml, failuresIn, filesUnder, gatherShots, looksThatDisagree, readRecords, renderIndex, scanShots, writeIndex } from './showcase-index.mjs';
 
 /** A solid picture of the colour. */
 function picture(width, height, [r, g, b]) {
@@ -33,6 +33,7 @@ describe('showcase-index: collecting a run', () => {
     await put(tmp, 'raw/jobs.cy.ts/jobs/empty/phone-dark.png', red);
     await put(tmp, 'raw/jobs.cy.ts/showcase jobs -- a test (failed).png', red);
     const failed = await gatherShots(tmp);
+    assert.deepEqual(await readdir(path.join(tmp, 'raw', 'jobs.cy.ts')), ['showcase jobs -- a test (failed).png'], 'the folders it emptied are gone');
     assert.deepEqual(failed, ['raw/jobs.cy.ts/showcase jobs -- a test (failed).png']);
     assert.deepEqual(await filesUnder(path.join(tmp, 'shots'), '.png'), ['jobs/empty/desktop-light.png', 'jobs/empty/phone-dark.png']);
   });
@@ -102,6 +103,13 @@ describe('showcase-index: the masks', () => {
     return PNG.sync.write(png);
   }
 
+  it('flags three masked full-width lines in a phone picture, which a fixed 400 px threshold missed', async () => {
+    await put(tmp, 'shots/s/lines/phone-light.png', withBox(375, 800, { x: 10, y: 100, w: 340, h: 60 }));
+    await put(tmp, 'shots/s/word/phone-light.png', withBox(375, 800, { x: 10, y: 100, w: 90, h: 16 }));
+    const bad = await badMasks(tmp, await scanShots(tmp));
+    assert.deepEqual(bad.map((b) => b.shot.id), ['s/lines']);
+  });
+
   it('lets a mask the size of a line of text pass, and flags a block that swallows the page', async () => {
     await put(tmp, 'shots/s/line/desktop-light.png', withBox(1000, 2000, { x: 10, y: 10, w: 120, h: 16 }));
     await put(tmp, 'shots/s/tall/desktop-light.png', withBox(1000, 2000, { x: 10, y: 1500, w: 900, h: 500 }));
@@ -111,6 +119,20 @@ describe('showcase-index: the masks', () => {
     const bad = await badMasks(tmp, await scanShots(tmp));
     assert.deepEqual(bad.map((b) => b.shot.id).toSorted(), ['s/tall', 's/wide']);
     assert.equal(bad.find((b) => b.shot.id === 's/tall').wideRows, 500);
+  });
+});
+
+describe('showcase-index: looks shot before the page settled', () => {
+  it('names a state whose light picture is not as tall as its dark one, and a pair of equal height passes', async () => {
+    const grey = [128, 128, 128];
+    await put(tmp, 'shots/s/early/desktop-light.png', picture(100, 1174, grey));
+    await put(tmp, 'shots/s/early/desktop-dark.png', picture(100, 1452, grey));
+    await put(tmp, 'shots/s/early/phone-light.png', picture(50, 900, grey));
+    await put(tmp, 'shots/s/early/phone-dark.png', picture(50, 900, grey));
+    await put(tmp, 'shots/s/steady/desktop-light.png', picture(100, 800, grey));
+    await put(tmp, 'shots/s/steady/desktop-dark.png', picture(100, 801, grey));
+    const found = await looksThatDisagree(tmp, await scanShots(tmp));
+    assert.deepEqual(found, [{ id: 's/early', size: 'desktop', light: 1174, dark: 1452 }]);
   });
 });
 

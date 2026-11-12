@@ -6,7 +6,8 @@
 //
 //   node scripts/showcase-index.mjs results/showcase/<run> [--previous results/showcase/<older run>]
 import console from 'node:console';
-import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
+import { mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import pixelmatch from 'pixelmatch';
@@ -31,20 +32,40 @@ export async function filesUnder(dir, ext) {
 }
 
 /**
+ * Runs `each` on the items one after the other (recursively, not in a loop of awaits: each picture is read, compared and let go before
+ * the next, so memory stays flat), resolving once the last is done.
+ */
+async function inTurn(items, each, i = 0) {
+  if (i >= items.length) return;
+  await each(items[i]);
+  await inTurn(items, each, i + 1);
+}
+
+/** Removes `dir` and the folders above it up to (not including) `stop`, each only when it is empty. */
+async function removeEmptyUp(stop, dir) {
+  if (dir === stop || !dir.startsWith(stop) || (await readdir(dir)).length > 0) return;
+  await rm(dir, { recursive: true });
+  await removeEmptyUp(stop, path.dirname(dir));
+}
+
+/**
  * Moves the pictures Cypress wrote (`raw/<spec>/<screen>/<state>/<look>.png`) to `shots/<screen>/<state>/<look>.png`, and lists the
  * failure screenshots it left in `raw` (`<test> (failed).png`) as paths relative to the run. A shot of the same name is replaced.
  */
 export async function gatherShots(runDir) {
   const raw = path.join(runDir, 'raw');
   const failed = [];
-  for (const rel of await filesUnder(raw, '.png')) {
+  await inTurn(await filesUnder(raw, '.png'), async (rel) => {
     const parts = rel.split('/');
-    if (parts.length === 4) {
-      const to = path.join(runDir, 'shots', ...parts.slice(1));
-      await mkdir(path.dirname(to), { recursive: true }); // NOSONAR a picture at a time
-      await rename(path.join(raw, rel), to); // NOSONAR
-    } else if (rel.endsWith(' (failed).png')) failed.push(`raw/${rel}`);
-  }
+    if (parts.length !== 4) {
+      if (rel.endsWith(' (failed).png')) failed.push(`raw/${rel}`);
+      return;
+    }
+    const to = path.join(runDir, 'shots', ...parts.slice(1));
+    await mkdir(path.dirname(to), { recursive: true });
+    await rename(path.join(raw, rel), to);
+    await removeEmptyUp(raw, path.dirname(path.join(raw, rel)));
+  });
   return failed;
 }
 
@@ -121,30 +142,30 @@ export async function compareRuns(runDir, previousDir, shots) {
   const result = { changed: [], added: [], missing: [], same: 0 };
   if (previousDir === undefined) return result;
   const before = new Set(await filesUnder(path.join(previousDir, 'shots'), '.png'));
-  for (const shot of shots) {
+  await inTurn(shots, async (shot) => {
     const rel = shot.file.slice('shots/'.length);
     if (!before.has(rel)) {
       result.added.push(shot);
-      continue;
+      return;
     }
     before.delete(rel);
-    const now = PNG.sync.read(await readFile(path.join(runDir, shot.file))); // NOSONAR a picture at a time keeps memory flat
-    const old = PNG.sync.read(await readFile(path.join(previousDir, shot.file))); // NOSONAR
+    const now = PNG.sync.read(await readFile(path.join(runDir, shot.file)));
+    const old = PNG.sync.read(await readFile(path.join(previousDir, shot.file)));
     if (now.width !== old.width || now.height !== old.height) {
       result.changed.push({ shot, pixels: -1, diff: null, note: `${old.width}x${old.height} before, ${now.width}x${now.height} now` });
-      continue;
+      return;
     }
     const out = new PNG({ width: now.width, height: now.height });
     const pixels = pixelmatch(old.data, now.data, out.data, now.width, now.height, { threshold: THRESHOLD });
     if (pixels === 0) {
       result.same += 1;
-      continue;
+      return;
     }
     const diff = `diff/${rel}`;
-    await mkdir(path.dirname(path.join(runDir, diff)), { recursive: true }); // NOSONAR
-    await writeFile(path.join(runDir, diff), PNG.sync.write(out)); // NOSONAR
+    await mkdir(path.dirname(path.join(runDir, diff)), { recursive: true });
+    await writeFile(path.join(runDir, diff), PNG.sync.write(out));
     result.changed.push({ shot, pixels, diff, note: `${pixels} pixels differ` });
-  }
+  });
   result.missing = [...before].map((rel) => `shots/${rel}`);
   return result;
 }
@@ -212,7 +233,7 @@ function headHtml(model) {
   const states = new Set(shots.map((s) => s.id));
   const screens = new Set(shots.map((s) => s.screen));
   const against = `against <b>${escapeHtml(previous)}</b>: changed <b>${compare.changed.length}</b>, new <b>${compare.added.length}</b>, missing <b>${compare.missing.length}</b>, same <b>${compare.same}</b>`;
-  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', '<a href="#masks">Masks</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
+  const links = ['<a href="#changes">Changes</a>', '<a href="#failed">States that failed</a>', '<a href="#masks">Masks</a>', '<a href="#looks">Looks</a>', ...[...screens].map((s) => `<a href="#screen-${escapeHtml(s)}">${escapeHtml(s)}</a>`)];
   if (model.visualPass?.length > 0) links.push('<a href="#visual-pass">Visual pass</a>');
   return [
     '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
@@ -256,7 +277,14 @@ function failuresHtml({ failures, failureShots = [] }) {
 function masksHtml({ badMasks: bad = [] }) {
   const out = ['<h2 id="masks">Masks that look wrong</h2>'];
   if (bad.length === 0) return [...out, '<p>None: every mask is a line of text.</p>'];
-  const rows = bad.map((b) => `<tr><td><code>${escapeHtml(b.shot.id)}/${escapeHtml(b.shot.look)}</code></td><td>${(b.fraction * 100).toFixed(1)} % black, a block of black over ${MASK_WIDE_PX} px wide and ${b.wideRows} px tall</td></tr>`);
+  const rows = bad.map((b) => `<tr><td><code>${escapeHtml(b.shot.id)}/${escapeHtml(b.shot.look)}</code></td><td>${(b.fraction * 100).toFixed(1)} % black, a block of black over ${wideOf(b.width)} px wide and ${b.wideRows} px tall</td></tr>`);
+  return [...out, '<table><thead><tr><th>Picture</th><th>What</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
+}
+
+function disagreeHtml({ disagree = [] }) {
+  const out = ['<h2 id="looks">Looks shot at different heights</h2>'];
+  if (disagree.length === 0) return [...out, '<p>None: every light and dark pair is equally tall.</p>'];
+  const rows = disagree.map((d) => `<tr><td><code>${escapeHtml(d.id)}/${escapeHtml(d.size)}</code></td><td>light ${d.light} px, dark ${d.dark} px: one was shot before the page settled</td></tr>`);
   return [...out, '<table><thead><tr><th>Picture</th><th>What</th></tr></thead><tbody>', ...rows, '</tbody></table>'];
 }
 
@@ -276,19 +304,23 @@ function screensHtml({ shots, compare, axe }) {
 
 /** The index page's HTML for the model `buildModel` makes. */
 export function renderIndex(model) {
-  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...masksHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
+  const parts = [...headHtml(model), ...changesHtml(model), ...failuresHtml(model), ...masksHtml(model), ...disagreeHtml(model), ...screensHtml(model), ...visualPassHtml(model.visualPass ?? []), '</body></html>'];
   return parts.join('\n');
 }
 
-/** A mask is a piece of a line of text: a run of solid black this wide for more than MASK_MAX_ROWS rows in a row is a block that swallows the page. */
+/**
+ * A mask is a piece of a line of text: a run of solid black MASK_WIDE of the picture's width (at most MASK_WIDE_PX) for more than
+ * MASK_MAX_ROWS rows in a row is a block that swallows the page. The width scales, so a 320 px picture can flag too.
+ */
+export const MASK_WIDE = 0.9;
 export const MASK_WIDE_PX = 400;
-export const MASK_MAX_ROWS = 60;
+export const MASK_MAX_ROWS = 40;
 
 /**
  * Measures the masks (the showcase paints a volatile text solid #000) in a picture: the longest stretch of rows that each hold a black run
- * of MASK_WIDE_PX or more (`wideRows`), and the share of pixels that are exactly #000. Real pages carry no pure black (the dark theme's
+ * of `wideOf(width)` or more (`wideRows`), and the share of pixels that are exactly #000. Real pages carry no pure black (the dark theme's
  * page is #09090b). A column of masked dates down a table is tall but narrow and passes; a mask that spans a block of the page does not.
- * A phone picture is narrower than MASK_WIDE_PX and so never flags.
+ * Three masked full-width lines in a row still flag; a column of masked dates does not.
  */
 /** One row of a picture: how many pixels are exactly #000, and the longest run of them. */
 function blackInRow({ width, data }, y) {
@@ -305,14 +337,18 @@ function blackInRow({ width, data }, y) {
   return { black, longest };
 }
 
+/** How wide a run of black must be, in a picture this wide, to count as a block. */
+export const wideOf = (width) => Math.min(MASK_WIDE_PX, Math.floor(width * MASK_WIDE));
+
 export function maskReport(png) {
+  const wide = wideOf(png.width);
   let black = 0;
   let wideRows = 0;
   let streak = 0;
   for (let y = 0; y < png.height; y += 1) {
     const row = blackInRow(png, y);
     black += row.black;
-    streak = row.longest >= MASK_WIDE_PX ? streak + 1 : 0;
+    streak = row.longest >= wide ? streak + 1 : 0;
     wideRows = Math.max(wideRows, streak);
   }
   return { fraction: black / (png.width * png.height), wideRows };
@@ -321,11 +357,44 @@ export function maskReport(png) {
 /** The shots whose masks are off (see maskReport), as `{ shot, fraction, wideRows }`. */
 export async function badMasks(runDir, shots) {
   const bad = [];
-  for (const shot of shots) {
-    const report = maskReport(PNG.sync.read(await readFile(path.join(runDir, shot.file)))); // NOSONAR a picture at a time keeps memory flat
-    if (report.wideRows > MASK_MAX_ROWS) bad.push({ shot, ...report });
-  }
+  await inTurn(shots, async (shot) => {
+    const png = PNG.sync.read(await readFile(path.join(runDir, shot.file)));
+    const report = maskReport(png);
+    if (report.wideRows > MASK_MAX_ROWS) bad.push({ shot, width: png.width, ...report });
+  });
   return bad;
+}
+
+/** A picture's height, read from its PNG header (width and height are the first two numbers after the signature). */
+async function pngHeight(file) {
+  const handle = await open(file);
+  try {
+    const head = Buffer.alloc(24);
+    await handle.read(head, 0, 24, 0);
+    return head.readUInt32BE(20);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** The most two looks of one size (light and dark) may differ in height: more means one of them was shot before the page settled. */
+export const LOOK_HEIGHT_TOLERANCE_PX = 2;
+
+/**
+ * The states whose light and dark pictures of one size are not equally tall. The scheme changes colours, not layout, so a difference
+ * means a look was shot before the page had settled (a log or a table still laying out, a bar still moving). Resolves
+ * `{ id, size, light, dark }` per disagreement.
+ */
+export async function looksThatDisagree(runDir, shots) {
+  const heights = new Map(await Promise.all(shots.map(async (shot) => [`${shot.id}|${shot.look}`, await pngHeight(path.join(runDir, shot.file))])));
+  const out = [];
+  for (const shot of shots.filter((s) => s.look.endsWith('-light'))) {
+    const size = shot.look.slice(0, -'-light'.length);
+    const light = heights.get(`${shot.id}|${size}-light`);
+    const dark = heights.get(`${shot.id}|${size}-dark`);
+    if (dark !== undefined && Math.abs(light - dark) > LOOK_HEIGHT_TOLERANCE_PX) out.push({ id: shot.id, size, light, dark });
+  }
+  return out;
 }
 
 /** Everything the page shows, read from the run folder (and the previous run's pictures). */
@@ -342,6 +411,7 @@ export async function buildModel(runDir, previousDir) {
     failures: await readFailures(runDir),
     failureShots,
     badMasks: await badMasks(runDir, shots),
+    disagree: await looksThatDisagree(runDir, shots),
     visualPass: await filesUnder(path.join(runDir, 'visual-pass'), '.png'),
     tests: await countTests(runDir),
     axe,

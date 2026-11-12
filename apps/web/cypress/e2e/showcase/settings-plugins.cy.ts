@@ -126,4 +126,26 @@ describe('showcase: settings odd lists', () => {
     cy.get('@immich').find('output [data-tone="ok"]').should('exist');
     shoot('settings-plugins/exporter-test-ok');
   });
+
+it('a drop folder on a read-only mount: "after import" refused at save', () => {
+    prepare('plugins');
+    cy.visit('/settings');
+    addType('Source', /^drop$/);
+    cy.get('li[aria-label]').last().as('drop');
+    cy.get('@drop').contains('label', /^Folder/).find('input').clear().type('/cards');
+    cy.get('@drop').contains('label', 'After import').find('select').select('move');
+    cy.contains('h2', 'Sources').closest('section').as('sources');
+    cy.get('@sources').contains('button', 'Save').click();
+    cy.contains('The drop folder is read-only').should('be.visible');
+    shoot('settings-plugins/drop-after-import-refused');
+  });
+
+  it('an exporter test: Immich unreachable', () => {
+    prepare('plugins');
+    addDemo('exporters', 'immich', { config: { url: 'http://127.0.0.1:9', api_key: 'demo-immich-key', album_template: '{card}' } });
+    cy.visit('/settings');
+    cy.get('li[aria-label="Immich (fake)"]').as('immich').contains('button', /^(Test|Send test)/).click();
+    cy.get('@immich').find('output [data-tone="fail"]').should('exist');
+    shoot('settings-plugins/exporter-test-failed');
+  });
 });

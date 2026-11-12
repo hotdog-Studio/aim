@@ -108,5 +108,15 @@ describe('showcase: cards', () => {
     cy.contains('Card deleted').should('be.visible');
     shoot('cards/deleted');
   });
-});
 
+it('a card with rules wears the rules tag on the Dashboard', () => {
+    cardsWithBasic('cards');
+    cy.get('@row').contains('summary', 'Rules').click();
+    cy.get('@row').contains('label', 'nas · Folder template').find('input').clear().type('{{}YYYY}/{{}card}');
+    cy.get('@row').contains('button', 'Save').click();
+    cy.get('@row').contains('[data-tone]', /^rules$/).should('be.visible');
+    cy.visit('/');
+    cy.contains('li', 'basic').contains('[data-tone]', /^rules$/).should('be.visible');
+    shoot('dashboard/card-rules-tag');
+  });
+});

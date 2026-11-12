@@ -2,7 +2,7 @@
 // produced here (see the report).
 import type { JobItem } from '../../support/commands.ts';
 import type { ExportRoot } from '../../support/stack.ts';
-import { addDemo, addTransform, eject, insert, prepare, seed, shoot, showcaseRoot, visitJob } from '../../support/showcase.ts';
+import { addDemo, addTransform, dropFileInto, dropInto, eject, insert, prepare, seed, shoot, showcaseRoot, visitJob } from '../../support/showcase.ts';
 
 const WEB_BASE = 'https://photos.example.test/';
 const BUILT_IN = ['proxy', 'heif', 'preview', 'share', 'stamp', 'timelapse', 'hdr', 'panorama', 'focus'];
@@ -16,11 +16,6 @@ function importBasic(): Cypress.Chainable<JobItem> {
 /** A folder exporter `backup` that refuses (its root is not a mount point): the next import ends partial. */
 function addBackup(root: Cypress.Chainable<ExportRoot>): void {
   root.then((r) => cy.addFolderExporter('backup', `${r.stack}/backup`, { require_mountpoint: true }));
-}
-
-/** A slow exporter, so a card is seen mid-copy. */
-function addSlow(root: Cypress.Chainable<ExportRoot>): void {
-  root.then((r) => cy.addExporter('slow-exporter', 'slow', { root: `${r.stack}/slow`, delay_ms: 2000 }));
 }
 
 /** The newest job's page. */
@@ -107,14 +102,11 @@ describe('showcase: job page', () => {
     shoot('job-page/failed-device-removed');
   });
 
+  // Seeded: how many files a real cancel had copied depends on timing, so a real one would differ in every picture. The prompt that
+  // starts a cancel is shot on the Dashboard (dashboard/card-cancel-prompt).
   it('a cancelled job', () => {
-    addSlow(prepare('job'));
-    cy.visit('/');
-    insert('big');
-    cy.contains('li', 'big').contains('p', /^copying · /, { timeout: 40_000 }).should('be.visible');
-    cy.contains('li', 'big').contains('button', 'Cancel').click();
-    cy.contains('li', 'big').contains('button', 'Yes, cancel').click();
-    cy.waitForJob().its('status').should('eq', 'cancelled');
+    prepare('job');
+    seed({ jobs: [{ volume: 'seed-a', status: 'cancelled', count: 1, files: 4 }] });
     visitNewest();
     cy.get('h1').contains('[data-tone]', /^cancelled$/).should('be.visible');
     shoot('job-page/cancelled');
@@ -185,5 +177,81 @@ describe('showcase: job page', () => {
     visitNewest();
     cy.get('section[aria-label="Thumbnails"] a').should('have.length.at.least', 1);
     shoot('job-page/brackets-variants');
+  });
+
+it('a job queued behind another, with a log line only the stream has', () => {
+    const out = prepare('job', { general: { max_concurrent_jobs: 1 } });
+    out.then((root) => cy.addExporter('slow-exporter', 'slow', { root: `${root.stack}/slow`, delay_ms: 4000 }));
+    cy.visit('/');
+    insert('basic');
+    cy.contains('li', 'basic').contains('[data-tone]', 'Importing').should('be.visible');
+    insert('big');
+    cy.contains('li', 'big').contains('[data-tone]', 'Importing').should('be.visible');
+    cy.jobs().then((jobs) => {
+      const big = jobs.find((j) => j.volume_id === 'demo-big');
+      expect(big?.status, 'held by max_concurrent_jobs 1 behind the first').to.equal('queued');
+      cy.intercept('GET', `/api/jobs/${big?.id}/log*`, []);
+      if (big !== undefined) visitJob(big.id);
+    });
+    cy.get('h1').contains('[data-tone]', /^queued$/).should('be.visible');
+    cy.contains('[data-log] li[data-pending]', 'Live only', { timeout: 90_000 }).should('be.visible');
+    shoot('job-page/live-only');
+  });
+
+  it('the Files filters: Ignored, then Imported pressed', () => {
+    prepare('job');
+    importBasic().then((job) => visitJob(job.id));
+    cy.contains('button', /^Ignored \d+/).click();
+    cy.contains('button', /^Ignored \d+/).should('have.attr', 'aria-pressed', 'true');
+    shoot('job-page/files-filter-ignored');
+    cy.contains('button', /^Imported \d+/).click();
+    cy.contains('button', /^Imported \d+/).should('have.attr', 'aria-pressed', 'true');
+    shoot('job-page/files-filter-imported');
+  });
+
+  it('the Files filter: Partial pressed on a partial job', () => {
+    addBackup(prepare('job'));
+    insert('basic');
+    cy.waitForJob().its('status').should('eq', 'partial');
+    visitNewest();
+    cy.contains('button', /^Partial \d+/).click();
+    cy.contains('button', /^Partial \d+/).should('have.attr', 'aria-pressed', 'true');
+    shoot('job-page/files-filter-partial');
+  });
+
+  it('a drop job: "Listed N" and "Skipped 1 (not listed)"', () => {
+    prepare('job', { sources: ['inbox'], general: { drop_rescan_s: 30 } });
+    cy.visit('/');
+    dropInto('inbox', 'nodcim', 'phone');
+    cy.waitForJob({ timeout: 120_000 }).as('first', { type: 'static' }).its('status').should('eq', 'success');
+    dropFileInto('inbox', 'second-camera', 'DCIM/100DJI/DJI_0001.JPG', 'phone', 'DJI_0001.JPG');
+    cy.get<JobItem>('@first')
+      .then((first) => cy.waitForJob({ after: first.id, timeout: 240_000 }))
+      .then((second) => visitJob(second.id));
+    cy.contains('span', /^Skipped 1 \(not listed\)$/).should('be.visible');
+    shoot('job-page/drop-listed');
+  });
+
+  it('the reasons a file was not copied: a sidecar pair, and duplicate names', () => {
+    prepare('job');
+    insert('pair-sidecar');
+    cy.waitForJob().then((job) => visitJob(job.id));
+    cy.get('tr[id^="file-"] summary').each(($s) => cy.wrap($s).click());
+    cy.contains(/sidecar/i).should('be.visible');
+    shoot('job-page/reasons-sidecar');
+    insert('dupes');
+    cy.jobs().its(0).its('id').then((last) => cy.waitForJob({ after: last }).then((job) => visitJob(job.id)));
+    cy.get('tr[id^="file-"] summary').each(($s) => cy.wrap($s).click());
+    shoot('job-page/reasons-dupes');
+  });
+
+  it('the log still loading', () => {
+    prepare('job');
+    importBasic().then((job) => {
+      cy.intercept('GET', `/api/jobs/${job.id}/log*`, { delay: 120_000, body: [] });
+      visitJob(job.id);
+    });
+    cy.contains('Loading…').should('be.visible');
+    shoot('job-page/log-loading', { loading: true });
   });
 });

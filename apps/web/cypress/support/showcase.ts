@@ -42,10 +42,12 @@ export interface ShootOptions {
   windowOnly?: boolean;
   /** The looks to shoot, instead of the four (or the base state's eight). */
   looks?: readonly Look[];
+  /** The state is a "Loading…" one: do not wait for it to go. */
+  loading?: boolean;
 }
 
 /** No animation, transition or caret in the picture (the page may also move on its own while it loads). */
-const CALM = '*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important;caret-color:transparent!important}';
+const CALM = '*,*::before,*::after,::-webkit-progress-bar,::-webkit-progress-value,::-moz-progress-bar{animation:none!important;transition:none!important;scroll-behavior:auto!important;caret-color:transparent!important}';
 
 const NO_TOASTS = '[data-toasts]{display:none!important}';
 
@@ -77,6 +79,54 @@ function calm(doc: Document, toasts: boolean, masked: readonly string[]): void {
   }
   style.textContent = CALM + mask([VOLATILE, ...masked]) + (toasts ? '' : NO_TOASTS);
   freezeBars(doc);
+  normalizeDurations(doc);
+}
+
+/** How long the page's height must hold still to count as settled, how often it is looked at, and how long it may take. */
+const STILL_MS = 400;
+const LOOK_MS = 100;
+const SETTLE_LIMIT_MS = 15_000;
+
+/** A duration in a notification's text ("in 3 s.") depends on how fast the run was; every one reads "in N s". */
+const HAS_DURATION = /\bin [0-9.]+ ?(?:ms|s|min)\b/;
+const DURATION = new RegExp(HAS_DURATION.source, 'g');
+
+function normalizeDurations(doc: Document): void {
+  for (const p of doc.querySelectorAll('[data-toasts] p, main li > p')) {
+    for (const node of p.childNodes) {
+      const text = node.textContent ?? '';
+      if (node.nodeType === Node.TEXT_NODE && HAS_DURATION.test(text)) node.textContent = text.replace(DURATION, 'in N s');
+    }
+  }
+}
+
+/**
+ * Resolves once the page is the same page every look will see: fonts in, nothing reading "Loading…", and its height unchanged for
+ * STILL_MS. The first look of a state used to be shot while the log and the files table were still laying out (a shorter picture, a
+ * corrupt box); a look after a resize or a scheme change waits the same way.
+ */
+function settled(win: Window, loading: boolean): Promise<void> {
+  const doc = win.document;
+  const height = (): number => doc.documentElement.scrollHeight;
+  const busy = (): boolean => !loading && ((doc.body.textContent ?? '').includes('Loading…') || doc.querySelector('[aria-busy="true"]') !== null);
+  return doc.fonts.ready.then(
+    () =>
+      new Promise<void>((done) => {
+        const started = Date.now();
+        let last = -1;
+        let since = Date.now();
+        const look = (): void => {
+          const now = height();
+          if (now !== last || busy()) {
+            last = now;
+            since = Date.now();
+          }
+          if (Date.now() - since >= STILL_MS || Date.now() - started > SETTLE_LIMIT_MS) done();
+          else win.setTimeout(look, LOOK_MS);
+        };
+        look();
+      }),
+  );
 }
 
 const WCAG = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'];
@@ -103,13 +153,15 @@ function record(line: ShowcaseRecord): void {
  * `<viewport>-<scheme>.png`. The state must be asserted before it is shot, so a picture can never silently show the wrong state.
  * The page is put back at the desktop size in light afterwards.
  */
-export function shoot(id: string, { base = false, blackout = [], toasts = false, windowOnly = false, looks: only }: ShootOptions = {}): void {
+export function shoot(id: string, { base = false, blackout = [], toasts = false, windowOnly = false, looks: only, loading = false }: ShootOptions = {}): void {
   const looks = only ?? (base ? BASE_LOOKS : LOOKS);
+  // The calm style goes in first, so what it freezes is frozen before any look; every look then waits for the same settled page.
+  cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
   for (const look of looks) {
     showLook(look);
     cy.document({ log: false }).then((doc) => calm(doc, toasts, blackout));
-    // Fonts are in and the layout has run for the new size before the picture.
-    cy.window({ log: false }).then((win) => win.document.fonts.ready.then(() => new Promise<void>((done) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => done())))));
+    cy.window({ log: false }).then((win) => settled(win, loading));
+    cy.scrollTo(0, 0, { log: false, ensureScrollable: false });
     cy.screenshot(`${id}/${look.viewport}-${look.scheme}`, { capture: windowOnly ? 'viewport' : 'fullPage', overwrite: true, log: false });
     if (look.viewport === 'desktop' && look.scheme === 'light') axeReport(id);
   }
@@ -117,11 +169,21 @@ export function shoot(id: string, { base = false, blackout = [], toasts = false,
   showLook(LOOKS[0]!);
 }
 
-/** A directory of this spec's own for its exporters' roots: `<spec>-<n>`, the n counting up in the order the specs run, the same every run. */
-let roots = 0;
+/** A test's title as a folder name: lower case, words joined by dashes, at most 50 characters. */
+const slug = (title: string): string =>
+  title
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, '-')
+    .replaceAll(/(^-|-$)/g, '')
+    .slice(0, 50);
+
+/**
+ * A directory of this state's own for its exporters' roots: `<spec>-<the test's title>`, the same on every run and whatever else is
+ * added to or skipped in the file (a counter would shift, and with it the status strip in every later picture; SH-15). One state
+ * has one root: its exporters sit in subfolders (`nas`, `slow`, `backup`).
+ */
 export function showcaseRoot(spec: string): ExportRoot {
-  roots += 1;
-  const dir = `${spec}-${roots}`;
+  const dir = `${spec}-${slug(Cypress.currentTest.title)}`;
   return { stack: `/import/${dir}`, repo: `e2e/import/${dir}` };
 }
 
@@ -194,8 +256,13 @@ export function eject(name: string): void {
 }
 
 /** Drops a card into a stored drop source's folder. */
-export function dropInto(source: DropSource, card: string, folder?: string): void {
-  cy.task('sourceDrop', { source, name: card, folder });
+export function dropInto(source: DropSource, card: string, folder?: string, marked = false): void {
+  cy.task('sourceDrop', { source, name: card, folder, marked });
+}
+
+/** Drops one file of a card into a stored drop source's top level (`folder` ''), or into one of its folders. */
+export function dropFileInto(source: DropSource, card: string, relpath: string, folder: string, as?: string): void {
+  cy.task('sourceDropFile', { source, name: card, relpath, folder, as });
 }
 
 /** The dashboard row of the card called `name`. */

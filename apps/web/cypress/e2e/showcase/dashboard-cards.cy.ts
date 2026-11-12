@@ -192,4 +192,16 @@ describe('showcase: dashboard cards', () => {
     shoot('dashboard/card-unmounted');
   });
 
+it('auto-import saved, but the worker did not reload', () => {
+    prepare('dash');
+    cy.visit('/');
+    cy.intercept('PUT', '/api/settings', (req) => {
+      req.continue((res) => {
+        res.body = { ok: true, reloaded: false };
+      });
+    });
+    cy.contains('label', 'Auto-import').find('input').uncheck();
+    cy.contains(/did not reload/i).should('be.visible');
+    shoot('dashboard/auto-import-not-reloaded');
+  });
 });

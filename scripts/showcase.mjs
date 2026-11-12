@@ -6,7 +6,8 @@
 //
 //   corepack pnpm showcase                       # everything
 //   corepack pnpm showcase --spec dashboard-cards,jobs   # only specs whose names contain one of these
-//   corepack pnpm showcase --keep                # leave the stack up afterwards (http://127.0.0.1:8095)
+//   corepack pnpm showcase --keep                # leave the stack up afterwards (http://127.0.0.1:8095); skips the visual pass,
+//                                                # which empties ./e2e
 //   corepack pnpm showcase --no-build            # use the image `aim-showcase` (or AIM_SHOWCASE_IMAGE) as it is
 //   corepack pnpm showcase --no-visual-pass     # leave out the a11y suite's visual pass (a run with --spec leaves it out too)
 //   corepack pnpm showcase --reuse --spec jobs   # run specs against the stack a --keep run left up (for writing specs)
@@ -16,7 +17,7 @@
 // apps/web/cypress/e2e/showcase in the local Chrome, writes results/showcase/<timestamp>/ (shots/, index.html, index.css, diff/, the
 // stack's log) and keeps the last five runs. docs/testing.md has the details. Needs Node 24, Docker and Google Chrome.
 import console from 'node:console';
-import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -71,16 +72,36 @@ export function showcaseAt(date) {
   return at.toISOString();
 }
 
-/** The run folders under `results`, oldest first (names that look like `runName`'s). */
+/** The run folders under `results`, oldest first (names that look like `runName`'s), complete or not. */
 export async function runsIn(results) {
   const names = await readdir(results).catch(() => []);
   return names.filter((n) => /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ$/.test(n)).toSorted();
 }
 
-/** Removes the oldest runs so `keep` remain; resolves with the names removed. */
-export async function pruneRuns(results, keep = KEEP_RUNS) {
+const exists = (p) => stat(p).then(() => true, () => false);
+
+/** A run is complete when it holds pictures: a run that failed to start leaves none, and is neither kept nor compared with. */
+export async function completeRuns(results) {
   const names = await runsIn(results);
-  const drop = names.slice(0, Math.max(0, names.length - keep));
+  const flags = await Promise.all(names.map((n) => exists(path.join(results, n, 'shots'))));
+  return names.filter((_, i) => flags[i]);
+}
+
+/** The newest complete run other than `current`: the one a new run is compared with. */
+export async function previousRun(results, current) {
+  return (await completeRuns(results)).findLast((n) => n !== current);
+}
+
+/**
+ * Removes what does not count and the oldest runs so `keep` complete runs remain; resolves with the names removed. A folder with no
+ * pictures (a run that never got going) goes first and is not counted toward the keep.
+ */
+export async function pruneRuns(results, keep = KEEP_RUNS) {
+  const all = await runsIn(results);
+  const complete = new Set(await completeRuns(results));
+  const hollow = all.filter((n) => !complete.has(n));
+  const old = [...complete].slice(0, Math.max(0, complete.size - keep));
+  const drop = [...hollow, ...old];
   await Promise.all(drop.map((n) => rm(path.join(results, n), { recursive: true, force: true })));
   return drop;
 }
@@ -142,11 +163,22 @@ async function portIsFree(port) {
   });
 }
 
+/** The compose projects whose containers mount ./e2e; none may be up while it is emptied. */
+export const E2E_PROJECTS = ['aim-e2e', 'aim-e2e-showcase', PROJECT];
+
+/** Refuses to go on when a stack that mounts ./e2e is up: emptying ./e2e under it would delete its database. */
+export async function assertE2eFree(sh) {
+  const asked = await Promise.all(E2E_PROJECTS.map(async (project) => [project, (await sh.run('docker', ['compose', '-p', project, 'ps', '-q'], { capture: true })).output.trim()]));
+  const up = asked.find(([, output]) => output !== '');
+  if (up !== undefined) throw new Error(`the compose project ${up[0]} is up and has ./e2e mounted: take it down first (docker compose -p ${up[0]} down); the showcase empties ./e2e`);
+}
+
 /** Empties ./e2e through the image (what a stack wrote there is root-owned on Linux), so every run starts from nothing. */
-async function emptyStackFolders(sh, image) {
+async function emptyStackFolders(sh, image, e2e) {
+  await assertE2eFree(sh);
   const dirs = ['config', 'import', 'drop', 'reader', 'remote', 'camera'];
   const script = dirs.map((d) => `rm -rf /e2e/${d}`).join(' && ');
-  const code = await sh.exitCode('docker', ['run', '--rm', '--entrypoint', 'sh', '-v', `${path.join(ROOT, 'e2e')}:/e2e`, image, '-c', script]);
+  const code = await sh.exitCode('docker', ['run', '--rm', '--entrypoint', 'sh', '-v', `${e2e}:/e2e`, image, '-c', script]);
   if (code !== 0) throw new Error(`could not empty ./e2e through the image ${image}`);
 }
 
@@ -161,36 +193,37 @@ async function warmUp() {
   await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'tom', password: 'change-me-1' }) }).catch(() => undefined);
 }
 
-async function waitForAim() {
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    const ok = await fetch(`http://127.0.0.1:${PORTS.aim}/api/health`).then((r) => r.status === 200, () => false); // NOSONAR a poll waits between its asks
-    if (ok) return warmUp();
-    if (Date.now() > deadline) throw new Error('AIM did not answer /api/health within 120 s');
-    await sleep(1000); // NOSONAR a poll waits between its asks
-  }
+async function waitForAim(deadline = Date.now() + 120_000) {
+  const ok = await fetch(`http://127.0.0.1:${PORTS.aim}/api/health`).then((r) => r.status === 200, () => false);
+  if (ok) return warmUp();
+  if (Date.now() > deadline) throw new Error('AIM did not answer /api/health within 120 s');
+  await sleep(1000);
+  return waitForAim(deadline);
 }
 
-/** Starts the stack from nothing: image, empty folders, card media, containers, a warmed-up web app. */
-async function startStack(sh, image, args) {
+/**
+ * Starts the stack from nothing: image, empty folders, card media, containers, a warmed-up web app. `mark` is called right before
+ * the containers are asked for, so a start that fails halfway is still taken down.
+ */
+async function startStack(sh, image, args, { e2e, mark, ready, free: isFree }) {
   // A stack a --keep run left up goes first; any other user of a port is an error.
   await sh.exitCode('docker', composeArgs('down', '--remove-orphans'), { env: stackEnv(image) });
   const ports = Object.values(PORTS);
-  const free = await Promise.all(ports.map(portIsFree));
+  const free = await Promise.all(ports.map(isFree));
   const busy = ports.filter((_, i) => !free[i]);
   if (busy.length > 0) throw new Error(`port ${busy.join(', ')} on 127.0.0.1 is in use by something that is not the showcase`);
   await ensureImage(sh, image, args.build);
-  await emptyStackFolders(sh, image);
-  await Promise.all(STACK_DIRS.map((d) => mkdir(path.join(ROOT, 'e2e', d), { recursive: true })));
-  for (const script of ['make-fixture-cards.mjs', 'make-demo-cards.mjs']) {
-    const code = await sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', script)]);
-    if (code !== 0) say(`${script} failed (exit ${code}); the states that need its cards will fail`);
+  await emptyStackFolders(sh, image, e2e);
+  await Promise.all(STACK_DIRS.map((d) => mkdir(path.join(e2e, d), { recursive: true })));
+  const codes = await Promise.all(['make-fixture-cards.mjs', 'make-demo-cards.mjs'].map((script) => sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', script)])));
+  for (const [i, script] of ['make-fixture-cards.mjs', 'make-demo-cards.mjs'].entries()) {
+    if (codes[i] !== 0) say(`${script} failed (exit ${codes[i]}); the states that need its cards will fail`);
   }
   say(`starting the stack (project ${PROJECT}, image ${image})`);
+  mark();
   const up = await sh.exitCode('docker', composeArgs('up', '-d', '--build', '--wait'), { env: stackEnv(image) });
   if (up !== 0) throw new Error(`docker compose up failed with exit ${up}`);
-  await waitForAim();
-
+  await ready();
 }
 
 /** The login-off spec runs on its own stack start (AIM_AUTH=off); every other showcase spec on the stack with login. */
@@ -214,44 +247,42 @@ async function runCypress(sh, { runDir, specs, at }) {
   return sh.exitCode(process.execPath, [script, 'e2e', ...cypressArgs({ runDir, specs })], { env: cypressEnv({ runDir, at }) });
 }
 
-/** The a11y suite's visual pass (docs/accessibility.md), on the e2e stack as the push run has it, its pictures copied into the run. */
-async function visualPass(sh, { image, runDir }) {
+/**
+ * The a11y suite's visual pass (docs/accessibility.md), on the e2e stack as the push run has it, its pictures copied into the run. It
+ * empties ./e2e, so it never runs while a stack of the showcase is meant to stay up (--keep, --reuse), and it refuses while any stack that
+ * mounts ./e2e is up.
+ */
+async function visualPass(sh, { image, runDir, e2e }) {
   const project = 'aim-e2e-showcase';
   const port = 8098;
   const stack = { APP_IMAGE: image, AIM_E2E_PORT: String(port), AIM_E2E_ROOT: ROOT };
   const compose = (...a) => ['compose', '-f', 'docker-compose.e2e.yml', '-p', project, ...a];
-  await emptyStackFolders(sh, image);
-  await Promise.all(['config', 'fake', 'import', 'drop', 'camera'].map((d) => mkdir(path.join(ROOT, 'e2e', d), { recursive: true })));
+  await emptyStackFolders(sh, image, e2e);
+  await Promise.all(['config', 'fake', 'import', 'drop', 'camera'].map((d) => mkdir(path.join(e2e, d), { recursive: true })));
   say('visual pass: starting the e2e stack for the accessibility specs');
-  const up = await sh.exitCode('docker', compose('up', '-d', '--wait'), { env: stack });
-  if (up !== 0) {
-    say('visual pass: the e2e stack did not start; skipped');
-    return 1;
+  try {
+    const up = await sh.exitCode('docker', compose('up', '-d', '--wait'), { env: stack });
+    if (up !== 0) {
+      say('visual pass: the e2e stack did not start; skipped');
+      return 1;
+    }
+    const specs = ['--spec', 'cypress/e2e/a11y/*.cy.ts'];
+    const env = { CYPRESS_BASE_URL: `http://127.0.0.1:${port}`, CYPRESS_A11Y_SHOTS: '1', AIM_E2E_ALIAS: project };
+    const code = await sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', 'cypress.mjs'), 'e2e', '--browser', 'chrome', ...specs], { env });
+    await cp(path.join(ROOT, 'apps', 'web', 'cypress', 'screenshots'), path.join(runDir, 'visual-pass'), { recursive: true }).catch(() => undefined);
+    return code;
+  } finally {
+    await sh.exitCode('docker', compose('down', '--remove-orphans'), { env: stack });
   }
-  const specs = ['--spec', 'cypress/e2e/a11y/*.cy.ts'];
-  const env = { CYPRESS_BASE_URL: `http://127.0.0.1:${port}`, CYPRESS_A11Y_SHOTS: '1', AIM_E2E_ALIAS: project };
-  const code = await sh.exitCode(process.execPath, [path.join(ROOT, 'scripts', 'cypress.mjs'), 'e2e', '--browser', 'chrome', ...specs], { env });
-  await sh.exitCode('docker', compose('down', '--remove-orphans'), { env: stack });
-  await cp(path.join(ROOT, 'apps', 'web', 'cypress', 'screenshots'), path.join(runDir, 'visual-pass'), { recursive: true }).catch(() => undefined);
-  return code;
 }
 
-export async function main(argv, env = process.env) {
-  const args = parseArgs(argv);
-  if (args.help) {
-    console.log('Usage: corepack pnpm showcase [--spec name,name] [--keep] [--no-build] [--reuse] [--no-visual-pass]. See the header of scripts/showcase.mjs.');
-    return 0;
-  }
-  const image = env.AIM_SHOWCASE_IMAGE ?? 'aim-showcase';
-  const sh = runner(ROOT, env);
-  const started = new Date();
-  const runDir = path.join(RESULTS, runName(started));
-  const at = showcaseAt(started);
-  const plan = stages(await specNames(), args.specs);
+/** True once Cypress has written a picture (or its raw folder) into the run: a run with none has nothing to keep. */
+async function hasPictures(runDir) {
+  return (await exists(path.join(runDir, 'raw'))) || (await exists(path.join(runDir, 'shots')));
+}
 
-  await mkdir(runDir, { recursive: true });
-  if (!args.reuse) await startStack(sh, image, args);
-
+/** The Cypress stages: the main specs on the stack with login, then login-off on a restart with AIM_AUTH=off; then the stack goes down. */
+async function runStages({ sh, plan, image, runDir, at, ready }, takeDown) {
   const codes = [];
   if (plan.main.length > 0) {
     say(`running ${plan.main.length} specs; the pictures go to ${runDir}`);
@@ -260,26 +291,93 @@ export async function main(argv, env = process.env) {
   await sh.run('docker', composeArgs('logs', '--no-color', '--timestamps'), { toFile: path.join(runDir, 'stack.log'), env: stackEnv(image) });
   if (plan.loginOff) {
     say('login off: restarting the stack with AIM_AUTH=off');
-    const off = { ...stackEnv(image), AIM_SHOWCASE_AUTH: 'off' };
-    await sh.exitCode('docker', composeArgs('up', '-d', '--wait'), { env: off });
-    await waitForAim();
+    await sh.exitCode('docker', composeArgs('up', '-d', '--wait'), { env: { ...stackEnv(image), AIM_SHOWCASE_AUTH: 'off' } });
+    await ready();
     codes.push(await runCypress(sh, { runDir, specs: [LOGIN_OFF_SPEC], at }));
   }
-  if (!args.keep) await sh.exitCode('docker', composeArgs('down', '--remove-orphans'), { env: stackEnv(image) });
-  const withVisualPass = args.visualPass && args.specs.length === 0;
-  if (withVisualPass) codes.push(await visualPass(sh, { image, runDir }));
-  const info = { started: started.toISOString(), at, image, specs: args.specs, stages: plan, visualPass: withVisualPass, cypressExits: codes };
-  await writeFile(path.join(runDir, 'run.json'), `${JSON.stringify(info, null, 2)}\n`);
+  await takeDown();
+  return codes;
+}
 
-  const previous = (await runsIn(RESULTS)).findLast((n) => n !== path.basename(runDir));
-  const indexArgs = [path.join(ROOT, 'scripts', 'showcase-index.mjs'), runDir, ...(previous === undefined ? [] : ['--previous', path.join(RESULTS, previous)])];
+/** After the stages: run.json, the index against the newest complete earlier run, the five kept; the exit code. */
+async function finish({ sh, args, plan, image, runDir, at, started, results }, codes, visualPassRan) {
+  const info = { started: started.toISOString(), at, image, specs: args.specs, stages: plan, visualPass: visualPassRan, cypressExits: codes };
+  await writeFile(path.join(runDir, 'run.json'), `${JSON.stringify(info, null, 2)}\n`);
+  if (!(await hasPictures(runDir))) {
+    await rm(runDir, { recursive: true, force: true });
+    say('no picture was taken; nothing was kept');
+    return 1;
+  }
+  const previous = await previousRun(results, path.basename(runDir));
+  const indexArgs = [path.join(ROOT, 'scripts', 'showcase-index.mjs'), runDir, ...(previous === undefined ? [] : ['--previous', path.join(results, previous)])];
   const index = await sh.exitCode(process.execPath, indexArgs);
-  const pruned = await pruneRuns(RESULTS);
+  const pruned = await pruneRuns(results);
   if (pruned.length > 0) say(`removed the oldest runs: ${pruned.join(', ')}`);
   say(`index: ${path.join(runDir, 'index.html')}`);
-  if (args.keep) say(`the stack is still up at http://127.0.0.1:${PORTS.aim} (docker compose -p ${PROJECT} down to stop it)`);
+  if (args.keep) {
+    const off = plan.loginOff ? '; the login-off stage left it on AIM_AUTH=off' : '';
+    say(`the stack is still up at http://127.0.0.1:${PORTS.aim} (docker compose -p ${PROJECT} down to stop it)${off}`);
+  }
   // Informational about the pictures (D32); a spec that crashed is a failure of the run itself.
   return codes.every((c) => c === 0) && index === 0 ? 0 : 1;
+}
+
+/**
+ * The whole run. `seams` are for the tests: `sh` (the command runner), `results` (where runs go), `e2e` (the stack's folders),
+ * `ready` (waits for AIM), `signals` (where SIGINT and SIGTERM arrive) and `exit` (what a signal ends the process with).
+ */
+export async function main(argv, env = process.env, seams = {}) {
+  const args = parseArgs(argv);
+  if (args.help) {
+    console.log('Usage: corepack pnpm showcase [--spec name,name] [--keep] [--no-build] [--reuse] [--no-visual-pass]. See the header of scripts/showcase.mjs.');
+    return 0;
+  }
+  const image = env.AIM_SHOWCASE_IMAGE ?? 'aim-showcase';
+  const sh = seams.sh ?? runner(ROOT, env);
+  const results = seams.results ?? RESULTS;
+  const e2e = seams.e2e ?? path.join(ROOT, 'e2e');
+  const started = new Date();
+  const runDir = path.join(results, runName(started));
+  const at = showcaseAt(started);
+  const plan = stages(await specNames(), args.specs);
+
+  // The stack goes down on any way out, unless --keep: an error, a failed start, Ctrl-C or SIGTERM.
+  const state = { stack: args.reuse, down: false };
+  const takeDown = async () => {
+    if (!state.stack || args.keep || state.down) return;
+    state.down = true;
+    await sh.exitCode('docker', composeArgs('down', '--remove-orphans'), { env: stackEnv(image) });
+  };
+  const signals = seams.signals ?? process;
+  const handlers = ['SIGINT', 'SIGTERM'].map((name) => [
+    name,
+    () => {
+      say(`${name}: taking the stack down`);
+      takeDown().finally(() => (seams.exit ?? process.exit)(130));
+    },
+  ]);
+  for (const [name, handler] of handlers) signals.once(name, handler);
+
+  try {
+    if (!args.reuse) {
+      const mark = () => {
+        state.stack = true;
+      };
+      await startStack(sh, image, args, { e2e, mark, ready: seams.ready ?? waitForAim, free: seams.portIsFree ?? portIsFree });
+    }
+    await mkdir(runDir, { recursive: true });
+    const run = { sh, args, plan, image, runDir, e2e, at, started, results, ready: seams.ready ?? waitForAim };
+    const codes = await runStages(run, takeDown);
+    const withVisualPass = args.visualPass && args.specs.length === 0 && !args.keep;
+    if (args.visualPass && args.specs.length === 0 && args.keep) say('visual pass skipped: it empties ./e2e, under the stack --keep leaves up');
+    if (withVisualPass) codes.push(await visualPass(sh, { image, runDir, e2e }));
+    return await finish(run, codes, withVisualPass);
+  } finally {
+    await takeDown();
+    for (const [name, handler] of handlers) signals.removeListener(name, handler);
+    // Nothing was taken: no empty run folder is left to count toward the five or to be "previous".
+    if (!(await hasPictures(runDir))) await rm(runDir, { recursive: true, force: true });
+  }
 }
 
 if (import.meta.main) {

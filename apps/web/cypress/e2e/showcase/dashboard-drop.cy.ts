@@ -1,6 +1,6 @@
-// Showcase: stored drop folders on the Dashboard (inventory rows 53-55). Rows 56 and 57 (top-level files, `.aim-ready`) are not
-// produced: the showcase's drop task copies whole folders only (see the report).
-import { dropInto, prepare, shoot, showcaseRoot } from '../../support/showcase.ts';
+// Showcase: stored drop folders on the Dashboard (inventory rows 53-57): settling, importing, imported, top-level files as the card named
+// after the folder, and a folder holding `.aim-ready`.
+import { dropFileInto, dropInto, prepare, shoot, showcaseRoot } from '../../support/showcase.ts';
 
 describe('showcase: dashboard drop folders', () => {
   it('a dropped folder settling', () => {
@@ -37,5 +37,21 @@ describe('showcase: dashboard drop folders', () => {
     dropInto('moved', 'basic', 'trip');
     cy.contains('li span', /^trip$/, { timeout: 30_000 }).closest('li').contains('[data-tone="ok"]', 'Imported', { timeout: 60_000 }).should('be.visible');
     shoot('dashboard-drop/moved-after-import');
+  });
+
+it('top-level files are the card named after the drop folder', () => {
+    prepare('drop', { sources: ['inbox'] });
+    cy.visit('/');
+    dropFileInto('inbox', 'nodcim', 'REC001.MP4', '');
+    cy.contains('li span', /^inbox$/, { timeout: 60_000 }).closest('li').contains('[data-tone="ok"]', 'Imported', { timeout: 90_000 }).should('be.visible');
+    shoot('dashboard-drop/top-level-files');
+  });
+
+  it('a folder holding .aim-ready is imported at once, with an hour of settle wait', () => {
+    prepare('drop', { sources: ['inbox'], general: { drop_settle_s: 3600 } });
+    cy.visit('/');
+    dropInto('inbox', 'nodcim', 'marked', true);
+    cy.contains('li span', /^marked$/, { timeout: 60_000 }).closest('li').contains('[data-tone="ok"]', 'Imported', { timeout: 60_000 }).should('be.visible');
+    shoot('dashboard-drop/ready-marker');
   });
 });

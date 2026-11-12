@@ -5,7 +5,7 @@
 // demo's drop-in card reader), a drop folder is a stored source (./e2e/drop/inbox, ./e2e/drop/moved) that must outlive a reset, and
 // the rclone source reads ./e2e/remote.
 import { execFile } from 'node:child_process';
-import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { appendFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -25,10 +25,19 @@ export interface ShowcaseCard {
   from?: 'cards' | 'demo';
 }
 
-/** A card copied into a stored drop source's folder as `folder` (the card's name when left out). */
+/** A card copied into a stored drop source's folder as `folder` (the card's name when left out); `marked` puts `.aim-ready` beside its files. */
 export interface SourceDrop extends ShowcaseCard {
   source: DropSource;
   folder?: string;
+  marked?: boolean;
+}
+
+/** One file of a card copied into a stored drop source, into its folder `folder` ('' is the source's top level), as `as` (its own name when left out). */
+export interface SourceDropFile extends ShowcaseCard {
+  source: DropSource;
+  relpath: string;
+  folder: string;
+  as?: string;
 }
 
 /** One line of the run's records (shots, axe results, failures), written beside the pictures. */
@@ -43,6 +52,10 @@ export type ShowcaseTasks = {
   remoteDrop(card: ShowcaseCard): Promise<null>;
   /** Copies a card into a stored drop source's folder. */
   sourceDrop(drop: SourceDrop): Promise<null>;
+  /** Copies one file of a card into a stored drop source, at its top level or in one of its folders. */
+  sourceDropFile(drop: SourceDropFile): Promise<null>;
+  /** Copies a card into the folder the plain `dir-source` drop-in reads (`/import/plain`). */
+  plainPlug(card: ShowcaseCard): Promise<null>;
   /** Empties the reader, the rclone folder and the drop sources (keeping their folders) and pulls the camera out. */
   showcaseClear(): Promise<null>;
   /** The demo's whole settings document (demo/settings.json): its sources, exporters, transforms and notifiers. */
@@ -69,27 +82,34 @@ const plain = (name: string, what: string): string => {
 const exists = (p: string): Promise<boolean> => stat(p).then(() => true, () => false);
 
 /** Renames, asking again after a growing wait while a Docker Desktop bind holds the folder (the plug hook's own retry). */
-async function renameWithRetry(from: string, to: string): Promise<void> {
-  for (const wait of RENAME_WAITS_MS) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (e) {
-      if (!DENIED.has((e as NodeJS.ErrnoException).code ?? '')) throw e;
-      await delay(wait); // NOSONAR a retry waits between its attempts
-    }
+async function renameWithRetry(from: string, to: string, waits: readonly number[] = RENAME_WAITS_MS): Promise<void> {
+  try {
+    await rename(from, to);
+  } catch (e) {
+    const [wait, ...rest] = waits;
+    if (wait === undefined || !DENIED.has((e as NodeJS.ErrnoException).code ?? '')) throw e;
+    await delay(wait);
+    await renameWithRetry(from, to, rest);
   }
-  await rename(from, to);
+}
+
+/** `look` until it says true, again every second; past `deadline` an error saying `what`. Recursive, not a loop of awaits. */
+async function until(look: () => Promise<boolean>, deadline: number, what: string): Promise<void> {
+  if (await look()) return;
+  if (Date.now() > deadline) throw new Error(what);
+  await delay(1000);
+  await until(look, deadline, what);
 }
 
 /** `src` copied to `<parent>/<name>` through `<parent>/.plug-<name>` and one rename, so no poll sees half a card. */
-async function copyStaged(src: string, parent: string, name: string): Promise<void> {
+async function copyStaged(src: string, parent: string, name: string, marker?: string): Promise<void> {
   const to = path.join(parent, name);
   if (await exists(to)) throw new Error(`${to} is there already`);
   const staging = path.join(parent, `.plug-${name}`);
   await rm(staging, RM);
   await mkdir(parent, { recursive: true });
   await cp(src, staging, { recursive: true, preserveTimestamps: true });
+  if (marker !== undefined) await writeFile(path.join(staging, marker), '');
   await renameWithRetry(staging, to);
 }
 
@@ -139,18 +159,36 @@ export function showcaseTasks(
       await copyStaged(cardPath(card), path.join(e2e, FOLDER.remote), card.name);
       return null;
     },
-    async sourceDrop({ source, folder, ...card }) {
+    async sourceDrop({ source, folder, marked, ...card }) {
       if (!DROP_SOURCES.includes(source)) throw new Error(`The drop sources are ${DROP_SOURCES.join(' and ')}`);
-      await copyStaged(cardPath(card), path.join(e2e, FOLDER.drop, source), plain(folder ?? card.name, 'drop folder'));
+      await copyStaged(cardPath(card), path.join(e2e, FOLDER.drop, source), plain(folder ?? card.name, 'drop folder'), marked === true ? '.aim-ready' : undefined);
+      return null;
+    },
+    async sourceDropFile({ source, relpath, folder, as, ...card }) {
+      if (!DROP_SOURCES.includes(source)) throw new Error(`The drop sources are ${DROP_SOURCES.join(' and ')}`);
+      const from = path.join(cardPath(card), ...relpath.split('/').map((s) => plain(s, 'file path segment')));
+      const parent = folder === '' ? path.join(e2e, FOLDER.drop, source) : path.join(e2e, FOLDER.drop, source, plain(folder, 'drop folder'));
+      const name = plain(as ?? path.basename(from), 'file name');
+      // A dot-named staging file is not listed; the rename makes the whole file appear at once.
+      const staging = path.join(parent, `.plug-${name}`);
+      await cp(from, staging, { preserveTimestamps: true });
+      await renameWithRetry(staging, path.join(parent, name));
+      return null;
+    },
+    async plainPlug(card) {
+      await copyStaged(cardPath(card), path.join(e2e, 'import', 'plain'), card.name);
       return null;
     },
     async showcaseClear() {
       await emptyKeeping(path.join(e2e, FOLDER.reader), FOLDER.reader);
       await emptyKeeping(path.join(e2e, FOLDER.remote), FOLDER.remote);
-      for (const source of DROP_SOURCES) {
-        await mkdir(path.join(e2e, FOLDER.drop, source), { recursive: true }); // NOSONAR one folder after the other
-        await emptyKeeping(path.join(e2e, FOLDER.drop, source), `${FOLDER.drop}/${source}`); // NOSONAR
-      }
+      await rm(path.join(e2e, 'import', 'plain'), RM);
+      await Promise.all(
+        DROP_SOURCES.map(async (source) => {
+          await mkdir(path.join(e2e, FOLDER.drop, source), { recursive: true });
+          await emptyKeeping(path.join(e2e, FOLDER.drop, source), `${FOLDER.drop}/${source}`);
+        }),
+      );
       return null;
     },
     async demoSettings() {
@@ -158,29 +196,24 @@ export function showcaseTasks(
     },
     async restartStack({ timeoutMs }) {
       await execFileAsync('docker', ['compose', '-p', composeProject, 'restart', 'aim']);
-      const deadline = Date.now() + timeoutMs;
-      for (;;) {
-        const ok = await fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(5000) }).then(
+      const healthy = (): Promise<boolean> =>
+        fetch(new URL('/api/health', base), { signal: AbortSignal.timeout(5000) }).then(
           (res) => res.status === 200,
           () => false,
         );
-        if (ok) return null;
-        if (Date.now() > deadline) throw new Error(`The stack did not answer /api/health within ${timeoutMs} ms of its restart`);
-        await delay(1000); // NOSONAR a poll waits between its asks
-      }
+      await until(healthy, Date.now() + timeoutMs, `The stack did not answer /api/health within ${timeoutMs} ms of its restart`);
+      return null;
     },
     async waitIdle({ cookie, timeoutMs }) {
-      const deadline = Date.now() + timeoutMs;
+      // Three looks in a row with no job queued or running: a job may be between two states for a moment.
       let quiet = 0;
-      while (quiet < 3) {
-        const res = await fetch(new URL('/api/state', base), { headers: { cookie }, signal: AbortSignal.timeout(10_000) }); // NOSONAR a poll waits between its asks
+      const idle = async (): Promise<boolean> => {
+        const res = await fetch(new URL('/api/state', base), { headers: { cookie }, signal: AbortSignal.timeout(10_000) });
         const { jobs = [] } = (await res.json()) as { jobs?: Array<{ status: string }> };
         quiet = jobs.some((j) => j.status === 'running' || j.status === 'queued') ? 0 : quiet + 1;
-        if (quiet < 3) {
-          if (Date.now() > deadline) throw new Error(`The worker still has a job running after ${timeoutMs} ms`);
-          await delay(1000); // NOSONAR
-        }
-      }
+        return quiet >= 3;
+      };
+      await until(idle, Date.now() + timeoutMs, `The worker still has a job running after ${timeoutMs} ms`);
       return null;
     },
     async showcaseRecord(line) {

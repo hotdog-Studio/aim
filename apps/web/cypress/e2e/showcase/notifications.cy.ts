@@ -36,7 +36,7 @@ describe('showcase: notifications', () => {
     prepare('notifications');
     seed({
       notifications: [
-        { count: 1, event: 'job.finished', read: false },
+        { count: 1, event: 'job.finished', read: false, title: 'basic imported', body: '5 files (13.7 KB) in N s.' },
         { count: 1, event: 'job.problem', read: false, level: 'warn', title: 'basic imported with problems', body: '1 file failed' },
         { count: 1, event: 'system.error', read: false, title: 'Immich is unreachable' },
       ],
@@ -63,7 +63,7 @@ describe('showcase: notifications', () => {
 
   it('a filter with no match', () => {
     prepare('notifications');
-    seed({ notifications: [{ count: 2, event: 'job.finished', read: false }] });
+    seed({ notifications: [{ count: 2, event: 'job.finished', read: false, title: 'A job finished', body: 'A seeded entry.' }] });
     freezeClock(5);
     cy.visit('/notifications');
     cy.contains('label', 'Event').find('select').select('system.error');
@@ -74,7 +74,7 @@ describe('showcase: notifications', () => {
 
   it('page 2, over 50 entries', () => {
     prepare('notifications');
-    seed({ notifications: [{ count: 120, event: 'job.finished', read: false }] });
+    seed({ notifications: [{ count: 120, event: 'job.finished', read: false, title: 'A job finished', body: 'A seeded entry.' }] });
     freezeClock(5);
     cy.visit('/notifications?page=2');
     cy.get('nav[aria-label=Pages]').should('be.visible');
@@ -96,5 +96,18 @@ describe('showcase: notifications', () => {
     // A refused delivery is tried again after 1, 5 and 20 s before it reads failed.
     cy.contains('li', 'basic imported').contains(/failed/, { timeout: 60_000 }).should('be.visible');
     shoot('notifications/deliveries');
+    // The Settings row of the notifier that failed carries the badge.
+    cy.visit('/settings');
+    cy.get('li[aria-label="Refused hook"]').contains('[data-tone="fail"]', 'last delivery failed').should('be.visible');
+    shoot('settings-plugins/notifier-last-delivery-failed');
+  });
+
+it('a live entry arriving at the top of the page', () => {
+    prepare('notifications');
+    cy.visit('/notifications');
+    cy.contains('p', 'No unread notifications').should('be.visible');
+    insert('basic');
+    cy.contains('ul.space-y-1 > li', 'basic imported', { timeout: 60_000 }).should('be.visible');
+    shoot('notifications/live-entry');
   });
 });

@@ -27,7 +27,7 @@ describe('showcase: shell', () => {
 
   it('the bell with unread notifications', () => {
     prepare('shell');
-    seed({ notifications: [{ count: 3, event: 'job.finished', read: false }] });
+    seed({ notifications: [{ count: 3, event: 'job.finished', read: false, title: 'A job finished', body: 'A seeded entry.' }] });
     cy.visit('/');
     cy.get(BELL).should('have.attr', 'title', 'Notifications, 3 unread');
     shoot('shell/bell-unread');
@@ -35,7 +35,7 @@ describe('showcase: shell', () => {
 
   it('the bell at 99+', () => {
     prepare('shell');
-    seed({ notifications: [{ count: 120, event: 'job.finished', read: false }] });
+    seed({ notifications: [{ count: 120, event: 'job.finished', read: false, title: 'A job finished', body: 'A seeded entry.' }] });
     cy.visit('/');
     cy.get(BELL).should('have.attr', 'title', 'Notifications, 120 unread');
     cy.get(BELL).should('contain.text', '99+');
@@ -47,7 +47,7 @@ describe('showcase: shell', () => {
     cy.visit('/');
     insert('basic');
     cy.contains('[data-toast]', 'basic imported', { timeout: 60_000 }).contains('[data-tone]', 'info').should('be.visible');
-    shoot('shell/toast-info', { toasts: true, windowOnly: true, blackout: ['[data-toast] p'] });
+    shoot('shell/toast-info', { toasts: true, windowOnly: true });
   });
 
   it('a warn toast and an error toast, the error on top', () => {
@@ -70,7 +70,7 @@ describe('showcase: shell', () => {
     for (const card of ['basic', 'second-camera', 'noexif', 'many', 'dupes']) cy.contains('li', card).contains('[data-tone="ok"]', 'Safe to remove', { timeout: 120_000 }).should('be.visible');
     cy.get('[data-toast-more]').should('be.visible');
     cy.get('[data-toast]').should('have.length', 3);
-    shoot('shell/toasts-three-and-more', { toasts: true, windowOnly: true, blackout: ['[data-toast] p', '[data-toast-more]'] });
+    shoot('shell/toasts-three-and-more', { toasts: true, windowOnly: true });
   });
 
   it('a short viewport: one toast and "N more"', () => {

@@ -21,6 +21,7 @@ const nightly = process.env.AIM_E2E_NIGHTLY === '1';
 // every screenshot is written under <dir>/raw/<spec>/<screen>/<state>/<look>.png, which scripts/showcase-index.mjs moves to
 // <dir>/shots/<screen>/<state>/<look>.png. The push run and the nightly lanes never pick them up.
 const showcase = process.env.AIM_E2E_SHOWCASE === '1';
+const SHOWCASE_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
 const showcaseDir = process.env.AIM_SHOWCASE_DIR ?? path.resolve('..', '..', 'results', 'showcase', 'scratch');
 
 function specPattern(): string {
@@ -50,6 +51,8 @@ export default defineConfig({
     trashAssetsBeforeRuns: !showcase,
     // A camera task copies a card through `docker compose exec`, which a busy host answers slowly.
     taskTimeout: showcase ? 180_000 : 60_000,
+    // The upload card is labelled from the browser's user agent ("Windows · Chrome"): one fixed agent, so the pictures do not say which host took them.
+    ...(showcase ? { userAgent: SHOWCASE_USER_AGENT } : {}),
     supportFile: 'cypress/support/e2e.ts',
     // A desktop size, for the component block's reason: the job pages are wide tables.
     viewportWidth: 1280,

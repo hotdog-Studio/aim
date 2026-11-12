@@ -14,7 +14,8 @@ services:
       # `on` except for the login-off stage (scripts/showcase.mjs restarts the stack with AIM_SHOWCASE_AUTH=off).
       - AIM_AUTH=${AIM_SHOWCASE_AUTH:-on}
       # /tmp is on the container's own disk, so a folder exporter there reads "not mounted" (a folder under /import or /drop is on a mount).
-      - AIM_ALLOWED_ROOTS=/import:/drop:/tmp
+      # /cards is a read-only mount: a drop source there with an "after import" other than keep is refused at save.
+      - AIM_ALLOWED_ROOTS=/import:/drop:/tmp:/cards
       # The e2e specs' own account (support/stack.ts): the stack creates it at start, and `cy.resetAim()` logs in as it before it resets.
       - AIM_USERNAME=tom
       - AIM_PASSWORD=change-me-1
@@ -34,5 +35,6 @@ services:
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/url-exporter.mjs:/config/plugins/url-exporter.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-transform.mjs:/config/plugins/slow-transform.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/slow-upload-exporter.mjs:/config/plugins/slow-upload-exporter.mjs:ro
+      - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/dir-source.mjs:/config/plugins/dir-source.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/missing-create.mjs:/config/plugins/missing-create.mjs:ro
       - ${AIM_DEMO_ROOT:-.}/apps/worker/test/fixtures/plugins/throws-on-import.mjs:/config/plugins/throws-on-import.mjs:ro

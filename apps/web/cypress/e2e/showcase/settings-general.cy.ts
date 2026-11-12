@@ -1,6 +1,6 @@
 // Showcase: Settings, the general and layout parts (inventory rows 124, 125, 134, 135, 141-143, 145, 146): every section with a
 // folder exporter, a field error, the layout presets, the root browser, refused and odd saves, and the Account section.
-import { insert, prepare, shoot } from '../../support/showcase.ts';
+import { insert, prepare, setGeneral, shoot } from '../../support/showcase.ts';
 
 /** The section under the h2 `title`. */
 const section = (title: string) => cy.contains('h2', title).closest('section');
@@ -140,5 +140,13 @@ describe('showcase: settings general', () => {
     cy.get('@account').contains('button', 'Log out everywhere').click();
     cy.get('@account').contains('button', /^Yes/).should('be.visible');
     shoot('settings-general/account-logout-everywhere');
+  });
+
+it('the offer to add the default types a customised list leaves out', () => {
+    prepare('settings');
+    setGeneral({ extensions: 'jpg,dng' });
+    cy.visit('/settings');
+    cy.contains('Your list leaves out types AIM now imports by default').should('be.visible');
+    shoot('settings-general/extensions-offer');
   });
 });

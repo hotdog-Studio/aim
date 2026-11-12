@@ -14,7 +14,9 @@ export function UploadProgress({ state }: Readonly<{ state: EngineState }>): Rea
   if (state.phase === 'paused') return <>Uploading · paused</>;
   return (
     <>
-      {`Uploading · ${state.filesDone}/${state.check?.send.length ?? 0} · `}
+      {'Uploading · '}
+      <span data-volatile>{state.filesDone}</span>
+      {`/${state.check?.send.length ?? 0} · `}
       <span data-volatile>{formatRate(state.rateBps)}</span>
     </>
   );

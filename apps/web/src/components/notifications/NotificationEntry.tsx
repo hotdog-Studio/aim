@@ -40,7 +40,7 @@ function Outcome({
       <>
         sent{' '}
         {delivery.ts && (
-          <time dateTime={delivery.ts} className="font-mono">
+          <time dateTime={delivery.ts} className="font-mono" data-volatile>
             {deliveredAt(delivery.ts, entryTs, tz)}
           </time>
         )}
