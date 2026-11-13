@@ -9,6 +9,8 @@ import { messageOf } from './errors.ts';
 import { hashFile } from './hash.ts';
 import { RULES_BY_EXT, pairedExtensions, stemKey } from './scan-pairing.ts';
 import type { PairingRule } from './scan-pairing.ts';
+import { mayProve, shiftCandidates, shiftedTwin } from './scan-shift.ts';
+import type { ShiftIndex } from './scan-shift.ts';
 import { isTopLevel, markAllSupport } from './scan-support.ts';
 import type { CardShape } from './scan-support.ts';
 import { compareCodeUnits, isHiddenPath } from './sources/walk.ts';
@@ -31,6 +33,12 @@ export interface ScannedFile extends SourceFile {
    * The row records it, so the after-import step can look for a file with those bytes that landed everywhere (RX-11, D2).
    */
   contentSum?: string;
+  /**
+   * Set on a card file the scan found to be an imported one whose time moved by whole quarter-hours (a clock or time-zone change,
+   * design 6.5): the time of the remembered row whose checksum its bytes equal. `contentSum` carries the proof's XXH128, and the
+   * importer writes the file's own index row from the remembered one (`recordShifted`).
+   */
+  shiftedFrom?: number;
   /** Set by the importer for a file it lists again because some job imported it under its own key: the checksum that job's row carries (a duplicate's twin has the same bytes). */
   knownSum?: string;
   /** The files that travel with this one (the pairing table, `scan-pairing.ts`), in code-unit order; they may live in other folders. */
@@ -274,8 +282,13 @@ export function classifyFile(f: SourceFile, opts: ClassifyOptions): Classificati
   if (!opts.extensions.has(extOf(f.relpath))) return { status: 'ignored', reason: 'file_type' };
   const entry = knownEntry(f, opts) ?? renamedEntry(f, opts);
   if (entry === undefined) return { status: 'pending' };
+  return classifyKnown(entry, opts.instances);
+}
+
+/** A file the index knows by `entry`: already imported, or pending for the job's instances that have no record of it. */
+function classifyKnown(entry: ImportedEntry, instances: readonly string[]): Classification {
   const { exporters } = entry;
-  const only = exporters === 'all' ? [] : opts.instances.filter((id) => !exporters.has(id));
+  const only = exporters === 'all' ? [] : instances.filter((id) => !exporters.has(id));
   if (only.length === 0) return { status: 'skipped', reason: 'already_imported', previousJobId: entry.jobId };
   return { status: 'pending', only };
 }
@@ -338,6 +351,28 @@ async function matchByContent(check: ContentCheck, entry: ScannedFile, opts: Cla
   if (twin === undefined) return;
   entry.classification = classifyFile(entry, { ...opts, sameContent: new Map([[entry.relpath, twin]]) });
   entry.contentSum = xxh128;
+}
+
+/**
+ * For a file no exact key and no name or content rule matched: when the card remembers an imported file with its path and size whose
+ * time moved by whole quarter-hours (`shiftCandidates`), reads the file once through the session and takes it for that file only if
+ * its XXH128 equals the remembered checksum (design 6.5). Size and time alone prove nothing. Any doubt leaves it pending: no
+ * checksum on a remembered row, two remembered rows that disagree (neither costs a read), an unreadable file, a hash that differs.
+ * A cancel ends the scan. A match is classified by the remembered row's own record, so the file still runs for an instance added
+ * since the import, and carries the proof (`contentSum`) and the time it was remembered at (`shiftedFrom`).
+ */
+async function matchShifted(check: ContentCheck, entry: ScannedFile, shifted: ShiftIndex, opts: ClassifyOptions): Promise<void> {
+  if (entry.classification.status !== 'pending' || entry.classification.only !== undefined) return;
+  const candidates = shiftCandidates(shifted, entry);
+  if (!mayProve(candidates)) return;
+  const xxh128 = await contentHash(check, entry, opts.volumeId);
+  if (xxh128 === undefined) return;
+  const twin = shiftedTwin(candidates, xxh128);
+  if (twin === undefined) return;
+  const known = opts.imported.get(dedupeKey(opts.volumeId, entry.relpath, entry.size, twin.mtime)) ?? { jobId: twin.jobId, exporters: 'all' };
+  entry.classification = classifyKnown(known, opts.instances);
+  entry.contentSum = xxh128;
+  entry.shiftedFrom = twin.mtime;
 }
 
 /**
@@ -473,6 +508,8 @@ function isRootFailure(f: SourceFile): boolean {
  * attaches sidecars to their pending parents, a file re-run for some instances included. Only a
  * drop folder's scan finds a moved file by `bySizeMtime` (R345) and a renamed copy by its content (R728), reading the
  * file under `signal` (once per worker run: `hashCache`) only when its size and mtime match an imported file of another basename that has a checksum.
+ * A file of any session with a `root` whose path and size match an imported file of the card whose time moved by whole quarter-hours
+ * (`shifted`, design 6.5) is read the same way and is already imported only when its bytes are that file's.
  * Output is sorted by relpath. Throws when the card root cannot be read.
  */
 export async function scanVolume(
@@ -487,8 +524,14 @@ export async function scanVolume(
     bySizeMtime?: Map<string, ImportedFile[]>;
     /** The job's cancel: a drop folder's content check stops under it. */
     signal?: AbortSignal;
-    /** The worker's content hashes (R742): a drop file read in an earlier job is not read again. */
+    /** The worker's content hashes (R742): a file read in an earlier job is not read again. */
     hashCache?: ContentHashes;
+    /**
+     * A card's remembered imported files (`loadShiftIndex`): set, a file of a session with a `root` whose time moved by whole quarter-hours
+     * from a remembered one of its path and size is read once and counted as imported when its bytes are that file's (design 6.5).
+     * Unset (a retry's scan), the rule is off.
+     */
+    shifted?: ShiftIndex;
     /** Where a drop file that could not be read for its content is said (a job-log warning). */
     warn?: (line: string) => void;
     /**
@@ -505,7 +548,9 @@ export async function scanVolume(
 ): Promise<ScannedFile[]> {
   const bySizeMtime = session.kind === 'drop' ? opts.bySizeMtime : undefined;
   const entryOpts = { ...opts, volumeId: session.volumeId, bySizeMtime };
-  const check: ContentCheck = { session, signal: opts.signal, cache: opts.hashCache, warn: opts.warn };
+  // One read per file even without the worker's cache: a drop file the name and content rule left pending may meet the time rule next.
+  const check: ContentCheck = { session, signal: opts.signal, cache: opts.hashCache ?? new ContentHashes(), warn: opts.warn };
+  const shifted = session.root === undefined ? undefined : opts.shifted;
   const files: ScannedFile[] = [];
   const aside: Aside = { outside: [], topLevel: [] };
   const shape: CardShape = { wholeTree: opts.wholeTree === true && !opts.requireDcim, nested: session.kind === 'drop' };
@@ -517,6 +562,7 @@ export async function scanVolume(
     }
     const entry = scanEntry(f, entryOpts);
     if (bySizeMtime !== undefined) await matchByContent(check, entry, entryOpts); // NOSONAR S9382: one candidate file at a time keeps the reads sequential
+    if (shifted !== undefined) await matchShifted(check, entry, shifted, entryOpts); // NOSONAR S9382: one candidate file at a time keeps the reads sequential
     files.push(entry);
   }
   files.sort((a, b) => compareCodeUnits(a.relpath, b.relpath));

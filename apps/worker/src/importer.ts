@@ -31,6 +31,8 @@ import type { PluginRegistry } from './plugins/registry.ts';
 import { failedResult, planRetry, retryInstances, retryInventory } from './retry.ts';
 import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadImportedRows, loadListedIgnored, scanVolume } from './scan.ts';
 import type { ScannedFile } from './scan.ts';
+import { loadShiftIndex, recordShifted } from './scan-shift.ts';
+import type { ShiftedFile } from './scan-shift.ts';
 import { UploadSession, placeBesideClip } from './sources/upload.ts';
 import { unpairAmbiguous } from './uploads/manifest.ts';
 import { runTransforms } from './transforms/stage.ts';
@@ -353,6 +355,18 @@ function pendingOf(st: JobState, card: MountedCard, scanned: ScannedFile[]): Pen
 }
 
 /**
+ * The files the scan proved by their bytes to be imported ones whose time moved (`shiftedFrom`) get their own index row now, so the next plug
+ * finds them by key and reads nothing; the job log says so once, with the count, never per file (design 6.5). Written only for a file that
+ * passed the proof, and no `job_files` row, file or other index row changes.
+ */
+function rememberShifted(st: JobState, listed: readonly ScannedFile[]): void {
+  const found = listed.flatMap((s): ShiftedFile[] => (s.shiftedFrom === undefined ? [] : [{ relpath: s.relpath, size: s.size, mtime: s.mtime, shiftedFrom: s.shiftedFrom }]));
+  if (found.length === 0) return;
+  recordShifted(st.deps.db, st.job.volumeId, found);
+  st.log('info', `${found.length} files recognised by content after a clock or time-zone change`);
+}
+
+/**
  * The full scan: every listed file gets a row (a drop folder's already imported and once-ignored
  * ones aside, unless its after-import step takes them, R719/R724/R725); the new ones, and the known
  * ones an instance lacks, are the job's work. A drop folder or an upload is scanned whole
@@ -376,12 +390,15 @@ async function scanCard(st: JobState, card: MountedCard): Promise<PendingFile[]>
     bySizeMtime: index.bySizeMtime,
     signal: st.token.signal,
     hashCache: contentHashes(db),
+    // A card file whose time moved by whole quarter-hours (a clock or zone change) is confirmed by its bytes (design 6.5): every source that is read in place.
+    shifted: card.session.root === undefined ? undefined : loadShiftIndex(db, st.job.volumeId),
     warn: (line) => st.log('warn', line),
     // Only an upload's files carry a hash (their manifest's), so only an upload reads the card's hashes.
     hashes: card.session.kind === 'upload' ? loadImportedHashes(db, st.job.volumeId) : undefined,
     instances: card.instances.map((i) => i.id),
   });
   if (card.session.kind === 'upload') warnAmbiguousSidecars(st, listed);
+  rememberShifted(st, listed);
   const scanned = skipUntaken(listed, card.instances, st.deps.plugins);
   const pending = pendingOf(st, card, scanned);
   keepSidecarSources(st, scanned);

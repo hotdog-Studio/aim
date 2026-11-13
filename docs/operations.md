@@ -1464,6 +1464,35 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - Over the API this is `DELETE /api/volumes/{id}`; it answers `200 {"deleted": {"files": n}}`, `n` the number of files on
   the card's index, or 404 for an unknown card.
 
+### A card's history across clock and time-zone changes
+
+AIM knows a file on a card by the card, the file's path, its size and its modified time. A FAT or exFAT card stores that time as local
+time with no zone, and the computer that reads it turns it into a real time with the zone offset it has at that moment. So the same file can
+show a modified time one hour later after a daylight-saving change, or eight hours earlier on a computer set to another zone. This happens
+on Windows at each clock change, and between a Linux AIM (which reads the stamps as UTC while its zone is unset, as in the image) and a Windows
+one that read the same card. Without a rule the whole card would look new and import again.
+
+AIM therefore checks a file by its content when its time alone no longer matches. For a file that is not in the card's history under its
+own time, AIM looks for a file it imported from the same card with the same path and the same size whose time differs by a whole number of
+quarter-hours, 26 hours at most in either direction. If there is one, AIM reads the file from the card, computes its checksum (xxh128) and
+compares it with the checksum that import recorded. Only equal bytes make the file "already imported"; AIM then also remembers the new time,
+so the next plug matches by time as usual and reads nothing.
+
+- Size and time alone never decide: a camera that re-uses a file name for a fixed-size RAW would otherwise lose a new picture. A file whose
+  bytes differ is imported as new, as before.
+- Only a file that an earlier import actually imported counts. A file that was merged into another, found already at the destination or
+  skipped as a duplicate is not a record that its own bytes were imported, so a shifted copy of one of those is imported again, as before.
+- Any doubt means "new": an earlier import that recorded no checksum (some exporters report none), earlier entries that disagree about
+  the bytes, a file that cannot be read, a time that moved by something other than whole quarter-hours or by more than 26 hours.
+- The reads cost time, once per file: a card of large clips whose times all moved is read in full once. The job log says so in one line,
+  `N files recognised by content after a clock or time-zone change`, and nothing is copied again. The checksum is kept in memory until the
+  worker restarts, so a file that was read and not matched is not read again by the next job.
+- The rule only decides that a file is already imported. It never moves, deletes or changes anything on the card. On a drop folder with
+  **After import** set to move or delete, such a file leaves the folder only under the same condition as any other already-imported file:
+  its bytes are found at every destination that keeps them.
+- It applies to every source that AIM reads in place (a card reader, a fake card, a drop folder) on every platform. A camera over PTP and
+  a browser upload do not use it.
+
 ### A card's rules
 
 Open **Rules** under a card's row on the Cards page. A rule overrides one global setting for that card. A field left on
