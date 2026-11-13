@@ -7,7 +7,7 @@ import { parseLsblk } from '../lsblk.ts';
 import { volumeIdFor } from '../lsblk.ts';
 import { listerFor } from './volume-lister.ts';
 import type { VolumeInfo, VolumeLister } from './volume-lister.ts';
-import { EJECT_UNKNOWN_CARD_MESSAGE, EJECT_UNSUPPORTED_MESSAGE } from './volume-lister-win.ts';
+import { EJECT_NO_HELPER_MESSAGE, EJECT_UNKNOWN_CARD_MESSAGE } from './volume-lister-win.ts';
 import { VOLUMES_CAPABILITIES, VolumesSource, isCardVolume, volumeIdOf, volumesType, volumesTypeFor } from './volumes.ts';
 import type { OwnRoot } from './volumes.ts';
 
@@ -378,10 +378,10 @@ describe('eject', () => {
     expect(ejectCalls).toEqual([]);
   });
 
-  it('is unsupported when the lister cannot eject', async () => {
+  it('R1119: is a refusal, never unsupported, when the lister cannot eject', async () => {
     const s = source();
     await s.poll();
-    expect(await s.eject('1A2B-3C4D')).toEqual({ ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE });
+    expect(await s.eject('1A2B-3C4D')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE });
   });
 
   it('forgets an ejected volume: a second eject of the same id finds nothing to eject', async () => {

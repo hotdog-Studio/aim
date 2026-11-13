@@ -59,6 +59,8 @@ export interface VolumeListerDeps {
   statTimeoutMs?: number;
   /** The bound's timer; tests fire it by hand. */
   timer?: StatTimer;
+  /** A monotonic millisecond clock for the eject's budget; default `performance.now`. */
+  now?: () => number;
 }
 
 /** The lister of `platform`, or undefined where there is none (Linux has the `block` source, macOS none yet). */

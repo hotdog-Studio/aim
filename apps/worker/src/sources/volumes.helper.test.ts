@@ -132,7 +132,7 @@ describe('the volumes source over the helper protocol', { timeout: 20_000 }, () 
     expect(await requests()).not.toContain('volume.eject');
   });
 
-  it('a helper without volume commands (the job helper, a fake started without --volumes) lists nothing and cannot eject', async () => {
+  it('a helper without volume commands (the job helper, a fake started without --volumes) lists nothing and its eject is a refusal (R1119)', async () => {
     helper = await WinHelper.start({
       path: FAKE,
       spawn: () => spawn(process.execPath, [FAKE], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }) as HelperChild,
@@ -141,6 +141,6 @@ describe('the volumes source over the helper protocol', { timeout: 20_000 }, () 
     const running = helper;
     const lister = listerFor('win32', { helper: () => running, log: () => {}, stat: () => Promise.resolve({ dev: 1 }), timer: manualTimer().schedule });
     expect(await lister?.list()).toEqual([]);
-    expect(await lister?.eject?.('E:\\')).toMatchObject({ ejected: false, reason: 'unsupported' });
+    expect(await lister?.eject?.('E:\\')).toMatchObject({ ejected: false, reason: 'in_use' });
   });
 });

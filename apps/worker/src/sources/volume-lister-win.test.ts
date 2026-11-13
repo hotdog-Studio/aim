@@ -7,13 +7,16 @@ import { listerFor } from './volume-lister.ts';
 import type { VolumeInfo, VolumeLister } from './volume-lister.ts';
 import {
   EJECT_ACCESS_DENIED_MESSAGE,
+  EJECT_BUDGET_MS,
   EJECT_CHANGED_MESSAGE,
   EJECT_FAILED_MESSAGE,
+  EJECT_MIN_REQUEST_MS,
   EJECT_NO_ANSWER_MESSAGE,
+  EJECT_NO_HELPER_MESSAGE,
   EJECT_REFUSED_MESSAGE,
   EJECT_REQUEST_TIMEOUT_MS,
+  EJECT_STAT_TIMEOUT_MS,
   EJECT_STILL_THERE_MESSAGE,
-  EJECT_UNSUPPORTED_MESSAGE,
   letterOfRoot,
   readInfo,
 } from './volume-lister-win.ts';
@@ -27,6 +30,8 @@ let world: FakeVolumes;
 let timer: ReturnType<typeof manualTimer>;
 let log: string[];
 let helperUp: boolean;
+/** The lister's monotonic clock (ms): a test moves it inside a stat to spend the eject's budget. */
+let clock: number;
 
 function makeLister(): VolumeLister {
   const lister = listerFor('win32', {
@@ -34,6 +39,7 @@ function makeLister(): VolumeLister {
     log: (line) => log.push(line),
     stat: world.stat,
     timer: timer.schedule,
+    now: () => clock,
   });
   if (lister === undefined) throw new Error('win32 has a lister');
   return lister;
@@ -44,6 +50,7 @@ beforeEach(() => {
   timer = manualTimer();
   log = [];
   helperUp = true;
+  clock = 0;
 });
 
 const mounts = (infos: VolumeInfo[]): string[] => infos.map((i) => i.mount);
@@ -497,7 +504,7 @@ describe('eject', () => {
     const { lister, card } = await listed();
     expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: true });
     expect(world.requests.filter((r) => r.cmd === 'volume.eject')).toEqual([{ cmd: 'volume.eject', letter: 'E', timeoutMs: EJECT_REQUEST_TIMEOUT_MS }]);
-    expect(EJECT_REQUEST_TIMEOUT_MS).toBeLessThan(EJECT_DEADLINE_MS);
+    expect(EJECT_BUDGET_MS).toBeLessThan(EJECT_DEADLINE_MS);
   });
 
   it.each([
@@ -596,14 +603,89 @@ describe('eject', () => {
     expect(world.ejects()).toEqual([]);
   });
 
-  it('without a helper, or with one that has no volume.eject, is unsupported and sends nothing', async () => {
+  it('R1119: without a running helper, or with one that has no volume.eject, is a refusal that says what to do, never unsupported, and sends nothing', async () => {
     const { lister, card } = await listed();
+    const refusal = { ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE };
     world.commands.delete('volume.eject');
-    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE });
+    expect(await lister.eject?.('E:\\', card)).toEqual(refusal);
     world.commands.add('volume.eject');
     helperUp = false;
-    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE });
+    expect(await lister.eject?.('E:\\', card)).toEqual(refusal);
     expect(world.ejects()).toEqual([]);
+    expect(EJECT_NO_HELPER_MESSAGE).toMatch(/Eject it in Windows before removing it\.$/);
+  });
+
+  it('R1119: a helper that goes away while the identity check runs gets no eject: it is asked only if it is running NOW, and nothing waits for a restart', async () => {
+    const { lister, card } = await listed();
+    world.onStat = () => {
+      helperUp = false;
+    };
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_HELPER_MESSAGE });
+    expect(world.ejects()).toEqual([]);
+  });
+
+  it('R1119 minor 2: the whole eject is one budget: identity stat 2 s, request the rest less the confirming stat, and the sum is inside the manager\'s 15 s with margin', async () => {
+    expect(EJECT_STAT_TIMEOUT_MS + EJECT_REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(EJECT_BUDGET_MS);
+    expect(EJECT_BUDGET_MS).toBeLessThanOrEqual(EJECT_DEADLINE_MS - 3000);
+    expect(EJECT_REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(EJECT_MIN_REQUEST_MS);
+    const { lister, card } = await listed();
+    timer.delays.length = 0;
+    // The identity check spends 1.5 s of the budget: the request gets what is left, less the stat that may follow it.
+    world.onStat = () => {
+      clock += 1500;
+    };
+    await lister.eject?.('E:\\', card);
+    expect(timer.delays).toEqual([EJECT_STAT_TIMEOUT_MS]);
+    expect(world.requests.filter((r) => r.cmd === 'volume.eject').map((r) => r.timeoutMs)).toEqual([EJECT_BUDGET_MS - 1500 - EJECT_STAT_TIMEOUT_MS]);
+  });
+
+  it('R1119 minor 2: the confirming stat after NOT_FOUND is bounded by the same 2 s, so the worst case is stat + request + stat inside the budget', async () => {
+    const { lister, card } = await listed();
+    timer.delays.length = 0;
+    world.ejectRefusals.set('E', { code: 'NOT_FOUND', effect: () => world.pull('E') });
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: true });
+    expect(timer.delays).toEqual([EJECT_STAT_TIMEOUT_MS, EJECT_STAT_TIMEOUT_MS]);
+  });
+
+  it('R1119 minor 2: when too little of the budget is left for the helper to finish, nothing is sent (a late ok after the manager gave up cannot happen)', async () => {
+    const { lister, card } = await listed();
+    world.onStat = () => {
+      clock += EJECT_BUDGET_MS - EJECT_STAT_TIMEOUT_MS - EJECT_MIN_REQUEST_MS + 1;
+    };
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE });
+    expect(world.ejects()).toEqual([]);
+  });
+
+  it('R1119 minor 2: the identity check of an eject gives up after 2 s, not the poll\'s 5 s', async () => {
+    const { lister, card } = await listed();
+    world.hang('E');
+    timer.delays.length = 0;
+    const result = lister.eject?.('E:\\', card);
+    await Promise.resolve();
+    expect(timer.delays).toEqual([EJECT_STAT_TIMEOUT_MS]);
+    timer.fire();
+    expect(await result).toMatchObject({ ejected: false, reason: 'in_use' });
+  });
+
+  it('R1119 minor 3: a stat that throws synchronously is a refused stat, leaves nothing outstanding, and is tried again at the next poll', async () => {
+    world.put('E', CARD);
+    let calls = 0;
+    const lister = listerFor('win32', {
+      helper: () => world.helper,
+      log: (l) => log.push(l),
+      timer: timer.schedule,
+      stat: (root) => {
+        if (root === 'E:\\') {
+          calls += 1;
+          throw new Error('sync boom');
+        }
+        return world.stat(root);
+      },
+    });
+    expect(await lister?.list()).toEqual([]);
+    expect(await lister?.list()).toEqual([]);
+    expect(calls).toBe(2);
+    expect(log.filter((l) => l.includes('did not answer'))).toEqual([]);
   });
 
   it('after an ok eject of a reader slot the next poll lists nothing at that letter, and a new card in it is listed', async () => {

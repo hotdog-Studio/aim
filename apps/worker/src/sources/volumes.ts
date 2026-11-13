@@ -10,7 +10,7 @@ import type { DeviceInfo, EjectResult, Source, SourceCapabilities, SourceSession
 import { volumeIdFor } from '../lsblk.ts';
 import { isWithinRoot } from '../root-compare.ts';
 import { DirSession } from './dir-session.ts';
-import { EJECT_UNKNOWN_CARD_MESSAGE, EJECT_UNSUPPORTED_MESSAGE } from './volume-lister-win.ts';
+import { EJECT_NO_HELPER_MESSAGE, EJECT_UNKNOWN_CARD_MESSAGE } from './volume-lister-win.ts';
 import { listerFor } from './volume-lister.ts';
 import type { VolumeInfo, VolumeLister, VolumeListerDeps } from './volume-lister.ts';
 
@@ -136,7 +136,7 @@ export class VolumesSource implements Source {
     // Two volumes with one id are held as duplicates by the device manager; which one to eject cannot be told, so neither is.
     if (matches.length !== 1) return refused(EJECT_UNKNOWN_CARD_MESSAGE);
     const { volume } = matches[0]!;
-    if (this.deps.lister.eject === undefined) return { ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE };
+    if (this.deps.lister.eject === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
     const result = await this.deps.lister.eject(volume.mount, volume);
     if (result.ejected) this.listed.delete(volume.mount);
     return result;

@@ -1,6 +1,7 @@
 import { migrateDb, openDb } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent } from '@aim/core/events';
+import type { NotifyEvent } from '@aim/core/notifications';
 import { EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -10,6 +11,7 @@ import { Bus } from '../bus.ts';
 import { DeviceManager } from '../devices.ts';
 import { DUPLICATE_ID_WARNING } from '../devices-gate.ts';
 import { listerFor } from './volume-lister.ts';
+import { EJECT_NO_HELPER_MESSAGE } from './volume-lister-win.ts';
 import { VOLUMES_CAPABILITIES, VolumesSource } from './volumes.ts';
 
 /**
@@ -25,6 +27,7 @@ let enqueued: string[];
 let world: FakeVolumes;
 let clock: number;
 let helperUp: boolean;
+let notified: NotifyEvent[];
 
 const SECOND = { ...CARD, serial: '5E6F7A8B', label: 'SECOND' };
 
@@ -43,7 +46,7 @@ function make(): DeviceManager {
       return enqueued.length;
     },
     onDeviceRemoved: () => undefined,
-    notify: () => undefined,
+    notify: (ev) => notified.push(ev),
     now: () => clock,
     log: () => undefined,
     droppedDestinations: () => [],
@@ -64,6 +67,7 @@ beforeEach(() => {
   world.put('E', CARD);
   clock = Date.parse('2026-01-01T00:00:00Z');
   helperUp = true;
+  notified = [];
 });
 
 afterEach(() => {
@@ -193,6 +197,60 @@ describe('the volumes source under the device manager', () => {
     helperUp = true;
     await dm.tick();
     expect(removed()).toEqual([]);
+  });
+
+  describe('R1119: when AIM did not get a confirmed eject, the card is never declared safe', () => {
+    const noSafeSign = (dm: DeviceManager): void => {
+      expect(notified.map((n) => n.name)).not.toContain('card.removable');
+      expect(dm.list()[0]?.message ?? '').not.toBe('Unmounted');
+      expect(dm.list()[0]?.state).not.toBe('ejected');
+    };
+
+    it.each([
+      ['the helper is down or restarting', () => { helperUp = false; }],
+      ['the running helper has no volume.eject', () => { world.commands.delete('volume.eject'); }],
+    ])('Unmount when %s: the row keeps its state with the message, not done/"Unmounted", and no "safe to remove" is sent', async (_name, breakIt) => {
+      const dm = make();
+      await dm.tick();
+      breakIt();
+      await dm.unmount('1A2B-3C4D');
+      expect(stateOf(dm, '1A2B-3C4D')).toBe('waiting');
+      expect(dm.get('1A2B-3C4D')?.message).toBe(EJECT_NO_HELPER_MESSAGE);
+      expect(world.ejects()).toEqual([]);
+      noSafeSign(dm);
+      // The helper comes back: the same card can be ejected.
+      helperUp = true;
+      world.commands.add('volume.eject');
+      await dm.tick();
+      await dm.unmount('1A2B-3C4D');
+      expect(stateOf(dm, '1A2B-3C4D')).toBe('ejected');
+    });
+
+    it.each([
+      ['the helper is down or restarting', () => { helperUp = false; }],
+      ['the running helper has no volume.eject', () => { world.commands.delete('volume.eject'); }],
+    ])('Unmount when done after a job, when %s: the card stays done with the message, is not "Unmounted", and no card.removable is sent', async (_name, breakIt) => {
+      settings.general.unmount_when_done = true;
+      const dm = make();
+      await dm.tick();
+      dm.jobStarted('1A2B-3C4D', 1);
+      breakIt();
+      await dm.jobFinished('1A2B-3C4D', 'success');
+      expect(stateOf(dm, '1A2B-3C4D')).toBe('done');
+      expect(dm.get('1A2B-3C4D')?.message).toBe(EJECT_NO_HELPER_MESSAGE);
+      expect(world.ejects()).toEqual([]);
+      noSafeSign(dm);
+    });
+
+    it('a real eject after a job is the one thing that sends card.removable', async () => {
+      settings.general.unmount_when_done = true;
+      const dm = make();
+      await dm.tick();
+      dm.jobStarted('1A2B-3C4D', 1);
+      await dm.jobFinished('1A2B-3C4D', 'success');
+      expect(stateOf(dm, '1A2B-3C4D')).toBe('ejected');
+      expect(notified.map((n) => n.name)).toContain('card.removable');
+    });
   });
 
   it('Unmount when done: a finished card is ejected once, and the polls after it list nothing, so no second job follows', async () => {

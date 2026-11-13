@@ -17,10 +17,18 @@ const SEP = path.win32.sep;
 export const INFO_TIMEOUT_MS = 5000;
 
 /**
- * How long `volume.eject` may take. The helper's own work is a 2 s lock window and up to 3 s of verification; the device manager gives up on
- * `Source.eject` after `EJECT_DEADLINE_MS` (15 s), so this stays below it: the request ends first and the answer is a refusal, not a deadline.
+ * The whole of `eject` is one budget, so it ends before the device manager gives up on `Source.eject` (`EJECT_DEADLINE_MS`, 15 s) and a late
+ * `ok` cannot arrive after the row was already refused: the identity stat (at most `EJECT_STAT_TIMEOUT_MS`), the `volume.eject` request (what
+ * is left, less one more such stat kept back for the check after a `NOT_FOUND`), and that confirming stat. Worst case 2 + 7 + 2 = 11 s, 4 s
+ * inside the deadline. The helper's own work is a 2 s lock window and up to 3 s of verification, so a request is sent only when at least
+ * `EJECT_MIN_REQUEST_MS` of the budget is left for it.
  */
-export const EJECT_REQUEST_TIMEOUT_MS = 12_000;
+export const EJECT_BUDGET_MS = 11_000;
+/** The bound of the stat that checks the slot before the request, and of the one that confirms a `NOT_FOUND`. */
+export const EJECT_STAT_TIMEOUT_MS = 2000;
+export const EJECT_MIN_REQUEST_MS = 5000;
+/** The longest a `volume.eject` request may take (the budget less the confirming stat's bound; the identity stat's time is taken off at the call). */
+export const EJECT_REQUEST_TIMEOUT_MS = EJECT_BUDGET_MS - EJECT_STAT_TIMEOUT_MS;
 
 export const EJECT_ACCESS_DENIED_MESSAGE = 'Windows did not let AIM eject this card. Eject it in Windows before removing it.';
 export const EJECT_REFUSED_MESSAGE = 'AIM does not eject this drive. Eject it in Windows before removing it.';
@@ -28,7 +36,8 @@ export const EJECT_FAILED_MESSAGE = 'Windows could not eject this card. Eject it
 export const EJECT_NO_ANSWER_MESSAGE = 'Windows did not answer the eject. Eject it in Windows before removing it.';
 export const EJECT_STILL_THERE_MESSAGE = 'Windows still shows this drive. Eject it in Windows before removing it.';
 export const EJECT_CHANGED_MESSAGE = 'The card in this slot has changed. Check it, then press Unmount again.';
-export const EJECT_UNSUPPORTED_MESSAGE = 'AIM cannot eject cards here. Eject it in Windows before removing it.';
+/** R1119: this source never answers `unsupported`; a volume stays mounted until Windows ejects it. */
+export const EJECT_NO_HELPER_MESSAGE = 'The Windows helper is not running, so AIM cannot eject this card now. Eject it in Windows before removing it.';
 export const EJECT_UNKNOWN_CARD_MESSAGE = 'AIM no longer lists this card. Eject it in Windows before removing it.';
 
 /** Drive types that are never cards, whatever their bus says. */
@@ -134,10 +143,12 @@ class WindowsLister implements VolumeLister {
   private readonly said = new Set<string>();
   private readonly deps: VolumeListerDeps;
   private readonly stat: (root: string) => Promise<{ dev: number }>;
+  private readonly now: () => number;
 
   constructor(deps: VolumeListerDeps) {
     this.deps = deps;
     this.stat = deps.stat ?? ((root) => fs.promises.stat(root));
+    this.now = deps.now ?? (() => performance.now());
   }
 
   async list(): Promise<VolumeInfo[]> {
@@ -149,10 +160,14 @@ class WindowsLister implements VolumeLister {
     return found.filter((info): info is VolumeInfo => info !== undefined);
   }
 
-  async confirm(mount: string, listed: VolumeInfo): Promise<VolumeStanding> {
+  confirm(mount: string, listed: VolumeInfo): Promise<VolumeStanding> {
+    return this.confirmWithin(mount, listed, this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS);
+  }
+
+  private async confirmWithin(mount: string, listed: VolumeInfo, timeoutMs: number): Promise<VolumeStanding> {
     const letter = letterOfRoot(mount);
     if (letter === undefined) return 'changed';
-    const probe = await this.probe(letter);
+    const probe = await this.probe(letter, timeoutMs);
     if (probe.kind === 'timeout') return 'unknown';
     if (probe.kind === 'none') return 'changed';
     const known = this.remembered.get(letter);
@@ -160,15 +175,21 @@ class WindowsLister implements VolumeLister {
   }
 
   async eject(mount: string, listed?: VolumeInfo): Promise<EjectResult> {
-    const helper = this.deps.helper();
-    if (helper === undefined || !helper.has('volume.eject')) return { ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE };
     const letter = letterOfRoot(mount);
     if (letter === undefined) return refused(EJECT_UNKNOWN_CARD_MESSAGE);
+    if (this.ejecter() === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
+    const started = this.now();
     // The slot must still hold the card the user pressed Unmount on: a card swapped since the last poll is never ejected under the old id.
-    const standing = await this.standing(letter, mount, listed);
+    const standing = await this.standing(letter, mount, listed, EJECT_STAT_TIMEOUT_MS);
     if (standing !== 'same') return refused(standing === 'unknown' ? EJECT_NO_ANSWER_MESSAGE : EJECT_CHANGED_MESSAGE);
+    // The helper is asked only if it is running NOW, in the same turn as this check (no await between them), so a request never waits for a
+    // restart and is never sent to a helper that came up after the identity check.
+    const helper = this.ejecter();
+    if (helper === undefined) return refused(EJECT_NO_HELPER_MESSAGE);
+    const timeoutMs = EJECT_BUDGET_MS - (this.now() - started) - EJECT_STAT_TIMEOUT_MS;
+    if (timeoutMs < EJECT_MIN_REQUEST_MS) return refused(EJECT_NO_ANSWER_MESSAGE);
     try {
-      await helper.request('volume.eject', { letter }, { timeoutMs: EJECT_REQUEST_TIMEOUT_MS });
+      await helper.request('volume.eject', { letter }, { timeoutMs });
     } catch (e) {
       const code = codeOf(e);
       if (code === 'NOT_FOUND') return this.afterNotFound(letter);
@@ -179,17 +200,23 @@ class WindowsLister implements VolumeLister {
     return { ejected: true };
   }
 
+  /** The device helper if it is running now and can eject. */
+  private ejecter(): VolumeHelper | undefined {
+    const helper = this.deps.helper();
+    return helper?.has('volume.eject') === true ? helper : undefined;
+  }
+
   /** `confirm`, for a caller that has no listed volume to compare: only the `dev` must be unchanged. */
-  private async standing(letter: string, mount: string, listed: VolumeInfo | undefined): Promise<VolumeStanding> {
-    if (listed !== undefined) return this.confirm(mount, listed);
-    const probe = await this.probe(letter);
+  private async standing(letter: string, mount: string, listed: VolumeInfo | undefined, timeoutMs: number): Promise<VolumeStanding> {
+    if (listed !== undefined) return this.confirmWithin(mount, listed, timeoutMs);
+    const probe = await this.probe(letter, timeoutMs);
     if (probe.kind === 'timeout') return 'unknown';
     return probe.kind === 'dev' && this.remembered.get(letter)?.dev === probe.dev ? 'same' : 'changed';
   }
 
   /** The helper says the letter is gone: it is ejected only if our own stat agrees (no volume, or no media in it). */
   private async afterNotFound(letter: string): Promise<EjectResult> {
-    const probe = await this.probe(letter);
+    const probe = await this.probe(letter, EJECT_STAT_TIMEOUT_MS);
     if (probe.kind !== 'none') return refused(EJECT_STILL_THERE_MESSAGE);
     this.remembered.delete(letter);
     return { ejected: true };
@@ -247,19 +274,25 @@ class WindowsLister implements VolumeLister {
   }
 
   /** The root of `letter` stat'd within the bound, and never while an earlier stat of it is still open. */
-  private async probe(letter: string): Promise<Probe> {
+  private async probe(letter: string, timeoutMs: number = this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS): Promise<Probe> {
     if (this.statting.has(letter)) return { kind: 'timeout' };
     const root = rootOfLetter(letter);
     const tracked = (r: string): Promise<{ dev: number }> => {
+      let open: Promise<{ dev: number }>;
+      try {
+        open = this.stat(r);
+      } catch (e) {
+        // A stat that throws at once is a refused stat; the letter is not marked outstanding, so it is tried again at the next poll.
+        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+      }
       this.statting.add(letter);
-      const open = this.stat(r);
       const settled = (): void => {
         this.statting.delete(letter);
       };
-      open.then(settled, settled);
+      void open.then(settled, settled);
       return open;
     };
-    const outcome = await boundedStat(root, tracked, this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS, this.deps.timer);
+    const outcome = await boundedStat(root, tracked, timeoutMs, this.deps.timer);
     if (outcome.kind === 'timeout') {
       this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);
       return { kind: 'timeout' };

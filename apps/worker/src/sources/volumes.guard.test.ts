@@ -43,4 +43,8 @@ describe('the volumes source never writes to a card (source guard)', () => {
     const ejectBody = win.slice(win.indexOf('async eject('), win.indexOf('private async standing('));
     expect(ejectBody).toContain("'volume.eject'");
   });
+
+  it.each(FILES)("%s never answers an eject as 'unsupported' (R1119): a volume stays mounted until Windows ejects it", (file) => {
+    expect(code(file)).not.toMatch(/reason:\s*'unsupported'/);
+  });
 });

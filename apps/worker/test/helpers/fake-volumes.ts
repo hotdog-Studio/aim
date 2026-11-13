@@ -53,6 +53,8 @@ export class FakeVolumes {
   readonly hung = new Map<string, Array<() => void>>();
   /** Runs before `volume.info` answers: a test swaps the card here to race the question. */
   beforeInfo: ((letter: string) => void) | undefined;
+  /** Runs inside every stat, before it answers: a test moves its clock or takes the helper away here. */
+  onStat: ((root: string) => void) | undefined;
 
   put(letter: string, reply: InfoReply): void {
     this.slots.set(letter, reply);
@@ -75,6 +77,7 @@ export class FakeVolumes {
 
   readonly stat = (root: string): Promise<{ dev: number }> => {
     this.statted.push(root);
+    this.onStat?.(root);
     const letter = root.slice(0, 1);
     const waiting = this.hung.get(letter);
     if (waiting !== undefined) return new Promise((_resolve, reject) => waiting.push(() => reject(errno('ETIMEDOUT'))));
@@ -120,8 +123,12 @@ export class FakeVolumes {
 /** A timer the test fires by hand: `schedule` is the `StatTimer`, `fire()` runs everything scheduled and not cancelled. */
 export function manualTimer() {
   const pending = new Set<() => void>();
+  /** The delay of every timer ever scheduled, in order. */
+  const delays: number[] = [];
   return {
-    schedule: (fn: () => void): (() => void) => {
+    delays,
+    schedule: (fn: () => void, ms: number): (() => void) => {
+      delays.push(ms);
       pending.add(fn);
       return () => {
         pending.delete(fn);
