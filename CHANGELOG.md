@@ -30,6 +30,10 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 - A tools report: Settings has a Tools section (each program found, not installed, a `.cmd` shim, or "Not available on Windows" for the Linux card and camera programs), the Dashboard's strip shows
   "N tools missing" while a feature that is switched on needs one, each source, transform and exporter says "Needs <tool>, which is not installed", and saving Settings with such an instance enabled
   answers with a warning. `GET /state` carries `health.tools`, `PUT /api/settings` can carry `warnings`, and `GET /fs/dirs` carries `platform`.
+- A build folder: `corepack pnpm build:app` writes `dist/aim/` (the worker, the web app, `start.mjs`, the helper and a `VERSION` file; copies only, checked against the lockfile),
+  and `corepack pnpm preflight:native` builds it, starts it, runs the smoke test against it, stops it and ends it outright to check nothing stays running. A native run gives the web
+  server `127.0.0.1` and port `8000` when `HOSTNAME` and `PORT` are unset. On Linux outside the image a killed supervisor leaves the worker and the web server running (a known
+  limit; the image is not affected).
 - A Windows helper, `aim-helper.exe` (built from `tools/win-helper` with the C# compiler that ships with Windows by `scripts/build-win-helper.mjs`), puts the supervisor and the worker in a job that ends everything AIM
   started whenever AIM ends, however it ends. `AIM_HELPER_PATH` names it.
 - A stop on Windows: Ctrl+C or Ctrl+Break in the console, or `node start.mjs stop` from another one (it prints "AIM stopped", or "AIM is not running" or "AIM did not stop within 45 s" and exits 1), gives a running import

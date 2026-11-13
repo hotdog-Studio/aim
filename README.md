@@ -130,11 +130,11 @@ it has limits you should know before you start:
   on Windows.
 
 1. Install Node 24.2 or later (64-bit), so that `node` runs in a console.
-2. Get AIM's build folder, the one that holds `start.mjs` beside `worker`, `web` and `helper`
-   ([docs/deploy.md](docs/deploy.md#windows) says what is in it).
-3. In a console in that folder, run `node start.mjs`. The first start creates the config folder `%ProgramData%\AIM`, which only your
+2. Build AIM's folder from a clone: `corepack enable`, `corepack pnpm install`, `corepack pnpm build:app`. The result, `dist\aim\`, holds
+   `start.mjs` beside `worker`, `web` and `helper` ([docs/deploy.md](docs/deploy.md#build-the-folder-from-a-clone) has the details).
+3. Run `node dist\aim\start.mjs` (or `node start.mjs` in the folder). The first start creates the config folder `%ProgramData%\AIM`, which only your
    account, SYSTEM and Administrators can open (it holds the worker token and the database), and the import folder `C:\AIM\import`.
-4. Open `http://127.0.0.1:3000`. A native run answers on this PC only; [docs/deploy.md](docs/deploy.md#reaching-aim-from-other-computers)
+4. Open `http://127.0.0.1:8000`. A native run answers on this PC only; [docs/deploy.md](docs/deploy.md#reaching-aim-from-other-computers)
    says how to open it to your network.
 5. To stop AIM, press Ctrl+C in its console (a running import gets up to 30 seconds to reach a file boundary), or run
    `node start.mjs stop` from another console. Closing the console window ends AIM abruptly: AIM starts its shutdown, but Windows ends the
@@ -458,7 +458,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_TOOLS_DIR` | `<config folder>/tools` | The folder AIM looks in for ffmpeg, rclone, restic and the other programs it starts, before it looks on `PATH`: the folder itself, then each folder inside it and each of their `bin` folders. Empty or unset means the default. See [The tools folder](docs/operations.md#the-tools-folder). |
 | `AIM_HELPER_PATH` | `helper\aim-helper.exe` beside `start.mjs` | Windows only: the full path of the small helper program that ties every tool AIM starts to AIM's own life. Must be an absolute path; a relative one is refused with an alert and AIM runs without the helper. See [The Windows helper](docs/architecture.md#the-windows-helper). |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker. The image sets it. The worker listens on the port in it (on `127.0.0.1` only), and `node start.mjs stop` finds the worker through it, so a run with another port must give the same value to the stop command. |
-| `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` in the image; `3000`, `127.0.0.1` in a native run | The web server's port and address. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. A native run (`node start.mjs` on Windows) listens on `127.0.0.1` only unless `HOSTNAME` is set, and on Next's own default port 3000 unless `PORT` is. |
+| `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` in the image; `8000`, `127.0.0.1` in a native run | The web server's port and address. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. A native run (`node start.mjs`) gives the web server `127.0.0.1` and `8000` when `HOSTNAME` and `PORT` are unset (an empty value is left as it is), so it answers on this PC only, at the same port as the image. (`corepack pnpm dev` is the development stack, at `localhost:3000`.) |
 | `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, which delete every row in the database or write history into it (`POST /test/seed`). Never set it on a real install; only the e2e stack and the local showcase's stack (`docker-compose.demo.hooks.yml`, [testing](docs/testing.md#the-local-showcase)) set it, never [the demo](docs/demo.md) a person runs. |
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
 | `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists: the first is the worker, the rest are web processes it restarts. Its tests only. |

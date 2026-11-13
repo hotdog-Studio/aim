@@ -301,10 +301,36 @@ is the first step of Windows support, and what it covers is narrower than the im
 
 - Windows 10 or 11, 64-bit Intel or AMD (x64).
 - Node 24.2 or later, 64-bit, from nodejs.org, so `node` runs in a console.
-- AIM's build folder. It holds `start.mjs` and, beside it, `worker\` (the worker, `worker\dist\main.mjs`), `web\` (the Next.js server,
-  `web\apps\web\server.js`) and `helper\` (`helper\aim-helper.exe`, see [The Windows helper](#the-windows-helper)). `start.mjs` starts the
-  worker and the web server with the Node that runs it.
+- AIM's build folder, which you build from a clone ([below](#build-the-folder-from-a-clone)). It holds `start.mjs` and, beside it, `worker\`
+  (the worker, `worker\dist\main.mjs`), `web\` (the Next.js server, `web\apps\web\server.js`) and `helper\` (`helper\aim-helper.exe`, see
+  [The Windows helper](#the-windows-helper)), and a `VERSION` file. `start.mjs` starts the worker and the web server with the Node that runs it.
 - Optionally, the programs the features you use need ([Tools](#tools)). AIM starts without any of them.
+
+### Build the folder from a clone
+
+You need Node 24.2 or later, a clone of the repository and network access (no SDK, no administrator rights). In the clone:
+
+```powershell
+corepack enable
+corepack pnpm install
+corepack pnpm build:app
+```
+
+`build:app` takes about a minute. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
+helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe` and
+`VERSION` (the version of the clone). The folder holds copies only, with no links to the clone, so it can be moved to another place on the same machine
+type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.0.0.1:8000`, and `node dist\aim\start.mjs stop` stops it.
+`corepack pnpm build:app --out=<folder>` builds somewhere else.
+
+- **Build on the machine type that will run it.** The folder holds native modules (SQLite, the password hash, the image library) built for the
+  platform and Node version that built it, and the Node that runs it must be the Node that built it. Fetching them needs network access (better-sqlite3's
+  prebuilt binary; without it the build needs Visual Studio Build Tools).
+- **`--out`** must be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
+  the clone, a folder that holds it and any other folder with files in it, before it deletes anything.
+- The build never copies `.env` files, `.env.*` files or `*.log` files into the folder, checks the version of every deployed package against the
+  lockfile and fails if one differs, and fails if a link is left anywhere under the folder.
+- **Do not run it beside `corepack pnpm dev`** (`next dev`) of the same clone: the web build rewrites `apps/web/.next`, and the build refuses when
+  `.next/lock` exists. Stop the dev stack first, or build in another clone.
 
 ### Folders and their privacy
 
@@ -361,7 +387,8 @@ node start.mjs
 ```
 
 `start.mjs` first joins the helper's kill-on-close job (below), then starts the worker and the web server. The web server answers on
-`http://127.0.0.1:3000`: a native run listens on this PC only, and on Next's own default port 3000 unless `PORT` names another. Open it and
+`http://127.0.0.1:8000`: a native run gives the web server `HOSTNAME=127.0.0.1` and `PORT=8000` when neither is set, so it listens on this PC
+only, at the same port as the image (set `PORT` to use another). Open it and
 follow [First run](../README.md#first-run) in the README; the login is created on `/setup` as in the image.
 
 The config folder holds a lock, `aim.lock`: a second AIM started on the same config folder (a Task Scheduler entry plus a start by hand,
@@ -384,6 +411,13 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
 - **A PC shutdown or restart** is a hard end too. A "shutdown" with Fast Startup on can leave `aim.lock` naming a process id that another
   program now has, and AIM then refuses to start; if you know no AIM is running, delete `aim.lock` by hand.
 
+### A native run on Linux
+
+`node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. One known
+limit: a supervisor that is killed outright (SIGKILL) leaves the worker and the web server running. The worker keeps `aim.lock`, so the next start says
+"AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server keeps its port until you end it. The image is
+not affected: its init ends everything when the container stops.
+
 ### Reaching AIM from other computers
 
 A native run listens on `127.0.0.1`, which only this PC can reach. To open it to your network, set `HOSTNAME` for the web server before
@@ -398,7 +432,7 @@ and, once, in a console run as administrator, allow the web server's port throug
 listens on; `profile=private` limits the rule to private networks):
 
 ```powershell
-netsh advfirewall firewall add rule name="AIM" dir=in action=allow protocol=TCP localport=3000 profile=private
+netsh advfirewall firewall add rule name="AIM" dir=in action=allow protocol=TCP localport=8000 profile=private
 ```
 
 Open to a network, AIM wants a login ([First run](../README.md#first-run)) and, behind a proxy or under a name, `AIM_PUBLIC_URL`

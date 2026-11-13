@@ -123,6 +123,17 @@ product source anywhere else. `apps/worker/src/root-compare.ts` is the one compa
 as `\`, no trailing separator). Anything that touches the real operating system (`icacls`, `taskkill`, the helper) sits behind an injected
 runner with a fake in the tests and one small real test that skips on the other platform.
 
+### The build folder
+
+`scripts/build-app.mjs` (`corepack pnpm build:app`) assembles what the Dockerfile puts in `/app` as one folder that starts with `node start.mjs`: `worker/` (the worker's
+production deploy, `dist/main.mjs` and `node_modules`), `web/` (Next's standalone output, the server at `web/apps/web/server.js`), `start.mjs`, `helper/aim-helper.exe`
+(Windows) and `VERSION`. It copies and never links, so the folder can be moved. The worker is deployed with pnpm's hoisted linker and the shared-lockfile deploy
+(`--config.inject-workspace-packages=true --config.node-linker=hoisted`, not `--legacy`, which ignores the lockfile under a hoisted linker): a flat `node_modules` of real
+folders, the same locked versions the image installs with its isolated linker, and the build checks every deployed package against the lockfile. Next's standalone output
+holds absolute junctions that break Next's own dependency lookup when copied as folders, so the build flattens it into one `web/node_modules` (a package present in two
+versions fails the build) and removes the `.bin` folders. Any link left under the folder, and any `.env` or log file copied into it, fails the build. The Dockerfile does not
+use this script. See [deploy.md](deploy.md#build-the-folder-from-a-clone).
+
 ### The Windows helper
 
 `aim-helper.exe` is one console program in C# (`tools/win-helper`), compiled by `scripts/build-win-helper.mjs` with the C# compiler of the .NET

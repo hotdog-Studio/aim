@@ -475,7 +475,8 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 
 | Command | What it proves | Needs |
 | --- | --- | --- |
-| `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
+| `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, `preflight:native`, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
+| `corepack pnpm preflight:native` | The native smoke: AIM built as a folder (`dist/aim`) starts on this machine, imports a card and an upload, stops cleanly, and leaves nothing running when it is ended outright ([below](#the-native-smoke-preflightnative)). About a minute. It runs in `preflight` after `test:ci` and inside `preflight:linux`. | Node, corepack; network for the first build |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
 | `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). It installs the same tools as `preflight:lane` (`scripts/lane-tools.mjs`). | Docker |
 | `corepack pnpm preflight:lane` | The worker's real-tool suites (`scripts/lane-suites.mjs`) pass in the lane image `aim-lane-test:<hash>` as an unprivileged user, against real rclone, restic, dnglab, ffmpeg, libheif, Hugin, enfuse, enblend, `ascmhl-debug` and the real `immich` CLI, run against the fake Immich served on a loopback port. It fails, never skips, when a tool is missing. | Docker |
@@ -496,6 +497,31 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 - `preflight:nightly immich` or `preflight:nightly loop` runs one lane. Their first run pulls about
   3.6 GB of Immich images.
 
+### The native smoke (`preflight:native`)
+
+`corepack pnpm preflight:native` (`scripts/preflight-native.mjs`) is the Windows counterpart of the image smoke, and the check that the build folder works. It
+builds the folder (`scripts/build-app.mjs`, the same as `corepack pnpm build:app`), then starts AIM from it the way a user does
+(`node dist/aim/start.mjs`) on two free ports with a temporary config folder, fake devices, the test hooks, `TZ=UTC` and the proxy drop-in, so it runs beside
+the dev and e2e stacks. It runs `scripts/smoke.mjs` with `SMOKE_NATIVE=1` against it: health, setup, login, the worker's tools list with no helper complaint, an
+import of the `basic` card, the files on disk and a browser upload. The thumbnail step is skipped, with a SKIPPED line, when ffmpeg is not installed (Task 200 makes it
+required). The smoke's settings are `SMOKE_URL`, `SMOKE_IMAGE`, `SMOKE_EXPORT_ROOT`, `SMOKE_IMPORT_DIR` and `SMOKE_NATIVE` (`scripts/smoke-options.mjs`; the image run sets none of the new
+ones, so its defaults are the literals it always had).
+
+Then it stops AIM with `node start.mjs stop` and requires exit 0, "AIM stopped", the lock released and nothing left of the process tree. Then it ends AIM outright,
+once per shape, and requires that nothing stays running within 10 seconds and that the next start recovers:
+
+- **Windows:** the supervisor (`taskkill /F` without `/T`), the worker, and the supervisor's own helper. Node already puts every non-detached child in a kill-on-close job, so on
+  Windows these cases prove the end-to-end property but cannot tell the helper's job from Node's own; the helper matters for detached and breakaway processes.
+- **Linux:** the worker (the supervisor ends the web), and the supervisor (SIGKILL), which is measured and not required: the worker and the web survive a killed
+  supervisor, which is a known limit of a native Linux run. The run prints how many survived, ends them itself, and the final line says
+  `with a known limit on linux`; the recovery start after that proves the stale-lock takeover.
+
+The process tree is read through PowerShell's `Get-CimInstance Win32_Process` on Windows (an absolute path, an argument array, constant text, 30 seconds; `tasklist`
+has no parent process id) and through `/proc` on Linux (the gate image has no `ps`); a survivor is matched by process id and start time, and a Linux zombie is not one. The
+hard ends run on an idle AIM, not in the middle of an import. Whatever happens it ends every AIM it started (the stop command, then `endTree`) and removes the temporary
+folders, and a run interrupted with Ctrl+C does the same. Do not run it beside `corepack pnpm dev` of the same clone (the build refuses; see
+[deploy.md](deploy.md#build-the-folder-from-a-clone)).
+
 ### Checks only the owner can make
 
 A Windows run is proved without hardware by the suites above. These Windows checks need a person at the machine, and the sprint does not wait
@@ -506,7 +532,10 @@ for them; anything they find is a follow-up. Later waves add the card reader, ej
    file it is copying, or be marked `failed (interrupted)` after 30 seconds. Try Ctrl+Break too.
 2. **Closing the console window.** Close the window of a running AIM and check in Task Manager that no `node.exe`, `aim-helper.exe` or tool is left
    after a few seconds, then start again and see the next start recover (the log says how many interrupted jobs it marked failed).
-3. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
+3. **A PC shutdown, or a kill, during an import.** The native smoke's hard ends run on an idle AIM. Start a long import (a big card in the drop folder), then shut the
+   PC down or end `node.exe` in Task Manager; start AIM again and check no tool was left running, the job is marked `failed (interrupted)`, and a retry or the next import
+   finishes it with no copy twice.
+4. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
    72-hour limit and the battery conditions off, log off and on, and check AIM answers; then run the second, on-demand task (`node start.mjs stop`) and
    check AIM stops.
 

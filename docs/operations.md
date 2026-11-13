@@ -1275,6 +1275,9 @@ types.
   end: the helper's job ends the tools and the next start recovers as after a crash. The same holds for Task Manager, a Task Scheduler "End"
   and a PC shutdown.
 - A shell that ignores Ctrl+C (an inherited "Ctrl+C ignored" state) never delivers it: use Ctrl+Break or the stop command.
+- On a native Linux run (outside the image, not a supported install) nothing ends the worker and the web server when the supervisor is killed outright:
+  the worker keeps the lock, so the next start says "AIM is already running"; `node start.mjs stop` ends the worker, and the web server keeps its port until
+  you end it yourself. The image is not affected.
 - The helper dying is also a hard end, by design ([architecture.md](architecture.md#the-windows-helper)).
 
 ### How a tool is ended
