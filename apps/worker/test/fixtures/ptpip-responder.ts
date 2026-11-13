@@ -165,6 +165,10 @@ export interface Responder {
   readonly connections: number;
   /** Open sockets right now. */
   readonly open: number;
+  /** Send raw packets on the event connection (a camera announcing something, or misbehaving there). */
+  emit(...packets: Buffer[]): Promise<void>;
+  /** Close the event connections only. */
+  closeEvents(): void;
   /** Destroy every connection (the camera is switched off). */
   hangUp(): void;
   close(): Promise<void>;
@@ -182,6 +186,7 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
   const digests: Responder['digests'] = [];
   const sockets = new Set<net.Socket>();
   const commandByConnection = new Map<number, net.Socket>();
+  const eventSockets = new Set<net.Socket>();
   const cancelled = new Set<number>();
   let nextConnection = 1;
   let connections = 0;
@@ -369,6 +374,7 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
       onInit(socket, payload, owner);
     } else if (type === T.InitEventReq) {
       seen.push({ type, channel });
+      eventSockets.add(socket);
       void write(socket, [packet(T.InitEventAck)]);
     } else if (type === T.OpReq) {
       const op = payload.readUInt16LE(4);
@@ -428,6 +434,12 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
         },
         get open() {
           return sockets.size;
+        },
+        async emit(...packets) {
+          for (const s of eventSockets) await write(s, packets); // NOSONAR S9382: in order
+        },
+        closeEvents() {
+          for (const s of eventSockets) s.destroy();
         },
         hangUp() {
           for (const s of sockets) s.destroy();

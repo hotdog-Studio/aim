@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BusyError } from '@aim/core/plugins';
 import type { Materialized } from '@aim/core/plugins';
 import { ManualTimers } from '../../../test/helpers/manual-timers.ts';
-import { CODE, T, dataPhase, packet, ptpDate, response, startResponder, u32, u64 } from '../../../test/fixtures/ptpip-responder.ts';
+import { CODE, T, dataPhase, packet, patternBytes, ptpDate, response, startResponder, u32, u64 } from '../../../test/fixtures/ptpip-responder.ts';
 import type { Obj, Responder, ResponderOptions } from '../../../test/fixtures/ptpip-responder.ts';
 import { UnreachableError, cameraLocalPath } from '../camera/transport.ts';
 import type { CameraFile, CameraListing, CameraPort } from '../camera/transport.ts';
@@ -544,18 +544,25 @@ describe('the initiator GUID', () => {
 });
 
 describe('an object of 4 GiB and more arrives whole, over the real session and transport (review focus 5)', () => {
-  /** A store that counts and hashes instead of writing: nothing of this size is ever put on a disk. */
+  /**
+   * A store that counts and checks instead of writing: nothing of this size is ever put on a disk. `crc` hashes every byte; `wrong` counts the
+   * chunks that differ from the pattern the responder generates at that offset (a byte-exact check of the whole object, cheaper than a hash).
+   */
   class CountingStore implements LocalStore {
     bytes = 0;
     crc = 0;
+    wrong = 0;
+    hashed = true;
     committed: string[] = [];
     begin(target: string): Promise<LocalCopy> {
       this.bytes = 0;
       this.crc = 0;
+      this.wrong = 0;
       const sink: LocalCopy = {
         write: (chunk) => {
+          if (Buffer.compare(chunk, patternBytes(this.bytes, chunk.length)) !== 0) this.wrong++;
           this.bytes += chunk.length;
-          this.crc = crc32(chunk, this.crc);
+          if (this.hashed) this.crc = crc32(chunk, this.crc);
           return Promise.resolve();
         },
         commit: () => {
@@ -570,9 +577,10 @@ describe('an object of 4 GiB and more arrives whole, over the real session and t
 
   const OVER = 2n ** 32n + 1n;
 
-  it('lists it by its 64-bit ObjectSize, copies every byte, and the size and hash are the camera’s', async () => {
-    await start({ objects: [{ handle: 1, storage: STORE, parent: 0, name: 'BIG.MP4', size: OVER }], chunk: 1024 * 1024, digest: true });
+  it('lists it by its 64-bit ObjectSize and copies every byte, each as the camera generated it', async () => {
+    await start({ objects: [{ handle: 1, storage: STORE, parent: 0, name: 'BIG.MP4', size: OVER }], chunk: 1024 * 1024 });
     const store = new CountingStore();
+    store.hashed = false;
     const transport = transportOf({ store });
     const { files } = await listOf(transport);
     expect(files[0]?.size).toBe(Number(OVER));
@@ -584,8 +592,7 @@ describe('an object of 4 GiB and more arrives whole, over the real session and t
 
     expect(results).toEqual([{ file: files[0], path: cameraLocalPath(work, files[0] as CameraFile) }]);
     expect(store.bytes).toBe(Number(OVER));
-    expect(responder.digests).toHaveLength(1);
-    expect(responder.digests[0]).toMatchObject({ handle: 1, bytes: Number(OVER), crc: store.crc });
+    expect(store.wrong).toBe(0);
     expect(store.committed).toHaveLength(1);
   }, 20_000);
 
@@ -599,6 +606,8 @@ describe('an object of 4 GiB and more arrives whole, over the real session and t
 
     expect(await collect(transport.fetch(await portOf(transport), files, work))).toEqual([{ file: files[0], path: cameraLocalPath(work, files[0] as CameraFile) }]);
     expect(store.bytes).toBe(size);
+    expect(store.wrong).toBe(0);
+    // The hash of what arrived is the hash of what the camera sent.
     expect(responder.digests[0]).toMatchObject({ bytes: size, crc: store.crc });
   });
 });

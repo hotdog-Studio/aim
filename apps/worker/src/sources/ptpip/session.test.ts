@@ -395,6 +395,38 @@ describe('a hostile or broken camera ends the session, never the process', () =>
   });
 });
 
+describe('the event connection', () => {
+  beforeEach(() => start());
+
+  it('answers a probe, takes events and carries on', async () => {
+    const session = await open();
+    await responder.emit(packet(T.Event, u16(0x4002), u32(0), u32(1)), packet(T.ProbeReq), packet(T.ProbeResp));
+    await vi.waitFor(() => expect(responder.seen.some((s) => s.type === T.ProbeResp && s.channel === 'event')).toBe(true));
+    expect(session.alive).toBe(true);
+    expect(await session.storageIds()).toEqual([0x10001]);
+  });
+
+  it.each([
+    ['a packet of an unknown type', Buffer.concat([u32(8), u32(99)])],
+    ['a packet that is not an event or a probe', packet(T.OpResp, u16(0x2001), u32(0))],
+    ['an event that claims 4 GiB - 1', Buffer.concat([u32(0xffffffff), u32(T.Event)])],
+    ['a data packet', packet(T.Data, u32(0))],
+  ])('ends the session for %s', async (_name, bad) => {
+    const session = await open();
+    await responder.emit(bad);
+    await vi.waitFor(() => expect(session.alive).toBe(false));
+    await expect(session.storageIds()).rejects.toThrow();
+  });
+
+  it('is not the end of the session when the camera closes only the event connection: the command connection tells its own story', async () => {
+    const session = await open();
+    responder.closeEvents();
+    await vi.waitFor(() => expect(responder.open).toBe(1));
+    expect(await session.storageIds()).toEqual([0x10001]);
+    expect(session.alive).toBe(true);
+  });
+});
+
 describe('the handshake against a camera that is silent or not there', () => {
   it('times out the handshake of a camera that accepts the connection and never answers', async () => {
     const quiet = net.createServer();
