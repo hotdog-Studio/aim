@@ -250,7 +250,7 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     ]);
   });
 
-  it('does not restart the job helper when it dies: that is a hard end of the worker, and the supervisor restarts the worker', async () => {
+  it('does not restart the job helper when it dies: no second helper is started and no alert is raised (its death is a hard end of the worker, and nothing restarts it)', async () => {
     const helper = scripted(path.join(configDir, LOCK_FILE));
     worker = await createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: helper.spawn }));
     helper.children[0]!.emit('close', 1, null);
