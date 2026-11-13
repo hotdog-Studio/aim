@@ -25,9 +25,11 @@ ARG RESTIC_VERSION=0.19.1
 ARG RESTIC_SHA256_AMD64=f415415624dcc452f2a02b8c33641791a8c6d6d3b65bbb3543fcf9a25151585c
 ARG RESTIC_SHA256_ARM64=a5f64aaab53d51e311fa3829124c5b703f2d14cf187d8640b6be3b2b49376465
 
-# The @immich/cli release the image ships (the immich-cli exporter's fallback). The one place it is pinned: scripts/lane-tools.mjs reads
-# this line with sed and installs the same release in the real-tool lane (Task 171), whose immich-cli suite runs the real CLI. Bump it
-# on purpose, with the Immich server major the project targets (docs/deploy.md).
+# The @immich/cli release the image ships (the immich-cli exporter's fallback). AIM carries the CLI itself as an exact-version dependency of
+# the worker (apps/worker/package.json, D74), which is the copy it runs; this line is the same release, and scripts/lane-tools.test.mjs
+# fails when the two or the lockfile differ. scripts/lane-tools.mjs reads this line with sed and installs the same release in the
+# real-tool lane (Task 171), whose immich-cli suite runs the real CLI. Bump it on purpose, with the Immich server major the project
+# targets, and the worker's dependency with it (docs/deploy.md).
 ARG IMMICH_CLI_VERSION=3.3.5
 
 FROM rclone/rclone:${RCLONE_VERSION} AS rclone
@@ -107,8 +109,8 @@ RUN apt-get update \
 COPY --from=rclone /usr/local/bin/rclone /usr/local/bin/rclone
 COPY --from=restic /usr/bin/restic /usr/local/bin/restic
 COPY --from=dnglab /out/usr/bin/dnglab /usr/local/bin/dnglab
-# The immich-cli exporter's fallback runs `immich` from PATH. /config exists before the worker's
-# first start, so a web request that comes first (no volume mounted) finds no schema and answers
+# `immich` on PATH: AIM runs the copy inside the worker (node_modules/@immich/cli), which is found before PATH, so this global install is
+# for a person who runs `docker exec <container> immich`. /config exists before the worker's first start, so a web request that comes first (no volume mounted) finds no schema and answers
 # 503 instead of failing to open the database.
 RUN npm install -g "@immich/cli@${IMMICH_CLI_VERSION}" && npm cache clean --force \
  && mkdir -p /config

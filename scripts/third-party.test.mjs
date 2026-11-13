@@ -22,6 +22,7 @@ import {
   shippedIds,
   shipsOn,
 } from './third-party.mjs';
+import { immichClosure } from './lane-tools.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 
@@ -223,6 +224,22 @@ describe('THIRD-PARTY-NOTICES.md of this checkout', () => {
     assert.ok(ids.includes(cli), cli);
     assert.notEqual(map[cli]?.license, undefined, cli);
     assert.ok(current(root).includes(`| @immich/cli | ${cli.split('@').at(-1)} |`), cli);
+  });
+
+  it('lists the Immich CLI once even though the lockfile and the Dockerfile both name it, with every package it depends on and a licence for each (D74)', () => {
+    assert.equal(new Set(ids).size, ids.length, 'a package is listed twice');
+    const [cli] = imageInstalls(readFileSync(path.join(root, 'Dockerfile'), 'utf8'));
+    assert.equal(ids.filter((id) => id === cli).length, 1);
+    for (const id of immichClosure(readFileSync(path.join(root, 'pnpm-lock.yaml'), 'utf8'))) {
+      assert.ok(ids.includes(id), `${id} is shipped with the CLI`);
+      assert.notEqual(map[id]?.license, undefined, id);
+    }
+  });
+
+  it('says the worker ships the Immich CLI, and no longer that its dependencies are outside the list', () => {
+    const text = current(root);
+    assert.match(text, /`@immich\/cli`, a dependency of the worker/);
+    assert.ok(!text.includes('The packages `@immich/cli` itself depends on, which'));
   });
 
   it('puts the AGPL package and the LGPL libvips builds in the copyleft table', () => {

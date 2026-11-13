@@ -79,6 +79,18 @@
     "license": "MIT",
     "homepage": "https://github.com/napi-rs/node-rs"
   },
+  "@nodelib/fs.scandir@2.1.5": {
+    "license": "MIT",
+    "homepage": "https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.scandir"
+  },
+  "@nodelib/fs.stat@2.0.5": {
+    "license": "MIT",
+    "homepage": "https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.stat"
+  },
+  "@nodelib/fs.walk@1.2.8": {
+    "license": "MIT",
+    "homepage": "https://github.com/nodelib/nodelib/tree/master/packages/fs/fs.walk"
+  },
   "@oazapfts/runtime@1.2.0": {
     "license": "MIT",
     "homepage": "https://github.com/oazapfts/oazapfts"
@@ -151,6 +163,10 @@
     "license": "MIT",
     "homepage": "https://github.com/rvagg/bl"
   },
+  "braces@3.0.3": {
+    "license": "MIT",
+    "homepage": "https://github.com/micromatch/braces"
+  },
   "buffer@5.7.1": {
     "license": "MIT",
     "homepage": "https://github.com/feross/buffer"
@@ -158,6 +174,10 @@
   "caniuse-lite@1.0.30001819": {
     "license": "CC-BY-4.0",
     "homepage": "browserslist/caniuse-lite"
+  },
+  "chokidar@4.0.3": {
+    "license": "MIT",
+    "homepage": "https://github.com/paulmillr/chokidar"
   },
   "chownr@1.1.4": {
     "license": "ISC",
@@ -215,6 +235,10 @@
     "license": "MIT",
     "homepage": "https://github.com/epoberezkin/fast-deep-equal#readme"
   },
+  "fast-glob@3.3.3": {
+    "license": "MIT",
+    "homepage": "mrmlnc/fast-glob"
+  },
   "fast-json-stringify@7.2.0": {
     "license": "MIT",
     "homepage": "https://github.com/fastify/fast-json-stringify#readme"
@@ -243,6 +267,10 @@
     "license": "MIT",
     "homepage": "https://github.com/TooTallNate/file-uri-to-path"
   },
+  "fill-range@7.1.1": {
+    "license": "MIT",
+    "homepage": "https://github.com/jonschlinkert/fill-range"
+  },
   "find-my-way@9.10.0": {
     "license": "MIT",
     "homepage": "https://github.com/delvedor/find-my-way#readme"
@@ -254,6 +282,10 @@
   "github-from-package@0.0.0": {
     "license": "MIT",
     "homepage": "https://github.com/substack/github-from-package"
+  },
+  "glob-parent@5.1.2": {
+    "license": "ISC",
+    "homepage": "gulpjs/glob-parent"
   },
   "hash-wasm@4.12.0": {
     "license": "MIT",
@@ -279,6 +311,18 @@
     "license": "MIT",
     "homepage": "https://github.com/whitequark/ipaddr.js"
   },
+  "is-extglob@2.1.1": {
+    "license": "MIT",
+    "homepage": "https://github.com/jonschlinkert/is-extglob"
+  },
+  "is-glob@4.0.3": {
+    "license": "MIT",
+    "homepage": "https://github.com/micromatch/is-glob"
+  },
+  "is-number@7.0.0": {
+    "license": "MIT",
+    "homepage": "https://github.com/jonschlinkert/is-number"
+  },
   "json-schema-ref-resolver@3.0.1": {
     "license": "MIT",
     "homepage": "https://github.com/fastify/json-schema-ref-resolver#readme"
@@ -291,9 +335,21 @@
     "license": "BSD-3-Clause",
     "homepage": "https://github.com/fastify/light-my-request#readme"
   },
+  "lodash-es@4.18.1": {
+    "license": "MIT",
+    "homepage": "https://lodash.com/custom-builds"
+  },
   "luxon@3.7.2": {
     "license": "MIT",
     "homepage": "https://github.com/moment/luxon"
+  },
+  "merge2@1.4.1": {
+    "license": "MIT",
+    "homepage": "https://github.com/teambition/merge2"
+  },
+  "micromatch@4.0.8": {
+    "license": "MIT",
+    "homepage": "https://github.com/micromatch/micromatch"
   },
   "mimic-response@3.1.0": {
     "license": "MIT",
@@ -339,6 +395,10 @@
     "license": "ISC",
     "homepage": "alexeyraspopov/picocolors"
   },
+  "picomatch@2.3.2": {
+    "license": "MIT",
+    "homepage": "https://github.com/micromatch/picomatch"
+  },
   "pino-abstract-transport@3.0.0": {
     "license": "MIT",
     "homepage": "https://github.com/pinojs/pino-abstract-transport#readme"
@@ -367,6 +427,10 @@
     "license": "MIT",
     "homepage": "https://github.com/mafintosh/pump"
   },
+  "queue-microtask@1.2.3": {
+    "license": "MIT",
+    "homepage": "https://github.com/feross/queue-microtask"
+  },
   "quick-format-unescaped@4.0.4": {
     "license": "MIT",
     "homepage": "https://github.com/davidmarkclements/quick-format#readme"
@@ -387,6 +451,10 @@
     "license": "MIT",
     "homepage": "https://github.com/nodejs/readable-stream"
   },
+  "readdirp@4.1.2": {
+    "license": "MIT",
+    "homepage": "https://github.com/paulmillr/readdirp"
+  },
   "real-require@1.0.0": {
     "license": "MIT",
     "homepage": "https://github.com/pinojs/real-require"
@@ -406,6 +474,10 @@
   "rfdc@1.4.1": {
     "license": "MIT",
     "homepage": "https://github.com/davidmarkclements/rfdc#readme"
+  },
+  "run-parallel@1.2.0": {
+    "license": "MIT",
+    "homepage": "https://github.com/feross/run-parallel"
   },
   "safe-buffer@5.2.1": {
     "license": "MIT",
@@ -482,6 +554,10 @@
   "thread-stream@4.2.0": {
     "license": "MIT",
     "homepage": "https://github.com/mcollina/thread-stream#readme"
+  },
+  "to-regex-range@5.0.1": {
+    "license": "MIT",
+    "homepage": "https://github.com/micromatch/to-regex-range"
   },
   "toad-cache@3.7.4": {
     "license": "MIT",

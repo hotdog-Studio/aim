@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@aim/core": "workspace:*",
+    "@immich/cli": "3.3.5",
     "@immich/sdk": "^3.3.5",
     "better-sqlite3": "^12.11.1",
     "drizzle-orm": "^0.45.4",

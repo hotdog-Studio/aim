@@ -15,6 +15,7 @@
 // SHA-256s, RESTIC_VERSION and its SHA-256s, IMMICH_CLI_VERSION. scripts/ascmhl-requirements.txt holds the ASC MHL pin.
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
+import { baseId, parseLockfile } from './third-party.mjs';
 
 /** The `ascmhl==<version>` pin of scripts/ascmhl-requirements.txt (R506), or undefined when the file has none. */
 export function ascmhlVersion(text = readFileSync(new URL('ascmhl-requirements.txt', import.meta.url), 'utf8')) {
@@ -185,4 +186,54 @@ export function windowsDocsLine(deployText, label) {
   const end = to === -1 ? lines.length : to;
   const at = lines.findIndex((line, i) => i > from && i < end && line.startsWith(`| ${label} |`));
   return at === -1 ? undefined : at + 1;
+}
+
+const IMMICH_CLI = '@immich/cli';
+
+/**
+ * The Immich CLI ships inside AIM (D74): an exact-version dependency of the worker, and still installed in the image and the lane from the
+ * Dockerfile's `ARG IMMICH_CLI_VERSION=`. The Dockerfile's line is the pin that is edited first (docs/deploy.md); this lists every way the
+ * three places can disagree: the worker's package.json (an exact version, no range), the Dockerfile's ARG, and the release the lockfile
+ * resolves for the worker. Empty when they all name one release.
+ */
+export function immichPinProblems({ dockerfile, workerPackage, lockText }) {
+  const problems = [];
+  const arg = dockerfilePin(dockerfile, 'IMMICH_CLI_VERSION');
+  const dep = workerPackage.dependencies?.[IMMICH_CLI];
+  if (arg === undefined) problems.push('the Dockerfile has no ARG IMMICH_CLI_VERSION=<version> line');
+  if (dep === undefined) {
+    problems.push(`apps/worker/package.json has no ${IMMICH_CLI} dependency`);
+  } else if (!/^\d+\.\d+\.\d+$/.test(dep)) {
+    problems.push(`apps/worker/package.json must pin ${IMMICH_CLI} to an exact version (3.3.5, not a range), not "${dep}"`);
+  } else if (arg !== undefined && dep !== arg) {
+    problems.push(`apps/worker/package.json pins ${IMMICH_CLI} ${dep} but the Dockerfile has ARG IMMICH_CLI_VERSION=${arg}: bump both together`);
+  }
+  if (dep !== undefined) {
+    const lock = parseLockfile(lockText);
+    const locked = lock.importers?.['apps/worker']?.dependencies?.[IMMICH_CLI]?.version;
+    if (locked !== dep) problems.push(`the lockfile resolves ${IMMICH_CLI} ${locked ?? '(nothing)'} for the worker, not ${dep}: run corepack pnpm install`);
+    if (lock.packages?.[`${IMMICH_CLI}@${dep}`] === undefined) problems.push(`the lockfile has no package entry for ${IMMICH_CLI}@${dep}`);
+  }
+  return problems;
+}
+
+/**
+ * The Immich CLI and every package it depends on, as the lockfile's `packages` keys (`name@version`), sorted: the snapshots of
+ * `@immich/cli@<release the worker resolves>` followed through their `dependencies` and `optionalDependencies`. Empty when the worker has no CLI.
+ */
+export function immichClosure(lockText) {
+  const lock = parseLockfile(lockText);
+  const version = lock.importers?.['apps/worker']?.dependencies?.[IMMICH_CLI]?.version;
+  if (version === undefined) return [];
+  const seen = new Set();
+  const queue = [`${IMMICH_CLI}@${version}`];
+  for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const snapshot = lock.snapshots?.[id] ?? {};
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      for (const [name, ref] of Object.entries(snapshot[group] ?? {})) queue.push(`${name}@${ref}`);
+    }
+  }
+  return [...seen].map((id) => baseId(id)).toSorted((x, y) => x.localeCompare(y, 'en'));
 }

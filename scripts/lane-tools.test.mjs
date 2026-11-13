@@ -9,9 +9,10 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
-import { ascmhlVersion, dockerfilePin, probesFor, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, probesFor, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -61,6 +62,49 @@ describe('the lane tools', () => {
     assert.ok(steps.includes('npm install -g "@immich/cli@$IMMICH_CLI_VERSION"'));
     assert.ok(steps.includes('immich --version | grep -qx "$IMMICH_CLI_VERSION"'));
     assert.ok(steps.includes(`Version: ${PINS.ascmhl}`));
+  });
+
+  describe('the Immich CLI that ships with AIM: one pin (D74)', () => {
+    const workerPackage = JSON.parse(readFileSync(join(ROOT, 'apps', 'worker', 'package.json'), 'utf8'));
+    const lockText = readFileSync(join(ROOT, 'pnpm-lock.yaml'), 'utf8');
+    const pin = dockerfilePin(dockerfile, 'IMMICH_CLI_VERSION');
+
+    it('is the same release in the Dockerfile’s ARG, the worker’s package.json (exact, no range) and the lockfile: nothing to fix', () => {
+      assert.match(pin, /^\d+\.\d+\.\d+$/);
+      assert.equal(workerPackage.dependencies['@immich/cli'], pin);
+      assert.deepEqual(immichPinProblems({ dockerfile, workerPackage, lockText }), []);
+    });
+
+    it('fails when the two differ, when the dependency is a range, and when the lockfile resolves another release', () => {
+      const other = { ...workerPackage, dependencies: { ...workerPackage.dependencies, '@immich/cli': '3.3.4' } };
+      assert.match(immichPinProblems({ dockerfile, workerPackage: other, lockText }).join('\n'), /3\.3\.4.*IMMICH_CLI_VERSION=3\.3\.5|IMMICH_CLI_VERSION=3\.3\.5.*3\.3\.4/);
+      for (const range of [`^${pin}`, `~${pin}`, '>=3', 'latest', `${pin} - 3.9.0`]) {
+        const ranged = { ...workerPackage, dependencies: { ...workerPackage.dependencies, '@immich/cli': range } };
+        assert.match(immichPinProblems({ dockerfile, workerPackage: ranged, lockText }).join('\n'), /exact/, range);
+      }
+      const bumped = dockerfile.replace(`ARG IMMICH_CLI_VERSION=${pin}`, 'ARG IMMICH_CLI_VERSION=3.4.0');
+      assert.match(immichPinProblems({ dockerfile: bumped, workerPackage, lockText }).join('\n'), /3\.4\.0/);
+      const relocked = lockText.replaceAll(`'@immich/cli@${pin}'`, `'@immich/cli@3.3.4'`);
+      assert.match(immichPinProblems({ dockerfile, workerPackage, lockText: relocked }).join('\n'), /lockfile/);
+      assert.match(immichPinProblems({ dockerfile: 'FROM x\n', workerPackage, lockText }).join('\n'), /IMMICH_CLI_VERSION/);
+      assert.match(immichPinProblems({ dockerfile, workerPackage: { dependencies: {} }, lockText }).join('\n'), /no @immich\/cli dependency/);
+    });
+
+    it('keeps the line the lane’s sed reads (ARG IMMICH_CLI_VERSION=<version>, once, at the start of a line)', () => {
+      const lines = dockerfile.split('\n').filter((line) => line.startsWith('ARG IMMICH_CLI_VERSION='));
+      assert.deepEqual(lines, [`ARG IMMICH_CLI_VERSION=${pin}`]);
+    });
+
+    it('brings in only npm registry packages: the CLI and its closure each have a registry integrity hash, no tarball URL, git or folder source', () => {
+      const closure = immichClosure(lockText);
+      assert.ok(closure.length > 1, 'the CLI has dependencies');
+      assert.ok(closure.includes(`@immich/cli@${pin}`));
+      for (const entry of closure) {
+        const { resolution } = parseYaml(lockText).packages[entry];
+        assert.match(resolution.integrity ?? '', /^sha512-[A-Za-z0-9+/]+=*$/, entry);
+        assert.deepEqual(Object.keys(resolution), ['integrity'], `${entry} names another source: ${JSON.stringify(resolution)}`);
+      }
+    });
   });
 
   it('has a probe for every command the suites need, each answering on a healthy image', () => {
