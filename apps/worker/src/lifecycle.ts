@@ -9,7 +9,8 @@ import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
-import { emptyDir, isMountpoint } from './fsutil.ts';
+import { emptyDir, mountedNow } from './fsutil.ts';
+import type { RootStat } from './fsutil.ts';
 import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
 import { dedupeRoots } from './root-compare.ts';
@@ -212,9 +213,15 @@ export interface SweepRoot {
  * The `.part` files under `root`, and whether the sweep could look: a missing root has none and counts as swept (there is nothing to
  * leave behind); one that cannot be walked is logged and is not, and neither is a root that must be a mountpoint and is not one.
  */
-async function partFilesUnder({ root, requireMountpoint }: SweepRoot, log: (line: string) => void): Promise<{ files: string[]; swept: boolean }> {
+async function partFilesUnder(
+  { root, requireMountpoint }: SweepRoot,
+  log: (line: string) => void,
+  platform: Platform,
+  statRoot?: RootStat,
+): Promise<{ files: string[]; swept: boolean }> {
   const files: string[] = [];
-  if (requireMountpoint === true && !(await isMountpoint(root).catch(() => false))) {
+  // On Windows "is a mount point" here means the drive or share is there right now: a drive that went away is not swept, whatever opendir says.
+  if (requireMountpoint === true && !(await mountedNow(root, platform, process.env, statRoot).catch(() => false))) {
     log(`Did not sweep ${root} for stale partial copies: it is not a mount point (Root must be a mountpoint is on)`);
     return { files, swept: false };
   }
@@ -258,8 +265,9 @@ export async function sweepPartRoots(
   roots: SweepRoot[],
   log: (line: string) => void,
   platform: Platform = currentPlatform(),
+  statRoot?: RootStat,
 ): Promise<{ removed: number; unswept: string[] }> {
-  const found = await Promise.all(roots.map((root) => partFilesUnder(root, log)));
+  const found = await Promise.all(roots.map((root) => partFilesUnder(root, log, platform, statRoot)));
   // A root nested in another (a videos root inside the photo root) lists its files twice, on Windows under two spellings of one path.
   const removed = await Promise.all(dedupeRoots(found.flatMap((f) => f.files), platform).map((file) => removeStale(file, log)));
   return { removed: removed.filter(Boolean).length, unswept: roots.filter((_, i) => !found[i]!.swept).map((r) => r.root) };

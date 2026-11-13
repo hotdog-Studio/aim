@@ -370,7 +370,60 @@ describe('HealthMonitor', () => {
       expect(dispatched.map((e) => e.message)).toEqual([message('D:\\Photos')]);
     });
 
-    it('on Linux D:\\Photos and d:/photos/ are two roots, each probed and alerted', async () => {
+    describe('on Windows a drive that went away is not mounted (fix round 1, Task 184)', () => {
+      const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
+      const disk = { freeBytes: () => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })) };
+
+      it.each(['ENOENT', 'UNKNOWN'])('an unplugged letter or an empty reader slot (%s) raises the alert and is not "folder not created yet"', async (code) => {
+        const m = monitorWith([cfg('E:\\Photos')], { platform: 'win32', statRoot: gone(code), ...disk });
+        await m.check();
+        expect(dispatched.map((e) => e.message)).toEqual([message('E:\\Photos')]);
+        expect(m.view().roots.nas).toEqual({ path: 'E:\\Photos', free_bytes: 0, mounted: false });
+      });
+
+      it('a share that does not answer is not mounted either', async () => {
+        const m = monitorWith([cfg('\\\\nas\\share\\photos')], { platform: 'win32', statRoot: gone('ENOENT'), ...disk });
+        await m.check();
+        expect(dispatched.map((e) => e.message)).toEqual([message('\\\\nas\\share\\photos')]);
+      });
+
+      it('a present drive raises nothing and reads as mounted', async () => {
+        const asked: string[] = [];
+        const present = (root: string) => {
+          asked.push(root);
+          return Promise.resolve({});
+        };
+        const m = monitorWith([cfg('E:\\Photos')], { platform: 'win32', statRoot: present, freeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER) });
+        await m.check();
+        expect(dispatched).toEqual([]);
+        expect(m.view().roots.nas).toMatchObject({ path: 'E:\\Photos', mounted: true });
+        expect(new Set(asked)).toEqual(new Set(['E:\\']));
+      });
+    });
+
+    describe('the low-disk alert reads one Windows root spelled two ways as one (fix round 1, Task 184)', () => {
+      const low = { freeBytes: () => Promise.resolve(1), onMounted: never };
+
+      it('on Windows a respelled root does not alert again within the hour', async () => {
+        const m = monitorWith([nas('D:\\Photos')], { platform: 'win32', ...low });
+        await m.check();
+        settings = AppSettingsSchema.parse({ exporters: [nas('d:/photos/')] });
+        clock = T0 + MINUTE;
+        await m.check();
+        expect(dispatched.map((e) => e.message)).toEqual(['Only 1 B free on D:\\Photos']);
+      });
+
+      it('on Linux a root that differs in case is another root and alerts again', async () => {
+        const m = monitorWith([nas('/Photos')], { platform: 'linux', ...low });
+        await m.check();
+        settings = AppSettingsSchema.parse({ exporters: [nas('/photos')] });
+        clock = T0 + MINUTE;
+        await m.check();
+        expect(dispatched.map((e) => e.message)).toEqual(['Only 1 B free on /Photos', 'Only 1 B free on /photos']);
+      });
+    });
+
+    it('on Linux /Photos and /photos are two roots, each probed and alerted', async () => {
       const m = monitorWith([cfg('/Photos', { videos_root: '/photos' })], {
         platform: 'linux',
         isMountpoint: never,

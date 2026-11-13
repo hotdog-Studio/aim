@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises';
 import type { PlatformPath } from 'node:path';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
-import { pathFor } from '../root-compare.ts';
+import { pathFor, rootKey } from '../root-compare.ts';
 
 /**
  * Destinations that a folder or rclone export in this process is writing or has produced (R38), by registry key, with their holder:
@@ -51,28 +51,34 @@ export function claimKey(p: string, platform: Platform = currentPlatform()): str
  * a claim is taken on the worker's event loop, and a hung network mount must not stop it.
  */
 export class ClaimKeys {
+  /** Resolved folder by `rootKey` of its absolute path, so the lookup ignores case where the platform does (Windows). */
   private readonly resolved = new Map<string, string>();
   private readonly path: PlatformPath;
+  private readonly platform: Platform;
+  private readonly realpathOf: (p: string) => Promise<string>;
 
-  constructor(platform: Platform = currentPlatform()) {
+  /** `realpathOf` is the disk's `realpath`; a test passes its own. */
+  constructor(platform: Platform = currentPlatform(), realpathOf: (p: string) => Promise<string> = realpath) {
+    this.platform = platform;
     this.path = pathFor(platform);
+    this.realpathOf = realpathOf;
   }
 
   /** Resolves `dir` (and so everything under it) once. A folder that cannot be resolved at all is keyed as written. */
   async resolve(dir: string): Promise<void> {
     const { path } = this;
     const absolute = path.resolve(dir);
-    if (this.resolved.has(absolute)) return;
+    if (this.resolved.has(rootKey(absolute, this.platform))) return;
     const rest: string[] = [];
     for (let at = absolute; ; at = path.dirname(at)) {
       try {
-        this.resolved.set(absolute, path.join(await realpath(at), ...rest)); // NOSONAR S9382 one folder up at a time, until one exists
+        this.resolved.set(rootKey(absolute, this.platform), path.join(await this.realpathOf(at), ...rest)); // NOSONAR S9382 one folder up at a time, until one exists
         return;
       } catch {
         // Not there yet (or not readable): look one folder up, and keep this name as written.
       }
       if (path.dirname(at) === at) {
-        this.resolved.set(absolute, absolute);
+        this.resolved.set(rootKey(absolute, this.platform), absolute);
         return;
       }
       rest.unshift(path.basename(at));
@@ -84,7 +90,7 @@ export class ClaimKeys {
     const { path } = this;
     const absolute = path.resolve(p);
     for (let at = absolute; ; at = path.dirname(at)) {
-      const real = this.resolved.get(at);
+      const real = this.resolved.get(rootKey(at, this.platform));
       if (real !== undefined) return foldCase(path.join(real, path.relative(at, absolute)));
       if (path.dirname(at) === at) return foldCase(absolute);
     }

@@ -32,4 +32,36 @@ describe('ClaimKeys on Windows', () => {
     expect(keys.keyOf('Q:\\photos\\2026\\A.jpg')).toBe(keys.keyOf('q:/PHOTOS/2026/a.JPG'));
     expect(keys.keyOf('q:/Photos/a.jpg')).toBe('q:\\photos\\a.jpg');
   });
+
+  // Fix round 1: a root that is a link (a junction) resolves to its target, and that holds for a file typed in another case.
+  describe('through a link', () => {
+    const enoent = (): Promise<string> => Promise.reject(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }));
+    /** `q:\Link` is a junction to `Q:\Target`; the real realpath of Windows answers for the folder in any case. */
+    const realpath = (p: string): Promise<string> => (p.toLowerCase() === 'q:\\link' ? Promise.resolve('Q:\\Target') : enoent());
+
+    it('on Windows a file under the link in another case or with / has the target-based key', async () => {
+      const keys = new ClaimKeys('win32', realpath);
+      await keys.resolve('q:/Link');
+      expect(keys.keyOf('Q:\\LINK\\2026\\A.jpg')).toBe('q:\\target\\2026\\a.jpg');
+      expect(keys.keyOf('q:/link/2026/a.jpg')).toBe(keys.keyOf('Q:\\Target\\2026\\A.JPG'));
+    });
+
+    it('resolving the same root in two cases asks the disk once', async () => {
+      const asked: string[] = [];
+      const keys = new ClaimKeys('win32', (p) => {
+        asked.push(p);
+        return realpath(p);
+      });
+      await keys.resolve('q:/Link');
+      await keys.resolve('Q:\\LINK');
+      expect(asked.filter((p) => p.toLowerCase() === 'q:\\link')).toHaveLength(1);
+    });
+
+    it('on Linux the lookup stays exact: /Link is not /link', async () => {
+      const keys = new ClaimKeys('linux', (p) => (p === '/Link' ? Promise.resolve('/target') : enoent()));
+      await keys.resolve('/Link');
+      expect(keys.keyOf('/Link/a.jpg')).toBe('/target/a.jpg');
+      expect(keys.keyOf('/link/a.jpg')).toBe('/link/a.jpg');
+    });
+  });
 });

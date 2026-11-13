@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -204,6 +204,50 @@ describe('sweepPartRoots (C1-06): which roots it could not sweep', () => {
     } finally {
       await rm(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe('sweepPartRoots on Windows (fix round 1, Task 184)', () => {
+  const PART = '.clip.mp4.0123456789ab.part';
+  const gone = (code: string) => (): Promise<unknown> => Promise.reject(Object.assign(new Error(`${code}: gone`), { code }));
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(['ENOENT', 'UNKNOWN'])('does not count a require_mountpoint root on a drive that went away (%s) as swept: the dirty marker stays', async (code) => {
+    const lines: string[] = [];
+    const out = await sweepPartRoots([{ root: 'E:\\Photos', requireMountpoint: true }], (line) => lines.push(line), 'win32', gone(code));
+    expect(out).toEqual({ removed: 0, unswept: ['E:\\Photos'] });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('not a mount point');
+  });
+
+  it('does not count a root on an unreachable share as swept', async () => {
+    const out = await sweepPartRoots([{ root: '\\\\nas\\share\\photos', requireMountpoint: true }], () => {}, 'win32', gone('ENOENT'));
+    expect(out.unswept).toEqual(['\\\\nas\\share\\photos']);
+  });
+
+  it('walks a root on a drive that answers; a folder missing on it counts as swept', async () => {
+    vi.spyOn(fs.promises, 'opendir').mockRejectedValue(Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' }));
+    const out = await sweepPartRoots([{ root: 'E:\\no-such-folder-184', requireMountpoint: true }], () => {}, 'win32', () => Promise.resolve({}));
+    expect(out).toEqual({ removed: 0, unswept: [] });
+  });
+
+  it('removes a stale file once when nested roots list it under two spellings; on Linux the two are two files', async () => {
+    const entry = (parentPath: string) => ({ isFile: () => true, name: PART, parentPath });
+    const listed: Record<string, ReturnType<typeof entry>[]> = { 'D:\\Photos': [entry('D:\\Photos')], 'd:/photos': [entry('d:\\photos')] };
+    vi.spyOn(fs.promises, 'opendir').mockImplementation(((root: string) =>
+      Promise.resolve((async function* () {
+        yield* listed[root] ?? [];
+      })())) as unknown as typeof fs.promises.opendir);
+    const rm = vi.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    const roots = [{ root: 'D:\\Photos' }, { root: 'd:/photos' }];
+    expect((await sweepPartRoots(roots, () => {}, 'win32')).removed).toBe(1);
+    expect(rm).toHaveBeenCalledTimes(1);
+    rm.mockClear();
+    expect((await sweepPartRoots(roots, () => {}, 'linux')).removed).toBe(2);
+    expect(rm).toHaveBeenCalledTimes(2);
   });
 });
 

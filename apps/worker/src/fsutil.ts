@@ -9,35 +9,78 @@ export async function freeBytes(p: string): Promise<number> {
   return s.bsize * s.bavail;
 }
 
-/** `\\host\share`, then the end or a separator: a host and a share name. */
-const UNC_SHARE = /^\\\\[^\\]+\\[^\\]+(?:\\|$)/;
+/** `\\host\share`, then the end or a separator: a host and a share name (captured: the share root without its last separator). */
+const UNC_SHARE = /^(\\\\[^\\]+\\[^\\]+)(?:\\|$)/;
 const DRIVE_PATH = /^([A-Za-z]):\\/;
 const SYSTEM_DRIVE = /^([A-Za-z]):/;
 
 /**
- * Design 5.3 on Windows: a path is "mounted" when it is on a UNC share, or on a drive other than the system drive (`SystemDrive`,
- * `C:` when unset; compared without case). A relative, drive-relative (`E:photos`) or drive-less (`\photos`) path is not. The disk
- * is not asked: whether the drive exists is the export's own error to give.
+ * Design 5.3 on Windows: the drive root (`E:\`) or share root (`\\host\share\`) of a path that is "mounted" in the sense of
+ * `require_mountpoint`: on a UNC share, or on a drive other than the system drive (`SystemDrive`, `C:` when unset; compared without
+ * case). Undefined for the system drive and for a relative, drive-relative (`E:photos`) or drive-less (`\photos`) path. Pure string
+ * work: the disk is not asked.
  */
-function onWindowsMount(p: string, env: NodeJS.ProcessEnv): boolean {
+export function driveRootOf(p: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   let plain = path.win32.normalize(p);
   if (plain.startsWith('\\\\?\\') || plain.startsWith('\\\\.\\')) {
     // `\\?\UNC\host\share` is a share, `\\?\E:\x` a drive path.
     plain = plain.slice(4);
     if (/^UNC\\/i.test(plain)) plain = `\\\\${plain.slice(4)}`;
   }
-  if (UNC_SHARE.test(plain)) return true;
+  const share = UNC_SHARE.exec(plain)?.[1];
+  if (share !== undefined) return `${share}\\`;
   const drive = DRIVE_PATH.exec(plain)?.[1];
   const system = SYSTEM_DRIVE.exec(env.SystemDrive ?? '')?.[1] ?? 'C';
-  return drive !== undefined && drive.toLowerCase() !== system.toLowerCase();
+  return drive !== undefined && drive.toLowerCase() !== system.toLowerCase() ? `${drive}:\\` : undefined;
+}
+
+/** What `mountedNow` asks of a drive or share root: any answer is "there", a refusal or no answer is "not". */
+export type RootStat = (root: string) => Promise<unknown>;
+
+/**
+ * How long a drive or share root has to answer before it counts as not there. A stat of a network share that is down can hang for a
+ * minute or more; the health check runs every 60 s, so 5 s keeps one stuck share from stalling it while a slow, healthy share still passes.
+ */
+export const ROOT_STAT_TIMEOUT_MS = 5000;
+
+/** `root` answered `stat` within `timeoutMs`. A rejection (ENOENT for a letter that went away, UNKNOWN for an empty reader slot) is no. */
+async function rootAnswers(root: string, stat: RootStat, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const silent = new Promise<boolean>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs, false);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([stat(root).then(() => true, () => false), silent]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Whether the filesystem holding `p` is there right now, which the health check and the start-up `.part` sweep ask. Linux and macOS:
+ * the same device test as `isMountpoint`. Windows: `driveRootOf(p)` exists and its root answers `statRoot` (default `fs.stat`) within
+ * `timeoutMs`, so an unplugged drive, an empty reader slot and a share that is down are all "not mounted". `isMountpoint` stays the
+ * pure test the Folder exporter's `require_mountpoint` asks at export time.
+ */
+export async function mountedNow(
+  p: string,
+  platform: Platform = currentPlatform(),
+  env: NodeJS.ProcessEnv = process.env,
+  statRoot: RootStat = (root) => fs.promises.stat(root),
+  timeoutMs: number = ROOT_STAT_TIMEOUT_MS,
+): Promise<boolean> {
+  if (platform !== 'win32') return isMountpoint(p, platform, env);
+  const root = driveRootOf(p, env);
+  return root !== undefined && (await rootAnswers(root, statRoot, timeoutMs));
 }
 
 /**
  * True when `p` sits on a different device than its parent, or is a filesystem root (Linux and macOS). On Windows (`platform`) the
- * drive rule of `onWindowsMount`, with no disk access; `env` names the system drive.
+ * drive rule of `driveRootOf`, with no disk access; `env` names the system drive.
  */
 export async function isMountpoint(p: string, platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  if (platform === 'win32') return onWindowsMount(p, env);
+  if (platform === 'win32') return driveRootOf(p, env) !== undefined;
   const full = path.resolve(p);
   const parent = path.dirname(full);
   if (parent === full) return true;
@@ -49,15 +92,17 @@ export async function isMountpoint(p: string, platform: Platform = currentPlatfo
  * True when `p` sits on a mounted filesystem other than the root one (R114): the nearest
  * mountpoint at or above `p` is not the filesystem root (`/`, `C:\`). So `/import/photos` on a
  * mounted `/import` is true, and a folder on the container's own disk is false. A path that cannot
- * be read is false. `probe` is `isMountpoint`; tests pass their own. On Windows the probe already judges the whole path by its
- * drive, so its answer for `p` itself is the answer (a drive root `E:\` is a mounted disk, not "the filesystem root").
+ * be read is false. `probe` is `mountedNow`; tests pass their own. On Windows the probe already judges the whole path by its
+ * drive, so its answer for `p` itself is the answer (a drive root `E:\` is a mounted disk, not "the filesystem root"); the default
+ * probe also asks the drive root (`statRoot`), so a drive that went away is not mounted.
  */
 export async function onMountedFilesystem(
   p: string,
   probe?: (dir: string) => Promise<boolean>,
   platform: Platform = currentPlatform(),
+  statRoot?: RootStat,
 ): Promise<boolean> {
-  const asks = probe ?? ((dir: string) => isMountpoint(dir, platform));
+  const asks = probe ?? ((dir: string) => mountedNow(dir, platform, process.env, statRoot));
   try {
     return platform === 'win32' ? await asks(path.win32.resolve(p)) : await mountedFrom(path.resolve(p), asks);
   } catch {

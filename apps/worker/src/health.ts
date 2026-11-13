@@ -8,7 +8,8 @@ import type { ExporterType, TestResult } from '@aim/core/plugins';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { invalidSettings, messageOf } from './errors.ts';
 import type { FolderConfig } from './exporters/folder.ts';
-import { freeBytes, isMountpoint, onMountedFilesystem } from './fsutil.ts';
+import { freeBytes, mountedNow, onMountedFilesystem } from './fsutil.ts';
+import type { RootStat } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { dedupeRoots, rootKey, sameRoot } from './root-compare.ts';
@@ -26,11 +27,16 @@ export interface HealthMonitorDeps {
   now?: () => Date;
   /** The worker's operating system: how roots are compared and what a mountpoint is. This machine's when omitted. */
   platform?: Platform;
+  /** What the default probes ask of a Windows drive or share root (`fs.stat` by default; it is bounded by `ROOT_STAT_TIMEOUT_MS`). A test passes its own. */
+  statRoot?: RootStat;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
   freeBytes?: (root: string) => Promise<number>;
   /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem` (R114). */
   onMounted?: (p: string) => Promise<boolean>;
-  /** Whether a path is itself a mountpoint, as the Folder exporter's `require_mountpoint` asks. Default: `isMountpoint` (D22). */
+  /**
+   * Whether a path's filesystem is there right now, for the "Destination not mounted" alert of a `require_mountpoint` root. Default: `mountedNow` (D22):
+   * the device test on Linux and macOS, and on Windows the drive or share root has to answer a stat.
+   */
   isMountpoint?: (p: string) => Promise<boolean>;
   /** Run by the first check at least a day after the last run (or after `start()`); never rejects the check. The job log prune (GC8). */
   daily?: () => void | Promise<void>;
@@ -156,8 +162,8 @@ export class HealthMonitor {
     this.now = deps.now ?? (() => new Date());
     this.freeBytes = deps.freeBytes ?? freeBytes;
     this.platform = deps.platform ?? currentPlatform();
-    this.onMounted = deps.onMounted ?? ((p) => onMountedFilesystem(p, undefined, this.platform));
-    this.isMountpoint = deps.isMountpoint ?? ((p) => isMountpoint(p, this.platform));
+    this.onMounted = deps.onMounted ?? ((p) => onMountedFilesystem(p, undefined, this.platform, deps.statRoot));
+    this.isMountpoint = deps.isMountpoint ?? ((p) => mountedNow(p, this.platform, process.env, deps.statRoot));
     this.shown = comparable(this.view());
   }
 
