@@ -86,7 +86,7 @@ describe('the accessibility commands', () => {
    * back by itself within a moment), until the returned function releases them: the page then has no title for exactly as long
    * as the test says, whatever the host's speed.
    */
-  function holdTitlesOff(win: Window): () => void {
+  function holdTitlesOff(win: Cypress.AUTWindow): () => void {
     const saved = [...win.document.head.querySelectorAll('title')];
     const dropTitles = (): void => {
       for (const title of win.document.head.querySelectorAll('title')) title.remove();
