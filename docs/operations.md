@@ -1086,13 +1086,14 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 | `Ignored` | Marked Ignored on Cards |
 | `Waiting` | Ready but not importing: auto-import is off (`Auto-import is off`), it is new and **Ask on new card** is on, or no destination is enabled (`No exporters enabled`) |
 | `Importing` | Running a job, with its progress |
-| `Safe to remove` | Done, and unmounted or a camera; `Imported` for a drop folder or an upload, which are not removed |
+| `Safe to remove` | Done, and unmounted or a camera; `Imported` for a drop folder or an upload, which are not removed, and for a finished card of a source that ejects (the Windows Card reader) until it is ejected |
+| `Ejected — safe to remove` | Windows has ejected the card ([Unmount and eject on Windows](#unmount-and-eject-on-windows)); the row has no buttons and stays until the card is put back in or 24 hours have passed |
 | the error, in red | Its source could not open it (`Camera busy or locked`, an unsupported filesystem) |
 
-- A note under the name says more when there is more (`Unmounted`, `Settling…`). After a job the row says `N new files`: how many files that
+- A note under the name says more when there is more (`Unmounted`, `Settling…`, or the reason Windows would not eject a card). After a job the row says `N new files`: how many files that
   job's scan found to import.
 - The buttons: **Import ▾** (see below), **Set rules first** (a link to Cards, on every card that waits, such as a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
-  idle), **Ignore**, and **Cancel** while it imports.
+  idle, or for the Windows Card reader a card that is not ejected yet), **Ignore**, and **Cancel** while it imports. An ejected card has none of them.
 
 ### Importing by hand, and Cancel
 
@@ -1323,8 +1324,10 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 ### Polling
 
 - Devices are polled every `general.poll_interval_s` seconds (1 to 30, default 3).
-- The sources are the instances in the settings' `sources` list: by default one `block` (Card
-  reader) and one `ptp` (Camera), both on. A settings change is applied from the next poll; an
+- The sources are the instances in the settings' `sources` list. A new install on Linux gets one
+  `block` (Card reader) and one `ptp` (Camera), both on; on Windows one `volumes` (Card reader,
+  [below](#card-readers-on-windows)), on; on macOS none. Only a new install is seeded by platform: the sources an existing install stored are never
+  changed. A settings change is applied from the next poll; an
   instance whose type and settings did not change keeps its source, so a card on it is not pulled.
   `AIM_FAKE_DEVICES` and `AIM_PTP` replace the list, as they always did. `AIM_DROP_DIR` adds a drop
   folder beside it.
@@ -1343,8 +1346,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   A source switched off or removed while a job reads its card fails that job with
   `Device removed`, as a pulled card does. A stored drop folder whose `dir` overlaps a folder
   exporter's root is refused at save, at its folder field.
-- A poll asks the card readers (`lsblk`) and then the cameras (`gphoto2`), and handles what it
-  found only once both have answered.
+- On Linux a poll asks the card readers (`lsblk`) and then the cameras (`gphoto2`), and handles what it
+  found only once both have answered. (Windows has its own card reader, [below](#card-readers-on-windows); its poll asks Windows about drive letters.)
 - Card readers are therefore held up by the camera calls a poll makes: `gphoto2 --auto-detect` on
   every poll, and `--summary` for a newly seen camera. Each may take up to 30 seconds.
 - A camera that does not answer `--summary` is asked again 30 seconds after its last try ended,
@@ -1367,7 +1370,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 
 ### Card commands
 
-- Every system command for cards has a time limit: `lsblk` 5 s, `blkid` 10 s, `blockdev` 10 s,
+- Every system command for cards on Linux has a time limit: `lsblk` 5 s, `blkid` 10 s, `blockdev` 10 s,
   `mount` 30 s, `umount` 30 s. A command that runs out of time fails only that step.
 - When `lsblk` does not report a card's filesystem type or UUID, AIM falls back to `blkid -p`, which probes the device
   itself. The plain `blkid` keeps a cache and can return the previous card's identity for a device name reused
@@ -1430,14 +1433,114 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   usual. If the drop folder is gone when the After import step runs, the step takes nothing: the files stay, the job log says so
   with one line, and the job is not failed.
 - Once a card's unmount starts, AIM reads nothing more from it. The card shows "Safe to remove" only
-  after the unmount has finished.
+  after the unmount has finished. A Windows card reader's card reads "Ejected — safe to remove" only after Windows has ejected the
+  volume ([below](#unmount-and-eject-on-windows)).
 - A camera has nothing to unmount. It shows "Safe to remove", and sends `card.removable`, after every
   job that did not fail, whatever Unmount when done says.
+
+### Card readers on Windows
+
+On Windows the source type `volumes`, shown as **Card reader**, takes the place of `block` and `ptp`, which are registered on Linux only. It
+mounts nothing: Windows has already put the card under a drive letter, and AIM reads it in place, as it reads a drop folder. The type has no
+settings of its own. AIM writes nothing to a card. Windows itself may write to a card it mounts (a `System Volume Information` folder, for
+instance), which AIM cannot prevent; the card's write-protect switch is the only guarantee in hardware.
+
+- **Which install gets it.** A new Windows install has one Card reader, on (a new Linux install keeps `block` and `ptp`, macOS gets none). An install that
+  already stores its sources keeps them. The first run of 1.18.0 on Windows stored a `block` and a `ptp`; Windows has neither type, so after the
+  upgrade each raises one alert, `Source "Card reader" (block): unknown source type "block"` and the same for `ptp`. Remove both under
+  Settings, Sources, and add a Card reader.
+- **What counts as a card.** A drive that has media in it and is a removable drive, or sits on a USB, SD or MMC bus (a USB hard disk counts, and so does a
+  reader slot that Windows reports as a fixed disk on one of those buses). Never a network, RAM or optical drive, a drive whose type AIM could not read,
+  or an empty reader slot: Windows keeps a slot's drive letter while it is empty, and AIM notices the card at the first poll after it goes in. A reader
+  that reports itself as a fixed disk on another bus (some laptops' internal SD readers) is not a card either.
+- **A disk AIM uses is never a card.** The Windows system drive is not offered, nor is any drive that holds the config folder, an allowed root
+  (`AIM_ALLOWED_ROOTS`, else the import folder), the drop folder (`AIM_DROP_DIR`), or a path on that drive in the settings of an enabled destination or
+  an enabled source (a Folder destination's root, a drop source's folder). A disk with your library on it is therefore never read as a card, and AIM
+  never imports a library from itself. The poll reads these settings every time: adding such a root on the drive of a card that is listed drops the card
+  at the next poll, as if it had been pulled, and a job running on it fails with `Device removed`. The log says once for each card, `volumes: E:\ is not
+  offered as a card: it holds <what>`. The comparison is by the drive letter as it is typed (`E:\…` or `E:/…`, any case): a UNC root, a relative path or a
+  `\\?\` spelling is not compared, and a drive that is a `subst` of a folder, a junction or a folder mount point is not followed.
+- **The poll.** Each poll asks Windows for the root of every drive letter, `A:` to `Z:`, all at once and each within 5 seconds. A letter with no volume,
+  or an empty slot, fails the question and is no card. A volume answers with its serial number; only when a letter's serial differs from the last poll's
+  does AIM ask Windows for the details (drive type, bus, file system, label, size), so a quiet poll costs 26 file-system questions and no helper traffic.
+  A letter that does not answer in time (a network drive that is down) is not asked again until its first question has returned. For that poll a card
+  already identified there stays listed and nothing new is admitted: a drive that is slow is not a card that is gone. The log says once, `volumes: E:\ did
+  not answer a stat in time`.
+- **The device helper.** The details come from a second, job-less instance of `aim-helper.exe` ([architecture.md](architecture.md#the-device-helper)). It
+  identifies a card; it does not keep one. A new or changed card waits, unlisted, until the helper has answered for it (5 seconds at most, and a try
+  that failed is made again at the next poll, with one log line). A card AIM has already identified stays listed while the helper is down or
+  restarting, as long as its drive still answers with the same serial, so a helper restart does not fail a running import. With no helper nothing new is
+  listed: AIM does not guess a card from the file system alone. If the helper cannot be started, the worker raises one alert, `The Windows helper for
+  card readers could not be started (<reason>): card readers are not listed`; if `aim-helper.exe` is missing, the alert is the job helper's
+  ([deploy.md](deploy.md#the-windows-helper)). A device helper that dies is started again once. A second death less than a minute after that restart
+  leaves it down until AIM is restarted, with the alert `The Windows helper stopped again within a minute and was not restarted: what it provides is not
+  available.`; each restart raises `The Windows helper stopped and was restarted.` The device helper's death does not end AIM (only the job helper's
+  does).
+- **What a card is called.** Its id is the volume serial written as Linux writes it: `XXXX-XXXX` for a FAT or exFAT volume, the 16 hex digits of the 64-bit
+  serial for NTFS (read without administrator rights, as far as measured: on fixed NTFS disks; a card whose 64-bit serial cannot be read uses the 32-bit
+  one). The same FAT, exFAT or NTFS card therefore has the same id and the same history on a Linux AIM and a Windows one, except an NTFS card whose
+  64-bit serial could not be read, which imports again on the other system. A volume with no serial is identified by its label and size, as on Linux, but
+  the two systems measure the size differently, so that card imports again on the other system; two cards with one id are held, the second saying
+  `Another connected card has the same ID`. The row shows the volume label, a model that is the bus (`USB drive`, `SD card`, `MMC card`, or `Removable
+  drive`), the file system and the size. Only camera folders applies as on Linux: a card without any reads `No camera folders`, and Import ▾ imports it whole.
+- **When a card is left out.** A volume whose answer AIM cannot read, or whose serial does not end in the number Windows gives for the drive root (the
+  low 32 bits of the serial are that number on the fixed NTFS disks it was measured on; a removable FAT, exFAT or NTFS card is one of the owner's checks,
+  [testing.md](testing.md#checks-only-the-owner-can-make)), is not offered. The log says so once, `volumes: E:\ was not understood (…)` or `the serial of
+  E:\ does not match its stat; it is not offered as a card until the next change`, and the letter is asked again when its serial changes.
+
+### Unmount and eject on Windows
+
+**Unmount** on a Card reader's card closes AIM's session, so that AIM reads nothing more from the card, and then asks Windows, through the device
+helper, to eject that one volume. It never asks for the device behind it, so the other cards of a multi-slot reader stay. Before it opens the volume
+to eject it, the helper refuses the system drive, a network, RAM, optical or unknown drive, and a fixed disk that is not on a USB, SD or MMC bus or
+whose bus it cannot read (to read a fixed disk's bus it opens the volume for a question only, with no access to its data). Otherwise it opens the
+volume for the eject, locks it (retrying for 2 seconds), and only if the lock worked it dismounts it, allows its removal and ejects the media; no data
+is read or written through that handle. It then waits up to 3 seconds
+for the drive to have no media or no letter. Those two are the outcomes that count as ejected: the letter is gone (a USB stick) or it is still there with
+nothing in it (a reader slot). Just before the request AIM asks the slot once more, within 2 seconds, and sends nothing unless it still holds the card
+the row shows; the whole eject has one budget of 11 seconds, and the device manager gives up on a source that has not answered in 15.
+
+- **Ejected.** The row reads `Ejected — safe to remove` and loses its buttons: it starts no job, an Import or a Retry of one of its jobs answers 409 `This
+  card was ejected` (a Retry says `Card not connected`), and Unmount answers `This card was ejected`. The row stays although the volume has left the poll,
+  and a poll that lists nothing, or fails, keeps it. It goes when a poll lists any volume at its drive letter (the same card or another put in: a new
+  plug, a new row), or the same card id under another letter, or 24 hours after the eject. It is kept in memory only, so a restart of AIM forgets it, and
+  a source that is switched off meanwhile leaves it until the 24 hours pass. While it stays, Delete card on the Cards page answers `Unplug it first`.
+- **Refused.** The card keeps its state, the row shows the reason, nothing is marked safe, and the command still answers 204 (a refusal is not an error);
+  press Unmount again once it is dealt with. The reasons, as the row reads them:
+
+  | The row says | Why |
+  | --- | --- |
+  | `Windows could not eject this card: another program is using it` | The volume could not be locked within 2 seconds: a program has a file open on it (a File Explorer window sitting in the card, for one). Also what an eject that threw, or that did not answer in 15 seconds, reads |
+  | `Windows did not let AIM eject this card. Eject it in Windows before removing it.` | Windows refused to open the volume for the eject, which the account AIM runs as may not be allowed ([testing.md](testing.md#checks-only-the-owner-can-make)) |
+  | `AIM does not eject this drive. Eject it in Windows before removing it.` | The helper's refusal list above: a drive that is not a card, or a fixed disk on a bus AIM does not trust |
+  | `Windows could not eject this card. Eject it in Windows before removing it.` | The dismount or the eject call failed, or the eject was accepted and the volume still had media after 3 seconds |
+  | `Windows did not answer the eject. Eject it in Windows before removing it.` | The helper took too long, died, or could not be asked, the slot did not answer AIM's own question within 2 seconds, or too little of the 11 seconds was left to ask the helper (nothing is sent then) |
+  | `Windows still shows this drive. Eject it in Windows before removing it.` | The helper said the drive is gone but AIM's own question still finds it |
+  | `The card in this slot has changed. Check it, then press Unmount again.` | The slot holds another card, or the same one listed again, since the row was made; nothing is sent |
+  | `The Windows helper is not running, so AIM cannot eject this card now. Eject it in Windows before removing it.` | The device helper is down, restarting, or lacks the eject command |
+  | `AIM no longer lists this card. Eject it in Windows before removing it.` | The card's id matches no volume, or two |
+
+  AIM never says `Unmounted` or `safe to remove` for a Card reader's card it did not eject: Windows keeps the volume mounted until Windows ejects it, so
+  when AIM cannot confirm an eject it says so and leaves the card as it was. The text the user then follows is Windows' own: File Explorer's Eject, or
+  the tray's Safely Remove Hardware.
+- **Under way.** While an eject runs the card is busy: a second Unmount, an Import and a Retry of its jobs answer 409 `Unmount in progress`, no
+  session is opened on it, a poll cannot drop it, and only the first Unmount decides the row. A listing that was begun before the eject answered is
+  ignored, so a card AIM has just ejected does not come back as a new plug. An Unmount of a card still being checked answers 409 `Card is still being
+  detected`.
+- **Unmount when done** is off by default on a new Windows install, so nothing ejects by itself and a finished card reads `Imported`, not `Safe to
+  remove`, until Unmount ejects it. An install that exists keeps its value; `AIM_UNMOUNT_WHEN_DONE` seeds a new one and wins over the platform's default.
+  With it on, a job that did not fail (success, partial or cancelled) closes the session and ejects the card the same way: ejected, the row reads `Ejected
+  — safe to remove` and `card.removable` is sent; refused, the card stays `Imported` with the reason added to the job's message, and no notification says
+  it is safe.
 
 ### The Cards page
 
 - Cards lists every card AIM has seen, with its counts, whether or not it is plugged in. A card's file count is the number of
-  distinct files AIM has recorded for it, including files that only some of the enabled destinations have received so far. Each row has a nickname (the
+  distinct files AIM has recorded for it, including files that only some of the enabled destinations have received so far. A file counts once by its
+  path, size and checksum, so a file that AIM recognised by its content after a clock change ([below](#a-cards-history-across-clock-and-time-zone-changes)),
+  which the index holds under two times, is one file; a record with no checksum is told apart by its time. Forget history and Delete card report the
+  same number. On a database made before 1.18.1 a card whose index holds two records of one path, size and checksum now shows one file less for each;
+  nothing is deleted or imported differently. Each row has a nickname (the
   card's name in the Jobs list and the rest of the app while the card exists), its rules (the per-card overrides of the
   settings), an Ignored box (AIM then leaves the card alone) and two red buttons, Forget history and
   Delete card. Each takes an inline confirmation; none opens a dialog.
@@ -1455,7 +1558,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
   one of them answers "Card not connected" until the card is plugged in again. The confirmation says so.
 - Delete card is refused with a message, and nothing is changed, while an import of the card is queued or running
   ("Import in progress"), while the card is plugged in or listed by its source in any state, `done` and `error`
-  included ("Unplug it first"), and for a drop folder while its folder is there ("Remove or disable its folder first").
+  included ("Unplug it first"; an ejected card still counts as listed until its row goes), and for a drop folder while its folder is there ("Remove or disable its folder first").
   Pull the card, remove the folder or turn its drop source off, wait a poll and delete it then. An upload card is present
   only while its upload runs, so it can be deleted between uploads.
 - A card that is plugged in again after the delete starts fresh: a new row with no nickname, no rules and an empty
@@ -1488,7 +1591,8 @@ so the next plug matches by time as usual and reads nothing.
   `N files recognised by content after a clock or time-zone change`, and nothing is copied again. A recognised file is remembered under its new
   time, so later plugs match it by time and read nothing. A file that was read and did not match is imported, and is then known by its
   own time too; if that import did not finish, the checksum AIM computed stays in memory (for that path, size and time) until the worker
-  restarts, so another job in the same run does not read it again, and the first job after a restart does.
+  restarts, so another job in the same run does not read it again, and the first job after a restart does. The cache keeps at most 50,000
+  checksums, the oldest going first.
 - The rule only decides that a file is already imported. It never moves, deletes or changes anything on the card. On a drop folder with
   **After import** set to move or delete, such a file leaves the folder only under the same condition as any other already-imported file:
   its bytes are found at every destination that keeps them.

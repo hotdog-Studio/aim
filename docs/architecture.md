@@ -66,7 +66,7 @@ The wiring order is the way to read it:
 | --- | --- | --- |
 | Settings | `settings-store.ts` | Loads the one settings document (first run: seeded from `AIM_*` variables), repairs what it can, and tells listeners when `reload()` changes it |
 | Plugins | `plugins/load.ts`, `plugins/registry.ts` | A registry of exporter, transform, notifier and source types: the built-ins, then the `.mjs` drop-ins in `/config/plugins` |
-| Sources | `sources/*` | `block` (card readers), `ptp` (cameras through gphoto2), `drop` (watched folders), `rclone` (a remote as a source), `upload` (browser uploads), and `fake` (a folder standing in for cards). `SourceSet` builds an instance of each from the settings |
+| Sources | `sources/*` | `block` (card readers) and `ptp` (cameras through gphoto2), registered on Linux only; `volumes` (the Windows card reader, [below](#the-windows-card-reader)); `drop` (watched folders), `rclone` (a remote as a source), `upload` (browser uploads), and `fake` (a folder standing in for cards). `SourceSet` builds an instance of each from the settings |
 | Devices | `devices.ts`, `devices-gate.ts`, `devices-session.ts`, `devices-drop.ts` | The `DeviceManager` polls the sources, keeps one `Device` per card, applies the per-card rules and decides whether an import starts |
 | Job queue | `jobs.ts` | Runs jobs: one per card, at most `max_concurrent_jobs` at once, PTP one at a time; handles Cancel |
 | Importer | `importer.ts`, `importer/*` | One job from mount to finish; see "The import pipeline" |
@@ -79,7 +79,7 @@ The wiring order is the way to read it:
 | System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing (`endTree`) |
 | Tools | `tools.ts`, `tool-needs.ts` | The one resolver that finds each outside program (the tools folder, then `PATH`) and refuses `.cmd` shims; the table of which feature needs which tool, behind the health report |
 | Config folder | `config-dir.ts` | Makes the config folder private on Windows and holds `aim.lock`, so one AIM runs per folder |
-| Windows helper | `win-helper.ts` | The client of `aim-helper.exe`, and the worker's own start of it (Windows only) |
+| Windows helper | `win-helper.ts` | The client of `aim-helper.exe`, and the worker's start of its two instances, the job helper and the device helper (Windows only) |
 
 ### The worker API
 
@@ -120,7 +120,7 @@ scripts' entry points pass it down. A few existing defaults still read `process.
 and the `SYSTEMROOT` entry of the Script exporter's environment in `apps/worker/src/exporters/script.ts`. `packages/core/src/platform.ts` is the one place for the default folders (Linux `/config` and
 `/import`; Windows `%ProgramData%\AIM` and `%SystemDrive%\AIM\import`; none on macOS, which refuses to start until `AIM_CONFIG_DIR` and
 `AIM_ALLOWED_ROOTS` are set) and for the delimiter of `AIM_ALLOWED_ROOTS`; a test fails when a quoted `'/config'` or `'/import'` appears in
-product source anywhere else. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
+product source anywhere else. A new install's sources and its `unmount_when_done` depend on the platform too: `defaultSourceInstances(platform)` and `defaultGeneral(platform)` in `packages/core/src/settings.ts` (Linux `block` and `ptp`; Windows one `volumes` and "Unmount when done" off; macOS none), called by `SettingsStore.seed` only with the platform the worker passes, so no parse of a stored document ever applies a platform and the browser never guesses it. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
 as `\`, no trailing separator). Anything that touches the real operating system (`icacls`, `taskkill`, the helper) sits behind an injected
 runner with a fake in the tests and one small real test that skips on the other platform.
 
@@ -144,8 +144,9 @@ standard streams: one JSON object per line, UTF-8, ASCII on the wire (every othe
 - A request is `{ id, cmd, ...args }`; the reply is `{ id, ok: true, ...result }` or `{ id, ok: false, code, message }`. A command that
   streams sends `{ id, event, ... }` lines before its final reply. A line that is not a request is answered with `id: null` and
   `BAD_REQUEST`, and the helper goes on. The codes are `BAD_REQUEST`, `UNKNOWN_COMMAND`, `NOT_FOUND` and `FAILED` (its message holds
-  `Win32 error N`); the client adds `HELPER_DIED`, `HELPER_UNAVAILABLE`, `TIMEOUT` and `ABORTED`.
-- Commands: `hello`, `job.adopt { pid }` and `job.release`. `hello` answers its version and the sorted list of commands. `job.adopt` creates a
+  `Win32 error N`), and for `volume.eject` also `REFUSED`, `IN_USE` and `ACCESS_DENIED`; the client adds `HELPER_DIED`, `HELPER_UNAVAILABLE`, `TIMEOUT` and `ABORTED`.
+- Commands: `hello`, `job.adopt { pid }`, `job.release`, and the two device commands `volume.info` and `volume.eject` ([below](#the-device-helper)); `job.adopt` is
+  sent to the job helper only and the volume commands to the device helper only. `hello` answers its version and the sorted list of commands. `job.adopt` creates a
   job object once per helper, with kill-on-close set, and assigns the named process to it; the helper is not in the job. `job.release` only
   clears the kill-on-close flag: it ends no process and takes no pid.
 - The supervisor starts its helper first, `hello`, then `job.adopt` with its own pid, and only then spawns the worker and the web server, which
@@ -164,8 +165,97 @@ standard streams: one JSON object per line, UTF-8, ASCII on the wire (every othe
   to start raises "The Windows helper could not be started (<reason>): …", and a relative `AIM_HELPER_PATH` is refused. `AIM_HELPER_PATH`
   names the exe (an absolute path); by default it is `helper\aim-helper.exe` in the build folder, found beside `start.mjs` by the
   supervisor (who passes it to the worker) or beside `worker\` by the worker.
-- Device commands (volumes and portable devices, in later waves) will run in a second instance of the same program that holds no job and is
-  restarted once a minute, so a crash in device code cannot take AIM down. Nothing in this release uses it.
+- Device commands run in a second instance of the same program that holds no job and is restarted once a minute, so a crash in device code
+  cannot take AIM down ([the device helper](#the-device-helper)).
+
+### The device helper
+
+The commands that ask Windows about drives run in a second instance of `aim-helper.exe` that holds no job (R1076). Wave 2 (v1.18.1) uses it for
+`volume.info` and `volume.eject`; the portable-device commands of the camera wave will join them.
+
+- **Who starts it.** `createWorker` starts it with `startDeviceHelper` right after the job helper and only when the job helper is running, from the
+  same path (`AIM_HELPER_PATH` or the build folder's), so a missing or broken exe has already raised its one alert and there is no second one. It is
+  started with all three streams piped, answers `hello`, and is never sent `job.adopt`: it is in no job, so nothing it does can end the worker. If only
+  this instance cannot start, there is one alert of its own, `The Windows helper for card readers could not be started (<reason>): card readers are not
+  listed`, and the worker goes on.
+- **Restart.** A device helper that dies is started again once (`restart: 'once-a-minute'` in `WinHelper`; `hello` runs again). If it dies again less than
+  a minute after that restart it stays down and an alert says what it provided is not available; each restart is reported. While it restarts or is down,
+  `has(cmd)` is false, which is how the lister knows to ask nothing.
+- **What happens to cards while it is down.** A card already identified stays listed while its drive letter answers with the same volume serial, and its
+  eject answers that the helper is not running; a card not yet identified waits ([the card reader](#the-windows-card-reader)). The job helper is
+  never asked a volume command, and its death still ends AIM.
+- **Stop.** The device helper stops after the lock, the database and the rclone daemon are done and before the job helper (the job helper is the last
+  to go, as its job releases the worker only then): its `stop()` sends the no-op `job.release` and closes its standard input. The path where opening the database fails stops it before the job helper too.
+- **`volume.info { letter }`** answers `driveType` (`removable`, `fixed`, `network`, `cdrom`, `ramdisk`, `unknown`), `bus` (lower case, `usb`, `sd`, `mmc`,
+  `sata`, `nvme`, … or `null`), `fstype`, `label`, `serial` (upper-case hex, 8 digits, or 16 for a 64-bit NTFS serial), `size` in bytes and `hasMedia`, and
+  `serialBits: 32` only when an NTFS volume gave just the 32-bit serial. It uses questions only: the volume (and, for the NTFS serial, its root folder) is opened
+  with no access at all, and the only control codes sent are the storage property query and the NTFS volume data query. Nothing is mounted, repaired or
+  written. The low 32 bits of `serial` are what Node's `stat` of the drive root gives as `dev` (measured on fixed NTFS disks), which is how the lister
+  notices a changed card without asking. An empty slot is `hasMedia: false` with every other field `null`; a volume Windows cannot read (ext4, unformatted)
+  is `hasMedia: true` with no file system, label or serial; a network or RAM drive is answered with `driveType` and `hasMedia` alone, because asking a
+  dead share could hold the helper; a letter that is not a drive is `NOT_FOUND`. The helper asks Windows not to show an "insert a disk" box.
+- **`volume.eject { letter }`** decides before it opens the volume for the eject: it refuses (`REFUSED`) the system drive (`%SystemDrive%` and the drive of the
+  system folder, whatever its type), a network, RAM, optical or unknown drive, and a fixed disk that is not on a USB, SD or MMC bus or whose bus cannot be
+  read (R1106, R1112; the bus of a fixed disk is read through the same no-access handle as `volume.info`). Then it opens the volume with read and write
+  access (the documented recipe for the lock; whether read alone would do is one of the owner's checks) and sends in this order and no other: lock (retried every 100 ms for 2 seconds), and only if the lock worked, dismount,
+  allow removal, eject. A lock that fails is `IN_USE` and nothing else is sent; Windows refusing the open is `ACCESS_DENIED`; a refused dismount or eject, or a
+  volume that still has media 3 seconds after the eject, is `FAILED`. An empty slot or a letter that went in between sends nothing and answers ok if the
+  drive has no media or no letter. It never ejects a device (no handle to the disk or the reader), so a multi-slot reader's other cards stay, and no
+  data is read or written through its handle. The order is in `EjectSequence`, which `tools/win-helper/selftest/EjectSequenceSelfTest.cs` runs against a
+  scripted fake volume and a fake clock; the self-test is compiled by the test helper only and is never in `aim-helper.exe`.
+- **`AIM_HELPER_TRACE=1`** makes the helper write one line to standard error for every volume it opens and every control code it sends to it. It is off by default
+  and is how the tests, and the owner's hardware check, see exactly what reached a volume.
+
+### The Windows card reader
+
+The source is `sources/volumes.ts` (`VolumesSource`, type `volumes`, "Card reader", capabilities `cameraFolders` and `removable`, not `mounts`); the lister
+behind it is `sources/volume-lister-win.ts`, and `sources/volume-lister.ts` holds the interface and `listerFor(platform)`, which gives a lister for
+`win32` only. `builtinSourceTypes` registers `volumes` through that seam and `block` and `ptp` on Linux only. A session is a `DirSession` over the
+drive root, closed by doing nothing, so a card is read in place and the source never writes, renames, deletes or sets a time (`volumes.guard.test.ts` reads
+the sources and fails on a write call, an `unsupported` eject answer, or a `volume.eject` request from anywhere but one place).
+
+- **Change detection per (letter, dev).** Every poll stats `A:\` to `Z:\` at once. A stat that fails means no volume or no media, and the letter's memory is
+  dropped. A stat that answers gives `dev`, the volume serial; the lister remembers `(letter, dev)` and the answer it got for it, and asks the helper
+  (`volume.info`, 5 seconds) only when `dev` differs from the remembered one. The reply is checked: an unknown drive type, a serial that is not 8 or 16 hex
+  digits, a size that is not a number, or a serial whose low 32 bits are not `dev` make the volume no card, are logged once and are remembered for that `dev`.
+  A volume that is not a card because of its type (network, RAM, optical, unknown) is remembered the same way and not asked again.
+- **A bounded stat.** `boundedStat` in `fsutil.ts` (the check behind `mountedNow`, now also this) answers, refuses or times out after 5 seconds on an
+  injectable timer. A letter whose stat has not settled is not stat'd again: later polls answer for it at once, so a dead mapped drive holds one libuv
+  thread, not one per poll. A stat that throws at once counts as refused.
+- **Unknown is not gone** (R1118). The helper identifies a volume, it does not keep it: with no helper, or a restarting one, a letter whose stat answers with
+  the remembered `dev` keeps the remembered description (the same object); a new letter or a changed `dev` is listed only after the helper answered; a stat
+  that fails removes the card at once; a stat that times out keeps an identified card for that poll and admits no new one. After an ok eject the letter's
+  memory is dropped at once, so neither a helper outage nor a slow stat nor an old `dev` can bring the ejected card back.
+- **The decision** is `isCardVolume` (media, and removable or a USB, SD or MMC bus) and then the drives AIM uses: the system drive plus
+  `ownRootsOf` in `volume-own-roots.ts` (the config folder, `allowedRoots`, `AIM_DROP_DIR`, every drive-letter path in an enabled exporter's or source's settings),
+  each compared with the drive root by `isWithinRoot(…, 'win32')` of `root-compare.ts`, the one comparison. The roots are read again on every poll.
+- **The id** is `volumeIdOf`: the serial in Linux's spelling (`XXXX-XXXX`, or the 16 digits), else label and size, formed by `volumeIdFor` in `lsblk.ts`, the
+  function the `block` source uses, so a card has one id on both systems. The card's key in the device manager is its drive root (`E:\`), so a new card in
+  the same slot is a new plug.
+- **Eject** (`WindowsLister.eject`) sends `volume.eject` from one place only, and only after: a helper that is running now and has the command (checked
+  twice, the second time in the turn of the request, so a request never waits for a restart), then a fresh stat within 2 seconds that shows the same `dev` and the
+  very description the source listed (`confirm`). Its budget is 11 seconds in all: the stat, a request of at most what is left less one more 2-second stat (and
+  none under 5 seconds), and the stat that confirms a `NOT_FOUND`. The helper's codes become refusals: `IN_USE` is `EJECT_IN_USE_MESSAGE`; the others have
+  messages of their own ([operations.md](operations.md#unmount-and-eject-on-windows)); `NOT_FOUND` is an eject only if AIM's own stat then fails. This
+  source never answers `unsupported` (R1119): a volume stays mounted until Windows ejects it, so every case that is not a confirmed eject is `in_use`.
+
+### Eject
+
+`Source.eject?(id)` is the contract ([plugins.md](plugins.md#sources)); the device manager (`devices.ts`) does the rest.
+
+- **Order.** `unmount` closes the session first (a close that throws is no eject), then asks the source. `ejectCard` sets the state `ejected` in the turn the
+  answer returns, so no poll can see the card absent in between; a card that left the dashboard meanwhile is not brought back. The view of a card of a
+  source that has `eject` carries `ejects: true`, which makes a finished card read `Imported` until it is ejected.
+- **Exclusive** (R1117). `ejecting` is set from the first line of Unmount and of the post-job release; while it is set, a second Unmount, `openSession`, Import and Retry answer
+  409 `Unmount in progress` and the gate re-evaluates nothing (the Unmount does it once the eject refused). An Unmount of a card still `detected` is refused for a source that
+  ejects. The eject has a deadline, `EJECT_DEADLINE_MS` of 15 seconds, on the injected poll timer: no answer reads as a throw (refused, never safe), a late answer is
+  ignored.
+- **A logical clock.** Every listing takes `listedAt = ++seq` when it is asked for and the eject takes `ejectedSeq = ++seq` when its answer returns; a listing counts as the
+  card being back only if `listedAt > ejectedSeq`, so a poll that began before the answer cannot undo the eject, and one that began after it is a new plug.
+- **How long the row stays.** An `ejected` row survives polls that list nothing and polls that fail; it is dropped when a poll lists any volume at its key, or its card id under
+  another key, or after `EJECTED_KEEP_MS` (24 hours, from the eject on the injected clock). It is in memory only.
+- **After a job**, `releaseAfterJob` ejects only with `unmount_when_done` on, only for a card that finished (not `error`), and only once nothing of AIM holds the volume; a
+  refusal leaves `done` with the reason added to the job's message and sends no `card.removable`.
 
 ### The event stream
 
@@ -210,8 +300,8 @@ sequenceDiagram
 ```
 
 - A **source** answers `poll()` with the devices it can see and `open()` with a session that lists files and makes each readable on disk (`materialize`). A
-  block source mounts the partition read-only; a camera downloads into the work folder; a drop folder is read in place.
-- The **DeviceManager** gives each card a state (`detected`, `not_camera`, `ignored`, `waiting`, `importing`, `done`, `error`). It applies the card's own rules
+  block source mounts the partition read-only; the Windows card reader lists the volumes Windows mounted and reads them in place; a camera downloads into the work folder; a drop folder is read in place.
+- The **DeviceManager** gives each card a state (`detected`, `not_camera`, `ignored`, `waiting`, `importing`, `done`, `ejected`, `error`; `ejected` only for a source that can eject, [below](#eject)). It applies the card's own rules
   merged over the settings, holds a new card that is waiting for a decision, and refuses to start a job while the exporters are all disabled. A drop folder
   waits until it has stopped changing for `drop_settle_s` before an automatic job starts.
 - The **JobQueue** keeps one job per card at a time, runs up to `max_concurrent_jobs`, and cancels a job when its card is pulled.
@@ -326,7 +416,7 @@ Run the tests that sit beside the code you change, then the whole set in [CONTRI
 The following hold everywhere, and the code is arranged around them.
 
 1. **A card is never written to.** Block devices are set read-only (`blockdev --setro`) and mounted `-o ro`, for the allowlisted filesystems only; gphoto2 is never given a
-   delete, set-config or capture flag. The one writer of a source is the drop folder's after-import step.
+   delete, set-config or capture flag. The one writer of a source is the drop folder's after-import step. A Windows card is read in place and never written: the eject opens its volume with write access only to lock it, and no data goes through that handle.
 2. **A file is recorded as imported only once every exporter instance that ran for it did it or skipped it** (`settleFile` and `runsFor` in `importer/state.ts`). Which instances ran for a
    file is not always every enabled one: an instance whose type does not take the file's kind is left out; a manual "Import ▾" runs only the instances it named; a Retry runs only the
    ones that failed; and a file already imported runs only for the instances with no record of it. Each instance's own record goes to `imported_file_exporters`, so an exporter added later,
