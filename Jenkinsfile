@@ -150,7 +150,7 @@ node {
     }
 
     stage('Lint') {
-        // `pnpm lint:report` = eslint -f json -o results/eslint/eslint-report.json
+        // `pnpm lint:report` = ESLint (started through node with a 4096 MB heap bound) -f json -o results/eslint/eslint-report.json
         // (ingested by SonarQube via sonar.eslint.reportPaths). Warnings pass
         // through to Sonar; errors stop the build before the slower stages.
         runGated('pnpm lint:report')

@@ -13,7 +13,7 @@ import process from 'node:process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
+const SYSTEM_ROOT = process.env.SystemRoot || String.raw`C:\Windows`;
 const POWERSHELL = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 /** The pid and creation time (epoch ms) of each of these pids that exists, one "<pid> <ms>" line each. */
