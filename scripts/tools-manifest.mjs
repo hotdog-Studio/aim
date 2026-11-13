@@ -200,5 +200,18 @@ export function readFetchState(platformDir, read = (f) => readFileSync(f, 'utf8'
   }
 }
 
+/**
+ * The programs the host check skips instead of asking for: every program of a tool the last run recorded as `not-unpacked` (Hugin's installer
+ * that did not unpack), by name, with the reason. A program that is found is still checked: this only stands in for a missing one.
+ */
+export function unavailableOnHost(state, manifest, key) {
+  const programs = new Map();
+  for (const [name, entry] of Object.entries(state.tools ?? {})) {
+    if (entry?.status !== 'not-unpacked') continue;
+    for (const program of toolsOf(manifest, key)[name]?.provides ?? []) programs.set(program, `${name} did not unpack: ${entry.reason}`);
+  }
+  return programs;
+}
+
 /** The status of the tool `name` in the state, e.g. 'not-unpacked'; undefined when the last run recorded nothing for it. */
 export const stateOf = (state, name) => state.tools?.[name]?.status;

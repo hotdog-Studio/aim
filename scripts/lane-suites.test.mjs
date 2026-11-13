@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { allowedSkipMatchers, LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -91,5 +91,14 @@ describe('the Windows allow-list (Task 197): what can NOT exist on Windows, each
       assert.ok(!entry.title.test('x'), `${entry.suite}: the title pattern matches anything`);
       assert.ok(entry.title.source.length >= 12, `${entry.suite}: the title pattern is too loose to be one case`);
     }
+  });
+});
+
+describe("the suites that skip when Hugin's installer did not unpack (W3-fetch, D75)", () => {
+  it('are the lane suites that start Hugin programs, and exactly those: each one asks for a Hugin program and every other suite asks for none', () => {
+    const hugin = /'(?:align_image_stack|enfuse|enblend|pto_gen|cpfind|hugin_executor)'/;
+    const asking = LANE_SUITES.filter((suite) => hugin.test(readFileSync(join(ROOT, suite), 'utf8')));
+    assert.deepEqual([...HUGIN_SUITES].toSorted((a, b) => a.localeCompare(b)), asking.toSorted((a, b) => a.localeCompare(b)));
+    for (const suite of HUGIN_SUITES) assert.ok(LANE_SUITES.includes(suite), suite);
   });
 });

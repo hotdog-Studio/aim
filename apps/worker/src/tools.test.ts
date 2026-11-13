@@ -7,6 +7,7 @@ import {
   TOOL_ALIASES,
   TOOL_CACHE_MS,
   bundledImmichEntry,
+  bundledDirOf,
   bundledRefusal,
   bundledToolsDir,
   configureTools,
@@ -727,5 +728,27 @@ describe('bundledToolsDir: where the worker finds the programs that ship with it
     folder('decoy/vendor/tools/win32-x64');
     expect(bundledToolsDir(path.join(root, 'elsewhere', 'dist'), 'win32', 'x64')).toBeUndefined();
     cwd.mockRestore();
+  });
+});
+
+describe('AIM_BUNDLED_TOOLS_DIR: the bundled folder named by the environment (the one seam for tests and for a packaged app that knows its own folder)', () => {
+  it('is the folder named, "none" when it is set to nothing, and the one found from the module location when it is not set', () => {
+    const named = path.join(root, 'named');
+    fs.mkdirSync(named);
+    expect(bundledDirOf({ AIM_BUNDLED_TOOLS_DIR: named }, 'win32')).toBe(named);
+    expect(bundledDirOf({ AIM_BUNDLED_TOOLS_DIR: '' }, 'win32')).toBeUndefined();
+    expect(bundledDirOf({}, 'win32', path.join(root, 'nowhere', 'dist'))).toBeUndefined();
+    fs.mkdirSync(path.join(root, 'repo', 'vendor', 'tools', 'win32-x64'), { recursive: true });
+    expect(bundledDirOf({}, 'win32', path.join(root, 'repo', 'apps', 'worker', 'src'), 'x64')).toBe(path.join(root, 'repo', 'vendor', 'tools', 'win32-x64'));
+    expect(bundledDirOf({ AIM_BUNDLED_TOOLS_DIR: '' }, 'win32', path.join(root, 'repo', 'apps', 'worker', 'src'), 'x64')).toBeUndefined();
+  });
+
+  it("is what the worker's own resolver uses: a program in the named folder is found, via bundled, and with it set to nothing a program of the checkout's vendor folder is not", async () => {
+    const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
+    const program = touch(`bundled/ffmpeg/${fileOf(platform, 'ffmpeg')}`);
+    configureTools({ configDir: path.join(root, 'config'), env: { PATH: '', AIM_BUNDLED_TOOLS_DIR: path.join(root, 'bundled') }, platform });
+    expect(await resolveTool('ffmpeg')).toEqual({ name: 'ffmpeg', path: program, via: 'bundled', runnable: true });
+    configureTools({ configDir: path.join(root, 'config'), env: { PATH: '', AIM_BUNDLED_TOOLS_DIR: '' }, platform });
+    expect(await resolveTool('ffmpeg')).toBeUndefined();
   });
 });

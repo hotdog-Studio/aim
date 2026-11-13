@@ -7,8 +7,8 @@
 //   node scripts/assert-lane-tools.mjs        # in the lane image (the repo's Dockerfile holds the pins)
 //   node scripts/assert-lane-tools.mjs --host # on this machine (Windows, Task 197): each tool is found the way AIM finds it
 //
-// `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then the copy that ships
-// with AIM, then PATH; PATHEXT on Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a
+// `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then what ships with AIM (the
+// Immich CLI package, and the programs `corepack pnpm tools:fetch` put in vendor/tools), then PATH; PATHEXT on Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a
 // tool the product finds. The Immich CLI is the one that ships with AIM (a dependency of the worker, D74): no install step, and it wins over a
 // global copy on PATH; it and npm's .cmd shim of one in the tools folder are started the way the exporter starts them (AIM's Node on the
 // package's entry). A line shows where each was found.
@@ -19,6 +19,7 @@ import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
 import { ascmhlVersion, dockerfilePin, probesFor, probesForHost } from './lane-tools.mjs';
 import { runner } from './run.mjs';
+import { loadManifest, platformKey, readFetchState, unavailableOnHost, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 /** A tool that has to answer with its help or version exits 0; hugin_executor's help exits 255 (it wants a project). */
@@ -60,6 +61,9 @@ export function checkTools(probes, runSync) {
   });
 }
 
+/** What `--host` says of a tool that is nowhere: where it looked, and the one command that fetches it. */
+const MISSING_HOST = 'not found in the tools folder, the bundled tools or on PATH (run corepack pnpm tools:fetch)';
+
 /** A `spawnSync`-shaped failure that carries its own wording. */
 const failure = (problem, code) => ({ error: Object.assign(new Error(problem), { code, problem }), status: null, stdout: '', stderr: '' });
 
@@ -67,13 +71,15 @@ const failure = (problem, code) => ({ error: Object.assign(new Error(problem), {
  * checkTools for this machine: every probe's tool is looked up with `resolve(name)` (the worker's resolveTool, or a resolver of the
  * tests), then run by the path it was found at through `runSync(file, args)`. A `.cmd` shim is never run, except npm's shim of the Immich
  * CLI, which `cliCommandFor` (the exporter's own decision) turns into AIM's Node on the package's entry. Resolves with the results and
- * `where`: tool name to the path it was found at.
+ * `where`: tool name to the path it was found at. `unavailable` maps the programs of a tool that did not unpack (Hugin) to the reason: such a program
+ * that is NOT found is skipped (`{ ok: true, skipped: <reason> }`, never run) and one that is found is checked like any other.
  */
-export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync }) {
+export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync, unavailable = new Map() }) {
   const found = new Map(await Promise.all(probes.map(async ({ cmd }) => [cmd, await resolve(cmd)])));
-  const results = checkTools(probes, (cmd, args) => {
+  const skipped = new Map(probes.filter(({ cmd }) => found.get(cmd) === undefined && unavailable.has(cmd)).map(({ name, cmd }) => [name, unavailable.get(cmd)]));
+  const asked = checkTools(probes.filter(({ name }) => !skipped.has(name)), (cmd, args) => {
     const tool = found.get(cmd);
-    if (tool === undefined) return failure('not found in the tools folder or on PATH', 'ENOENT');
+    if (tool === undefined) return failure(MISSING_HOST, 'ENOENT');
     // The Immich CLI that ships with AIM is a package, not a program: its path is the JavaScript entry (the exporter starts AIM's Node on it).
     if (tool.runnable && tool.entry !== true) return runSync(tool.path, args);
     const command = tool.name === 'immich' ? cliCommandFor(tool) : undefined;
@@ -81,6 +87,7 @@ export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync
     if ('problem' in command) return failure(command.problem, 'EACCES');
     return runSync(command.cmd, [...command.lead, ...args]);
   });
+  const results = probes.map(({ name }) => (skipped.has(name) ? { name, ok: true, problem: undefined, skipped: skipped.get(name) } : asked.find((r) => r.name === name)));
   return { results, where: new Map([...found].flatMap(([name, tool]) => (tool === undefined ? [] : [[name, tool.path]]))) };
 }
 
@@ -92,7 +99,10 @@ export async function hostDeps(env = process.env, makeRunner = runner) {
   const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
   const immich = await import(new URL('../apps/worker/src/exporters/immich-cli.ts', import.meta.url).href);
   const { runSync } = makeRunner(ROOT, env);
-  return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: probeRunner(runSync) };
+  const manifest = loadManifest();
+  const key = platformKey(process.platform, process.arch);
+  const unavailable = unavailableOnHost(readFetchState(vendorToolsDir(ROOT, key)), manifest, key);
+  return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: probeRunner(runSync), unavailable };
 }
 
 /** Prints one line per tool: where it was found (`--host`), or what is wrong with it. */
@@ -100,7 +110,8 @@ export function printLines(results, where) {
   for (const r of results) {
     const found = where?.get(r.name);
     const at = found === undefined ? '' : `  ${found}`;
-    console.log(r.ok ? `ok       ${r.name}${at}` : `MISSING  ${r.name}: ${r.problem}`);
+    if (r.skipped !== undefined) console.log(`skipped  ${r.name}: ${r.skipped}`);
+    else console.log(r.ok ? `ok       ${r.name}${at}` : `MISSING  ${r.name}: ${r.problem}`);
   }
 }
 
@@ -114,7 +125,9 @@ export function report(results, where) {
     );
     return 1;
   }
-  console.log(`assert-lane-tools: all ${results.length} tools answer`);
+  const skipped = results.filter((r) => r.skipped !== undefined);
+  const answering = results.length - skipped.length;
+  console.log(skipped.length === 0 ? `assert-lane-tools: all ${results.length} tools answer` : `assert-lane-tools: ${answering} tools answer, ${skipped.length} skipped (${skipped.map((r) => r.name).join(', ')}): the last tools:fetch could not unpack them`);
   return 0;
 }
 

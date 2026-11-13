@@ -224,7 +224,7 @@ function defaultResolver(): ToolResolver {
     platform,
     env: process.env,
     bundled: bundledEntry,
-    bundledDir: () => bundledToolsDir(import.meta.dirname, platform, process.arch),
+    bundledDir: () => bundledDirOf(process.env, platform),
     toolsDir: () => {
       try {
         return toolsDir(configDirOf(process.env, platform), process.env);
@@ -240,7 +240,7 @@ const current = (): ToolResolver => override ?? (configured ??= defaultResolver(
 
 /** Points the module-level resolver at the worker's config folder and platform (called once from `main.ts`). */
 export function configureTools(opts: { configDir: string; env: NodeJS.ProcessEnv; platform: Platform }): void {
-  configured = createToolResolver({ platform: opts.platform, env: opts.env, toolsDir: toolsDir(opts.configDir, opts.env), bundled: bundledEntry, bundledDir: () => bundledToolsDir(import.meta.dirname, opts.platform, process.arch) });
+  configured = createToolResolver({ platform: opts.platform, env: opts.env, toolsDir: toolsDir(opts.configDir, opts.env), bundled: bundledEntry, bundledDir: () => bundledDirOf(opts.env, opts.platform) });
 }
 
 /** Test seam: replace the module-level resolver; null restores the configured one. */
@@ -342,6 +342,16 @@ export function bundledToolsDir(fromDir: string, platform: Platform, arch: strin
     }
     if (path.dirname(dir) === dir) return undefined;
   }
+}
+
+/**
+ * The bundled folder for a resolver: `AIM_BUNDLED_TOOLS_DIR` when the environment sets it (set to nothing: none, which is how a test says "no
+ * fetched tools here"; a packaged app that knows its own folder may name it), else the one `bundledToolsDir` finds from this module's folder.
+ */
+export function bundledDirOf(env: NodeJS.ProcessEnv, platform: Platform, fromDir: string = import.meta.dirname, arch: string = process.arch): string | undefined {
+  const named = env.AIM_BUNDLED_TOOLS_DIR;
+  if (named !== undefined) return named === '' ? undefined : named;
+  return bundledToolsDir(fromDir, platform, arch);
 }
 
 function isDirectory(dir: string): boolean {

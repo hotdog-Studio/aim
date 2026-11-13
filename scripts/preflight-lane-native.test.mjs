@@ -9,11 +9,13 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import console from 'node:console';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner } from './assert-lane-tools.mjs';
+import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
 import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_SUITES } from './lane-suites.mjs';
+import { unavailableOnHost } from './tools-manifest.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -77,8 +79,8 @@ describe('the stage (a fake world)', () => {
           return vitest;
         },
         reportExists: async () => report,
-        checkReport: async (file) => {
-          calls.push(['check', file]);
+        checkReport: async (file, extra) => {
+          calls.push(['check', file, extra]);
           return check;
         },
         log: (line) => out.push(line),
@@ -104,7 +106,7 @@ describe('the stage (a fake world)', () => {
     const [kind, args] = w.calls[2];
     assert.equal(kind, 'vitest');
     assert.deepEqual(args, vitestArgs(LANE_SUITES));
-    assert.deepEqual(w.calls[3], ['check', REPORT]);
+    assert.deepEqual(w.calls[3], ['check', REPORT, []]);
     assert.equal(w.errs.length, 0);
     assert.match(w.out.join('\n'), /preflight:lane:native PASSED/);
   });
@@ -128,6 +130,7 @@ describe('the stage (a fake world)', () => {
     for (const bad of BAD) assert.ok(message.includes(bad.name), `${bad.name} is not named`);
     assert.match(message, /docs\/deploy\.md:\d+/);
     assert.match(message, /Tools on Windows/);
+    assert.match(message, /corepack pnpm tools:fetch/);
     assert.match(message, /3 of 19 tools/);
     assert.ok(!message.includes('heif-convert'), 'a tool that answers is not in the message');
     assert.match(w.out.join('\n'), /preflight:lane:native FAILED/);
@@ -162,7 +165,7 @@ describe('the stage (a fake world)', () => {
   it('still judges the report when vitest failed, and fails with both reasons; a failed report check fails a green vitest', async () => {
     const red = world({ vitest: 1 });
     assert.equal(await runNativeLane(red.deps), 1);
-    assert.deepEqual(red.calls.at(-1), ['check', REPORT]);
+    assert.deepEqual(red.calls.at(-1), ['check', REPORT, []]);
     const skips = world({ check: 1 });
     assert.equal(await runNativeLane(skips.deps), 1);
     assert.match(skips.out.join('\n'), /preflight:lane:native FAILED/);
@@ -436,7 +439,7 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
   it('exits 1 and lists every tool but the Immich CLI, which ships with AIM and answers at its pin; it looks only in the tools folder it is given, the bundled copy and PATH', { timeout: 60_000 }, async () => {
     const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['PATH', 'AIM_TOOLS_DIR', 'AIM_CONFIG_DIR'].includes(name.toUpperCase())));
     const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'assert-lane-tools.mjs'), '--host'], {
-      env: { ...base, PATH: empty, AIM_TOOLS_DIR: empty, AIM_CONFIG_DIR: empty },
+      env: { ...base, PATH: empty, AIM_TOOLS_DIR: empty, AIM_CONFIG_DIR: empty, AIM_BUNDLED_TOOLS_DIR: '' }, // (no fetched tools either: a machine that ran tools:fetch must not change this)
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -454,7 +457,7 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
     const bundled = path.join('apps', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith('ok       immich'));
     assert.ok(line?.endsWith(bundled), `immich is not read ok from the bundled copy: ${stdout}`);
-    assert.match(stdout, /MISSING {2}ffmpeg: not found in the tools folder or on PATH/);
+    assert.match(stdout, /MISSING {2}ffmpeg: not found in the tools folder, the bundled tools or on PATH \(run corepack pnpm tools:fetch\)/);
   });
 });
 
@@ -485,5 +488,116 @@ describe('the host seams (Task 197 fix round 2)', () => {
     assert.deepEqual(seen[0].options, { stdio: ['ignore', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS });
     assert.equal(typeof deps.resolve, 'function');
     assert.equal(typeof deps.cliCommandFor, 'function');
+  });
+});
+
+describe('the gate finds the fetched tools with no other step, and says to fetch them when they are missing (W3-fetch, D75)', () => {
+  it('names the one command in the message of a missing tool, still naming each tool and its docs row', () => {
+    const message = missingToolsMessage([{ name: 'ffprobe', ok: false, problem: 'not found' }], deployText, 19);
+    assert.match(message, /corepack pnpm tools:fetch/);
+    assert.match(message, /ffprobe/);
+    assert.match(message, /docs\/deploy\.md:\d+/);
+    assert.ok(!/Install them/.test(message), 'the install checklist is gone');
+  });
+
+  it('finds a tool of the bundled folder (the fetched one) after the tools folder and before PATH, and says where it was found', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-lane-fetched-'));
+    try {
+      const bundled = path.join(dir, 'vendor', 'ffmpeg', 'bin');
+      await mkdir(bundled, { recursive: true });
+      await writeFile(path.join(bundled, 'ffmpeg.exe'), '');
+      const probes = probesFor(PINS).filter((p) => p.name === 'ffmpeg');
+      const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: path.join(dir, 'tools'), bundledDir: () => path.join(dir, 'vendor') });
+      const asked = [];
+      const { results, where } = await checkToolsOnHost(probes, { resolve: resolver.resolve, cliCommandFor, runSync: (file, args) => (asked.push({ file, args }), { status: 0, stdout: HEALTHY.ffmpeg, stderr: '' }) });
+      assert.deepEqual(results, [{ name: 'ffmpeg', ok: true, problem: undefined }]);
+      assert.equal(where.get('ffmpeg'), path.join(bundled, 'ffmpeg.exe'));
+      assert.equal(asked[0].file, path.join(bundled, 'ffmpeg.exe'));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a tool that is nowhere is MISSING with the way out in the line itself', async () => {
+    const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined });
+    const { results } = await checkToolsOnHost(probesFor(PINS).filter((p) => p.name === 'restic'), { resolve: resolver.resolve, cliCommandFor, runSync: () => assert.fail('nothing to run') });
+    assert.match(results[0].problem, /not found in the tools folder, the bundled tools or on PATH.*corepack pnpm tools:fetch/);
+  });
+});
+
+describe("Hugin's installer did not unpack (a supported state: the gate skips Hugin's suites for that reason only)", () => {
+  const manifest = { platforms: { 'win32-x64': { tools: { hugin: { provides: ['enfuse', 'pto_gen'] }, rclone: { provides: ['rclone'] } } } } };
+  const state = { tools: { hugin: { status: 'not-unpacked', reason: 'msiexec ended with code 1925 (it needs administrator rights)', at: '2026-11-13T00:00:00.000Z' } } };
+  const hugin = probesFor(PINS).filter((p) => ['enfuse', 'pto_gen', 'rclone'].includes(p.name));
+  const none = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined });
+
+  it('unavailableOnHost maps each program of a tool that did not unpack to the reason, and nothing else', () => {
+    const map = unavailableOnHost(state, manifest, 'win32-x64');
+    assert.deepEqual([...map.keys()].toSorted((a, b) => a.localeCompare(b)), ['enfuse', 'pto_gen']);
+    assert.match(map.get('enfuse'), /hugin did not unpack: msiexec ended with code 1925/);
+    assert.equal(unavailableOnHost({ tools: {} }, manifest, 'win32-x64').size, 0);
+    assert.equal(unavailableOnHost({ tools: { rclone: { status: 'not-fetched' } } }, manifest, 'win32-x64').size, 0, 'only a tool that did not unpack');
+    assert.equal(unavailableOnHost(state, manifest, 'linux-x64').size, 0);
+  });
+
+  it('skips a Hugin program that is not found (ok, with the reason), still fails rclone that is not found, and never runs what it skipped', async () => {
+    const { results } = await checkToolsOnHost(hugin, { resolve: none.resolve, cliCommandFor, runSync: () => assert.fail('nothing is found, so nothing runs'), unavailable: unavailableOnHost(state, manifest, 'win32-x64') });
+    const by = Object.fromEntries(results.map((r) => [r.name, r]));
+    assert.equal(by.enfuse.ok, true);
+    assert.match(by.enfuse.skipped, /hugin did not unpack.*administrator/);
+    assert.equal(by.rclone.ok, false);
+    assert.equal(by.rclone.skipped, undefined);
+  });
+
+  it('checks a Hugin program that IS there (the owner put one in the tools folder) like any other: the state skips only what is missing', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-lane-hugin-'));
+    try {
+      await writeFile(path.join(dir, 'enfuse.exe'), '');
+      const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: dir });
+      const { results } = await checkToolsOnHost(hugin, { resolve: resolver.resolve, cliCommandFor, runSync: () => ({ status: 0, stdout: 'enfuse 4.2', stderr: '' }), unavailable: unavailableOnHost(state, manifest, 'win32-x64') });
+      assert.equal(results.find((r) => r.name === 'enfuse').skipped, undefined);
+      assert.equal(results.find((r) => r.name === 'enfuse').ok, true);
+      assert.ok(results.find((r) => r.name === 'pto_gen').skipped !== undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('report prints a skipped line, passes when nothing else is wrong, and says how many were skipped', () => {
+    const lines = [];
+    const original = console.log;
+    console.log = (line) => lines.push(line);
+    try {
+      const code = report([{ name: 'rclone', ok: true }, { name: 'enfuse', ok: true, skipped: 'hugin did not unpack: because' }], new Map([['rclone', 'C:\\x\\rclone.exe']]));
+      assert.equal(code, 0);
+    } finally {
+      console.log = original;
+    }
+    assert.ok(lines.some((l) => l.startsWith('skipped  enfuse: hugin did not unpack: because')), lines.join('\n'));
+    assert.match(lines.at(-1), /1 tools answer, 1 skipped/);
+  });
+
+  it('the stage runs the suites when the only trouble is the skipped Hugin, and allows exactly the four Hugin suites to skip, with that reason, nothing else', async () => {
+    const results = [...probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined })).filter((r) => !['enfuse', 'enblend'].includes(r.name)), { name: 'enfuse', ok: true, skipped: 'hugin did not unpack: x' }, { name: 'enblend', ok: true, skipped: 'hugin did not unpack: x' }];
+    const calls = [];
+    const out = [];
+    const deps = {
+      platform: 'win32',
+      deployText,
+      suites: LANE_SUITES,
+      checkTools: async () => ({ results, where: new Map() }),
+      removeReport: async () => undefined,
+      runVitest: async () => 0,
+      reportExists: async () => true,
+      checkReport: async (file, extra) => (calls.push([file, extra]), 0),
+      log: (l) => out.push(l),
+      err: () => assert.fail('no error message expected'),
+    };
+    assert.equal(await runNativeLane(deps), 0);
+    assert.deepEqual(calls, [[REPORT, ['--allow=windows-no-hugin']]]);
+    assert.match(out.join('\n'), /Hugin did not unpack.*skip/s);
+    calls.length = 0;
+    assert.equal(await runNativeLane({ ...deps, checkTools: async () => ({ results: results.map((r) => ({ name: r.name, ok: true })), where: new Map() }) }), 0);
+    assert.deepEqual(calls, [[REPORT, []]], 'with every tool there the suites get no extra allowance');
   });
 });

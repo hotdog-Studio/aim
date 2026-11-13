@@ -32,6 +32,9 @@ const ROOT = path.join(import.meta.dirname, '..').replace(/^[a-z]:/, (drive) => 
 /** The report, relative to the repo root (the Linux lane's is results/vitest-lane/test-results.xml). */
 export const REPORT = 'results/vitest-lane-native/test-results.xml';
 
+/** The junit-skips option that lets the Hugin suites skip (scripts/lane-suites.mjs, HUGIN_SUITES). */
+export const HUGIN_ALLOWANCE = '--allow=windows-no-hugin';
+
 /** The arguments of `vitest` for the lane `suites`: the worker project only, a suite list that matches nothing is an error, a JUnit report. */
 export function vitestArgs(suites) {
   return ['run', '--project', 'worker', ...suites, '--passWithNoTests=false', '--reporter=default', '--reporter=junit', `--outputFile.junit=${REPORT}`];
@@ -46,11 +49,11 @@ export function missingToolsMessage(bad, deployText, total) {
     const group = groupOfTool(name);
     const at = group === undefined ? undefined : windowsDocsLine(deployText, group.label);
     const where = at === undefined ? 'no row in docs/deploy.md for it (add one to WINDOWS_TOOL_GROUPS and the table)' : `docs/deploy.md:${at} (${group.label})`;
-    return `  ${name}: ${problem}\n      install: ${where}`;
+    return `  ${name}: ${problem}\n      see: ${where}`;
   });
   return [
     `preflight:lane:native: ${bad.length} of ${total} tools are not ready (${bad.map((r) => r.name).join(', ')}).`,
-    `Install them from docs/deploy.md, "${WINDOWS_TOOLS_HEADING.replace('### ', '')}", and run this again:`,
+    `Fetch them with: corepack pnpm tools:fetch   (what it downloads: docs/deploy.md, "${WINDOWS_TOOLS_HEADING.replace('### ', '')}"), then run this again:`,
     ...lines,
     'No suite was run: the native gate never skips a missing tool, it fails.',
   ].join('\n');
@@ -58,7 +61,7 @@ export function missingToolsMessage(bad, deployText, total) {
 
 /**
  * The stage. `deps`: `platform`, `deployText`, `suites`; `checkTools()` resolving with `{ results, where }`; `removeReport(file)`;
- * `runVitest(args)` and `checkReport(file)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
+ * `runVitest(args)` and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
  * the exit code.
  */
 export async function runNativeLane(deps) {
@@ -75,6 +78,9 @@ export async function runNativeLane(deps) {
     log('preflight:lane:native FAILED with exit 1');
     return 1;
   }
+  // Hugin's installer did not unpack (its tools are `skipped`): its suites may skip, with that reason only; every other skip is judged as always.
+  const noHugin = results.some((r) => r.skipped !== undefined);
+  if (noHugin) log('preflight:lane:native: Hugin did not unpack on the last tools:fetch, so its four suites are allowed to skip (and only they, and only for that); see the skipped lines above');
   await deps.removeReport(REPORT); // the report of an earlier run must not pass for this one's
   const vitest = await deps.runVitest(vitestArgs(deps.suites));
   if (!(await deps.reportExists(REPORT))) {
@@ -82,7 +88,7 @@ export async function runNativeLane(deps) {
     log('preflight:lane:native FAILED with exit 1');
     return 1;
   }
-  const skips = await deps.checkReport(REPORT);
+  const skips = await deps.checkReport(REPORT, noHugin ? [HUGIN_ALLOWANCE] : []);
   const code = vitest === 0 && skips === 0 ? 0 : 1;
   log(code === 0 ? 'preflight:lane:native PASSED' : `preflight:lane:native FAILED with exit ${code} (vitest ${vitest}, report check ${skips})`);
   return code;
@@ -112,7 +118,7 @@ async function main() {
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
     runVitest: (args) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args]),
     reportExists: (file) => Promise.resolve(existsSync(path.join(ROOT, file))),
-    checkReport: (file) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'junit-skips.mjs'), '--lane', '--allow=windows', path.join(ROOT, file)]),
+    checkReport: (file, extra) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'junit-skips.mjs'), '--lane', '--allow=windows', ...extra, path.join(ROOT, file)]),
     log: (line) => console.log(line),
     err: (line) => console.error(line),
   });

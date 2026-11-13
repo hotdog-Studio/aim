@@ -12,7 +12,7 @@ import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { allowedSkipMatchers, LANE_ALLOWED_SKIPS, LANE_SUITES, sameSuite, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { allowedSkipMatchers, HUGIN_SUITES, LANE_ALLOWED_SKIPS, LANE_SUITES, sameSuite, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const ENTITIES = [
   ['&lt;', '<'],
@@ -78,16 +78,17 @@ export function testCases(xml) {
 export const skippedCases = (xml) => testCases(xml).filter((c) => c.skipped);
 
 /** The skipped cases of the lane that no allowed pattern covers, and the LANE_SUITES that ran no case. */
-export function laneProblems(xml, suites = LANE_SUITES, allowed = LANE_ALLOWED_SKIPS) {
+export function laneProblems(xml, suites = LANE_SUITES, allowed = LANE_ALLOWED_SKIPS, mayBeEmpty = []) {
   const cases = testCases(xml);
   const unexpected = cases.filter((c) => c.skipped && !allowed.some((re) => re.test(`${c.file} ${c.name}`)));
   // Vitest names the file relative to the project's root (src/...) or to the repo's (apps/worker/src/...): either spelling is that suite.
-  const empty = suites.filter((suite) => !cases.some((c) => !c.skipped && sameSuite(c.file, suite)));
+  const empty = suites.filter((suite) => !mayBeEmpty.includes(suite) && !cases.some((c) => !c.skipped && sameSuite(c.file, suite)));
   return { unexpected, empty };
 }
 
-const USAGE = 'usage: junit-skips.mjs [--lane [--allow=windows]] <junit.xml>';
-const ALLOW_LISTS = { windows: WINDOWS_ALLOWED_SKIPS };
+const USAGE = 'usage: junit-skips.mjs [--lane [--allow=windows] [--allow=windows-no-hugin]] <junit.xml>';
+/** The lists `--allow=<name>` adds: single cases (`cases`), or whole suites that may also run no case (`suites`). */
+const ALLOW_LISTS = { windows: { cases: WINDOWS_ALLOWED_SKIPS }, 'windows-no-hugin': { suites: HUGIN_SUITES } };
 
 function main(argv) {
   const lane = argv.includes('--lane');
@@ -100,7 +101,11 @@ function main(argv) {
     return 2;
   }
   // `--allow=<list>` adds that list's cases (WINDOWS_ALLOWED_SKIPS: what cannot exist on Windows) to the lane's own allowed skips.
-  const extra = options.flatMap((a) => allowedSkipMatchers(ALLOW_LISTS[a.slice('--allow='.length)]));
+  const lists = options.map((a) => ALLOW_LISTS[a.slice('--allow='.length)]);
+  const extra = lists.flatMap((list) => allowedSkipMatchers(list.cases ?? []));
+  // A whole suite: any case of it may skip, and it may run none (the suite skips itself for want of a Hugin program).
+  const wholeSuites = lists.flatMap((list) => list.suites ?? []);
+  extra.push({ test: (text) => wholeSuites.some((suite) => sameSuite(text.slice(0, Math.max(text.indexOf(' '), 0)), suite)) });
   let xml;
   try {
     xml = readFileSync(file, 'utf8');
@@ -116,7 +121,7 @@ function main(argv) {
     for (const c of skippedCases(xml)) console.log(`${c.file}: ${c.name}`);
     return 0;
   }
-  const { unexpected, empty } = laneProblems(xml, LANE_SUITES, [...LANE_ALLOWED_SKIPS, ...extra]);
+  const { unexpected, empty } = laneProblems(xml, LANE_SUITES, [...LANE_ALLOWED_SKIPS, ...extra], wholeSuites);
   for (const c of unexpected) console.error(`SKIPPED in the real-tool lane: ${c.file}: ${c.name}`);
   for (const suite of empty) console.error(`NO CASE RAN in the real-tool lane: ${suite}`);
   if (unexpected.length + empty.length > 0) return 1;

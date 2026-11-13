@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { laneProblems, skippedCases, testCases } from './junit-skips.mjs';
-import { LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
+import { HUGIN_SUITES, LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const SCRIPT = join(import.meta.dirname, 'junit-skips.mjs');
 
@@ -179,5 +179,41 @@ describe('--allow=windows (Task 197): the Windows list joins the lane’s own, a
     const xml = join(dir, 'loop.xml');
     await writeFile(xml, report(everySuiteRan));
     assert.equal(run(['--allow=windows', xml]).status, 2);
+  });
+});
+
+describe('--allow=windows-no-hugin (W3-fetch): Hugin\u2019s suites may skip whole, with that option only', () => {
+  let dir;
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-hugin-'));
+  });
+  after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+  const outsideHugin = LANE_SUITES.filter((suite) => !HUGIN_SUITES.includes(suite)).map((file) => ({ file, name: 'ran', skipped: false }));
+  const huginSkipped = HUGIN_SUITES.map((file) => ({ file, name: 'a Hugin case', skipped: true }));
+
+  it('passes a report in which only the Hugin suites skipped, every case of them, with the option; without it the same report fails', async () => {
+    const xml = join(dir, 'hugin.xml');
+    await writeFile(xml, report([...outsideHugin, ...huginSkipped]));
+    const without = run(['--lane', '--allow=windows', xml]);
+    assert.equal(without.status, 1);
+    assert.match(without.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/transforms\/hdr\.lane\.test\.ts/);
+    assert.match(without.stderr, /NO CASE RAN/);
+    const withIt = run(['--lane', '--allow=windows', '--allow=windows-no-hugin', xml]);
+    assert.equal(withIt.status, 0, withIt.stderr);
+    assert.match(withIt.stdout, /every lane suite ran/);
+  });
+
+  it('still fails a skip in any other suite, and a non-Hugin suite that ran nothing, with the option on', async () => {
+    const xml = join(dir, 'other.xml');
+    await writeFile(xml, report([...outsideHugin.slice(1), ...huginSkipped, { file: 'apps/worker/src/thumbs.test.ts', name: 'a real case', skipped: true }]));
+    const out = run(['--lane', '--allow=windows-no-hugin', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/thumbs\.test\.ts: a real case/);
+    assert.match(out.stderr, new RegExp(`NO CASE RAN in the real-tool lane: ${outsideHugin[0].file.replaceAll('.', '\\.')}`));
+    assert.ok(!/NO CASE RAN.*hdr\.lane/.test(out.stderr), 'a Hugin suite that ran nothing is allowed with the option');
   });
 });
