@@ -7,18 +7,19 @@
 //     web/                  Next's standalone output (the server is web/apps/web/server.js) with .next/static and public beside it
 //     start.mjs             the supervisor (scripts/start.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
+//     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
 //     VERSION               the version of the root package.json
 //
 //   corepack pnpm build:app [--out=<folder>]       default dist/aim
 //   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
 //
-// It copies and never links: the folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
+// It copies and never links (the fetched tools are hard links, which are real files to everything but a count: see `copyTools`): the folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
 // node_modules of real folders), because the default linker joins the virtual store with absolute Windows junctions that break the
 // moment the folder moves. The deploy is not pnpm's `--legacy` one: that one ignores the lockfile under the hoisted linker (it resolved
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
 // to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
@@ -26,6 +27,7 @@ import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
+import { loadManifest, MARKER, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 export const DEFAULT_OUT = path.join(ROOT, 'dist', 'aim');
@@ -263,6 +265,81 @@ export async function assertBundledCli(workerDir) {
   return entry;
 }
 
+/** The errors that mean "this volume or file system cannot hard-link": the file is copied instead. */
+const LINK_FALLBACK = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'ENOSYS']);
+
+/** Hard-links `source` to `target`; false when this volume or file system cannot (the caller copies), an error otherwise. */
+function tryLink(io, source, target) {
+  try {
+    io.link(source, target);
+    return true;
+  } catch (e) {
+    if (LINK_FALLBACK.has(e?.code)) return false;
+    throw e;
+  }
+}
+
+/**
+ * Files from this size up are hard-linked; smaller ones are copied. Measured on the development PC (stand-in files, Windows 11, NTFS, Defender on):
+ * linking the 200 MB file took 1 ms against 108 ms to copy it, but linking 3000 files of 40 KB took 4.7 s against 3.1 s to copy them, so a link only
+ * pays for the big executables, and the many small files of an install are copied.
+ */
+export const LINK_MIN_BYTES = 4 * 1024 * 1024;
+
+/** Every file of `src` into `dest`: a big one by hard link where that works, any other (or one the volume cannot link) by copy; a link inside `src` is refused. Returns the counts. */
+function placeTree(src, dest, io) {
+  const counts = { files: 0, linked: 0, copied: 0, bytes: 0 };
+  const walk = (from, to) => {
+    mkdirSync(to, { recursive: true });
+    for (const name of readdirSync(from)) {
+      const source = path.join(from, name);
+      const target = path.join(to, name);
+      const stats = lstatSync(source);
+      if (stats.isSymbolicLink()) throw new Error(`${source} is a link: a build folder holds copies only`);
+      if (stats.isDirectory()) {
+        walk(source, target);
+        continue;
+      }
+      counts.files += 1;
+      counts.bytes += stats.size;
+      if (stats.size >= LINK_MIN_BYTES && tryLink(io, source, target)) counts.linked += 1;
+      else {
+        io.copy(source, target);
+        counts.copied += 1;
+      }
+    }
+  };
+  walk(src, dest);
+  return counts;
+}
+
+/** `name (3 files, 3 linked, 0 copied)` */
+function describePlaced({ name, files, linked, copied }) {
+  const noun = files === 1 ? 'file' : 'files';
+  return `${name} (${files} ${noun}, ${linked} linked, ${copied} copied)`;
+}
+
+/**
+ * Puts the fetched tools a build ships (the manifest's `ships: true`, complete: they carry the marker) under `<out>/tools/<platform>-<arch>/<tool>`,
+ * where the worker looks from its own module folder (`bundledToolsDir`). Hundreds of MB, so each big file (LINK_MIN_BYTES and up: the executables) is
+ * a hard link into `vendor/tools` where the volume allows (nothing is copied, the build stays fast) and a copy where it does not; the small ones are
+ * copied (another volume, a file system without links, too). A hard
+ * link is a real file to the packager and to a move within the volume; it is only a second name for the same bytes, and nothing writes through
+ * it. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
+ */
+export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined }) {
+  const key = platformKey(platform, arch);
+  const placed = [];
+  for (const [name, tool] of Object.entries(toolsOf(manifest, key))) {
+    const src = path.join(vendorToolsDir(root, key), name);
+    if (tool.ships !== true || !existsSync(path.join(src, MARKER))) continue;
+    placed.push({ name, ...placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1) }) });
+  }
+  if (placed.length === 0) log(`build-app: no fetched tools in ${path.join('vendor', 'tools', key)} (run corepack pnpm tools:fetch): the app looks for its programs on PATH and in the tools folder`);
+  else log(`build-app: tools: ${placed.map((p) => describePlaced(p)).join(', ')}`);
+  return { key, placed };
+}
+
 /** The web output assembled into `webOut`: the standalone server, its static files and its public folder. */
 function assembleWeb(root, webOut, log) {
   const web = path.join(root, 'apps', 'web');
@@ -276,13 +353,17 @@ function assembleWeb(root, webOut, log) {
 }
 
 /**
- * Builds the folder `out` from the repo at `root`. `platform` decides about the helper (win32 compiles it into `helper/`); `run(argv,
+ * Builds the folder `out` from the repo at `root`. `platform` decides about the helper (win32 compiles it into `helper/`) and, with `arch`, which
+ * fetched tools are placed (`manifest`, `toolsIo`: `{ link, copy }` for the tests); `run(argv,
  * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. Returns `{ out, version }`.
  */
 export async function buildApp({
   root = ROOT,
   out = DEFAULT_OUT,
   platform = process.platform,
+  arch = process.arch,
+  manifest = loadManifest(),
+  toolsIo = {},
   run = realRun,
   buildHelper = buildWinHelper,
   readLock = (file) => readFileSync(file, 'utf8'),
@@ -319,6 +400,7 @@ export async function buildApp({
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
+  copyTools({ root, out, platform, arch, manifest, log, ...toolsIo });
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);

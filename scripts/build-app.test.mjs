@@ -3,13 +3,14 @@
 // helper only where the platform has one, and the pruning of better-sqlite3's build leftovers. The commands themselves are a fake runner:
 // the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
+import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertSafeOut, buildApp, buildCommands, checkLockedVersions, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 
 let dir;
 let root;
@@ -444,5 +445,75 @@ describe('realRun', () => {
   it('resolves with the exit code of the command, started from an argument array', async () => {
     assert.equal(await realRun([process.execPath, '-e', 'process.exit(3)'], { cwd: dir, env: {} }), 3);
     assert.equal(await realRun([process.execPath, '-e', 'process.exit(process.env.AIM_X === "1" ? 0 : 4)'], { cwd: dir, env: { AIM_X: '1' } }), 0);
+  });
+});
+
+describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
+  const KEY = 'win32-x64';
+  const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
+  const manifest = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }), rclone: tool({ provides: ['rclone'] }), ascmhl: tool({ ships: false, kind: 'pip-venv' }), hugin: tool({ provides: ['enfuse'], kind: 'msi-admin' }) } } } };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+
+  /** A fetched tool as the command leaves it: its files and the marker that says it is complete. */
+  function fetched(name, files) {
+    for (const [relative, text] of Object.entries(files)) put(path.join(vendor(), name, ...relative.split('/')), text);
+    put(path.join(vendor(), name, '.aim-tool.json'), '{}');
+  }
+
+  it('places the tools a build ships under tools/<platform>-<arch>, where the worker finds them from its own module folder', async () => {
+    fetched('ffmpeg', { 'bin/ffmpeg.exe': 'FFMPEG', 'bin/ffprobe.exe': 'FFPROBE' });
+    fetched('rclone', { 'rclone.exe': 'RCLONE' });
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    const base = path.join(out, 'tools', KEY);
+    assert.equal(readFileSync(path.join(base, 'ffmpeg', 'bin', 'ffmpeg.exe'), 'utf8'), 'FFMPEG');
+    assert.equal(readFileSync(path.join(base, 'rclone', 'rclone.exe'), 'utf8'), 'RCLONE');
+    const { bundledToolsDir, createToolResolver } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+    const dir = bundledToolsDir(path.join(out, 'worker', 'dist'), 'win32', 'x64');
+    assert.equal(dir, base);
+    const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir, now: () => 0 });
+    assert.deepEqual(await resolver.resolve('ffprobe'), { name: 'ffprobe', path: path.join(base, 'ffmpeg', 'bin', 'ffprobe.exe'), via: 'bundled', runnable: true });
+  });
+
+  it('leaves out what a build does not ship (the test-only ascmhl), what is not fetched, and what has no marker (not complete)', async () => {
+    fetched('ascmhl', { 'bin/ascmhl.exe': 'X' });
+    put(path.join(vendor(), 'hugin', 'bin', 'enfuse.exe'), 'half'); // no marker
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(existsSync(path.join(out, 'tools')), false, 'no tools folder when nothing shipped was fetched');
+  });
+
+  it('says what it placed, or that nothing was fetched and the app will look on PATH and in the tools folder', async () => {
+    const lines = [];
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
+    assert.ok(lines.some((l) => /no fetched tools.*corepack pnpm tools:fetch/.test(l)), lines.join('\n'));
+    fetched('rclone', { 'rclone.exe': 'RCLONE' });
+    lines.length = 0;
+    await buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: (l) => lines.push(l) });
+    assert.ok(lines.some((l) => /tools: rclone \(\d+ files, \d+ linked, \d+ copied\)/.test(l)), lines.join('\n'));
+  });
+
+  it('hard-links a big file where the volume allows (no copy of hundreds of MB), copies the small ones, and copies the big one where it cannot link', () => {
+    const big = 'B'.repeat(LINK_MIN_BYTES);
+    fetched('rclone', { 'rclone.exe': big, 'sub/x.dll': 'DLL' });
+    const linked = copyTools({ root, out: path.join(dir, 'a'), platform: 'win32', arch: 'x64', manifest, log: () => undefined });
+    assert.deepEqual(linked.placed, [{ name: 'rclone', files: 3, linked: 1, copied: 2, bytes: big.length + 'DLL'.length + 2 }]);
+    assert.equal(statSync(path.join(vendor(), 'rclone', 'rclone.exe')).nlink, 2, 'the big file: one file, two names');
+    assert.equal(statSync(path.join(vendor(), 'rclone', 'sub', 'x.dll')).nlink, 1, 'a small file is copied, not linked');
+    const refuse = (code) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    for (const code of ['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK']) {
+      const copied = copyTools({ root, out: path.join(dir, `b-${code}`), platform: 'win32', arch: 'x64', manifest, link: refuse(code), log: () => undefined });
+      assert.deepEqual([copied.placed[0].linked, copied.placed[0].copied], [0, 3], code);
+      assert.equal(readFileSync(path.join(dir, `b-${code}`, 'tools', KEY, 'rclone', 'sub', 'x.dll'), 'utf8'), 'DLL');
+      assert.equal(readFileSync(path.join(dir, `b-${code}`, 'tools', KEY, 'rclone', 'rclone.exe'), 'utf8').length, big.length);
+    }
+    assert.throws(() => copyTools({ root, out: path.join(dir, 'c'), platform: 'win32', arch: 'x64', manifest, link: refuse('EACCES'), log: () => undefined }), /EACCES/);
+  });
+
+  it('refuses a link inside a fetched tool (the build folder holds copies only), and asks for this platform and architecture only', () => {
+    fetched('rclone', { 'rclone.exe': 'RCLONE' });
+    link(path.join(root, 'apps'), path.join(vendor(), 'rclone', 'junction'));
+    assert.throws(() => copyTools({ root, out: path.join(dir, 'd'), platform: 'win32', arch: 'x64', manifest, log: () => undefined }), /is a link/);
+    assert.deepEqual(copyTools({ root, out: path.join(dir, 'e'), platform: 'linux', arch: 'x64', manifest, log: () => undefined }).placed, []);
   });
 });
