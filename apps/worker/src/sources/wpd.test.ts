@@ -15,7 +15,7 @@ import type { CameraFile } from './camera/transport.ts';
 import { portKeyOf } from './camera/wpd-transport.ts';
 import { builtinSourceTypes } from './index.ts';
 import { PTP_CAPABILITIES } from './ptp.ts';
-import { WPD_CAPABILITIES, WpdConfigSchema, WpdSource, wpdType, wpdTypeFor } from './wpd.ts';
+import { OLD_HELPER_MESSAGE, WPD_CAPABILITIES, WpdConfigSchema, WpdSource, wpdType, wpdTypeFor } from './wpd.ts';
 
 /** The "Camera (USB)" source: its type, where it is registered, and a camera through it (the core's rules over the WPD transport). */
 
@@ -90,25 +90,37 @@ describe('registration (design 6.6, 8.3)', () => {
     expect(builtinSourceTypes({ platform, wpd: (p) => wired(p) }).map((t) => t.typeId)).not.toContain('wpd');
   });
 
-  it('registers the type on win32 when the device helper has wpd.list, beside the card reader and the network camera', () => {
+  it('registers the type on every win32 worker, beside the network camera, as the card reader is', () => {
     expect(wired('win32')?.typeId).toBe('wpd');
     expect(builtinSourceTypes({ platform: 'win32', wpd: (p) => wired(p) }).map((t) => t.typeId)).toEqual(['wpd', 'ptpip', 'drop', 'rclone']);
     const registry = builtinRegistry({ platform: 'win32', wpd: (p) => wired(p) });
     expect(registry.sources.get('wpd')?.displayName).toBe('Camera (USB)');
   });
 
-  it('registers nothing when there is no device helper, and says so once', () => {
+  it('registers the type with no device helper too: the source then lists nothing, says so once in the log, and no instance is refused', async () => {
     const said: string[] = [];
     const none = wpdTypeFor('win32', { helper: () => undefined, log: (l) => said.push(l) });
-    expect(none).toBeUndefined();
-    expect(said).toEqual([expect.stringContaining('Camera (USB) is not available')]);
+    expect(none?.typeId).toBe('wpd');
+    expect(said).toEqual([expect.stringContaining('lists no camera')]);
+    const source = none?.create('wpd', {}, { run: () => Promise.reject(new Error('no commands')), log: (l) => said.push(l) });
+    expect(await source?.poll()).toEqual([]);
   });
 
-  it('registers nothing for an older helper that has no wpd.list, and says it is older', () => {
+  it('registers the type for an older helper that has no wpd.list, but refuses to build an instance, with one clear message that says what to do', () => {
     helper.commands.delete('wpd.list');
     const said: string[] = [];
-    expect(wpdTypeFor('win32', { helper: () => helper, log: (l) => said.push(l) })).toBeUndefined();
-    expect(said).toEqual([expect.stringMatching(/older.*aim-helper\.exe/)]);
+    const type = wpdTypeFor('win32', { helper: () => helper, log: (l) => said.push(l) });
+    expect(type?.typeId).toBe('wpd');
+    expect(said).toEqual([expect.stringMatching(/older.*aim-helper.exe/)]);
+    const build = (): unknown => type?.create('wpd', {}, { run: () => Promise.reject(new Error('no commands')), log: () => undefined });
+    expect(build).toThrow(OLD_HELPER_MESSAGE);
+    expect(OLD_HELPER_MESSAGE).toMatch(/older than this AIM.*USB cameras.*build AIM again/);
+  });
+
+  it('does not refuse an instance because the helper is restarting at the moment: only an older exe, seen when the type was registered, does', () => {
+    const type = wired('win32');
+    helper.up = false;
+    expect(type?.create('wpd', {}, { run: () => Promise.reject(new Error('no commands')), log: () => undefined })).toBeDefined();
   });
 
   it('is seeded only on a new Windows install: Linux and macOS seed no wpd instance', () => {

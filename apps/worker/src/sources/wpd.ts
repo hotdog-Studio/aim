@@ -11,7 +11,8 @@ import type { WpdClock, WpdHelper, WpdTransportDeps } from './camera/wpd-transpo
  * (`ptp-<serial>`, the same as the gphoto2 and PTP/IP types': a card's history, nickname and rules carry across the three), back-offs and
  * path safety are those of every camera. A camera is read-only to AIM: see `camera/wpd-transport.ts` (the helper commands it sends).
  *
- * Registered on `win32` only, and only when the device helper has `wpd.list`; seeded on a NEW Windows install (`defaultSourceInstances`).
+ * Registered on every `win32` worker (as the card reader is; Linux and macOS register nothing); seeded on a NEW Windows install (`defaultSourceInstances`).
+ * With no device helper it lists nothing; with a helper that has no portable-device commands an instance is refused once (`OLD_HELPER_MESSAGE`).
  * A card reader or USB stick is mass storage, which the helper never lists as a portable device: that is the `volumes` source's.
  */
 
@@ -57,12 +58,18 @@ export class WpdSource extends CameraSource {
   }
 }
 
+/** What a Camera (USB) instance says when the helper in the build is older than this AIM: reported once, as the one reason the instance is not built. */
+export const OLD_HELPER_MESSAGE =
+  'The Windows helper (aim-helper.exe) is older than this AIM and cannot read USB cameras; build AIM again to replace it';
+
 /** What the worker tells the type about itself. */
 export interface WpdContext {
   helper: () => WpdHelper | undefined;
   log: (line: string) => void;
   timers?: WpdClock;
   platform?: Platform;
+  /** The helper that started has no portable-device commands (an older exe): `create` then refuses with `OLD_HELPER_MESSAGE`. Decided when the type is registered. */
+  tooOld?: boolean;
 }
 
 export const wpdType = (ctx: WpdContext): SourceType<typeof WpdConfigSchema> => ({
@@ -71,22 +78,23 @@ export const wpdType = (ctx: WpdContext): SourceType<typeof WpdConfigSchema> => 
   displayName: 'Camera (USB)',
   config: WpdConfigSchema,
   capabilities: WPD_CAPABILITIES,
-  create: (instanceId, _config, deps) => new WpdSource({ helper: ctx.helper, timers: ctx.timers, log: deps.log, instance: instanceId, platform: ctx.platform }),
+  create: (instanceId, _config, deps) => {
+    if (ctx.tooOld === true) throw new Error(OLD_HELPER_MESSAGE);
+    return new WpdSource({ helper: ctx.helper, timers: ctx.timers, log: deps.log, instance: instanceId, platform: ctx.platform });
+  },
 });
 
 /**
- * The seam `builtinSourceTypes` calls: the type on `win32` when the device helper is running and has `wpd.list`, else undefined (nothing
- * of this source is registered; a stored `wpd` instance then reads "unknown source type", once). An absent or older helper is said in the
- * log, once, here; the worker already reported a helper that could not start.
+ * The seam `builtinSourceTypes` calls: the type on every `win32` worker, as the card reader is (a worker with no helper has a camera source that
+ * lists nothing, and the one report of a helper that could not start covers it). Linux and macOS: nothing. When the device helper that started has
+ * no `wpd.list` (an older exe) the type is registered but an instance is refused, once, with `OLD_HELPER_MESSAGE`; both cases are said in the log
+ * here, once. The decision is made now, at registration, when the helper has just started: a helper restarting later is not an older one.
  */
 export function wpdTypeFor(platform: Platform, ctx: WpdContext): SourceType | undefined {
   if (platform !== 'win32') return undefined;
   const helper = ctx.helper();
-  if (helper?.has('wpd.list') === true) return wpdType(ctx) as SourceType;
-  ctx.log(
-    helper === undefined
-      ? 'wpd: there is no device helper, so Camera (USB) is not available'
-      : 'wpd: the Windows helper is an older aim-helper.exe with no portable-device commands, so Camera (USB) is not available; build AIM again to replace it',
-  );
-  return undefined;
+  const tooOld = helper !== undefined && !helper.has('wpd.list');
+  if (helper === undefined) ctx.log('wpd: there is no device helper, so Camera (USB) lists no camera');
+  else if (tooOld) ctx.log('wpd: the Windows helper is an older aim-helper.exe with no portable-device commands, so Camera (USB) cannot be used; build AIM again to replace it');
+  return wpdType({ ...ctx, tooOld }) as SourceType;
 }

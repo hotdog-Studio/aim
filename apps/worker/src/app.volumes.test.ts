@@ -24,8 +24,6 @@ let worker: WorkerHandle | undefined;
 let started: Array<{ role: string; log: string; child: HelperChild }>;
 let volumesFile: string;
 let wpdFile: string;
-/** What a Windows worker without a working camera helper also reports: the seeded USB camera instance of Task 205 reads "unknown source type" once. */
-const NO_CAMERA_TYPE = 'Source "Camera" (wpd): unknown source type "wpd"';
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'aim-app-volumes-'));
@@ -134,7 +132,7 @@ describe('the device helper in the worker', { timeout: 20_000 }, () => {
   it('starts no device helper when the job helper is missing: the one system.error says so, and no second report follows', async () => {
     worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe'), helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
     expect(started).toEqual([]);
-    expect(systemErrors(worker)).toEqual(['The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed', NO_CAMERA_TYPE]);
+    expect(systemErrors(worker)).toEqual(['The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed']);
   });
 
   it('goes on with one system.error of its own when only the device helper cannot start', async () => {
@@ -150,7 +148,7 @@ describe('the device helper in the worker', { timeout: 20_000 }, () => {
       }),
     );
     expect(spawns).toBe(1);
-    expect(systemErrors(worker)).toEqual(['The Windows helper for card readers could not be started (spawn EACCES): card readers are not listed', NO_CAMERA_TYPE]);
+    expect(systemErrors(worker)).toEqual(['The Windows helper for card readers and USB cameras could not be started (spawn EACCES): card readers and USB cameras are not listed']);
     expect(worker.port).toBeGreaterThan(0);
     await worker.stop(1000);
     worker = undefined;

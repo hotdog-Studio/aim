@@ -470,7 +470,7 @@ export async function startDeviceHelper(deps: DeviceHelperDeps): Promise<WinHelp
       restart: 'once-a-minute',
     });
   } catch (e) {
-    const message = `The Windows helper for card readers could not be started (${messageOf(e).replace(/^The Windows helper /, '')}): card readers are not listed`;
+    const message = `The Windows helper for card readers and USB cameras could not be started (${messageOf(e).replace(/^The Windows helper /, '')}): card readers and USB cameras are not listed`;
     deps.log(message);
     deps.report(message);
     return undefined;

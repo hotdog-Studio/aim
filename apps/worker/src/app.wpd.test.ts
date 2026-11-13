@@ -7,6 +7,7 @@ import type { HealthView } from '@aim/core/events';
 import type { Platform } from '@aim/core/platform';
 import { createWorker } from './app.ts';
 import type { WorkerHandle, WorkerOptions } from './app.ts';
+import { OLD_HELPER_MESSAGE } from './sources/wpd.ts';
 import { spawnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
@@ -100,24 +101,39 @@ describe('the USB camera type in the worker', { timeout: 20_000 }, () => {
     expect(device.filter((c) => c.startsWith('wpd.') && c !== 'wpd.list')).toEqual([]);
   });
 
-  it('is not registered when the device helper is an older one with no wpd.list: the seeded instance reads unknown, once, and nothing else is affected', async () => {
+  it('is registered for an older device helper with no wpd.list, but an instance of it is refused once with one clear message, and nothing else is affected', async () => {
     worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', false) }));
-    expect(worker.plugins.get('source', 'wpd')).toBeUndefined();
+    expect(worker.plugins.get('source', 'wpd')).toBeDefined();
     expect(worker.plugins.get('source', 'volumes')).toBeDefined();
-    expect(systemErrors(worker)).toEqual(['Source "Camera" (wpd): unknown source type "wpd"']);
+    expect(systemErrors(worker)).toEqual([`Source "Camera" (wpd): ${OLD_HELPER_MESSAGE}`]);
     await worker.devices.pollNow();
     await worker.devices.pollNow();
-    expect(systemErrors(worker)).toEqual(['Source "Camera" (wpd): unknown source type "wpd"']);
+    expect(systemErrors(worker)).toHaveLength(1);
   });
 
-  it('is not registered when there is no helper at all (the exe is missing): the helper’s one report and the camera’s one unknown type, no storm', async () => {
+  it('is registered with no helper at all (the exe is missing): the helper’s one report covers it, the camera source lists nothing and adds no second notification', async () => {
     worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));
-    expect(worker.plugins.get('source', 'wpd')).toBeUndefined();
+    expect(worker.plugins.get('source', 'wpd')).toBeDefined();
+    expect(worker.sources.entries().map((e) => e.source.kind)).toContain('wpd');
     await worker.devices.pollNow();
-    expect(systemErrors(worker)).toEqual([
-      'The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed',
-      'Source "Camera" (wpd): unknown source type "wpd"',
-    ]);
+    await worker.devices.pollNow();
+    expect(systemErrors(worker)).toEqual(['The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed']);
+    expect(worker.devices.list()).toEqual([]);
+  });
+
+  it('is registered when only the device helper cannot start: its one report names USB cameras as well as card readers, and nothing else is said', async () => {
+    worker = await createWorker(
+      options({
+        platform: 'win32',
+        helperSpawn: spawner('job', false),
+        deviceHelperSpawn: () => {
+          throw new Error('spawn EACCES');
+        },
+      }),
+    );
+    expect(worker.plugins.get('source', 'wpd')).toBeDefined();
+    await worker.devices.pollNow();
+    expect(systemErrors(worker)).toEqual(['The Windows helper for card readers and USB cameras could not be started (spawn EACCES): card readers and USB cameras are not listed']);
   });
 
   it.each(['linux', 'darwin'] satisfies Platform[])('on %s registers nothing, seeds nothing, starts no helper and runs nothing of it', async (platform) => {

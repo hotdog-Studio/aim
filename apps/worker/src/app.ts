@@ -452,7 +452,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
           systemDrive: env.SystemDrive || 'C:',
         }),
-      // The USB camera of Windows (Task 205): registered when the device helper has the portable-device commands.
+      // The USB camera of Windows (Task 205): registered on every win32 worker, as the card reader is.
       wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log }),
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
