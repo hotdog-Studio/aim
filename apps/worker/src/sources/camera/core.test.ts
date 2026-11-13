@@ -637,3 +637,97 @@ describe('a camera with no usable serial number (Task 202)', () => {
     expect(device?.id).toBe('ptp-6012345');
   });
 });
+
+describe('two camera files that would be one file on disk (Task 202 fix round 1): refused by the core, whatever transport staged them', () => {
+  const sessionOf = (transport: FakeTransport, platform: Platform, stagingSuffix: string | null = '.part'): CameraSession =>
+    new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform, stagingSuffix: stagingSuffix ?? undefined });
+  const errors = async (session: CameraSession): Promise<Array<string | undefined>> => (await collect(session.list())).map((f) => f.readError);
+  const FOLDED = ['win32', 'darwin'] as const;
+
+  it.each(['win32', 'darwin', 'linux'] as const)('on %s a name that differs only by case is a second file where the file system folds case, and a copy of its own where it does not', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG'), file(DCIM, 'a.jpg'), file(DCIM, 'B.JPG')];
+    const folds = FOLDED.includes(platform as 'win32' | 'darwin');
+
+    expect(await errors(sessionOf(transport, platform))).toEqual([undefined, folds ? 'duplicate name' : undefined, undefined]);
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)('on %s the same name twice in one folder is refused the second time, and the first listed wins', async (platform) => {
+    const transport = new FakeTransport();
+    const first = file(DCIM, 'A.JPG', 1);
+    const second = file(DCIM, 'A.JPG', 2);
+    transport.listing = () => [first, second];
+    const listed = await collect(sessionOf(transport, platform).list());
+
+    expect(listed.map((f) => [f.size, f.readError])).toEqual([
+      [1, undefined],
+      [2, 'duplicate name'],
+    ]);
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)('on %s the same name in another folder or another store is another file', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG'), file('/store_00010001/DCIM/101NIKON', 'A.JPG'), file('/store_00020001/DCIM/100NIKON', 'A.JPG')];
+    expect(await errors(sessionOf(transport, platform))).toEqual([undefined, undefined, undefined]);
+  });
+
+  it.each(FOLDED)('on %s a folder that differs only by case is the same folder', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file('/store_00010001/DCIM', 'A.JPG'), file('/store_00010001/dcim', 'a.jpg'), file('/store_00010001/dcim', 'b.jpg')];
+    expect(await errors(sessionOf(transport, platform))).toEqual([undefined, 'duplicate name', undefined]);
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)('on %s a file named like a staging copy (.part) is reserved, since a copy of its neighbour would be written over it', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG'), file(DCIM, 'A.JPG.part'), file(DCIM, 'B.JPG')];
+    expect(await errors(sessionOf(transport, platform))).toEqual([undefined, 'reserved name', undefined]);
+  });
+
+  it.each(FOLDED)('on %s the staging suffix is matched in any case, as the file system does', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG.PART'), file(DCIM, 'b.Part')];
+    expect(await errors(sessionOf(transport, platform))).toEqual(['reserved name', 'reserved name']);
+  });
+
+  it('on linux a suffix in another case is an ordinary name', async () => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG.PART')];
+    expect(await errors(sessionOf(transport, 'linux'))).toEqual([undefined]);
+  });
+
+  it.each(['win32', 'darwin', 'linux'] as const)('on %s a transport that stages nothing (gphoto2) is judged as before: nothing is marked', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG'), file(DCIM, 'a.jpg'), file(DCIM, 'A.JPG'), file(DCIM, 'X.part')];
+    expect(await errors(sessionOf(transport, platform, null))).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('keeps unsafe path for a name that is unsafe, and an unsafe name takes no place that another could be refused for', async () => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'a:b.jpg'), file(DCIM, 'A:B.jpg'), file(DCIM, 'NUL'), file(DCIM, 'nul')];
+    expect(await errors(sessionOf(transport, 'win32'))).toEqual(['unsafe path', 'unsafe path', 'unsafe path', 'unsafe path']);
+  });
+
+  it('never hands the transport a file that was marked, even one handed back by its relpath or as a copy of what was listed', async () => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, 'A.JPG'), file(DCIM, 'a.jpg')];
+    const session = sessionOf(transport, 'win32');
+    const [one, two] = await collect(session.list());
+    const persisted: SourceFile = { relpath: (two as CameraFile).relpath, size: 1000, mtime: 0 };
+
+    const results = await collect(session.materializeMany([one as CameraFile, two as CameraFile, persisted], WORK));
+    expect(results.map((r) => ('error' in r ? r.error : 'copied')).toSorted()).toEqual(['copied', 'duplicate name', 'duplicate name']);
+    expect(transport.fetched).toEqual([['A.JPG']]);
+    await expect(session.materialize(two as CameraFile, WORK)).rejects.toThrow('duplicate name');
+  });
+
+  it('refuses a second file of one call that lands where the first does, even when the listing did not mark it', async () => {
+    const transport = new FakeTransport();
+    const session = sessionOf(transport, 'win32');
+    const a = file(DCIM, 'A.JPG');
+    const b = file(DCIM, 'a.jpg');
+
+    const results = await collect(session.materializeMany([a, b], WORK));
+    expect(results.map((r) => ('error' in r ? r.error : 'copied')).toSorted()).toEqual(['copied', 'duplicate name']);
+    expect(transport.fetched).toEqual([['A.JPG']]);
+  });
+});

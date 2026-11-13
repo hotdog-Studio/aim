@@ -63,6 +63,11 @@ export const NETWORK_MODEL = 'Network camera';
 const NOT_LISTED = "Not in the camera's file list";
 const UNSAFE_PATH = 'unsafe path';
 const NOT_DELIVERED = 'The camera did not hand over this file';
+const DUPLICATE_NAME = 'duplicate name';
+const RESERVED_NAME = 'reserved name';
+
+/** The platforms whose file systems treat two names that differ only by case as one (NTFS and APFS as they are usually formatted). */
+const foldsCase = (platform: Platform): boolean => platform === 'win32' || platform === 'darwin';
 
 /** The text of a failure a transport threw: its own message (what the user may read), not `messageOf`'s code suffix. */
 const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messageOf(e));
@@ -127,6 +132,8 @@ export interface CameraSourceDeps {
   reprobeMs?: number;
   /** The platform the copies land on (default: this machine's); the sessions judge a camera's file names by it. */
   platform?: Platform;
+  /** See `CameraSessionDeps.stagingSuffix`. */
+  stagingSuffix?: string;
   /**
    * Whether the transport's tool is installed; without it no camera is polled and nothing fails (the default camera instance of an
    * install that has no gphoto2). A change is logged once, naming `toolName`. Absent: always polled.
@@ -146,6 +153,13 @@ export interface CameraSessionDeps {
   now?: () => number;
   /** The platform the copies land on, whose file-name rules judge what a camera sends (default: this machine's). */
   platform?: Platform;
+  /**
+   * The suffix a transport gives a copy while it is written (`.part`), for a transport that stages. Its presence turns on two rules: a camera file
+   * named with the suffix is `reserved name` (the staging copy of its neighbour would be written over it), and a file whose name is another's
+   * (case folded where the file system folds case) is `duplicate name` after the first, so neither is ever copied over the other. A transport
+   * that stages nothing (gphoto2) leaves it out and is judged exactly as before.
+   */
+  stagingSuffix?: string;
   /** Called before a busy listing throws BusyError, so the source backs off asking the camera (R149). */
   onBusyListing?: () => void;
   /** Called once a listing has worked, so that back-off starts over (R149). */
@@ -172,6 +186,7 @@ export class CameraSource implements Source, ManagerHooks {
   private readonly now: () => number;
   private readonly portFor: ((key: string) => CameraPort) | undefined;
   private readonly platform: Platform | undefined;
+  private readonly stagingSuffix: string | undefined;
   /** The cameras the last poll found, by key. */
   private known = new Map<string, CameraPort>();
   /** By port. `identify` claims the camera, so it runs once per plug-in, not on every poll. */
@@ -203,6 +218,7 @@ export class CameraSource implements Source, ManagerHooks {
     this.now = deps.now ?? Date.now;
     this.portFor = deps.portOf;
     this.platform = deps.platform;
+    this.stagingSuffix = deps.stagingSuffix;
   }
 
   async poll(): Promise<DeviceInfo[]> {
@@ -441,6 +457,7 @@ export class CameraSource implements Source, ManagerHooks {
       batchSize: this.batchSize,
       now: this.now,
       platform: this.platform,
+      stagingSuffix: this.stagingSuffix,
       onBusyListing: () => this.listedBusy(model, key),
       onListed: () => {
         this.busyListings.delete(key);
@@ -548,6 +565,7 @@ export class CameraSession implements SourceSession {
   private readonly batchSize: number;
   private readonly now: () => number;
   private readonly platform: Platform;
+  private readonly stagingSuffix: string | undefined;
   /** The last listing by relpath, for a file handed back without its folder and name. */
   private listed = new Map<string, CameraFile>();
   /** The camera-folders check's listing, until the next `list()` takes it. */
@@ -563,6 +581,7 @@ export class CameraSession implements SourceSession {
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
     this.platform = deps.platform ?? currentPlatform();
+    this.stagingSuffix = deps.stagingSuffix;
     this.onBusyListing = deps.onBusyListing;
     this.onListed = deps.onListed;
     this.onClose = deps.onClose;
@@ -618,9 +637,39 @@ export class CameraSession implements SourceSession {
     this.onListed?.();
     const { files: listed, folders } = Array.isArray(answer) ? { files: answer, folders: [] } : answer;
     // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
-    const files = listed.map((f) => (unsafePath(f, this.platform) ? { ...f, readError: UNSAFE_PATH } : f));
+    const files = this.markCollisions(listed.map((f) => (unsafePath(f, this.platform) ? { ...f, readError: UNSAFE_PATH } : f)));
     this.listed = new Map(files.map((f) => [f.relpath, f]));
     return { files, roots: holdsCameraRoot(folders, files) };
+  }
+
+  /** The name a copy would have on disk, folded where the file system folds: two files with one key are one file. */
+  private nameKey(f: { folder: string; name: string }): string {
+    const key = [...folderSegments(f.folder), f.name].join('/');
+    return foldsCase(this.platform) ? key.toLowerCase() : key;
+  }
+
+  /** Whether `name` is a staging copy's: it ends with the staging suffix (in any case where the file system folds case). */
+  private isStagingName(name: string): boolean {
+    const suffix = this.stagingSuffix;
+    if (suffix === undefined) return false;
+    return foldsCase(this.platform) ? name.toLowerCase().endsWith(suffix.toLowerCase()) : name.endsWith(suffix);
+  }
+
+  /**
+   * For a transport that stages (`stagingSuffix`): a name that would be a staging copy is `reserved name`, and a file whose name is already
+   * taken by an earlier one in the listing is `duplicate name`. A file already unreadable (unsafe, or marked by the transport) takes no name.
+   */
+  private markCollisions(files: CameraFile[]): CameraFile[] {
+    if (this.stagingSuffix === undefined) return files;
+    const taken = new Set<string>();
+    return files.map((f) => {
+      if (f.readError !== undefined) return f;
+      if (this.isStagingName(f.name)) return { ...f, readError: RESERVED_NAME };
+      const key = this.nameKey(f);
+      if (taken.has(key)) return { ...f, readError: DUPLICATE_NAME };
+      taken.add(key);
+      return f;
+    });
   }
 
   /**
@@ -630,6 +679,8 @@ export class CameraSession implements SourceSession {
   private downloadable(f: SourceFile, workDir: string): CameraFile | string {
     const camera = isCameraFile(f) ? f : this.listed.get(f.relpath);
     if (camera === undefined) return NOT_LISTED;
+    // A file the listing refused (a duplicate or reserved name) is never copied, however it is handed back.
+    if (camera.readError === DUPLICATE_NAME || camera.readError === RESERVED_NAME) return camera.readError;
     return unsafePath(camera, this.platform) || !within(workDir, cameraLocalPath(workDir, camera)) ? UNSAFE_PATH : camera;
   }
 
@@ -643,12 +694,16 @@ export class CameraSession implements SourceSession {
    */
   async *materializeMany(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
     const byFolder = new Map<string, Batch['items']>();
+    const landing = new Set<string>();
     for (const file of files) {
       const camera = this.downloadable(file, workDir);
-      if (typeof camera === 'string') {
-        yield { file, error: camera };
+      // Two files of one call that land on one name (the listing did not say so): the first only is copied.
+      const taken = typeof camera !== 'string' && this.stagingSuffix !== undefined && landing.has(this.nameKey(camera));
+      if (typeof camera === 'string' || taken) {
+        yield { file, error: typeof camera === 'string' ? camera : DUPLICATE_NAME };
         continue;
       }
+      landing.add(this.nameKey(camera));
       const items = byFolder.get(camera.folder) ?? [];
       items.push({ file, camera });
       byFolder.set(camera.folder, items);
