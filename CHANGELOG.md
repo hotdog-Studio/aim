@@ -3,11 +3,57 @@
 All notable changes to AIM are in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version
 numbers follow AIM's own scheme, `1.<sprint>.<patch>` ([docs/versioning.md](docs/versioning.md)): the minor number is the sprint, and each
 green build of a sprint's branch is a patch release. There is one section per minor version, with its patch releases summarised. The
-releases are the git tags `v1.0.0` to `v1.17.3`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
+releases are the git tags `v1.0.0` to `v1.17.4`; the tag `v0.1.0` is the first pipeline commit and stays as a record.
 
-## [Unreleased]
+## [1.18.x] - 2026-11-13
 
-The sprint's final wave, planned as `v1.17.4`, not tagged yet.
+Sprint 18, AIM runs natively on Windows. The first wave is `v1.18.0`: AIM starts, imports and stops on Windows 10 and 11 (x64) with Node 24. Card readers, real tools proven on
+Windows and cameras are the later waves, and are added to this section as they are released. There is still no Windows service, installer or container image, no
+Windows CI agent, no macOS or Windows on Arm, and video transforms encode in software on Windows.
+
+### Added
+
+- A native Windows run: `node start.mjs` in a build folder starts the worker and the web server directly on Node, and the web server listens on `127.0.0.1` unless `HOSTNAME` says
+  otherwise (the image keeps `0.0.0.0`). The drop folder, browser uploads and rclone remotes work as sources, and the built-in destinations write to a folder on a drive letter or
+  a network share. `docs/deploy.md` has a Windows section (the folders and their privacy, the tools folder, start, stop, the firewall command for reaching AIM from other computers,
+  and Task Scheduler at logon with the 72-hour limit and the battery conditions off), and the README a Windows quick start. Card readers and cameras do not work on Windows yet.
+- Default folders per system, from one place: `%ProgramData%\AIM` and `%SystemDrive%\AIM\import` on Windows (the picker offers only that root until `AIM_ALLOWED_ROOTS` is set,
+  separated by `;` there), `/config` and `/import` on Linux, and none on macOS, where AIM refuses to start until both variables are set. A new Folder or Manifest destination starts with the
+  platform's import root.
+- On Windows AIM makes a config folder it creates private (only your account, SYSTEM and Administrators, through `icacls`), refuses to start with the default folder when that is refused,
+  and at every start reads the access list back and raises one alert if another account can read the folder.
+- Drive-letter (`D:\Photos`, `D:/Photos`) and UNC (`\\nas\share\photos`) roots in the layout preview and everywhere a root is used. Roots compare without regard to case on Windows, with `/` read as `\`, so
+  `d:/Photos/` and `D:\Photos` are one root (the picker, the Manifest and Restic root checks, destination claims, the start-up `.part` sweep, the low-disk alert). `require_mountpoint` means a drive other than the
+  system drive or a UNC share on Windows, and the start-up sweep and the strip's `mounted` ask the drive to answer within 5 seconds.
+- One tools folder (`AIM_TOOLS_DIR`, default `<config folder>/tools`) is looked in before `PATH` for every outside program, with each folder inside it and its `bin`. A `.cmd` or `.bat` shim is reported and
+  never run; the Immich CLI that npm installs on Windows is started through its JavaScript entry with AIM's own Node.
+- A tools report: Settings has a Tools section (each program found, not installed, a `.cmd` shim, or "Not available on Windows" for the Linux card and camera programs), the Dashboard's strip shows
+  "N tools missing" while a feature that is switched on needs one, each source, transform and exporter says "Needs <tool>, which is not installed", and saving Settings with such an instance enabled
+  answers with a warning. `GET /state` carries `health.tools`, `PUT /api/settings` can carry `warnings`, and `GET /fs/dirs` carries `platform`.
+- A Windows helper, `aim-helper.exe` (built from `tools/win-helper` with the C# compiler that ships with Windows by `scripts/build-win-helper.mjs`), puts the supervisor and the worker in a job that ends everything AIM
+  started whenever AIM ends, however it ends. `AIM_HELPER_PATH` names it.
+- A stop on Windows: Ctrl+C or Ctrl+Break in the console, or `node start.mjs stop` from another one (it prints "AIM stopped", or "AIM is not running" or "AIM did not stop within 45 s" and exits 1), gives a running import
+  its 30 seconds. Closing the console window, Task Manager and a PC shutdown are hard ends that the next start recovers from.
+- On Windows a Script exporter's file must be `.mjs`, `.cjs`, `.js` or `.exe`; any other file is refused when Settings are saved.
+
+### Changed
+
+These are the only changes to a Linux install (the image):
+
+- A folder or file name that Windows reserves (`CON`, `NUL`, `COM1`, `LPT1`, in any case, alone or before an extension) gets a `_` in front at the destination (`AUX.JPG` is copied as `_AUX.JPG`). A name ending in a dot or a space already
+  lost it.
+- A rename into place that fails with `EPERM`, `EBUSY` or `EACCES` is retried for about a second (antivirus and the indexer hold files for a moment on Windows), and so is emptying the work folder at start-up.
+- On shutdown, on the restart a settings change causes, and after a failed start, the rclone daemon is asked to quit through its own `core/quit` before it is signalled. A tool that passes its time-out is now ended together
+  with everything it started, not only itself; an output overflow of a tool run with a time-out is now reported as `failed`, not as a time-out.
+- Tools are looked up in the tools folder before `PATH` (empty by default, so nothing changes until it is filled), each is started by its absolute path, and the health report lists them. restic starts an `rclone:` repository's rclone with
+  `-o rclone.program=<path>` only when that rclone is in the tools folder.
+- A second AIM started on one config folder prints "AIM is already running on this config folder (process N)" and exits with code 3, before it touches the database. The lock, `aim.lock`, is taken over when its process is gone or
+  the machine has rebooted since it was written.
+- The worker has `POST /shutdown` (the same stop as SIGTERM, unused by the image) and listens on the port of `AIM_WORKER_URL` (8001 by default). `node start.mjs` with an argument other than `stop` prints a usage line and exits 2.
+
+## [1.17.4] - 2026-11-12
+
+The final wave of Sprint 17, tag `v1.17.4`; the rest of Sprint 17 is under [1.17.x].
 
 ### Changed
 
@@ -33,7 +79,7 @@ The sprint's final wave, planned as `v1.17.4`, not tagged yet.
 
 ## [1.17.x] - 2026-11-11
 
-Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is in [Unreleased].
+Sprint 17, hardening from a full review of the project. The tags are `v1.17.0`, `v1.17.1`, `v1.17.2` and `v1.17.3`; the final wave is `v1.17.4`, above.
 
 ### Security
 
