@@ -24,6 +24,7 @@ const CHUNK = 100;
 const PING_TIMEOUT_MS = 10_000;
 /** `test()` gives up on a server that accepts the connection and never answers. */
 const TEST_TIMEOUT_MS = 30_000;
+const NOT_INSTALLED = 'immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH';
 const NO_JSON = 'immich-cli gave no JSON result';
 const NO_ASSET_ID = 'immich-cli gave no asset id';
 const NOT_UPLOADED = 'Not uploaded by immich-cli';
@@ -97,13 +98,15 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
 }
 
 /**
- * What starts the CLI: `immich` by its name (the system's run resolves it), or, where only npm's `.cmd` shim was found (Windows), AIM's own
- * Node on the JavaScript entry of the package beside it (design 5.4). A shim with no such package is refused with the shim message.
+ * What starts the CLI: `immich` by its name (the system's run resolves it) for a program found in the tools folder or on PATH; AIM's own Node
+ * on the package's JavaScript entry for the copy that ships with AIM, and, where only npm's `.cmd` shim was found (Windows), for the package
+ * beside it (design 5.4). A shim with no such package is refused with the shim message.
  */
 export type CliCommand = { cmd: string; lead: string[] } | { problem: string };
 
 /** What starts the CLI given where `immich` was found; the one decision, which the tools report asks too so the two never disagree. */
 export function cliCommandFor(found: ResolvedTool | undefined): CliCommand {
+  if (found?.runnable && found.via === 'bundled') return { cmd: process.execPath, lead: [found.path] };
   if (found === undefined || found.runnable) return { cmd: IMMICH, lead: [] };
   const entry = nodeEntryOf(found.path);
   return entry === undefined ? { problem: shimRefusal(found) } : { cmd: process.execPath, lead: [entry] };
@@ -136,7 +139,7 @@ async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: A
 async function validateCli(cfg: ImmichConfig): Promise<string[]> {
   const problems = await validateImmich(cfg);
   if (!(await (lookup ?? commandExists)(IMMICH))) {
-    problems.push('immich CLI not found on PATH');
+    problems.push(NOT_INSTALLED);
   } else {
     const command = await cliCommand();
     if ('problem' in command) problems.push(command.problem);

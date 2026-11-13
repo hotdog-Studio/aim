@@ -181,6 +181,36 @@ describe('the Immich CLI shim npm leaves on Windows (the exporter runs it throug
   });
 });
 
+describe('the Immich CLI that ships with AIM', () => {
+  const ENTRY = path.join('app', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
+  const bundled: ToolLookup = async (name) => (name === 'immich' ? { name, path: ENTRY, via: 'bundled', runnable: true } : undefined);
+  const exporterDoc = () => doc({ exporters: [instance('im', 'immich-cli')] });
+
+  it.each(['win32', 'linux'] as const)('is found and marked as included with AIM, with no warning, whether or not the feature is on (%s)', async (platform) => {
+    const on = (await toolsReport(exporterDoc(), bundled, platform)).find((t) => t.name === 'immich');
+    expect(on).toEqual({ name: 'immich', found: true, path: ENTRY, bundled: true, neededBy: [{ kind: 'exporter', typeId: 'immich-cli', enabled: true }] });
+    expect(on).not.toHaveProperty('runs');
+    const off = (await toolsReport(doc({}), bundled, platform)).find((t) => t.name === 'immich');
+    expect(off).toMatchObject({ found: true, bundled: true, neededBy: [{ kind: 'exporter', typeId: 'immich-cli', enabled: false }] });
+    expect(await missingToolWarnings(exporterDoc(), bundled, platform)).toEqual([]);
+  });
+
+  it.each(['win32', 'linux'] as const)('is missing, and warned about, when the bundled package is absent and nothing else has it (%s)', async (platform) => {
+    const entry = (await toolsReport(exporterDoc(), lookupOf({}), platform)).find((t) => t.name === 'immich');
+    expect(entry).toEqual({ name: 'immich', found: false, neededBy: [{ kind: 'exporter', typeId: 'immich-cli', enabled: true }] });
+    expect(await missingToolWarnings(exporterDoc(), lookupOf({}), platform)).toEqual(['im name is on but needs immich, which is not installed.']);
+  });
+
+  it('a copy of immich in the tools folder or on PATH is not marked as bundled', async () => {
+    for (const via of ['tools', 'path'] as const) {
+      const lookup: ToolLookup = async (name) => (name === 'immich' ? { name, path: '/opt/immich', via, runnable: true } : undefined);
+      const entry = (await toolsReport(doc({}), lookup, 'linux')).find((t) => t.name === 'immich');
+      expect(entry, via).toMatchObject({ found: true, path: '/opt/immich' });
+      expect(entry, via).not.toHaveProperty('bundled');
+    }
+  });
+});
+
 describe('toolsReport', () => {
   const all = lookupOf({});
 

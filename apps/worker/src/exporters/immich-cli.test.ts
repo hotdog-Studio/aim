@@ -826,7 +826,7 @@ describe('validate', () => {
     expect(problems).toHaveLength(3);
     expect(problems[0]).toBe('The Immich URL does not parse');
     expect(problems[1]).toContain('API key');
-    expect(problems[2]).toBe('immich CLI not found on PATH');
+    expect(problems[2]).toBe('immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH');
   });
 });
 
@@ -892,6 +892,32 @@ describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => 
     expect(await exporterWith().validate()).toEqual([]);
     await rm(entry);
     expect(await exporterWith().validate()).toEqual([REFUSED()]);
+  });
+
+  it.each(['win32', 'linux'] as const)('the copy that ships with AIM is run with AIM\'s own Node on its entry, in front of the same arguments (%s)', async (platform) => {
+    await npmPrefix();
+    setToolResolver({ platform, resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    const calls = stubCli();
+
+    await exportAll(cardFiles(1));
+    expect(await exporterWith().test!()).toEqual({ ok: true, message: 'immich CLI reachable' });
+
+    expect(calls.map((c) => [c.cmd, c.args[0], c.args[1]])).toEqual([
+      [process.execPath, entry, 'upload'],
+      [process.execPath, entry, 'server-info'],
+    ]);
+    expect(calls[0].opts).toEqual({ env: CLI_ENV, timeoutMs: 0, allowNonZero: true, signal: ctx.signal });
+  });
+
+  it('validate accepts the copy that ships with AIM, and says what is wrong when this install has none', async () => {
+    await npmPrefix();
+    setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    setCommandExists(() => Promise.resolve(true));
+    expect(await exporterWith().validate()).toEqual([]);
+    setCommandExists(() => Promise.resolve(false));
+    expect(await exporterWith().validate()).toEqual([
+      'immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH',
+    ]);
   });
 
   it('an executable immich is run as it is named, on any platform', async () => {

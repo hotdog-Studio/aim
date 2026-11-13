@@ -761,6 +761,13 @@ describe('<SettingsPage>', () => {
       cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Not installed — needed by Thumbnails, video');
     });
 
+    it('says the Immich CLI that ships with AIM is included with it and where, found, with no "Needs" line (D74)', () => {
+      const entry = 'C:\\aim\\worker\\node_modules\\@immich\\cli\\bin\\immich';
+      mountWithTools([{ name: 'immich', found: true, path: entry, bundled: true, neededBy: [need('exporter', 'immich-cli')] }]);
+      cy.get('section#tools li:contains("immich")').should('contain.text', `Included with AIM at ${entry}`).and('not.contain.text', 'Found at').and('not.contain.text', 'Not installed');
+      cy.get('section#tools li').should('have.length', 1);
+    });
+
     it('says the worker has not reported when it sent no tools', () => {
       mountWithTools([]);
       cy.get('section#tools').should('contain.text', 'The worker has not reported its tools yet.');

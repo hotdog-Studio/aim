@@ -6,6 +6,8 @@ import type { Platform } from '@aim/core/platform';
 import {
   TOOL_ALIASES,
   TOOL_CACHE_MS,
+  bundledImmichEntry,
+  bundledRefusal,
   configureTools,
   createToolResolver,
   forgetTools,
@@ -357,6 +359,16 @@ describe('the module-level resolver', () => {
       expect(await fresh.resolveTool('ffprobe')).toMatchObject({ path: viaConfig, via: 'tools' });
     });
 
+    it('finds the Immich CLI that ships with AIM, and under no other name, with the tools folder empty and PATH empty', async () => {
+      vi.stubEnv('PATH', '');
+      vi.stubEnv('AIM_CONFIG_DIR', path.join(root, 'conf'));
+      vi.stubEnv('AIM_TOOLS_DIR', '');
+      vi.resetModules();
+      const fresh = await import('./tools.ts');
+      expect(await fresh.resolveTool('immich')).toEqual({ name: 'immich', path: fresh.bundledImmichEntry(), via: 'bundled', runnable: true });
+      expect(await fresh.resolveTool('rclone')).toBeUndefined();
+    });
+
     it('on a system with no default config folder (macOS), AIM_TOOLS_DIR alone gives the tools folder, and none is no folder', async () => {
       vi.stubEnv('PATH', '');
       vi.stubEnv('AIM_CONFIG_DIR', undefined);
@@ -458,5 +470,158 @@ describe('nodeEntryOf', () => {
   it('is undefined for an entry that is a folder', () => {
     const shim = npmPrefix('{"bin":{"immich":"bin"}}', 'bin/immich');
     expect(nodeEntryOf(shim)).toBeUndefined();
+  });
+});
+
+/** A tree like a deployed worker: `<root>/<where>/node_modules/@immich/cli` with the given package.json text and, when named, its entry file. */
+function cliPackage(where: string, packageJson = '{"name":"@immich/cli","version":"3.3.5","bin":{"immich":"./bin/immich"}}', entry: string | null = 'bin/immich'): string {
+  const dir = path.join(root, where, 'node_modules', '@immich', 'cli');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), packageJson);
+  if (entry !== null) touch(path.join(where, 'node_modules', '@immich', 'cli', entry));
+  return dir;
+}
+
+describe('bundledImmichEntry: the Immich CLI that ships with AIM, found from the module location', () => {
+  it('is the package\'s own bin entry, in the dev tree (<worker>/src) and in the built folder (<worker>/dist)', () => {
+    const dir = cliPackage('worker');
+    const entry = path.join(dir, 'bin', 'immich');
+    expect(bundledImmichEntry(path.join(root, 'worker', 'src'))).toBe(entry);
+    expect(bundledImmichEntry(path.join(root, 'worker', 'dist'))).toBe(entry);
+    expect(bundledImmichEntry(path.join(root, 'worker'))).toBe(entry);
+  });
+
+  it('walks up from the folder it is given, and the nearest package wins', () => {
+    const outer = cliPackage('app');
+    const inner = cliPackage('app/worker');
+    expect(bundledImmichEntry(path.join(root, 'app', 'worker', 'dist'))).toBe(path.join(inner, 'bin', 'immich'));
+    expect(bundledImmichEntry(path.join(root, 'app', 'elsewhere', 'deep'))).toBe(path.join(outer, 'bin', 'immich'));
+  });
+
+  it('never looks at the working folder: a package there that the module location does not reach is not found', () => {
+    const decoy = cliPackage('decoy');
+    fs.mkdirSync(path.join(root, 'bare', 'dist'), { recursive: true });
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.dirname(path.dirname(path.dirname(decoy))));
+    try {
+      expect(bundledImmichEntry(path.join(root, 'bare', 'dist'))).toBeUndefined();
+      cliPackage('bare');
+      expect(bundledImmichEntry(path.join(root, 'bare', 'dist'))).toBe(path.join(root, 'bare', 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('is undefined with no package above the folder, and for a package that has no usable entry (a broken install)', () => {
+    fs.mkdirSync(path.join(root, 'none', 'dist'), { recursive: true });
+    expect(bundledImmichEntry(path.join(root, 'none', 'dist'))).toBeUndefined();
+    cliPackage('broken', '{"name":"@immich/cli","bin":{"immich":"./bin/immich"}}', null);
+    expect(bundledImmichEntry(path.join(root, 'broken', 'dist'))).toBeUndefined();
+    cliPackage('nobin', '{"name":"@immich/cli"}');
+    expect(bundledImmichEntry(path.join(root, 'nobin', 'dist'))).toBeUndefined();
+  });
+
+  it('with no folder given it starts at this module and finds the pinned release the worker depends on (the dev tree)', () => {
+    const entry = bundledImmichEntry();
+    const workerRoot = path.resolve(import.meta.dirname, '..');
+    expect(entry).toBe(path.join(workerRoot, 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+    const pin = (JSON.parse(fs.readFileSync(path.join(workerRoot, 'package.json'), 'utf8')) as { dependencies: Record<string, string> }).dependencies['@immich/cli'];
+    expect(pin).toMatch(/^\d+\.\d+\.\d+$/); // exact: no caret, no tilde, no range
+    const installed = JSON.parse(fs.readFileSync(path.join(path.dirname(path.dirname(entry ?? '')), 'package.json'), 'utf8')) as { name: string; version: string };
+    expect(installed).toMatchObject({ name: '@immich/cli', version: pin });
+  });
+});
+
+describe.each<Platform>(['linux', 'win32'])('the bundled copy in the lookup order on %s: the tools folder, the bundled copy, PATH', (platform) => {
+  const file = (name: string): string => fileOf(platform, name);
+  /** A resolver whose bundled lookup knows the Immich CLI only, as the worker's own does. */
+  const withBundled = (entry: string | undefined, pathDirs: string[] = ['onpath']) => {
+    const env: NodeJS.ProcessEnv = { PATH: pathDirs.map((d) => path.join(root, d)).join(path.delimiter) };
+    const asked: string[] = [];
+    const resolver = createToolResolver({
+      platform,
+      env,
+      toolsDir: path.join(root, 'tools'),
+      now: () => 0,
+      bundled: (name) => {
+        asked.push(name);
+        return name === 'immich' ? entry : undefined;
+      },
+    });
+    return { resolver, asked };
+  };
+
+  it('finds the bundled copy when nothing else has one, as a runnable tool whose path is its JavaScript entry', async () => {
+    const entry = touch('bundle/bin/immich');
+    expect(await withBundled(entry).resolver.resolve('immich')).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true });
+  });
+
+  it('prefers the bundled copy to one on PATH (an older global install does not win)', async () => {
+    const entry = touch('bundle/bin/immich');
+    touch(`onpath/${file('immich')}`);
+    expect(await withBundled(entry).resolver.resolve('immich')).toMatchObject({ path: entry, via: 'bundled' });
+  });
+
+  it('prefers a copy the user put in the tools folder to the bundled one: itself, in a subfolder and in a subfolder\'s bin', async () => {
+    const entry = touch('bundle/bin/immich');
+    const { resolver } = withBundled(entry);
+    const inBin = touch(`tools/own/bin/${file('immich')}`);
+    expect(await resolver.resolve('immich')).toMatchObject({ path: inBin, via: 'tools' });
+    resolver.forget();
+    const inSub = touch(`tools/own/${file('immich')}`);
+    expect(await resolver.resolve('immich')).toMatchObject({ path: inSub, via: 'tools' });
+    resolver.forget();
+    const inTools = touch(`tools/${file('immich')}`);
+    expect(await resolver.resolve('immich')).toMatchObject({ path: inTools, via: 'tools' });
+  });
+
+  it('falls back to PATH when there is no bundled copy (a broken install keeps the old lookup)', async () => {
+    const onPath = touch(`onpath/${file('immich')}`);
+    expect(await withBundled(undefined).resolver.resolve('immich')).toMatchObject({ path: onPath, via: 'path' });
+  });
+
+  it('is missing when the tools folder, the bundled copy and PATH all lack it', async () => {
+    expect(await withBundled(undefined).resolver.resolve('immich')).toBeUndefined();
+  });
+
+  it('answers every other tool as before: the bundled lookup is asked, and says nothing', async () => {
+    const entry = touch('bundle/bin/immich');
+    const onPath = touch(`onpath/${file('ffmpeg')}`);
+    const { resolver, asked } = withBundled(entry);
+    expect(await resolver.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: onPath, via: 'path', runnable: true });
+    expect(await resolver.resolve('rclone')).toBeUndefined();
+    expect(asked).toEqual(['ffmpeg', 'rclone']);
+  });
+
+  it('is not asked when a copy in the tools folder answers first', async () => {
+    const entry = touch('bundle/bin/immich');
+    touch(`tools/${file('immich')}`);
+    const { resolver, asked } = withBundled(entry);
+    await resolver.resolve('immich');
+    expect(asked).toEqual([]);
+  });
+});
+
+describe('the bundled copy in the worker\'s own resolver', () => {
+  it('is what configureTools finds on an empty PATH, on both platforms, under the name immich only', async () => {
+    const entry = bundledImmichEntry();
+    expect(entry).toBeDefined();
+    for (const platform of ['linux', 'win32'] as const) {
+      configureTools({ configDir: path.join(root, 'config'), env: { PATH: '' }, platform });
+      expect(await resolveTool('immich'), platform).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true });
+      expect(await resolveTool('ffmpeg'), platform).toBeUndefined();
+    }
+  });
+
+  it('a copy in the configured tools folder still wins', async () => {
+    const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
+    const own = touch(`config/tools/${fileOf(platform, 'immich')}`);
+    configureTools({ configDir: path.join(root, 'config'), env: { PATH: '' }, platform });
+    expect(await resolveTool('immich')).toMatchObject({ path: own, via: 'tools' });
+  });
+
+  it('locateCommand refuses to start the bundled copy as a command: it is a Node program, started through its entry by cliCommandFor', async () => {
+    const entry = touch('bundle/bin/immich');
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve({ name: 'immich', path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    expect(await locateCommand('immich')).toEqual({ refused: bundledRefusal('immich', entry) });
   });
 });

@@ -1,4 +1,5 @@
-// One resolver for every external tool name (design 5.5, D66): the tools folder first, then PATH, always to an absolute path.
+// One resolver for every external tool name (design 5.5, D66): the tools folder first, then a copy that ships with AIM, then PATH,
+// always to an absolute path.
 // `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
 // shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
 import { constants, readFileSync, statSync } from 'node:fs';
@@ -10,10 +11,10 @@ import type { Platform } from '@aim/core/platform';
 /** A tool that was found and can be started. */
 export interface RunnableTool {
   name: string;
-  /** Absolute. */
+  /** Absolute. For a `bundled` tool the JavaScript entry of its package (AIM's own Node starts it), not a program. */
   path: string;
-  /** Where it was found: the tools folder (itself, a subfolder or a subfolder's `bin`) or PATH. */
-  via: 'tools' | 'path';
+  /** Where it was found: the tools folder (itself, a subfolder or a subfolder's `bin`), the copy that ships with AIM, or PATH. */
+  via: 'tools' | 'bundled' | 'path';
   runnable: true;
 }
 
@@ -38,6 +39,11 @@ export const TOOL_CACHE_MS = 30_000;
 export function toolsDir(configDir: string, env: NodeJS.ProcessEnv): string {
   const set = env.AIM_TOOLS_DIR;
   return set !== undefined && set !== '' ? set : path.join(configDir, 'tools');
+}
+
+/** What is said when something tries to start a bundled tool as a command: it is a Node program, started through its entry file. */
+export function bundledRefusal(name: string, entry: string): string {
+  return `${name} ships with AIM as a Node program (${entry}): AIM starts it with its own Node on that file, never as a command.`;
 }
 
 /** What a shim is reported as when something tries to run it. */
@@ -123,6 +129,11 @@ export interface ToolResolverOptions {
   env: NodeJS.ProcessEnv;
   /** The tools folder, or undefined for none; a function is asked at each lookup. */
   toolsDir: string | undefined | (() => string | undefined);
+  /**
+   * The copy of a tool that ships with AIM: its absolute JavaScript entry, or undefined when there is none (or the tool is not one AIM
+   * ships). Asked after the tools folder and before PATH. Default: none.
+   */
+  bundled?: (name: string) => string | undefined;
   /** Test seam: the clock the cache ages by (default `Date.now`). */
   now?: () => number;
 }
@@ -136,8 +147,8 @@ export interface ToolResolver {
 
 /**
  * A resolver for `platform`. A name is looked up in the tools folder, then in each direct subfolder of it, then in each subfolder's
- * `bin`, then on PATH; the first file found wins. On Windows each folder is tried with the extensions of PATHEXT (`.exe`, `.com`,
- * `.cmd`, `.bat`) in the system's order, and a `.cmd` or `.bat` that is what the name resolves to comes back as not runnable. Off
+ * `bin`, then in the copy that ships with AIM (`bundled`), then on PATH; the first file found wins. On Windows each folder is tried with
+ * the extensions of PATHEXT (`.exe`, `.com`, `.cmd`, `.bat`) in the system's order, and a `.cmd` or `.bat` that is what the name resolves to comes back as not runnable. Off
  * Windows the name is tried as written and must be executable. Answers, missing ones too, are kept for 30 s.
  */
 export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
@@ -145,19 +156,16 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   const now = opts.now ?? Date.now;
   const cache = new Map<string, { at: number; answer: Promise<ResolvedTool | undefined> }>();
 
-  const placesOf = async (folder: string | undefined): Promise<Place[]> => {
-    const places: Place[] = [];
-    if (folder !== undefined && folder !== '') {
-      const subs = await subfolders(folder);
-      for (const dir of [folder, ...subs, ...subs.map((sub) => path.join(sub, 'bin'))]) places.push({ dir, via: 'tools' });
-    }
-    for (const dir of pathEntries(env, platform)) places.push({ dir, via: 'path' });
-    return places;
+  const toolsPlaces = async (folder: string | undefined): Promise<Place[]> => {
+    if (folder === undefined || folder === '') return [];
+    const subs = await subfolders(folder);
+    return [folder, ...subs, ...subs.map((sub) => path.join(sub, 'bin'))].map((dir): Place => ({ dir, via: 'tools' }));
   };
 
-  const search = async (name: string, folder: string | undefined): Promise<ResolvedTool | undefined> => {
+  /** The first file of `name` in `places`, in order. */
+  const searchPlaces = async (name: string, places: Place[]): Promise<ResolvedTool | undefined> => {
     const names = TOOL_ALIASES[name] ?? [name];
-    for (const place of await placesOf(folder)) {
+    for (const place of places) {
       for (const alias of names) {
         for (const ext of extensionsFor(alias, env, platform)) {
           const file = path.resolve(place.dir, alias + ext);
@@ -168,6 +176,14 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
       }
     }
     return undefined;
+  };
+
+  const search = async (name: string, folder: string | undefined): Promise<ResolvedTool | undefined> => {
+    const own = await searchPlaces(name, await toolsPlaces(folder));
+    if (own !== undefined) return own;
+    const entry = opts.bundled?.(name);
+    if (entry !== undefined) return { name, path: entry, via: 'bundled', runnable: true };
+    return searchPlaces(name, pathEntries(env, platform).map((dir): Place => ({ dir, via: 'path' })));
   };
 
   return {
@@ -197,6 +213,7 @@ function defaultResolver(): ToolResolver {
   return createToolResolver({
     platform,
     env: process.env,
+    bundled: bundledEntry,
     toolsDir: () => {
       try {
         return toolsDir(configDirOf(process.env, platform), process.env);
@@ -212,7 +229,7 @@ const current = (): ToolResolver => override ?? (configured ??= defaultResolver(
 
 /** Points the module-level resolver at the worker's config folder and platform (called once from `main.ts`). */
 export function configureTools(opts: { configDir: string; env: NodeJS.ProcessEnv; platform: Platform }): void {
-  configured = createToolResolver({ platform: opts.platform, env: opts.env, toolsDir: toolsDir(opts.configDir, opts.env) });
+  configured = createToolResolver({ platform: opts.platform, env: opts.env, toolsDir: toolsDir(opts.configDir, opts.env), bundled: bundledEntry });
 }
 
 /** Test seam: replace the module-level resolver; null restores the configured one. */
@@ -220,7 +237,7 @@ export function setToolResolver(resolver: ToolResolver | null): void {
   override = resolver;
 }
 
-/** The absolute path of the tool `name` (tools folder first, then PATH), whether AIM can run it, or undefined when it is nowhere. */
+/** The absolute path of the tool `name` (tools folder, then the copy that ships with AIM, then PATH), whether AIM can run it, or undefined when it is nowhere. */
 export function resolveTool(name: string): Promise<ResolvedTool | undefined> {
   return current().resolve(name);
 }
@@ -245,7 +262,8 @@ export async function locateCommand(cmd: string): Promise<Located> {
   }
   const found = await resolveTool(cmd);
   if (found === undefined) return { missing: true };
-  return found.runnable ? { file: found.path } : { refused: shimRefusal(found) };
+  if (!found.runnable) return { refused: shimRefusal(found) };
+  return found.via === 'bundled' ? { refused: bundledRefusal(found.name, found.path) } : { file: found.path };
 }
 
 /**
@@ -254,7 +272,11 @@ export async function locateCommand(cmd: string): Promise<Located> {
  * package is not there, names no entry, or the entry is outside the package or missing.
  */
 export function nodeEntryOf(shimPath: string): string | undefined {
-  const packageDir = path.join(path.dirname(shimPath), 'node_modules', '@immich', 'cli');
+  return packageEntryOf(path.join(path.dirname(shimPath), 'node_modules', '@immich', 'cli'));
+}
+
+/** The JavaScript entry the package in `packageDir` names in its own `bin` field (its `immich` entry, else its first); undefined when there is none, it is outside the package, or it is not a file. */
+function packageEntryOf(packageDir: string): string | undefined {
   let bin: unknown;
   try {
     bin = (JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8')) as { bin?: unknown }).bin;
@@ -272,4 +294,24 @@ export function nodeEntryOf(shimPath: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The Immich CLI that ships with AIM (a dependency of the worker, pinned to one release): the entry file of `node_modules/@immich/cli`,
+ * found from `fromDir` (the worker's own module folder, never the working folder) upwards, the nearest package first. In the dev tree that
+ * is `apps/worker/node_modules` (from `src`); in the Docker image `/app/worker/node_modules` and in the native app folder
+ * `worker/node_modules` (both from `dist`, where the bundle sits). Undefined when the package is not there or has no entry file: a broken
+ * install, which the tools report calls missing.
+ */
+export function bundledImmichEntry(fromDir: string = import.meta.dirname): string | undefined {
+  for (let dir = path.resolve(fromDir); ; dir = path.dirname(dir)) {
+    const entry = packageEntryOf(path.join(dir, 'node_modules', '@immich', 'cli'));
+    if (entry !== undefined) return entry;
+    if (path.dirname(dir) === dir) return undefined;
+  }
+}
+
+/** What ships with AIM as a Node package, by tool name: the Immich CLI only. */
+function bundledEntry(name: string): string | undefined {
+  return name === 'immich' ? bundledImmichEntry() : undefined;
 }

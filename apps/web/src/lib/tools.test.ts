@@ -121,6 +121,13 @@ describe('toolLine (a row of the Tools section)', () => {
     expect(toolLine(tool, names)).toBe('Not installed — needed by core:thumbnails, transform:video, transform:timelapse (off)');
   });
 
+  it('says a tool that ships with AIM is included with it, and where, on either platform\'s path style', () => {
+    for (const entry of ['/app/worker/node_modules/@immich/cli/bin/immich', 'C:\\aim\\worker\\node_modules\\@immich\\cli\\bin\\immich']) {
+      const tool: ToolView = { name: 'immich', found: true, path: entry, bundled: true, neededBy: [need('exporter', 'immich-cli')] };
+      expect(toolLine(tool, names)).toBe(`Included with AIM at ${entry}`);
+    }
+  });
+
   it('says what a shim the exporter runs through its package starts', () => {
     const tool: ToolView = { name: 'immich', found: true, path: 'C:\\npm\\immich.cmd', runs: 'C:\\npm\\node_modules\\@immich\\cli\\bin\\immich', neededBy: [need('exporter', 'immich-cli')] };
     expect(toolLine(tool, names)).toBe('Found at C:\\npm\\immich.cmd, started through C:\\npm\\node_modules\\@immich\\cli\\bin\\immich');

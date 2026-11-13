@@ -55,6 +55,7 @@ function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
 
 /** A row of the Tools section: where a found tool is, or that it is not installed (or a shim) and which features need it. */
 export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
+  if (tool.found && tool.bundled === true) return `Included with AIM at ${tool.path ?? ''}`;
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);
   if (tool.unavailable === true) return by === '' ? UNAVAILABLE : `${UNAVAILABLE} — needed by ${by}`;

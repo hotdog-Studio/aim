@@ -108,7 +108,8 @@ export function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Plat
       const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform)) }));
       if (found === undefined) return { name, found: false, ...unavailable, neededBy };
       if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, neededBy };
-      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...unavailable, neededBy };
+      const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};
+      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, neededBy };
     }),
   );
 }
