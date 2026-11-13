@@ -25,23 +25,23 @@ const KEPT_TRUSTEES = new Set(['SY', 'S-1-5-18', 'BA', 'S-1-5-32-544']);
 const TRUSTEE_NAMES: Record<string, string> = {
   WD: 'Everyone',
   'S-1-1-0': 'Everyone',
-  BU: 'BUILTIN\\Users',
-  'S-1-5-32-545': 'BUILTIN\\Users',
-  AU: 'NT AUTHORITY\\Authenticated Users',
-  'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+  BU: String.raw`BUILTIN\Users`,
+  'S-1-5-32-545': String.raw`BUILTIN\Users`,
+  AU: String.raw`NT AUTHORITY\Authenticated Users`,
+  'S-1-5-11': String.raw`NT AUTHORITY\Authenticated Users`,
   CO: 'CREATOR OWNER',
   'S-1-3-0': 'CREATOR OWNER',
-  IU: 'NT AUTHORITY\\INTERACTIVE',
-  'S-1-5-4': 'NT AUTHORITY\\INTERACTIVE',
-  NU: 'NT AUTHORITY\\NETWORK',
-  'S-1-5-2': 'NT AUTHORITY\\NETWORK',
+  IU: String.raw`NT AUTHORITY\INTERACTIVE`,
+  'S-1-5-4': String.raw`NT AUTHORITY\INTERACTIVE`,
+  NU: String.raw`NT AUTHORITY\NETWORK`,
+  'S-1-5-2': String.raw`NT AUTHORITY\NETWORK`,
 };
 
 /** The Windows config folder could not be made private and is the default one: AIM does not start. */
 export class ConfigDirNotPrivate extends Error {
   constructor(dir: string, reason: string) {
     super(
-      `AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\\Users\\<you>\\AppData\\Local\\AIM, and start AIM again.`,
+      String.raw`AIM could not make its config folder ${dir} private (${reason}). Set AIM_CONFIG_DIR to a folder in your own user profile, for example C:\Users\<you>\AppData\Local\AIM, and start AIM again.`,
     );
     this.name = 'ConfigDirNotPrivate';
   }
@@ -95,7 +95,7 @@ export function accountOf(env: NodeJS.ProcessEnv, osUser: () => string = () => o
 
 /** `icacls.exe` at its fixed place under `%SystemRoot%\System32` (never found on PATH). */
 export function icaclsPath(env: NodeJS.ProcessEnv): string {
-  return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe');
+  return path.win32.join(env.SystemRoot || String.raw`C:\Windows`, 'System32', 'icacls.exe');
 }
 
 /** The arguments that make `dir` private: the parent's entries removed, full control for the account, SYSTEM and Administrators only. */
@@ -105,7 +105,7 @@ export function icaclsGrantArgs(dir: string, account: string): string[] {
 
 /** `whoami.exe` at its fixed place under `%SystemRoot%\System32`. */
 export function whoamiPath(env: NodeJS.ProcessEnv): string {
-  return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
+  return path.win32.join(env.SystemRoot || String.raw`C:\Windows`, 'System32', 'whoami.exe');
 }
 
 /** The account's SID in what `whoami /user /fo csv /nh` prints (`"domain\name","S-1-5-21-…"`): the SID is the same in every language. */

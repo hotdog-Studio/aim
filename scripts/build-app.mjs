@@ -283,10 +283,13 @@ export async function buildApp({
   const commands = buildCommands({ version, deployTarget });
   const [web, worker, deploy] = commands;
 
-  for (const step of [web, worker]) {
+  const buildStep = async (step) => {
     log(`build-app: ${step.argv.slice(1).join(' ')}`);
     await runStep(run, step, root);
-  }
+  };
+  // The web build first, then the worker's: one at a time, in this order.
+  await buildStep(web);
+  await buildStep(worker);
   rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
   mkdirSync(out, { recursive: true });
   // The marker of a build folder goes in first, so a build that fails half way leaves a folder the next build may clear.

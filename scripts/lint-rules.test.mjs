@@ -66,6 +66,16 @@ const SONAR_RULES = [
   ['S7503', 'require-await', 'export const f = async (a: number) => a + 1;\n', 'export const f = async (a: number) => (await Promise.resolve(a)) + 1;\n'],
   ['S7727', 'unicorn/no-array-callback-reference', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map(double);\n', 'const double = (n: number) => n * 2;\nexport const f = (a: number[]) => a.map((n) => double(n));\n'],
   ['S6397', 'sonarjs/single-char-in-character-classes', 'export const f = (s: string) => / in (?![\\w])/.test(s);\n', 'export const f = (s: string) => / in (?!\\w)/.test(s);\n'],
+  // Sprint 18 wave 1 (23 issues at its gate): the source samples that cannot be told apart in a plain string use String.raw.
+  ['S7780', 'unicorn/prefer-string-raw', "export const root = 'C:\\\\Windows';\n", "export const root = String.raw`C:\\Windows`;\n"],
+  ['S7776', 'unicorn/prefer-set-has', "const KINDS = ['a', 'b'];\nexport const has = (k: string) => KINDS.includes(k);\n", "const KINDS = new Set(['a', 'b']);\nexport const has = (k: string) => KINDS.has(k);\n"],
+  [
+    'S5843',
+    'sonarjs/regex-complexity',
+    String.raw`export const CALL = /(?:\b(?:run|stream|runTool|commandExists|resolveTool|resolveFn|capture|linesOf|tool|spawnFn)|\))\(\s*(?:chain,\s*)?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Z][A-Z0-9_]*)\b)/g;` + '\n',
+    String.raw`export const CALLEE = /(?:\b(?:run|stream|runTool|tool)|\))\(/g;` + '\n',
+  ],
+  ['S9383', '@typescript-eslint/no-floating-promises', 'export async function f() { await Promise.resolve(); }\nexport function g() { f(); }\n', 'export async function f() { await Promise.resolve(); }\nexport function g() { return f(); }\n'],
 ];
 
 describe('the Sonar rules that failed gates are lint errors', () => {
@@ -127,6 +137,24 @@ describe('the Sonar rules that failed gates are lint errors', () => {
     assert.equal(empty.length, 1);
     const full = (await lint("it('works', () => { expect(1).toBe(1); });\n", 'apps/worker/src/bus.test.ts')).filter((m) => m.ruleId === 'sonarjs/no-empty-test-file');
     assert.deepEqual(full, []);
+  });
+
+  it('S5906 sonarjs/prefer-specific-assertions: a length asserted through the generic matcher is an error in a test file', async () => {
+    const generic = "import { expect, it } from 'vitest';\nit('x', () => { expect([1].length).toBe(1); });\n";
+    const specific = "import { expect, it } from 'vitest';\nit('x', () => { expect([1]).toHaveLength(1); });\n";
+    const found = (await lint(generic, 'apps/worker/src/bus.test.ts')).filter((m) => m.ruleId === 'sonarjs/prefer-specific-assertions');
+    assert.equal(found.length, 1);
+    assert.equal(found[0].severity, 2);
+    assert.deepEqual((await lint(specific, 'apps/worker/src/bus.test.ts')).filter((m) => m.ruleId === 'sonarjs/prefer-specific-assertions'), []);
+  });
+
+  it('S7780, S7776 and S5843 are errors in product code and the scripts and are off in the test files, where Sonar raised none', async () => {
+    const ids = ['unicorn/prefer-string-raw', 'unicorn/prefer-set-has', 'sonarjs/regex-complexity'];
+    const text = "const KINDS = ['a'];\nexport const root = 'C:\\\\Windows';\nexport const has = (k) => KINDS.includes(k);\n";
+    const flagged = async (file) => (await lint(text, file)).filter((m) => ids.includes(m.ruleId));
+    assert.deepEqual((await flagged('scripts/start.mjs')).map((m) => m.ruleId).toSorted((a, b) => a.localeCompare(b, 'en')), ['unicorn/prefer-set-has', 'unicorn/prefer-string-raw']);
+    assert.deepEqual(await flagged('scripts/start.test.mjs'), []);
+    assert.deepEqual(await flagged('apps/worker/src/bus.test.ts'), []);
   });
 
   it('keeps the test-only rules off product files', async () => {

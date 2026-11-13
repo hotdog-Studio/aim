@@ -24,10 +24,10 @@ type Delivery = HealthView['notifiers'][string];
 const isDelivery = (v: unknown): v is Delivery =>
   isRecord(v) && typeof v['ok'] === 'boolean' && typeof v['at'] === 'string' && (v['error'] === undefined || typeof v['error'] === 'string');
 
-const NEED_KINDS: readonly unknown[] = ['transform', 'exporter', 'source', 'core'];
+const NEED_KINDS: ReadonlySet<unknown> = new Set(['transform', 'exporter', 'source', 'core']);
 
 const isNeed = (v: unknown): boolean =>
-  isRecord(v) && NEED_KINDS.includes(v['kind']) && typeof v['typeId'] === 'string' && typeof v['enabled'] === 'boolean';
+  isRecord(v) && NEED_KINDS.has(v['kind']) && typeof v['typeId'] === 'string' && typeof v['enabled'] === 'boolean';
 
 const isTool = (v: unknown): v is ToolView =>
   isRecord(v) &&

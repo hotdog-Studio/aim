@@ -158,7 +158,9 @@ export function isProductSource(file: string): boolean {
 
 // A runner or resolver called with a literal or a constant: by name, `tool(chain, …)`, or through a parenthesised expression
 // (`(lookup ?? commandExists)(RCLONE)`). A call shape not listed here is invisible to the scan: add it with a case in the test.
-const CALL = /(?:\b(?:run|stream|runTool|commandExists|resolveTool|resolveFn|capture|linesOf|tool|spawnFn)|\))\(\s*(?:chain,\s*)?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Z][A-Z0-9_]*)\b)/g;
+// Read in two steps so each pattern stays simple: the callee and its `(`, then (sticky, from there) the first argument.
+const CALLEE = /(?:\b(?:run|stream|runTool|commandExists|resolveTool|resolveFn|capture|linesOf|tool|spawnFn)|\))\(/g;
+const ARGUMENT = /\s*(?:chain,\s*)?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Z][A-Z0-9_]*)\b)/y;
 const CONSTANT = /\bconst ([A-Z][A-Z0-9_]*) = '([^'\n]+)'/g;
 
 /** The bare tool names a file's source hands to the runners: a string literal first argument, or a constant of the file set to one. */
@@ -169,7 +171,14 @@ export function bareToolNames(source: string): string[] {
     .join('\n');
   const constants = new Map([...code.matchAll(CONSTANT)].map((m) => [m[1], m[2]] as const));
   const names = new Set<string>();
-  for (const call of code.matchAll(CALL)) {
+  let readUntil = 0;
+  for (const callee of code.matchAll(CALLEE)) {
+    // A callee inside an argument already read is part of that argument, as one pattern over the whole call used to treat it.
+    if (callee.index < readUntil) continue;
+    ARGUMENT.lastIndex = callee.index + callee[0].length;
+    const call = ARGUMENT.exec(code);
+    if (call === null) continue;
+    readUntil = ARGUMENT.lastIndex;
     const name = call[1] ?? call[2] ?? constants.get(call[3] ?? '');
     if (name !== undefined) names.add(name);
   }

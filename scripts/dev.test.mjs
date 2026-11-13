@@ -5,6 +5,7 @@
 // Run with `node --test scripts/dev.test.mjs` (`corepack pnpm test:scripts` runs every scripts/*.test.mjs).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import console from 'node:console';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -262,6 +263,41 @@ describe('launch: a stop on win32 is over only when the tree killer is (Task 187
     await waitUntil(() => exits.length > 0);
     assert.deepEqual(exits, [0]);
     assert.deepEqual(seen, [['SIGTERM', 'win32']]);
+  });
+
+  it('a tree killer that failed has still finished: the exit is forwarded, and the failure is said, not left as a rejection nobody hears', async () => {
+    const lines = [];
+    const writeError = console.error;
+    console.error = (line) => lines.push(String(line));
+    try {
+      const handle = launch(hold(), process.env, 'win32', (child) => {
+        child.kill();
+        return Promise.reject(new Error('taskkill went wrong'));
+      });
+      const exits = [];
+      handle.on('exit', (code) => exits.push(code));
+      handle.kill('SIGTERM');
+      await waitUntil(() => exits.length > 0);
+      assert.deepEqual(exits, [0]);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /ending the process tree of pid \d+ failed: taskkill went wrong/);
+    } finally {
+      console.error = writeError;
+    }
+  });
+
+  it('a listener that throws on the forwarded exit is heard as the handle\'s error', async () => {
+    const handle = launch(hold(), process.env, 'win32', (child) => {
+      child.kill();
+    });
+    const errors = [];
+    handle.on('error', (err) => errors.push(err.message));
+    handle.on('exit', () => {
+      throw new Error('listener failed');
+    });
+    handle.kill('SIGTERM');
+    await waitUntil(() => errors.length > 0);
+    assert.deepEqual(errors, ['listener failed']);
   });
 
   it('elsewhere a stop reports the exit code the child chose, without waiting for anything', async () => {

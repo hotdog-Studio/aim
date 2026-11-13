@@ -96,7 +96,7 @@ export async function endTree(pid, { platform, grace, signal, run = runTaskkill,
     return;
   }
   const args = ['/PID', String(pid), '/T', '/F'];
-  const file = win32.join(env.SystemRoot ? env.SystemRoot : 'C:\\Windows', 'System32', 'taskkill.exe');
+  const file = win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', 'taskkill.exe');
   let failure;
   try {
     const { code, stderr } = await run(file, args);
@@ -640,10 +640,10 @@ async function supervise() {
 }
 
 if (import.meta.main) {
-  const [command, ...extra] = process.argv.slice(2);
-  if (command === undefined) {
+  const args = process.argv.slice(2);
+  if (args.length === 0) {
     await supervise();
-  } else if (command === 'stop' && extra.length === 0) {
+  } else if (args.length === 1 && args[0] === 'stop') {
     const processIsAlive = (pid) => {
       try {
         process.kill(pid, 0);

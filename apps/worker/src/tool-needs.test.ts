@@ -62,7 +62,7 @@ describe('TOOL_NEEDS', () => {
         expect(need.tools.length).toBeGreaterThan(0);
       }
     }
-    expect(allNeeds().length).toBe(Object.values(TOOL_NEEDS).flat().length);
+    expect(allNeeds()).toHaveLength(Object.values(TOOL_NEEDS).flat().length);
   });
 
   it('names only type ids that exist: each transform, exporter and source entry matches a built-in type', () => {
@@ -377,6 +377,11 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
       "// await run('commented-out', [])",
     ].join('\n');
     expect(bareToolNames(source).toSorted()).toEqual(['blkid', 'cpfind', 'dnglab', 'ffmpeg', 'ffprobe', 'gphoto2', 'heif-info', 'lsblk', 'rclone', 'restic']);
+  });
+
+  it('reads a call once: a call written inside the quoted argument of another is part of that argument', () => {
+    expect(bareToolNames(`await tool("run('lsblk')");`)).toEqual(["run('lsblk')"]);
+    expect(bareToolNames("await run('ffmpeg', [run('cpfind', [])]);")).toEqual(['ffmpeg', 'cpfind']);
   });
 
   it('finds every bare tool name in the worker source in the registry', () => {

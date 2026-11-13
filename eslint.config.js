@@ -5,8 +5,8 @@ import tseslint from 'typescript-eslint';
 
 // The Sonar rules that failed the quality gate in sprints 8-16 (Task 174, D38). `corepack pnpm lint` catches them in an
 // implementer's own run instead of at the end of a 15-minute gate. The Sonar rule key is in the comment on each line.
-// Not an ESLint rule anywhere: S9382 (an `await` in a loop) stays a same-line `// NOSONAR` with the reason, or the owner turns
-// it off in the SonarQube quality profile (it is a server setting, not a lint one).
+// Not turned on: S9382 (an `await` in a loop; ESLint's core `no-await-in-loop` is the same check but flags about 500 places, most of them
+// sequences that are meant) stays a same-line `// NOSONAR` with the reason, or the owner turns it off in the SonarQube quality profile.
 const sonarRules = {
   'sonarjs/cognitive-complexity': ['error', 15], // S3776
   'sonarjs/no-nested-conditional': 'error', // S3358
@@ -56,6 +56,8 @@ export default tseslint.config(
         tsconfigRootDir: import.meta.dirname,
       },
     },
+    // S9383, a promise neither awaited nor caught. Only where there are types: the untyped scripts are read by eye.
+    rules: { '@typescript-eslint/no-floating-promises': 'error' },
   },
   {
     files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}'],
@@ -77,6 +79,10 @@ export default tseslint.config(
       'require-await': 'error', // S7503
       // `ticker.every(ms, fn)` (apps/web/src/server/event-guard.ts) is a timer with an `every` method, not an array method; the rule cannot tell.
       'unicorn/no-array-callback-reference': ['error', { ignore: ['ticker'] }], // S7727
+      // Sprint 18 wave 1's gate (the test files are exempt: Sonar raised none in them, and the tests spell Windows paths with escaped backslashes).
+      'unicorn/prefer-string-raw': 'error', // S7780 (a Windows path, SID or SDDL written with `\`)
+      'unicorn/prefer-set-has': 'error', // S7776 (a constant list used only with `.includes()`)
+      'sonarjs/regex-complexity': 'error', // S5843 (complexity above 20: split the pattern)
     },
   },
   {
@@ -84,6 +90,7 @@ export default tseslint.config(
     rules: {
       'sonarjs/assertions-in-tests': 'error', // S2699
       'sonarjs/no-empty-test-file': 'error', // S2187
+      'sonarjs/prefer-specific-assertions': 'error', // S5906 (`toHaveLength(n)` and the like, not `expect(x.length).toBe(n)`)
     },
   },
   {

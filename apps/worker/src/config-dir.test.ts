@@ -113,6 +113,26 @@ describe('the recorded SDDL of the access list', () => {
     expect(strangersOf(trusteesOf(OPEN_SDDL), OWN_SID)).toEqual(['CREATOR OWNER', 'BUILTIN\\Users', 'Everyone', 'S-1-5-21-1-2-3-1600']);
   });
 
+  it('names each well-known trustee the way Windows writes it, by alias and by SID alike', () => {
+    const named: Record<string, string> = {
+      WD: 'Everyone',
+      'S-1-1-0': 'Everyone',
+      BU: 'BUILTIN\\Users',
+      'S-1-5-32-545': 'BUILTIN\\Users',
+      AU: 'NT AUTHORITY\\Authenticated Users',
+      'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+      CO: 'CREATOR OWNER',
+      'S-1-3-0': 'CREATOR OWNER',
+      IU: 'NT AUTHORITY\\INTERACTIVE',
+      'S-1-5-4': 'NT AUTHORITY\\INTERACTIVE',
+      NU: 'NT AUTHORITY\\NETWORK',
+      'S-1-5-2': 'NT AUTHORITY\\NETWORK',
+    };
+    for (const [trustee, name] of Object.entries(named)) {
+      expect(strangersOf([trustee], OWN_SID), trustee).toEqual([name]);
+    }
+  });
+
   it('knows no trustees in text that is not an SDDL', () => {
     expect(trusteesOf('')).toEqual([]);
     expect(trusteesOf('folder\r\nnothing here\r\n')).toEqual([]);

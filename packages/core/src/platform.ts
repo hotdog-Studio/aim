@@ -27,7 +27,7 @@ export class ConfigDirRequired extends Error {
 export function defaultDirs(platform: Platform, env: NodeJS.ProcessEnv): { configDir: string; importRoot: string } {
   if (platform === 'darwin') throw new ConfigDirRequired();
   if (platform === 'linux') return { configDir: '/config', importRoot: '/import' };
-  const programData = env.ProgramData || 'C:\\ProgramData';
+  const programData = env.ProgramData || String.raw`C:\ProgramData`;
   // A bare `C:` is drive-relative to the current folder on that drive; the trailing separator makes it the root.
   const systemDrive = path.win32.join(env.SystemDrive || 'C:', '\\');
   return { configDir: path.win32.join(programData, 'AIM'), importRoot: path.win32.join(systemDrive, 'AIM', 'import') };

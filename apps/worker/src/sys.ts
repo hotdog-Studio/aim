@@ -327,7 +327,7 @@ export function runTaskkill(file: string, args: string[]): Promise<{ code: numbe
 
 /** `<SystemRoot>\System32\taskkill.exe`; `C:\Windows` when the environment has no SystemRoot. Built with win32 path rules on any host. */
 function taskkillPath(env: NodeJS.ProcessEnv): string {
-  const root = env.SystemRoot === undefined || env.SystemRoot === '' ? 'C:\\Windows' : env.SystemRoot;
+  const root = env.SystemRoot === undefined || env.SystemRoot === '' ? String.raw`C:\Windows` : env.SystemRoot;
   return path.win32.join(root, 'System32', 'taskkill.exe');
 }
 

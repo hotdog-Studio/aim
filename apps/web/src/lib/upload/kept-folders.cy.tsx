@@ -66,6 +66,7 @@ describe('idbKeptFolders', () => {
     });
     cy.then(() => folders.list()).then((listed: KeptFolder[]) => {
       const sent = Object.fromEntries(listed.map((f) => [f.name, f.lastSent]));
+      // eslint-disable-next-line sonarjs/prefer-specific-assertions -- chai's null matcher is an expression statement the lint rule refuses
       expect(sent.B).to.equal(null); // NOSONAR S5906: chai's null matcher is an expression statement the lint rule refuses
       expect(Date.parse(sent.A!)).to.be.greaterThan(Date.parse(listed.find((f) => f.name === 'A')!.keptAt) - 1);
     });

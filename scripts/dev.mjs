@@ -83,11 +83,16 @@ export function launch({ argv: [command, ...args], cwd }, env, platform, end = e
   // so the run's own exit, only once the tree killer has finished, so nothing of the tree is still being ended when the run is over.
   let ending = Promise.resolve();
   child.on('exit', (code, signal) => {
-    ending.then(() => handle.emit('exit', stopping ? 0 : code, signal));
+    // A listener that throws is the supervisor's error to hear, not a rejection nobody awaits.
+    ending.then(() => handle.emit('exit', stopping ? 0 : code, signal)).catch((err) => handle.emit('error', err));
   });
   handle.kill = (signal) => {
     if (platform === 'win32') stopping = true;
-    ending = Promise.all([ending, end(child, signal, platform)]).then(() => undefined);
+    // A tree killer that failed has still finished (the real one reports its own failure and never rejects): the exit is forwarded either way.
+    ending = Promise.all([ending, end(child, signal, platform)]).then(
+      () => undefined,
+      (err) => console.error(`dev: ending the process tree of pid ${child.pid} failed: ${err?.message ?? err}`),
+    );
   };
   return handle;
 }

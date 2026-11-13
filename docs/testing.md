@@ -100,8 +100,20 @@ S7755, so `eslint-plugin-unicorn`'s `no-useless-spread` and `prefer-at` carry th
 repo moves to ESLint 10). The sources and tests under `packages/core/src`, `apps/worker/src`, `apps/web/src` and
 `apps/web/cypress` are linted with type information, which S4043, S4782 and S2699 need (the packages' `tsconfig.test.json` and
 `apps/web/cypress/tsconfig.json`); everything else is linted without it: the scripts, `apps/worker/test`, `apps/web/test`, the root `test/` and the config files. That adds about 30 seconds, so a cold
-`lint` takes up to a minute. S9382 (an `await` in a loop) is not a lint rule anywhere: keep the same-line `// NOSONAR` with the
-reason. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
+`lint` takes up to a minute. Sprint 18's wave 1 failed its gate on 23 more, and these are errors now: a string with escaped backslashes (a
+Windows path, a SID, an SDDL) written with `String.raw` (S7780; `unicorn/prefer-string-raw`: it cannot end in a backslash and does not
+process `\n`, so check the bytes), a constant list used only for membership made a `Set` with `.has()` (S7776; `unicorn/prefer-set-has`), a
+regular expression whose complexity is above 20 split into two (S5843; `sonarjs/regex-complexity`) — all three in product code and the
+scripts, not in the test files — a length asserted with `toHaveLength(n)` and not `expect(x.length).toBe(n)` (S5906;
+`sonarjs/prefer-specific-assertions`, test files) and a promise neither awaited nor returned (S9383; `@typescript-eslint/no-floating-promises`,
+in the typed sources only, so the untyped scripts are read by eye: `.then(…)` on a promise gets a `.catch(…)`).
+Three shapes stay out of lint, because the tree has too many of them: S9382 (an `await` in a loop; ESLint's `no-await-in-loop` would flag about
+500 places, most of them sequences that are meant) keeps the same-line `// NOSONAR` with the reason; S3403 (a comparison of two different types;
+`sonarjs/different-types-comparison` would flag 64 places, 41 of them outside tests, and reads types, so it never sees a script) means: after
+`const [command] = argv.slice(2)` Sonar takes `command` for a string, so test `args.length` and do not compare it with `undefined`; and S6671 (a
+promise rejected with something that may not be an `Error`; ESLint's core `prefer-promise-reject-errors` lets any variable through and
+`@typescript-eslint/prefer-promise-reject-errors` would flag 5 places, two of them in `exporters/http.ts` where a timeout's `reason` is
+rejected as it comes) means: reject with `new Error(…)`, or use `util.promisify` over a callback API and let it do the rejecting. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
 `scripts/lint-rules.test.mjs` pins each rule with a failing and an allowed sample. It sets `TSESTREE_SINGLE_RUN=false` for its own process: with
 `CI=true` (Jenkins sets it) typescript-eslint takes the process for a single command-line run and builds its programs from the files on disk, so a
 sample linted at the path of an existing file reports that file's own text, not the sample. `corepack pnpm lint` itself is such a run and keeps the inference.

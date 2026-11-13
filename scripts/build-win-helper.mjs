@@ -20,7 +20,7 @@ export const DEFAULT_OUT = path.join(SOURCE_DIR, 'bin', 'aim-helper.exe');
 
 /** The 64-bit .NET Framework compiler under `%WINDIR%` (else `%SystemRoot%`, else `C:\Windows`). */
 export function cscPathOf(env) {
-  const windows = env.WINDIR || env.SystemRoot || 'C:\\Windows';
+  const windows = env.WINDIR || env.SystemRoot || String.raw`C:\Windows`;
   return path.win32.join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
 }
 

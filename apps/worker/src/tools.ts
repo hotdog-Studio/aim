@@ -47,7 +47,7 @@ export function shimRefusal(tool: Pick<ResolvedTool, 'name' | 'path'>): string {
 
 /** `.cmd` or `.bat`, then any trailing dots and spaces: Windows strips those when it opens a file, so `x.cmd.` is `x.cmd`. */
 const SHIM = /\.(?:cmd|bat)[. ]*$/i;
-const PROGRAM_EXTENSIONS = ['.exe', '.com', '.cmd', '.bat'];
+const PROGRAM_EXTENSIONS = new Set(['.exe', '.com', '.cmd', '.bat']);
 const DEFAULT_PATHEXT = '.EXE;.CMD;.BAT;.COM';
 
 /** Whether `file` names a `.cmd` or `.bat` shim (a trailing dot or space does not hide it). */
@@ -65,7 +65,7 @@ function programExtensions(env: NodeJS.ProcessEnv, platform: Platform): string[]
   const listed = (envValue(env, 'PATHEXT', platform) || DEFAULT_PATHEXT)
     .split(';')
     .map((ext) => ext.trim().toLowerCase())
-    .filter((ext) => PROGRAM_EXTENSIONS.includes(ext));
+    .filter((ext) => PROGRAM_EXTENSIONS.has(ext));
   return listed.length > 0 ? listed : DEFAULT_PATHEXT.toLowerCase().split(';');
 }
 

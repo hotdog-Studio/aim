@@ -27,9 +27,12 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { buildApp } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { endTree, lockPidOf } from './start.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const { fetch, AbortSignal } = globalThis;
 const ROOT = path.join(import.meta.dirname, '..');
@@ -400,10 +403,9 @@ export async function runNative(deps) {
 // ── The real world ───────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Runs a program from its absolute path with an argument array; resolves with its stdout. */
-function execText(file, args) {
-  return new Promise((resolve, reject) => {
-    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
-  });
+async function execText(file, args) {
+  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+  return stdout;
 }
 
 /** True when `pid` exists (signal 0). */
