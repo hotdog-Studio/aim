@@ -99,8 +99,9 @@ export interface WorkerOptions {
   /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
   migrationsFolder?: string;
   /**
-   * The platform the config folder is prepared for (a private access list on `win32`); `main.ts` passes the real one. Default
-   * `linux`, so a test never runs `icacls` on a temp folder unless it asks to.
+   * The platform the config folder is prepared for (a private access list on `win32`), the built-in source types registered
+   * (`block` and `ptp` on `linux` only) and the defaults a NEW install's settings are seeded with (the sources, "Unmount when
+   * done"); `main.ts` passes the real one. Default `linux`, so a test never runs `icacls` on a temp folder unless it asks to.
    */
   platform?: Platform;
   /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
@@ -400,7 +401,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   try {
     migrateDb(db, { migrationsFolder: opts.migrationsFolder ?? migrationsBeside(import.meta.dirname) });
-    const settings = new SettingsStore(db, env, { log: opts.log });
+    const settings = new SettingsStore(db, env, { log: opts.log, platform: opts.platform });
     settings.load();
     // The browser uploads in progress, in memory only; the upload source lists each as a card.
     const uploads = new UploadRegistry({
@@ -417,6 +418,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const uploadSource = new UploadSource(uploads);
     // The source types come first: the instances in the settings are built from them, drop-ins included.
     const plugins = builtinRegistry({
+      platform: opts.platform,
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
       // AIM_PTP=1 forces cameras on; otherwise they are polled while gphoto2 is installed.

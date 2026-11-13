@@ -1,8 +1,8 @@
 import type { Db, VolumeRow } from '@aim/core/db';
 import type { DeviceState, DeviceView, JobStatus } from '@aim/core/events';
 import type { NotifyEvent } from '@aim/core/notifications';
-import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
-import type { DeviceInfo, Source, SourceSession } from '@aim/core/plugins';
+import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE, EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
+import type { DeviceInfo, EjectResult, Source, SourceSession } from '@aim/core/plugins';
 import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { CardRules } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
@@ -41,6 +41,10 @@ export interface Device {
   drop?: DropMemory;
   /** The source name the last `device` frame for this card carried (a renamed instance changes `entry.name` in place, so the entry cannot say). */
   announcedName?: string;
+  /** When the card was ejected (`now()`), set with the state `ejected`: the row is kept 24 hours from it (`EJECTED_KEEP_MS`). */
+  ejectedAt?: number;
+  /** An eject of this card is in flight: a poll that no longer lists it leaves its row alone until the eject has answered. */
+  ejecting?: boolean;
 }
 
 export interface DeviceManagerDeps {
@@ -101,6 +105,15 @@ export const POLL_DEADLINE_MS = 90_000;
  */
 export const DEVICES_STOP_CAP_MS = 10_000;
 
+/**
+ * How long an ejected card's row stays after its volume has left the poll (design 6.2): until the same key reports media again, which
+ * is a new plug, or this long from the eject. In memory only, so a worker restart forgets it.
+ */
+export const EJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/** What Unmount, an import or a session open says of a card that was ejected: it is no longer there to use. */
+export const EJECTED_MESSAGE = 'This card was ejected';
+
 export { ConflictError } from './errors.ts';
 export { showsSettling } from './devices-drop.ts';
 export { DEVICE_REMOVED } from './devices-session.ts';
@@ -110,6 +123,9 @@ const UPLOAD_MESSAGE = 'Upload';
 
 /** The statuses a job's last event carries. */
 const ENDED: ReadonlySet<JobStatus> = new Set<JobStatus>(['success', 'partial', 'failed', 'cancelled']);
+
+/** What asking a source to eject a card came to (`DeviceManager.ejectCard`). `gone`: the card left the dashboard meanwhile, so nothing is shown of it. */
+type EjectOutcome = { kind: 'ejected' } | { kind: 'refused'; message: string } | { kind: 'unsupported' } | { kind: 'gone' };
 
 /** A device seen in this poll, with the source that reported it. */
 interface PolledDevice {
@@ -142,6 +158,11 @@ function heldAside(device: Device): boolean {
 function flaggedMessage(device: Device, info: DeviceInfo): string | undefined {
   if (info.unreachable === true) return CAMERA_UNREACHABLE_MESSAGE;
   return info.busy === true && device.message === CAMERA_UNREACHABLE_MESSAGE ? CAMERA_BUSY_MESSAGE : undefined;
+}
+
+/** A finished job's card, read afresh (the state may have moved while a release awaited); an ejected card is a finished one. */
+function isFinished(device: Device): boolean {
+  return device.state === 'done' || device.state === 'ejected';
 }
 
 function defaultLog(level: LogLevel, line: string): void {
@@ -301,15 +322,7 @@ export class DeviceManager {
     // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
     for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 
-    // Removals go first, so an added card is never compared with one that has already left.
-    // A different card on a known key (a reader slot swapped within one poll) is a removal
-    // of the old card here and an add of the new one below. handleRemoved deletes from the
-    // map, so this walks a snapshot of it.
-    const snapshot = [...this.devices];
-    for (const [key, d] of snapshot) {
-      const current = present.get(key);
-      if (current?.info.id !== d.info.id) await this.handleRemoved(key, d);
-    }
+    await this.removeGone(present);
     const admitted: Array<Promise<void>> = [];
     for (const [key, { info, entry }] of present) {
       const known = this.devices.get(key);
@@ -319,6 +332,34 @@ export class DeviceManager {
     // Every tick tries the cards waiting for their previous job, so an end event that was missed never strands one (R807).
     for (const device of this.devices.values()) if (this.waitsForPreviousJob(device)) admitted.push(this.retryPrevious(device));
     return admitted;
+  }
+
+  /**
+   * Removals go first, so an added card is never compared with one that has already left. A different card on a known key (a reader
+   * slot swapped within one poll) is a removal of the old card here and an add of the new one after. handleRemoved deletes from the
+   * map, so this walks a snapshot of it. An ejected card is not removed by a poll that no longer lists it (see `ejectedGone`), and a
+   * card whose eject is in flight is not removed for being absent: the eject's answer decides what its row reads.
+   */
+  private async removeGone(present: Map<string, PolledDevice>): Promise<void> {
+    const snapshot = [...this.devices];
+    for (const [key, d] of snapshot) {
+      if (d.state === 'ejected') {
+        if (this.ejectedGone(d, key, present)) this.forget(key, d);
+      } else if (d.ejecting !== true || present.has(key)) {
+        // The sources are polled in turn and a removal closes a session, so the removals wait for each other.
+        if (present.get(key)?.info.id !== d.info.id) await this.handleRemoved(key, d); // NOSONAR
+      }
+    }
+  }
+
+  /**
+   * An ejected card's row goes when a poll lists a volume at its key (a card, the same or another, in the slot again: a new plug) or with
+   * its id (the same card back under another key), or once `EJECTED_KEEP_MS` have passed since the eject; a poll that lists nothing
+   * keeps it. Nothing is closed or unmounted: the card was released before it was ejected.
+   */
+  private ejectedGone(device: Device, key: string, present: Map<string, PolledDevice>): boolean {
+    if (present.has(key) || [...present.values()].some((p) => p.info.id === device.info.id)) return true;
+    return device.ejectedAt === undefined || this.now() - device.ejectedAt >= EJECTED_KEEP_MS;
   }
 
   /**
@@ -414,7 +455,8 @@ export class DeviceManager {
   /** What this source reported before; a failed poll is not a removal. */
   private keepCards(entry: SourceEntry, present: Map<string, PolledDevice>): void {
     for (const [key, d] of this.devices) {
-      if (d.entry.source === entry.source) present.set(key, { info: d.info, entry });
+      // An ejected card is not on the volume any more: a failed poll must not read as media at its key (a new plug).
+      if (d.entry.source === entry.source && d.state !== 'ejected') present.set(key, { info: d.info, entry });
     }
   }
 
@@ -644,6 +686,7 @@ export class DeviceManager {
    */
   async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
+    if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
     if (device.entry.flow === 'drop') this.drops.opened(device);
     if (device.session) return device.session;
     try {
@@ -655,15 +698,54 @@ export class DeviceManager {
     }
   }
 
+  /**
+   * Unmount: closes the card's session; for a source that can eject, then asks it to (design 6.2). Ejected: the row reads `ejected` and
+   * stays. Refused (or a throw): the card keeps its state and shows the source's message, and is never marked safe. A source that cannot
+   * eject this card, or has no `eject`, leaves it `done` and "Unmounted" as always. A session that will not close is no eject.
+   */
   async unmount(id: string): Promise<void> {
     const device = this.require(id);
     if (device.state === 'importing') throw new ConflictError('Import in progress');
+    if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
     const session = device.session;
     device.session = undefined;
     await session?.close();
-    device.state = 'done';
-    device.message = 'Unmounted';
+    const outcome = await this.ejectCard(device);
+    if (outcome.kind === 'gone') return;
+    if (outcome.kind === 'refused') {
+      device.message = outcome.message;
+    } else if (outcome.kind === 'unsupported') {
+      device.state = 'done';
+      device.message = 'Unmounted';
+    }
     this.emitDevice(device);
+  }
+
+  /**
+   * Asks the card's source to eject it, once its session is closed. A source without `eject` is `unsupported`; so is one that says so. A
+   * throw is `refused`. The state `ejected` is set here, in the turn the answer comes back in, so no poll can read the card absent in
+   * between; a card that left the dashboard while the eject ran is not brought back (`gone`).
+   */
+  private async ejectCard(device: Device): Promise<EjectOutcome> {
+    const { source } = device.entry;
+    if (typeof source.eject !== 'function') return { kind: 'unsupported' };
+    device.ejecting = true;
+    let result: EjectResult;
+    try {
+      result = await source.eject(device.info.id);
+    } catch (e) {
+      this.log('warn', `eject of ${device.info.id} failed: ${messageOf(e)}`);
+      result = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
+    }
+    device.ejecting = false;
+    if (!this.sessions.isConnected(device)) return { kind: 'gone' };
+    if (result.ejected) {
+      device.state = 'ejected';
+      device.message = undefined;
+      device.ejectedAt = this.now();
+      return { kind: 'ejected' };
+    }
+    return result.reason === 'unsupported' ? { kind: 'unsupported' } : { kind: 'refused', message: result.message };
   }
 
   setState(id: string, state: DeviceState, message?: string): void {
@@ -731,14 +813,31 @@ export class DeviceManager {
 
     const row = volumeRow(this.deps.db, volumeId);
     const resolved = resolveSettings(this.deps.settings(), parseRules(row?.rules));
-    // "Safe to remove" (R111) once the device is released: a card only once this finish actually
-    // unmounted it; a camera after every finished job, as its session has nothing to unmount.
-    const { camera, removable } = device.entry.capabilities;
-    const released = (camera || resolved.general.unmount_when_done) && (await this.gate.release(device));
-    if (removable && (camera || released) && device.state === 'done' && row) {
+    const { removable } = device.entry.capabilities;
+    const safe = await this.releaseAfterJob(device, resolved.general.unmount_when_done, message);
+    if (removable && safe && isFinished(device) && row) {
       this.deps.notify?.({ name: 'card.removable', at: isoAt(this.now()), volume: row });
     }
     this.emitDevice(device);
+  }
+
+  /**
+   * What a finished job does with its card: "Safe to remove" (R111) once the device is released, a card only once this finish actually
+   * unmounted it, a camera after every finished job as its session has nothing to unmount. A source that can eject is asked to only
+   * with "Unmount when done" on (D71), only for a card that finished, and only once nothing of AIM holds the volume: its session
+   * closed now, or already. Ejected is what makes it safe to remove; a refusal is not, and its message joins the job's. True when the
+   * card is safe to remove.
+   */
+  private async releaseAfterJob(device: Device, unmountWhenDone: boolean, message: string | undefined): Promise<boolean> {
+    const { camera } = device.entry.capabilities;
+    const hadSession = device.session !== undefined;
+    const released = (camera || unmountWhenDone) && (await this.gate.release(device));
+    const safe = camera || released;
+    // Read afresh: the state may have moved while the release awaited.
+    if (typeof device.entry.source.eject !== 'function' || !unmountWhenDone || !isFinished(device) || !(released || !hadSession)) return safe;
+    const outcome = await this.ejectCard(device);
+    if (outcome.kind === 'refused') device.message = message === undefined ? outcome.message : `${message}. ${outcome.message}`;
+    return outcome.kind === 'ejected' || (outcome.kind === 'unsupported' && safe);
   }
 
   /**

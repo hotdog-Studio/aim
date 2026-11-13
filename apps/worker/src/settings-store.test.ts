@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { migrateDb, openDb, settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { DEFAULT_EXTENSIONS, OLD_DEFAULT_EXTENSIONS } from '@aim/core/settings';
+import { DEFAULT_EXTENSIONS, OLD_DEFAULT_EXTENSIONS, parseSettings } from '@aim/core/settings';
 import { SettingsStore, describeRepair } from './settings-store.ts';
 
 let db: Db;
@@ -398,5 +398,64 @@ describe('SettingsStore.droppedDestinations (D58)', () => {
 
   it('is not triggered by the earlier-default extensions migration', () => {
     expect(load({ version: 1, general: { extensions: OLD_DEFAULT_EXTENSIONS } }).droppedDestinations()).toEqual([]);
+  });
+});
+
+describe('the seed by platform (Task 192, design 6.6)', () => {
+  it('a linux seed is the document it always was, byte for byte', () => {
+    const env = { AIM_AUTO_IMPORT: 'false' };
+    new SettingsStore(db, env, { log, platform: 'linux' }).load();
+    expect(rowText()).toBe(JSON.stringify(parseSettings({ general: { auto_import: false } })));
+  });
+
+  it('a seed with no platform is the linux seed', () => {
+    new SettingsStore(db, {}, { log }).load();
+    expect(rowText()).toBe(JSON.stringify(parseSettings({})));
+    expect(JSON.parse(rowText()!).sources.map((s: { type: string }) => s.type)).toEqual(['block', 'ptp']);
+  });
+
+  it('a win32 seed has the one volumes card reader and Unmount when done off', () => {
+    const seeded = new SettingsStore(db, {}, { log, platform: 'win32' }).load();
+    expect(seeded.sources).toEqual([{ id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} }]);
+    expect(seeded.general.unmount_when_done).toBe(false);
+    const stored = JSON.parse(rowText()!);
+    expect(stored.sources.map((s: { type: string }) => s.type)).toEqual(['volumes']);
+    expect(stored.general.unmount_when_done).toBe(false);
+  });
+
+  it('an AIM_UNMOUNT_WHEN_DONE in the environment still wins over the win32 default', () => {
+    const seeded = new SettingsStore(db, { AIM_UNMOUNT_WHEN_DONE: 'true' }, { log, platform: 'win32' }).load();
+    expect(seeded.general.unmount_when_done).toBe(true);
+  });
+
+  it('a darwin seed has no source and leaves Unmount when done on', () => {
+    const seeded = new SettingsStore(db, {}, { log, platform: 'darwin' }).load();
+    expect(seeded.sources).toEqual([]);
+    expect(seeded.general.unmount_when_done).toBe(true);
+  });
+
+  it('the test reset seeds again for the platform', () => {
+    const store = new SettingsStore(db, {}, { log, platform: 'win32' });
+    store.load();
+    writeRow({ version: 1, sources: [] });
+    expect(store.reset().sources.map((s) => s.type)).toEqual(['volumes']);
+  });
+
+  it('a stored document is never changed by the platform: a Linux config moved to Windows keeps block and ptp and its Unmount when done', () => {
+    writeRow({ version: 1, general: { unmount_when_done: true }, sources: [{ id: 'block', type: 'block', name: 'Card reader' }, { id: 'ptp', type: 'ptp', name: 'Camera' }] });
+    const before = rowText();
+    const loaded = new SettingsStore(db, {}, { log, platform: 'win32' }).load();
+    expect(loaded.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(loaded.general.unmount_when_done).toBe(true);
+    expect(rowText()).toBe(before);
+  });
+
+  it('a stored document with no sources reads as the linux pair on every platform, and is not rewritten', () => {
+    writeRow({ version: 1 });
+    const before = rowText();
+    const loaded = new SettingsStore(db, {}, { log, platform: 'win32' }).load();
+    expect(loaded.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(loaded.general.unmount_when_done).toBe(true);
+    expect(rowText()).toBe(before);
   });
 });

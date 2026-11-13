@@ -20,7 +20,7 @@ import type { AppSettings } from '@aim/core/settings';
 import { UploadManifestSchema, uploadVolumeId } from '@aim/core/upload';
 import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import type { Bus } from './bus.ts';
-import { showsSettling } from './devices.ts';
+import { EJECTED_MESSAGE, showsSettling } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
 import type { FieldError } from '@aim/core/util';
@@ -361,6 +361,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     async import(deviceId, body) {
       const { exporters } = ImportCommandSchema.parse(body);
       const device = devices.require(deviceId);
+      // An ejected card is no longer in its reader: it starts no job (design 6.2).
+      if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
       // A camera another program holds may have no row yet, and a job needs one (R162).
       if (device.info.busy === true) throw new ConflictError(CAMERA_BUSY_MESSAGE);
       if (device.info.unreachable === true) throw new ConflictError(CAMERA_UNREACHABLE_MESSAGE);

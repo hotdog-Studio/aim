@@ -21,7 +21,8 @@ import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import { currentPlatform } from '@aim/core/platform';
-import type { ExporterType, Source } from '@aim/core/plugins';
+import { EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
+import type { EjectResult, ExporterType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
@@ -1105,6 +1106,86 @@ describe('POST /devices/:id/unmount follows the source\'s capabilities (R490)', 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'Nothing to unmount' });
     expect(deviceIn(await stateOf(worker), id)).toMatchObject({ state: 'waiting', message: 'Upload' });
+  });
+});
+
+describe('Unmount and the commands of a card whose source can eject (Task 192)', () => {
+  let scratch: string;
+  let worker: TestWorker | undefined;
+  /** What the stand-in volume does: the card is listed until it is ejected, the way Windows drops a volume's letter. */
+  let listed: boolean;
+  let ejectAnswer: EjectResult;
+
+  const ID = 'E1E1-0001';
+  const CAPS = { mounts: false, camera: false, cameraFolders: true, removable: true };
+
+  beforeEach(async () => {
+    scratch = await mkdtemp(path.join(tmpdir(), 'aim-eject-'));
+    await writeFiveCard(path.join(scratch, 'card'));
+    listed = true;
+    ejectAnswer = { ejected: true };
+  });
+  afterEach(async () => {
+    await worker?.stop();
+    worker = undefined;
+    await rm(scratch, { recursive: true, force: true });
+  });
+
+  /** A worker whose only source is an ejecting reader with one card, auto-import off so the card waits, and the `broken` destination. */
+  async function withEjectingReader(): Promise<TestWorker> {
+    const source: Source = {
+      kind: 'volumes',
+      poll: async () => (listed ? [{ id: ID, sourceKind: 'volumes', sourceInstance: 'volumes', devPath: 'volume:E', label: 'one' }] : []),
+      open: async (dev) => new DirSession(dev.id, path.join(scratch, 'card'), async () => {}),
+      eject: async () => {
+        const answer = ejectAnswer;
+        if (answer.ejected) listed = false;
+        return answer;
+      },
+    };
+    const started = await startWorker({ sources: [declared(source, { capabilities: CAPS })], env: { AIM_AUTO_IMPORT: '0' } });
+    worker = started;
+    started.plugins.register(broken);
+    configure(started, { general: { auto_import: false }, exporters: [{ id: 'broken', type: 'broken', name: 'Broken', order: 0, enabled: true, config: {} }] });
+    await started.waitFor((s) => deviceIn(s, ID)?.state === 'waiting');
+    return started;
+  }
+
+  it('answers 204 and shows the card ejected, which stays after the polls that list nothing', async () => {
+    const w = await withEjectingReader();
+    expect((await w.post(`/devices/${ID}/unmount`)).status).toBe(204);
+    expect(deviceIn(await stateOf(w), ID)).toMatchObject({ state: 'ejected', ejects: true });
+    await w.devices.pollNow();
+    await w.devices.pollNow();
+    expect(deviceIn(await stateOf(w), ID)).toMatchObject({ state: 'ejected' });
+  });
+
+  it('answers 204 for a refusal too, and the card keeps its state with the message', async () => {
+    const w = await withEjectingReader();
+    ejectAnswer = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
+    expect((await w.post(`/devices/${ID}/unmount`)).status).toBe(204);
+    expect(deviceIn(await stateOf(w), ID)).toMatchObject({ state: 'waiting', message: EJECT_IN_USE_MESSAGE });
+  });
+
+  it('answers 409 to a second Unmount, to an Import and to a retry of the card\'s failed job: an ejected card starts nothing', async () => {
+    const w = await withEjectingReader();
+    const started = await w.post(`/devices/${ID}/import`, { exporters: ['broken'] });
+    expect(started.status).toBe(202);
+    const { job_id: jobId } = await json<{ job_id: number }>(started);
+    await jobEnds(w, jobId, 'failed');
+    expect((await w.post(`/devices/${ID}/unmount`)).status).toBe(204);
+    expect(deviceIn(await stateOf(w), ID)?.state).toBe('ejected');
+
+    const again = await w.post(`/devices/${ID}/unmount`);
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'This card was ejected' });
+    const imported = await w.post(`/devices/${ID}/import`, {});
+    expect(imported.status).toBe(409);
+    expect(await imported.json()).toEqual({ error: 'This card was ejected' });
+    const retried = await w.post(`/jobs/${jobId}/retry`);
+    expect(retried.status).toBe(409);
+    expect(await retried.json()).toEqual({ error: 'Card not connected' });
+    expect(jobsOfVolume(w, ID)).toHaveLength(1);
   });
 });
 

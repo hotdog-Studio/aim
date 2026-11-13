@@ -19,7 +19,7 @@ export function deviceViews(db: Db, devices: Device[]): DeviceView[] {
   );
   return devices.map((d) => {
     const row = rows.get(d.info.id);
-    return {
+    const view: DeviceView = {
       id: d.info.id,
       state: d.state,
       message: d.message,
@@ -38,5 +38,8 @@ export function deviceViews(db: Db, devices: Device[]): DeviceView[] {
       jobId: d.jobId,
       busy: d.info.busy,
     };
+    // The web words a finished card by it ("Imported", not "Safe to remove", until the card is ejected); absent for a source that cannot eject.
+    if (typeof d.entry.source.eject === 'function') view.ejects = true;
+    return view;
   });
 }

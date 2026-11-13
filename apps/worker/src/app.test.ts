@@ -186,6 +186,33 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
   });
 });
 
+describe('createWorker platform (Task 192)', { timeout: 20_000 }, () => {
+  it('seeds and registers for the platform it is given: linux (the default) the card reader and the camera, darwin neither', async () => {
+    const linux = await createWorker(options());
+    try {
+      expect(linux.settings.get().sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+      expect(linux.plugins.get('source', 'block')).toBeDefined();
+      expect(linux.plugins.get('source', 'ptp')).toBeDefined();
+    } finally {
+      await linux.stop();
+    }
+    const other = await mkdtemp(path.join(tmpdir(), 'aim-app-darwin-'));
+    try {
+      const darwin = await createWorker(options({ configDir: other, platform: 'darwin' }));
+      try {
+        expect(darwin.settings.get().sources).toEqual([]);
+        expect(darwin.plugins.get('source', 'block')).toBeUndefined();
+        expect(darwin.plugins.get('source', 'ptp')).toBeUndefined();
+        expect(darwin.plugins.get('source', 'drop')).toBeDefined();
+      } finally {
+        await darwin.stop();
+      }
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('createWorker migrations folder', { timeout: 20_000 }, () => {
   it('migrates from a provided folder instead of core’s', async () => {
     // A copy with one more migration than core's: the schema version says which folder ran.

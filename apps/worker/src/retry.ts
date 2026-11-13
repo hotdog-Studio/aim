@@ -375,7 +375,9 @@ export async function requestRetry(
   // The job's retry already took its files; the latest of the chain is the one to retry (D7).
   const later = retriedAs(deps.db, jobId);
   if (later !== undefined) throw new ConflictError(`Retried as #${later}`);
-  if (volumeId === null || deps.devices.get(volumeId) === undefined) throw new ConflictError('Card not connected');
+  // An ejected card is still on the dashboard but no longer in its reader: its jobs cannot be retried.
+  const device = volumeId === null ? undefined : deps.devices.get(volumeId);
+  if (volumeId === null || device === undefined || device.state === 'ejected') throw new ConflictError('Card not connected');
   if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.
   if (retryTargets(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');

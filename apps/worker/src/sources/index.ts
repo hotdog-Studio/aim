@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { DropState } from '@aim/core/drop';
+import type { Platform } from '@aim/core/platform';
 import type { SourceType } from '@aim/core/plugins';
 import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
@@ -40,6 +41,16 @@ export interface BuiltinSourceContext {
    */
   ptpAvailable?: () => Promise<boolean>;
   drop?: DropContext;
+  /**
+   * The operating system the worker runs on (`main.ts` passes the real one). `block` and `ptp` are registered on `linux` only. Default
+   * `linux`, as `prepareConfigDir`'s: a test or caller that names no platform gets the Linux types it always had.
+   */
+  platform?: Platform;
+  /**
+   * The seam of the `volumes` card reader (Task 193): given the platform, the type when a volume lister exists for it, else `undefined`.
+   * Absent until that task fills it, so no platform registers `volumes` yet.
+   */
+  volumes?: (platform: Platform) => SourceType | undefined;
 }
 
 /** A check that answers from its last call for `ms`. */
@@ -148,7 +159,17 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   },
 });
 
-/** The source types AIM ships: the card reader, the camera, the drop folder and an rclone remote. `fake` and `upload` are internal sources, not types. */
+/**
+ * The source types AIM ships on `ctx.platform`: the card reader (`block`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
+ * reader where `ctx.volumes` gives a type for the platform, and everywhere the drop folder and an rclone remote. `fake` and `upload` are
+ * internal sources, not types. A stored instance whose type is not registered here reads "Unknown source type", as it does today.
+ */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
-  return [blockType(ctx), ptpType(ctx), dropType(ctx), rcloneSourceType] as SourceType[];
+  const platform = ctx.platform ?? 'linux';
+  const types: SourceType[] = [];
+  if (platform === 'linux') types.push(blockType(ctx) as SourceType, ptpType(ctx) as SourceType);
+  const volumes = ctx.volumes?.(platform);
+  if (volumes !== undefined) types.push(volumes);
+  types.push(dropType(ctx) as SourceType, rcloneSourceType as SourceType);
+  return types;
 }

@@ -1,7 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import { settings } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
-import { normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
+import type { Platform } from '@aim/core/platform';
+import { defaultGeneral, defaultSourceInstances, normaliseSettings, parseSettings, settingsFromEnvReport } from '@aim/core/settings';
 import type { AppSettings, ExporterInstance, InstanceListName, SettingsRepair } from '@aim/core/settings';
 
 const KEY = 'app';
@@ -62,11 +63,14 @@ export class SettingsStore {
   private readonly db: Db;
   private readonly env: NodeJS.ProcessEnv;
   private readonly log: (line: string) => void;
+  private readonly platform: Platform;
 
-  constructor(db: Db, env: NodeJS.ProcessEnv, opts: { log?: (line: string) => void } = {}) {
+  /** `platform`: what a NEW install's defaults depend on (the seed only, Task 192); the worker passes its own, default `linux`. */
+  constructor(db: Db, env: NodeJS.ProcessEnv, opts: { log?: (line: string) => void; platform?: Platform } = {}) {
     this.db = db;
     this.env = env;
     this.log = opts.log ?? console.warn;
+    this.platform = opts.platform ?? 'linux';
   }
 
   load(): AppSettings {
@@ -140,7 +144,9 @@ export class SettingsStore {
 
   /**
    * First run: defaults plus env, inserted as the settings row unless one appeared since the
-   * read (the web saved in between); the row is then read back so that save wins.
+   * read (the web saved in between); the row is then read back so that save wins. The platform decides two defaults, here and
+   * nowhere else (design 6.6): the sources a new install starts with and "Unmount when done" (off on Windows, D71); an env value
+   * wins over the platform's general default. A stored document is never changed by the platform.
    */
   private seed(): AppSettings {
     const report = settingsFromEnvReport(this.env);
@@ -148,7 +154,7 @@ export class SettingsStore {
       this.log(`settings: ignoring ${r.env}=${JSON.stringify(r.value)} (${r.message})`);
     }
     for (const a of report.accepted) this.log(`settings: ${a.env}=${JSON.stringify(a.value)} ${a.message}`);
-    const doc = parseSettings({ general: report.values });
+    const doc = parseSettings({ general: { ...defaultGeneral(this.platform), ...report.values }, sources: defaultSourceInstances(this.platform) });
     this.db
       .insert(settings)
       .values({ key: KEY, value: JSON.stringify(doc) })
