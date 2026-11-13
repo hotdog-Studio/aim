@@ -1448,7 +1448,7 @@ instance), which AIM cannot prevent; the card's write-protect switch is the only
 - **Which install gets it.** A new Windows install has one Card reader, on (a new Linux install keeps `block` and `ptp`, macOS gets none). An install that
   already stores its sources keeps them. The first run of 1.18.0 on Windows stored a `block` and a `ptp`; Windows has neither type, so after the
   upgrade each raises one alert, `Source "Card reader" (block): unknown source type "block"` and the same for `ptp`. Remove both under
-  Settings, Sources, and add a Card reader.
+  Settings, Sources, and add a Card reader. That install also keeps `Unmount when done` on (only a new install starts with it off), so once a Card reader is added every finished card is ejected by itself: turn it off under Settings, Import behaviour, if you want to press Unmount yourself.
 - **What counts as a card.** A drive that has media in it and is a removable drive, or sits on a USB, SD or MMC bus (a USB hard disk counts, and so does a
   reader slot that Windows reports as a fixed disk on one of those buses). Never a network, RAM or optical drive, a drive whose type AIM could not read,
   or an empty reader slot: Windows keeps a slot's drive letter while it is empty, and AIM notices the card at the first poll after it goes in. A reader
@@ -1461,10 +1461,10 @@ instance), which AIM cannot prevent; the card's write-protect switch is the only
   offered as a card: it holds <what>`. The comparison is by the drive letter as it is typed (`E:\…` or `E:/…`, any case): a UNC root, a relative path or a
   `\\?\` spelling is not compared, and a drive that is a `subst` of a folder, a junction or a folder mount point is not followed.
 - **The poll.** Each poll asks Windows for the root of every drive letter, `A:` to `Z:`, all at once and each within 5 seconds. A letter with no volume,
-  or an empty slot, fails the question and is no card. A volume answers with its serial number; only when a letter's serial differs from the last poll's
-  does AIM ask Windows for the details (drive type, bus, file system, label, size), so a quiet poll costs 26 file-system questions and no helper traffic.
+  or an empty slot, fails the question and is no card. A volume answers with a number that is the low 32 bits of its serial (what `stat` gives for the drive root); only when a
+  letter's number differs from the last poll's does AIM ask Windows for the details (drive type, bus, file system, label, size), so a quiet poll costs 26 file-system questions and no helper traffic.
   A letter that does not answer in time (a network drive that is down) is not asked again until its first question has returned. For that poll a card
-  already identified there stays listed and nothing new is admitted: a drive that is slow is not a card that is gone. The log says once, `volumes: E:\ did
+  already identified there stays listed and nothing new is admitted: a drive that is slow is not a card that is gone. The log says once, in a line that begins `volumes: E:\ did
   not answer a stat in time`.
 - **The device helper.** The details come from a second, job-less instance of `aim-helper.exe` ([architecture.md](architecture.md#the-device-helper)). It
   identifies a card; it does not keep one. A new or changed card waits, unlisted, until the helper has answered for it (5 seconds at most, and a try
@@ -1472,9 +1472,10 @@ instance), which AIM cannot prevent; the card's write-protect switch is the only
   restarting, as long as its drive still answers with the same serial, so a helper restart does not fail a running import. With no helper nothing new is
   listed: AIM does not guess a card from the file system alone. If the helper cannot be started, the worker raises one alert, `The Windows helper for
   card readers could not be started (<reason>): card readers are not listed`; if `aim-helper.exe` is missing, the alert is the job helper's
-  ([deploy.md](deploy.md#the-windows-helper)). A device helper that dies is started again once. A second death less than a minute after that restart
-  leaves it down until AIM is restarted, with the alert `The Windows helper stopped again within a minute and was not restarted: what it provides is not
-  available.`; each restart raises `The Windows helper stopped and was restarted.` The device helper's death does not end AIM (only the job helper's
+  ([deploy.md](deploy.md#the-windows-helper)). A device helper that dies is started again, unless it was already restarted less than a minute earlier;
+  then it stays down until AIM is restarted, with the alert `The Windows helper stopped again within a minute and was not restarted: what it provides is not
+  available.` A restart that itself fails raises `The Windows helper stopped and could not be restarted (<reason>): what it provides is not available.` and leaves it
+  down too. Each successful restart raises `The Windows helper stopped and was restarted.` The device helper's death does not end AIM (only the job helper's
   does).
 - **What a card is called.** Its id is the volume serial written as Linux writes it: `XXXX-XXXX` for a FAT or exFAT volume, the 16 hex digits of the 64-bit
   serial for NTFS (read without administrator rights, as far as measured: on fixed NTFS disks; a card whose 64-bit serial cannot be read uses the 32-bit
@@ -1513,7 +1514,7 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
   | `Windows could not eject this card: another program is using it` | The volume could not be locked within 2 seconds: a program has a file open on it (a File Explorer window sitting in the card, for one). Also what an eject that threw, or that did not answer in 15 seconds, reads |
   | `Windows did not let AIM eject this card. Eject it in Windows before removing it.` | Windows refused to open the volume for the eject, which the account AIM runs as may not be allowed ([testing.md](testing.md#checks-only-the-owner-can-make)) |
   | `AIM does not eject this drive. Eject it in Windows before removing it.` | The helper's refusal list above: a drive that is not a card, or a fixed disk on a bus AIM does not trust |
-  | `Windows could not eject this card. Eject it in Windows before removing it.` | The dismount or the eject call failed, or the eject was accepted and the volume still had media after 3 seconds |
+  | `Windows could not eject this card. Eject it in Windows before removing it.` | The dismount or the eject call failed, Windows would not open the volume for a reason other than a refusal, or the eject was accepted and the volume still had media after 3 seconds |
   | `Windows did not answer the eject. Eject it in Windows before removing it.` | The helper took too long, died, or could not be asked, the slot did not answer AIM's own question within 2 seconds, or too little of the 11 seconds was left to ask the helper (nothing is sent then) |
   | `Windows still shows this drive. Eject it in Windows before removing it.` | The helper said the drive is gone but AIM's own question still finds it |
   | `The card in this slot has changed. Check it, then press Unmount again.` | The slot holds another card, or the same one listed again, since the row was made; nothing is sent |
@@ -1538,8 +1539,8 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
 - Cards lists every card AIM has seen, with its counts, whether or not it is plugged in. A card's file count is the number of
   distinct files AIM has recorded for it, including files that only some of the enabled destinations have received so far. A file counts once by its
   path, size and checksum, so a file that AIM recognised by its content after a clock change ([below](#a-cards-history-across-clock-and-time-zone-changes)),
-  which the index holds under two times, is one file; a record with no checksum is told apart by its time. Forget history and Delete card report the
-  same number. On a database made before 1.18.1 a card whose index holds two records of one path, size and checksum now shows one file less for each;
+  which the index holds under two times, is one file; a record with no checksum is told apart by its time. Forget history and Delete card count the
+  same way, except that they leave out a file only some of the destinations have received. On a database made before 1.18.1 a card whose index holds two records of one path, size and checksum now shows one file less for each;
   nothing is deleted or imported differently. Each row has a nickname (the
   card's name in the Jobs list and the rest of the app while the card exists), its rules (the per-card overrides of the
   settings), an Ignored box (AIM then leaves the card alone) and two red buttons, Forget history and

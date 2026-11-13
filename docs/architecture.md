@@ -165,7 +165,7 @@ standard streams: one JSON object per line, UTF-8, ASCII on the wire (every othe
   to start raises "The Windows helper could not be started (<reason>): …", and a relative `AIM_HELPER_PATH` is refused. `AIM_HELPER_PATH`
   names the exe (an absolute path); by default it is `helper\aim-helper.exe` in the build folder, found beside `start.mjs` by the
   supervisor (who passes it to the worker) or beside `worker\` by the worker.
-- Device commands run in a second instance of the same program that holds no job and is restarted once a minute, so a crash in device code
+- Device commands run in a second instance of the same program that holds no job and is restarted at most once a minute, so a crash in device code
   cannot take AIM down ([the device helper](#the-device-helper)).
 
 ### The device helper
@@ -178,8 +178,9 @@ The commands that ask Windows about drives run in a second instance of `aim-help
   started with all three streams piped, answers `hello`, and is never sent `job.adopt`: it is in no job, so nothing it does can end the worker. If only
   this instance cannot start, there is one alert of its own, `The Windows helper for card readers could not be started (<reason>): card readers are not
   listed`, and the worker goes on.
-- **Restart.** A device helper that dies is started again once (`restart: 'once-a-minute'` in `WinHelper`; `hello` runs again). If it dies again less than
-  a minute after that restart it stays down and an alert says what it provided is not available; each restart is reported. While it restarts or is down,
+- **Restart.** A device helper that dies is started again, at most once a minute (`restart: 'once-a-minute'` in `WinHelper.died`; `hello` runs again): if the
+  last restart was less than a minute ago it stays down and an alert says what it provides is not available, and a restart that fails raises its own alert
+  (`The Windows helper stopped and could not be restarted (<reason>): …`) and leaves it down. Every restart is reported. While it restarts or is down,
   `has(cmd)` is false, which is how the lister knows to ask nothing.
 - **What happens to cards while it is down.** A card already identified stays listed while its drive letter answers with the same volume serial, and its
   eject answers that the helper is not running; a card not yet identified waits ([the card reader](#the-windows-card-reader)). The job helper is

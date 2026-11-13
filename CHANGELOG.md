@@ -41,12 +41,12 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 - (`v1.18.1`) A card reader on Windows. A new source, **Card reader** (`volumes`), lists the volumes Windows has mounted that are removable drives or sit on a USB, SD or MMC bus, and reads a card in
   place; it is what a new Windows install has, and Linux keeps `block` and `ptp`. It never offers the system drive, a network, RAM or optical drive, an empty reader slot, or a disk that holds AIM's config
   folder, an allowed root, the drop folder, or a destination's or source's folder. A card has the same id as on Linux (`XXXX-XXXX` for FAT and exFAT, 16 digits for NTFS), so its history is shared with a Linux AIM.
-  It asks Windows about a drive only when the drive's serial changes, through a second copy of `aim-helper.exe` that holds no job and is started again once if it dies (a card already identified stays
+  It asks Windows about a drive only when the drive's serial changes, through a second copy of `aim-helper.exe` that holds no job and is started again, at most once a minute, if it dies (a card already identified stays
   listed while the helper is down). The real eject has not been tried on a card yet; it is the owner's check.
 - (`v1.18.1`) Unmount ejects the volume on Windows: it closes AIM's reading and asks Windows to lock, dismount and eject that one volume (never the reader behind it). The card then reads "Ejected — safe to
   remove" and stays until it is put back or 24 hours have passed; if another program has a file open on it, or Windows or the helper refuses or does not answer, the row says why and the card is not marked
   safe. While an eject runs, a second Unmount, an Import or a Retry answers 409 "Unmount in progress". "Unmount when done" is off on a new Windows install, so a finished card reads "Imported" until you
-  press Unmount; an install that exists keeps its value. A 1.18.0 Windows install stored the Linux `block` and `ptp` sources, which no longer exist there: remove them and add a Card reader.
+  press Unmount; an install that exists keeps its value. A 1.18.0 Windows install stored the Linux `block` and `ptp` sources, which no longer exist there: remove them and add a Card reader. That install also keeps "Unmount when done" on, so it ejects finished cards by itself once a Card reader is added; turn it off in Settings to press Unmount yourself.
 - (`v1.18.1`) The aim-helper has two commands, `volume.info` and `volume.eject`, and `AIM_HELPER_TRACE=1` makes it write every volume it opens and every control code it sends to standard error.
 
 ### Changed
@@ -68,7 +68,7 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
   hash is required, because size and time alone would skip a new picture under a re-used name). It applies to every source read in place, on every platform, and never changes the card.
 - (`v1.18.1`) A card's file count on the Cards page, and the numbers Forget history and Delete card report, count a file once by its path, size and checksum, so a file recognised under two times is one file. A card whose
   index already held two records of one path, size and checksum now shows one file less for each; nothing is deleted or imported differently.
-- (`v1.18.1`) Additive API: `DeviceState` gains `ejected`, a device's view can carry `ejects: true` (a source that can eject), and Unmount, Import and Retry can answer 409 for "Unmount in progress" and "This card was ejected".
+- (`v1.18.1`) Additive API: `DeviceState` gains `ejected`, a device's view can carry `ejects: true` (a source that can eject), and Unmount, Import and Retry can answer 409 `Unmount in progress` (Unmount and Import also `This card was ejected`; a Retry of an ejected card says `Card not connected`).
 - The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
   it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 

@@ -567,7 +567,7 @@ folders, and a run interrupted with Ctrl+C does the same. The build it starts wi
 ### Checks only the owner can make
 
 A Windows run is proved without hardware by the suites above. These Windows checks need a person at the machine, and the sprint does not wait
-for them; anything they find is a follow-up. Wave 2 adds the card reader and eject checks (6 to 11); later waves add the camera checks.
+for them; anything they find is a follow-up. Wave 2 adds the card reader and eject checks (6 to 12); later waves add the camera checks.
 
 1. **Ctrl+C in a visible console.** Start AIM from the build folder with `node start.mjs`, press Ctrl+C in its window and see the prompt return with
    no `node.exe` left in Task Manager, then start it again (it must not report a lock). Do the same while an import is running: it should finish the
@@ -604,6 +604,9 @@ for them; anything they find is a follow-up. Wave 2 adds the card reader and eje
 11. **The low 32 bits of a removable card's serial equal `stat().dev`.** Measured only on fixed NTFS disks (C: and D:). On a removable FAT, exFAT or NTFS card, `volume.info`'s
     `serial` must end in the 8 hex digits of `fs.statSync('E:\\').dev.toString(16)` (upper case, padded to 8). If not, AIM hides that card with one log line, `volumes: the serial of
     E:\ does not match its stat; it is not offered as a card until the next change`, and the question per poll has to move to the helper.
+12. **A card first imported on Linux, then read on Windows.** Import a FAT or exFAT card on the Linux AIM, then plug it into the Windows AIM: the job log should say
+    `N files recognised by content after a clock or time-zone change` and copy nothing; then plug it into the Linux AIM again and check that it imports nothing. The
+    clock-shift rule is tested with made-up times only, because a measurement on a PC whose zone is at UTC in winter would read "equal" and prove nothing.
 
 ### Loop devices (`preflight:loop`)
 

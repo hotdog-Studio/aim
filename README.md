@@ -146,7 +146,7 @@ it has limits you should know before you start:
 A card in a reader, or a USB stick, shows on the Dashboard once Windows has mounted it, if it is a removable drive or sits on a USB, SD or MMC bus (AIM never offers the system drive, or a
 disk that holds AIM's own folders). **Unmount** closes AIM's reading and asks Windows to eject that one volume; the row then reads `Ejected — safe to remove`, or says why Windows refused
 (a program has a file open on the card). **Unmount when done** is off on a new Windows install, so nothing ejects by itself and a finished card reads `Imported`. A computer that ran 1.18.0
-keeps its old card-reader and camera entries, which no longer exist on Windows: remove them under Settings, Sources and add a Card reader
+keeps its old card-reader and camera entries, which no longer exist on Windows: remove them under Settings, Sources and add a Card reader, and keeps Unmount when done on, so it then ejects finished cards by itself until you turn that off in Settings
 ([docs/operations.md](docs/operations.md#card-readers-on-windows)).
 
 Then follow [First run](#first-run), with `C:\AIM\import` where it says `/import`. To start AIM when you log on, see
@@ -542,7 +542,7 @@ the same with a camera.
 
 - It never writes to a card, and never changes a drop folder unless you ask it to (a Drop folder
   source's After import, off by default). Every card is mounted read-only, and AIM only reads from it.
-- It never deletes from or formats a card. Unmount when done only unmounts it.
+- It never deletes from or formats a card. Unmount when done only unmounts it (on Windows, ejects it).
 - It never deletes, uploads, changes a setting or takes a picture on a camera. AIM refuses to run
   `gphoto2` with any of those options.
 - It never deletes a file at a destination, apart from its own unfinished `.part` copies. The one

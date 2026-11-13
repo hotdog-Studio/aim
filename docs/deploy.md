@@ -492,7 +492,7 @@ but cannot start (for instance a parent job that forbids nesting) raises "The Wi
 same limits.
 
 The card reader needs a second copy of the helper: the worker starts one more `aim-helper.exe`, with no job, to ask Windows about drive letters and to eject a volume. If a crash
-ends it, AIM starts it again once; a second crash within a minute leaves it down until AIM is restarted. It never ends AIM (only the helper that holds the job does), but with it down no
+ends it, AIM starts it again, at most once a minute; a second crash within a minute of the restart (or a restart that fails) leaves it down until AIM is restarted. It never ends AIM (only the helper that holds the job does), but with it down no
 new card is listed and an eject answers that the helper is not running ([operations.md](operations.md#card-readers-on-windows)). `AIM_HELPER_TRACE=1` in the environment makes the helper
 write every volume it opens and every control code it sends to its standard error, which the worker's log shows as `win-helper: aim-helper: trace: …` lines, for finding out what reached a card.
 
@@ -503,7 +503,7 @@ build folder where the old one was, and start it: the worker migrates the databa
 
 From 1.18.0 to 1.18.1 one thing is left for you to do. A 1.18.0 install on Windows stored the Linux card reader and camera (`block` and `ptp`) as its sources, and Windows has neither type,
 so each raises one alert at the first start, `Source "Card reader" (block): unknown source type "block"`, and no card reader is on. Under Settings, Sources, remove those two and add a
-Card reader. A new install gets one by itself, and an install's stored sources are never changed by the platform.
+Card reader. That install also keeps `Unmount when done` on (only a new install starts with it off), so once a Card reader is added every finished card is ejected by itself: turn it off under Settings, Import behaviour, if you want to press Unmount yourself. A new install gets a Card reader by itself and starts with Unmount when done off, and an install's stored sources and settings are never changed by the platform.
 
 ## Devices and privileges
 
