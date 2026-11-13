@@ -719,6 +719,14 @@ describe('the rclone that restic starts is the one AIM resolved (Task 186, desig
     expect(statuses(done)).toEqual(['done', 'done', 'done']);
   });
 
+  it('does the same for an rclone fetched into the bundled folder (tools:fetch, D75): restic would not find it on PATH, so it is told the path', async () => {
+    const bundled = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'bundled' as const, runnable: true as const };
+    resolveWith(bundled);
+    const calls = scriptRuns([{ code: 0 }]);
+    expect(await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate()).toEqual([]);
+    expect(calls[0]!.args).toEqual([...OPTION, 'cat', 'config']);
+  });
+
   it('quotes a tools-folder path with a space or backslashes so restic splits it back to the path', async () => {
     for (const toolPath of ['/opt/my tools/rclone', 'C:\\ProgramData\\AIM\\tools\\rclone.exe', 'C:\\Program Files\\AIM tools\\rclone.exe']) {
       resolveWith({ ...inTools, path: toolPath });

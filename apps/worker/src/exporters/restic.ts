@@ -181,7 +181,7 @@ export function rcloneProgramOption(file: string): string | undefined {
 }
 
 /**
- * The global options that make restic start the rclone AIM found in the tools folder for an `rclone:` repository:
+ * The global options that make restic start the rclone AIM found in the tools folder or the bundled folder for an `rclone:` repository:
  * `-o <rcloneProgramOption>`, ahead of the subcommand. An rclone on PATH is left to restic, which finds it itself exactly as it
  * always did, so nothing is added for it; nothing for any other repository, and nothing when rclone is nowhere (restic then reports its
  * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell (design 5.4).
@@ -191,7 +191,7 @@ async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   const found = await resolveTool('rclone');
   if (found === undefined) return [];
   if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');
-  if (found.via !== 'tools') return [];
+  if (found.via === 'path') return [];
   const option = rcloneProgramOption(found.path);
   if (option === undefined) {
     const why = 'its path holds both kinds of quote mark or ends in a backslash';
