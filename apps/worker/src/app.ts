@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -9,10 +8,13 @@ import type { Db } from '@aim/core/db';
 import type { JobStatus, StateSnapshot } from '@aim/core/events';
 import { extOf } from '@aim/core/media';
 import { IGNORED_PUBLIC_URL_WARNING, parsePublicUrl, publicBase } from '@aim/core/notifications';
+import type { Platform } from '@aim/core/platform';
+import type { SourceRunner } from '@aim/core/plugins';
 import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
+import { acquireInstanceLock, prepareConfigDir } from './config-dir.ts';
 import { jobLogger } from './context.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
@@ -94,6 +96,13 @@ export interface WorkerOptions {
   rcloneAddr?: string | (() => string | Promise<string>);
   /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
   migrationsFolder?: string;
+  /**
+   * The platform the config folder is prepared for (a private access list on `win32`); `main.ts` passes the real one. Default
+   * `linux`, so a test never runs `icacls` on a temp folder unless it asks to.
+   */
+  platform?: Platform;
+  /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
+  run?: SourceRunner;
 }
 
 /**
@@ -320,12 +329,27 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const log = opts.log ?? ((line: string) => console.log(line));
   const version = env.APP_VERSION || 'dev';
 
-  await mkdir(opts.configDir, { recursive: true });
-  const db = openDb(path.join(opts.configDir, 'aim.db'));
+  // Problems found before the notifications exist: they go out as system errors once those start.
+  const earlyProblems: string[] = [];
+  await prepareConfigDir(opts.configDir, opts.platform ?? 'linux', {
+    run: opts.run ?? run,
+    log,
+    report: (message) => earlyProblems.push(message),
+    env,
+  });
+  // One AIM per config folder, taken before the database is opened and before recovery empties the work folder (design 5.4).
+  const releaseLock = await acquireInstanceLock(opts.configDir);
+  let db: Db;
+  try {
+    db = openDb(path.join(opts.configDir, 'aim.db'));
+  } catch (e) {
+    await releaseLock();
+    throw e;
+  }
 
-  // Each part pushes its undo as it starts; stop() runs them newest first, so a
-  // start-up that fails part way still releases what it got, above all the DB file.
-  const undo: Array<() => unknown> = [() => db.sqlite.close(), () => endExiftool()];
+  // Each part pushes its undo as it starts; stop() runs them newest first, so a start-up that fails part way
+  // still releases what it got, above all the DB file, and the lock last of all.
+  const undo: Array<() => unknown> = [releaseLock, () => db.sqlite.close(), () => endExiftool()];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {
@@ -374,7 +398,6 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     await linkPluginModules(pluginsDir, workerModules, opts.log ?? ((line) => console.warn(line)));
     await loadDropIns(pluginsDir, plugins);
     // An instance that cannot be built is reported through the notifications, which start after recovery.
-    const earlyProblems: string[] = [];
     let reportSourceProblem = (message: string): void => {
       earlyProblems.push(message);
     };

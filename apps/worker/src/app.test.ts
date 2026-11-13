@@ -22,6 +22,7 @@ import type { Db } from '@aim/core/db';
 import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../test/helpers/media.ts';
 import { createWorker, migrationsBeside, thumbnailStep } from './app.ts';
+import { AlreadyRunning, LOCK_FILE } from './config-dir.ts';
 import type { WorkerOptions } from './app.ts';
 import { Bus } from './bus.ts';
 import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
@@ -116,6 +117,53 @@ describe('createWorker start-up failure', { timeout: 20_000 }, () => {
     const worker = await createWorker(options());
     expect(worker.port).toBeGreaterThan(0);
     await worker.stop();
+  });
+});
+
+describe('createWorker config folder and instance lock', { timeout: 20_000 }, () => {
+  const lockFile = () => path.join(configDir, LOCK_FILE);
+
+  it('releases the lock at stop, and on a start that fails after taking it', async () => {
+    const worker = await createWorker(options());
+    expect(JSON.parse(await readFile(lockFile(), 'utf8'))).toEqual({ pid: process.pid, started: expect.any(String) });
+    await worker.stop();
+    await expect(readFile(lockFile())).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const { server, port } = await busyPort();
+    try {
+      await expect(createWorker(options({ port }))).rejects.toThrow(/EADDRINUSE/);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    await expect(readFile(lockFile())).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('refuses to start, with AlreadyRunning and nothing touched, when a running process holds the lock', async () => {
+    await writeFile(lockFile(), JSON.stringify({ pid: process.ppid, started: '2026-11-13T00:00:00.000Z' }));
+    const work = path.join(configDir, 'work', '1', 'part.bin');
+    await mkdir(path.dirname(work), { recursive: true });
+    await writeFile(work, 'in flight');
+    await expect(createWorker(options())).rejects.toBeInstanceOf(AlreadyRunning);
+    expect(await readFile(work, 'utf8')).toBe('in flight');
+    expect(opened).toHaveLength(0); // the database was not even opened
+    expect(JSON.parse(await readFile(lockFile(), 'utf8')).pid).toBe(process.ppid);
+  });
+
+  it('on Windows reads the list of the folder back and raises one system.error for an account that should not be on it', async () => {
+    const calls: string[][] = [];
+    const run = (_cmd: string, args: string[]) => {
+      calls.push(args);
+      const list = [`${args[0]} NT AUTHORITY\\SYSTEM:(F)`, '    BUILTIN\\Users:(RX)', ''].join('\n');
+      return Promise.resolve({ stdout: list, stderr: '', code: 0 });
+    };
+    const worker = await createWorker(options({ platform: 'win32', run, env: { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_ALLOWED_ROOTS: configDir } }));
+    try {
+      expect(calls).toEqual([[configDir]]);
+      const errors = worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error');
+      expect(errors.map((e) => e.body)).toEqual(['The AIM config folder can be read by other accounts: BUILTIN\\Users']);
+    } finally {
+      await worker.stop();
+    }
   });
 });
 
