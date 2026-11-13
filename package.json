@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "corepack pnpm --filter @aim/web build && corepack pnpm --filter @aim/worker build",
+    "build:app": "node scripts/build-app.mjs",
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
@@ -23,10 +24,11 @@
     "cypress:component": "node scripts/cypress.mjs component",
     "cypress:e2e": "node scripts/cypress.mjs e2e",
     "sonar": "node --env-file-if-exists=../../../.env.sonar --env-file-if-exists=.env.sonar node_modules/@sonar/scan/bin/sonar-scanner.js -Dsonar.qualitygate.wait=true",
-    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci && corepack pnpm cypress:component && corepack pnpm preflight:image && corepack pnpm lint:report && corepack pnpm sonar",
+    "preflight": "corepack pnpm lint && corepack pnpm -r --if-present typecheck && corepack pnpm test:scripts && corepack pnpm test:ci && corepack pnpm preflight:native && corepack pnpm cypress:component && corepack pnpm preflight:image && corepack pnpm lint:report && corepack pnpm sonar",
     "preflight:lane": "node scripts/preflight-lane.mjs",
     "preflight:linux": "node scripts/preflight-linux.mjs",
     "preflight:image": "node scripts/preflight-image.mjs",
+    "preflight:native": "node scripts/preflight-native.mjs",
     "preflight:loop": "node scripts/preflight-loop.mjs",
     "preflight:nightly": "node scripts/preflight-nightly.mjs",
     "showcase": "node scripts/showcase.mjs"

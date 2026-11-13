@@ -37,3 +37,6 @@ test/fixtures/demo-cards/
 
 # The Windows helper (Task 188): compiled by scripts/build-win-helper.mjs, never committed
 tools/win-helper/bin/
+
+# The runnable build folder (Task 191): scripts/build-app.mjs assembles it, scripts/preflight-native.mjs starts it
+dist/aim/

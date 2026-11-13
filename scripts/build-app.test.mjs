@@ -1,0 +1,303 @@
+// Tests for scripts/build-app.mjs (Task 191): the commands it runs, the layout of the folder it assembles from a stand-in repo, that it
+// copies instead of linking (a junction in Next's standalone output becomes a real folder; a link left anywhere fails the build), the
+// helper only where the platform has one, and the pruning of better-sqlite3's build leftovers. The commands themselves are a fake runner:
+// the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { createRequire } from 'node:module';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { buildApp, buildCommands, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+
+let dir;
+let root;
+let out;
+
+/** Writes `text` to `file`, making its folders. */
+function put(file, text = 'x') {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+/** Writes a package folder with its package.json and an index.js that exports its name and version. */
+function putPackage(folder, name, version) {
+  put(path.join(folder, 'package.json'), JSON.stringify({ name, version }));
+  put(path.join(folder, 'index.js'), `module.exports = '${name}@${version}';`);
+}
+
+/** A junction (a symlink off Windows) to `target`; Windows needs an absolute target, as pnpm and Next make them. */
+function link(target, at) {
+  mkdirSync(path.dirname(at), { recursive: true });
+  symlinkSync(target, at, 'junction');
+}
+
+/**
+ * What Next leaves in .next/standalone with pnpm: the server, a virtual store whose packages find their dependencies as links beside
+ * them (next -> @swc/helpers), pnpm's hoisting folder, the app's own link to next and the hashed external better-sqlite3.
+ */
+function makeStandalone(standalone) {
+  put(path.join(standalone, 'apps', 'web', 'server.js'), '// server');
+  const store = path.join(standalone, 'node_modules', '.pnpm');
+  const modulesOf = (id) => path.join(store, id, 'node_modules');
+  putPackage(path.join(modulesOf('next@1'), 'next'), 'next', '1.0.0');
+  putPackage(path.join(modulesOf('@swc+helpers@2'), '@swc', 'helpers'), '@swc/helpers', '2.0.0');
+  putPackage(path.join(modulesOf('better-sqlite3@3'), 'better-sqlite3'), 'better-sqlite3', '3.0.0');
+  link(path.join(modulesOf('@swc+helpers@2'), '@swc', 'helpers'), path.join(modulesOf('next@1'), '@swc', 'helpers'));
+  link(path.join(modulesOf('next@1'), 'next'), path.join(store, 'node_modules', 'next'));
+  link(path.join(modulesOf('next@1'), 'next'), path.join(standalone, 'apps', 'web', 'node_modules', 'next'));
+  link(path.join(modulesOf('better-sqlite3@3'), 'better-sqlite3'), path.join(standalone, 'apps', 'web', '.next', 'node_modules', 'better-sqlite3-abc'));
+}
+
+/** A stand-in repo: what the web build and the start script leave for build-app to collect. */
+function makeRepo() {
+  put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
+  put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
+  makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
+  put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
+  put(path.join(root, 'apps', 'web', 'public', 'icon.svg'), '<svg/>');
+}
+
+/** A runner that records its commands and, for the deploy, writes what pnpm would: the bundle and a compiled better-sqlite3 with build leftovers. */
+function fakeRun(calls, { afterDeploy } = {}) {
+  return async (argv, { cwd, env }) => {
+    calls.push({ argv, cwd, env });
+    if (argv.includes('deploy')) {
+      const target = path.resolve(cwd, argv.at(-1));
+      put(path.join(target, 'dist', 'main.mjs'), '// worker');
+      const build = path.join(target, 'node_modules', 'better-sqlite3', 'build');
+      put(path.join(build, 'Release', 'better_sqlite3.node'), 'binary');
+      put(path.join(build, 'Release', 'obj', 'sqlite3.o'), 'object');
+      put(path.join(build, 'Makefile'), 'makefile');
+      afterDeploy?.(target);
+    }
+    return 0;
+  };
+}
+
+const helperCalls = [];
+const fakeHelper = (options) => {
+  helperCalls.push(options);
+  if (options.platform === 'win32') put(options.out, 'MZ');
+  return Promise.resolve({ built: options.platform === 'win32' });
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), 'aim-build-app-'));
+  root = path.join(dir, 'repo');
+  out = path.join(dir, 'repo', 'dist', 'aim');
+  helperCalls.length = 0;
+  makeRepo();
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('buildCommands', () => {
+  it('builds the web with the version, builds the worker, and deploys it with the hoisted linker', () => {
+    assert.deepEqual(buildCommands({ version: '1.2.3', deployTarget: path.join('dist', 'aim', 'worker') }), [
+      { argv: ['corepack', 'pnpm', '--filter', '@aim/web', 'build'], env: { NEXT_PUBLIC_APP_VERSION: '1.2.3', NEXT_TELEMETRY_DISABLED: '1' } },
+      { argv: ['corepack', 'pnpm', '--filter', '@aim/worker', 'build'], env: {} },
+      {
+        argv: [
+          'corepack',
+          'pnpm',
+          '--config.inject-workspace-packages=true',
+          '--config.node-linker=hoisted',
+          '--filter',
+          '@aim/worker',
+          'deploy',
+          '--prod',
+          path.join('dist', 'aim', 'worker'),
+        ],
+        env: {},
+      },
+    ]);
+  });
+});
+
+describe('versionOf', () => {
+  it('reads the version of the root package.json', () => {
+    assert.equal(versionOf(root), '9.9.9');
+  });
+
+  it('refuses a package.json without one', () => {
+    put(path.join(root, 'package.json'), '{"name":"aim"}');
+    assert.throws(() => versionOf(root), /has no version/);
+  });
+});
+
+describe('buildApp', () => {
+  for (const platform of ['linux', 'win32']) {
+    it(`assembles worker, web, start.mjs and VERSION for ${platform}`, async () => {
+      const calls = [];
+      await buildApp({ root, out, platform, run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined });
+
+      assert.deepEqual(
+        calls.map((c) => c.argv.slice(1, 4)),
+        [
+          ['pnpm', '--filter', '@aim/web'],
+          ['pnpm', '--filter', '@aim/worker'],
+          ['pnpm', '--config.inject-workspace-packages=true', '--config.node-linker=hoisted'],
+        ],
+      );
+      assert.ok(calls.every((c) => c.cwd === root));
+      assert.equal(calls[0].env.NEXT_PUBLIC_APP_VERSION, '9.9.9');
+      assert.equal(calls[2].argv.at(-1), path.join('dist', 'aim', 'worker'));
+
+      assert.equal(readFileSync(path.join(out, 'worker', 'dist', 'main.mjs'), 'utf8'), '// worker');
+      assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', 'server.js'), 'utf8'), '// server');
+      assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), 'utf8'), '// chunk');
+      assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', 'public', 'icon.svg'), 'utf8'), '<svg/>');
+      assert.equal(readFileSync(path.join(out, 'start.mjs'), 'utf8'), '// supervisor');
+      assert.equal(readFileSync(path.join(out, 'VERSION'), 'utf8'), '9.9.9\n');
+    });
+  }
+
+  it('asks for the helper at helper/aim-helper.exe, and has one only where the platform builds it', async () => {
+    await buildApp({ root, out, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.deepEqual(helperCalls, [{ platform: 'win32', out: path.join(out, 'helper', 'aim-helper.exe') }]);
+    assert.ok(existsSync(path.join(out, 'helper', 'aim-helper.exe')));
+
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(helperCalls.at(-1)?.platform, 'linux');
+    assert.equal(existsSync(path.join(out, 'helper')), false);
+  });
+
+  it('builds no helper off Windows when the real helper builder is used', async () => {
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), log: () => undefined });
+    assert.equal(existsSync(path.join(out, 'helper')), false);
+  });
+
+  it('copies the standalone output without a link: a flat node_modules where every package finds its dependencies', async () => {
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    const web = path.join(out, 'web');
+    assert.deepEqual(findLinks(out), []);
+    assert.equal(existsSync(path.join(web, 'node_modules', '.pnpm')), false);
+    assert.equal(existsSync(path.join(web, 'apps', 'web', 'node_modules', 'next')), false, 'the app folder keeps no second copy of next');
+    // The server finds next, and next finds its dependency, the way Node resolves them from the folders they now sit in.
+    const fromServer = createRequire(path.join(web, 'apps', 'web', 'server.js'));
+    assert.equal(fromServer('next'), 'next@1.0.0');
+    const fromNext = createRequire(fromServer.resolve('next'));
+    assert.equal(fromNext('@swc/helpers'), '@swc/helpers@2.0.0');
+    // The hashed external of the server bundle is a real folder of its own.
+    const external = path.join(web, 'apps', 'web', '.next', 'node_modules', 'better-sqlite3-abc');
+    assert.equal(lstatSync(external).isSymbolicLink(), false);
+    assert.equal(createRequire(path.join(external, 'x.js'))('./index.js'), 'better-sqlite3@3.0.0');
+  });
+
+  it('fails when a package of the standalone store has two versions', async () => {
+    const store = path.join(root, 'apps', 'web', '.next', 'standalone', 'node_modules', '.pnpm');
+    putPackage(path.join(store, '@swc+helpers@9', 'node_modules', '@swc', 'helpers'), '@swc/helpers', '9.0.0');
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined }), /two versions of @swc\/helpers/);
+  });
+
+  it('fails when a link of the app folder names a package the store lacks', async () => {
+    link(path.join(dir, 'elsewhere'), path.join(root, 'apps', 'web', '.next', 'standalone', 'apps', 'web', 'node_modules', 'ghost'));
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined }), /ghost is not in its virtual store/);
+  });
+
+  it('keeps of better-sqlite3 only the compiled module', async () => {
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    const build = path.join(out, 'worker', 'node_modules', 'better-sqlite3', 'build');
+    assert.ok(existsSync(path.join(build, 'Release', 'better_sqlite3.node')));
+    assert.equal(existsSync(path.join(build, 'Makefile')), false);
+    assert.equal(existsSync(path.join(build, 'Release', 'obj')), false);
+  });
+
+  it('removes what an earlier build left in the folder', async () => {
+    put(path.join(out, 'stale.txt'));
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(existsSync(path.join(out, 'stale.txt')), false);
+  });
+
+  it('removes the .bin folders of the worker, whose launchers are links on Linux, instead of failing on them', async () => {
+    const run = fakeRun([], {
+      afterDeploy: (target) => link(path.join(target, 'dist'), path.join(target, 'node_modules', '.bin', 'tool')),
+    });
+    await buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(existsSync(path.join(out, 'worker', 'node_modules', '.bin')), false);
+    assert.deepEqual(findLinks(out), []);
+  });
+
+  it('fails when the deploy leaves a link in the worker folder', async () => {
+    const run = fakeRun([], {
+      afterDeploy: (target) => symlinkSync(path.join(target, 'dist'), path.join(target, 'node_modules', 'linked'), 'junction'),
+    });
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /holds 1 link\(s\).*linked/);
+  });
+
+  it('stops at the first command that fails, naming it, and does not touch the folder', async () => {
+    put(path.join(out, 'old.txt'));
+    const run = (argv) => Promise.resolve(argv.includes('@aim/worker') && !argv.includes('deploy') ? 2 : 0);
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /corepack pnpm --filter @aim\/worker build exited with 2/);
+    assert.ok(existsSync(path.join(out, 'old.txt')));
+  });
+
+  it('refuses a folder whose path would need quoting for cmd.exe on Windows, but not on Linux', async () => {
+    const spaced = path.join(root, 'my build', 'aim');
+    await assert.rejects(buildApp({ root, out: spaced, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined }), /no space or shell character/);
+    await buildApp({ root, out: spaced, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.ok(existsSync(path.join(spaced, 'VERSION')));
+  });
+
+  it('fails when the web build left no server', async () => {
+    rmSync(path.join(root, 'apps', 'web', '.next', 'standalone', 'apps', 'web', 'server.js'));
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined }), /left no .*server\.js/);
+  });
+});
+
+describe('findLinks', () => {
+  it('lists links and walks real folders', () => {
+    put(path.join(dir, 'tree', 'a', 'file.txt'));
+    mkdirSync(path.join(dir, 'tree', 'b'), { recursive: true });
+    symlinkSync(path.join(dir, 'tree', 'a'), path.join(dir, 'tree', 'b', 'to-a'), 'junction');
+    assert.deepEqual(findLinks(path.join(dir, 'tree')), [path.join(dir, 'tree', 'b', 'to-a')]);
+  });
+});
+
+describe('flattenStore', () => {
+  it('places each package once by name, scoped ones under their scope, and follows the links', () => {
+    const store = path.join(dir, 'store');
+    putPackage(path.join(store, 'a@1', 'node_modules', 'a'), 'a', '1.0.0');
+    putPackage(path.join(store, 'b@1', 'node_modules', '@s', 'b'), '@s/b', '1.0.0');
+    link(path.join(store, 'b@1', 'node_modules', '@s', 'b'), path.join(store, 'a@1', 'node_modules', '@s', 'b'));
+    flattenStore(store, path.join(dir, 'flat'));
+    assert.equal(readFileSync(path.join(dir, 'flat', 'a', 'index.js'), 'utf8'), "module.exports = 'a@1.0.0';");
+    assert.equal(readFileSync(path.join(dir, 'flat', '@s', 'b', 'index.js'), 'utf8'), "module.exports = '@s/b@1.0.0';");
+    assert.deepEqual(findLinks(path.join(dir, 'flat')), []);
+  });
+});
+
+describe('removeBinFolders', () => {
+  it('removes .bin folders at any depth and keeps everything else', () => {
+    put(path.join(dir, 'm', 'node_modules', '.bin', 'tool'));
+    put(path.join(dir, 'm', 'node_modules', 'a', 'node_modules', '.bin', 'other'));
+    put(path.join(dir, 'm', 'node_modules', 'a', 'index.js'));
+    removeBinFolders(path.join(dir, 'm'));
+    assert.equal(existsSync(path.join(dir, 'm', 'node_modules', '.bin')), false);
+    assert.equal(existsSync(path.join(dir, 'm', 'node_modules', 'a', 'node_modules', '.bin')), false);
+    assert.ok(existsSync(path.join(dir, 'm', 'node_modules', 'a', 'index.js')));
+  });
+});
+
+describe('pruneSqliteBuild', () => {
+  it('does nothing when there is no build folder', () => {
+    assert.doesNotThrow(() => pruneSqliteBuild(path.join(dir, 'nowhere')));
+  });
+
+  it('leaves a build folder without a Release folder empty', () => {
+    const worker = path.join(dir, 'worker');
+    put(path.join(worker, 'node_modules', 'better-sqlite3', 'build', 'Makefile'));
+    pruneSqliteBuild(worker);
+    assert.equal(existsSync(path.join(worker, 'node_modules', 'better-sqlite3', 'build', 'Makefile')), false);
+  });
+});
+
+describe('realRun', () => {
+  it('resolves with the exit code of the command, started from an argument array', async () => {
+    assert.equal(await realRun([process.execPath, '-e', 'process.exit(3)'], { cwd: dir, env: {} }), 3);
+    assert.equal(await realRun([process.execPath, '-e', 'process.exit(process.env.AIM_X === "1" ? 0 : 4)'], { cwd: dir, env: { AIM_X: '1' } }), 0);
+  });
+});

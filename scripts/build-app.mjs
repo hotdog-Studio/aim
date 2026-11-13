@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+// scripts/build-app.mjs — assembles the runnable build folder, `dist/aim/` (design 5.6, Task 191): what the Dockerfile puts in /app, on any
+// platform, in one folder that starts with `node start.mjs`:
+//
+//   dist/aim/
+//     worker/               the worker's production deploy: dist/main.mjs and node_modules
+//     web/                  Next's standalone output (the server is web/apps/web/server.js) with .next/static and public beside it
+//     start.mjs             the supervisor (scripts/start.mjs)
+//     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
+//     VERSION               the version of the root package.json
+//
+//   corepack pnpm build:app [--out=<folder>]       default dist/aim
+//   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
+//
+// It copies and never links: the folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
+// node_modules of real folders), because the default linker joins the virtual store with absolute Windows junctions that break the
+// moment the folder moves. The deploy is not pnpm's `--legacy` one: that one ignores the lockfile under the hoisted linker (it resolved
+// newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
+// one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
+// to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { build as buildWinHelper } from './build-win-helper.mjs';
+import { runner } from './run.mjs';
+import { resolveCommand } from './sdd/lib.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+export const DEFAULT_OUT = path.join(ROOT, 'dist', 'aim');
+
+/** The version in `<root>/package.json`. */
+export function versionOf(root, read = (file) => readFileSync(file, 'utf8')) {
+  const { version } = JSON.parse(read(path.join(root, 'package.json')));
+  if (typeof version !== 'string' || version === '') throw new Error(`${path.join(root, 'package.json')} has no version`);
+  return version;
+}
+
+/**
+ * The commands of a build, in order, each `{ argv, env }` (env laid over the caller's): the web build, the worker build and the worker's
+ * deploy into `deployTarget`. `deployTarget` is given relative to the repo root, where the commands run, so on Windows (where `corepack`
+ * is a `.cmd` shim started through cmd.exe, see scripts/sdd/lib.mjs `resolveCommand`) no argument holds a space.
+ */
+export function buildCommands({ version, deployTarget }) {
+  return [
+    { argv: ['corepack', 'pnpm', '--filter', '@aim/web', 'build'], env: { NEXT_PUBLIC_APP_VERSION: version, NEXT_TELEMETRY_DISABLED: '1' } },
+    { argv: ['corepack', 'pnpm', '--filter', '@aim/worker', 'build'], env: {} },
+    {
+      argv: ['corepack', 'pnpm', '--config.inject-workspace-packages=true', '--config.node-linker=hoisted', '--filter', '@aim/worker', 'deploy', '--prod', deployTarget],
+      env: {},
+    },
+  ];
+}
+
+/** Every symlink and junction under `dir` (lstat tells them from folders; Node reports a junction as a symbolic link), as paths. */
+export function findLinks(dir, { lstat = lstatSync, readdir = (d) => readdirSync(d) } = {}) {
+  const found = [];
+  const walk = (current) => {
+    for (const name of readdir(current)) {
+      const entry = path.join(current, name);
+      const stats = lstat(entry);
+      if (stats.isSymbolicLink()) found.push(entry);
+      else if (stats.isDirectory()) walk(entry);
+    }
+  };
+  walk(dir);
+  return found;
+}
+
+/** The version in `<dir>/package.json`, or '' when there is none. */
+function packageVersion(dir) {
+  try {
+    return String(JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')).version ?? '');
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Flattens a pnpm virtual store (`.pnpm/<id>/node_modules/<name>`, the packages as folders and their dependencies as links) into one
+ * node_modules of real folders at `destModules`, the layout Node resolves without any link: every package once, by name. Two versions of
+ * one name cannot share a folder, so they fail the build (none of the standalone output's packages has two). Links are followed.
+ */
+export function flattenStore(store, destModules) {
+  const placed = new Map();
+  const place = (name, from) => {
+    const dest = path.join(destModules, ...name.split('/'));
+    const version = packageVersion(from);
+    if (placed.has(name)) {
+      if (placed.get(name) !== version) throw new Error(`the web output holds two versions of ${name} (${placed.get(name)} and ${version}); a flat node_modules cannot hold both`);
+      return;
+    }
+    placed.set(name, version);
+    cpSync(from, dest, { recursive: true, dereference: true });
+  };
+  for (const id of readdirSync(store)) {
+    if (id === 'node_modules') continue; // pnpm's hoisting folder: only links to packages the ids below hold
+    const modules = path.join(store, id, 'node_modules');
+    for (const name of readdirSync(modules)) {
+      if (!name.startsWith('@')) place(name, path.join(modules, name));
+      else for (const sub of readdirSync(path.join(modules, name))) place(`${name}/${sub}`, path.join(modules, name, sub));
+    }
+  }
+}
+
+/**
+ * Next's standalone output into `webOut`, without a link and runnable from there. Its node_modules is a pnpm virtual store joined by
+ * absolute junctions; copied as folders, each package would lose the dependencies that sat beside it in the store. So the store is
+ * flattened into `webOut/node_modules` (Node finds a package's dependencies there from anywhere below), the links of the app folder's own
+ * node_modules (`apps/web/node_modules/next`) are dropped for the flat copy, and the output's `.next/node_modules` (the hashed names of
+ * the packages the server bundle leaves external) are copied as the folders they point to.
+ */
+export function copyWebServer(standalone, webOut) {
+  const store = path.join(standalone, 'node_modules', '.pnpm');
+  const appsDir = path.join(standalone, 'apps');
+  const dropped = [];
+  cpSync(standalone, webOut, {
+    recursive: true,
+    dereference: true,
+    filter: (src) => {
+      if (src === store || src.startsWith(store + path.sep)) return false;
+      const parent = path.dirname(src);
+      const inAppModules = path.basename(parent) === 'node_modules' && path.dirname(path.dirname(parent)) === appsDir;
+      if (inAppModules && lstatSync(src).isSymbolicLink()) {
+        dropped.push(path.basename(src));
+        return false;
+      }
+      return true;
+    },
+  });
+  if (existsSync(store)) flattenStore(store, path.join(webOut, 'node_modules'));
+  for (const name of dropped) {
+    if (!existsSync(path.join(webOut, 'node_modules', name))) throw new Error(`the web output's ${name} is not in its virtual store`);
+  }
+}
+
+/**
+ * Removes every `.bin` folder under `dir`: the launchers a package manager puts beside the packages (symlinks on Linux, .cmd and .ps1
+ * shims on Windows). Nothing in the build folder starts a package's command by name, and a symlink there would break "copies only".
+ */
+export function removeBinFolders(dir, { readdir = (d) => readdirSync(d, { withFileTypes: true }), remove = (d) => rmSync(d, { recursive: true, force: true }) } = {}) {
+  for (const entry of readdir(dir)) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(dir, entry.name);
+    if (entry.name === '.bin') remove(child);
+    else removeBinFolders(child, { readdir, remove });
+  }
+}
+
+/**
+ * Keeps of better-sqlite3's build folder only the compiled module, as a prebuilt download would have left it: when node-gyp had to compile,
+ * the objects, makefiles and the static sqlite3.a (about 18 MB) must not ship (the Dockerfile does the same).
+ */
+export function pruneSqliteBuild(workerDir) {
+  const build = path.join(workerDir, 'node_modules', 'better-sqlite3', 'build');
+  if (!existsSync(build)) return;
+  const release = path.join(build, 'Release');
+  for (const name of readdirSync(build)) {
+    if (name !== 'Release') rmSync(path.join(build, name), { recursive: true, force: true });
+  }
+  if (!existsSync(release)) return;
+  for (const name of readdirSync(release)) {
+    if (name !== 'better_sqlite3.node') rmSync(path.join(release, name), { recursive: true, force: true });
+  }
+}
+
+/** Starts `argv` in `cwd` with `env` laid over this process's environment; resolves with its exit code. No shell string: see `resolveCommand`. */
+export function realRun(argv, { cwd, env }, platform = process.platform) {
+  const { file, args } = resolveCommand(argv, platform);
+  return runner(cwd, { ...process.env, ...env }).exitCode(file, args);
+}
+
+/**
+ * Builds the folder `out` from the repo at `root`. `platform` decides about the helper (win32 compiles it into `helper/`); `run(argv,
+ * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. Returns `{ out, version }`.
+ */
+export async function buildApp({
+  root = ROOT,
+  out = DEFAULT_OUT,
+  platform = process.platform,
+  run = realRun,
+  buildHelper = buildWinHelper,
+  log = (line) => process.stdout.write(`${line}\n`),
+} = {}) {
+  const version = versionOf(root);
+  const workerOut = path.join(out, 'worker');
+  const deployTarget = path.relative(root, workerOut);
+  if (platform === 'win32' && /[\s&|<>^"%!]/.test(deployTarget)) {
+    throw new Error(`the build folder ${out} must have no space or shell character in its path relative to the repo (pnpm runs through cmd.exe here)`);
+  }
+  const commands = buildCommands({ version, deployTarget });
+  const [web, worker, deploy] = commands;
+
+  for (const step of [web, worker]) {
+    log(`build-app: ${step.argv.slice(1).join(' ')}`);
+    await runStep(run, step, root);
+  }
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  log(`build-app: ${deploy.argv.slice(1).join(' ')}`);
+  await runStep(run, deploy, root);
+  pruneSqliteBuild(workerOut);
+  removeBinFolders(workerOut);
+
+  const standalone = path.join(root, 'apps', 'web', '.next', 'standalone');
+  const webOut = path.join(out, 'web');
+  if (!existsSync(path.join(standalone, 'apps', 'web', 'server.js'))) throw new Error(`the web build left no ${path.join(standalone, 'apps', 'web', 'server.js')}`);
+  log('build-app: copying the web server');
+  copyWebServer(standalone, webOut);
+  cpSync(path.join(root, 'apps', 'web', '.next', 'static'), path.join(webOut, 'apps', 'web', '.next', 'static'), { recursive: true, dereference: true });
+  cpSync(path.join(root, 'apps', 'web', 'public'), path.join(webOut, 'apps', 'web', 'public'), { recursive: true, dereference: true });
+
+  removeBinFolders(webOut);
+  cpSync(path.join(root, 'scripts', 'start.mjs'), path.join(out, 'start.mjs'));
+  await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
+  writeFileSync(path.join(out, 'VERSION'), `${version}\n`);
+
+  const links = findLinks(out);
+  if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
+  log(`build-app: ${out} is ready (version ${version})`);
+  return { out, version };
+}
+
+/** One command of the build; a non-zero exit stops the build with its command line. */
+async function runStep(run, { argv, env }, cwd) {
+  const code = await run(argv, { cwd, env });
+  if (code !== 0) throw new Error(`${argv.join(' ')} exited with ${code}`);
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const outArg = process.argv.slice(2).find((arg) => arg.startsWith('--out='));
+  try {
+    await buildApp(outArg ? { out: path.resolve(outArg.slice('--out='.length)) } : {});
+  } catch (e) {
+    process.stderr.write(`build-app: ${e instanceof Error ? e.message : String(e)}\n`);
+    process.exitCode = 1;
+  }
+}

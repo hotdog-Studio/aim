@@ -3,8 +3,8 @@
 // Jenkins gate that runs just those, in a cached image):
 // pipes `git archive HEAD` (the COMMITTED tree, never the working copy) into a
 // node:24-bookworm-slim container, installs with the frozen lockfile, then runs
-// lint, typecheck, the scripts' node:test specs and the coverage suite as the
-// unprivileged `node` user so the POSIX-only tests (chmod 000, symlink creation,
+// lint, typecheck, the scripts' node:test specs, the coverage suite and the native smoke (preflight:native: the build folder started
+// and stopped, Task 191) as the unprivileged `node` user so the POSIX-only tests (chmod 000, symlink creation,
 // 0o600 token mode, start.mjs signal forwarding) and exiftool-vendored's Perl
 // binary actually execute. Nothing is mounted from the
 // host, so the host's node_modules and SQLite files are never touched.
@@ -45,6 +45,9 @@ const inContainer = [
   'chown -R node:node /w',
   'su node -c "cd /w && HOME=/home/node pnpm test:scripts"',
   'su node -c "cd /w && HOME=/home/node pnpm test:ci"',
+  // The native smoke (Task 191): builds the runnable folder in here from the archived tree and runs AIM from it, so the build folder and the
+  // stop route are proven on Linux too. It needs no display, no Docker and no Windows helper; the unprivileged user runs it.
+  'su node -c "cd /w && HOME=/home/node pnpm preflight:native"',
 ].join(' && ');
 
 const archive = start('git', ['archive', '--format=tar', 'HEAD'], { stdio: ['ignore', 'pipe', 'inherit'] });

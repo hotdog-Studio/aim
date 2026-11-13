@@ -142,13 +142,15 @@ export function workerUrlOf(env) {
 }
 
 /**
- * The environment of a child. The web server listens on `HOSTNAME`: when none is set (an empty one is left as it is) it gets 127.0.0.1, so a native run is reachable
- * from this machine only (D73; the image sets 0.0.0.0 itself and keeps it). `helperPath`, when the supervisor found the helper
+ * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
+ * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
+ * 3000). The image sets 0.0.0.0 and 8000 itself and keeps them. `helperPath`, when the supervisor found the helper
  * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder.
  */
 export function childEnv({ role, env, helperPath }) {
   const out = { ...env };
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
+  if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
   return out;
 }

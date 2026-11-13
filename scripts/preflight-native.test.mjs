@@ -1,0 +1,424 @@
+// Tests for scripts/preflight-native.mjs (Task 191): the pure helpers (environment, process listings of both platforms, the tree of a pid,
+// who survived), the real listing of this machine, and `runNative` driven through a fake world of processes for both platforms: a green
+// run, and each way a run must go red (smoke, stop command, leftovers after the stop or after a hard end, a lock that is not taken over,
+// a start that never gets healthy, an interrupt), with the clean-up checked in every case. The real run is `corepack pnpm preflight:native`.
+// Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { readFile, readdir } from 'node:fs/promises';
+import net from 'node:net';
+import process from 'node:process';
+import { describe, it } from 'node:test';
+import {
+  KILL_LIMIT_MS,
+  describeAll,
+  descendants,
+  freePorts,
+  killShapes,
+  killTarget,
+  listProcesses,
+  lockPidOf,
+  mustLeaveNothing,
+  nativeEnv,
+  parseProcStat,
+  parseWindowsListing,
+  runNative,
+  survivors,
+  systemTool,
+} from './preflight-native.mjs';
+
+// ── Pure helpers ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+describe('nativeEnv', () => {
+  const given = { configDir: 'C:\\c', importDir: 'C:\\i', fakeDir: 'C:\\f', cardsDir: 'C:\\k', port: 4000, workerPort: 4001 };
+
+  it('keeps the machine environment, drops every AIM_ variable, HOSTNAME and PORT, and sets the run', () => {
+    const env = nativeEnv({
+      ...given,
+      base: { PATH: 'p', SystemRoot: 'C:\\Windows', AIM_USERNAME: 'x', aim_password: 'y', AIM_START_CMDS: '[]', AIM_HELPER_PATH: 'h', HOSTNAME: 'box', PORT: '99', TZ: 'Europe/Paris' },
+    });
+    assert.equal(env.PATH, 'p');
+    assert.equal(env.SystemRoot, 'C:\\Windows');
+    for (const gone of ['AIM_USERNAME', 'aim_password', 'AIM_START_CMDS', 'AIM_HELPER_PATH', 'HOSTNAME']) assert.equal(gone in env, false, gone);
+    assert.deepEqual(
+      { ...env, PATH: undefined, SystemRoot: undefined },
+      {
+        PATH: undefined,
+        SystemRoot: undefined,
+        NODE_ENV: 'production',
+        NEXT_TELEMETRY_DISABLED: '1',
+        TZ: 'UTC',
+        PORT: '4000',
+        AIM_AUTH: 'on',
+        AIM_CONFIG_DIR: 'C:\\c',
+        AIM_ALLOWED_ROOTS: 'C:\\i',
+        AIM_FAKE_DEVICES: 'C:\\f',
+        AIM_TEST_CARDS: 'C:\\k',
+        AIM_TEST_HOOKS: '1',
+        AIM_WORKER_URL: 'http://127.0.0.1:4001',
+      },
+    );
+  });
+});
+
+describe('freePorts', () => {
+  it('gives different ports that can be bound right after', async () => {
+    const [a, b] = await freePorts(2);
+    assert.notEqual(a, b);
+    for (const port of [a, b]) {
+      const server = net.createServer();
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe('parseWindowsListing', () => {
+  it('reads pid, parent, creation time and name, a name with commas whole, and skips what is not a line', () => {
+    const text = '4,0,639000000000000000,System\r\n100,4,639000000000000001,my,odd.exe\r\n\r\nnot a line\r\n,,,\r\n';
+    assert.deepEqual(parseWindowsListing(text), [
+      { pid: 4, ppid: 0, started: '639000000000000000', name: 'System' },
+      { pid: 100, ppid: 4, started: '639000000000000001', name: 'my,odd.exe' },
+    ]);
+  });
+});
+
+describe('parseProcStat', () => {
+  it('reads the pid, the parent, the start time and a name with spaces and brackets', () => {
+    const fields = Array.from({ length: 30 }, (_, i) => String(i + 3));
+    fields[0] = 'S';
+    fields[1] = '77'; // ppid
+    fields[19] = '123456'; // starttime (field 22)
+    assert.deepEqual(parseProcStat(`4242 (tmux: server (x)) ${fields.join(' ')}`), { pid: 4242, ppid: 77, started: '123456', name: 'tmux: server (x)' });
+  });
+
+  it('answers undefined for text that is not a stat line', () => {
+    assert.equal(parseProcStat('garbage'), undefined);
+    assert.equal(parseProcStat('x (name) S notanumber'), undefined);
+  });
+});
+
+describe('systemTool', () => {
+  it('builds the path under SystemRoot, else C:\\Windows', () => {
+    assert.equal(systemTool({ SystemRoot: 'D:\\Win' }, 'taskkill.exe'), 'D:\\Win\\System32\\taskkill.exe');
+    assert.equal(systemTool({}, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+  });
+});
+
+describe('listProcesses', () => {
+  it('on win32 asks PowerShell, from its absolute path and an argument array, for the CIM list', async () => {
+    const calls = [];
+    const run = (file, args) => {
+      calls.push({ file, args });
+      return Promise.resolve('10,1,500,a.exe\n11,10,501,b.exe\n');
+    };
+    const list = await listProcesses('win32', { SystemRoot: 'C:\\Windows' }, { run });
+    assert.equal(list.length, 2);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    assert.deepEqual(calls[0].args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+    assert.match(calls[0].args[3], /Win32_Process/);
+  });
+
+  it('elsewhere reads /proc, skips a process that ended meanwhile, and starts no program', async () => {
+    const stat = (pid, ppid, name) => `${pid} (${name}) S ${ppid} ${Array.from({ length: 17 }, () => '0').join(' ')} 900 0`;
+    const files = { '/proc/5/stat': stat(5, 1, 'node'), '/proc/9/stat': stat(9, 5, 'worker') };
+    const io = {
+      run: () => assert.fail('no program is started on Linux'),
+      readdir: () => Promise.resolve(['5', '9', '12', 'self', 'cpuinfo']),
+      readFile: (file) => (file in files ? Promise.resolve(files[file]) : Promise.reject(new Error('gone'))),
+    };
+    const list = await listProcesses('linux', {}, io);
+    assert.deepEqual(
+      list.map((p) => [p.pid, p.ppid, p.name]),
+      [
+        [5, 1, 'node'],
+        [9, 5, 'worker'],
+      ],
+    );
+  });
+
+  it('lists this machine, this process among it (the real PowerShell or /proc)', async () => {
+    const io = {
+      run: (file, args) =>
+        new Promise((resolve, reject) => {
+          execFile(file, args, { encoding: 'utf8', windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+        }),
+      readdir,
+      readFile: (file) => readFile(file, 'utf8'),
+    };
+    const list = await listProcesses(process.platform === 'win32' ? 'win32' : 'linux', process.env, io);
+    const me = list.find((p) => p.pid === process.pid);
+    assert.ok(me, 'this process is in the list');
+    assert.equal(me.ppid, process.ppid);
+    assert.notEqual(me.started, '');
+  }, { timeout: 30_000 });
+});
+
+describe('descendants and survivors', () => {
+  const p = (pid, ppid, name = 'x', started = '1') => ({ pid, ppid, started, name });
+  const list = [p(1, 0), p(2, 1), p(3, 2), p(4, 1), p(5, 99), p(6, 3)];
+
+  it('walks the tree below a pid, the pid first', () => {
+    assert.deepEqual(
+      descendants(list, 2).map((x) => x.pid),
+      [2, 3, 6],
+    );
+    assert.deepEqual(
+      descendants(list, 1).map((x) => x.pid).toSorted((a, b) => a - b),
+      [1, 2, 3, 4, 6],
+    );
+  });
+
+  it('is empty for a pid that is not listed', () => {
+    assert.deepEqual(descendants(list, 777), []);
+  });
+
+  it('survives a cycle in the listing', () => {
+    assert.equal(descendants([p(1, 2), p(2, 1)], 1).length, 2);
+  });
+
+  it('names a survivor by pid and start time, so a pid taken by a later process is not one', () => {
+    const before = [p(2, 1, 'worker', '10'), p(3, 2, 'web', '11')];
+    const now = [p(2, 1, 'worker', '10'), p(3, 8, 'other', '99')];
+    assert.deepEqual(survivors(before, now), [before[0]]);
+    assert.deepEqual(survivors(before, []), []);
+    assert.equal(describeAll(before), 'worker(2), web(3)');
+  });
+});
+
+describe('lockPidOf', () => {
+  it('reads the pid of a lock and nothing else', () => {
+    assert.equal(lockPidOf('{"pid":42,"host":"x"}'), 42);
+    assert.equal(lockPidOf('{"pid":0}'), undefined);
+    assert.equal(lockPidOf('{"pid":"7"}'), undefined);
+    assert.equal(lockPidOf('not json'), undefined);
+    assert.equal(lockPidOf('null'), undefined);
+  });
+});
+
+describe('the hard ends', () => {
+  it('lists the shapes of each platform: Windows the supervisor, the worker and the helper; Linux the worker, then the supervisor', () => {
+    assert.deepEqual(killShapes('win32'), ['supervisor', 'worker', 'helper']);
+    assert.deepEqual(killShapes('linux'), ['worker', 'supervisor']);
+  });
+
+  it('requires nothing left after every hard end on Windows, and after every one but the supervisor off it', () => {
+    for (const shape of killShapes('win32')) assert.equal(mustLeaveNothing('win32', shape), true, shape);
+    assert.equal(mustLeaveNothing('linux', 'worker'), true);
+    assert.equal(mustLeaveNothing('linux', 'supervisor'), false);
+  });
+
+  it('picks the process to end: the supervisor, the lock holder, or the supervisor\'s own helper', () => {
+    const tree = [
+      { pid: 1, ppid: 0, name: 'node.exe' },
+      { pid: 2, ppid: 1, name: 'aim-helper.exe' },
+      { pid: 3, ppid: 1, name: 'node.exe' },
+      { pid: 4, ppid: 3, name: 'aim-helper.exe' },
+    ];
+    const given = { tree, supervisorPid: 1, lockPid: 3 };
+    assert.equal(killTarget('supervisor', given), 1);
+    assert.equal(killTarget('worker', given), 3);
+    assert.equal(killTarget('helper', given), 2);
+    assert.equal(killTarget('helper', { ...given, tree: tree.slice(2) }), undefined);
+  });
+});
+
+// ── runNative against a fake world ───────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * A world of fake processes and the deps over it. A start makes a supervisor with a worker and a web (and, on win32, two helpers) and
+ * writes the lock. Hard ends behave as the product does: on win32 the end of the supervisor or of a helper ends the whole group (the job)
+ * and the end of the worker ends the supervisor's tree; on linux the end of the worker ends the group (the supervisor stops the web) and
+ * the end of the supervisor orphans the rest. `faults` break one thing each.
+ */
+function makeWorld(platform, faults = {}) {
+  const procs = new Map();
+  const groups = new Map();
+  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, procs };
+  let counter = 100;
+  let lockPid;
+  let clock = 0;
+  const add = (name, ppid, group) => {
+    counter += 1;
+    const proc = { pid: counter, ppid, started: String(counter), name, alive: true, group };
+    procs.set(proc.pid, proc);
+    groups.get(group).push(proc.pid);
+    return proc;
+  };
+  const end = (pid) => {
+    const proc = procs.get(pid);
+    if (proc) proc.alive = false;
+  };
+  const endGroup = (group, keep = []) => {
+    for (const pid of groups.get(group)) if (!keep.includes(pid)) end(pid);
+  };
+  const names = platform === 'win32' ? { supervisor: 'node.exe', helper: 'aim-helper.exe' } : { supervisor: 'node', helper: 'helper' };
+
+  world.deps = {
+    platform,
+    interrupted: faults.interrupted,
+    log: (line) => world.log.push(line),
+    now: () => clock,
+    sleep: (ms) => {
+      clock += ms;
+      return Promise.resolve();
+    },
+    build: () => {
+      world.calls.push('build');
+      return Promise.resolve();
+    },
+    prepare: () => world.calls.push('prepare'),
+    cleanupFolders: () => world.calls.push('cleanupFolders'),
+    showAimLog: () => world.calls.push('showAimLog'),
+    start() {
+      world.starts += 1;
+      const group = world.starts;
+      groups.set(group, []);
+      const supervisor = add(names.supervisor, 1, group);
+      const worker = add(names.supervisor, supervisor.pid, group);
+      add(names.supervisor, supervisor.pid, group);
+      if (platform === 'win32' && !faults.noHelper) {
+        add(names.helper, supervisor.pid, group);
+        add(names.helper, worker.pid, group);
+      }
+      if (!faults.staleLock || lockPid === undefined) lockPid = worker.pid;
+      const result = faults.endsWhileStarting ? { code: 1, signal: null } : undefined;
+      const proc = { pid: supervisor.pid, group, result };
+      world.last = proc;
+      return proc;
+    },
+    healthy: () => Promise.resolve(!faults.neverHealthy),
+    smoke: () => Promise.resolve(faults.smokeCode ?? 0),
+    stop() {
+      world.stops += 1;
+      if (faults.stopCode) return Promise.resolve({ code: faults.stopCode, output: 'AIM did not stop within 45 s\n' });
+      const proc = world.last;
+      if (proc?.result === undefined) {
+        const keep = faults.webSurvivesStop ? [proc.pid + 2] : [];
+        endGroup(proc.group, keep);
+        proc.result = { code: platform === 'win32' ? 0 : 1, signal: null };
+        if (!faults.keepLock) lockPid = undefined;
+      }
+      return Promise.resolve({ code: 0, output: 'AIM stopped\n' });
+    },
+    list: () => Promise.resolve([...procs.values()].filter((p) => p.alive)),
+    readLockPid: () => Promise.resolve(lockPid),
+    pidAlive: (pid) => procs.get(pid)?.alive === true,
+    kill(pid) {
+      world.kills.push(pid);
+      const proc = procs.get(pid);
+      const group = proc.group;
+      const supervisorPid = groups.get(group)[0];
+      end(pid);
+      const sup = world.last.group === group ? world.last : undefined;
+      if (platform === 'win32' && !faults.hardEndLeavesWorker) endGroup(group);
+      else if (platform === 'win32') endGroup(group, [groups.get(group)[1]]);
+      else if (pid !== supervisorPid) endGroup(group);
+      if (sup && !procs.get(supervisorPid).alive) sup.result = { code: null, signal: 'SIGKILL' };
+      return Promise.resolve();
+    },
+    endTree(pid) {
+      end(pid);
+      for (const p of procs.values()) if (p.ppid === pid) end(p.pid);
+      return Promise.resolve();
+    },
+  };
+  world.alive = () => [...procs.values()].filter((p) => p.alive);
+  return world;
+}
+
+const run = async (platform, faults) => {
+  const world = makeWorld(platform, faults);
+  const code = await runNative(world.deps);
+  return { world, code, text: world.log.join('\n') };
+};
+
+describe('runNative', () => {
+  it('passes on win32: the smoke, the stop, three hard ends and a recovery, then leaves nothing', async () => {
+    const { world, code, text } = await run('win32');
+    assert.equal(code, 0, text);
+    assert.equal(world.starts, 5);
+    assert.equal(world.stops, 2);
+    assert.equal(world.kills.length, 3);
+    assert.deepEqual(world.calls, ['build', 'prepare', 'cleanupFolders']);
+    assert.deepEqual(world.alive(), []);
+    assert.match(text, /PASSED/);
+  });
+
+  it('passes on linux: the supervisor\'s survivors are a finding, not a failure, and are ended', async () => {
+    const { world, code, text } = await run('linux');
+    assert.equal(code, 0, text);
+    assert.equal(world.starts, 4);
+    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) still run/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when the smoke fails, still stops AIM, ends what is left and removes the folders', async () => {
+    const { world, code, text } = await run('win32', { smokeCode: 1 });
+    assert.equal(code, 1);
+    assert.match(text, /the smoke test exited 1/);
+    assert.equal(world.stops, 1);
+    assert.deepEqual(world.alive(), []);
+    assert.deepEqual(world.calls, ['build', 'prepare', 'showAimLog', 'cleanupFolders']);
+  });
+
+  it('fails when the stop command does not exit 0, and ends the tree itself', async () => {
+    const { world, code, text } = await run('linux', { stopCode: 1 });
+    assert.equal(code, 1);
+    assert.match(text, /node start\.mjs stop exited 1/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when a process of the tree is still running after the stop command, and ends it', async () => {
+    const { world, code, text } = await run('win32', { webSurvivesStop: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the stop command node\.exe\(\d+\) still run/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when a hard end leaves the worker running on win32', async () => {
+    const { world, code, text } = await run('win32', { hardEndLeavesWorker: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the end of the supervisor \(pid \d+\) node\.exe\(\d+\) still run\(s\) after 10\.\d s/);
+    assert.ok(KILL_LIMIT_MS <= 10_000);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when the next start does not take over a stale lock', async () => {
+    const { world, code, text } = await run('win32', { staleLock: true, keepLock: true });
+    assert.equal(code, 1);
+    assert.match(text, /the lock names no live worker/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when AIM is not healthy in time', async () => {
+    const { code, text } = await run('linux', { neverHealthy: true });
+    assert.equal(code, 1);
+    assert.match(text, /not healthy within 90 s/);
+  });
+
+  it('fails when AIM ends while starting', async () => {
+    const { code, text } = await run('linux', { endsWhileStarting: true });
+    assert.equal(code, 1);
+    assert.match(text, /ended while starting/);
+  });
+
+  it('fails when the supervisor has no helper to end on win32', async () => {
+    const { world, code, text } = await run('win32', { noHelper: true });
+    assert.equal(code, 1);
+    assert.match(text, /no helper process to end/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('ends the run at its next wait when it is interrupted, and cleans up', async () => {
+    const { world, code, text } = await run('win32', { interrupted: () => true });
+    assert.equal(code, 1);
+    assert.match(text, /interrupted/);
+    assert.deepEqual(world.alive(), []);
+    assert.equal(world.calls.at(-1), 'cleanupFolders');
+  });
+});

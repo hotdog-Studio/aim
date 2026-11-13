@@ -91,6 +91,21 @@ describe('childEnv', () => {
     assert.equal(childEnv({ role: 'web', env: { HOSTNAME: 'aim.lan' }, helperPath: undefined }).HOSTNAME, 'aim.lan');
   });
 
+  it('gives the web PORT=8000 when none is set, the port the image sets, so a build folder and the image share an address', () => {
+    assert.equal(childEnv({ role: 'web', env: {}, helperPath: undefined }).PORT, '8000');
+  });
+
+  it('keeps a PORT that is set, an empty one included, and the image values untouched', () => {
+    assert.equal(childEnv({ role: 'web', env: { PORT: '3100' }, helperPath: undefined }).PORT, '3100');
+    assert.equal(childEnv({ role: 'web', env: { PORT: '' }, helperPath: undefined }).PORT, '');
+    const image = childEnv({ role: 'web', env: { PORT: '8000', HOSTNAME: '0.0.0.0' }, helperPath: undefined });
+    assert.deepEqual([image.PORT, image.HOSTNAME], ['8000', '0.0.0.0']);
+  });
+
+  it('adds no PORT to the worker', () => {
+    assert.equal('PORT' in childEnv({ role: 'worker', env: {}, helperPath: undefined }), false);
+  });
+
   it('adds no HOSTNAME to the worker', () => {
     assert.equal('HOSTNAME' in childEnv({ role: 'worker', env: {}, helperPath: undefined }), false);
     assert.equal(childEnv({ role: 'worker', env: { HOSTNAME: 'x' }, helperPath: undefined }).HOSTNAME, 'x');

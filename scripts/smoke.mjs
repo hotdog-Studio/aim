@@ -12,6 +12,11 @@
 //   node scripts/smoke.mjs                   # SMOKE_URL=http://127.0.0.1:8000 by default
 //
 // It needs a fresh stack: /setup answers 409 once ./e2e/config holds a user.
+//
+// SMOKE_EXPORT_ROOT (default /import: the folder exporter's root as the worker sees it) and SMOKE_IMPORT_DIR (default ./e2e/import: the
+// same folder as this script sees it) point it at another stack, and SMOKE_NATIVE=1 makes it the check of a build folder started on this
+// machine (scripts/preflight-native.mjs, Task 191): no image to run tools in, the worker's tools list and helper checked, and, until
+// Task 200 makes ffmpeg required, the thumbnail step skipped when ffmpeg is not installed. See scripts/smoke-options.mjs.
 import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
@@ -23,6 +28,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
+import { helperProblem, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 import { themeScriptProblem } from './theme-script.mjs';
 
 const { AbortSignal, fetch } = globalThis;
@@ -32,9 +38,10 @@ const ROOT = path.join(import.meta.dirname, '..');
 // pnpm makes hash-wasm resolvable from the worker, not from scripts/: it is loaded the worker's way.
 const { createXXHash128 } = createRequire(path.join(ROOT, 'apps', 'worker', 'package.json'))('hash-wasm');
 
-const BASE_URL = process.env.SMOKE_URL ?? 'http://127.0.0.1:8000';
+const OPTIONS = smokeOptions(process.env, ROOT);
+const BASE_URL = OPTIONS.baseUrl;
 // The image whose tools toolCheck runs: the one the stack runs (the Jenkinsfile passes ${APP_IMAGE}).
-const IMAGE = process.env.SMOKE_IMAGE ?? 'aim';
+const IMAGE = OPTIONS.image;
 // The dnglab release the image was built to ship: the Dockerfile's one pin (R541), so a bump cannot leave this behind.
 const DNGLAB_VERSION = /^ARG DNGLAB_VERSION=(\d{1,3}\.\d{1,3}\.\d{1,3})$/m.exec(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'))?.[1];
 if (DNGLAB_VERSION === undefined) throw new Error('the Dockerfile has no `ARG DNGLAB_VERSION=x.y.z` line');
@@ -67,12 +74,12 @@ const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };
 const CARD = 'basic';
 const CLIP = 'MOV00004.MP4';
 // The originals of the basic card under TZ=UTC and the default date layout (the proxy lands in proxy/).
-const DATED_FOLDER = path.join(ROOT, 'e2e', 'import', '2026', '2026-10-23');
+const DATED_FOLDER = path.join(OPTIONS.importDir, '2026', '2026-10-23');
 const EXPECTED_FILES = ['DSC00001.JPG', 'DSC00002.JPG', 'DSC00003.ARW', 'DSC00003.JPG', CLIP];
 // The upload: a photo the basic card does not have, from a new upload card with no history; its
 // EXIF dates it a day later, so it lands in a folder of its own.
 const UPLOAD_PHOTO = path.join(ROOT, 'test', 'fixtures', 'cards', 'second-camera', 'DCIM', '100DJI', 'DJI_0001.JPG');
-const UPLOADED = path.join(ROOT, 'e2e', 'import', '2026', '2026-10-24', path.basename(UPLOAD_PHOTO));
+const UPLOADED = path.join(OPTIONS.importDir, '2026', '2026-10-24', path.basename(UPLOAD_PHOTO));
 const TERMINAL = new Set(['success', 'partial', 'failed', 'cancelled']);
 const POLL_MS = 1000;
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -86,7 +93,7 @@ const FOLDER_EXPORTER = {
   name: 'Smoke folder',
   enabled: true,
   order: 0,
-  config: { root: '/import', folder_template: '{variant}/{YYYY}/{YYYY}-{MM}-{DD}' },
+  config: { root: OPTIONS.exportRoot, folder_template: '{variant}/{YYYY}/{YYYY}-{MM}-{DD}' },
 };
 // apps/worker/test/fixtures/plugins/proxy-transform.mjs: a `proxy` copy of each clip.
 const PROXY_TRANSFORM = {
@@ -246,7 +253,7 @@ async function enableImport(settings) {
   };
   const res = await request('PUT', '/api/settings', doc);
   check(res.status === 200 && res.json?.reloaded === true, 'PUT /api/settings was not saved and reloaded');
-  ok('settings: a folder exporter at /import and the proxy transform enabled');
+  ok(`settings: a folder exporter at ${OPTIONS.exportRoot} and the proxy transform enabled`);
 }
 
 async function plugCard() {
@@ -274,7 +281,7 @@ async function waitForJob() {
 async function checkFolder() {
   const names = (await readdir(DATED_FOLDER)).sort(byCodePoint);
   check(names.join() === EXPECTED_FILES.join(), `${DATED_FOLDER} holds ${names.join(', ') || 'nothing'}`);
-  ok(`files: e2e/import/2026/2026-10-23 holds exactly ${names.join(', ')}`);
+  ok(`files: ${shownPath(ROOT, DATED_FOLDER)} holds exactly ${names.join(', ')}`);
 }
 
 async function clipOf(job) {
@@ -289,6 +296,35 @@ function checkDerived(clip) {
   const derived = clip.results.find((r) => r.location?.startsWith('proxy:'));
   check(derived?.status === 'done', `${CLIP} has no done "proxy:" result from the drop-in transform`);
   ok(`transform: ${CLIP} has a derived result at ${derived.location}`);
+}
+
+/**
+ * A native run only: the worker lists the tools it knows (Task 190) and, on Windows, raised no complaint about its helper (the build
+ * folder's helper/aim-helper.exe must be where the worker looks). What a tool's entry says is not asserted: the box may have none.
+ */
+async function checkNativeWorker() {
+  const state = await request('GET', '/api/state');
+  check(state.status === 200, 'GET /api/state did not answer 200');
+  const tools = state.json?.health?.tools;
+  check(Array.isArray(tools) && tools.length > 0, 'the worker reports no tools list in /api/state (health.tools)');
+  const notifications = await request('GET', '/api/notifications');
+  check(notifications.status === 200, 'GET /api/notifications did not answer 200');
+  const problem = helperProblem(process.platform, notifications.text);
+  check(problem === undefined, problem ?? '');
+  ok(`native: the worker lists ${tools.length} tools${process.platform === 'win32' ? ' and reports no helper problem' : ''}`);
+  return tools;
+}
+
+/**
+ * TEMPORARY (Task 200 deletes this function and calls checkThumbnail itself): a native run on a machine without ffmpeg cannot make a
+ * video thumbnail, and ffmpeg is not yet a required tool of the native preflight, so that step is skipped there, with one line.
+ */
+async function checkThumbnailUnlessNativeWithoutFfmpeg(clip, tools) {
+  if (OPTIONS.native && !toolFound(tools, 'ffmpeg')) {
+    ok(`thumbnail: SKIPPED for ${CLIP} (a native run without ffmpeg installed; Task 200 makes it required)`);
+    return;
+  }
+  await checkThumbnail(clip);
 }
 
 async function checkThumbnail(clip) {
@@ -370,7 +406,7 @@ async function checkUploaded(bytes) {
   const landed = await readFile(UPLOADED).catch(() => undefined);
   check(landed !== undefined, `${UPLOADED} is not there`);
   check((await xxh128Of(landed)) === (await xxh128Of(bytes)), `${UPLOADED} is not the photo sent`);
-  ok(`files: e2e/import/2026/2026-10-24/${path.basename(UPLOADED)} is the photo sent, byte for byte`);
+  ok(`files: ${shownPath(ROOT, UPLOADED)} is the photo sent, byte for byte`);
 }
 
 /** A browser upload's round trip: check, create, the offsets, one chunk, the job, the file on disk. */
@@ -386,18 +422,19 @@ async function uploadPhoto() {
 }
 
 try {
-  await checkTools();
+  if (!OPTIONS.native) await checkTools();
   await waitForHealth();
   await setUp();
   await checkThemeScript();
   await logIn();
+  const tools = OPTIONS.native ? await checkNativeWorker() : [];
   await enableImport(await readSettings());
   await plugCard();
   const job = await waitForJob();
   await checkFolder();
   const clip = await clipOf(job);
   checkDerived(clip);
-  await checkThumbnail(clip);
+  await checkThumbnailUnlessNativeWithoutFfmpeg(clip, tools);
   await uploadPhoto();
   console.log('smoke PASSED');
 } catch (e) {
