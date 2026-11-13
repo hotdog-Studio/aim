@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import type { Platform } from '@aim/core/platform';
 import type { Source, SourceType } from '@aim/core/plugins';
 import { builtinSourceTypes } from './index.ts';
 import type { BuiltinSourceContext } from './index.ts';
+import { volumesTypeFor } from './volumes.ts';
 
 const ids = (ctx: BuiltinSourceContext): string[] => builtinSourceTypes(ctx).map((t) => t.typeId);
 
@@ -48,5 +50,27 @@ describe('the built-in source types by platform (Task 192, design 6.1)', () => {
 
   it('asks nothing of the seam that is not there: no volumes type until it is given', () => {
     expect(ids({ platform: 'win32' })).not.toContain('volumes');
+  });
+});
+
+describe('the volumes type through the real wiring (Task 193)', () => {
+  /** What `app.ts` hands the seam: `volumesTypeFor` over a lister's dependencies. */
+  const wired = (platform: Platform): SourceType | undefined =>
+    volumesTypeFor(platform, { helper: () => undefined, log: () => {}, ownRoots: () => [], systemDrive: 'C:' });
+
+  it.each(['linux', 'win32', 'darwin'] as const)('registers volumes on %s only where a lister exists', (platform) => {
+    const registered = ids({ platform, volumes: wired }).includes('volumes');
+    expect(registered).toBe(platform === 'win32');
+  });
+
+  it('registers the real volumes type beside the drop folder and rclone on win32, and block and ptp on linux only', () => {
+    expect(ids({ platform: 'win32', volumes: wired })).toEqual(['volumes', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', volumes: wired })).toEqual(['block', 'ptp', 'drop', 'rclone']);
+    expect(ids({ platform: 'darwin', volumes: wired })).toEqual(['drop', 'rclone']);
+  });
+
+  it('is shown as the Card reader, as block is on Linux: one name for the one job', () => {
+    const types = builtinSourceTypes({ platform: 'win32', volumes: wired });
+    expect(types.find((t) => t.typeId === 'volumes')?.displayName).toBe('Card reader');
   });
 });

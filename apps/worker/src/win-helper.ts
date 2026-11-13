@@ -444,3 +444,35 @@ export async function startOwnHelper(deps: OwnHelperDeps): Promise<WinHelper | u
     return undefined;
   }
 }
+
+export interface DeviceHelperDeps {
+  /** The absolute path of aim-helper.exe: the path the job helper has just been started from. */
+  file: string;
+  /** Default `spawnHelper`. */
+  spawn?: (file: string) => HelperChild;
+  log: (line: string) => void;
+  /** Said once per event that matters (a start that failed, a restart, a helper that stays down); the worker sends it as a `system.error`. */
+  report: (message: string) => void;
+}
+
+/**
+ * The second helper (ruling R1076): a job-less instance of the same exe for the device commands (`volume.info`, `volume.eject`, later
+ * `wpd.*`), started with `restart: 'once-a-minute'` and no `job.adopt`, so a crash in device code ends nothing but the card readers.
+ * Undefined when it cannot start (one report): the worker goes on without card readers.
+ */
+export async function startDeviceHelper(deps: DeviceHelperDeps): Promise<WinHelper | undefined> {
+  try {
+    return await WinHelper.start({
+      path: deps.file,
+      spawn: deps.spawn ?? spawnHelper,
+      log: deps.log,
+      report: deps.report,
+      restart: 'once-a-minute',
+    });
+  } catch (e) {
+    const message = `The Windows helper for card readers could not be started (${messageOf(e).replace(/^The Windows helper /, '')}): card readers are not listed`;
+    deps.log(message);
+    deps.report(message);
+    return undefined;
+  }
+}

@@ -59,12 +59,14 @@ import type { SourceEntry, SourceList } from './sources/entries.ts';
 import { MOUNT_ROOT, gphoto2Installed } from './sources/index.ts';
 import { SourceSet } from './sources/instances.ts';
 import { UploadSource } from './sources/upload.ts';
+import { ownRootsOf } from './sources/volume-own-roots.ts';
+import { volumesTypeFor } from './sources/volumes.ts';
 import { run } from './sys.ts';
 import { thumbsForJob } from './thumbs.ts';
 import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
-import { appDirOf, helperPathOf, startOwnHelper } from './win-helper.ts';
+import { appDirOf, helperPathOf, startDeviceHelper, startOwnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
 export interface WorkerOptions {
@@ -113,6 +115,8 @@ export interface WorkerOptions {
   helperPath?: string;
   /** Starts the helper process; default the real exe. Tests pass a stand-in. */
   helperSpawn?: (file: string) => HelperChild;
+  /** Starts the second, job-less helper of the card readers (R1076); default `helperSpawn`, then the real exe. */
+  deviceHelperSpawn?: (file: string) => HelperChild;
   /**
    * What `POST /shutdown` calls once its answer is sent (`main.ts` passes the signal handlers' stopper, so the route, SIGTERM, SIGINT and
    * SIGBREAK share one "already stopping" state and the process exits when the shutdown is done). False means one was under way. Default:
@@ -370,11 +374,24 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           report: (message) => reportProblem(message),
         })
       : undefined;
+  // The card readers' commands run in a SECOND instance of the same exe that holds no job and is restarted once a minute (R1076), so a
+  // crash in device code ends nothing but the card readers. It starts after the job helper, only when that one is running (a missing or
+  // broken exe is already reported), and stops before it.
+  const deviceHelper =
+    helper === undefined
+      ? undefined
+      : await startDeviceHelper({
+          file: opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env),
+          spawn: opts.deviceHelperSpawn ?? opts.helperSpawn,
+          log,
+          report: (message) => reportProblem(message),
+        });
   let db: Db;
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));
   } catch (e) {
     await releaseLock();
+    await deviceHelper?.stop();
     await helper?.stop();
     throw e;
   }
@@ -382,7 +399,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   // Each part pushes its undo as it starts; stop() runs them newest first, so a start-up that fails part way
   // still releases what it got, above all the DB file, and the lock after them. The helper goes after the lock, last of
   // all: its job releases the worker only when the daemon, the tools, the database and the lock are done.
-  const undo: Array<() => unknown> = [() => helper?.stop(), releaseLock, () => db.sqlite.close(), () => endExiftool()];
+  const undo: Array<() => unknown> = [() => helper?.stop(), () => deviceHelper?.stop(), releaseLock, () => db.sqlite.close(), () => endExiftool()];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {
@@ -419,6 +436,14 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     // The source types come first: the instances in the settings are built from them, drop-ins included.
     const plugins = builtinRegistry({
       platform: opts.platform,
+      // The card reader of a platform that has a lister (Windows): the device helper lists the volumes, the folders AIM uses keep their drives out.
+      volumes: (platform) =>
+        volumesTypeFor(platform, {
+          helper: () => deviceHelper,
+          log,
+          ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
+          systemDrive: env.SystemDrive || 'C:',
+        }),
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
       // AIM_PTP=1 forces cameras on; otherwise they are polled while gphoto2 is installed.

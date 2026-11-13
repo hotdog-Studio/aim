@@ -173,16 +173,18 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     worker = await createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: helper.spawn }));
     expect(helper.adopted).toEqual([process.pid]);
     const order = events.slice();
-    expect(order.slice(0, 4)).toEqual(['helper:spawn', 'helper:hello', 'helper:job.adopt', 'db:open']);
+    // The job helper first and adopting; the device helper (R1076) second, adopting nothing; then the database.
+    expect(order.slice(0, 6)).toEqual(['helper:spawn', 'helper:hello', 'helper:job.adopt', 'helper:spawn', 'helper:hello', 'db:open']);
     expect(order.indexOf('helper:job.adopt')).toBeLessThan(order.indexOf('rcd:new'));
     await worker.stop(1000);
     worker = undefined;
     // The helper is told to let go (job.release, then its stdin closes) after the rclone daemon is stopped and the lock is released, and last of all.
     const tail = events.slice(order.length);
     expect(tail.indexOf('rcd:stop')).toBeGreaterThanOrEqual(0);
-    expect(tail.slice(-2)).toEqual(['helper:job.release', 'helper:stdin-end']);
+    // The device helper is let go first, the job helper last of all.
+    expect(tail.slice(-4)).toEqual(['helper:job.release', 'helper:stdin-end', 'helper:job.release', 'helper:stdin-end']);
     expect(tail.indexOf('rcd:stop')).toBeLessThan(tail.indexOf('helper:job.release'));
-    expect(helper.lockHeldAtRelease).toEqual([false]);
+    expect(helper.lockHeldAtRelease).toEqual([false, false]);
     expect(existsSync(lock)).toBe(false);
   });
 
@@ -239,7 +241,8 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     const env = { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_HELPER_PATH: process.execPath };
     const run = () => Promise.resolve({ stdout: '', stderr: '', code: 0 });
     worker = await createWorker({ configDir, port: 0, env, log: () => {}, platform: 'win32', run, helperSpawn: spawnAt });
-    expect(spawned).toEqual([process.execPath]);
+    // The job helper and the device helper are the same exe.
+    expect(spawned).toEqual([process.execPath, process.execPath]);
   });
 
   it('looks for the helper in <appDir>/helper, which a worker run from source does not have: the same one system.error', async () => {
@@ -250,14 +253,15 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     ]);
   });
 
-  it('does not restart the job helper when it dies: no second helper is started and no alert is raised (its death is a hard end of the worker, and nothing restarts it)', async () => {
+  it('does not restart the job helper when it dies: no further helper is started and no alert is raised (its death is a hard end of the worker, and nothing restarts it)', async () => {
     const helper = scripted(path.join(configDir, LOCK_FILE));
     worker = await createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: helper.spawn }));
     helper.children[0]!.emit('close', 1, null);
     // Let the client see the close; nothing follows it.
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
-    expect(helper.children).toHaveLength(1);
+    // Two children in all: the job helper that died and the device helper that was started beside it, no third.
+    expect(helper.children).toHaveLength(2);
     expect(helper.adopted).toEqual([process.pid]);
     expect(systemErrors(worker)).toEqual([]);
   });

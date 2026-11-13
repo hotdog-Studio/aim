@@ -47,8 +47,8 @@ export interface BuiltinSourceContext {
    */
   platform?: Platform;
   /**
-   * The seam of the `volumes` card reader (Task 193): given the platform, the type when a volume lister exists for it, else `undefined`.
-   * Absent until that task fills it, so no platform registers `volumes` yet.
+   * The seam of the `volumes` card reader (Task 193): given the platform, the type when a volume lister exists for it, else `undefined`
+   * (`volumesTypeFor`; the worker fills it, Windows only). Absent, no platform registers `volumes`.
    */
   volumes?: (platform: Platform) => SourceType | undefined;
 }
