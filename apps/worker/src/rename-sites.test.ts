@@ -114,29 +114,24 @@ describe('no product code renames a finished file around renameRetry', () => {
 
   it('only fsutil.ts calls rename in apps/*/src and packages/*/src; the rest call renameRetry', async () => {
     const repo = path.resolve(import.meta.dirname, '..', '..', '..');
-    const offenders: string[] = [];
-    let scanned = 0;
-    const walk = async (d: string): Promise<void> => {
-      for (const e of await readdir(d, { withFileTypes: true })) {
-        const full = path.join(d, e.name);
-        if (e.isDirectory()) await walk(full); // NOSONAR S9382: a small tree walked one folder at a time
-        else if (/\.tsx?$/.test(e.name) && !/\.(?:test|cy)\.tsx?$/.test(e.name)) {
-          scanned += 1;
-          const rel = path.relative(repo, full).split(path.sep).join('/');
-          const text = await readFile(full, 'utf8'); // NOSONAR S9382: one file at a time
-          if (!ALLOWED.has(rel) && RENAME_CALL.test(text)) offenders.push(rel);
+    const files: string[] = [];
+    for (const group of ['apps', 'packages']) {
+      for (const pkg of fs.readdirSync(path.join(repo, group))) {
+        const src = path.join(repo, group, pkg, 'src');
+        if (!fs.existsSync(src)) continue;
+        for (const e of fs.readdirSync(src, { recursive: true, withFileTypes: true })) {
+          if (e.isFile() && /.tsx?$/.test(e.name) && !/.(?:test|cy).tsx?$/.test(e.name)) files.push(path.join(e.parentPath, e.name));
         }
       }
-    };
-    for (const group of ['apps', 'packages']) {
-      for (const pkg of await readdir(path.join(repo, group))) {
-        const src = path.join(repo, group, pkg, 'src');
-        if (fs.existsSync(src)) await walk(src); // NOSONAR S9382: one package at a time
-      }
     }
-    expect(scanned).toBeGreaterThan(100);
+    // Read together, not one after the other: several hundred small files.
+    const texts = await Promise.all(files.map((file) => readFile(file, 'utf8')));
+    const offenders = files
+      .map((file) => path.relative(repo, file).split(path.sep).join('/'))
+      .filter((rel, i) => !ALLOWED.has(rel) && RENAME_CALL.test(texts[i] ?? ''));
+    expect(files.length).toBeGreaterThan(100);
     expect(offenders).toEqual([]);
-  });
+  }, 20_000);
 
   it('the pattern catches a bare call, a member call on an alias and a sync call, and leaves renameRetry alone', () => {
     expect(RENAME_CALL.test('  await rename(a, b);')).toBe(true);
