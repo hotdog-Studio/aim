@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AIM worker API
-  version: '1.17'
+  version: '1.18'
   summary: The loopback API the web app uses to command the worker.
   description: |
     The worker is the process that watches for cards, runs the import jobs and is the only writer of
