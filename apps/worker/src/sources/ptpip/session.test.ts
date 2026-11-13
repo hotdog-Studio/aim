@@ -125,7 +125,7 @@ describe('the init handshake and the operations it may send', () => {
     expect(info).toMatchObject({ filename: 'A.JPG', parent: 1, size32: 3, captureDate: '20260101T101010', modificationDate: '' });
     expect((await session.objectInfo(3)).size32).toBe(ALL_ONES_32);
     expect(await session.objectSize(3)).toBe(2 ** 33);
-    expect(responder.seen.filter((s) => s.op === OP.GetObjectHandles).map((s) => s.params)).toEqual([[0x10001, 0, ALL_ONES_32]]);
+    expect(responder.seen.filter((s) => s.op === OP.GetObjectHandles).map((s) => s.params)).toEqual([[0x10001, 0, 0]]);
   });
 
   it('has no ObjectSize when the camera does not list the operation or does not know the property', async () => {
@@ -166,13 +166,14 @@ describe('the init handshake and the operations it may send', () => {
     expect((await session.objectInfo(1)).filename).toBe('A.JPG');
   });
 
-  it('fails a file whose size the camera listed differently than it sent, with the session still in sync', async () => {
+  it('fails a file whose size the camera listed differently than it announces, as soon as the announcement shows it: nothing is written and the session is closed', async () => {
     await start({ objects: [file(1, 'A.JPG', 'abcdef')] });
     const session = await open();
+    const sink = new MemorySink();
 
-    await expect(session.getObject(1, new MemorySink(), { expected: 5 })).rejects.toThrow(ObjectSizeError);
-    expect(session.alive).toBe(true);
-    expect((await session.objectInfo(1)).filename).toBe('A.JPG');
+    await expect(session.getObject(1, sink, { expected: 5 })).rejects.toThrow(ObjectSizeError);
+    expect(sink.bytes).toHaveLength(0);
+    expect(session.alive).toBe(false);
   });
 
   it('closes the session politely, and is not usable afterwards', async () => {

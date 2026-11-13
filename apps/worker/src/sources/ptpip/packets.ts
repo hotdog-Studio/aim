@@ -76,10 +76,28 @@ export const OP = {
 
 export const ALLOWED_OPERATIONS: ReadonlySet<number> = new Set(Object.values(OP));
 
-/** Throws before anything is encoded or sent. */
-export function assertAllowed(operation: number): void {
-  if (!ALLOWED_OPERATIONS.has(operation)) {
-    throw new Error(`PTP operation 0x${operation.toString(16).padStart(4, '0')} is not on the read-only allow-list; AIM never writes to a camera`);
+/**
+ * THE DENY-LIST. Operations that write to, delete from, format, move, reset or configure a camera: the standard range 0x100a-0x101f (DeleteObject,
+ * SendObjectInfo, SendObject, FormatStore, ResetDevice, SetDevicePropValue, MoveObject, CopyObject and their neighbours) and 0x9804-0x9806 (the
+ * property-setting operations of the object-property group). It is checked before anything else, so a maker module's own operation list (Task
+ * 203) can never name one of these: the session refuses such a list at open, and `assertAllowed` refuses the code whatever list it is given.
+ */
+export function isDeniedOperation(operation: number): boolean {
+  return (operation >= 0x100a && operation <= 0x101f) || (operation >= 0x9804 && operation <= 0x9806);
+}
+
+const hexOf = (operation: number): string => `0x${operation.toString(16).padStart(4, '0')}`;
+
+/**
+ * Throws before anything is encoded or sent: the code must not be on the deny-list, and must be one of the nine of `ALLOWED_OPERATIONS` or in
+ * the `extra` set a maker module declared when the session opened.
+ */
+export function assertAllowed(operation: number, extra?: ReadonlySet<number>): void {
+  if (isDeniedOperation(operation)) {
+    throw new Error(`PTP operation ${hexOf(operation)} is never allowed: it is on the deny-list of operations that write to a camera, and not on the read-only allow-list`);
+  }
+  if (!ALLOWED_OPERATIONS.has(operation) && extra?.has(operation) !== true) {
+    throw new Error(`PTP operation ${hexOf(operation)} is not on the read-only allow-list; AIM never writes to a camera`);
   }
 }
 
@@ -128,7 +146,7 @@ const MAX_PACKET_BYTES: ReadonlyMap<number, number> = new Map([
 export const DATA_HEADER_BYTES = HEADER_BYTES + 4;
 
 /** Elements in one of DeviceInfo's u16 arrays (a camera offers some hundreds). */
-export const MAX_ARRAY_ELEMENTS = 4096;
+export const MAX_ARRAY_ELEMENTS = 2 ** 12;
 export const MAX_STORES = 16;
 export const MAX_HANDLES_PER_STORE = 100_000;
 /** The dataset sizes a data phase may hold, checked against the announced total and against the bytes as they arrive. */
@@ -205,8 +223,8 @@ export const encodeCancel = (transaction: number): Buffer => packet(PACKET.Cance
 export const encodeProbeResponse = (): Buffer => packet(PACKET.ProbeResponse, Buffer.alloc(0));
 
 /** An Operation_Request for an operation on the allow-list; the data phase info is always 1 (no data from the initiator). */
-export function encodeOperationRequest(operation: number, transaction: number, params: readonly number[]): Buffer {
-  assertAllowed(operation);
+export function encodeOperationRequest(operation: number, transaction: number, params: readonly number[], extra?: ReadonlySet<number>): Buffer {
+  assertAllowed(operation, extra);
   if (params.length > 5) throw new Error('a PTP operation takes at most five parameters');
   const head = Buffer.alloc(10);
   head.writeUInt32LE(1, 0);

@@ -10,6 +10,7 @@ import {
   PACKET,
   ProtocolError,
   assertAllowed,
+  isDeniedOperation,
   decodeDeviceInfo,
   decodeHandles,
   decodeHeader,
@@ -337,11 +338,52 @@ describe('the allow-list', () => {
   });
 });
 
+describe('the deny-list and a maker’s extra operations (Task 203’s door, shaped here)', () => {
+  const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+  const DENIED = [...range(0x100a, 0x101f), ...range(0x9804, 0x9806)];
+
+  it.each(DENIED)('denies operation 0x%s, with or without a maker naming it', (code) => {
+    expect(isDeniedOperation(code)).toBe(true);
+    expect(() => assertAllowed(code)).toThrow('read-only allow-list');
+    expect(() => assertAllowed(code, new Set([code]))).toThrow('never allowed');
+    expect(() => encodeOperationRequest(code, 1, [], new Set([code]))).toThrow('never allowed');
+  });
+
+  it('denies the codes the ruling names, wherever they lie', () => {
+    for (const code of [0x100b, 0x100c, 0x100d, 0x100f, 0x1010, 0x1016, 0x1019, 0x101a, 0x9804]) expect(isDeniedOperation(code)).toBe(true);
+  });
+
+  it('does not deny the nine read operations, or codes outside the ranges', () => {
+    for (const code of ALLOWED_OPERATIONS) expect(isDeniedOperation(code)).toBe(false);
+    for (const code of [0x1006, 0x1020, 0x9800, 0x9801, 0x9802, 0x9807, 0x0000, 0xffff, 0x95c1]) expect(isDeniedOperation(code)).toBe(false);
+  });
+
+  it('allows a code a maker added, and only that one, and still refuses the rest', () => {
+    const extra = new Set([0x9801, 0x95c1]);
+    expect(() => assertAllowed(0x9801, extra)).not.toThrow();
+    expect(() => assertAllowed(0x95c1, extra)).not.toThrow();
+    expect(() => assertAllowed(0x9802, extra)).toThrow('read-only allow-list');
+    expect(() => assertAllowed(0x9801)).toThrow('read-only allow-list');
+    expect(encodeOperationRequest(0x9801, 3, [7], extra).readUInt16LE(12)).toBe(0x9801);
+    expect(() => encodeOperationRequest(0x9801, 3, [7])).toThrow('read-only allow-list');
+  });
+
+  it('still allows the nine with an extra set that names none of them', () => {
+    for (const code of ALLOWED_OPERATIONS) expect(() => assertAllowed(code, new Set())).not.toThrow();
+  });
+});
+
 describe('the source of the PTP/IP client names no operation outside the allow-list (static guard)', () => {
   const DIR = import.meta.dirname;
   const FILES = [...readdirSync(DIR).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts')).map((f) => path.join(DIR, f)), path.join(DIR, '..', 'ptpip.ts')];
   /** Vendor and standard operation codes live in 0x1000-0x1fff and 0x9000-0x9fff; responses are 0x2000, formats 0x3000, events 0x4000, properties 0xd000. */
-  const OPERATION_LITERAL = /0x[19][\da-f]{3}\b/gi;
+  const NUMBER = /\b(?:0[xX][\da-fA-F_]+|\d[\d_]*)\b/g;
+  const operationLiterals = (text: string): number[] =>
+    [...text.matchAll(NUMBER)]
+      .map((m) => Number(m[0].replaceAll('_', '')))
+      .filter((n) => (n >= 0x1000 && n <= 0x1fff) || (n >= 0x9000 && n <= 0x9fff));
+  /** The deny-list's own bounds: 0x100a-0x101f and 0x9804-0x9806. */
+  const DENY_BOUNDS = [0x100a, 0x101f, 0x9804, 0x9806];
   const NAMES = /\b(?:DeleteObject|SendObject|SendObjectInfo|FormatStore|ResetDevice|SetDevicePropValue|ResetDevicePropValue|MoveObject|CopyObject|SetObjectPropValue|InitiateCapture|TerminateOpenCapture|PowerDown|SelfTest)\b/;
   const code = (file: string): string =>
     readFileSync(file, 'utf8')
@@ -353,9 +395,13 @@ describe('the source of the PTP/IP client names no operation outside the allow-l
     expect(FILES.map((f) => path.basename(f)).toSorted()).toEqual(['packets.ts', 'ptpip.ts', 'session.ts', 'transport.ts']);
   });
 
-  it('holds no operation-code literal but the nine of the allow-list', () => {
-    const found = new Set(FILES.flatMap((f) => [...code(f).matchAll(OPERATION_LITERAL)].map((m) => Number.parseInt(m[0], 16))));
-    expect([...found].toSorted((a, b) => a - b)).toEqual([...ALLOWED_OPERATIONS].toSorted((a, b) => a - b));
+  it('holds no operation-code literal but the nine of the allow-list and the four bounds of the deny-list, in any notation', () => {
+    const found = new Set(FILES.flatMap((f) => operationLiterals(code(f))));
+    expect([...found].toSorted((a, b) => a - b)).toEqual([...new Set([...ALLOWED_OPERATIONS, ...DENY_BOUNDS])].toSorted((a, b) => a - b));
+  });
+
+  it('reads a code however it is written: hex, decimal, with separators, padded', () => {
+    expect(operationLiterals('a = 0x100b; b = 4107; c = 0x10_0b; d = 0x0000100b; e = 0X9804; f = 38_916; g = 15_740; h = 0x2001; i = 0b1; j = 1e3')).toEqual([0x100b, 0x100b, 0x100b, 0x100b, 0x9804, 0x9804]);
   });
 
   it('names no operation that writes, deletes, formats, moves, resets or captures', () => {

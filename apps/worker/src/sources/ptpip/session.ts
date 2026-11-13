@@ -54,8 +54,24 @@ import type { DeviceInfo, Header, ObjectInfo, StorageInfo } from './packets.ts';
 export const CONNECT_TIMEOUT_MS = 10_000;
 /** Each step of the init handshake: the command acknowledgement, the event connection and its acknowledgement. */
 export const HANDSHAKE_TIMEOUT_MS = 10_000;
-/** The wait for any one packet of a transaction: the response, the first data, and each following data packet or chunk of one. */
+/**
+ * How long a transaction may go without PROGRESS: its response, its Start_Data, or object bytes. An event or a probe is not progress and does
+ * not re-arm this wait, so a camera that only talks (or only trickles) cannot hold a job.
+ */
 export const OPERATION_TIMEOUT_MS = 30_000;
+/** A transaction that carries no object (a dataset, OpenSession, CloseSession) must be over in this, whatever arrives meanwhile. */
+export const TRANSACTION_DEADLINE_MS = 60_000;
+/**
+ * An object transfer must keep a minimum average rate: at least `MIN_RATE_BYTES_PER_S` over each `RATE_WINDOW_MS` window. 32 KiB/s is about 0.26
+ * Mbit/s, a fraction of what a camera at the edge of its Wi-Fi range still moves (1 Mbit/s and up), so an honest slow camera is not cut off;
+ * the slowest transfer allowed takes 9 hours for 1 GiB, which is a camera that is nearly out of range and still counts as working. A peer that
+ * sends a byte every 29 seconds moves 2 bytes in a window and is cut off at the end of the first one.
+ */
+export const MIN_RATE_BYTES_PER_S = 32 * 1024;
+export const RATE_WINDOW_MS = 60_000;
+const MIN_BYTES_PER_WINDOW = MIN_RATE_BYTES_PER_S * (RATE_WINDOW_MS / 1000);
+/** A write that the peer does not take (it stopped reading) ends the session after this. */
+export const WRITE_TIMEOUT_MS = 10_000;
 /** After a Cancel packet the camera gets this long to end the transaction before the connection is closed on it. */
 export const CANCEL_GRACE_MS = 2000;
 /** CloseSession and the closing of the connections. */
@@ -296,6 +312,18 @@ export interface SessionOptions {
   timers?: Timers;
   /** Ends the session's connections when it aborts (a deadline of the caller's). */
   signal?: AbortSignal;
+  /**
+   * The operation codes a maker module (Task 203) needs beyond the nine, given ONCE here and frozen: a later change to the array widens nothing.
+   * A code on the deny-list (`isDeniedOperation`) or that is not a 16-bit code makes `open` throw before it connects, so a maker module can
+   * never add an operation that writes to a camera. They go through the same `send` and the same `encodeOperationRequest` as the nine.
+   */
+  extraOperations?: readonly number[];
+  /**
+   * A maker's own opening exchange: called after the handshake and DeviceInfo and before OpenSession, with the session (whose `send` takes the
+   * nine operations and `extraOperations`, outside a session, transaction 0) and what the camera said of itself. A rejection ends the open and
+   * closes both connections.
+   */
+  beforeOpen?: (session: PtpIpSession, info: DeviceInfo) => Promise<void>;
 }
 
 /** What a transaction may carry back. */
@@ -324,6 +352,68 @@ interface Txn {
   ended: boolean;
   received: number;
   parts: Buffer[];
+  watch: Watchdog;
+}
+
+/**
+ * What bounds one transaction in time, all on the injected clock: the stall wait (re-armed only by progress), an overall deadline for a transaction
+ * that carries no object, and for an object the minimum average rate over each window. `stop` ends them all.
+ */
+class Watchdog {
+  private readonly timers: Timers;
+  private readonly die: (error: Error) => void;
+  private readonly object: boolean;
+  private cancelStall: () => void = () => undefined;
+  private cancelWindow: () => void = () => undefined;
+  private cancelDeadline: () => void = () => undefined;
+  private windowBytes = 0;
+  private windowing = false;
+
+  constructor(timers: Timers, die: (error: Error) => void, object: boolean) {
+    this.timers = timers;
+    this.die = die;
+    this.object = object;
+  }
+
+  start(): void {
+    this.arm();
+    if (!this.object) this.cancelDeadline = this.timers.after(TRANSACTION_DEADLINE_MS, () => this.die(new PtpIpTimeoutError('the whole transaction')));
+  }
+
+  private arm(): void {
+    this.cancelStall();
+    this.cancelStall = this.timers.after(OPERATION_TIMEOUT_MS, () => this.die(new PtpIpTimeoutError('a packet of the transaction')));
+  }
+
+  /** The transaction moved: its Start_Data, a response, or `bytes` of the object. */
+  progress(bytes: number): void {
+    this.arm();
+    this.windowBytes += bytes;
+  }
+
+  /** The object's data phase began: the first rate window opens. */
+  dataStarted(): void {
+    if (!this.object || this.windowing) return;
+    this.windowing = true;
+    this.window();
+  }
+
+  private window(): void {
+    this.cancelWindow = this.timers.after(RATE_WINDOW_MS, () => {
+      if (this.windowBytes < MIN_BYTES_PER_WINDOW) {
+        this.die(new PtpIpTimeoutError(`the transfer is slower than ${MIN_RATE_BYTES_PER_S / 1024} KiB/s`));
+        return;
+      }
+      this.windowBytes = 0;
+      this.window();
+    });
+  }
+
+  stop(): void {
+    this.cancelStall();
+    this.cancelWindow();
+    this.cancelDeadline();
+  }
 }
 
 const NO_DATA: Mode = { kind: 'none' };
@@ -332,6 +422,17 @@ const hex = (n: number): string => `0x${n.toString(16).padStart(4, '0')}`;
 
 /** The request names the camera is refused by, for the message a user may read. */
 const OPERATION_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(OP).map(([name, code]) => [code, name]));
+
+/** The extra operations as a private set: each a 16-bit code and none on the deny-list, or the open is refused before any connection is made. */
+function extraOperationsOf(codes: readonly number[] | undefined): ReadonlySet<number> {
+  const extra = new Set<number>();
+  for (const code of codes ?? []) {
+    if (!Number.isInteger(code) || code < 0 || code > 0xffff) throw new Error(`extra operation ${code} is not a 16-bit operation code`);
+    assertAllowed(code, new Set([code]));
+    extra.add(code);
+  }
+  return extra;
+}
 
 export class PtpIpSession {
   private readonly options: SessionOptions;
@@ -346,9 +447,12 @@ export class PtpIpSession {
   private nextTransaction = 0;
   private inFlight = false;
   private info: DeviceInfo | undefined;
+  /** The extra operations a maker declared at open: a private copy, so nothing outside can widen it. */
+  private readonly extra: ReadonlySet<number>;
 
-  private constructor(options: SessionOptions) {
+  private constructor(options: SessionOptions, extra: ReadonlySet<number>) {
     this.options = options;
+    this.extra = extra;
     this.connectTo = options.connect ?? netConnect;
     this.timers = options.timers ?? realTimers;
     const outer = options.signal;
@@ -358,12 +462,13 @@ export class PtpIpSession {
     }
   }
 
-  /** Connects, does the init handshake on both connections, reads DeviceInfo and opens the session. */
+  /** Connects, does the init handshake on both connections, reads DeviceInfo, runs a maker's hook and opens the session. */
   static async open(options: SessionOptions): Promise<PtpIpSession> {
-    const session = new PtpIpSession(options);
+    const session = new PtpIpSession(options, extraOperationsOf(options.extraOperations));
     try {
       await session.handshake();
       session.info = await session.getDeviceInfo();
+      await options.beforeOpen?.(session, session.info);
       await session.openSession();
       return session;
     } catch (e) {
@@ -400,19 +505,33 @@ export class PtpIpSession {
   /** `work` with a timeout on the injected clock: a camera that stalls ends the session, whichever read it stalls in. */
   private async within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
     const cancel = this.timers.after(ms, () => this.die(new PtpIpTimeoutError(what)));
+    // The session ending settles the wait whatever `work` does: a write the peer never takes does not settle on its own.
+    const { signal } = this.life;
+    let ended: (() => void) | undefined;
+    const stopped = new Promise<never>((_resolve, reject) => {
+      ended = () => reject(asError(signal.reason));
+      if (signal.aborted) ended();
+      else signal.addEventListener('abort', ended, { once: true });
+    });
     try {
-      return await work;
+      return await Promise.race([work, stopped]);
     } finally {
       cancel();
+      if (ended !== undefined) signal.removeEventListener('abort', ended);
     }
+  }
+
+  /** A write that the peer must take within `WRITE_TIMEOUT_MS`: a peer that stopped reading ends the session. */
+  private write(channel: Channel, bytes: Buffer): Promise<void> {
+    return this.within(WRITE_TIMEOUT_MS, 'sending to the camera', channel.write(bytes));
   }
 
   private receive(channel: Channel, n: number, ms: number | undefined, what: string): Promise<Buffer> {
     return channel.available >= n || ms === undefined ? channel.read(n) : this.within(ms, what, channel.read(n));
   }
 
-  private receiveSome(channel: Channel, max: number, ms: number, what: string): Promise<Buffer> {
-    return channel.available > 0 ? channel.readSome(max) : this.within(ms, what, channel.readSome(max));
+  private receiveSome(channel: Channel, max: number, ms: number | undefined, what: string): Promise<Buffer> {
+    return channel.available > 0 || ms === undefined ? channel.readSome(max) : this.within(ms, what, channel.readSome(max));
   }
 
   /**
@@ -441,7 +560,7 @@ export class PtpIpSession {
     const { host, port, guid, friendlyName } = this.options;
     const command = await this.within(CONNECT_TIMEOUT_MS, 'the connection', this.connectTo(host, port, this.life.signal));
     this.command = command;
-    await command.write(encodeInitCommandRequest(guid, friendlyName));
+    await this.write(command, encodeInitCommandRequest(guid, friendlyName));
     const first = await this.packet(command, HANDSHAKE_TIMEOUT_MS, 'the handshake');
     this.refuseIfFailed(first);
     if (first.header.type !== PACKET.InitCommandAck) throw this.die(new ProtocolError(`expected Init_Command_Ack, got packet type ${first.header.type}`));
@@ -449,7 +568,7 @@ export class PtpIpSession {
 
     const events = await this.within(CONNECT_TIMEOUT_MS, 'the event connection', this.connectTo(host, port, this.life.signal));
     this.events = events;
-    await events.write(encodeInitEventRequest(ack.connection));
+    await this.write(events, encodeInitEventRequest(ack.connection));
     const second = await this.packet(events, HANDSHAKE_TIMEOUT_MS, 'the event handshake');
     this.refuseIfFailed(second);
     if (second.header.type !== PACKET.InitEventAck) throw this.die(new ProtocolError(`expected Init_Event_Ack, got packet type ${second.header.type}`));
@@ -472,7 +591,7 @@ export class PtpIpSession {
     try {
       for (;;) {
         const { header } = await this.packet(channel, undefined, 'an event');
-        if (header.type === PACKET.ProbeRequest) await channel.write(encodeProbeResponse());
+        if (header.type === PACKET.ProbeRequest) await this.write(channel, encodeProbeResponse());
         else if (header.type !== PACKET.Event && header.type !== PACKET.ProbeResponse) {
           throw this.die(new ProtocolError(`unexpected packet type ${header.type} on the event connection`));
         }
@@ -489,7 +608,7 @@ export class PtpIpSession {
    * `operation` must be on the allow-list, which is checked before anything is encoded, so nothing else ever leaves.
    */
   async send(operation: number, params: readonly number[] = [], mode: Mode = NO_DATA): Promise<Outcome> {
-    assertAllowed(operation);
+    assertAllowed(operation, this.extra);
     if (!this.alive) throw this.failure ?? new ConnectionClosedError();
     if (this.inFlight) throw new Error('a PTP transaction is already running on this session');
     if (mode.kind === 'object' && mode.signal?.aborted === true) throw new CancelledError();
@@ -508,35 +627,44 @@ export class PtpIpSession {
 
   private async transact(operation: number, params: readonly number[], mode: Mode, transaction: number): Promise<Outcome> {
     const command = this.channel('command');
-    await command.write(encodeOperationRequest(operation, transaction, params));
     let cancelled = false;
     let stopGrace: (() => void) | undefined;
     const outer = mode.kind === 'object' ? mode.signal : undefined;
     const onAbort = (): void => {
       cancelled = true;
-      stopGrace = this.timers.after(CANCEL_GRACE_MS, () => this.die(new CancelledError()));
-      // The Cancel packet goes on the event connection (an unverified reading of the specification: if a camera wants it elsewhere it
-      // ignores it, and the connection is closed on it once the grace has passed).
-      this.channel('events')
-        .write(encodeCancel(transaction))
-        .catch(() => undefined);
+      stopGrace ??= this.timers.after(CANCEL_GRACE_MS, () => this.die(new CancelledError()));
+      try {
+        // The Cancel packet goes on the event connection (an unverified reading of the specification: if a camera wants it elsewhere it
+        // ignores it, and the connection is closed on it once the grace has passed).
+        this.channel('events')
+          .write(encodeCancel(transaction))
+          .catch(() => undefined);
+      } catch {
+        // The Cancel packet cannot even be written: the grace timer closes the connection, and nothing may escape a listener.
+      }
     };
+    // The listener is in place BEFORE the request leaves, so an abort at any moment from here on sends the Cancel packet.
     outer?.addEventListener('abort', onAbort, { once: true });
+    const watch = new Watchdog(this.timers, (error) => this.die(error), mode.kind === 'object');
+    watch.start();
     try {
-      return await this.readTransaction(command, mode, transaction, () => cancelled);
+      await this.write(command, encodeOperationRequest(operation, transaction, params, this.extra));
+      return await this.readTransaction(command, mode, transaction, () => cancelled, watch);
     } finally {
       outer?.removeEventListener('abort', onAbort);
       stopGrace?.();
+      watch.stop();
     }
   }
 
-  private async readTransaction(command: Channel, mode: Mode, transaction: number, isCancelled: () => boolean): Promise<Outcome> {
-    const txn: Txn = { mode, transaction, isCancelled, ended: false, received: 0, parts: [] };
+  private async readTransaction(command: Channel, mode: Mode, transaction: number, isCancelled: () => boolean, watch: Watchdog): Promise<Outcome> {
+    const txn: Txn = { mode, transaction, isCancelled, ended: false, received: 0, parts: [], watch };
     for (;;) {
-      const { header, payload } = await this.packet(command, OPERATION_TIMEOUT_MS, 'a packet of the transaction');
+      // No wait of its own here: the transaction's watchdog bounds it, and only progress re-arms that.
+      const { header, payload } = await this.packet(command, undefined, 'a packet of the transaction');
       switch (header.type) {
         case PACKET.ProbeRequest:
-          await command.write(encodeProbeResponse());
+          await this.write(command, encodeProbeResponse());
           break;
         case PACKET.Event:
           break;
@@ -564,18 +692,25 @@ export class PtpIpSession {
     if (txn.mode.kind === 'dataset' && start.total !== null && start.total > txn.mode.max) {
       throw this.die(new ProtocolError(`a dataset of ${start.total} bytes, more than the ${txn.mode.max} allowed`));
     }
+    const { mode } = txn;
+    // An announcement the listing cannot hold is refused before the first byte: the session is closed on it, nothing is written.
+    if (mode.kind === 'object' && mode.expected !== undefined && start.total !== null && !agrees(start.total, mode.expected)) {
+      throw this.die(new ObjectSizeError(`The camera announced ${start.total} bytes for a file it listed as ${mode.expected}`));
+    }
     txn.announced = start.total;
+    txn.watch.progress(0);
+    txn.watch.dataStarted();
   }
 
   /** A Data or End_Data packet: its transaction id, whether its payload fits, then the payload in pieces. */
   private async dataPacket(command: Channel, txn: Txn, header: Header): Promise<void> {
     if (txn.announced === undefined) throw this.die(new ProtocolError('data before the start of data'));
     if (txn.ended) throw this.die(new ProtocolError('data after the end of data'));
-    const id = this.decode(decodeTransactionId, await this.receive(command, 4, OPERATION_TIMEOUT_MS, 'a data packet'));
+    const id = this.decode(decodeTransactionId, await this.receive(command, 4, undefined, 'a data packet'));
     if (id !== txn.transaction) throw this.die(new ProtocolError(`data for transaction ${id}, not ${txn.transaction}`));
     const size = header.length - DATA_HEADER_BYTES;
     this.checkRoom(txn.mode, txn.announced, txn.received, size);
-    txn.received = await this.drain(command, txn.mode, size, txn.received, txn.parts, txn.isCancelled);
+    txn.received = await this.drain(command, txn, size);
     txn.ended = header.type === PACKET.EndData;
   }
 
@@ -586,6 +721,9 @@ export class PtpIpSession {
     // A camera that was told to cancel may end its data phase with the response that says so; any other response ends it only after the data.
     const cancelAnswer = txn.isCancelled() && response.code === RC.TransactionCancelled;
     if (txn.announced !== undefined && !txn.ended && !cancelAnswer) throw this.die(new ProtocolError('a response before the end of the data'));
+    if (txn.mode.kind === 'dataset' && typeof txn.announced === 'number' && txn.received !== txn.announced) {
+      throw this.die(new ProtocolError(`a dataset of ${txn.received} bytes after announcing ${txn.announced}`));
+    }
     return {
       code: response.code,
       params: response.params,
@@ -607,16 +745,18 @@ export class PtpIpSession {
     }
   }
 
-  /** Reads `size` payload bytes in pieces: into the dataset, or on to the sink (and nowhere once a cancel is pending). */
-  private async drain(command: Channel, mode: Mode, size: number, received: number, parts: Buffer[], isCancelled: () => boolean): Promise<number> {
+  /** Reads `size` payload bytes in pieces: into the dataset, or on to the sink (and nowhere once a cancel is pending). Each piece is progress. */
+  private async drain(command: Channel, txn: Txn, size: number): Promise<number> {
+    const { mode } = txn;
     let left = size;
-    let total = received;
+    let total = txn.received;
     while (left > 0) {
-      const chunk = await this.receiveSome(command, Math.min(left, READ_CHUNK_BYTES), OPERATION_TIMEOUT_MS, 'object data');
+      const chunk = await this.receiveSome(command, Math.min(left, READ_CHUNK_BYTES), undefined, 'object data');
       left -= chunk.length;
       total += chunk.length;
-      if (mode.kind === 'dataset') parts.push(chunk);
-      else if (mode.kind === 'object' && !isCancelled()) {
+      txn.watch.progress(chunk.length);
+      if (mode.kind === 'dataset') txn.parts.push(chunk);
+      else if (mode.kind === 'object' && !txn.isCancelled()) {
         try {
           await mode.sink.write(chunk); // NOSONAR S9382: the next chunk is read once this one is written
         } catch (e) {
@@ -661,10 +801,14 @@ export class PtpIpSession {
     return this.decode(decodeStorageInfo, await this.dataset(OP.GetStorageInfo, [storageId], MAX_STORE_INFO_BYTES));
   }
 
-  /** Every object handle on a store, whatever its depth (the all-ones association handle), in the camera's order. */
-  async objectHandles(storageId: number): Promise<number[]> {
-    // Parameters: the store, any format (0), the association: all-ones is every object below the root, whatever its depth.
-    return this.decode(decodeHandles, await this.dataset(OP.GetObjectHandles, [storageId, 0, 0xffffffff], MAX_HANDLE_LIST_BYTES));
+  /**
+   * Object handles on a store, as PTP's parameter table for GetObjectHandles gives them: StorageID (a store; all-ones would be every store),
+   * ObjectFormatCode 0 (every format), and the association: `0` (the default) every object of the store whatever its parent, all-ones only the
+   * objects at the root, a folder's handle only that folder's children. Cameras differ in which of these they honour, so a caller rebuilds the
+   * tree from each object's ParentObject and walks a folder by its handle when the answer for 0 came back short.
+   */
+  async objectHandles(storageId: number, parent = 0): Promise<number[]> {
+    return this.decode(decodeHandles, await this.dataset(OP.GetObjectHandles, [storageId, 0, parent], MAX_HANDLE_LIST_BYTES));
   }
 
   async objectInfo(handle: number): Promise<ObjectInfo> {
@@ -677,6 +821,8 @@ export class PtpIpSession {
     const outcome = await this.send(OP.GetObjectPropValue, [handle, OBJECT_SIZE_PROPERTY], { kind: 'dataset', max: OBJECT_SIZE_BYTES });
     if (outcome.code !== RC.OK) return undefined;
     if (outcome.data === undefined) throw this.die(new ProtocolError('the camera answered GetObjectPropValue with no data'));
+    // A value of any other width (some cameras give the size as four bytes) is no ObjectSize for this object; its size comes from ObjectInfo.
+    if (outcome.data.length !== OBJECT_SIZE_BYTES) return undefined;
     return this.decode(decodeObjectSize, outcome.data);
   }
 
