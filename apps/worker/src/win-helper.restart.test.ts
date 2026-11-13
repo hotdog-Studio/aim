@@ -66,7 +66,7 @@ describe('restarting the device helper on request', () => {
     expect(alive(children[0])).toBe(false);
     expect(alive(children[1])).toBe(true);
     expect(helper.has('hello')).toBe(true);
-    expect(reports).toEqual(['The Windows helper stopped and was restarted.']);
+    expect(reports).toEqual(['The Windows helper was restarted (requested).']);
     expect(await helper.request('echo', { value: 7 })).toEqual({ value: 7 });
   });
 

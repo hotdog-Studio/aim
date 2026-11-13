@@ -98,6 +98,15 @@ const RELEASE_TIMEOUT_MS = 5000;
 const RESTART_WINDOW_MS = 60_000;
 /** The request a restart on request waits for: it alters a volume, and is left to finish or fail on its own. */
 const EJECT_COMMAND = 'volume.eject';
+/**
+ * How long after it was SENT a `volume.eject` may still be running in the helper, whatever the client's own timeout did to the request. The helper's own
+ * bounds (`tools/win-helper/Volumes.cs`, `EjectSequence`) are a 2 s lock window (`LockWindowMs`) and a 3 s verification (`VerifyWindowMs`); its dismount,
+ * allow-removal and eject calls are blocking IOCTLs with no bound of their own, so 25 s are allowed for the three, thirty seconds in all. An eject that
+ * has not answered after that is wedged and no longer holds a restart back: nothing is "in flight" for ever.
+ */
+export const EJECT_WORST_CASE_MS = 30_000;
+/** How long a restart on request waits for the old process to go after it was told to end, before it gives up and reports the restart as failed. */
+export const RESTART_KILL_WAIT_MS = 5000;
 
 const defaultTimer = (fn: () => void, ms: number): (() => void) => {
   const handle = setTimeout(fn, ms);
@@ -105,8 +114,6 @@ const defaultTimer = (fn: () => void, ms: number): (() => void) => {
 };
 
 interface Pending {
-  /** The command the request is for, so a restart on request can see what is in flight. */
-  cmd: string;
   resolve: (value: never) => void;
   reject: (reason: HelperError) => void;
   onEvent: RequestOptions['onEvent'];
@@ -132,11 +139,15 @@ class Session {
   private readonly child: HelperChild;
   private readonly log: (line: string) => void;
   private readonly timer: (fn: () => void, ms: number) => () => void;
+  private readonly now: () => number;
+  /** Each `volume.eject` that was sent and not yet answered, by request id, with when: kept whatever a client-side timeout does to the request. */
+  private readonly ejectsSent = new Map<number, number>();
 
-  constructor(child: HelperChild, log: (line: string) => void, timer: (fn: () => void, ms: number) => () => void) {
+  constructor(child: HelperChild, log: (line: string) => void, timer: (fn: () => void, ms: number) => () => void, now: () => number) {
     this.child = child;
     this.log = log;
     this.timer = timer;
+    this.now = now;
     this.closedPromise = new Promise<void>((resolve) => {
       const done = (): void => {
         this.markClosed();
@@ -172,7 +183,8 @@ class Session {
         cancelTimer?.();
         opts.signal?.removeEventListener('abort', onAbort);
       };
-      this.pending.set(id, { cmd, resolve: resolve as (value: never) => void, reject, onEvent: opts.onEvent, cleanup });
+      if (cmd === EJECT_COMMAND) this.ejectsSent.set(id, this.now());
+      this.pending.set(id, { resolve: resolve as (value: never) => void, reject, onEvent: opts.onEvent, cleanup });
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       if (opts.timeoutMs !== undefined) {
         cancelTimer = this.timer(() => this.fail(id, new HelperError('TIMEOUT', `The Windows helper did not answer ${cmd} in time`)), opts.timeoutMs);
@@ -196,9 +208,13 @@ class Session {
     cancel?.();
   }
 
-  /** Whether a request for `cmd` has been sent and not answered. */
-  inFlight(cmd: string): boolean {
-    return [...this.pending.values()].some((entry) => entry.cmd === cmd);
+  /**
+   * Whether an eject may still be running in the helper: one was sent and has not been answered, and `EJECT_WORST_CASE_MS` have not passed since it was
+   * sent. The client's own timeout or abort of the request does not end it (the helper is not told), only the helper's reply or the process going does.
+   */
+  ejectMayBeRunning(): boolean {
+    const at = this.now();
+    return [...this.ejectsSent.values()].some((sent) => at - sent < EJECT_WORST_CASE_MS);
   }
 
   /** Ends the process at once (its pending requests fail as `HELPER_DIED`); resolves when it has gone. */
@@ -222,6 +238,7 @@ class Session {
   private markClosed(): void {
     if (this.closed) return;
     this.closed = true;
+    this.ejectsSent.clear();
     const error = this.died();
     for (const id of this.pending.keys()) this.fail(id, error);
     this.onClosed();
@@ -246,6 +263,11 @@ class Session {
     }
   }
 
+  /** A reply (not an event) ends what was sent, even for a request whose client-side timeout has already removed it. */
+  private noteReply(message: Record<string, unknown>): void {
+    if (typeof message.id === 'number' && typeof message.event !== 'string') this.ejectsSent.delete(message.id);
+  }
+
   private onLine(line: string): void {
     let message: unknown;
     try {
@@ -259,6 +281,7 @@ class Session {
       if (isObject(message) && message.ok === false) this.log(`win-helper: ${String(message.code)}: ${String(message.message)}`);
       return;
     }
+    this.noteReply(message);
     const entry = this.pending.get(message.id);
     if (!entry) return;
     if (typeof message.event === 'string') {
@@ -290,6 +313,12 @@ type State = 'up' | 'restarting' | 'down' | 'stopped';
  * the worker), or, with `restart: 'once-a-minute'`, started again with `onReady` run again; a second death within the same minute
  * leaves it down.
  */
+/** Why a restart on request is asked for, for the log, and whether it is reported to the user (a restart that is no failure of anything the user asked for is not). */
+export interface RestartWhy {
+  reason: string;
+  report: boolean;
+}
+
 export class WinHelper {
   private session: Session | undefined;
   private commands = new Set<string>();
@@ -299,6 +328,8 @@ export class WinHelper {
   private stopping: Promise<void> | undefined;
   /** The session a restart on request has killed: its death is restarted whatever the minute rule says, and does not count toward it. */
   private requested: Session | undefined;
+  /** Why the restart on request was asked for, and whether the user is told: read when the new helper is up. */
+  private requestedWhy: RestartWhy | undefined;
   private readonly deps: WinHelperDeps;
   private readonly now: () => number;
   private readonly timer: (fn: () => void, ms: number) => () => void;
@@ -337,14 +368,41 @@ export class WinHelper {
    * keeps what it was asked and has not been answered). The running process is ended, a new one is started as after a crash, but without the minute rule
    * (a restart that was asked for is not a crash loop) and without using it up. Resolves with whether the helper is up again.
    */
-  async restart(): Promise<boolean> {
+  async restart(why: RestartWhy = { reason: 'requested', report: true }): Promise<boolean> {
     const session = this.session;
     if (this.deps.restart !== 'once-a-minute' || this.stopping !== undefined || this.state !== 'up' || session === undefined) return false;
-    if (session.inFlight(EJECT_COMMAND)) return false;
+    if (session.ejectMayBeRunning()) return false;
     this.requested = session;
-    await session.kill();
+    this.requestedWhy = why;
+    if (!(await this.ended(session))) {
+      // The old process does not go: no second helper is started beside a live one that may hold the device. The restart failed, said once; what the helper
+      // provides is an outage until the process ends at last, when it is started again as after a crash (the minute rule applies then).
+      this.requested = undefined;
+      this.requestedWhy = undefined;
+      this.state = 'down';
+      this.report(`The Windows helper stopped and could not be restarted (the old process did not end within ${RESTART_KILL_WAIT_MS / 1000} s): what it provides is not available.`);
+      return false;
+    }
     if (this.restarting) await this.restarting;
     return this.state === 'up';
+  }
+
+  /** Tells the process to end and waits for it to go, at most `RESTART_KILL_WAIT_MS` on the injected timer: whether it went. */
+  private async ended(session: Session): Promise<boolean> {
+    let stopWaiting = (): void => undefined;
+    const gone = await Promise.race([
+      session.kill().then(() => true),
+      new Promise<boolean>((resolve) => {
+        stopWaiting = this.timer(() => resolve(false), RESTART_KILL_WAIT_MS);
+      }),
+    ]);
+    stopWaiting();
+    return gone;
+  }
+
+  /** Whether an eject may still be running in the helper (see `EJECT_WORST_CASE_MS`): a restart is refused while it may. */
+  ejectMayBeRunning(): boolean {
+    return this.session?.ejectMayBeRunning() ?? false;
   }
 
   /**
@@ -374,7 +432,7 @@ export class WinHelper {
   }
 
   private async launch(): Promise<void> {
-    const session = new Session(this.deps.spawn(this.deps.path), this.deps.log, this.timer);
+    const session = new Session(this.deps.spawn(this.deps.path), this.deps.log, this.timer, this.now);
     try {
       const hello = await session.request<{ version?: unknown; commands?: unknown }>('hello', {}, { timeoutMs: this.deps.startTimeoutMs ?? START_TIMEOUT_MS });
       this.commands = new Set(Array.isArray(hello.commands) ? hello.commands.filter((c): c is string => typeof c === 'string') : []);
@@ -400,7 +458,11 @@ export class WinHelper {
       return;
     }
     const asked = this.requested === session;
-    if (asked) this.requested = undefined;
+    const why = asked ? this.requestedWhy : undefined;
+    if (asked) {
+      this.requested = undefined;
+      this.requestedWhy = undefined;
+    }
     const at = this.now();
     if (!asked && this.lastRestartAt !== undefined && at - this.lastRestartAt < RESTART_WINDOW_MS) {
       this.state = 'down';
@@ -409,15 +471,17 @@ export class WinHelper {
     }
     if (!asked) this.lastRestartAt = at;
     this.state = 'restarting';
-    this.restarting = this.relaunch().finally(() => {
+    this.restarting = this.relaunch(why).finally(() => {
       this.restarting = undefined;
     });
   }
 
-  private async relaunch(): Promise<void> {
+  private async relaunch(why: RestartWhy | undefined): Promise<void> {
     try {
       await this.launch();
-      this.report('The Windows helper stopped and was restarted.');
+      if (why === undefined) this.report('The Windows helper stopped and was restarted.');
+      else if (why.report) this.report(`The Windows helper was restarted (${why.reason}).`);
+      else this.deps.log(`The Windows helper was restarted (${why.reason}).`);
     } catch (e) {
       this.state = 'down';
       this.report(`The Windows helper stopped and could not be restarted (${messageOf(e)}): what it provides is not available.`);

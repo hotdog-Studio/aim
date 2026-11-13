@@ -46,6 +46,13 @@ export const WPD_LIST_GIVE_UP_MS = 5 * 60_000;
  * short enough that a wedged driver is noticed, and its camera's line given back, within two minutes and the cancel wait.
  */
 export const WPD_STALL_WINDOW_MS = 120_000;
+/**
+ * A restart of the device helper waits while the card reader may still be inside an eject on it, looking again after this long, at most this many times:
+ * together longer than the helper's worst case for an eject (`EJECT_WORST_CASE_MS`, thirty seconds), so an eject that really is running has ended by then;
+ * an eject somehow still counted after that is not waited for any longer (the restart is not made, said in the log, and the line is given back).
+ */
+export const WPD_RESTART_RECHECK_MS = 5000;
+export const WPD_RESTART_RECHECKS = 8;
 /** How long a copy that was cancelled is given to answer, before the transport stops waiting and lets the next copy start. */
 export const WPD_CANCEL_WAIT_MS = 10_000;
 /** How long the helper is given to take a `wpd.cancel` (it answers at once; a helper that does not is dead or wedged). */
@@ -70,7 +77,9 @@ export interface WpdHelper {
    * Asks for a restart of this helper, when it is a helper that may be restarted (the device helper, never the one that holds the worker's job) and no
    * eject is in flight on it: resolves with whether it was restarted, once it is up again. Absent on a helper that cannot be.
    */
-  restart?(): Promise<boolean>;
+  restart?(why?: { reason: string; report: boolean }): Promise<boolean>;
+  /** Whether the card reader may still be inside an eject on this helper (a restart is refused while it may). Absent: no eject can be running. */
+  ejectMayBeRunning?(): boolean;
 }
 
 /** The injected clock: `after(ms, fn)` runs `fn` once after `ms` and returns the function that cancels it. */
@@ -586,16 +595,18 @@ export class WpdTransport implements CameraTransport {
     let asked = false;
     let stalled = false;
     let overdue = false;
+    let overdueAfterAllDone = false;
     let stopWindow = (): void => undefined;
-    const giveUp = (): void => {
+    const giveUp = (afterAllDone: boolean): void => {
       overdue = true;
+      overdueAfterAllDone = afterAllDone;
       pump.end({ gaveUp: true });
     };
     const cancel = (): void => {
       if (asked || pump.ended) return;
       asked = true;
       void this.sendCancel(helper, tag);
-      pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, giveUp));
+      pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, () => giveUp(false)));
     };
     const arm = (): void => {
       stopWindow();
@@ -607,7 +618,7 @@ export class WpdTransport implements CameraTransport {
           if (asked || pump.ended) return;
           asked = true;
           void this.sendCancel(helper, tag);
-          giveUp();
+          giveUp(true);
         });
         return;
       }
@@ -648,7 +659,7 @@ export class WpdTransport implements CameraTransport {
       close: async () => {
         cancel();
         await pump.whenEnded();
-        if (overdue) await this.restartHelper(helper);
+        if (overdue) await this.restartHelper(helper, overdueAfterAllDone);
       },
     };
   }
@@ -681,16 +692,27 @@ export class WpdTransport implements CameraTransport {
     return moved;
   }
 
-  /** Asks the device helper to restart (it holds no job and the card reader is not using it, which the helper itself checks); a refusal or a failure changes nothing. */
-  private async restartHelper(helper: WpdHelper): Promise<void> {
+  /**
+   * Asks the device helper to restart: a copy's reply is overdue and, while it is, no later copy is accepted. The helper itself refuses a helper that may not be
+   * restarted and one the card reader may still be ejecting on, so the transport waits while that is so (`WPD_RESTART_RECHECKS` looks, `WPD_RESTART_RECHECK_MS`
+   * apart) and then gives up, said in the log. `afterAllDone`: every file already had its event and only the final reply was missing, which is no failure of
+   * the import: the restart is logged with that reason and not reported to the user. A refusal or a failure changes nothing.
+   */
+  private async restartHelper(helper: WpdHelper, afterAllDone: boolean): Promise<void> {
     if (helper.restart === undefined) return;
+    for (let looks = 0; helper.ejectMayBeRunning?.() === true; looks++) {
+      if (looks >= WPD_RESTART_RECHECKS) {
+        this.say('wpd: a copy did not answer its cancel and the Windows helper was not restarted: the card reader may still be ejecting a card');
+        return;
+      }
+      await new Promise<void>((resolve) => this.timers.after(WPD_RESTART_RECHECK_MS, resolve)); // NOSONAR S9382: one look after another, a pause between
+    }
+    const why = afterAllDone
+      ? { reason: 'the final reply of a copy did not come after every file was done', report: false }
+      : { reason: 'a copy did not answer its cancel', report: true };
     try {
-      const done = await helper.restart();
-      this.say(
-        done
-          ? 'wpd: a copy did not answer its cancel; the Windows helper was restarted'
-          : 'wpd: a copy did not answer its cancel and the Windows helper was not restarted (it cannot be, or the card reader is busy with it)',
-      );
+      const done = await helper.restart(why);
+      this.say(done ? `wpd: the Windows helper was restarted (${why.reason})` : 'wpd: a copy did not answer its cancel and the Windows helper was not restarted (it cannot be, or it is not safe to now)');
     } catch (e) {
       this.say(`wpd: a copy did not answer its cancel and the Windows helper could not be restarted: ${failureOf(e).message}`);
     }

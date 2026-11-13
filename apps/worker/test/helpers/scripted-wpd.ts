@@ -39,7 +39,9 @@ export class ScriptedWpd implements WpdHelper {
   /** True: a `wpd.cancel` that names an open copy by its tag answers that copy `CANCELLED` at once, as the real helper does. */
   cancelsAnswerAtOnce = true;
   /** What `restart` does when a test sets it: a request to restart the (device) helper; absent, the helper cannot be restarted on request. */
-  restart: (() => Promise<boolean>) | undefined;
+  restart: ((why?: { reason: string; report: boolean }) => Promise<boolean>) | undefined;
+  /** What `ejectMayBeRunning` answers when a test sets it: whether the card reader may still be inside an eject on this helper. Absent: no eject can be running. */
+  ejectMayBeRunning: (() => boolean) | undefined;
   private waiters: Array<{ count: number; resolve: () => void }> = [];
 
   has(cmd: string): boolean {
