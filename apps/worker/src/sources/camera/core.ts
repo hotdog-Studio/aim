@@ -57,7 +57,7 @@ const DEFAULT_BATCH_SIZE = 20;
 const BATCH_BYTES = 256 * 1024 * 1024;
 
 /** What a network camera is called when its summary prints no model. */
-const NETWORK_MODEL = 'Network camera';
+export const NETWORK_MODEL = 'Network camera';
 
 /** What the core says of a file the transport never mentioned, or of one whose copy never came back. */
 const NOT_LISTED = "Not in the camera's file list";
@@ -72,7 +72,7 @@ const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messa
  * network camera that has not answered yet, whose model is not known (`''`). The id is the same whatever transport
  * reached the camera, so a camera's nickname, rules and history carry over (design §8.4).
  */
-function ptpVolumeId(model: string, port: string, serial: string | null): string {
+export function ptpVolumeId(model: string, port: string, serial: string | null): string {
   if (serial !== null) return `ptp-${serial}`;
   return model === '' ? `ptp-${port}` : `ptp-${model}-${port}`;
 }
