@@ -4,16 +4,12 @@ import path from 'node:path';
 import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable, sidecarsOfClips } from './after-import.ts';
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
 
-// A pass-through that fails one call on a name the test sets: a move that breaks (EIO) and a look at a file that cannot be read (EACCES).
+// A pass-through that fails one call on a name the test sets: a move that breaks (EIO), a delete that breaks and a look at a file that cannot be read (EACCES).
 const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    rename: vi.fn(async (from: string, to: string) => {
-      if (broken.rename !== undefined && String(from).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
-      return actual.rename(from, to);
-    }),
     unlink: vi.fn(async (file: string) => {
       if (broken.unlink !== undefined && String(file).endsWith(broken.unlink)) throw Object.assign(new Error('EIO: i/o error, unlink'), { code: 'EIO' });
       return actual.unlink(file);
@@ -21,6 +17,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     lstat: vi.fn(async (file: string, ...rest: unknown[]) => {
       if (broken.lstat !== undefined && String(file) === broken.lstat) throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' });
       return (actual.lstat as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+    }),
+  };
+});
+// The move goes through `renameRetry` (Task 185), which calls the file system's rename itself: the break is injected there.
+vi.mock('../fsutil.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../fsutil.ts')>();
+  return {
+    ...actual,
+    renameRetry: vi.fn(async (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => {
+      if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
+      return actual.renameRetry(src, dst, deps);
     }),
   };
 });

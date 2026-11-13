@@ -1,8 +1,9 @@
-import { readFile, rename, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, ResolvedGroup, Transformer, TransformerType } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
+import { renameRetry } from '../fsutil.ts';
 import { firstShotSources, stemKey } from './frames.ts';
 import { advance, barOf, copyArgs as mergedCopyArgs, copyMetadata, mergeDeps, mergeInto, passThrough, relpathWith, shotsOf, usedLine, yieldMerge } from './merge-common.ts';
 import type { Bar, Labels, MergeDeps, MergeRun, Merged, Shot } from './merge-common.ts';
@@ -359,7 +360,7 @@ async function stitch(job: Job, run: MergeRun, scratch: string): Promise<MediaFi
     throw e;
   }
   if (!(await stat(stitched).catch(() => undefined))?.isFile()) throw new Error('hugin_executor wrote no picture');
-  await rename(stitched, out);
+  await renameRetry(stitched, out);
   await copyMetadata(job.deps, LABELS, firstShotSources(group), out, ctx, 1);
   ctx.log('info', usedLine(LABELS, first, shots));
   return shots.map((shot) => shot.member);

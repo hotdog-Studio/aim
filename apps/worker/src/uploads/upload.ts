@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { mkdir, rename, rm, truncate, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, rm, truncate, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Transform } from 'node:stream';
 import type { Readable } from 'node:stream';
@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { MAX_CHUNK_BYTES } from '@aim/core/upload';
 import type { ManifestFile, UploadManifest, UploadOffsets } from '@aim/core/upload';
 import { ChunkRangeError, ConflictError, NotFoundError, TooLargeError, messageOf } from '../errors.ts';
+import { renameRetry } from '../fsutil.ts';
 import { hashFile } from '../hash.ts';
 import { NotReceivingError } from './errors.ts';
 import { Outbox } from './outbox.ts';
@@ -86,7 +87,7 @@ async function land(part: string, dest: string, file: ManifestFile): Promise<'mi
     await mkdir(path.dirname(dest), { recursive: true });
     const seconds = file.mtime / 1000;
     await utimes(part, seconds, seconds);
-    await rename(part, dest);
+    await renameRetry(part, dest);
     return { path: dest };
   } catch (e) {
     return { error: messageOf(e) };

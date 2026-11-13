@@ -142,20 +142,20 @@ describe('POST /test/plug, the rename', () => {
     }
   }
 
-  it('retries a rename denied twice, waiting 100 then 200 ms, and plugs the card', async () => {
+  it('retries a rename denied twice, waiting 20 then 40 ms, and plugs the card', async () => {
     const waits: number[] = [];
     const fail = (): void => {
       throw denied();
     };
     const { res, attempts } = await plug([fail, fail, () => undefined], waits);
     expect(res.statusCode).toBe(204);
-    expect(waits).toEqual([100, 200]);
+    expect(waits).toEqual([20, 40]);
     expect(attempts()).toBe(3);
     expect(await readFile(path.join(fake, 'basic', 'a.txt'), 'utf8')).toBe('photo');
     expect(polls).toBe(1);
   });
 
-  it('gives up after five retries with the denial, leaving the staging copy and no card', async () => {
+  it('gives up after six retries with the denial, leaving the staging copy and no card', async () => {
     const waits: number[] = [];
     const { res, attempts } = await plug([
       () => {
@@ -164,8 +164,8 @@ describe('POST /test/plug, the rename', () => {
     ], waits);
     expect(res.statusCode).toBe(500);
     expect(res.json()).toMatchObject({ message: expect.stringContaining('EACCES') });
-    expect(waits).toEqual([100, 200, 400, 800, 1600]);
-    expect(attempts()).toBe(6);
+    expect(waits).toEqual([20, 40, 80, 160, 320, 400]);
+    expect(attempts()).toBe(7);
     await expect(stat(path.join(fake, 'basic'))).rejects.toMatchObject({ code: 'ENOENT' });
     expect(polls).toBe(0);
   });

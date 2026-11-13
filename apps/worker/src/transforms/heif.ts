@@ -1,8 +1,9 @@
-import { mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
+import { renameRetry } from '../fsutil.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
 import { writeTags } from '../exiftool-fmt.ts';
 import { derivedPath } from './paths.ts';
@@ -127,7 +128,7 @@ async function convert(job: Job, deps: HeifDeps, file: MediaFile, out: string, c
   await mkdir(scratch, { recursive: true });
   try {
     await runTool('heif-convert', heifConvertArgs(file.path, path.join(scratch, `${SCRATCH_NAME}.jpg`), job.config.quality), { ctx });
-    await rename(await chooseImage(job, file, scratch, ctx), out);
+    await renameRetry(await chooseImage(job, file, scratch, ctx), out);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }

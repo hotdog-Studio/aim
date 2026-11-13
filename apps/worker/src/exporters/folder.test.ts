@@ -28,6 +28,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual, stat: vi.fn(actual.stat) };
 });
+// ...and `renameRetry` with its waits skipped (R501): a rename the test refuses with EPERM is retried six times, instantly.
+vi.mock('../fsutil.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../fsutil.ts')>();
+  return { ...actual, renameRetry: (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }) };
+});
 vi.mock('../hash.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../hash.ts')>();
   return { ...actual, hashFile: vi.fn(actual.hashFile) };
@@ -677,7 +682,7 @@ describe('export', () => {
         vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
           if (path.basename(String(to)) !== name) return rename(from, to);
           const body = await readFile(from, 'utf8');
-          renamed.push(body);
+          if (!renamed.includes(body)) renamed.push(body); // a refused rename is retried (Task 185): each part is listed once
           if (refuse.includes(body)) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${String(from)}' -> '${String(to)}'`), { code: 'EPERM' });
           return rename(from, to);
         });

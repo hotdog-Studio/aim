@@ -11,7 +11,7 @@ import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarBesideR
 import type { ExporterInstance } from '@aim/core/settings';
 import { messageOf } from '../errors.ts';
 import { underConfigDir } from '../fsdirs.ts';
-import { freeBytes, isMountpoint } from '../fsutil.ts';
+import { freeBytes, isMountpoint, renameRetry } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
@@ -226,7 +226,7 @@ async function replaceFile(file: string, text: string): Promise<void> {
   const part = partPathFor(file);
   try {
     await fs.promises.writeFile(part, text, { flag: 'wx' });
-    await fs.promises.rename(part, file);
+    await renameRetry(part, file);
   } catch (err) {
     await fs.promises.rm(part, { force: true });
     throw err;

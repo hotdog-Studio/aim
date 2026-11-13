@@ -1,4 +1,4 @@
-import { access, constants, lstat, mkdir, readdir, realpath, rename, rmdir, stat, unlink } from 'node:fs/promises';
+import { access, constants, lstat, mkdir, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { AfterImport } from '@aim/core/drop';
@@ -6,6 +6,7 @@ import { extOf } from '@aim/core/media';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { withSuffix } from '../exporters/folder.ts';
+import { renameRetry } from '../fsutil.ts';
 import { RULES_BY_EXT, stemKey } from '../scan-pairing.ts';
 
 /** The done folder's name when an instance sets none: hidden, so it is never a card. */
@@ -461,7 +462,7 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
   await mkdir(path.dirname(target), { recursive: true });
   // A done folder of the card that is a link out of the drop folder is not written through.
   if (!(await contained(where, path.dirname(target), where.realDrop))) return stays;
-  await rename(src, suffixed(target, suffix));
+  await renameRetry(src, suffixed(target, suffix));
   return { result: 'handled', bytes, counted: true };
 }
 

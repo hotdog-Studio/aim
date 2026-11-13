@@ -1,5 +1,5 @@
 import type { Stats } from 'node:fs';
-import { rename, rm, stat } from 'node:fs/promises';
+import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 import type { FastifyInstance } from 'fastify';
@@ -22,7 +22,7 @@ import {
 import type { Db } from '@aim/core/db';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
-import { copyDirPreservingMtimes, emptyDir } from './fsutil.ts';
+import { copyDirPreservingMtimes, emptyDir, renameRetry } from './fsutil.ts';
 import { parseSeedBody, seedHistory } from './test-seed.ts';
 import { workRootOf } from './work-dir.ts';
 import type { JobQueue } from './jobs.ts';
@@ -55,36 +55,9 @@ export interface TestHookDeps {
   drop?: Pick<DropSource, 'walkNow'>;
   /** The clock of the seed's "too old" check (epoch ms); default `Date.now`. No time is written from it. */
   now?: () => number;
-  /** Seams for the plug hook's rename retry; a test replaces them to fail the rename and skip the waits. */
+  /** Seams for the plug hook's `renameRetry`; a test replaces them to fail the rename and skip the waits. */
   rename?: (from: string, to: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
-}
-
-/** The waits between a denied rename and its retries; five retries, then the last error is thrown. */
-const RENAME_BACKOFF_MS = [100, 200, 400, 800, 1600];
-
-/** What a Docker bind mount on Windows answers while another process still holds the directory. */
-const RENAME_RETRY_CODES = new Set(['EACCES', 'EPERM', 'EBUSY']);
-
-const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/** Renames, retrying a denied rename with a growing wait: the bind-mount race of the e2e stack on Windows. */
-function renameWithRetry(deps: TestHookDeps, from: string, to: string): Promise<void> {
-  const move = deps.rename ?? rename;
-  const sleep = deps.sleep ?? sleepFor;
-  // One attempt, then (on a denied rename with a wait left) the next after its wait: a recursion, since each retry needs the one before.
-  const attempt = async (n: number): Promise<void> => {
-    try {
-      await move(from, to);
-    } catch (err) {
-      const wait = RENAME_BACKOFF_MS[n];
-      const code = (err as NodeJS.ErrnoException).code;
-      if (wait === undefined || code === undefined || !RENAME_RETRY_CODES.has(code)) throw err;
-      await sleep(wait);
-      await attempt(n + 1);
-    }
-  };
-  return attempt(0);
 }
 
 /** The reason `/test/reset` fails the jobs it finds running with. */
@@ -143,7 +116,7 @@ async function plugCard(deps: TestHookDeps, name: string): Promise<void> {
   const staging = path.join(fake, `.plug-${name}`);
   await rm(staging, { recursive: true, force: true });
   await copyDirPreservingMtimes(from, staging);
-  await renameWithRetry(deps, staging, to);
+  await renameRetry(staging, to, { rename: deps.rename, wait: deps.sleep });
   await deps.devices.pollNow();
 }
 

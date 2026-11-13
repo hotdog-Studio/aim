@@ -5,6 +5,7 @@ import { Transform, Writable } from 'node:stream';
 import type { Readable, Stream } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createXXHash128 } from 'hash-wasm';
+import { renameRetry } from './fsutil.ts';
 
 export interface CopyHashes {
   xxh128: string;
@@ -70,7 +71,7 @@ async function reserveAndRename(part: string, dst: string): Promise<void> {
   const handle = await fs.promises.open(dst, 'wx');
   await handle.close();
   try {
-    await fs.promises.rename(part, dst);
+    await renameRetry(part, dst);
   } catch (err) {
     await fs.promises.unlink(dst).catch(() => undefined); // only the empty placeholder
     throw err;
@@ -95,7 +96,7 @@ async function placeExclusive(part: string, dst: string): Promise<void> {
 
 async function placeFinal(part: string, dst: string, mode: CopyOptions['place']): Promise<void> {
   if (mode === 'replace') {
-    await fs.promises.rename(part, dst);
+    await renameRetry(part, dst);
     return;
   }
   try {

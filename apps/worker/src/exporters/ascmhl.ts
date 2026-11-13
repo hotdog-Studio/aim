@@ -9,8 +9,9 @@
 //
 // Pure file-system work under `root`; nothing here knows about importers, exporters or settings.
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { renameRetry } from '../fsutil.ts';
 
 export const ASCMHL_DIR = 'ascmhl';
 export const ASCMHL_CHAIN_FILE = 'ascmhl_chain.xml';
@@ -295,7 +296,7 @@ async function writeAtomically(file: string, content: string): Promise<void> {
   const temporary = `${file}.tmp`;
   try {
     await writeFile(temporary, content, 'utf8');
-    await rename(temporary, file);
+    await renameRetry(temporary, file);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;

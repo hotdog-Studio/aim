@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
+import { renameRetry } from '../fsutil.ts';
 import path from 'node:path';
 import { z } from 'zod';
 import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate, sanitizeSegment, splitTemplate } from '@aim/core/layout';
@@ -137,7 +138,7 @@ async function replaceFile(file: string, text: string): Promise<void> {
   const part = partPathFor(file);
   try {
     await fs.writeFile(part, text, { flag: 'wx' });
-    await fs.rename(part, file);
+    await renameRetry(part, file);
   } catch (e) {
     await fs.rm(part, { force: true });
     throw e;
