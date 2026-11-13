@@ -6,7 +6,8 @@
 // scripts/start-supervisor.test.mjs (R501).
 // Run with `node --test scripts/start.test.mjs` (`corepack pnpm test:scripts` runs every
 // scripts/*.test.mjs). Windows cannot deliver a catchable SIGTERM, so the cases that need one
-// run on POSIX only (the Linux preflight and the image build box).
+// run on POSIX only (the Linux preflight and the image build box); their Windows twins, driven through
+// `node start.mjs stop` and a worker that serves `POST /shutdown`, are in scripts/start-native.test.mjs.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';

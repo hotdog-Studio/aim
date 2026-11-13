@@ -14,6 +14,16 @@ import { messageOf } from './errors.ts';
 /** The helper process: a child with all three pipes. */
 export type HelperChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
+/**
+ * The folder that holds `worker/` in the build folder, from the folder of the worker's entry file: the bundled entry is
+ * `<app>/worker/dist/main.mjs`, so its `dist` is two levels below the app folder. Any other layout (the source entry
+ * `apps/worker/src/main.ts` in dev, which has no helper) gets the folder above the entry's.
+ */
+export function appDirOf(entryDir: string): string {
+  const up = path.dirname(entryDir);
+  return path.basename(entryDir) === 'dist' && path.basename(up) === 'worker' ? path.dirname(up) : up;
+}
+
 /** Where the build folder keeps the helper: `<appDir>/helper/aim-helper.exe`, `appDir` being the folder that holds `worker/`. */
 export function helperPath(appDir: string): string {
   return path.join(appDir, 'helper', 'aim-helper.exe');

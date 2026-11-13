@@ -51,6 +51,11 @@ export interface ApiDeps {
   /** Worker log lines: route errors that map to no status are written here. */
   log: (line: string) => void;
   pingMs: number;
+  /**
+   * Starts the worker's shutdown (the one a SIGTERM starts) for `POST /shutdown`; called once the 202 has gone out, and again for each
+   * further request, which the stopper ignores. Its answer (false: one was already under way) does not change the response.
+   */
+  requestStop: (source: string) => unknown;
 }
 
 interface IdParams {
@@ -322,6 +327,12 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
     };
     streams.add(release);
     request.raw.on('close', release);
+  });
+
+  // The stop starts only when the answer has been sent: the shutdown closes this listener.
+  app.post('/shutdown', (_request, reply) => {
+    reply.raw.once('close', () => deps.requestStop('POST /shutdown'));
+    return reply.code(202).send({ stopping: true });
   });
 
   app.post('/settings/reload', (_request, reply) => {

@@ -39,6 +39,8 @@ import type { DropSource } from './sources/drop.ts';
  *                               a drop folder still present is admitted again as a new card
  *                               (R305, R311); empties thumbs/ and work/. It works without
  *                               AIM_FAKE_DEVICES (the fake folder is emptied only when set, SH-05).
+ *   POST /test/interrupt { signal? } emits SIGINT (the default) or SIGBREAK on the worker process after the 204 has gone out, as the console would;
+ *                               it reaches the handlers the worker registered for it. Windows cannot send one to another process (Task 189)
  *   POST /test/seed { at, ... } writes finished jobs (with files, results and log), volumes and
  *                               notifications at fixed times counted back from `at`; answers 200
  *                               with the ids it wrote (SH-07, D35; test-seed.ts)
@@ -58,7 +60,11 @@ export interface TestHookDeps {
   /** Seams for the plug hook's `renameRetry`; a test replaces them to fail the rename and skip the waits. */
   rename?: (from: string, to: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
+  /** Delivers a console interrupt to this process (`/test/interrupt`); default `process.emit`. A test replaces it, or the runner would receive the signal. */
+  emit?: (signal: 'SIGINT' | 'SIGBREAK') => void;
 }
+
+const InterruptBodySchema = z.object({ signal: z.enum(['SIGINT', 'SIGBREAK']).default('SIGINT') }).strict();
 
 /** The reason `/test/reset` fails the jobs it finds running with. */
 const RESET = 'reset';
@@ -170,6 +176,15 @@ export function registerTestHooks(app: FastifyInstance, deps: TestHookDeps): voi
 
   app.post('/test/reset', async (_request, reply) => {
     await resetWorker(deps);
+    return reply.code(204).send();
+  });
+
+  app.post('/test/interrupt', (request, reply) => {
+    const parsed = InterruptBodySchema.safeParse(request.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'signal must be SIGINT or SIGBREAK' });
+    const { signal } = parsed.data;
+    // After the answer: the handler starts the shutdown, which closes this listener.
+    reply.raw.once('close', () => (deps.emit ?? ((name) => process.emit(name)))(signal));
     return reply.code(204).send();
   });
 

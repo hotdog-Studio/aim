@@ -359,18 +359,25 @@ export interface SignalSeam {
   error?: (line: string) => void;
 }
 
+/** What `installStopHandlers` hands back: the way to remove its handlers, and the way a route starts the same shutdown. */
+export interface StopHandlers {
+  off(): void;
+  /** Starts the shutdown a signal starts (then exit 0, or 1 when it throws). False when one is already under way: the request is logged and ignored. */
+  requestStop(source: string): boolean;
+}
+
 /**
- * Runs `shutdown` on the first of `signals`, then exits 0 (1 when it throws). An unhandled
- * rejection or uncaught exception (R161) is logged at error level with its stack, gets the same
- * shutdown with a 5 s grace and exits 1, so the supervisor restarts the container; any failure
- * while a shutdown runs exits 1 at once. Returns a function that removes the handlers.
+ * Runs `shutdown` on the first of `signals` or of `requestStop` (the route `POST /shutdown`, Task 189), then exits 0 (1 when it
+ * throws); whichever comes first, every later one is ignored. An unhandled rejection or uncaught exception (R161) is logged at error
+ * level with its stack, gets the same shutdown with a 5 s grace and exits 1, so the supervisor restarts the container; any failure
+ * while a shutdown runs exits 1 at once.
  */
-export function installSignalHandlers(
+export function installStopHandlers(
   target: Stoppable,
   graceMs = 30_000,
   signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT'],
   seam: SignalSeam = {},
-): () => void {
+): StopHandlers {
   const exit = seam.exit ?? ((code: number) => process.exit(code));
   const on = seam.on ?? ((e: ProcessEvent, fn: Listener) => process.on(e, fn));
   const off = seam.off ?? ((e: ProcessEvent, fn: Listener) => process.off(e, fn));
@@ -378,13 +385,13 @@ export function installSignalHandlers(
   const error = seam.error ?? ((line: string) => console.error(line));
   let shuttingDown = false;
 
-  const onSignal = (signal: NodeJS.Signals): Listener => () => {
+  const requestStop = (source: string): boolean => {
     if (shuttingDown) {
-      log(`${signal} received during shutdown; ignored`);
-      return;
+      log(`${source} received during shutdown; ignored`);
+      return false;
     }
     shuttingDown = true;
-    log(`${signal} received; shutting down`);
+    log(`${source} received; shutting down`);
     shutdown(target, graceMs).then(
       () => exit(0),
       (e: unknown) => {
@@ -392,6 +399,11 @@ export function installSignalHandlers(
         exit(1);
       },
     );
+    return true;
+  };
+
+  const onSignal = (signal: NodeJS.Signals): Listener => () => {
+    requestStop(signal);
   };
 
   const onCrash = (what: string): Listener => (reason) => {
@@ -417,7 +429,20 @@ export function installSignalHandlers(
     ...CRASH_EVENTS.map(([event, what]) => [event, onCrash(what)] as const),
   ];
   for (const [event, handler] of handlers) on(event, handler);
-  return () => {
-    for (const [event, handler] of handlers) off(event, handler);
+  return {
+    requestStop,
+    off: () => {
+      for (const [event, handler] of handlers) off(event, handler);
+    },
   };
+}
+
+/** `installStopHandlers` for a caller that has no route to stop through; returns the function that removes the handlers. */
+export function installSignalHandlers(
+  target: Stoppable,
+  graceMs = 30_000,
+  signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT'],
+  seam: SignalSeam = {},
+): () => void {
+  return installStopHandlers(target, graceMs, signals, seam).off;
 }

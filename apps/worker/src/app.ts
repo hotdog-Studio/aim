@@ -64,7 +64,7 @@ import { thumbsForJob } from './thumbs.ts';
 import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
-import { helperPathOf, startOwnHelper } from './win-helper.ts';
+import { appDirOf, helperPathOf, startOwnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
 export interface WorkerOptions {
@@ -106,12 +106,18 @@ export interface WorkerOptions {
   /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
   run?: SourceRunner;
   /**
-   * Where aim-helper.exe is, for a `win32` worker (design 5.8). Default: `AIM_HELPER_PATH` when set, else `helper/aim-helper.exe` beside
-   * the folder this file is in (the build folder's `worker/`); a worker run from source has none, so it starts without the helper.
+   * Where aim-helper.exe is, for a `win32` worker (design 5.8). Default: `AIM_HELPER_PATH` when set, else `helper/aim-helper.exe` in the
+   * folder that holds `worker/` (`appDirOf`); a worker run from source has none, so it starts without the helper.
    */
   helperPath?: string;
   /** Starts the helper process; default the real exe. Tests pass a stand-in. */
   helperSpawn?: (file: string) => HelperChild;
+  /**
+   * What `POST /shutdown` calls once its answer is sent (`main.ts` passes the signal handlers' stopper, so the route, SIGTERM, SIGINT and
+   * SIGBREAK share one "already stopping" state and the process exits when the shutdown is done). False means one was under way. Default:
+   * the first call runs `shutdown(handle, 30 s)` and later ones are ignored; the process is left running.
+   */
+  requestStop?: (source: string) => boolean;
 }
 
 /**
@@ -357,7 +363,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const helper =
     opts.platform === 'win32'
       ? await startOwnHelper({
-          file: opts.helperPath ?? helperPathOf(path.dirname(import.meta.dirname), env),
+          file: opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env),
           spawn: opts.helperSpawn,
           log,
           report: (message) => reportProblem(message),
@@ -584,6 +590,17 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     undo.push(() => health.stop(), onPausedChange(settings, pushState));
 
     const configDir = opts.configDir;
+    let stopRequested = false;
+    const stopOnce = (source: string): boolean => {
+      if (stopRequested) {
+        log(`${source} received during shutdown; ignored`);
+        return false;
+      }
+      stopRequested = true;
+      log(`${source} received; shutting down`);
+      shutdown(handle, DEFAULT_GRACE_MS).catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
+      return true;
+    };
     const api = buildApi({
       token,
       version,
@@ -614,6 +631,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       dropDir,
       log,
       pingMs: opts.pingMs ?? 15000,
+      requestStop: opts.requestStop ?? ((source) => stopOnce(source)),
     });
     undo.push(() => api.close());
     await api.listen({ port: opts.port ?? 8001, host: opts.host ?? '127.0.0.1' });

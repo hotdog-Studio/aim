@@ -96,6 +96,43 @@ describe('auth', () => {
   });
 });
 
+describe('POST /shutdown (Task 189)', () => {
+  it('needs the token like every route', async () => {
+    const asked: string[] = [];
+    worker = await startWorker({ requestStop: (source) => asked.push(source) > 0 });
+    const res = await fetch(worker.url + '/shutdown', { method: 'POST' });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: 'unauthorized' });
+    const wrong = await fetch(worker.url + '/shutdown', { method: 'POST', headers: { Authorization: 'Bearer nope' } });
+    expect(wrong.status).toBe(401);
+    expect(asked).toEqual([]);
+  });
+
+  it('answers 202 { stopping: true } and then asks for the stop; a second call answers the same', async () => {
+    const asked: string[] = [];
+    worker = await startWorker({ requestStop: (source) => asked.push(source) === 1 });
+    const first = await worker.post('/shutdown');
+    expect(first.status).toBe(202);
+    expect(await first.json()).toEqual({ stopping: true });
+    await vi.waitFor(() => expect(asked).toEqual(['POST /shutdown']));
+    const second = await worker.post('/shutdown');
+    expect(second.status).toBe(202);
+    expect(await second.json()).toEqual({ stopping: true });
+    await vi.waitFor(() => expect(asked).toEqual(['POST /shutdown', 'POST /shutdown']));
+  });
+
+  it('with nothing wired it runs the worker shutdown itself: the answer arrives whole, then the listener is gone', async () => {
+    worker = await startWorker();
+    const { url } = worker;
+    const res = await worker.post('/shutdown');
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ stopping: true });
+    await vi.waitFor(async () => {
+      await expect(fetch(url + '/health')).rejects.toThrow();
+    }, 10_000);
+  }, 20_000);
+});
+
 describe('the proxy variables at start-up (Task 135)', () => {
   const NOT_USED =
     "proxy variables are set but NODE_USE_ENV_PROXY is not 1: AIM's own requests ignore the proxy (docs/deploy.md, Behind a proxy)";

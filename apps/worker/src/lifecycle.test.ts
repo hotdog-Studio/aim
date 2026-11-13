@@ -14,6 +14,7 @@ import {
   detectWorkDirCase,
   failUnfinished,
   installSignalHandlers,
+  installStopHandlers,
   markInterruptedJobs,
   pruneJobLog,
   settleInterruptedDeliveries,
@@ -608,6 +609,79 @@ describe('shutdown and signal handlers', () => {
     const { handlers, uninstall } = install(target, 1000);
     expect([...handlers.keys()]).toEqual(['SIGTERM', 'SIGINT', 'unhandledRejection', 'uncaughtException']);
     uninstall();
+    expect(handlers.size).toBe(0);
+  });
+});
+
+describe('a stop requested through the route (Task 189)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function install(target: Stoppable, signals: NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGBREAK']) {
+    const exit = vi.fn<(code: number) => void>();
+    const handlers = new Map<string, (reason?: unknown) => void>();
+    const lines: string[] = [];
+    const stop = installStopHandlers(target, 30_000, signals, {
+      exit,
+      log: (line) => lines.push(line),
+      error: () => {},
+      on: (s, fn) => handlers.set(s, fn),
+      off: (s) => handlers.delete(s),
+    });
+    return { exit, handlers, lines, stop };
+  }
+
+  it('starts the same shutdown a signal starts, then exits 0', async () => {
+    const { calls, target } = stub({ runningJobs: () => 0 });
+    const { exit, lines, stop } = install(target);
+    expect(stop.requestStop('POST /shutdown')).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[0]]);
+    expect(lines).toEqual(['POST /shutdown received; shutting down']);
+  });
+
+  it('is ignored once a signal began the shutdown, and a signal is ignored once the route began it', async () => {
+    const first = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const a = install(first.target);
+    a.handlers.get('SIGINT')!();
+    expect(a.stop.requestStop('POST /shutdown')).toBe(false);
+    expect(a.lines).toEqual(['SIGINT received; shutting down', 'POST /shutdown received during shutdown; ignored']);
+    expect(first.calls).toEqual(['stopAccepting']);
+
+    const second = stub({ waitForFileBoundary: () => new Promise<boolean>(() => {}) });
+    const b = install(second.target);
+    expect(b.stop.requestStop('POST /shutdown')).toBe(true);
+    b.handlers.get('SIGBREAK')!();
+    b.handlers.get('SIGTERM')!();
+    expect(b.lines).toEqual([
+      'POST /shutdown received; shutting down',
+      'SIGBREAK received during shutdown; ignored',
+      'SIGTERM received during shutdown; ignored',
+    ]);
+    expect(second.calls).toEqual(['stopAccepting']);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(b.exit.mock.calls).toEqual([[0]]);
+  });
+
+  it('exits 1 when the shutdown it started throws', async () => {
+    const { target } = stub({ runningJobs: () => 0, close: () => Promise.reject(new Error('db busy')) });
+    const { exit, stop, lines } = install(target);
+    stop.requestStop('POST /shutdown');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(exit.mock.calls).toEqual([[1]]);
+    expect(lines).toContain('shutdown failed: db busy');
+  });
+
+  it('installs a handler for each signal it is given and removes them with off()', () => {
+    const { target } = stub();
+    const { handlers, stop } = install(target, ['SIGTERM', 'SIGINT', 'SIGBREAK']);
+    expect([...handlers.keys()]).toEqual(['SIGTERM', 'SIGINT', 'SIGBREAK', 'unhandledRejection', 'uncaughtException']);
+    stop.off();
     expect(handlers.size).toBe(0);
   });
 });

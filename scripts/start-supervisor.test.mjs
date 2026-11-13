@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
+import { setImmediate } from 'node:timers';
 import { createSupervisor, envMs } from './start.mjs';
 
 const BACKOFF = 1000;
@@ -17,15 +18,17 @@ const WORKER = ['worker'];
 const WEB = ['web'];
 
 /** A supervisor on a fake clock; `advance(ms)` runs the timers that fall due, in order. */
-function world() {
+function world({ platform = 'linux', askWorkerToStop } = {}) {
   let clock = 0;
   const timers = [];
   const children = [];
   const lines = [];
   const exits = [];
+  /** When each stop request to the worker was made. */
+  const asked = [];
 
-  const spawnChild = (argv) => {
-    const child = Object.assign(new EventEmitter(), { argv, signals: [] });
+  const spawnChild = (argv, role) => {
+    const child = Object.assign(new EventEmitter(), { argv, role, signals: [] });
     child.kill = (signal) => child.signals.push(signal);
     children.push(child);
     return child;
@@ -49,6 +52,13 @@ function world() {
     backoffMs: BACKOFF,
     backoffMaxMs: MAX,
     stableMs: STABLE,
+    platform,
+    askWorkerToStop:
+      askWorkerToStop ??
+      (() => {
+        asked.push(clock);
+        return Promise.resolve();
+      }),
   });
 
   function advance(ms) {
@@ -72,12 +82,12 @@ function world() {
     lastWeb().emit('exit', code, null);
     return delays().at(-1);
   };
-  return { supervisor, advance, children, lines, exits, webs, lastWeb, delays, webDiesAfter, worker: () => children[0] };
+  return { supervisor, advance, children, lines, exits, asked, webs, lastWeb, delays, webDiesAfter, worker: () => children[0] };
 }
 
 /** A supervisor with the worker and one web running. */
-function started() {
-  const w = world();
+function started(options) {
+  const w = world(options);
   w.supervisor.start(WORKER, [WEB]);
   return w;
 }
@@ -265,6 +275,162 @@ describe('createSupervisor: a forwarded signal', () => {
     assert.equal(w.webs().length, 1);
     assert.equal(w.delays().length, 0);
   });
+});
+
+describe('createSupervisor: the role of each child', () => {
+  it('tells spawnChild which one is the worker and which a web', () => {
+    const w = started();
+    assert.deepEqual(
+      w.children.map((c) => c.role),
+      ['worker', 'web'],
+    );
+  });
+});
+
+// STATUS_CONTROL_C_EXIT: what a console program that has no handler exits with after Ctrl+C.
+const CTRL_C_EXIT = 3_221_225_786;
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('createSupervisor on win32: a stop asks the worker, it never signals it (Task 189)', () => {
+  const windows = () => started({ platform: 'win32' });
+
+  it('posts the stop request once for a Ctrl+C, signals nobody, and exits 0 when the worker ends cleanly and the web is ended', () => {
+    const w = windows();
+    w.supervisor.forward('SIGINT', 130);
+    w.supervisor.forward('SIGBREAK', 149);
+    assert.equal(w.asked.length, 1, 'once, however many interrupts');
+    assert.deepEqual(w.worker().signals, []);
+    assert.deepEqual(w.lastWeb().signals, [], 'the web is left to exit on the interrupt itself');
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.lastWeb().signals, ['SIGTERM'], 'then the web is ended');
+    assert.deepEqual(w.exits, []);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [0], 'whatever code the ended web has');
+  });
+
+  it('counts the web exiting by itself on the interrupt as clean, whatever its code', () => {
+    for (const code of [0, 130, CTRL_C_EXIT, null]) {
+      const w = windows();
+      w.supervisor.forward('SIGINT', 130);
+      w.lastWeb().emit('exit', code, code === null ? 'SIGINT' : null);
+      assert.deepEqual(w.exits, [], String(code));
+      w.worker().emit('exit', 0, null);
+      assert.deepEqual(w.exits, [0], String(code));
+      assert.deepEqual(w.lastWeb().signals, [], 'a web that is gone is not signalled');
+    }
+  });
+
+  it('does not restart the web during a stop, whether it ends before or after the worker', () => {
+    const w = windows();
+    w.supervisor.forward('SIGINT', 130);
+    w.lastWeb().emit('exit', 0, null);
+    w.advance(100_000 - KILL_AFTER);
+    assert.equal(w.webs().length, 1);
+    assert.equal(w.delays().length, 0);
+  });
+
+  it('cancels a pending web restart when the stop comes', () => {
+    const w = windows();
+    w.webDiesAfter(0);
+    w.supervisor.forward('SIGINT', 130);
+    w.advance(100_000 - KILL_AFTER);
+    assert.equal(w.webs().length, 1, 'the restart timer was cleared');
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.exits, [0]);
+  });
+
+  it('passes a failed shutdown on', () => {
+    const w = windows();
+    w.supervisor.forward('SIGINT', 130);
+    w.worker().emit('exit', 37, null);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [37]);
+  });
+
+  it('ends both once the kill delay is up and the worker is still there, and exits non-zero', () => {
+    const w = windows();
+    w.supervisor.forward('SIGINT', 130);
+    w.advance(KILL_AFTER - 1);
+    assert.deepEqual(w.worker().signals, []);
+    w.advance(1);
+    assert.deepEqual(w.worker().signals, ['SIGKILL']);
+    assert.deepEqual(w.lastWeb().signals, ['SIGKILL']);
+    w.worker().emit('exit', 1, null);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [1]);
+  });
+
+  it('takes the worker ending by itself with exit 0 (the stop command asked it) as a stop: the web is ended and the exit is 0', () => {
+    const w = windows();
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.lastWeb().signals, ['SIGTERM']);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [0]);
+    assert.equal(w.asked.length, 0, 'it was not the supervisor that asked');
+    assert.ok(w.lines[0].includes('worker exited with 0; stopping the rest'), w.lines[0]);
+  });
+
+  it('takes the worker ending by itself with another code as a crash: the web is ended and the exit is that code', () => {
+    const w = windows();
+    w.worker().emit('exit', 37, null);
+    assert.deepEqual(w.lastWeb().signals, ['SIGTERM']);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [37]);
+  });
+
+  it('exits 1 for a worker killed from outside or one that could not start', () => {
+    const killed = windows();
+    killed.worker().emit('exit', null, 'SIGKILL');
+    killed.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(killed.exits, [1]);
+    const never = windows();
+    never.worker().emit('error', new Error('spawn worker ENOENT'));
+    never.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(never.exits, [1]);
+  });
+
+  it('logs a request that failed and goes on waiting for the worker', async () => {
+    const w = started({ platform: 'win32', askWorkerToStop: () => Promise.reject(new Error('connect ECONNREFUSED 127.0.0.1:8001')) });
+    w.supervisor.forward('SIGINT', 130);
+    await flush();
+    assert.ok(w.lines.some((l) => l.includes('could not ask the worker to stop (connect ECONNREFUSED 127.0.0.1:8001); waiting for it')), w.lines.join('\n'));
+    assert.deepEqual(w.worker().signals, []);
+    w.worker().emit('exit', 0, null);
+    w.lastWeb().emit('exit', 1, null);
+    assert.deepEqual(w.exits, [0]);
+  });
+
+  it('does not end a web that has already ended when the worker ends', () => {
+    const w = windows();
+    w.supervisor.forward('SIGINT', 130);
+    w.lastWeb().emit('exit', 0, null);
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.exits, [0]);
+    assert.deepEqual(w.lastWeb().signals, []);
+  });
+});
+
+describe('createSupervisor off win32 keeps signals (Task 189)', () => {
+  for (const platform of ['linux', 'darwin']) {
+    it(`${platform}: a forwarded signal reaches both children and never asks the route`, () => {
+      const w = started({ platform });
+      w.supervisor.forward('SIGINT', 130);
+      assert.deepEqual(w.worker().signals, ['SIGINT']);
+      assert.deepEqual(w.lastWeb().signals, ['SIGINT']);
+      assert.equal(w.asked.length, 0);
+      w.worker().emit('exit', 0, null);
+      w.lastWeb().emit('exit', 130, null);
+      assert.deepEqual(w.exits, [0]);
+    });
+
+    it(`${platform}: a worker that ends with 0 on its own is not a stop: its web is stopped and the exit is not 0`, () => {
+      const w = started({ platform });
+      w.worker().emit('exit', 0, null);
+      assert.deepEqual(w.lastWeb().signals, ['SIGTERM']);
+      w.lastWeb().emit('exit', 0, null);
+      assert.deepEqual(w.exits, [1]);
+    });
+  }
 });
 
 describe('envMs', () => {

@@ -10,7 +10,15 @@
 // its close) and exits with the worker's code, or 1, so Docker's restart policy brings the pair
 // back. After a forwarded signal it exits 0 when both stopped cleanly.
 //
+// On Windows (design 5.6) there is no SIGTERM and a signal sent to a process ends it outright, so a stop (Ctrl+C, Ctrl+Break) asks
+// the worker through its token-protected `POST /shutdown` instead and waits for it; the web server exits on the interrupt by itself
+// (it shares the console) and is ended once the worker is down. `node start.mjs stop`, from another console, does the same for a
+// running AIM found through `aim.lock` in the config folder and waits up to 45 s for it to be gone. The supervisor puts itself in the
+// Windows helper's kill-on-close job first (design 5.4), so a killed supervisor leaves nothing running. The children run with this
+// Node (`process.execPath`); the web server listens on 127.0.0.1 unless HOSTNAME says otherwise (the image sets 0.0.0.0).
+//
 //   node start.mjs                                        # in the image
+//   node start.mjs stop                                   # stops a running AIM, from another console
 //   AIM_START_CMDS='[["node","a.mjs"],["node","b.mjs"]]' node scripts/start.mjs
 //
 // AIM_START_CMDS (the commands), AIM_START_KILL_AFTER_MS (the SIGKILL delay) and
@@ -24,11 +32,17 @@
 // has to stay in this one file because the image copies start.mjs alone.
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
-import { win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
+import { setTimeout as sleepMs } from 'node:timers/promises';
+
+// Node's own fetch and abort signal, named once as the other scripts do (eslint's no-undef knows no Node 24 globals here).
+const { AbortSignal, fetch } = globalThis;
 
 /** The longest delay setTimeout takes: a larger one fires after 1 ms, which would be a tight crash loop. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -108,11 +122,293 @@ export function endChild(child, signal, platform, end = endTree) {
 }
 
 /**
- * The supervisor. `spawnChild(argv)` returns an emitter with `kill(signal)` and 'error'/'exit' events;
- * `now()` is a monotonic clock in ms; `setTimer`/`clearTimer` are setTimeout and clearTimeout; `log` writes
- * a line to stderr; `exit(code)` ends the process. Returns `{ start, forward }`.
+ * The config folder when nothing else says: `AIM_CONFIG_DIR`, else Linux `/config`, Windows `<ProgramData>\AIM` (`C:\ProgramData`
+ * when the variable is missing); macOS has none and throws. This file is copied alone into the image and the build folder and cannot
+ * import packages/core/src/platform.ts, so it holds its own copy; scripts/start-stop.test.mjs pins the two to the same answers.
  */
-export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, exit, killAfterMs, backoffMs, backoffMaxMs, stableMs }) {
+export function defaultConfigDir(platform, env) {
+  if (env.AIM_CONFIG_DIR !== undefined) return env.AIM_CONFIG_DIR;
+  if (platform === 'darwin') throw new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
+  if (platform !== 'win32') return '/config';
+  return win32.join(env.ProgramData || String.raw`C:\ProgramData`, 'AIM');
+}
+
+/** Where the worker is reached: `AIM_WORKER_URL`, the setting the web uses too, without trailing slashes; else the loopback default. */
+export function workerUrlOf(env) {
+  const url = env.AIM_WORKER_URL === undefined || env.AIM_WORKER_URL === '' ? 'http://127.0.0.1:8001' : env.AIM_WORKER_URL;
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end -= 1;
+  return url.slice(0, end);
+}
+
+/**
+ * The environment of a child. The web server listens on `HOSTNAME`: when none is set it gets 127.0.0.1, so a native run is reachable
+ * from this machine only (D73; the image sets 0.0.0.0 itself and keeps it). `helperPath`, when the supervisor found the helper
+ * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder.
+ */
+export function childEnv({ role, env, helperPath }) {
+  const out = { ...env };
+  if (role === 'web' && !out.HOSTNAME) out.HOSTNAME = '127.0.0.1';
+  if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
+  return out;
+}
+
+/**
+ * The helper exe the supervisor puts itself in a job with (win32 only): `AIM_HELPER_PATH` when set, else `<dir>/helper/aim-helper.exe`
+ * where `dir` is the folder of start.mjs; undefined when it is not there, or the variable is not an absolute path (the worker refuses
+ * that too). `fromEnv` says the variable named it, so the children already have it.
+ */
+export function supervisorHelperPath({ platform, env, dir, exists = existsSync }) {
+  if (platform !== 'win32') return undefined;
+  const fromEnv = env.AIM_HELPER_PATH !== undefined && env.AIM_HELPER_PATH !== '';
+  const file = fromEnv ? env.AIM_HELPER_PATH : win32.join(dir, 'helper', 'aim-helper.exe');
+  if (fromEnv && !win32.isAbsolute(file)) return undefined;
+  return exists(file) ? { file, fromEnv } : undefined;
+}
+
+/** A Windows helper process with its pipes (the real one, or a stand-in in a test). */
+const spawnHelper = (file) => spawn(file, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+
+/** The helper's line protocol: one JSON request per line out, one JSON reply with the same `id` back. Event lines and noise are skipped. */
+function helperLink(child, setTimer, clearTimer) {
+  let nextId = 1;
+  let buffer = '';
+  let failure;
+  const pending = new Map();
+  const failAll = (error) => {
+    failure ??= error;
+    for (const { reject } of pending.values()) reject(error);
+    pending.clear();
+  };
+  const onLine = (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const waiting = pending.get(message?.id);
+    if (waiting === undefined || message.event !== undefined) return;
+    pending.delete(message.id);
+    if (message.ok === true) waiting.resolve(message);
+    else waiting.reject(new Error(`${message.code}: ${message.message}`));
+  };
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
+      onLine(buffer.slice(0, end).trim());
+      buffer = buffer.slice(end + 1);
+    }
+  });
+  child.stdin.on('error', (error) => failAll(error));
+  child.on('error', (error) => failAll(error));
+  child.on('exit', (code, signal) => failAll(new Error(`the helper exited (${code ?? signal})`)));
+  // Settles once the helper is gone, whichever way.
+  const gone = new Promise((resolve) => {
+    child.on('exit', resolve);
+    child.on('error', resolve);
+  });
+  return {
+    request(cmd, args, ms) {
+      if (failure !== undefined) return Promise.reject(failure);
+      const id = nextId;
+      nextId += 1;
+      return new Promise((resolve, reject) => {
+        const timer = setTimer(() => {
+          pending.delete(id);
+          reject(new Error(`no answer to ${cmd} in ${ms} ms`));
+        }, ms);
+        pending.set(id, {
+          resolve: (value) => {
+            clearTimer(timer);
+            resolve(value);
+          },
+          reject: (error) => {
+            clearTimer(timer);
+            reject(error);
+          },
+        });
+        child.stdin.write(`${JSON.stringify({ id, cmd, ...args })}\n`);
+      });
+    },
+    close: () => child.stdin.end(),
+    /** Closes the helper's stdin and waits up to `ms` for it to be gone. */
+    async closeAndWait(ms) {
+      child.stdin.end();
+      let timer;
+      const late = new Promise((resolve) => {
+        timer = setTimer(resolve, ms);
+      });
+      await Promise.race([gone, late]);
+      clearTimer(timer);
+    },
+  };
+}
+
+/**
+ * The supervisor's job (design 5.4 "Hard ends"): starts the helper, asks it to put `pid` (the supervisor itself) in its kill-on-close
+ * job, and returns `{ release() }` once that is done, so the children spawned after it are inside the job and a killed supervisor
+ * takes them, and their tools, with it. The helper stays open for the supervisor's lifetime; `release()` is the orderly end: after
+ * the children have stopped it sends `job.release` (which only clears the kill flag, so the supervisor survives the helper's exit) and
+ * closes the helper. A helper that is missing from the build is the caller's business; one that fails here is one log line and
+ * undefined: the supervisor goes on without the job. `spawnHelper`, `setTimer` and `clearTimer` are test seams.
+ */
+export async function startJobHelper({ file, pid, log, spawnHelper: spawnIt = spawnHelper, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  let link;
+  try {
+    link = helperLink(spawnIt(file), setTimer, clearTimer);
+    const hello = await link.request('hello', {}, 10_000);
+    await link.request('job.adopt', { pid }, 10_000);
+    const canRelease = Array.isArray(hello.commands) && hello.commands.includes('job.release');
+    return {
+      async release() {
+        if (canRelease) {
+          try {
+            await link.request('job.release', {}, 5000);
+          } catch (e) {
+            log(`start: the Windows helper did not release the job (${e.message}): the supervisor will end with it`);
+          }
+        }
+        // The helper is gone before the supervisor is: if the job were still armed, the kernel would end the supervisor right here.
+        await link.closeAndWait(5000);
+      },
+    };
+  } catch (e) {
+    log(`start: The Windows helper could not be started (${e.message}): tools may be left running after a crash`);
+    link?.close();
+    return undefined;
+  }
+}
+
+/** The path functions of a platform's own paths, so a config folder of the other platform is joined correctly in a test. */
+const pathOf = (platform) => (platform === 'win32' ? win32 : posix);
+
+/** The worker answered the stop request with something other than 202. */
+class WorkerRefused extends Error {
+  constructor(status) {
+    super(`the worker answered ${status}`);
+    this.status = status;
+  }
+}
+
+/**
+ * Asks the running worker to stop: reads the token from the config folder and posts `/shutdown` (token-protected, answers 202). Rejects
+ * when the token cannot be read, the worker cannot be reached, or it answers anything but 202. The supervisor's Ctrl+C and
+ * `node start.mjs stop` both use it. `readFile` and `fetchFn` are test seams.
+ */
+export async function requestWorkerStop({ platform, env, readFile: read = readFile, fetchFn = fetch }) {
+  const tokenFile = pathOf(platform).join(defaultConfigDir(platform, env), 'worker.token');
+  const token = (await read(tokenFile, 'utf8')).trim();
+  const res = await fetchFn(`${workerUrlOf(env)}/shutdown`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status !== 202) throw new WorkerRefused(res.status);
+}
+
+/** How long `node start.mjs stop` waits for the lock to go: the worker's 30 s grace and its close, with room to spare. */
+const STOP_WAIT_MS = 45_000;
+const STOP_POLL_MS = 200;
+
+/** The running worker's pid from the text of `aim.lock`; undefined when it is not a lock. */
+function lockPidOf(text) {
+  try {
+    const pid = JSON.parse(text)?.pid;
+    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True for the error `fetch` throws when nothing listens at the address. */
+const refused = (error) => error?.cause?.code === 'ECONNREFUSED' || error?.code === 'ECONNREFUSED';
+
+/** The text of a file, or undefined when it is not there. */
+async function textOrUndefined(read, file) {
+  try {
+    return await read(file, 'utf8');
+  } catch (e) {
+    if (e?.code === 'ENOENT') return undefined;
+    throw e;
+  }
+}
+
+/**
+ * `node start.mjs stop` (design 5.6): finds the running AIM through `aim.lock` in the config folder, asks the worker to stop through
+ * its route and waits up to 45 s for the lock to go (or its process to be gone). Prints "AIM stopped" and returns 0; returns 1 with
+ * "AIM is not running" (no lock, a lock whose process is dead, a refused connection) or "AIM did not stop within 45 s". Everything
+ * that touches the system is a seam: `readFile`, `fetchFn`, `isAlive(pid)`, `sleep(ms)`, `now()`, `out(line)` and `err(line)`.
+ */
+export async function stopCommand({ platform, env, readFile: read = readFile, fetchFn = fetch, isAlive, sleep = sleepMs, now = () => performance.now(), out, err }) {
+  let lockFile;
+  try {
+    lockFile = pathOf(platform).join(defaultConfigDir(platform, env), 'aim.lock');
+  } catch (e) {
+    err(e.message);
+    return 1;
+  }
+  const pid = lockPidOf((await textOrUndefined(read, lockFile)) ?? '');
+  if (pid === undefined || !isAlive(pid)) {
+    err('AIM is not running');
+    return 1;
+  }
+  try {
+    await requestWorkerStop({ platform, env, readFile: read, fetchFn });
+  } catch (e) {
+    err(stopFailure(e));
+    return 1;
+  }
+  const deadline = now() + STOP_WAIT_MS;
+  while (now() < deadline) {
+    await sleep(STOP_POLL_MS); // NOSONAR S9382: a poll, each round depends on the last
+    const held = lockPidOf((await textOrUndefined(read, lockFile)) ?? '');
+    if (held === undefined || !isAlive(held)) {
+      out('AIM stopped');
+      return 0;
+    }
+  }
+  err('AIM did not stop within 45 s');
+  return 1;
+}
+
+/** The line for a stop request that failed. */
+function stopFailure(error) {
+  if (refused(error)) return 'AIM is not running';
+  if (error instanceof WorkerRefused) return `The worker answered ${error.status} to the stop request`;
+  if (error?.code === 'ENOENT') return `Could not read the worker token: ${error.message}`;
+  return `Could not ask AIM to stop: ${error.message}`;
+}
+
+/**
+ * The supervisor. `spawnChild(argv, role)` returns an emitter with `kill(signal)` and 'error'/'exit' events;
+ * `now()` is a monotonic clock in ms; `setTimer`/`clearTimer` are setTimeout and clearTimeout; `log` writes
+ * a line to stderr; `exit(code)` ends the process. Returns `{ start, forward }`. `spawnChild(argv, role)` is told which child
+ * it starts ('worker' or 'web').
+ *
+ * `platform` ('linux' when not given) decides how a stop goes. Off win32 a forwarded signal goes to every child, as it always did.
+ * On win32 a console program has no SIGTERM and a signal sent to a process ends it outright, so the worker is never signalled: a
+ * stop (Ctrl+C, Ctrl+Break) calls `askWorkerToStop()` once, which posts the worker's `POST /shutdown`; the web server is left to
+ * exit on the interrupt itself (the three share the console) and is ended once the worker has gone; the web's exit code does not
+ * count against a stop. The worker ending with 0 by itself there is a stop too (the stop command asked it); any other code is a
+ * crash. Only when the kill delay runs out is anything ended by force.
+ */
+export function createSupervisor({
+  spawnChild,
+  now,
+  setTimer,
+  clearTimer,
+  log,
+  exit,
+  killAfterMs,
+  backoffMs,
+  backoffMaxMs,
+  stableMs,
+  platform = 'linux',
+  askWorkerToStop = () => Promise.resolve(),
+}) {
+  const windows = platform === 'win32';
   const running = new Set();
   /** The restarts waiting out their delay. */
   const restarts = new Set();
@@ -121,6 +417,10 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
   // (143 for SIGTERM), so after that signal it is a clean stop like 0.
   const forwardedCodes = new Set();
   let killTimer;
+  /** A stop is under way (a forwarded signal, or the worker ending): nothing is restarted any more. */
+  let stopping = false;
+  /** How the worker ended (a number, or null for a signal); win32 reads its stop result from it. */
+  let workerCode;
 
   const stoppedCleanly = (code) => code === 0 || forwardedCodes.has(code);
 
@@ -129,19 +429,38 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
     restarts.clear();
   }
 
-  /** Sends `signal` to every child still running; the first call arms the SIGKILL escalation. */
-  function stopAll(signal) {
-    clearRestarts();
-    for (const child of running) child.kill(signal);
+  /** The first stop arms the SIGKILL escalation. */
+  function armKill() {
     killTimer ??= setTimer(() => {
       for (const child of running) child.kill('SIGKILL');
     }, killAfterMs);
   }
 
-  /** 0 when a forwarded signal stopped every child cleanly; else the first failing exit code, or 1. */
+  /** Sends `signal` to every child still running; the first call arms the SIGKILL escalation. */
+  function stopAll(signal) {
+    stopping = true;
+    clearRestarts();
+    for (const child of running) child.kill(signal);
+    armKill();
+  }
+
+  /** win32: the worker is asked to stop through its route, once; the kill delay is the only force. */
+  function stopWindows() {
+    if (stopping) return;
+    stopping = true;
+    clearRestarts();
+    armKill();
+    askWorkerToStop().catch((err) => log(`start: could not ask the worker to stop (${err.message}); waiting for it`));
+  }
+
+  /** 0 when a forwarded signal stopped every child cleanly; else the first failing exit code, or 1. On win32 only the worker's code counts. */
   function finish() {
     clearTimer(killTimer);
     clearRestarts();
+    if (windows) {
+      exit(workerCode === 0 ? 0 : (workerCode ?? 1));
+      return;
+    }
     if (forwardedCodes.size > 0 && exitCodes.every((code) => stoppedCleanly(code))) exit(0);
     else exit(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1);
   }
@@ -150,20 +469,23 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
    * Starts `argv`. `onDeath(code, how, ranMs)` is called once when it ends on its own while nothing is
    * stopping the pair; an end during a stop is only recorded, and the last one finishes the supervisor.
    */
-  function launch(argv, onDeath) {
+  function launch(argv, onDeath, role) {
     const startedAt = now();
-    const child = spawnChild(argv);
+    const child = spawnChild(argv, role);
     running.add(child);
     let ended = false;
     const onEnd = (code, how) => {
       if (ended) return;
       ended = true;
       running.delete(child);
-      if (killTimer === undefined) {
+      if (role === 'worker') workerCode = code;
+      if (!stopping) {
         onDeath(code, how, now() - startedAt);
         return;
       }
       exitCodes.push(code);
+      // win32: the worker is down, so the web is ended now (a web that exited on the interrupt is already gone).
+      if (windows && role === 'worker') for (const other of running) other.kill('SIGTERM');
       if (running.size === 0) finish();
     };
     child.on('error', (err) => onEnd(1, `could not start (${err.message})`));
@@ -180,7 +502,7 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
       }
       log(`start: ${argv.join(' ')} ${how}; stopping the rest`);
       stopAll('SIGTERM');
-    });
+    }, 'worker');
   }
 
   /** A web that ends on its own comes back after `delayMs`; the next delay doubles up to the ceiling. */
@@ -193,7 +515,7 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
         startWeb(argv, Math.min(wait * 2, backoffMaxMs));
       }, wait);
       restarts.add(timer);
-    });
+    }, 'web');
   }
 
   return {
@@ -204,48 +526,102 @@ export function createSupervisor({ spawnChild, now, setTimer, clearTimer, log, e
     /** A SIGTERM or SIGINT came in; `code` is 128 + its number. */
     forward(signal, code) {
       forwardedCodes.add(code);
-      stopAll(signal);
+      if (windows) stopWindows();
+      else stopAll(signal);
     },
   };
 }
 
-if (import.meta.main) {
-  // Relative to this file's directory: /app in the image.
-  const DEFAULT_CMDS = [
-    ['node', 'worker/dist/main.mjs'],
-    ['node', 'web/apps/web/server.js'],
+/** The processes the supervisor starts; `bin` names the folder of start.mjs. */
+function defaultCommands(bin) {
+  return [
+    [process.execPath, join(bin, 'worker', 'dist', 'main.mjs')],
+    [process.execPath, join(bin, 'web', 'apps', 'web', 'server.js')],
   ];
-  const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : DEFAULT_CMDS;
+}
+
+/** `node start.mjs`: starts the worker and the web and supervises them. */
+async function supervise() {
+  const platform = process.platform;
+  // Relative to this file's directory: /app in the image.
+  const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : defaultCommands(import.meta.dirname);
   const [workerCmd, ...webCmds] = cmds;
+  const log = (line) => console.error(line);
 
   // The web only logs this on its first request (R47); the container log should show it at start.
   if (process.env.AIM_AUTH === 'off' || process.env.AIM_USERNAME === '') {
     console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
   }
 
+  // On Windows the supervisor joins the helper's kill-on-close job before it starts anything, so a killed supervisor takes the worker,
+  // the web server and their tools with it. A build without the helper still starts, with one line.
+  const helper = supervisorHelperPath({ platform, env: process.env, dir: import.meta.dirname });
+  if (platform === 'win32' && helper === undefined) {
+    log('start: the Windows helper is missing (AIM_HELPER_PATH, or helper/aim-helper.exe beside start.mjs): tools may be left running after a crash');
+  }
+  const job = helper === undefined ? undefined : await startJobHelper({ file: helper.file, pid: process.pid, log });
+  const helperEnvPath = job !== undefined && !helper.fromEnv ? helper.file : undefined;
+
   const ms = (name, fallback) => envMs(process.env, name, fallback, (line) => console.warn(line));
   const backoffMs = ms('AIM_START_WEB_BACKOFF_MS', 1000);
   const supervisor = createSupervisor({
-    spawnChild: ([command, ...args]) => {
-      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit' });
+    spawnChild: ([command, ...args], role) => {
+      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath });
+      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit', env });
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
       const signalChild = child.kill.bind(child);
-      child.kill = (signal) => endChild({ pid: child.pid, kill: signalChild }, signal, process.platform);
+      child.kill = (signal) => endChild({ pid: child.pid, kill: signalChild }, signal, platform);
       return child;
     },
     now: () => performance.now(),
     setTimer: setTimeout,
     clearTimer: clearTimeout,
-    log: (line) => console.error(line),
-    exit: (code) => process.exit(code),
+    log,
+    // The job is let go only now, with both children stopped, so the helper's exit cannot end this process.
+    exit: (code) =>
+      (job?.release() ?? Promise.resolve()).finally(() => {
+        // Said only when the job was let go: the line shows that the supervisor outlived the helper (a killed one cannot say it).
+        if (job !== undefined) log(`start: stopped, exit ${code}`);
+        process.exit(code);
+      }),
     killAfterMs: ms('AIM_START_KILL_AFTER_MS', 38_000),
     backoffMs,
     backoffMaxMs: Math.max(backoffMs, ms('AIM_START_WEB_BACKOFF_MAX_MS', 30_000)),
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
+    platform,
+    askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
   });
   supervisor.start(workerCmd, webCmds);
 
-  for (const signal of ['SIGTERM', 'SIGINT']) {
+  // On Windows SIGBREAK is Ctrl+Break and SIGHUP is the console window being closed.
+  for (const signal of platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT']) {
     process.on(signal, () => supervisor.forward(signal, 128 + constants.signals[signal]));
+  }
+}
+
+if (import.meta.main) {
+  const [command, ...extra] = process.argv.slice(2);
+  if (command === undefined) {
+    await supervise();
+  } else if (command === 'stop' && extra.length === 0) {
+    const processIsAlive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return e.code === 'EPERM';
+      }
+    };
+    const code = await stopCommand({
+      platform: process.platform,
+      env: process.env,
+      isAlive: processIsAlive,
+      out: (line) => console.log(line),
+      err: (line) => console.error(line),
+    });
+    process.exit(code);
+  } else {
+    console.error('Usage: node start.mjs [stop]');
+    process.exit(2);
   }
 }

@@ -190,6 +190,7 @@ describe('the hooks without AIM_TEST_HOOKS=1', () => {
     { url: '/test/plug', payload: { name: 'basic' } },
     { url: '/test/unplug', payload: { name: 'basic' } },
     { url: '/test/reset', payload: undefined },
+    { url: '/test/interrupt', payload: { signal: 'SIGINT' } },
     { url: '/test/seed', payload: { at: '2026-03-01T12:00:00.000Z', jobs: [{ volume: 'v1' }] } },
   ];
 
@@ -216,6 +217,39 @@ describe('the hooks without AIM_TEST_HOOKS=1', () => {
       expect(res.statusCode, url).toBe(404);
     }
     await app.close();
+  });
+});
+
+// Windows cannot send a console interrupt to another process (a signal sent to it ends it outright), so the stop tests of Task 189
+// reach the worker's own SIGINT/SIGBREAK handler through this hook: it emits the signal on the process, as the console would.
+describe('POST /test/interrupt (Task 189)', () => {
+  async function app(emit: TestHookDeps['emit']) {
+    const fastify = Fastify();
+    registerTestHooks(fastify, { env: { AIM_TEST_HOOKS: '1' }, emit } as unknown as TestHookDeps);
+    return fastify;
+  }
+
+  it('emits the named signal on the process and answers 204', async () => {
+    const emitted: string[] = [];
+    const fastify = await app((signal) => emitted.push(signal));
+    for (const signal of ['SIGINT', 'SIGBREAK']) {
+      const res = await fastify.inject({ method: 'POST', url: '/test/interrupt', payload: { signal } });
+      expect(res.statusCode, signal).toBe(204);
+    }
+    expect(emitted).toEqual(['SIGINT', 'SIGBREAK']);
+    await fastify.close();
+  });
+
+  it('takes SIGINT when no signal is named, and refuses any other body with a 400', async () => {
+    const emitted: string[] = [];
+    const fastify = await app((signal) => emitted.push(signal));
+    expect((await fastify.inject({ method: 'POST', url: '/test/interrupt' })).statusCode).toBe(204);
+    for (const payload of [{ signal: 'SIGKILL' }, { signal: 'SIGTERM' }, { signal: 5 }, { other: 1 }]) {
+      const res = await fastify.inject({ method: 'POST', url: '/test/interrupt', payload });
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(emitted).toEqual(['SIGINT']);
+    await fastify.close();
   });
 });
 

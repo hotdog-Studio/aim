@@ -1,0 +1,499 @@
+// Tests for the parts of scripts/start.mjs that make a native Windows run stoppable (Task 189, design 5.6, 5.4 "Hard ends"): the
+// config folder the script finds on its own, the web's listen address, the job helper's client, the request the supervisor posts and
+// `node start.mjs stop`. Everything that touches the system is injected, so both platforms' branches run on both machines; the one
+// pin to the product code is the table that holds `defaultConfigDir` to the core's `configDirOf`. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, posix, win32 } from 'node:path';
+import process from 'node:process';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { setImmediate } from 'node:timers';
+import { configDirOf } from '../packages/core/src/platform.ts';
+import { childEnv, defaultConfigDir, requestWorkerStop, startJobHelper, stopCommand, supervisorHelperPath, workerUrlOf } from './start.mjs';
+
+const FAKE_HELPER = join(import.meta.dirname, '..', 'apps', 'worker', 'test', 'fixtures', 'fake-win-helper.mjs');
+
+let dir;
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'aim-stop-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+describe('defaultConfigDir', () => {
+  const rows = [
+    ['linux', {}],
+    ['linux', { AIM_CONFIG_DIR: '/data/aim' }],
+    ['linux', { AIM_CONFIG_DIR: '' }],
+    ['linux', { ProgramData: 'D:\\PD' }],
+    ['win32', {}],
+    ['win32', { ProgramData: 'D:\\PD' }],
+    ['win32', { ProgramData: '' }],
+    ['win32', { ProgramData: 'D:\\PD\\', SystemDrive: 'E:' }],
+    ['win32', { AIM_CONFIG_DIR: 'E:\\aim-config', ProgramData: 'D:\\PD' }],
+    ['darwin', { AIM_CONFIG_DIR: '/Users/x/aim' }],
+    ['darwin', {}],
+  ];
+
+  for (const [platform, env] of rows) {
+    it(`gives what packages/core/src/platform.ts gives for ${platform} ${JSON.stringify(env)}`, () => {
+      let expected;
+      let expectedError;
+      try {
+        expected = configDirOf(env, platform);
+      } catch (e) {
+        expectedError = e;
+      }
+      if (expectedError === undefined) {
+        assert.equal(defaultConfigDir(platform, env), expected);
+      } else {
+        assert.throws(() => defaultConfigDir(platform, env), /AIM_CONFIG_DIR/);
+      }
+    });
+  }
+});
+
+describe('workerUrlOf', () => {
+  it('is AIM_WORKER_URL without trailing slashes, else the loopback default', () => {
+    assert.equal(workerUrlOf({}), 'http://127.0.0.1:8001');
+    assert.equal(workerUrlOf({ AIM_WORKER_URL: '' }), 'http://127.0.0.1:8001');
+    assert.equal(workerUrlOf({ AIM_WORKER_URL: 'http://127.0.0.1:9001' }), 'http://127.0.0.1:9001');
+    assert.equal(workerUrlOf({ AIM_WORKER_URL: 'http://127.0.0.1:9001//' }), 'http://127.0.0.1:9001');
+  });
+});
+
+describe('childEnv', () => {
+  it('gives the web HOSTNAME=127.0.0.1 when none is set (D73), on every platform', () => {
+    for (const env of [{}, { HOSTNAME: '' }]) {
+      assert.equal(childEnv({ role: 'web', env, helperPath: undefined }).HOSTNAME, '127.0.0.1', JSON.stringify(env));
+    }
+  });
+
+  it('keeps a HOSTNAME that is set (the image sets 0.0.0.0)', () => {
+    assert.equal(childEnv({ role: 'web', env: { HOSTNAME: '0.0.0.0' }, helperPath: undefined }).HOSTNAME, '0.0.0.0');
+    assert.equal(childEnv({ role: 'web', env: { HOSTNAME: 'aim.lan' }, helperPath: undefined }).HOSTNAME, 'aim.lan');
+  });
+
+  it('adds no HOSTNAME to the worker', () => {
+    assert.equal('HOSTNAME' in childEnv({ role: 'worker', env: {}, helperPath: undefined }), false);
+    assert.equal(childEnv({ role: 'worker', env: { HOSTNAME: 'x' }, helperPath: undefined }).HOSTNAME, 'x');
+  });
+
+  it('passes the helper path it found to both children as AIM_HELPER_PATH, and nothing when it found none', () => {
+    const file = 'C:\\aim\\helper\\aim-helper.exe';
+    for (const role of ['worker', 'web']) {
+      assert.equal(childEnv({ role, env: {}, helperPath: file }).AIM_HELPER_PATH, file, role);
+      assert.equal('AIM_HELPER_PATH' in childEnv({ role, env: {}, helperPath: undefined }), false, role);
+    }
+  });
+
+  it('copies the rest of the environment and does not change the one it was given', () => {
+    const env = { PATH: 'x', AIM_AUTH: 'off' };
+    const out = childEnv({ role: 'web', env, helperPath: undefined });
+    assert.equal(out.PATH, 'x');
+    assert.equal(out.AIM_AUTH, 'off');
+    assert.deepEqual(env, { PATH: 'x', AIM_AUTH: 'off' });
+  });
+});
+
+describe('supervisorHelperPath', () => {
+  const beside = win32.join('C:\\aim', 'helper', 'aim-helper.exe');
+
+  it('is the helper beside start.mjs when it exists, on win32 and nowhere else', () => {
+    const exists = (file) => file === beside;
+    assert.deepEqual(supervisorHelperPath({ platform: 'win32', env: {}, dir: 'C:\\aim', exists }), { file: beside, fromEnv: false });
+    assert.equal(supervisorHelperPath({ platform: 'linux', env: {}, dir: '/app', exists: () => true }), undefined);
+    assert.equal(supervisorHelperPath({ platform: 'darwin', env: { AIM_HELPER_PATH: '/x/h' }, dir: '/app', exists: () => true }), undefined);
+  });
+
+  it('is nothing when the file is not there', () => {
+    assert.equal(supervisorHelperPath({ platform: 'win32', env: {}, dir: 'C:\\aim', exists: () => false }), undefined);
+  });
+
+  it('is AIM_HELPER_PATH when that is set (an absolute path), marked as from the environment', () => {
+    const file = 'D:\\tools\\aim-helper.exe';
+    assert.deepEqual(supervisorHelperPath({ platform: 'win32', env: { AIM_HELPER_PATH: file }, dir: 'C:\\aim', exists: () => true }), { file, fromEnv: true });
+    assert.equal(supervisorHelperPath({ platform: 'win32', env: { AIM_HELPER_PATH: file }, dir: 'C:\\aim', exists: () => false }), undefined);
+  });
+
+  it('refuses a relative AIM_HELPER_PATH, as the worker does', () => {
+    assert.equal(supervisorHelperPath({ platform: 'win32', env: { AIM_HELPER_PATH: 'aim-helper.exe' }, dir: 'C:\\aim', exists: () => true }), undefined);
+  });
+
+  it('treats an empty AIM_HELPER_PATH as unset', () => {
+    assert.deepEqual(supervisorHelperPath({ platform: 'win32', env: { AIM_HELPER_PATH: '' }, dir: 'C:\\aim', exists: () => true }), { file: beside, fromEnv: false });
+  });
+});
+
+describe('startJobHelper (the fake helper speaks the real protocol)', () => {
+  const fake = (...args) => () => spawn(process.execPath, [FAKE_HELPER, ...args], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const requestsIn = async (file) =>
+    (await readFile(file, 'utf8'))
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => JSON.parse(line));
+
+  it('says hello, adopts the pid it is given, and only then returns', { timeout: 20_000 }, async () => {
+    const log = join(dir, 'helper.log');
+    const lines = [];
+    const job = await startJobHelper({ file: 'x', pid: 4242, spawnHelper: fake(`--log=${log}`), log: (l) => lines.push(l) });
+    assert.ok(job);
+    assert.deepEqual(
+      (await requestsIn(log)).map(({ cmd, pid }) => (pid === undefined ? cmd : `${cmd}:${pid}`)),
+      ['hello', 'job.adopt:4242'],
+    );
+    assert.deepEqual(lines, []);
+    await job.release();
+  });
+
+  it('sends job.release after the adoption and before it closes the helper, which then ends', { timeout: 20_000 }, async () => {
+    const log = join(dir, 'helper.log');
+    let child;
+    const job = await startJobHelper({
+      file: 'x',
+      pid: 7,
+      spawnHelper: () => {
+        child = fake(`--log=${log}`)();
+        return child;
+      },
+      log: () => undefined,
+    });
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    await job.release();
+    assert.deepEqual(
+      (await requestsIn(log)).map((r) => r.cmd),
+      ['hello', 'job.adopt', 'job.release'],
+    );
+    assert.equal(await exited, 0, 'the helper ends with its stdin');
+  });
+
+  it('skips job.release when the helper does not list it, and still closes it', { timeout: 20_000 }, async () => {
+    const log = join(dir, 'helper.log');
+    let child;
+    const job = await startJobHelper({
+      file: 'x',
+      pid: 7,
+      spawnHelper: () => {
+        child = fake(`--log=${log}`, '--no-release')();
+        return child;
+      },
+      log: () => undefined,
+    });
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    await job.release();
+    assert.deepEqual(
+      (await requestsIn(log)).map((r) => r.cmd),
+      ['hello', 'job.adopt'],
+    );
+    assert.equal(await exited, 0);
+  });
+
+  it('logs a release the helper refuses and still closes it', { timeout: 20_000 }, async () => {
+    const lines = [];
+    let child;
+    const job = await startJobHelper({
+      file: 'x',
+      pid: 7,
+      spawnHelper: () => {
+        child = fake('--fail-release')();
+        return child;
+      },
+      log: (l) => lines.push(l),
+    });
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    await job.release();
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes('did not release the job') && lines[0].includes('FAILED'), lines[0]);
+    assert.equal(await exited, 0);
+  });
+
+  it('goes on without a job, with one line, when the helper cannot be started', { timeout: 20_000 }, async () => {
+    const lines = [];
+    const job = await startJobHelper({
+      file: 'x',
+      pid: 7,
+      spawnHelper: () => {
+        throw new Error('spawn EACCES');
+      },
+      log: (l) => lines.push(l),
+    });
+    assert.equal(job, undefined);
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes('The Windows helper could not be started (spawn EACCES)'), lines[0]);
+    assert.ok(lines[0].includes('tools may be left running after a crash'), lines[0]);
+  });
+
+  it('goes on without a job when the helper exits at once', { timeout: 20_000 }, async () => {
+    const lines = [];
+    const job = await startJobHelper({ file: 'x', pid: 7, spawnHelper: fake('--exit-on-start'), log: (l) => lines.push(l) });
+    assert.equal(job, undefined);
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes('The Windows helper could not be started (the helper exited'), lines[0]);
+  });
+
+  it('goes on without a job when the helper refuses the adoption, and closes it', { timeout: 20_000 }, async () => {
+    const lines = [];
+    let child;
+    const job = await startJobHelper({
+      file: 'x',
+      pid: 0,
+      spawnHelper: () => {
+        child = fake()();
+        return child;
+      },
+      log: (l) => lines.push(l),
+    });
+    const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+    assert.equal(job, undefined);
+    assert.ok(lines[0].includes('BAD_REQUEST'), lines[0]);
+    assert.equal(await exited, 0);
+  });
+
+  it('gives up on a helper that never answers, by an injected timer', { timeout: 20_000 }, async () => {
+    const lines = [];
+    const never = {
+      stdin: { write: () => true, end: () => undefined, on: () => undefined },
+      stdout: { setEncoding: () => undefined, on: () => undefined },
+      on: () => undefined,
+    };
+    const timers = [];
+    const pending = startJobHelper({
+      file: 'x',
+      pid: 7,
+      spawnHelper: () => never,
+      log: (l) => lines.push(l),
+      setTimer: (fn, ms) => {
+        timers.push({ fn, ms });
+        return timers.length;
+      },
+      clearTimer: () => undefined,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(timers.length, 1);
+    timers[0].fn();
+    assert.equal(await pending, undefined);
+    assert.ok(lines[0].includes('no answer to hello'), lines[0]);
+  });
+
+  it('ignores event lines and noise between the request and its reply', { timeout: 20_000 }, async () => {
+    const chunks = [];
+    const handlers = {};
+    const child = {
+      stdin: {
+        write: (text) => {
+          chunks.push(JSON.parse(text));
+          const { id, cmd } = chunks.at(-1);
+          const reply = cmd === 'hello' ? { id, ok: true, version: 'x', commands: ['job.adopt'] } : { id, ok: true };
+          // The reply arrives split across two chunks, after a noise line and an event for another id.
+          const text2 = `not json\n${JSON.stringify({ id: 99, event: 'file' })}\n${JSON.stringify(reply)}\n`;
+          setImmediate(() => handlers.data(text2.slice(0, 5)));
+          setImmediate(() => handlers.data(text2.slice(5)));
+          return true;
+        },
+        end: () => undefined,
+        on: () => undefined,
+      },
+      stdout: { setEncoding: () => undefined, on: (_event, fn) => (handlers.data = fn) },
+      on: () => undefined,
+    };
+    const job = await startJobHelper({ file: 'x', pid: 7, spawnHelper: () => child, log: () => undefined });
+    assert.ok(job);
+    assert.deepEqual(
+      chunks.map((c) => c.cmd),
+      ['hello', 'job.adopt'],
+    );
+  });
+});
+
+describe('requestWorkerStop', () => {
+  it('posts /shutdown to the worker with the bearer token read from the config folder', async () => {
+    const calls = [];
+    const reads = [];
+    await requestWorkerStop({
+      platform: 'win32',
+      env: { ProgramData: 'D:\\PD', AIM_WORKER_URL: 'http://127.0.0.1:9001/' },
+      readFile: (file) => {
+        reads.push(file);
+        return Promise.resolve('tok123\n');
+      },
+      fetchFn: (url, init) => {
+        calls.push({ url, method: init.method, auth: init.headers.Authorization });
+        return Promise.resolve({ status: 202 });
+      },
+    });
+    assert.deepEqual(reads, ['D:\\PD\\AIM\\worker.token']);
+    assert.deepEqual(calls, [{ url: 'http://127.0.0.1:9001/shutdown', method: 'POST', auth: 'Bearer tok123' }]);
+  });
+
+  it('rejects when the worker does not answer 202, and when the token cannot be read', async () => {
+    const env = { AIM_CONFIG_DIR: '/c' };
+    await assert.rejects(
+      requestWorkerStop({ platform: 'linux', env, readFile: () => Promise.resolve('t'), fetchFn: () => Promise.resolve({ status: 401 }) }),
+      /the worker answered 401/,
+    );
+    await assert.rejects(
+      requestWorkerStop({ platform: 'linux', env, readFile: () => Promise.reject(new Error('ENOENT')), fetchFn: () => Promise.resolve({ status: 202 }) }),
+      /ENOENT/,
+    );
+  });
+});
+
+describe('node start.mjs stop', () => {
+  /** A world of files, processes and a worker, with a clock the polls advance. */
+  function world({ lock, token = 'tok', alive = [], answer = { status: 202 }, releasedAfterPolls, platform = 'linux', env = { AIM_CONFIG_DIR: '/c' }, configDir = env.AIM_CONFIG_DIR } = {}) {
+    const out = [];
+    const err = [];
+    const posts = [];
+    let clock = 0;
+    let polls = 0;
+    const lockFile = (platform === 'win32' ? win32 : posix).join(configDir ?? '', 'aim.lock');
+    const readFile = (file) => {
+      if (file === lockFile) {
+        if (lock === undefined || (releasedAfterPolls !== undefined && polls >= releasedAfterPolls)) return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+        return Promise.resolve(lock);
+      }
+      if (file.endsWith('worker.token')) {
+        return token === null ? Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' })) : Promise.resolve(token);
+      }
+      return Promise.reject(new Error(`unexpected read ${file}`));
+    };
+    const fetchFn = (url, init) => {
+      posts.push({ url, method: init.method, auth: init.headers.Authorization });
+      if (answer instanceof Error) return Promise.reject(answer);
+      return Promise.resolve(answer);
+    };
+    const deps = {
+      platform,
+      env,
+      readFile,
+      fetchFn,
+      isAlive: (pid) => alive.includes(pid),
+      sleep: (ms) => {
+        clock += ms;
+        polls += 1;
+        return Promise.resolve();
+      },
+      now: () => clock,
+      out: (line) => out.push(line),
+      err: (line) => err.push(line),
+    };
+    return { deps, out, err, posts, clock: () => clock };
+  }
+
+  const LOCK = JSON.stringify({ pid: 4321, started: '2026-11-13T10:00:00.000Z', token: 'x' });
+
+  it('says AIM is not running, exit 1, when there is no lock', async () => {
+    const w = world({});
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.deepEqual(w.err, ['AIM is not running']);
+    assert.deepEqual(w.posts, []);
+  });
+
+  it('says AIM is not running when the lock names a process that is gone, or is not a lock', async () => {
+    for (const lock of [LOCK, 'not json', '{"pid":"x"}', '{"pid":0}', '[]']) {
+      const w = world({ lock, alive: [] });
+      assert.equal(await stopCommand(w.deps), 1, lock);
+      assert.deepEqual(w.err, ['AIM is not running'], lock);
+      assert.deepEqual(w.posts, [], lock);
+    }
+  });
+
+  it('says AIM is not running when the connection is refused', async () => {
+    const refused = Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:8001'), { code: 'ECONNREFUSED' }) });
+    const w = world({ lock: LOCK, alive: [4321], answer: refused });
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.deepEqual(w.err, ['AIM is not running']);
+  });
+
+  it('posts /shutdown with the token, waits for the lock to go, says AIM stopped and exits 0', async () => {
+    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 3, token: 'abc\n' });
+    assert.equal(await stopCommand(w.deps), 0);
+    assert.deepEqual(w.posts, [{ url: 'http://127.0.0.1:8001/shutdown', method: 'POST', auth: 'Bearer abc' }]);
+    assert.deepEqual(w.out, ['AIM stopped']);
+    assert.deepEqual(w.err, []);
+    assert.ok(w.clock() < 45_000);
+  });
+
+  it('counts a lock whose process has died as released', async () => {
+    const w = world({ lock: LOCK, alive: [4321] });
+    const isAlive = w.deps.isAlive;
+    let polls = 0;
+    w.deps.isAlive = (pid) => {
+      polls += 1;
+      return polls < 4 && isAlive(pid);
+    };
+    assert.equal(await stopCommand(w.deps), 0);
+    assert.deepEqual(w.out, ['AIM stopped']);
+  });
+
+  it('gives up after 45 s with "AIM did not stop within 45 s", exit 1', async () => {
+    const w = world({ lock: LOCK, alive: [4321] });
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.deepEqual(w.err, ['AIM did not stop within 45 s']);
+    assert.deepEqual(w.out, []);
+    assert.ok(w.clock() >= 45_000 && w.clock() < 46_000, String(w.clock()));
+  });
+
+  it('reports a worker that refuses the request, and one whose token cannot be read, with exit 1', async () => {
+    const refused = world({ lock: LOCK, alive: [4321], answer: { status: 401 } });
+    assert.equal(await stopCommand(refused.deps), 1);
+    assert.deepEqual(refused.err, ['The worker answered 401 to the stop request']);
+    const noToken = world({ lock: LOCK, alive: [4321], token: null });
+    assert.equal(await stopCommand(noToken.deps), 1);
+    assert.equal(noToken.err.length, 1);
+    assert.ok(noToken.err[0].startsWith('Could not read the worker token'), noToken.err[0]);
+  });
+
+  it('reports any other failure of the request with exit 1', async () => {
+    const w = world({ lock: LOCK, alive: [4321], answer: new Error('socket hang up') });
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.deepEqual(w.err, ['Could not ask AIM to stop: socket hang up']);
+  });
+
+  it('finds the Windows config folder and the worker URL the way the worker does', async () => {
+    const env = { ProgramData: 'D:\\PD', AIM_WORKER_URL: 'http://127.0.0.1:9100' };
+    const w = world({ lock: LOCK, alive: [4321], releasedAfterPolls: 1, platform: 'win32', env, configDir: 'D:\\PD\\AIM' });
+    assert.equal(await stopCommand(w.deps), 0);
+    assert.equal(w.posts[0].url, 'http://127.0.0.1:9100/shutdown');
+  });
+
+  it('names the variable when there is no config folder to look in (macOS without AIM_CONFIG_DIR)', async () => {
+    const w = world({ platform: 'darwin', env: {} });
+    assert.equal(await stopCommand(w.deps), 1);
+    assert.equal(w.err.length, 1);
+    assert.ok(w.err[0].includes('AIM_CONFIG_DIR'), w.err[0]);
+  });
+});
+
+describe('the entry point', () => {
+  it('prints a usage line and exits 2 for an argument it does not know', async () => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'start.mjs'), 'frobnicate'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    assert.equal(code, 2);
+    assert.ok(stderr.includes('Usage: node start.mjs [stop]'), stderr);
+  });
+
+  it('stop without a running AIM says so and exits 1 (a config folder with no lock)', { timeout: 20_000 }, async () => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'start.mjs'), 'stop'], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      env: { ...process.env, AIM_CONFIG_DIR: dir },
+    });
+    let stderr = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk) => {
+      stderr += chunk;
+    });
+    const code = await new Promise((resolve) => child.on('exit', resolve));
+    assert.equal(code, 1);
+    assert.equal(stderr.trim(), 'AIM is not running');
+    assert.equal(existsSync(join(dir, 'aim.lock')), false);
+    await writeFile(join(dir, 'unused'), '');
+  });
+});

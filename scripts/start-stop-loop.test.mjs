@@ -1,0 +1,159 @@
+// The design's "to verify" for the stop flow (docs/superpowers/specs/2026-11-12-windows-compat-design.md, 5.6): the worker's own interrupt
+// handling and the supervisor's stop request, arriving together on Ctrl+C, end in exit code 0 and no `.dirty-shutdown` marker every
+// time. The REAL worker (apps/worker/src/main.ts) runs under the REAL supervisor with a stand-in web, 20 times in a row.
+//
+// Windows cannot deliver a console interrupt to another process (`process.kill(pid, 'SIGINT')` ends it outright), so there the
+// interrupt reaches the worker's own SIGINT/SIGBREAK handler through the test hook `POST /test/interrupt`, sent together with the
+// stop request the supervisor would post (`POST /shutdown`). On Linux the interrupt is a real SIGINT to the supervisor, the worker and
+// the web, as a terminal sends it to its foreground processes, together with the same request. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import process from 'node:process';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const { AbortController, fetch } = globalThis;
+const START = join(import.meta.dirname, 'start.mjs');
+const WORKER_MAIN = join(import.meta.dirname, '..', 'apps', 'worker', 'src', 'main.ts');
+const ROUNDS = 20;
+const WINDOWS = process.platform === 'win32';
+
+// A web stand-in that, like the Next server, exits 0 on the interrupt it shares with the supervisor and the worker.
+const WEB = `
+import { existsSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+const [marker] = process.argv.slice(2);
+process.on('SIGINT', () => process.exit(0));
+writeFileSync(marker + '.ready', String(process.pid));
+setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
+`;
+
+let dir;
+const supervisors = [];
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'aim-loop-'));
+  await writeFile(join(dir, 'web.mjs'), WEB);
+});
+
+afterEach(async () => {
+  const started = supervisors.splice(0);
+  for (const { child } of started) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    child.stderr.destroy();
+  }
+  await Promise.all(started.map(({ exited }) => exited.catch(() => undefined)));
+  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+});
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+const isRunning = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function waitFor(check, what, ms = 60_000) {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const found = await check();
+    if (found) return found;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await sleep(25); // NOSONAR S9382: a poll
+  }
+}
+
+/** One round: a fresh config folder, the real worker and a stand-in web under the supervisor, then the stop together with an interrupt. */
+async function round(n, port) {
+  const cfg = join(dir, `cfg${n}`);
+  const fake = join(dir, `fake${n}`);
+  const imports = join(dir, `import${n}`);
+  await Promise.all([mkdir(cfg), mkdir(fake), mkdir(imports)]);
+  const env = {
+    ...process.env,
+    AIM_AUTH: '',
+    AIM_CONFIG_DIR: cfg,
+    AIM_ALLOWED_ROOTS: imports,
+    AIM_FAKE_DEVICES: fake,
+    AIM_TEST_HOOKS: '1',
+    AIM_WORKER_URL: `http://127.0.0.1:${port}`,
+    AIM_START_CMDS: JSON.stringify([[process.execPath, WORKER_MAIN], [process.execPath, join(dir, 'web.mjs'), join(dir, `web${n}`)]]),
+    HOSTNAME: undefined,
+  };
+  const child = spawn(process.execPath, [START], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr += chunk;
+  });
+  const exited = new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => resolve({ code, signal }));
+  });
+  supervisors.push({ child, exited });
+
+  const token = await waitFor(() => readFile(join(cfg, 'worker.token'), 'utf8').then((t) => t.trim() || undefined, () => undefined), 'the worker token');
+  const auth = { Authorization: `Bearer ${token}` };
+  const url = `http://127.0.0.1:${port}`;
+  await waitFor(() => fetch(`${url}/health`, { headers: auth }).then((r) => r.ok, () => false), 'the worker to answer');
+  await waitFor(() => existsSync(join(dir, `web${n}.ready`)), 'the web');
+  const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
+  const webPid = Number(await readFile(join(dir, `web${n}.ready`), 'utf8'));
+
+  // Together: the request the supervisor posts on Ctrl+C, and the interrupt every process of the console receives.
+  const stop = fetch(`${url}/shutdown`, { method: 'POST', headers: auth }).then((r) => r.status);
+  let interrupt;
+  if (WINDOWS) {
+    interrupt = fetch(`${url}/test/interrupt`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ signal: n % 2 === 0 ? 'SIGINT' : 'SIGBREAK' }) }).then((r) => r.status);
+  } else {
+    for (const pid of [child.pid, lock.pid, webPid]) process.kill(pid, 'SIGINT');
+    interrupt = Promise.resolve(204);
+  }
+  const answers = await Promise.all([stop, interrupt]).catch(() => 'the requests were cut off by the shutdown');
+  const giveUp = new AbortController();
+  const result = await Promise.race([exited, sleep(60_000, undefined, { signal: giveUp.signal }).then(
+      () => ({ code: 'timeout', signal: null }),
+      () => undefined,
+    )]);
+  giveUp.abort();
+  return {
+    n,
+    answers,
+    code: result.code,
+    marker: existsSync(join(cfg, '.dirty-shutdown')),
+    lock: existsSync(join(cfg, 'aim.lock')),
+    workerAlive: isRunning(lock.pid),
+    webAlive: isRunning(webPid),
+    stderr,
+  };
+}
+
+describe('Ctrl+C: the worker interrupt and the supervisor stop request together (design 5.6, "to verify")', () => {
+  it(`ends in exit 0 and no .dirty-shutdown marker, ${ROUNDS} times out of ${ROUNDS}`, { timeout: 900_000 }, async () => {
+    const port = await freePort();
+    const bad = [];
+    for (let n = 1; n <= ROUNDS; n += 1) {
+      const r = await round(n, port); // NOSONAR S9382: the rounds share the worker port and run one after the other
+      const ok = r.code === 0 && !r.marker && !r.lock && !r.workerAlive && !r.webAlive;
+      if (!ok) bad.push(`round ${n}: code ${r.code}, marker ${r.marker}, lock ${r.lock}, worker alive ${r.workerAlive}, web alive ${r.webAlive}, answers ${JSON.stringify(r.answers)}\n${r.stderr}`);
+    }
+    assert.deepEqual(bad, [], `${ROUNDS - bad.length}/${ROUNDS} rounds ended cleanly:\n${bad.join('\n')}`);
+  });
+});

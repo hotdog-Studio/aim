@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { HelperError, WinHelper, helperPath, helperPathOf, spawnHelper, startOwnHelper } from './win-helper.ts';
+import { HelperError, WinHelper, appDirOf, helperPath, helperPathOf, spawnHelper, startOwnHelper } from './win-helper.ts';
 import type { HelperChild, WinHelperDeps } from './win-helper.ts';
 
 const FAKE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
@@ -103,6 +103,22 @@ describe('helperPath', () => {
     expect(helperPathOf(path.join(dir, 'aim'), { AIM_HELPER_PATH: path.join(dir, 'x', 'h.exe') })).toBe(path.join(dir, 'x', 'h.exe'));
     expect(helperPathOf(path.join(dir, 'aim'), { AIM_HELPER_PATH: '' })).toBe(helperPath(path.join(dir, 'aim')));
     expect(helperPathOf(path.join(dir, 'aim'), {})).toBe(helperPath(path.join(dir, 'aim')));
+  });
+});
+
+describe('appDirOf', () => {
+  it('is the folder that holds worker/ for the bundled entry worker/dist/main.mjs', () => {
+    expect(appDirOf(path.join(dir, 'aim', 'worker', 'dist'))).toBe(path.join(dir, 'aim'));
+    expect(helperPath(appDirOf(path.join(dir, 'aim', 'worker', 'dist')))).toBe(path.join(dir, 'aim', 'helper', 'aim-helper.exe'));
+  });
+
+  it('is apps/worker for the source entry apps/worker/src/main.ts, which has no helper', () => {
+    expect(appDirOf(path.join(dir, 'repo', 'apps', 'worker', 'src'))).toBe(path.join(dir, 'repo', 'apps', 'worker'));
+  });
+
+  it('is the folder above the entry folder for any other layout, and not fooled by a dist folder outside worker/', () => {
+    expect(appDirOf(path.join(dir, 'x', 'dist'))).toBe(path.join(dir, 'x'));
+    expect(appDirOf(path.join(dir, 'x', 'worker'))).toBe(path.join(dir, 'x'));
   });
 });
 

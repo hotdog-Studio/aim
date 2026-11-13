@@ -99,6 +99,26 @@ paths:
                 type: string
                 description: 'Lines of `data: <AimEvent as JSON>` separated by blank lines.'
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /shutdown:
+    post:
+      operationId: shutdown
+      tags: [State]
+      summary: Stop the worker
+      description: |
+        Starts the shutdown a SIGTERM starts: stop taking work, give running imports up to 30 s to reach a file boundary, close and
+        exit 0. The answer is sent first. A second request, or a signal after the first request, is ignored and still answers 202.
+        The Windows supervisor and `node start.mjs stop` use it, where a console program has no SIGTERM; the image does not.
+      responses:
+        '202':
+          description: The shutdown has been asked for.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [stopping]
+                properties:
+                  stopping: { type: boolean, enum: [true] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /settings/reload:
     post:
       operationId: reloadSettings
@@ -594,6 +614,25 @@ paths:
       description: Only routed when the worker has `AIM_TEST_HOOKS=1`. Cancels running jobs, empties the fake devices folder (only when `AIM_FAKE_DEVICES` is set; it works without it), deletes every row, re-seeds the settings, forgets the drop folder's cards and walks the folder again, and empties thumbnails and work folders.
       responses:
         '204': { description: Reset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /test/interrupt:
+    post:
+      operationId: testInterrupt
+      tags: [Test hooks]
+      summary: Deliver a console interrupt to the worker
+      description: Only routed when the worker has `AIM_TEST_HOOKS=1`. Emits SIGINT (the default) or SIGBREAK on the worker process once the 204 has gone out, so the handlers the worker registered for it run as for Ctrl+C. Windows cannot send an interrupt to another process, so the stop tests use this.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                signal: { type: string, enum: [SIGINT, SIGBREAK], default: SIGINT }
+      responses:
+        '204': { description: The signal was emitted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /test/seed:
     post:
