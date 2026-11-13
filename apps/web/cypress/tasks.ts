@@ -229,29 +229,42 @@ const CAMERA_STORE = 'store_00010001';
 /** A fake camera's identity value: printable, one line, no shell or path syntax (the fake reads it as data anyway). */
 const IDENTITY = /^[\w .:,-]+$/;
 
-// The camera tasks run these inside the stack, as `sh -c <script> sh /camera /cards <args>` (the container
-// writes /camera as root, so no runner has to own the folder). $1 is the camera's storage, $2 the cards.
+// The camera tasks run these inside the stack, as `node -e <script> -- /camera /cards <args>` (the container writes /camera as
+// root, so no runner has to own the folder). They are Node, not shell, so the same text runs on a Windows machine in the unit test.
+// process.argv[1] is the camera's storage and [2] the cards; the task's own arguments follow.
 /** Args: the number n of state lines, the n lines, then (card, to) pairs. The store appears in the last rename. */
-const SH_PLUG = `cam=$1; cards=$2; n=$3; shift 3
-[ ! -e "$cam/${CAMERA_STORE}" ] || { echo 'the fake camera is plugged already' >&2; exit 1; }
-rm -rf "$cam/.stage" "$cam/.state.new" "$cam/.calls" && mkdir "$cam/.stage" || exit 1
-: > "$cam/.state.new"
-while [ "$n" -gt 0 ]; do printf '%s\\n' "$1" >> "$cam/.state.new"; shift; n=$((n - 1)); done
-while [ $# -gt 0 ]; do
-  mkdir -p "$cam/.stage/$2" && cp -a "$cards/$1/." "$cam/.stage/$2/" || exit 1
-  shift 2
-done
-mv "$cam/.state.new" "$cam/.state" && mv "$cam/.stage" "$cam/${CAMERA_STORE}"`;
-const SH_UNPLUG = 'cam=$1; rm -rf "$cam"/store_* "$cam/.stage" "$cam/.state" "$cam/.state.new" "$cam/.calls"';
+const NODE_PLUG = String.raw`const fs = require('node:fs'), path = require('node:path');
+const [cam, cards, count, ...rest] = process.argv.slice(1);
+const n = Number(count), identity = rest.slice(0, n), pairs = rest.slice(n);
+if (fs.existsSync(path.join(cam, '${CAMERA_STORE}'))) { console.error('the fake camera is plugged already'); process.exit(1); }
+for (const name of ['.stage', '.state.new', '.calls']) fs.rmSync(path.join(cam, name), { recursive: true, force: true });
+fs.mkdirSync(path.join(cam, '.stage'));
+fs.writeFileSync(path.join(cam, '.state.new'), identity.map((line) => line + '\n').join(''));
+for (let i = 0; i < pairs.length; i += 2) {
+  const to = path.join(cam, '.stage', pairs[i + 1]);
+  fs.mkdirSync(to, { recursive: true });
+  fs.cpSync(path.join(cards, pairs[i]), to, { recursive: true, preserveTimestamps: true });
+}
+fs.renameSync(path.join(cam, '.state.new'), path.join(cam, '.state'));
+fs.renameSync(path.join(cam, '.stage'), path.join(cam, '${CAMERA_STORE}'));`;
+const NODE_UNPLUG = String.raw`const fs = require('node:fs'), path = require('node:path');
+const cam = process.argv[1];
+const stores = fs.existsSync(cam) ? fs.readdirSync(cam).filter((name) => name.startsWith('store_')) : [];
+for (const name of [...stores, '.stage', '.state', '.state.new', '.calls']) fs.rmSync(path.join(cam, name), { recursive: true, force: true });`;
 /** Args: `on` or `off`. */
-const SH_BUSY = `cam=$1; state="$cam/.state"
-{ grep -v '^BUSY=' "$state" 2>/dev/null; [ "$3" != on ] || echo BUSY=1; true; } > "$state.new" && mv "$state.new" "$state"`;
+const NODE_BUSY = String.raw`const fs = require('node:fs'), path = require('node:path');
+const [cam, , mode] = process.argv.slice(1);
+const state = path.join(cam, '.state');
+const lines = fs.existsSync(state) ? fs.readFileSync(state, 'utf8').split('\n').filter((line) => line !== '' && !line.startsWith('BUSY=')) : [];
+if (mode === 'on') lines.push('BUSY=1');
+fs.writeFileSync(state + '.new', lines.map((line) => line + '\n').join(''));
+fs.renameSync(state + '.new', state);`;
 
 /** Runs a camera script in the stack with its arguments (after the camera and cards folders). */
 export type InCamera = (script: string, args: string[]) => Promise<unknown>;
 
 const runInCamera: InCamera = (script, args) =>
-  execFileAsync('docker', ['compose', '-p', composeProject(), 'exec', '-T', 'aim', 'sh', '-c', script, 'sh', CAMERA_DIR, CARDS_DIR, ...args]);
+  execFileAsync('docker', ['compose', '-p', composeProject(), 'exec', '-T', 'aim', 'node', '-e', script, '--', CAMERA_DIR, CARDS_DIR, ...args]);
 
 /** A `to` folder as the plug script takes it: relative, plain segments (`.` for the store's top level). */
 function partFolder(to: string | undefined): string {
@@ -591,17 +604,17 @@ export function e2eTasks(
       }
       if (busy === true) identity.push('BUSY=1');
       const copies = parts.flatMap(({ card, to }) => [nameOf(card, 'fixture card'), partFolder(to)]);
-      await inCamera(SH_PLUG, [String(identity.length), ...identity, ...copies]);
+      await inCamera(NODE_PLUG, [String(identity.length), ...identity, ...copies]);
       return null;
     },
     async cameraUnplug() {
       // Every spec's reset pulls the camera, so skip the trip into the stack when nothing is plugged. The call
       // log is no sign of one (the fake keeps it for the life of the stack); a plug and an unplug both remove it.
-      if (!(await cameraIdle())) await inCamera(SH_UNPLUG, []);
+      if (!(await cameraIdle())) await inCamera(NODE_UNPLUG, []);
       return null;
     },
     async cameraBusy(busy) {
-      await inCamera(SH_BUSY, [busy ? 'on' : 'off']);
+      await inCamera(NODE_BUSY, [busy ? 'on' : 'off']);
       return null;
     },
     async cameraSummaries({ atLeast, intervalMs, timeoutMs }) {

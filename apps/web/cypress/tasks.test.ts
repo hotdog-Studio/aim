@@ -143,7 +143,7 @@ describe('the drop folder (flow 9, R291)', () => {
 
   // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'asks the stack to remove what the worker wrote there and the runner may not (the done folder)',
+    'asks the stack to remove what the worker wrote there and the runner may not (the done folder) (POSIX only: a read-only folder and not root)',
     async () => {
       await mkdir(path.join(drop, '.aim-done', 'phone'), { recursive: true });
       await writeFile(path.join(drop, '.aim-done', 'phone', 'REC001.MP4'), 'x');
@@ -262,18 +262,18 @@ describe('the fake camera (Task 172, D27)', () => {
     expect(ran.map((r) => r.args)).toEqual([['on'], ['off']]);
   });
 
-  // The scripts are POSIX sh, run inside the stack; the Linux lane runs them here for real.
-  describe.skipIf(process.platform === 'win32')('the scripts', () => {
+  // The scripts are Node, run inside the stack by `node -e`; here the same text runs under this machine's Node, on either platform.
+  describe('the scripts', () => {
     let camera: string;
 
-    const inLocalShell: InCamera = async (script, args) => {
-      await promisify(execFile)('/bin/sh', ['-c', script, 'sh', camera, path.join(repoRoot, 'test', 'fixtures', 'cards'), ...args]);
+    const inLocalNode: InCamera = async (script, args) => {
+      await promisify(execFile)(process.execPath, ['-e', script, '--', camera, path.join(repoRoot, 'test', 'fixtures', 'cards'), ...args]);
     };
 
     beforeEach(async () => {
       camera = path.join(repoRoot, 'e2e', 'camera');
       await mkdir(camera, { recursive: true });
-      tasks = e2eTasks(repoRoot, '', undefined, inLocalShell);
+      tasks = e2eTasks(repoRoot, '', undefined, inLocalNode);
     });
 
     it('plugs the cards into one store with their mtimes, writes the state, and refuses a second plug', async () => {
