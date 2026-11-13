@@ -830,8 +830,9 @@ install. The image carries all of these; a native Windows run uses the ones the 
   need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
   within a minute of being installed, and at once after a save of Settings. The section is the page as it loaded; it does not update live.
 - **A `.cmd` shim.** A tool whose only match is a `.cmd` or `.bat` file reads "`<tool>` was found at `<path>`, but it is a .cmd shim AIM cannot run.
-  Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. A Scoop or Chocolatey `rclone.exe`
-  shim is a real executable and works.
+  Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. The `.exe` shims that Scoop and
+  Chocolatey leave are real executables, so AIM starts them, but each starts the real program as a child: rclone's daemon then fails to start
+  with `the port is held by another process (pid N)`, so put the real `rclone.exe` in the tools folder.
 - **The Immich CLI on Windows.** `npm install -g @immich/cli` leaves `immich.cmd`. AIM finds the package's JavaScript entry beside it
   (`node_modules\@immich\cli`, from the `bin` of its `package.json`) and runs it with its own Node, so the Tools section lists the CLI as found
   and says which file it starts ("Found at <shim>, started through <entry>"). If the package is not beside the shim (pnpm or yarn global, a moved
