@@ -382,8 +382,8 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
     }
   });
 
-  it('says plainly which builds are third-party (ffmpeg and libheif), so the reader can choose', () => {
-    for (const label of ['ffmpeg, ffprobe', 'libheif tools']) {
+  it('says plainly which build is third-party (ffmpeg), so the reader can choose', () => {
+    for (const label of ['ffmpeg, ffprobe']) {
       const row = rows.find((l) => l.startsWith(`| ${label} |`));
       assert.match(row, /third-party/, `the ${label} row does not say its build is third-party`);
     }
@@ -425,6 +425,40 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
         assert.ok(cells[5] === tool.licence, `${name}: licence ${cells[5]}`);
       }
       assert.match(table.find((l) => l.startsWith('| `ffmpeg` |')), /third party/);
+    });
+
+    it('says Hugin is the one tool that is not merely unpacked, and what is known and not known about running its installer', () => {
+      for (const pattern of [
+        /then ascmhl, then Hugin last/,
+        /--skip=/,
+        /the one tool that is not merely unpacked/,
+        /steps of its own with your rights/,
+        /same trust as installing Hugin/,
+        /Windows' own installer/,
+        /copy-the-files mode/,
+        /not known/,
+        /process tree/,
+        /Windows Installer service/,
+        /system service/,
+        /after msiexec has finished/,
+        /process loader/,
+      ]) {
+        assert.match(text, pattern);
+      }
+      assert.doesNotMatch(text, /registers? nothing|no registration|registers? no\b/i, 'what the administrative mode writes outside its folder is not known: no section may say it is nothing');
+    });
+
+    it('is exactly true about what it writes: pip is told to read no configuration and keep no cache, and a build folder also holds the bytes', () => {
+      assert.match(text, /--isolated --no-cache-dir/);
+      assert.match(text, /dist\\aim\\tools/);
+      assert.match(text, /links or copies/);
+      assert.doesNotMatch(text, /nothing is changed anywhere else/);
+    });
+
+    it('says HEIC/HEIF is built into AIM on Windows (no program to fetch), not that it is unavailable', () => {
+      const row = rows.find((l) => l.startsWith('| libheif tools |'));
+      assert.match(row, /built into AIM/);
+      assert.doesNotMatch(row, /not available on Windows|D74|MSYS2/);
     });
 
     it('says what only an owner\u2019s run settles about Hugin: whether msiexec /a works without administrator rights, and what then shows', () => {

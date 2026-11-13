@@ -314,6 +314,12 @@ describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say wh
     assert.match(section, /packaging release/);
   });
 
+  it('does not say an administrative install registers nothing, and says Hugin is run by an installer that can run steps of its own', () => {
+    assert.doesNotMatch(section, /registers? nothing|no registration/i);
+    assert.match(section, /steps of its own with the user's rights/);
+    assert.match(section, /what the mode writes outside that folder is not known/);
+  });
+
   it('is generated from the manifest, with no machine-specific path', () => {
     assert.equal(fetchedToolsSection(manifest, 'win32-x64').join('\n').trim(), section.trim());
     assert.doesNotMatch(section, /[A-Za-z]:\\|\/Users\/|\/home\//);

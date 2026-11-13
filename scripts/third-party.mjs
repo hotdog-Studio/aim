@@ -239,8 +239,9 @@ export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
     '| --- | --- | --- | --- | --- | --- |',
     ...rows,
     '',
-    'The ffmpeg build is gyan.dev\'s, not the FFmpeg project\'s (which publishes source only); it and Hugin\'s are GPL builds. Hugin\'s only Windows file is an installer (MSI), unpacked with',
-    'Windows\' own administrative install (`msiexec /a`), which copies the files and registers nothing. What releasing a build folder that carries these programs obliges',
+    'The ffmpeg build is gyan.dev\'s, not the FFmpeg project\'s (which publishes source only); it and Hugin\'s are GPL builds. Hugin\'s only Windows file is an installer (MSI), run by Windows\' own',
+    'installer (`msiexec /a`, its copy-the-files mode, into a folder inside the checkout): an installer can run steps of its own with the user\'s rights, the same trust as installing Hugin, and',
+    'what the mode writes outside that folder is not known. What releasing a build folder that carries these programs obliges',
     'is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.',
     '',
   ];

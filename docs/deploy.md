@@ -401,7 +401,7 @@ administrator rights.
 corepack pnpm tools:fetch
 ```
 
-Run it in the clone, once. The programs come with AIM in a later release (the packaging release); until then this is how a clone gets them. AIM runs without any of
+Run it in the clone, once. It fetches the zip tools first (ffmpeg, rclone, restic, dnglab), then ascmhl, then Hugin last: Hugin is the one tool that is not merely unpacked (below), and `--skip=hugin` leaves it out. The programs come with AIM in a later release (the packaging release); until then this is how a clone gets them. AIM runs without any of
 them: a feature whose program is missing stays off and says which one it wants (Settings, Tools), and the Tools section shows each program that is found and where.
 
 **What the command does**
@@ -418,11 +418,11 @@ them: a feature whose program is missing stays off and says which one it wants (
   leftover folder, and removes it once it is an hour old).
 - A second run skips what is already there (the folder carries a marker with the archive's hash). A folder that is there but is not what the manifest says (yours, another
   version, a missing program) is refused with a message and is never overwritten or deleted.
-- It never starts a program it downloaded, never changes `PATH` or the registry, and never asks for administrator rights. The two other programs it starts are Windows' own
-  `msiexec` (Hugin, below) and your Python's `pip` (ascmhl, below), each by its full path.
+- It never starts a program it downloaded, never changes `PATH` or the registry itself, and never asks for administrator rights. Two programs it starts are not under its control, and are said plainly: your Python's `pip` (ascmhl, below) and Windows' own installer, `msiexec` (Hugin, below), each by its full path.
+- It reads the archive once into memory, checks its size and SHA-256 on those bytes and unpacks those same bytes: a file swapped on disk after the check cannot be what is unpacked. A second run at the same time stops with a message (a lock file in `vendor\tools\win32-x64`; a lock left by a killed run is recognised as stale by its process's identity, not by the pid alone). It refuses to fetch while `NODE_TLS_REJECT_UNAUTHORIZED=0` is set, which would turn certificate checking off.
 - It prints one line per tool and a summary, and exits 0 only when every requested tool is in place (1 when one is not, 2 for a bad command line).
 
-Options: `--only=ffmpeg,rclone` fetches just those; `--dry-run` says what it would fetch, from where and how large, and changes nothing; `--from=<folder>` uses files already
+Options: `--only=ffmpeg,rclone` fetches just those; `--skip=hugin` fetches all but those; `--dry-run` says what it would fetch, from where and how large, and changes nothing; `--from=<folder>` uses files already
 downloaded; `--python=<python.exe>` names the Python for ascmhl.
 
 **What it downloads** (the manifest is the source of every value; each was read from the publisher's own page, release record or a winget-pkgs manifest on 2026-11-13)
@@ -433,7 +433,7 @@ downloaded; `--python=<python.exe>` names the Python for ascmhl.
 | `rclone` | 1.75.2 | 31.6 MB | GitHub (rclone/rclone release) | the rclone project | MIT |
 | `restic` | 0.19.1 | 11.2 MB | GitHub (restic/restic release) | the restic project | BSD-2-Clause |
 | `dnglab` | 0.8.0 | 4.4 MB | GitHub (dnglab/dnglab release) | the dnglab project | LGPL-2.1 |
-| `hugin` | 2025.0.1 | about 50 MB (the size is not published in bytes) | SourceForge (the Hugin project's MSI) | the Hugin project | GPL-2.0 |
+| `hugin` | 2025.0.1 | 50.4 MB | SourceForge (the Hugin project's MSI) | the Hugin project | GPL-2.0 |
 | `ascmhl` | 1.2 | pip, from PyPI | the Python Package Index (hashes in `scripts\ascmhl-requirements.txt`) | the ASC MHL project (PyPI) | MIT |
 
 The downloads add up to about 212 MB. What they take unpacked is not measured (an ffmpeg executable alone is around 100 MB, Hugin's files a few hundred MB): plan on 1 GB, and
@@ -442,22 +442,27 @@ it holds everything AIM's argument lists use (libx264, the native AAC encoder, z
 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md); whether a release may carry these programs is settled in the packaging release.
 
 **Where the programs go.** `vendor\tools\win32-x64\<tool>\` in the clone (git and Docker ignore `vendor`). AIM's worker looks for a program in the tools folder first (your own
-builds: `%ProgramData%\AIM\tools`, or `AIM_TOOLS_DIR`), then in this bundled folder, then on `PATH`; it finds the folder from its own module location, never from the working folder.
-`corepack pnpm build:app` copies the tools a build ships into `tools\win32-x64\` of the build folder (a big file is a hard link where the volume allows, so nothing large is copied),
-and a built AIM finds them there the same way; the test-only ascmhl is never copied. `AIM_BUNDLED_TOOLS_DIR` names another bundled folder (set to nothing: none).
+builds: `%ProgramData%\AIM\tools`, or `AIM_TOOLS_DIR`), then in this bundled folder, then on `PATH`. It knows the bundled folder by its own position: `vendor\tools\win32-x64` three folders above
+the worker's code in a clone, `tools\win32-x64` two folders above `worker\dist` in a build folder; it never searches up the tree and never reads the working folder, and only Windows on x64 has a
+bundled place (Linux and the Docker image have none, whatever folder is there). `corepack pnpm build:app` copies the tools a build ships into `tools\win32-x64\` of the build folder (a big file is a hard link where the volume allows, so
+nothing large is copied; after a build `dist\aim\tools` holds links or copies of what is in `vendor\tools`), and a built AIM finds them there the same way; the test-only ascmhl is never copied. `AIM_BUNDLED_TOOLS_DIR` names another bundled
+folder (set to nothing: none).
 
-**Hugin.** Its only Windows file is an installer (MSI). The command unpacks it with Windows' own administrative install, `msiexec /a`, which copies the files into a temporary
-folder and registers nothing, then keeps the folder that holds Hugin's nine programs. Whether Windows allows that without administrator rights for this MSI is not known until it is
-run. When it does not work (or the path of the clone holds a space, which msiexec's syntax cannot take), the command says why, keeps msiexec's log as `vendor\tools\win32-x64\hugin-msi.log`,
-goes on with the others, exits 1 and records the state: Settings then shows Hugin's three transforms (HDR, focus stack, panorama) as "Not available on Windows", and the native gate skips
-their four suites for that reason only. A Hugin of your own in the tools folder (`%ProgramData%\AIM\tools\hugin\bin`) is used instead.
+**Hugin is the one tool that is not merely unpacked.** Its only Windows file is an installer (MSI), so the command runs Windows' own installer on it, `msiexec /a`, in its copy-the-files mode, into a temporary folder inside the clone, and keeps the folder that holds Hugin's programs (the nine
+the gate asks for, and `nona`, which `hugin_executor` starts, are checked). What that means, said plainly:
+
+- Just before it starts msiexec the command prints what it is about to run, that the file's SHA-256 matched, that an installer can run steps of its own with your rights, that this is the same trust as installing Hugin yourself, and how to skip it. msiexec is started from a copy of the verified file in the command's own folder, re-hashed right before it starts, and by the path under the Windows directory that the process loader reports (not from `SystemRoot` or any variable).
+- Known: the program is `msiexec`, started without elevation, with a timeout of 10 minutes; at the timeout the command ends the whole process tree it started (by the pid it spawned, with `taskkill /T`, never by image name) and removes the unpack folder. The Windows Installer service, a system service that msiexec may have asked to do part of the work, is not a child of it, is never touched, and may finish or time out by itself.
+- What is not known: whether the MSI has steps of its own in its administrative sequence (they would run with your rights); whether the administrative mode writes anything outside the folder it is given (registry, installer logs); whether Windows allows it without administrator rights for this MSI, which is not known until it is
+  run (a refusal reads 1925 or 740 and is reported). The size and entry limits are checked after msiexec has finished, so they do not bound the disk during the run.
+- When it does not work (or the path of the clone holds a space, which msiexec's syntax cannot take), the command says why, keeps msiexec's log as `vendor\tools\win32-x64\hugin-msi.log`, goes on with the others, exits 1 and records the state: Settings then shows Hugin's three transforms (HDR, focus stack, panorama) as "Not available on Windows", and the native gate skips their four suites for that reason only. A Hugin that was never fetched is not that state: it is a missing tool, counted as missing, and Settings says to run the command. A Hugin of your own in the tools folder (`%ProgramData%\AIM\tools\hugin\bin`) is used instead.
 
 **ascmhl** is only used by the tests (AIM writes ASC MHL manifests itself). It needs Python 3.11 or later on `PATH` (the Microsoft Store's stub is skipped) or `--python=<python.exe>`;
 without one the command says so and reports ascmhl as not fetched. It makes a private environment in `vendor\tools\win32-x64\ascmhl-env` and installs from `scripts\ascmhl-requirements.txt`
-with `--require-hashes --only-binary=:all:`, so only hash-pinned wheels are installed and nothing is built; pip (which does honour proxy settings) downloads them from PyPI. The environment
+with `--isolated --no-cache-dir --require-hashes --only-binary=:all:`, so only hash-pinned wheels are installed and nothing is built, no pip configuration file or `PIP_` variable is read and pip keeps no cache; pip (whose standard proxy variables still apply) downloads them from PyPI. The environment is made at its final place, with a marker file beside it while it is built, because pip's launchers hold the environment's own path; a run that fails or is killed leaves that marker and the next run removes the half-made environment. The environment
 holds absolute paths, so it stays where it was made.
 
-**Remove everything it fetched:** delete the folder `vendor\tools` (nothing is changed anywhere else: no `PATH`, no registry, no other folder). A build folder is removed by deleting `dist\aim`.
+**Remove everything it fetched:** delete the folder `vendor\tools`. Besides that folder the command writes nothing of its own: pip is told to keep no cache and read no configuration, and a temporary folder and msiexec's log are inside `vendor\tools`. It does not control what the two programs it starts write elsewhere (Windows Installer's own logs, for one). After `build:app`, `dist\aim\tools` holds links or copies of the shipped tools: delete `dist\aim` as well (deleting `vendor\tools` does not free the disk of a file that is also linked from there).
 
 **Check the result:** `node scripts\assert-lane-tools.mjs --host` asks each program, the way AIM finds it, and prints where it was found; on a development PC the gate that runs the real-tool
 tests against them is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)). A tool that is missing is reported as `MISSING` with the one command
@@ -468,17 +473,17 @@ for it, and where AIM finds the file. All of them are 64-bit builds for Windows 
 
 | Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | What `tools:fetch` does | Where AIM finds it |
 | --- | --- | --- | --- | --- | --- |
-| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; AIM's ffmpeg arguments are run against 9.0.2 by the real-tool tests) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
+| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; AIM's ffmpeg arguments have not been run against 9.0.2 yet: the real-tool tests will) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
 | rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | the rclone project's own build, a zip | 1.75.2 (the pin) | downloads the zip, takes `rclone.exe` | `vendor\tools\win32-x64\rclone\rclone.exe` |
 | restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | downloads the zip and stores its exe as `restic.exe` (AIM looks for that name) | `vendor\tools\win32-x64\restic\restic.exe` |
 | dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | downloads the zip, takes `dnglab.exe` and the files beside it | `vendor\tools\win32-x64\dnglab\dnglab.exe` |
-| Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI (no zip exists) | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | downloads the MSI and unpacks it with `msiexec /a`; when that does not work the transforms read "Not available on Windows" | `vendor\tools\win32-x64\hugin\bin\` |
-| libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`; AIM accepts either), `heif-info`: the HEIC/HEIF transform; `heif-enc` only in the real-tool tests | **no build from the libheif project** (source only). The one packaged build found is a **third-party build**, MSYS2's `mingw-w64-x86_64-libheif`; MSYS2 is not among the sources the Dockerfile uses (without it the HEIC/HEIF transform is not available on Windows) | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | **nothing**: until the packaging release the HEIC/HEIF transform is not available on Windows (owner decision D74) | not installed |
+| Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI (no zip exists) | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | downloads the MSI and runs Windows' installer on it (`msiexec /a`, copy-the-files mode; see Hugin above); when that does not work the transforms read "Not available on Windows" | `vendor\tools\win32-x64\hugin\bin\` |
+| libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`), `heif-info`: the HEIC/HEIF transform on Linux; `heif-enc` only in the real-tool tests there | **not used on Windows**: the HEIC/HEIF transform decodes with a decoder built into AIM there, so there is no program to fetch and Settings lists these tools as built in | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | **nothing**: AIM does the work itself | built into AIM |
 | ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | makes a private environment and runs `pip install --only-binary=:all: --require-hashes -r scripts\ascmhl-requirements.txt` in it (the file also holds `colorama`, which only Windows installs), then copies pip's two launchers | `vendor\tools\win32-x64\ascmhl\bin\ascmhl.exe`, `ascmhl-debug.exe` (they start the environment's Python by its full path) |
 | Immich CLI | `immich`: the Immich (CLI) exporter | the Immich project's npm package `@immich/cli`, **shipped inside AIM** as a dependency of the worker (AGPL-3.0; AIM starts it as a separate program with its own Node) | 3.3.5 (the pin: the `Dockerfile`'s `ARG IMMICH_CLI_VERSION` and the worker's `package.json` name one release; the CLI's major follows the Immich server's) | nothing: it is already in the clone's `pnpm install`. To use another release (a server of another major): `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@<release>`, which leaves a global CLI alone | `worker\node_modules\@immich\cli\bin\immich` in the AIM folder (`apps\worker\node_modules\@immich\cli\bin\immich` in a clone), used after the tools folder and before `PATH`; a copy in the tools folder (`tools\immich\immich.cmd` when put there with the npm line) is read first and wins: a shim AIM never runs itself, so the exporter starts AIM's own Node on the package's entry beside it |
 | exiftool | `exiftool`: capture dates and camera data | comes inside AIM (`exiftool-vendored.exe`) | 13.59.3 (the Linux image has the same release) | nothing to fetch | inside the install |
 
-**Not available on Windows:** `lsblk`, `blkid`, `mount`, `umount` and `blockdev` (the Block source: card readers are the Card reader source on Windows) and `gphoto2` (the PTP source: USB and network cameras on Windows come with a later release). Settings shows them as "Not available on Windows" and does not count them as missing. Hugin's tools read the same way when Hugin did not unpack.
+**Not available on Windows:** `lsblk`, `blkid`, `mount`, `umount` and `blockdev` (the Block source: card readers are the Card reader source on Windows) and `gphoto2` (the PTP source: USB and network cameras on Windows come with a later release). Settings shows them as "Not available on Windows" and does not count them as missing. Hugin's tools read the same way when the fetch recorded that Hugin did not unpack (a Hugin that was never fetched is a missing tool).
 
 - **The tools folder** is `%ProgramData%\AIM\tools` (or `AIM_TOOLS_DIR`) and stays for your own builds: a program in it is used before the fetched one. AIM looks inside a
   folder directly in the tools folder and in its `bin` folder, so a folder junction (made with `New-Item -ItemType Junction`, which needs no administrator rights) to an install of

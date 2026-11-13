@@ -194,8 +194,9 @@ its own licence; the version and the licence are what the publisher states, read
 | hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download | yes |
 | ascmhl (ascmhl, ascmhl-debug) | 1.2 | MIT | the ASC MHL project (PyPI) | https://github.com/ascmitc/mhl | no (tests only) |
 
-The ffmpeg build is gyan.dev's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. Hugin's only Windows file is an installer (MSI), unpacked with
-Windows' own administrative install (`msiexec /a`), which copies the files and registers nothing. What releasing a build folder that carries these programs obliges
+The ffmpeg build is gyan.dev's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. Hugin's only Windows file is an installer (MSI), run by Windows' own
+installer (`msiexec /a`, its copy-the-files mode, into a folder inside the checkout): an installer can run steps of its own with the user's rights, the same trust as installing Hugin, and
+what the mode writes outside that folder is not known. What releasing a build folder that carries these programs obliges
 is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
 
 ## Not in the list
