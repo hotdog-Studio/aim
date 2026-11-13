@@ -515,10 +515,14 @@ describe('worker commands', { timeout: 20_000 }, () => {
     });
 
     it('answers 400 for a root that is not absolute: a drive-relative path, a bare backslash, a share without a name', async () => {
-      for (const root of ['D:photos', '\\photos', '\\\\nas', 'photos']) {
+      const roots = ['D:photos', '\\photos', '\\\\nas', 'photos'];
+      const answers = await Promise.all(roots.map(async (root) => {
         const res = await worker.post('/layout/preview', { layout: YEAR_DATE, root });
-        expect(res.status, root).toBe(400);
-        expect(await res.json()).toEqual({ errors: [{ path: 'layout', message: 'Root must be an absolute path' }] });
+        return { root, status: res.status, body: await res.json() };
+      }));
+      for (const { root, status, body } of answers) {
+        expect(status, root).toBe(400);
+        expect(body, root).toEqual({ errors: [{ path: 'layout', message: 'Root must be an absolute path' }] });
       }
     });
 
