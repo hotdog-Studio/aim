@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { knownAlive, stillOurs } from './test-processes.mjs';
 
 const { AbortController, fetch } = globalThis;
 const START = join(import.meta.dirname, 'start.mjs');
@@ -62,15 +63,6 @@ function freePort() {
   });
 }
 
-const isRunning = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 async function waitFor(check, what, ms = 60_000) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -116,6 +108,8 @@ async function round(n, port) {
   await waitFor(() => existsSync(join(dir, `web${n}.ready`)), 'the web');
   const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
   const webPid = Number(await readFile(join(dir, `web${n}.ready`), 'utf8'));
+  // Both alive now: gone later means no process created by this moment holds the pid (Windows gives a dead pid to the next process, R1109).
+  const known = knownAlive([lock.pid, webPid]);
 
   // Together: the request the supervisor posts on Ctrl+C, and the interrupt every process of the console receives.
   const stop = fetch(`${url}/shutdown`, { method: 'POST', headers: auth }).then((r) => r.status);
@@ -139,8 +133,7 @@ async function round(n, port) {
     code: result.code,
     marker: existsSync(join(cfg, '.dirty-shutdown')),
     lock: existsSync(join(cfg, 'aim.lock')),
-    workerAlive: isRunning(lock.pid),
-    webAlive: isRunning(webPid),
+    left: await stillOurs(known),
     stderr,
   };
 }
@@ -151,8 +144,8 @@ describe('Ctrl+C: the worker interrupt and the supervisor stop request together 
     const bad = [];
     for (let n = 1; n <= ROUNDS; n += 1) {
       const r = await round(n, port); // NOSONAR S9382: the rounds share the worker port and run one after the other
-      const ok = r.code === 0 && !r.marker && !r.lock && !r.workerAlive && !r.webAlive;
-      if (!ok) bad.push(`round ${n}: code ${r.code}, marker ${r.marker}, lock ${r.lock}, worker alive ${r.workerAlive}, web alive ${r.webAlive}, answers ${JSON.stringify(r.answers)}\n${r.stderr}`);
+      const ok = r.code === 0 && !r.marker && !r.lock && r.left.length === 0;
+      if (!ok) bad.push(`round ${n}: code ${r.code}, marker ${r.marker}, lock ${r.lock}, still running ${r.left.join(',') || 'none'}, answers ${JSON.stringify(r.answers)}\n${r.stderr}`);
     }
     assert.deepEqual(bad, [], `${ROUNDS - bad.length}/${ROUNDS} rounds ended cleanly:\n${bad.join('\n')}`);
   });

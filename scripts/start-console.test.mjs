@@ -21,6 +21,7 @@ import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { knownAlive, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
 const run = promisify(execFile);
@@ -229,7 +230,11 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     const pids = await helperPids(exe);
     assert.equal(pids.length, 2, `the supervisor's helper and the worker's: ${pids.join(',')}`);
     const web = Number(await readFile(join(folder, 'web.ready'), 'utf8'));
-    return { ...sup, supervisorPid, folder, cfg, env, workerPid: lock.pid, webPid: web, helpers: pids };
+    // All of them alive at this moment (nothing has been fired yet): a pid is gone unless the process holding it was created by now, as
+    // Windows gives a dead pid to the next process (R1109).
+    const known = knownAlive([sup.child.pid, supervisorPid, lock.pid, web, ...pids]);
+    assert.equal((await stillOurs(known)).length, known.size, 'each reads as running before the event, so "none left" later is not an empty answer');
+    return { ...sup, supervisorPid, folder, cfg, env, workerPid: lock.pid, webPid: web, helpers: pids, known };
   }
 
   /** What a clean stop leaves: exit 0, the supervisor's last line, a released lock, no marker, nothing running. */
@@ -238,7 +243,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     assert.ok(t.out.stderr.includes('start: stopped, exit 0'), t.out.stderr);
     assert.equal(existsSync(join(t.cfg, 'aim.lock')), false, 'the lock is released');
     assert.equal(existsSync(join(t.cfg, '.dirty-shutdown')), false, 'no dirty marker');
-    await waitUntil(() => ![t.child.pid, t.supervisorPid, t.workerPid, t.webPid, ...t.helpers].some(isRunning), 'nothing left running', 10_000);
+    await waitUntil(async () => (await stillOurs(t.known)).length === 0, 'nothing left running', 10_000);
   }
 
   for (const [kind, signal] of [
@@ -268,15 +273,17 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
       started.push(holder);
       await waitUntil(() => /helper \d+/.test(holder.out.stdout), 'the helper to start');
       const helperPid = Number(/helper (\d+)/.exec(holder.out.stdout)[1]);
+      const helper = knownAlive([helperPid]);
 
       await fire(await holder.pid(), kind);
       await sleep(1500);
       assert.equal(isRunning(helperPid), true, `the helper survived the event:\n${holder.out.stdout}`);
+      assert.deepEqual(await stillOurs(helper), [helperPid]);
       holder.child.stdin.write('hello\n');
       await waitUntil(() => holder.out.stdout.includes('reply {"id":1,"ok":true'), 'the helper to answer');
       holder.child.stdin.end();
       await holder.exited;
-      await waitUntil(() => !isRunning(helperPid), 'the helper to end with its stdin', 10_000);
+      await waitUntil(async () => (await stillOurs(helper)).length === 0, 'the helper to end with its stdin', 10_000);
     });
   }
 });

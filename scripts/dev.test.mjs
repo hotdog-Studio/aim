@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
 import { devCommands, devDefaults, launch, makeDefaultDirs } from './dev.mjs';
+import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -96,18 +97,9 @@ async function waitFor(file, ms = 8000) {
 
 async function waitUntil(check, ms = 8000) {
   const deadline = Date.now() + ms;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) throw new Error('timed out');
     await sleep(20);
-  }
-}
-
-function isRunning(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
   }
 }
 
@@ -192,7 +184,7 @@ describe('dev.mjs', () => {
     assert.ok(first.includes(`allowed roots ${join(dir, 'import')} `), first);
   });
 
-  it('ends with the worker, stopping the web app', { timeout: 15_000 }, async () => {
+  it('ends with the worker, stopping the web app', { timeout: 20_000 }, async () => {
     // The worker crashes once the web app is up: a crash that came first would race the stand-in's start, and a stop
     // that reached it before its handlers were in place would end it with no web.ready to read (about 1 run in 4 on Linux).
     const crashOnceWebIsUp = `const fs = require('fs');
@@ -208,8 +200,11 @@ describe('dev.mjs', () => {
     assert.equal(result.code, 37);
     assert.ok(result.stderr.includes('exited with 37; stopping the rest'), result.stderr);
     // The stand-in web app was stopped with the worker, not left running.
+    // Gone unless the process holding the pid was created by the time the stand-in wrote its ready file: Windows gives a dead pid to the
+    // next process, so the pid alone cannot show it is gone (R1109).
     const { pid } = await readyOf('web');
-    await waitUntil(() => !isRunning(pid));
+    const web = knownAliveWhenWritten([pid], join(dir, 'web.ready'));
+    await waitUntil(async () => (await stillOurs(web)).length === 0, 15_000);
   });
 
   it('stops both on Ctrl-C (SIGINT) and exits 0', { skip: POSIX_ONLY, timeout: 15_000 }, async () => {

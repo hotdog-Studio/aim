@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
 const POSIX_ONLY = process.platform === 'win32' && 'Windows has no catchable SIGTERM';
@@ -158,14 +159,17 @@ function isRunning(pid) {
 }
 
 describe('start.mjs', () => {
-  it('stops the web and exits with the code of the worker when the worker dies', { timeout: 10_000 }, async () => {
+  it('stops the web and exits with the code of the worker when the worker dies', { timeout: 20_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')]);
     await waitFor(join(dir, 'a.ready'));
     const pid = Number(await readFile(join(dir, 'a.ready'), 'utf8'));
+    // Windows gives a dead pid to the next process, so the pid alone cannot show the web is gone: it counts as gone unless the process
+    // holding the pid now was created before the web wrote its ready file (R1109).
+    const web = knownAliveWhenWritten([pid], join(dir, 'a.ready'));
 
     const result = await exited;
     assert.equal(result.code, DIED);
-    assert.equal(isRunning(pid), false);
+    assert.deepEqual(await stillOurs(web), []);
     assert.ok(result.stderr.includes(`exited with ${DIED}; stopping the rest`), result.stderr);
     assert.ok(!result.stderr.includes(AUTH_OFF_WARNING));
     assert.equal(delaysOf(result.stderr).length, 0, 'a web stopped with the worker is not restarted');

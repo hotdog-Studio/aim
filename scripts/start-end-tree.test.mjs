@@ -10,6 +10,7 @@ import { describe, it } from 'node:test';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { endChild, endTree, runTaskkill } from './start.mjs';
+import { knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
 function fakeTaskkill(answer = { code: 0, stderr: '' }) {
@@ -133,29 +134,25 @@ describe('endChild', () => {
 });
 
 describe('endTree for real', { skip: process.platform !== 'win32' && 'taskkill is Windows only' }, () => {
-  it('ends a Node parent and the Node grandchild it started', async () => {
+  it('ends a Node parent and the Node grandchild it started', { timeout: 30_000 }, async () => {
     const script = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)';
     const parent = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
     const grandchild = await new Promise((resolve) => parent.stdout.once('data', (chunk) => resolve(Number(String(chunk)))));
     const gone = new Promise((resolve) => parent.once('exit', resolve));
+    // The grandchild with the moment it printed its pid: it is gone unless the process holding the pid was created by now, and the
+    // cleanup below only signals a process that still is it (Windows gives a dead pid to the next process, R1109).
+    const known = knownAlive([grandchild]);
     try {
+      assert.deepEqual(await stillOurs(known), [grandchild], 'the grandchild is running before the tree is ended');
       await endTree(parent.pid, { platform: 'win32', grace: false });
       await gone;
-      for (let tries = 0; tries < 150; tries += 1) {
-        try {
-          process.kill(grandchild, 0);
-        } catch {
-          return;
-        }
-        await sleep(20);
+      const deadline = Date.now() + 20_000;
+      while ((await stillOurs(known)).length > 0) {
+        if (Date.now() > deadline) assert.fail('the grandchild is still running');
+        await sleep(20); // NOSONAR S9382: a poll
       }
-      assert.fail('the grandchild is still running');
     } finally {
-      try {
-        process.kill(grandchild);
-      } catch {
-        // gone, as it should be
-      }
+      if ((await stillOurs(known)).length > 0) process.kill(grandchild);
       parent.kill();
     }
   });

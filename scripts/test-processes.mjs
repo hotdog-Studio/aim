@@ -1,0 +1,65 @@
+// Which processes of a script test are still running, by construction (R1109). `process.kill(pid, 0)` alone cannot say: on Windows an
+// ended process gives its pid to the next one started (9 of 600 new processes took an ended pid on an idle box), so a stand-in that is
+// gone reads as running, and a cleanup that signals the pid would end somebody else's process. A pid is the test's own process only if
+// the process now holding it was CREATED no later than a moment the test knew the pid to be its own (`knownAlive`: when a stand-in wrote
+// its ready file, or when the test read the pid from something running): a process that took the pid afterwards was created after the
+// first one ended, so after that moment. Off Windows the pid alone is kept (a pid is not reused within milliseconds there).
+// The Windows reader is injectable, so the logic runs on every platform; `readWindows` answers "<pid> <creation time, epoch ms>" lines
+// for the pids that exist.
+import { execFile } from 'node:child_process';
+import { statSync } from 'node:fs';
+import { join } from 'node:path';
+import process from 'node:process';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
+const POWERSHELL = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+/** The pid and creation time (epoch ms) of each of these pids that exists, one "<pid> <ms>" line each. */
+export async function readWindows(pids) {
+  const filter = pids.map((pid) => `ProcessId=${Number(pid)}`).join(' OR ');
+  const script = `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }`;
+  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+  return stdout;
+}
+
+function existsPosix(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** pid -> creation time (epoch ms) of each of `pids` that exists now; off Windows 0, as only the pid is kept. */
+export async function createdAt(pids, { platform = process.platform, read = readWindows } = {}) {
+  const found = new Map();
+  if (pids.length === 0) return found;
+  if (platform !== 'win32') {
+    for (const pid of pids) if (existsPosix(pid)) found.set(pid, 0);
+    return found;
+  }
+  for (const line of (await read(pids)).split(/\r?\n/)) {
+    const match = /^(\d+) (\d+)$/.exec(line.trim());
+    if (match) found.set(Number(match[1]), Number(match[2]));
+  }
+  return found;
+}
+
+/** Records that these pids were the test's own processes at `atMs` (default now): the caller knows them alive at that moment. */
+export function knownAlive(pids, atMs = Date.now()) {
+  return new Map(pids.map((pid) => [pid, atMs]));
+}
+
+/** `knownAlive` at the moment a running process last wrote `file` (its ready file): it was alive then, whenever it ends. */
+export function knownAliveWhenWritten(pids, file) {
+  return knownAlive(pids, statSync(file).mtimeMs);
+}
+
+/** The pids of `known` whose process is still running: the one that was alive at the recorded moment, not a later process with its pid. */
+export async function stillOurs(known, options) {
+  const now = await createdAt([...known.keys()], options);
+  return [...known].filter(([pid, at]) => now.has(pid) && now.get(pid) <= at).map(([pid]) => pid);
+}

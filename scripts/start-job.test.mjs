@@ -15,6 +15,7 @@ import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
 
 const run = promisify(execFile);
 const BUILD = join(import.meta.dirname, 'build-win-helper.mjs');
@@ -68,6 +69,12 @@ async function waitUntil(check, what, ms = 15_000) {
   }
 }
 
+/** `taskkill /F` on those of `pids` that are still the test's own process: a pid a later process took is left alone (R1109). */
+async function endWhatIsOurs(known, pids) {
+  const ours = new Set(await stillOurs(known));
+  for (const pid of pids.filter((p) => ours.has(p))) await run(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true }).catch(() => undefined); // NOSONAR S9382: a cleanup, one process at a time
+}
+
 describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
   let dir;
   /** A folder with start.mjs, and helper/aim-helper.exe beside it when `withHelper`. */
@@ -111,18 +118,27 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     await waitUntil(() => existsSync(join(dir, `${name}-w.ready`)) && existsSync(join(dir, `${name}-web.ready`)), 'the worker and the web');
     const w = JSON.parse(await readFile(join(dir, `${name}-w.ready`), 'utf8'));
     const web = JSON.parse(await readFile(join(dir, `${name}-web.ready`), 'utf8'));
-    return { child, exited, stderr: () => stderr, worker: w.pid, grandchild: w.grandchild, web: web.pid };
+    // Each pid with the moment its process wrote its ready file (the grandchild's pid is in the worker's): a pid is gone unless the process
+    // holding it was created by then, as Windows gives a dead pid to the next process (R1109).
+    const known = new Map([
+      ...knownAliveWhenWritten([w.pid], join(dir, `${name}-w.ready`)),
+      ...knownAliveWhenWritten([w.grandchild], join(dir, `${name}-w.ready`)),
+      ...knownAliveWhenWritten([web.pid], join(dir, `${name}-web.ready`)),
+    ]);
+    return { child, exited, stderr: () => stderr, worker: w.pid, grandchild: w.grandchild, web: web.pid, known };
   }
 
   it('a supervisor killed with taskkill /F (no /T) leaves neither child nor the tool a child started, within 10 s', { timeout: 60_000 }, async () => {
     const folder = await layout('hard', true);
     const sup = await launch(folder, 'hard');
     assert.equal(isRunning(sup.grandchild), true, 'the tool is running');
+    // Alive by the creation-time reading too, so "none left" below is not an empty answer to a reading that cannot see them.
+    assert.deepEqual((await stillOurs(sup.known)).toSorted((a, b) => a - b), [sup.worker, sup.web, sup.grandchild].toSorted((a, b) => a - b));
 
     await run(TASKKILL, ['/F', '/PID', String(sup.child.pid)], { windowsHide: true });
     await sup.exited;
-    await waitUntil(() => ![sup.worker, sup.web, sup.grandchild].some(isRunning), 'the job to end the children', 10_000);
-    assert.deepEqual([sup.worker, sup.web, sup.grandchild].map(isRunning), [false, false, false]);
+    await waitUntil(async () => (await stillOurs(sup.known)).length === 0, 'the job to end the children', 10_000);
+    assert.deepEqual(await stillOurs(sup.known), []);
   });
 
   it('control: without the helper the same kill leaves the tool running (the job is what ends it)', { timeout: 60_000 }, async () => {
@@ -134,10 +150,9 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     await sup.exited;
     await sleep(500);
     try {
-      assert.equal(isRunning(sup.grandchild), true);
+      assert.deepEqual(await stillOurs(new Map([[sup.grandchild, sup.known.get(sup.grandchild)]])), [sup.grandchild]);
     } finally {
-      await run(TASKKILL, ['/F', '/PID', String(sup.grandchild)], { windowsHide: true }).catch(() => undefined);
-      await run(TASKKILL, ['/F', '/PID', String(sup.web)], { windowsHide: true }).catch(() => undefined);
+      await endWhatIsOurs(sup.known, [sup.grandchild, sup.web]);
     }
   });
 
@@ -152,9 +167,8 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     assert.deepEqual(result, { code: 0, signal: null }, sup.stderr());
     // A supervisor the job had killed would exit 0 as well (the system ends it with that code), so it has to have said it got that far.
     assert.ok(sup.stderr().includes('start: stopped, exit 0'), sup.stderr());
-    assert.equal(isRunning(sup.web), false);
-    assert.equal(isRunning(sup.worker), false);
+    assert.deepEqual(await stillOurs(new Map([[sup.web, sup.known.get(sup.web)], [sup.worker, sup.known.get(sup.worker)]])), []);
     // The tool the worker left behind goes with the job's last member leaving, or stays: it is the worker's own shutdown that ends tools.
-    await run(TASKKILL, ['/F', '/PID', String(sup.grandchild)], { windowsHide: true }).catch(() => undefined);
+    await endWhatIsOurs(sup.known, [sup.grandchild]);
   });
 });
