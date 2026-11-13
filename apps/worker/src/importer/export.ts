@@ -4,13 +4,14 @@ import path from 'node:path';
 import { exportResults, sidecarCopies } from '@aim/core/db';
 import type { ExportResultRow } from '@aim/core/db';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
-import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile, Source } from '@aim/core/plugins';
+import type { EarlierResult, ExportContext, Exporter, FileResult, MediaFile } from '@aim/core/plugins';
 import type { CardRules } from '@aim/core/rules';
 import type { ExporterInstance } from '@aim/core/settings';
 import { makeExportContext } from '../context.ts';
 import { invalidSettings, messageOf } from '../errors.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
-import { hasAfterImport } from '../sources/after-import.ts';
+import { dropSourceOf } from '../sources/after-import.ts';
+import type { SourceEntry } from '../sources/entries.ts';
 import { releaseCard } from './release.ts';
 import { identityOf } from './destination.ts';
 import {
@@ -348,8 +349,9 @@ function earlierResultsFor(st: JobState, instanceId?: string): (file: MediaFile)
  * repair has dropped a destination (`held`, D58) the policy told is `keep` whatever the rule says: the Folder exporter then copies and does not
  * link the original into place, which would take it out of the drop folder before any other destination had it.
  */
-export function exportSourceOf(source: Source | undefined, rules: CardRules | null, held = false): ExportContext['source'] {
-  if (source === undefined || !hasAfterImport(source)) return undefined;
+export function exportSourceOf(entry: Pick<SourceEntry, 'flow' | 'source'> | undefined, rules: CardRules | null, held = false): ExportContext['source'] {
+  const source = dropSourceOf(entry);
+  if (source === undefined) return undefined;
   return { kind: 'drop', after_import: held ? 'keep' : source.afterImportFor(rules) };
 }
 

@@ -33,6 +33,7 @@ import { ContentHashes, dedupeKey, loadImportedHashes, loadImportedIndex, loadIm
 import type { ScannedFile } from './scan.ts';
 import { loadShiftIndex, recordShifted } from './scan-shift.ts';
 import type { ShiftedFile } from './scan-shift.ts';
+import { ignoredAfterImport } from './sources/after-import.ts';
 import { UploadSession, placeBesideClip } from './sources/upload.ts';
 import { unpairAmbiguous } from './uploads/manifest.ts';
 import { runTransforms } from './transforms/stage.ts';
@@ -163,7 +164,12 @@ async function mountPhase(st: JobState): Promise<MountedCard> {
   const cameraFolders = capabilities?.cameraFolders === true;
   // A drop folder card tells its exporters the policy for its originals (R668): a Folder exporter renames them into place when they are moved or deleted anyway.
   // While a settings repair has dropped a destination the policy told is keep, and the step holds (D58).
-  const source = exportSourceOf(deps.devices.get(job.volumeId)?.entry.source, parseRules(volume.rules), deps.settings.droppedDestinations().length > 0);
+  const entry = deps.devices.get(job.volumeId)?.entry;
+  const rules = parseRules(volume.rules);
+  const source = exportSourceOf(entry, rules, deps.settings.droppedDestinations().length > 0);
+  // The after-import step is the drop folder's alone (D63): a stored move or delete on any other source is ignored, said once for the job.
+  const ignored = ignoredAfterImport(entry, rules);
+  if (ignored !== undefined) st.log('warn', `This card's stored after-import rule (${ignored}) is ignored: only a drop folder can move or delete its files after an import, so the files stay on the card`);
   const ruled = await manualRule(st, resolved, session, cameraFolders, capabilities?.camera === true);
   return { volume, resolved: await ruleForStore(ruled, session, cameraFolders), session, cameraFolders, instances, wantSha1, source, retry };
 }

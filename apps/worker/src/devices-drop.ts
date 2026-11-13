@@ -18,7 +18,7 @@ import { parseDropState } from './drop-state.ts';
 import type { LogLevel } from './bus.ts';
 import { messageOf } from './errors.ts';
 import { USER_CANCEL } from './jobs.ts';
-import { hasAfterImport, listsGroups, locatesFiles, reached } from './sources/after-import.ts';
+import { dropSourceOf, listsGroups, locatesFiles, reached } from './sources/after-import.ts';
 import type { AfterImportOutcome, AfterImportRow } from './sources/after-import.ts';
 import { isoAt } from './timing.ts';
 import { volumeRow } from './volume-rows.ts';
@@ -425,8 +425,9 @@ export class DropFolders {
    */
   private async afterImport(device: Device, end: DropJobEnd, jobRevision: string | undefined): Promise<AfterImportOutcome | undefined> {
     const { jobId, status } = end;
-    const source = device.entry.source;
-    if (jobId === undefined || (status !== 'success' && status !== 'partial') || !hasAfterImport(source)) return undefined;
+    // The place the step acts: only the built-in drop folder is asked (D63), whatever the card's stored rule says.
+    const source = dropSourceOf(device.entry);
+    if (jobId === undefined || (status !== 'success' && status !== 'partial') || source === undefined) return undefined;
     const rules = parseRules(volumeRow(this.host.db, device.info.id)?.rules);
     const policy = source.afterImportFor(rules);
     if (policy === 'keep') return undefined;

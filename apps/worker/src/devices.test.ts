@@ -2095,7 +2095,7 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     db.insert(jobFiles).values(rows.map(([relpath, status, reason]) => ({ job_id: jobId, relpath, size: 3, mtime: 1, status, reason }))).run();
   }
 
-  async function running(src: ReturnType<typeof source>, rules?: string): Promise<DeviceManager> {
+  async function running(src: Omit<ReturnType<typeof source>, 'kind'> & { kind: string }, rules?: string): Promise<DeviceManager> {
     db.insert(volumes).values({ id: ID, ...(rules === undefined ? {} : { rules }) }).run();
     const dm = make([src]);
     await dm.tick();
@@ -2110,6 +2110,16 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     await dm.jobFinished(ID, 'success');
     expect(src.calls).toEqual([]);
     expect(storedRevision()).toBe(A);
+  });
+
+  it('never asks a source that is not the built-in drop folder, whatever its hooks and the card’s stored rule say (D63)', async () => {
+    // A drop-in source with the drop folder's method names: its entry has no `flow: drop`, so the manager runs no drop machinery for it.
+    const dropIn = { ...source('move', () => outcome()), kind: 'weird' as const };
+    const dm = await running(dropIn, JSON.stringify({ after_import: 'delete' }));
+    await dm.jobFinished(ID, 'success');
+    expect(dropIn.calls).toEqual([]);
+    expect(dm.get(ID)).toMatchObject({ state: 'done' });
+    expect(jobLines(1)).toEqual([]);
   });
 
   it("hands the job's rows to the source under the instance's move, and stores the folder as the step left it", async () => {

@@ -8,6 +8,7 @@ import { messageOf } from '../errors.ts';
 import { withSuffix } from '../exporters/folder.ts';
 import { renameRetry } from '../fsutil.ts';
 import { RULES_BY_EXT, stemKey } from '../scan-pairing.ts';
+import type { SourceEntry } from './entries.ts';
 
 /** The done folder's name when an instance sets none: hidden, so it is never a card. */
 export const DEFAULT_DONE_DIR = '.aim-done';
@@ -124,6 +125,27 @@ export interface AfterImportHook {
 export function hasAfterImport(source: Source): source is Source & AfterImportHook {
   const hook = source as Partial<AfterImportHook>;
   return typeof hook.afterImport === 'function' && typeof hook.afterImportFor === 'function';
+}
+
+/**
+ * The source of `entry` when it is the built-in drop folder and carries the step: the ONE place the worker decides that a card has an
+ * after-import step at all (D63: AIM never writes to a card, and the drop folder is the one exception). The entry is the authority, not
+ * the source object: `flow: 'drop'` is kept only for the worker's own types (`sources/instances.ts` removes a drop-in's), so a drop-in
+ * source that copies the hook's method names, an upload, a block device and a card reader are none of them asked, whatever a stored rule says.
+ */
+export function dropSourceOf(entry: Pick<SourceEntry, 'flow' | 'source'> | undefined): (Source & AfterImportHook) | undefined {
+  return entry?.flow === 'drop' && hasAfterImport(entry.source) ? entry.source : undefined;
+}
+
+/**
+ * The after-import step a card's stored rule asks for and its source will not run: `move` or `delete` on a card whose source is not the
+ * drop folder (a rule written by hand, kept from an older document, or sent to the API). The step is refused and the files stay; the
+ * importer says so once in the job's log. Never an error, and the stored document is left as it is.
+ */
+export function ignoredAfterImport(entry: Pick<SourceEntry, 'flow' | 'source'> | undefined, rules: { after_import?: AfterImport } | null | undefined): Exclude<AfterImport, 'keep'> | undefined {
+  const policy = rules?.after_import;
+  if (policy === undefined || policy === 'keep' || dropSourceOf(entry) !== undefined) return undefined;
+  return policy;
 }
 
 /** Whether `source` can list a clip's sidecars in its folder (`AfterImportHook.groupSidecars`). */
