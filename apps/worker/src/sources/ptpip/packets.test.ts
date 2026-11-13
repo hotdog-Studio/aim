@@ -369,6 +369,32 @@ describe('the source of the PTP/IP client names no operation outside the allow-l
   });
 });
 
+describe('the PTP/IP client writes to the disk only through its store, at a path the core built (static guard)', () => {
+  const DIR = import.meta.dirname;
+  const code = (name: string): string =>
+    readFileSync(path.join(DIR, name), 'utf8')
+      .split('\n')
+      .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+      .join('\n');
+  const WRITES = /(?<![.\w])(?:mkdir|open|rm|rmdir|unlink|rename|renameRetry|utimes|writeFile|appendFile|createWriteStream|copyFile|truncate)\s*\(/;
+
+  it('has no file system import in the packets and the session', () => {
+    for (const name of ['packets.ts', 'session.ts', '../ptpip.ts']) expect(code(name), name).not.toMatch(/node:fs|from 'fs'/);
+  });
+
+  it('calls a write only inside fileStore, and hands it the path cameraLocalPath made', () => {
+    const transport = code('transport.ts');
+    const from = transport.indexOf('export const fileStore');
+    const to = transport.indexOf('export interface GuidStore');
+    expect(from).toBeGreaterThan(0);
+    expect(to).toBeGreaterThan(from);
+    expect(WRITES.test(transport.slice(0, from) + transport.slice(to))).toBe(false);
+    expect(WRITES.test(transport.slice(from, to))).toBe(true);
+    expect(transport.match(/\.begin\(cameraLocalPath\(workDir, file\)\)/g)).toHaveLength(1);
+    expect(transport.match(/\.begin\(/g)).toHaveLength(1);
+  });
+});
+
 describe('PTP dates, read as if UTC whatever the zone suffix', () => {
   const utc = (y: number, mo: number, d: number, h: number, mi: number, s: number): number => Date.UTC(y, mo - 1, d, h, mi, s);
 

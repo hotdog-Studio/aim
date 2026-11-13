@@ -361,7 +361,7 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
     }
     owner.connection = nextConnection++;
     commandByConnection.set(owner.connection, socket);
-    void write(socket, [packet(T.InitCmdAck, u32(owner.connection), Buffer.alloc(16, 0xab), Buffer.from('Fixture ', 'utf16le'), u32(0x10000))]);
+    void write(socket, [packet(T.InitCmdAck, u32(owner.connection), Buffer.alloc(16, 0xab), Buffer.from('Fixture\0', 'utf16le'), u32(0x10000))]);
   }
 
   function onPacket(socket: net.Socket, channel: 'command' | 'event', type: number, payload: Buffer, owner: { connection: number }): void {

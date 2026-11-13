@@ -9,6 +9,8 @@ import { DEFAULT_DONE_DIR, DONE_DIR_MESSAGE, READ_ONLY_MESSAGE, dropFolderWritab
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
 import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems } from './ptp.ts';
+import { ptpipType } from './ptpip.ts';
+import type { PtpIpContext } from './ptpip.ts';
 import { rcloneSourceType } from './rclone.ts';
 
 /** Where block cards are mounted (`<root>/<volume id>`). */
@@ -41,6 +43,8 @@ export interface BuiltinSourceContext {
    */
   ptpAvailable?: () => Promise<boolean>;
   drop?: DropContext;
+  /** What the "Network camera" type (`ptpip`, every platform) reads of the worker: where it keeps its initiator GUID; the rest is for tests. */
+  ptpip?: PtpIpContext;
   /**
    * The operating system the worker runs on (`main.ts` passes the real one). `block` and `ptp` are registered on `linux` only. Default
    * `linux`, as `prepareConfigDir`'s: a test or caller that names no platform gets the Linux types it always had.
@@ -161,7 +165,7 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
 
 /**
  * The source types AIM ships on `ctx.platform`: the card reader (`block`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
- * reader where `ctx.volumes` gives a type for the platform, and everywhere the drop folder and an rclone remote. `fake` and `upload` are
+ * reader where `ctx.volumes` gives a type for the platform, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
  * internal sources, not types. A stored instance whose type is not registered here reads "Unknown source type", as it does today.
  */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
@@ -170,6 +174,8 @@ export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[]
   if (platform === 'linux') types.push(blockType(ctx) as SourceType, ptpType(ctx) as SourceType);
   const volumes = ctx.volumes?.(platform);
   if (volumes !== undefined) types.push(volumes);
+  // The network camera speaks PTP/IP itself and needs no tool, so it is on every platform (seeded on none).
+  types.push(ptpipType({ ...ctx.ptpip, platform: ctx.ptpip?.platform ?? ctx.platform }) as SourceType);
   types.push(dropType(ctx) as SourceType, rcloneSourceType as SourceType);
   return types;
 }

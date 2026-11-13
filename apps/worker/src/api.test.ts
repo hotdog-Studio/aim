@@ -748,6 +748,7 @@ describe('GET /plugins', () => {
       ['apprise', true],
       ['block', true],
       ['ptp', true],
+      ['ptpip', true],
       ['drop', true],
       ['rclone', true],
     ]);
@@ -791,6 +792,7 @@ describe('GET /plugins', () => {
       'apprise',
       'block',
       'ptp',
+      'ptpip',
       'drop',
       'rclone',
     ]);

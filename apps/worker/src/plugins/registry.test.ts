@@ -414,12 +414,13 @@ describe('builtinRegistry', () => {
     ]);
   });
 
-  it('registers the card reader, the camera, the drop folder and an rclone remote as built-in sources with their capabilities', () => {
+  it('registers the card reader, the camera, the network camera, the drop folder and an rclone remote as built-in sources with their capabilities', () => {
     const reg = builtinRegistry();
     const sources = reg.describe().filter((d) => d.kind === 'source');
     expect(sources.map((d) => [d.typeId, d.builtin, d.capabilities])).toEqual([
       ['block', true, { mounts: true, camera: false, cameraFolders: true, removable: true }],
       ['ptp', true, { mounts: false, camera: true, cameraFolders: true, removable: true }],
+      ['ptpip', true, { mounts: false, camera: true, cameraFolders: true, removable: true }],
       ['drop', true, { mounts: false, camera: false, cameraFolders: false, removable: false }],
       ['rclone', true, { mounts: false, camera: false, cameraFolders: false, removable: false }],
     ]);

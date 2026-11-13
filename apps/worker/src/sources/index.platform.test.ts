@@ -18,17 +18,17 @@ const volumes: SourceType = {
 };
 
 describe('the built-in source types by platform (Task 192, design 6.1)', () => {
-  it('registers block and ptp on linux, with the drop folder and rclone', () => {
-    expect(ids({ platform: 'linux' })).toEqual(['block', 'ptp', 'drop', 'rclone']);
+  it('registers block and ptp on linux, with the network camera, the drop folder and rclone', () => {
+    expect(ids({ platform: 'linux' })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
   });
 
   it('registers block and ptp when the platform is not given (a test, an older caller)', () => {
-    expect(ids({})).toEqual(['block', 'ptp', 'drop', 'rclone']);
-    expect(builtinSourceTypes().map((t) => t.typeId)).toEqual(['block', 'ptp', 'drop', 'rclone']);
+    expect(ids({})).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(builtinSourceTypes().map((t) => t.typeId)).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
   });
 
-  it.each(['win32', 'darwin'] as const)('registers neither block nor ptp on %s', (platform) => {
-    expect(ids({ platform })).toEqual(['drop', 'rclone']);
+  it.each(['win32', 'darwin'] as const)('registers neither block nor ptp on %s, and the network camera on every platform', (platform) => {
+    expect(ids({ platform })).toEqual(['ptpip', 'drop', 'rclone']);
   });
 
   it.each(['linux', 'win32', 'darwin'] as const)('registers volumes on %s only where the seam gives a type', (platform) => {
@@ -44,8 +44,8 @@ describe('the built-in source types by platform (Task 192, design 6.1)', () => {
     expect(given.includes('volumes')).toBe(platform === 'win32');
   });
 
-  it('registers volumes beside the drop folder and rclone on win32, never beside block or ptp', () => {
-    expect(ids({ platform: 'win32', volumes: () => volumes })).toEqual(['volumes', 'drop', 'rclone']);
+  it('registers volumes beside the network camera, the drop folder and rclone on win32, never beside block or ptp', () => {
+    expect(ids({ platform: 'win32', volumes: () => volumes })).toEqual(['volumes', 'ptpip', 'drop', 'rclone']);
   });
 
   it('asks nothing of the seam that is not there: no volumes type until it is given', () => {
@@ -63,10 +63,10 @@ describe('the volumes type through the real wiring (Task 193)', () => {
     expect(registered).toBe(platform === 'win32');
   });
 
-  it('registers the real volumes type beside the drop folder and rclone on win32, and block and ptp on linux only', () => {
-    expect(ids({ platform: 'win32', volumes: wired })).toEqual(['volumes', 'drop', 'rclone']);
-    expect(ids({ platform: 'linux', volumes: wired })).toEqual(['block', 'ptp', 'drop', 'rclone']);
-    expect(ids({ platform: 'darwin', volumes: wired })).toEqual(['drop', 'rclone']);
+  it('registers the real volumes type beside the network camera, the drop folder and rclone on win32, and block and ptp on linux only', () => {
+    expect(ids({ platform: 'win32', volumes: wired })).toEqual(['volumes', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'linux', volumes: wired })).toEqual(['block', 'ptp', 'ptpip', 'drop', 'rclone']);
+    expect(ids({ platform: 'darwin', volumes: wired })).toEqual(['ptpip', 'drop', 'rclone']);
   });
 
   it('is shown as the Card reader, as block is on Linux: one name for the one job', () => {

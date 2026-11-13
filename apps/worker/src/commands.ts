@@ -25,6 +25,7 @@ import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
 import type { FieldError } from '@aim/core/util';
 import { rcloneInstalled } from './exporters/rclone.ts';
+import { keepCameraState } from './sources/ptpip-guids.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
 import { freeBytes } from './fsutil.ts';
@@ -418,7 +419,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     forgetHistory: (id) =>
       afterTick(() => {
         if (queue.isBusy(id)) throw new ConflictError('Import in progress');
-        if (volumeRow(db, id) === undefined) throw new NotFoundError(`Unknown card ${id}`);
+        const card = volumeRow(db, id);
+        if (card === undefined) throw new NotFoundError(`Unknown card ${id}`);
         // The per-instance rows go too, or the next import would still skip the files for those instances (GC7).
         // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304). The card's
         // newest job becomes the history floor, so the ignored files its jobs listed are listed again.
@@ -426,7 +428,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
           tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
           const newest = tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.volume_id, id)).orderBy(desc(jobs.id)).limit(1).get();
           tx.update(volumes)
-            .set({ source_state: null, ...(newest === undefined ? {} : { history_floor: newest.id }) })
+            .set({ source_state: keepCameraState(card.source_state), ...(newest === undefined ? {} : { history_floor: newest.id }) })
             .where(eq(volumes.id, id))
             .run();
           const files = indexedFiles(db, id);

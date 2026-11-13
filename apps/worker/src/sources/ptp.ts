@@ -5,6 +5,7 @@ import type { Runner } from '../sys.ts';
 import { CAMERA_CAPABILITIES, CameraSession, CameraSource, DEFAULT_REPROBE_S } from './camera/core.ts';
 import type { CameraSessionDeps } from './camera/core.ts';
 import { Gphoto2Transport } from './camera/gphoto2-transport.ts';
+import { portKeyOf } from './ptpip/transport.ts';
 
 /*
  * The camera source of a Linux install, wired: `CameraSource` (camera/core.ts) holds every rule, `Gphoto2Transport`
@@ -34,13 +35,13 @@ export function parseNetworkCameras(input: string | readonly string[]): string[]
 }
 
 /** `host[:port]` or `[ipv6]:port` into the host and the `:port` rest (empty without one). */
-function splitHostPort(entry: string): [string, string] {
+export function splitHostPort(entry: string): [string, string] {
   const cut = entry.startsWith('[') ? entry.indexOf(']') + 1 : entry.lastIndexOf(':');
   return cut <= 0 ? [entry, ''] : [entry.slice(0, cut), entry.slice(cut)];
 }
 
 /** A host name or IPv4 address, or a bracketed IPv6 address, with an optional port of 1–65535. */
-function isNetworkAddress(entry: string): boolean {
+export function isNetworkAddress(entry: string): boolean {
   const [host, rest] = splitHostPort(entry);
   if (!HOST_NAME.test(host) && !IPV6_HOST.test(host)) return false;
   if (rest === '') return true;
@@ -52,13 +53,11 @@ function isNetworkAddress(entry: string): boolean {
 const addressList = (value: unknown): unknown => (typeof value === 'string' ? [value] : value);
 
 /**
- * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
- * its one-per-line control (D41); text saved before that, separated by commas or line breaks, is read
- * as the list it was. `reprobe_s` is how long an idle network camera is left before it is asked again
- * (decision 7 of Task 129; it was a constant before).
+ * The settings field that holds camera addresses, as the Settings form draws it: a list of strings (one per line), text saved before the
+ * list field read as the list it was, every entry checked as `host` or `host:port`. The gphoto2 camera type and the PTP/IP one share it.
  */
-export const PtpConfigSchema = z.object({
-  network_cameras: z
+export const cameraAddressesField = (meta: { title: string; description: string }) =>
+  z
     .preprocess(
       addressList,
       z
@@ -78,10 +77,19 @@ export const PtpConfigSchema = z.object({
         })
         .default([]),
     )
-    .meta({
-      title: 'Network cameras',
-      description: 'Cameras reached over Wi-Fi or Ethernet (PTP/IP), by address: host or host:port, one per line. USB cameras need no entry.',
-    }),
+    .meta(meta);
+
+/**
+ * The camera source's config. `network_cameras` is a list of strings, which the Settings form draws as
+ * its one-per-line control (D41); text saved before that, separated by commas or line breaks, is read
+ * as the list it was. `reprobe_s` is how long an idle network camera is left before it is asked again
+ * (decision 7 of Task 129; it was a constant before).
+ */
+export const PtpConfigSchema = z.object({
+  network_cameras: cameraAddressesField({
+    title: 'Network cameras',
+    description: 'Cameras reached over Wi-Fi or Ethernet (PTP/IP), by address: host or host:port, one per line. USB cameras need no entry.',
+  }),
   reprobe_s: z
     .number()
     .int()
@@ -101,17 +109,44 @@ const addressesOf = (stored: unknown): string[] => {
   return Array.isArray(stored) ? parseNetworkCameras(stored.filter((a): a is string => typeof a === 'string')) : [];
 };
 
+/** The settings key that holds a camera type's addresses. */
+const ADDRESS_KEY = { ptp: 'network_cameras', ptpip: 'cameras' } as const;
+type CameraType = keyof typeof ADDRESS_KEY;
+
 /**
- * An address two camera instances both poll would be two devices fighting over one camera, so
- * the save is refused (the hook of Task 91). Disabled instances poll nothing and do not count.
+ * Whether two entries name one camera. Two gphoto2 (`ptp`) entries are the same camera when they are the same text in any case, as they
+ * always were; when a PTP/IP (`ptpip`) entry is one of them they are the same when they name the same host and port (the port left out is 15740).
+ */
+function sameCamera(a: string, aType: CameraType, b: string, bType: CameraType): boolean {
+  if (aType === 'ptp' && bType === 'ptp') return a.toLowerCase() === b.toLowerCase();
+  return portKeyOf(a) === portKeyOf(b);
+}
+
+/** The refusal of an address that two enabled camera instances would both poll, whatever their types (the hook of Tasks 91 and 202). */
+function addressProblems(addresses: string[], own: CameraType, settings: AppSettings): SourceConfigProblem[] {
+  const polled = settings.sources
+    .filter((instance) => (instance.type === 'ptp' || instance.type === 'ptpip') && instance.enabled)
+    .map((instance) => {
+      const type: CameraType = instance.type === 'ptpip' ? 'ptpip' : 'ptp';
+      return { type, addresses: addressesOf((instance.config as Record<string, unknown>)[ADDRESS_KEY[type]]) };
+    });
+  return addresses
+    .filter((address) => polled.filter((p) => p.addresses.some((other) => sameCamera(address, own, other, p.type))).length > 1)
+    .map((address) => ({ path: ADDRESS_KEY[own], message: `${address} is also configured on another camera instance` }));
+}
+
+/**
+ * An address two camera instances both poll would be two devices fighting over one camera, so the save is refused (the hook of Task 91). A
+ * network camera is reached through gphoto2 (`ptp`) or through the PTP/IP client (`ptpip`), and the same address on both is the same refusal
+ * (Task 202); the duplicate-id hold of the device manager is the second net. Disabled instances poll nothing and do not count.
  */
 export function networkCameraProblems(config: { network_cameras: string[] }, settings: AppSettings): SourceConfigProblem[] {
-  const polled = settings.sources
-    .filter((instance) => instance.type === 'ptp' && instance.enabled)
-    .map((instance) => new Set(addressesOf((instance.config as { network_cameras?: unknown }).network_cameras).map((a) => a.toLowerCase())));
-  return config.network_cameras
-    .filter((address) => polled.filter((addresses) => addresses.has(address.toLowerCase())).length > 1)
-    .map((address) => ({ path: 'network_cameras', message: `${address} is also configured on another camera instance` }));
+  return addressProblems(config.network_cameras, 'ptp', settings);
+}
+
+/** The same check for a `ptpip` instance's own list, `cameras`. */
+export function ptpipCameraProblems(config: { cameras: string[] }, settings: AppSettings): SourceConfigProblem[] {
+  return addressProblems(config.cameras, 'ptpip', settings);
 }
 
 /** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */

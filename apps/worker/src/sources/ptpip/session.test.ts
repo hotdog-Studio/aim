@@ -241,24 +241,34 @@ describe('a hostile or broken camera ends the session, never the process', () =>
   const answerWith = (op: number, make: (tx: number) => Buffer[]): void => {
     responder.options.script = (code, tx) => (code === op ? make(tx) : undefined);
   };
-  const dead = async (session: PtpIpSession, run: () => Promise<unknown>, error: new (...args: never[]) => Error = ProtocolError): Promise<void> => {
-    await expect(run()).rejects.toBeInstanceOf(error);
+  const dead = async (session: PtpIpSession, run: () => Promise<unknown>, error: new (...args: never[]) => Error = ProtocolError): Promise<Error> => {
+    const caught = await run().then(
+      () => new Error('the call did not fail'),
+      (e: unknown) => (e instanceof Error ? e : new Error(String(e))),
+    );
+    expect(caught).toBeInstanceOf(error);
     expect(session.alive).toBe(false);
     await vi.waitFor(() => expect(responder.open).toBe(0));
+    return caught;
   };
 
   beforeEach(() => start());
 
-  it('refuses a response for another transaction', async () => {
-    const session = await open();
+  it('refuses a response for another transaction, one that carries no data as well as one that should have', async () => {
+    let session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [response(CODE.OK, tx + 5)]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
+
+    // A transaction with no data phase: only the transaction id tells the answer is not for it.
+    session = await open();
+    answerWith(OP.CloseSession, (tx) => [response(CODE.OK, tx + 5)]);
+    expect(await dead(session, () => session.send(OP.CloseSession))).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses data for another transaction', async () => {
     const session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx + 1), u64(8)), response(CODE.OK, tx)]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses data before its start, data after its end, and two starts', async () => {
@@ -269,27 +279,27 @@ describe('a hostile or broken camera ends the session, never the process', () =>
     ]) {
       const session = await open();
       answerWith(OP.GetStorageIDs, make);
-      await dead(session, () => session.storageIds()); // NOSONAR S9382: each case needs its own session
+      expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError); // NOSONAR S9382: each case needs its own session
     }
   });
 
   it('refuses a response that comes before the end of its data', async () => {
     const session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx), u64(8)), packet(T.Data, u32(tx), Buffer.alloc(4)), response(CODE.OK, tx)]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses more data than it announced, at the packet that exceeds it', async () => {
     const session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx), u64(4)), packet(T.EndData, u32(tx), Buffer.alloc(8))]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses a data packet whose own length claims more than was announced, before reading its payload', async () => {
     const session = await open();
     // A header that claims 4 GiB - 1 of data after an announcement of 16 bytes: nothing is read, let alone allocated.
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx), u64(16)), Buffer.concat([u32(ALL_ONES_32), u32(T.Data), u32(tx)])]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses an unknown packet type, a length below the header and a length above the type’s cap', async () => {
@@ -303,35 +313,35 @@ describe('a hostile or broken camera ends the session, never the process', () =>
     ]) {
       const session = await open();
       answerWith(OP.GetStorageIDs, () => [bad]);
-      await dead(session, () => session.storageIds()); // NOSONAR S9382: each case needs its own session
+      expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError); // NOSONAR S9382: each case needs its own session
     }
   });
 
   it('refuses a dataset over its cap, announced or not', async () => {
     let session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx), u64(2n ** 40n))]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
 
     session = await open();
     // Not announced (all ones), then more data than the dataset may hold.
     answerWith(OP.GetStorageIDs, (tx) => [packet(T.StartData, u32(tx), u64(2n ** 64n - 1n)), packet(T.Data, u32(tx), Buffer.alloc(200))]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('refuses datasets that are malformed: a count above the cap, a count the bytes cannot hold, a dataset cut short, a response that carries no data', async () => {
     let session = await open();
-    const run = (op: number, data: Buffer, call: (s: PtpIpSession) => Promise<unknown>): Promise<void> => {
+    const run = (op: number, data: Buffer, call: (s: PtpIpSession) => Promise<unknown>): Promise<Error> => {
       answerWith(op, (tx) => [...dataPhase(tx, data), response(CODE.OK, tx)]);
       return dead(session, () => call(session));
     };
-    await run(OP.GetStorageIDs, Buffer.concat([u32(17), Buffer.alloc(68)]), (s) => s.storageIds());
+    expect(await run(OP.GetStorageIDs, Buffer.concat([u32(17), Buffer.alloc(68)]), (s) => s.storageIds())).toBeInstanceOf(ProtocolError);
     session = await open();
-    await run(OP.GetStorageIDs, Buffer.concat([u32(ALL_ONES_32), Buffer.alloc(8)]), (s) => s.storageIds());
+    expect(await run(OP.GetStorageIDs, Buffer.concat([u32(ALL_ONES_32), Buffer.alloc(8)]), (s) => s.storageIds())).toBeInstanceOf(ProtocolError);
     session = await open();
-    await run(OP.GetObjectInfo, Buffer.alloc(30), (s) => s.objectInfo(1));
+    expect(await run(OP.GetObjectInfo, Buffer.alloc(30), (s) => s.objectInfo(1))).toBeInstanceOf(ProtocolError);
     session = await open();
     answerWith(OP.GetStorageIDs, (tx) => [response(CODE.OK, tx)]);
-    await dead(session, () => session.storageIds());
+    expect(await dead(session, () => session.storageIds())).toBeInstanceOf(ProtocolError);
   });
 
   it('times out a camera that stops answering, on the injected clock, and says what it waited for', async () => {
@@ -363,7 +373,7 @@ describe('a hostile or broken camera ends the session, never the process', () =>
       queueMicrotask(() => responder.hangUp());
       return [Buffer.from([1, 2, 3])];
     });
-    await dead(session, () => session.storageIds(), ConnectionClosedError);
+    expect(await dead(session, () => session.storageIds(), ConnectionClosedError)).toBeInstanceOf(ConnectionClosedError);
   });
 
   it('answers a probe on the way and ignores an event, then carries on with the transaction', async () => {

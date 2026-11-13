@@ -196,7 +196,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 
 // Each case plugs a card in and imports it over HTTP: file copies and child processes, which a loaded box needs longer than vitest's 5 s for.
 describe('worker commands', { timeout: 20_000 }, () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme', 'guid'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -440,6 +440,23 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect(second.id).toBeGreaterThan(first.id);
       await send(worker, 'DELETE', '/volumes/fake-floor/history');
       expect(floorOf()).toBe(second.id);
+    });
+
+    it('keeps the network camera GUID in source_state when it forgets, and clears everything else there (Task 202)', async () => {
+      await plug(worker, 'guid');
+      const stateOf = () => worker.db.select({ state: volumes.source_state }).from(volumes).where(eq(volumes.id, 'fake-guid')).get()?.state;
+      const camera = { guid: 'ab'.repeat(16), port: 'ptpip:192.168.1.5:15740' };
+      worker.db
+        .update(volumes)
+        .set({ source_state: JSON.stringify({ imported_at: 'x', ptpip: camera }) })
+        .where(eq(volumes.id, 'fake-guid'))
+        .run();
+      expect((await send(worker, 'DELETE', '/volumes/fake-guid/history')).status).toBe(200);
+      expect(JSON.parse(stateOf() ?? 'null')).toEqual({ ptpip: camera });
+
+      worker.db.update(volumes).set({ source_state: JSON.stringify({ imported_at: 'x' }) }).where(eq(volumes.id, 'fake-guid')).run();
+      await send(worker, 'DELETE', '/volumes/fake-guid/history');
+      expect(stateOf()).toBeNull();
     });
 
     it('clears the per-instance rows too, so the next import runs every exporter again (GC7)', async () => {

@@ -58,6 +58,7 @@ import { entryOf } from './sources/entries.ts';
 import type { SourceEntry, SourceList } from './sources/entries.ts';
 import { MOUNT_ROOT, gphoto2Installed } from './sources/index.ts';
 import { SourceSet } from './sources/instances.ts';
+import { dbGuids } from './sources/ptpip-guids.ts';
 import { UploadSource } from './sources/upload.ts';
 import { ownRootsOf } from './sources/volume-own-roots.ts';
 import { volumesTypeFor } from './sources/volumes.ts';
@@ -449,6 +450,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       // AIM_PTP=1 forces cameras on; otherwise they are polled while gphoto2 is installed.
       ptpAvailable: env.AIM_PTP === '1' ? undefined : gphoto2Installed(),
       drop: { settings: () => settings.get(), storedState: storedDropStates(db, log), now: opts.dropNow },
+      // The network camera keeps the GUID it presents to a camera with the camera's card.
+      ptpip: { guids: dbGuids(db), platform: opts.platform },
     });
     const pluginsDir = path.join(opts.configDir, 'plugins');
     // The worker's own node_modules: /app/worker/node_modules beside dist/ in the image,
