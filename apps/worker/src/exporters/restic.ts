@@ -337,18 +337,56 @@ function problemsOf(config: ResticConfig): SourceConfigProblem[] {
 
 // ── Backup: restic's JSON lines ──────────────────────────────────────────────────────────────────────────────────────────────
 
+/**
+ * A `verbose_status` (and `current_files`) item of restic's as the path of the file on this machine. restic prints these as SNAPSHOT paths,
+ * which on Windows are not the paths it was given: the volume becomes a top folder and every separator a slash, so `C:\Users\me\a.jpg` is
+ * `/C/Users/me/a.jpg`, `\\host\share\a.jpg` is `/\\host\share/a.jpg` and `\\?\C:\a.jpg` is `/\\?\C:/a.jpg` (all measured with restic 0.19.1
+ * on Windows 11). An `error` item is the native path. Off Windows the item is the path as it was given and comes back as it is.
+ */
+export function resticItemPath(item: string, platform: Platform): string {
+  if (platform !== 'win32') return item;
+  const drive = /^\/([A-Za-z])(?:\/(.*))?$/s.exec(item);
+  if (drive !== null) return `${drive[1]}:\\${(drive[2] ?? '').replaceAll('/', '\\')}`;
+  return item.startsWith(String.raw`/\\`) ? item.slice(1).replaceAll('/', '\\') : item;
+}
+
+/** The two prefixes of a Windows path that name the same file as without them: `\\?\UNC\host\share` is `\\host\share`, `\\?\C:\a` is `C:\a`. */
+const EXTENDED_UNC = /^\\\\\?\\UNC\\/;
+const EXTENDED = /^\\\\\?\\/;
+
+/**
+ * The key two spellings of one file share, to compare a path restic printed with a path AIM sent: absolute and normalized (`path.resolve`,
+ * as it always was). On Windows also without the `\\?\` prefix and case-folded, since one file there is one file whatever case a drive
+ * letter or a folder is written in.
+ */
+export function resticFileKey(file: string, platform: Platform): string {
+  if (platform !== 'win32') return path.resolve(file);
+  return path.win32.resolve(file).replace(EXTENDED_UNC, '\\\\').replace(EXTENDED, '').toLowerCase();
+}
+
 /** What restic said about the job, line by line: the file verdicts, the errors, the progress and the snapshot. */
 export class BackupLog {
-  /** By the item path restic printed (made absolute and normalized, like our own paths): `new`, `modified` and `changed` are `done`, `unchanged` is `skipped`. */
+  /** By the item path restic printed (as `resticFileKey` spells it): `new`, `modified` and `changed` are `done`, `unchanged` is `skipped`. */
   readonly actions = new Map<string, 'done' | 'skipped'>();
   readonly errors = new Map<string, string>();
   /** Errors that name no file. */
   readonly general: string[] = [];
   snapshot: string | undefined;
   private readonly onStatus: (bytesDone: number, current: string | undefined) => void;
+  private readonly platform: Platform;
 
-  constructor(onStatus: (bytesDone: number, current: string | undefined) => void) {
+  constructor(onStatus: (bytesDone: number, current: string | undefined) => void, platform: Platform = currentPlatform()) {
     this.onStatus = onStatus;
+    this.platform = platform;
+  }
+
+  /** The key of `file`, a path AIM sent, in the spelling `actions` and `errors` use. */
+  keyOf(file: string): string {
+    return resticFileKey(file, this.platform);
+  }
+
+  private keyOfItem(item: string): string {
+    return resticFileKey(resticItemPath(item, this.platform), this.platform);
   }
 
   /** One line of restic's stdout or stderr; anything that is no JSON object with a `message_type` is not one of its messages. */
@@ -383,21 +421,21 @@ export class BackupLog {
   private verbose(message: Record<string, unknown>): void {
     if (typeof message.item !== 'string') return;
     const action = message.action;
-    if (action === 'new' || action === 'modified' || action === 'changed') this.actions.set(path.resolve(message.item), 'done');
-    else if (action === 'unchanged') this.actions.set(path.resolve(message.item), 'skipped');
+    if (action === 'new' || action === 'modified' || action === 'changed') this.actions.set(this.keyOfItem(message.item), 'done');
+    else if (action === 'unchanged') this.actions.set(this.keyOfItem(message.item), 'skipped');
   }
 
   private error(message: Record<string, unknown>): void {
     const detail = message.error;
     const text = typeof detail === 'object' && detail !== null && typeof (detail as { message?: unknown }).message === 'string' ? (detail as { message: string }).message : 'unknown error';
-    if (typeof message.item === 'string') this.errors.set(path.resolve(message.item), text);
+    if (typeof message.item === 'string') this.errors.set(this.keyOfItem(message.item), text);
     else this.general.push(text);
   }
 
   private status(message: Record<string, unknown>): void {
     if (typeof message.bytes_done !== 'number') return;
     const current = Array.isArray(message.current_files) && typeof message.current_files[0] === 'string' ? message.current_files[0] : undefined;
-    this.onStatus(message.bytes_done, current);
+    this.onStatus(message.bytes_done, current === undefined ? undefined : resticItemPath(current, this.platform));
   }
 }
 
@@ -413,18 +451,20 @@ class Progress {
   private readonly total: number;
   private readonly ctx: Pick<ExportContext, 'progress'>;
   private readonly names: ReadonlyMap<string, string>;
+  private readonly platform: Platform;
 
-  constructor(files: readonly MediaFile[], ctx: Pick<ExportContext, 'progress'>) {
+  constructor(files: readonly MediaFile[], ctx: Pick<ExportContext, 'progress'>, platform: Platform = currentPlatform()) {
     this.total = files.reduce((sum, file) => sum + file.size, 0);
     this.ctx = ctx;
-    this.names = new Map(files.map((file) => [path.resolve(file.path), file.relpath]));
+    this.platform = platform;
+    this.names = new Map(files.map((file) => [resticFileKey(file.path, platform), file.relpath]));
   }
 
   advance(to: number, current?: string): void {
     const delta = Math.min(to, this.total) - this.sent;
     if (delta <= 0) return;
     this.sent += delta;
-    this.ctx.progress(delta, current === undefined ? undefined : this.names.get(path.resolve(current)));
+    this.ctx.progress(delta, current === undefined ? undefined : this.names.get(resticFileKey(current, this.platform)));
   }
 }
 
@@ -476,7 +516,7 @@ function snapshotProblem(log: BackupLog, ending: Ending, config: ResticConfig): 
 
 /** One file's result from what restic said. */
 function resultOf(file: MediaFile, log: BackupLog, snapshot: string): FileResult {
-  const key = path.resolve(file.path);
+  const key = log.keyOf(file.path);
   const error = log.errors.get(key);
   if (error !== undefined) return { file, status: 'failed', error: `${READ_ERROR_PREFIX}${error}` };
   const action = log.actions.get(key);

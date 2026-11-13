@@ -12,6 +12,7 @@ import { resolveTool, setToolResolver } from '../tools.ts';
 import type { RunOptions, RunResult, StreamOptions, StreamResult } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import {
+  BackupLog,
   NOT_INSTALLED,
   ResticConfigSchema,
   RCLONE_REMOTE_REFUSED,
@@ -24,6 +25,8 @@ import {
   rcloneProgramOption,
   resticEnv,
   resticExporter,
+  resticFileKey,
+  resticItemPath,
   scrub,
   setCommandExists,
   tagsOf,
@@ -890,5 +893,79 @@ describe('restic validate() and test()', () => {
 
   it('has nothing to check for a remote repository at save time', async () => {
     expect(await resticExporter.validate!(configOf({ repository: 's3:s3.amazonaws.com/b' }), AppSettingsSchema.parse({}))).toEqual([]);
+  });
+});
+
+// Task 198: restic's own words on Windows. Measured against restic 0.19.1 on Windows 11 (restic.lane.test.ts proves the same against the real
+// program): a `verbose_status` item is a SNAPSHOT path ("/C/Users/me/a.jpg" for C:\Users\me\a.jpg), an `error` item is the native path. The
+// first reading took every file for one restic "did not report" and failed the whole job.
+describe('restic item paths: the snapshot path of a verdict is the file AIM sent, on either platform', () => {
+  const ITEMS: Array<[string, string, string]> = [
+    // [what it is, the path AIM sent, the item restic prints for it]
+    ['a drive path', String.raw`C:\Users\me\a.jpg`, '/C/Users/me/a.jpg'],
+    ['a drive path with a space, a dot and non-ASCII letters', String.raw`D:\My Trip\v1.2\Ünï cödé.JPG`, '/D/My Trip/v1.2/Ünï cödé.JPG'],
+    ['a short (8.3) name', String.raw`C:\Users\USER~1\AppData\Local\Temp\a.jpg`, '/C/Users/USER~1/AppData/Local/Temp/a.jpg'],
+    ['a drive written in lower case', String.raw`c:\x\a.jpg`, '/c/x/a.jpg'],
+    ['a network share', String.raw`\\nas\photos\2026\a.jpg`, String.raw`/\\nas\photos/2026/a.jpg`],
+    ['an extended-length path', String.raw`\\?\C:\x\a.jpg`, String.raw`/\\?\C:/x/a.jpg`],
+  ];
+
+  it.each(ITEMS)("win32: %s is read back from restic's item", (_what, sent, item) => {
+    expect(resticItemPath(item, 'win32')).toBe(sent);
+    expect(resticFileKey(resticItemPath(item, 'win32'), 'win32')).toBe(resticFileKey(sent, 'win32'));
+  });
+
+  it('win32: the same file in other spellings has one key (case, slashes, an extended prefix) and another file has another', () => {
+    const key = resticFileKey(String.raw`C:\Users\Me\a.jpg`, 'win32');
+    for (const same of [String.raw`c:\users\me\A.JPG`, 'C:/Users/Me/a.jpg', String.raw`\\?\C:\Users\Me\a.jpg`, String.raw`C:\Users\Me\x\..\a.jpg`]) expect(resticFileKey(same, 'win32')).toBe(key);
+    expect(resticFileKey(String.raw`C:\Users\Me\b.jpg`, 'win32')).not.toBe(key);
+    expect(resticFileKey(String.raw`D:\Users\Me\a.jpg`, 'win32')).not.toBe(key);
+    expect(resticFileKey(String.raw`\\?\UNC\nas\photos\a.jpg`, 'win32')).toBe(resticFileKey(String.raw`\\nas\photos\a.jpg`, 'win32'));
+  });
+
+  it('win32: a native item (what an error carries) and a root item are left alone', () => {
+    expect(resticItemPath(String.raw`C:\Users\me\a.jpg`, 'win32')).toBe(String.raw`C:\Users\me\a.jpg`);
+    expect(resticItemPath('/C/', 'win32')).toBe('C:\\');
+    expect(resticItemPath('/C', 'win32')).toBe('C:\\');
+    expect(resticItemPath('', 'win32')).toBe('');
+  });
+
+  it.each(['linux', 'darwin'] as const)('%s: an item is the path as it was given, and a key is path.resolve of it, as before', (platform) => {
+    for (const item of ['/home/me/a.jpg', '/C/Users/me/a.jpg', '/mnt/card/DCIM/a b.jpg']) {
+      expect(resticItemPath(item, platform)).toBe(item);
+      expect(resticFileKey(item, platform)).toBe(path.resolve(item));
+    }
+    expect(resticFileKey('/a/b/../c.jpg', platform)).toBe(path.resolve('/a/c.jpg'));
+  });
+
+  const logOf = (sent: string[], platform: 'win32' | 'linux', item: (file: string) => string): BackupLog => {
+    const log = new BackupLog(() => undefined, platform);
+    for (const file of sent) log.feed(JSON.stringify({ message_type: 'verbose_status', action: 'new', item: item(file) }));
+    return log;
+  };
+  const snapshotPath = (file: string): string => `/${file.replace(':', '').replaceAll('\\', '/')}`;
+
+  it('win32: a new file restic printed as a snapshot path is found by the path AIM sent, a folder item is no file, an error item is native', () => {
+    const sent = [String.raw`C:\Users\me\a.jpg`, String.raw`C:\Users\me\b c.jpg`];
+    const log = logOf(sent, 'win32', snapshotPath);
+    log.feed(JSON.stringify({ message_type: 'verbose_status', action: 'new', item: '/C/Users/me/' }));
+    log.feed(JSON.stringify({ message_type: 'error', error: { message: 'locked' }, during: 'archival', item: String.raw`C:\Users\me\c.jpg` }));
+    expect(sent.map((file) => log.actions.get(log.keyOf(file)))).toEqual(['done', 'done']);
+    expect(log.errors.get(log.keyOf(String.raw`C:\Users\me\c.jpg`))).toBe('locked');
+    expect(log.actions.get(log.keyOf(String.raw`C:\Users\me\c.jpg`))).toBeUndefined();
+  });
+
+  it('win32: the file being read (current_files) is reported by its own path', () => {
+    const seen: Array<string | undefined> = [];
+    const log = new BackupLog((_bytes, current) => seen.push(current), 'win32');
+    log.feed(JSON.stringify({ message_type: 'status', bytes_done: 5, current_files: ['/C/Users/me/a.jpg'] }));
+    log.feed(JSON.stringify({ message_type: 'status', bytes_done: 6 }));
+    expect(seen).toEqual([String.raw`C:\Users\me\a.jpg`, undefined]);
+  });
+
+  it('linux: the item is the path, as before', () => {
+    const log = logOf(['/mnt/card/a.jpg'], 'linux', (file) => file);
+    expect(log.actions.get(log.keyOf('/mnt/card/a.jpg'))).toBe('done');
+    expect(log.actions.size).toBe(1);
   });
 });

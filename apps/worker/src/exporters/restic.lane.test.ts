@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,6 @@ import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { commandExists } from '../sys.ts';
 import { forgetTools, resolveTool } from '../tools.ts';
 import { ResticConfigSchema, resticEnv, resticExporter } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
@@ -22,11 +21,13 @@ import type { ResticConfig } from './restic.ts';
  * `verbose_status` and `summary` lines of the pinned version, the exit codes of `cat config`, and that a second job
  * of the same card finds the first one's snapshot as its parent (`--host`, `--group-by host`, `--ignore-inode`).
  *
- * The suite runs restic from the fixed path the image and preflight:linux install it at (Sonar S4036 flags a bare command name);
- * a box that keeps restic elsewhere skips it, like a box without restic.
+ * The suite runs restic from the absolute path the product's own lookup gives (`resolveTool`: the tools folder, what ships with AIM or
+ * `corepack pnpm tools:fetch` put in the checkout, then PATH; `/usr/local/bin/restic` in the lane image, `restic.exe` in the fetched folder
+ * on Windows), never a bare name (Sonar S4036); a box without restic skips it, and the lane's gates fail on such a box before any suite starts.
  */
-const RESTIC_BIN = '/usr/local/bin/restic';
-const HAS_RESTIC = await commandExists(RESTIC_BIN);
+const RESTIC_FOUND = await resolveTool('restic');
+const HAS_RESTIC = RESTIC_FOUND?.runnable === true && RESTIC_FOUND.entry !== true;
+const RESTIC_BIN = HAS_RESTIC ? RESTIC_FOUND.path : '';
 const HAS_RCLONE = (await resolveTool('rclone')) !== undefined;
 
 const execFileAsync = promisify(execFile);
@@ -78,6 +79,24 @@ interface Snapshot {
   tags: string[];
   paths: string[];
 }
+/**
+ * `to` as another name for the program `from`, without copying it where it can be avoided: a symbolic link; on Windows without the symlink
+ * privilege (EPERM) a hard link, which NTFS makes for any user on one volume; failing both, a copy (another volume).
+ */
+async function linkProgram(from: string, to: string): Promise<void> {
+  try {
+    await symlink(from, to);
+    return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+  }
+  try {
+    await link(from, to);
+  } catch {
+    await copyFile(from, to);
+  }
+}
+
 const snapshotsOf = async (config: ResticConfig): Promise<Snapshot[]> => JSON.parse(await restic(config, ['snapshots', '--json'])) as Snapshot[];
 const statusesOf = (results: FileResult[]): string[] => results.map((r) => r.status);
 
@@ -193,11 +212,12 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
   it.skipIf(!HAS_RCLONE)('backs up to an rclone: repository through the rclone in a tools folder whose path has a space', async () => {
     const real = (await resolveTool('rclone'))!.path;
     const tools = await mkdtemp(path.join(dir, 'my tools-'));
-    const copy = path.join(tools, 'rclone');
+    // The extension is the program's own (`.exe` on Windows, where the lookup tries PATHEXT and a bare `rclone` is no program).
+    const copy = path.join(tools, `rclone${path.extname(real)}`);
     // A link, not a copy of a 60 MB binary: the lane's disk is shared and busy, and the path restic is given is the link's, spaces and all.
-    await symlink(real, copy);
+    await linkProgram(real, copy);
     const onlyRestic = await mkdtemp(path.join(dir, 'path-'));
-    await symlink(RESTIC_BIN, path.join(onlyRestic, 'restic'));
+    await linkProgram(RESTIC_BIN, path.join(onlyRestic, path.basename(RESTIC_BIN)));
     await mkdir(path.join(configDir, 'rclone'), { recursive: true });
     await writeFile(path.join(configDir, 'rclone', 'rclone.conf'), '[loc]\ntype = local\n');
     const saved = { PATH: process.env.PATH, AIM_TOOLS_DIR: process.env.AIM_TOOLS_DIR };
