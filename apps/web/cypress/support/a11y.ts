@@ -128,8 +128,8 @@ function awaitTitle(): void {
 Cypress.Commands.overwrite('checkA11y', (axeCheck, context, options) => {
   const rules = Object.fromEntries((options?.disabledRules ?? []).map((id) => [id, { enabled: false }]));
   let found: Result[] = [];
-  awaitTitle();
   injectOnce();
+  awaitTitle(); // last before axe, so nothing sits between the title wait and the run
   // cypress-axe runs axe and logs each violation; its own failure would say only how many.
   axeCheck(
     context,

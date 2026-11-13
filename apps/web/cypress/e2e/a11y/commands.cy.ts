@@ -81,34 +81,47 @@ describe('the accessibility commands', () => {
     cy.get(`#${PROBE}`).should('not.have.attr', 'alt');
   });
 
-  it('checkA11y waits for a title that comes back a moment after a client-side navigation took it away', () => {
+  /**
+   * Takes the page's own <title> elements out of the document and drops every one that comes back (this page puts its title
+   * back by itself within a moment), until the returned function releases them: the page then has no title for exactly as long
+   * as the test says, whatever the host's speed.
+   */
+  function holdTitlesOff(win: Window): () => void {
+    const saved = [...win.document.head.querySelectorAll('title')];
+    const dropTitles = (): void => {
+      for (const title of win.document.head.querySelectorAll('title')) title.remove();
+    };
+    const observer = new win.MutationObserver(dropTitles);
+    observer.observe(win.document, { childList: true, subtree: true });
+    dropTitles();
+    return () => {
+      observer.disconnect();
+      for (const title of saved) win.document.head.append(title);
+    };
+  }
+
+  it('checkA11y waits for a title that comes back a moment after it was missing', () => {
     visitSetup();
     cy.title().should('not.equal', '');
-    // What Next's keyed head does for a moment on a navigation within a page: no <title> in the document, then the page's own again.
+    // The moment the e2e lane's check hit once: content showing, no <title>, then the page's own again. The one timer is the only
+    // thing that brings it back, so the check has to run inside the gap however slowly Cypress gets here.
     cy.window({ log: false }).then((win) => {
-      const titles = [...win.document.querySelectorAll('title')];
-      for (const title of titles) title.remove();
-      win.setTimeout(() => {
-        for (const title of titles) win.document.head.append(title);
-      }, 1000);
+      const release = holdTitlesOff(win);
+      win.setTimeout(release, 1000);
     });
     cy.document({ log: false }).its('title').should('equal', '');
     cy.checkA11y();
     cy.title().should('not.equal', '');
   });
 
-  it('checkA11y still fails a page that never gets a title, saying so', { defaultCommandTimeout: 1000 }, () => {
+  it('checkA11y still fails a page that never gets a title, saying so', () => {
     visitSetup();
-    // Left alone, this page puts its title back within a moment (seen by the check below passing it), so each one that comes is taken out again.
     cy.window({ log: false }).then((win) => {
-      const dropTitles = (): void => {
-        for (const title of win.document.querySelectorAll('title')) title.remove();
-      };
-      new win.MutationObserver(dropTitles).observe(win.document, { childList: true, subtree: true });
-      dropTitles();
+      holdTitlesOff(win);
     });
     cy.document({ log: false }).its('title').should('equal', '');
-    expectFailure(['Timed out retrying after 1000ms: the page has a <title> (WCAG 2.4.2, axe document-title)']);
+    // The wait is the command timeout (10 s): this case takes that long to fail.
+    expectFailure(['the page has a <title> (WCAG 2.4.2, axe document-title)']);
     cy.checkA11y();
     failIfReached();
   });
