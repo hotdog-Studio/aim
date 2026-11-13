@@ -47,7 +47,7 @@ export class ScriptedWpd implements WpdHelper {
   request<T>(cmd: string, args: object = {}, opts: RequestOptions = {}): Promise<T> {
     const given = args as Record<string, unknown>;
     this.sent.push({ cmd, args: given });
-    if (!this.up) return Promise.reject(new HelperError('HELPER_UNAVAILABLE', 'The Windows helper is not running'));
+    if (!this.up) return Promise.reject(new HelperError('HELPER_UNAVAILABLE', 'the device helper is not running'));
     switch (cmd) {
       case 'wpd.list':
         return this.list() as Promise<T>;

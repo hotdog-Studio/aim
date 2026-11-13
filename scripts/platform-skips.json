@@ -189,6 +189,18 @@
       "cases": 1
     },
     {
+      "file": "apps/worker/src/sources/wpd.journey.test.ts",
+      "title": "a work folder spelled in 8.3 form (Windows only, as %TEMP% is on a PC whose user name is long): the same",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/wpd.windows.test.ts",
+      "title": "the USB camera source over the real aim-helper.exe (Windows only)",
+      "group": "windows-real-helper",
+      "cases": 2
+    },
+    {
       "file": "apps/worker/src/sys.test.ts",
       "title": "on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04) (Windows only: PATHEXT, the twin of the exec-bit case)",
       "group": "windows-real-os",

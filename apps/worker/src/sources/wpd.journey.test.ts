@@ -407,7 +407,7 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
       expect(results[1]).toBe(path.join(work, 'DCIM', '100CANON', 'IMG_0002.JPG'));
     });
 
-    it.skipIf(process.platform !== 'win32')('a work folder spelled in 8.3 form (as %TEMP% is on a PC whose user name is long): the same', async () => {
+    it.skipIf(process.platform !== 'win32')('a work folder spelled in 8.3 form (Windows only, as %TEMP% is on a PC whose user name is long): the same', async () => {
       const long = path.join(dir, 'a work folder with a long name');
       await mkdir(long);
       const short = await shortNameOf(long);
