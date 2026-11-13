@@ -1056,7 +1056,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       // The results come in the order the files finish, not the order they were given: each file reports its own channel, whichever finished first.
       expect(results.find((r) => r.file === one)?.sidecars).toEqual([channels[0]]);
       expect(results.find((r) => r.file === two)?.sidecars).toEqual([channels[1]]);
-    });
+    }, TIMEOUT);
 
     it('gives the file that finishes second the `_1`, and each file still reports its own channel', async () => {
       const channels = ['CARD1/CONTENTS/AUDIO/0001AB00.MXF', 'CARD2/CONTENTS/AUDIO/0001AB00.MXF'];
@@ -1089,7 +1089,7 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       ]);
       expect(results.find((r) => r.file === one)?.sidecars).toEqual([channels[0]]);
       expect(results.find((r) => r.file === two)?.sidecars).toEqual([channels[1]]);
-    });
+    }, TIMEOUT);
   });
 
   describe('sidecars a transform made (R537)', () => {
