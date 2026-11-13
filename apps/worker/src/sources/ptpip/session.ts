@@ -74,6 +74,12 @@ export const RATE_WINDOW_MS = 60_000;
 const MIN_PEER_MS_TO_JUDGE = 10_000;
 /** A write that the peer does not take (it stopped reading) ends the session after this. */
 export const WRITE_TIMEOUT_MS = 10_000;
+/**
+ * A maker's hook (beforeOpen, afterInit, beforeList) must be over in this, in all, however many requests it sends and whatever else it waits for:
+ * each request is bounded by its own clocks, but a loop of them, or a wait that is not a request at all, is not. Past it the session ends with a
+ * timeout. It is its own number (a hook is a handful of requests; the longest single request is 60 s), and it is the injected clock's.
+ */
+export const HOOK_TIMEOUT_MS = 90_000;
 /** After a Cancel packet the camera gets this long to end the transaction before the connection is closed on it. */
 export const CANCEL_GRACE_MS = 2000;
 /** CloseSession and the closing of the connections. */
@@ -333,11 +339,15 @@ export interface SessionOptions {
 export type DeviceInfoDataset = DeviceInfo;
 
 /**
- * What a maker's network connection needs beyond standard PTP/IP (Task 203 writes the modules; none exists yet). `matches` is PURE (no I/O: it is
- * asked of each module in turn). `extraOperations` are read-only operation codes that join the allow-list for this module's session only; none may
- * be on the deny-list. The hooks run in this order, each with the session (whose `send` takes the nine operations and these codes):
- * `beforeOpen` after DeviceInfo and before OpenSession (outside a session, transaction 0); `afterInit` once OpenSession has succeeded;
- * `beforeList`, which the transport calls after the open and before its first listing request. A rejection ends the open and closes both connections.
+ * What a maker's network connection needs beyond standard PTP/IP. Task 203's findings built no module (Sony and Nikon's current bodies are not
+ * reachable without the maker's own program, Canon needs nothing beyond the standard client), so the registry is empty today; a module is added
+ * with its row in `makers/guard.test.ts`. `matches` is PURE and TOTAL (no I/O, never throws: it is asked of each module in turn and the first
+ * match wins). `extraOperations` are read-only operation codes that join the allow-list for this module's session only; none may be on the
+ * deny-list. The hooks run in this order, each with the session (whose `send` takes the nine operations and these codes): `beforeOpen` after
+ * DeviceInfo and before OpenSession (outside a session, transaction 0); `afterInit` once OpenSession has succeeded; `beforeList`, which the
+ * transport calls after the open and before its first listing request (a fetch session gets none). Each hook is bounded as a whole by
+ * `HOOK_TIMEOUT_MS` and ends with the session, does its I/O only through `session.send`, is idempotent and cheap (it runs on every session and
+ * reconnect), and never sends data to the camera: the session has no data-out path. A rejection ends the open and closes both connections.
  */
 export interface MakerSteps {
   name: string;
@@ -347,6 +357,9 @@ export interface MakerSteps {
   afterInit?(session: PtpIpSession): Promise<void>;
   beforeList?(session: PtpIpSession): Promise<void>;
 }
+
+/** The three hooks of a maker module. */
+type HookName = 'beforeOpen' | 'afterInit' | 'beforeList';
 
 /** What a transaction may carry back. */
 type Mode =
@@ -528,9 +541,9 @@ export class PtpIpSession {
       const info = await session.getDeviceInfo();
       session.info = info;
       session.pick(info);
-      await session.picked?.beforeOpen?.(session, info);
+      await session.hook('beforeOpen', [session, info]);
       await session.openSession();
-      await session.picked?.afterInit?.(session);
+      await session.hook('afterInit', [session]);
       return session;
     } catch (e) {
       session.die(asError(e));
@@ -553,6 +566,28 @@ export class PtpIpSession {
     if (maker === undefined) return;
     this.extra = extraOperationsOf(maker.extraOperations);
     this.picked = maker;
+  }
+
+  /**
+   * One of the picked module's hooks, if it has it. The whole hook is bounded by `HOOK_TIMEOUT_MS` on the injected clock and raced against the
+   * session's end (a cancel, a deadline), so a hook that waits for anything but `send` cannot hang the open or a listing; a hook that throws
+   * before it returns a promise is a failed hook like any other. Either ends the session.
+   */
+  private async hook(what: HookName, args: readonly unknown[]): Promise<void> {
+    const maker = this.picked;
+    const step = maker?.[what] as ((...given: unknown[]) => Promise<void>) | undefined;
+    // A module without this hook arms nothing: no timer, no wait.
+    if (maker === undefined || typeof step !== 'function') return;
+    try {
+      await this.within(HOOK_TIMEOUT_MS, `the maker's ${what} steps`, Promise.resolve().then(() => step.apply(maker, [...args])));
+    } catch (e) {
+      throw this.die(asError(e));
+    }
+  }
+
+  /** The picked module's `beforeList` (listing-only preparation), run by the transport after the open and before its first listing request. */
+  beforeList(): Promise<void> {
+    return this.hook('beforeList', [this]);
   }
 
   /** What the camera said of itself when the session opened. */

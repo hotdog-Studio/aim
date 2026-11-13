@@ -328,7 +328,7 @@ export class PtpIpTransport implements CameraTransport {
     let session: PtpIpSession | undefined;
     try {
       session = await this.openSession(port, deadline.signal);
-      await session.maker?.beforeList?.(session);
+      await session.beforeList();
       return await this.listing(session);
     } catch (e) {
       throw failureOf(e, false);

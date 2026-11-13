@@ -8,7 +8,7 @@ import { startResponder } from '../../../test/fixtures/ptpip-responder.ts';
 import type { Obj, Responder, ResponderOptions } from '../../../test/fixtures/ptpip-responder.ts';
 import type { CameraFile, CameraListing, CameraPort } from '../camera/transport.ts';
 import { OP } from './packets.ts';
-import { CANCEL_GRACE_MS } from './session.ts';
+import { CANCEL_GRACE_MS, HOOK_TIMEOUT_MS } from './session.ts';
 import type { MakerSteps } from './session.ts';
 import { PtpIpTransport, memoryGuids } from './transport.ts';
 import type { LocalStore } from './transport.ts';
@@ -164,6 +164,26 @@ describe('a maker’s beforeList and afterInit hooks (hook points only; no maker
     // The listing session: DeviceInfo, OpenSession, afterInit's operation, beforeList's operation, then the first listing request.
     const at = ops.lastIndexOf(OP.GetDeviceInfo);
     expect(ops.slice(at, at + 5)).toEqual([OP.GetDeviceInfo, OP.OpenSession, 0x9801, 0x9801, OP.GetStorageIDs]);
+  });
+
+  it('ends a listing whose beforeList never settles when the job is cancelled, and, with no cancel, at the hook’s own bound (Task 203, M4)', async () => {
+    await start({ objects: files(1) });
+    const hung = (): MakerSteps => ({ name: 'hung', matches: () => true, extraOperations: [], beforeList: () => new Promise<void>(() => undefined) });
+    const transport = transportOf({ makers: [hung()] });
+    const port = await portOf(transport);
+
+    const abort = new AbortController();
+    const cancelled = expect(transport.list(port, abort.signal)).rejects.toThrow('Cancelled');
+    await timers.whenArmed(HOOK_TIMEOUT_MS);
+    abort.abort();
+    await cancelled;
+    await vi.waitFor(() => expect(responder.open).toBe(0));
+
+    const bounded = expect(transport.list(port)).rejects.toThrow('beforeList');
+    await vi.waitFor(() => expect(timers.pending.filter((ms) => ms === HOOK_TIMEOUT_MS)).toHaveLength(1));
+    timers.fire(HOOK_TIMEOUT_MS);
+    await bounded;
+    await vi.waitFor(() => expect(responder.open).toBe(0));
   });
 
   it('adds nothing to a transport with no registry', async () => {
