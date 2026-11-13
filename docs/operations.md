@@ -828,7 +828,7 @@ install. The image carries all of these; a native Windows run uses the ones the 
 - **Settings, Tools.** The Tools section lists every one of those programs as `Found at <path>` or `Not installed — needed by <features>`
   (the features by their names in Settings, with `(off)` after one that is switched off). A tool that is missing turns off only the features that
   need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
-  within a minute of being installed, and at once after a save of Settings. The section is the page as it loaded; it does not update live.
+  after at most about a minute (lookups are remembered for 30 seconds and the report is refreshed with the 60 second health check), and at once after a save of Settings. The section is the page as it loaded; it does not update live.
 - **A `.cmd` shim.** A tool whose only match is a `.cmd` or `.bat` file reads "`<tool>` was found at `<path>`, but it is a .cmd shim AIM cannot run.
   Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. The `.exe` shims that Scoop and
   Chocolatey leave are real executables, so AIM starts them, but each starts the real program as a child: rclone's daemon then fails to start
@@ -1181,7 +1181,7 @@ worker migrates the database, loads the settings and recovers from the last run,
    config folder, which the sweep removes), the worker sweeps for its own partial copies the root of every enabled Folder, Media
    server and Manifest exporter, the videos and audio roots included. Each removal is logged as
    `Removed a stale partial copy: <path>`.
-3. `/config/work` is emptied (a folder that is held for a moment, by antivirus say, is retried five times, 100 ms apart, instead of failing the start).
+3. `/config/work` is emptied (a folder that is held for a moment, by antivirus say, is retried by Node's `rm`: `maxRetries: 5`, `retryDelay: 100`, for the errors it retries such as `EBUSY` and `EPERM`, instead of failing the start).
 4. Job log lines of jobs that finished more than 90 days ago are deleted. The same prune runs again once a day while the worker
    runs, on the health check's timer; it logs `N job log lines older than 90 days pruned` when it removed any, and
    `job log prune failed: <reason>` when it could not. The `jobs` and `job_files` rows are kept.
@@ -1229,15 +1229,19 @@ starts any tool. A second AIM started on the same folder (a Task Scheduler entry
 this config folder (process <pid>)" on stderr and exits with code 3, touching nothing. The lock is removed on a clean stop. Each config folder has
 its own lock, so several AIMs on different folders do not interfere.
 
-- **A lock a dead process left is taken over.** A crash, Task Manager or a power cut never blocks the next start. A lock naming this very
-  process id is stale too (a restarted container reuses process ids).
+- **A lock a dead process left is taken over** when nothing says its process id is in use: a crash, Task Manager or a power cut leaves a lock that the
+  next start takes over, unless another program has since been given that process id (below). A lock naming this very process id is stale too (a restarted
+  container reuses process ids).
 - **A lock from before the machine started is never a running AIM.** A lock whose `started` is more than ten minutes before the machine's last
   boot is taken over whatever its process id says (the ten minutes allow for a clock that was corrected after boot). Where the system can
   tell exactly, that outranks the clock: on Linux a lock written under another boot id is stale, and one with the same boot id and start
   time is held; a process id that another program has been given since is told apart by its start time.
-- **The one case that can still refuse a start wrongly** is a Windows "shutdown" with Fast Startup on (Windows 11's default), which does not
-  reset the machine's uptime, followed by a start in which another program holds the old process id. If AIM refuses to start and you know none
-  is running, delete `aim.lock` by hand.
+- **The case that can still refuse a start wrongly** is a process id that another program has been given since the lock was written, in the same boot.
+  On Windows and macOS the lock has no process start time and no boot id, so nothing tells that program from the dead worker, and a lock whose process is alive
+  and whose `started` is after the boot reads as a running AIM: any kill or crash on Windows can do it, and a "shutdown" with Fast Startup on (Windows 11's
+  default, which does not reset the machine's uptime) makes it likelier. AIM then exits with code 3 and the message names the pid; if you know no AIM is running
+  (the pid is some other program, which Task Manager shows), delete `aim.lock` in the config folder and start again. On Linux the start time and the boot id tell the
+  two apart.
 - **A lock file that cannot be read** is waited for a few seconds (another start may be writing it) and then taken over; one with a
   modification time in the future counts as old.
 - **The token.** The lock also carries a random token that the starting AIM reads back, to be sure that the lock it wrote is the one on disk;

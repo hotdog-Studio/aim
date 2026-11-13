@@ -42,6 +42,8 @@ so a drop-in can `import { z } from 'zod'` as the built-ins do. The worker's oth
 - If the link cannot be made (on a filesystem without symlinks), the log says
   `Could not link /config/plugins/node_modules to …` and drop-ins that import packages fail to load.
 - The link is made only when `/config/plugins` exists at start.
+- On a native Windows run the folder is `plugins` in the config folder (`%ProgramData%\AIM\plugins` by default), created by you, and the link is a junction. A drop-in
+  is loaded at the next start of AIM. The build folder's worker has a flat `node_modules` of real folders, so the same imports resolve.
 - Do not import `@aim/core`. In the image it is TypeScript source inside `node_modules`, which Node
   refuses to load (`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`). A plugin needs only the shapes
   below; AIM checks the default export's fields, not its class.

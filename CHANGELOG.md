@@ -14,8 +14,7 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 ### Added
 
 - A native Windows run: `node start.mjs` in a build folder starts the worker and the web server directly on Node, and the web server listens on `127.0.0.1` unless `HOSTNAME` says
-  otherwise (the image keeps `0.0.0.0`). The drop folder, browser uploads and rclone remotes work as sources, and the built-in destinations write to a folder on a drive letter or
-  a network share. `docs/deploy.md` has a Windows section (the folders and their privacy, the tools folder, start, stop, the firewall command for reaching AIM from other computers,
+  otherwise (the image keeps `0.0.0.0`). The drop folder and browser uploads import, the rclone remote source starts and reports whether rclone is installed, and a Folder destination takes a root on a drive letter or a network share. The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here. `docs/deploy.md` has a Windows section (the folders and their privacy, the tools folder, start, stop, the firewall command for reaching AIM from other computers,
   and Task Scheduler at logon with the 72-hour limit and the battery conditions off), and the README a Windows quick start. Card readers and cameras do not work on Windows yet.
 - Default folders per system, from one place: `%ProgramData%\AIM` and `%SystemDrive%\AIM\import` on Windows (the picker offers only that root until `AIM_ALLOWED_ROOTS` is set,
   separated by `;` there), `/config` and `/import` on Linux, and none on macOS, where AIM refuses to start until both variables are set. A new Folder or Manifest destination starts with the
@@ -35,25 +34,27 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
   server `127.0.0.1` and port `8000` when `HOSTNAME` and `PORT` are unset. On Linux outside the image a killed supervisor leaves the worker and the web server running (a known
   limit; the image is not affected).
 - A Windows helper, `aim-helper.exe` (built from `tools/win-helper` with the C# compiler that ships with Windows by `scripts/build-win-helper.mjs`), puts the supervisor and the worker in a job that ends everything AIM
-  started whenever AIM ends, however it ends. `AIM_HELPER_PATH` names it.
+  started when AIM is killed or crashes (a helper that dies ends AIM as a whole; nothing restarts it, and the next start recovers). `AIM_HELPER_PATH` names it.
 - A stop on Windows: Ctrl+C or Ctrl+Break in the console, or `node start.mjs stop` from another one (it prints "AIM stopped", or "AIM is not running" or "AIM did not stop within 45 s" and exits 1), gives a running import
   its 30 seconds. Closing the console window, Task Manager and a PC shutdown are hard ends that the next start recovers from.
 - On Windows a Script exporter's file must be `.mjs`, `.cjs`, `.js` or `.exe`; any other file is refused when Settings are saved.
 
 ### Changed
 
-These are the only changes to a Linux install (the image):
+These are the changes to how a Linux install (the image) behaves; the other items above are Windows-only, and the API additions are listed at the end:
 
 - A folder or file name that Windows reserves (`CON`, `NUL`, `COM1`, `LPT1`, in any case, alone or before an extension) gets a `_` in front at the destination (`AUX.JPG` is copied as `_AUX.JPG`). A name ending in a dot or a space already
   lost it.
-- A rename into place that fails with `EPERM`, `EBUSY` or `EACCES` is retried for about a second (antivirus and the indexer hold files for a moment on Windows), and so is emptying the work folder at start-up.
+- A rename into place that fails with `EPERM`, `EBUSY` or `EACCES` is retried for about a second (antivirus and the indexer hold files for a moment on Windows), and emptying the work folder at start-up retries a few times (Node's own `rm` retry).
 - On shutdown, on the restart a settings change causes, and after a failed start, the rclone daemon is asked to quit through its own `core/quit` before it is signalled. A tool that passes its time-out is now ended together
   with everything it started, not only itself; an output overflow of a tool run with a time-out is now reported as `failed`, not as a time-out.
 - Tools are looked up in the tools folder before `PATH` (empty by default, so nothing changes until it is filled), each is started by its absolute path, and the health report lists them. restic starts an `rclone:` repository's rclone with
   `-o rclone.program=<path>` only when that rclone is in the tools folder.
 - A second AIM started on one config folder prints "AIM is already running on this config folder (process N)" and exits with code 3, before it touches the database. The lock, `aim.lock`, is taken over when its process is gone or
-  the machine has rebooted since it was written.
+  the machine has rebooted since it was written; a process id that another program has been given since can still refuse a start on Windows and macOS (delete `aim.lock`).
 - The worker has `POST /shutdown` (the same stop as SIGTERM, unused by the image) and listens on the port of `AIM_WORKER_URL` (8001 by default). `node start.mjs` with an argument other than `stop` prints a usage line and exits 2.
+- The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
+  it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 
 ## [1.17.4] - 2026-11-12
 

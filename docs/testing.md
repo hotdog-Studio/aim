@@ -192,7 +192,7 @@ Sprint 18 made Windows a platform, and the rule behind its tests is that a branc
 (Jenkins measures new-code coverage on Linux, the owner's preflight on Windows).
 
 - **The platform is an input.** Code that differs by system takes a `Platform` (a parameter, or an injected value that defaults to the real one),
-  and its tests pass `'linux'`, `'win32'` and `'darwin'` on every machine. `process.platform` is read directly only in `main.ts` and a script's entry point. A new
+  and its tests pass `'linux'`, `'win32'` and `'darwin'` on every machine. That is the rule for new platform-specific behaviour: the real platform is read by `currentPlatform()` in `packages/core/src/platform.ts` and passed down by `main.ts` and the scripts' entry points (a few existing defaults in `sys.ts` and `exporters/script.ts` still read `process.platform`). A new
   `if (platform === 'win32')` branch whose test is `skipIf(process.platform !== 'win32')` is a defect: test it through the parameter, and add at most one small
   real test that skips on the other system.
 - **Paths for the other system** are built with `path.win32` or `path.posix` explicitly, never the host's default. The default folders have a test
@@ -518,7 +518,7 @@ once per shape, and requires that nothing stays running within 10 seconds and th
 
 The process tree is read through PowerShell's `Get-CimInstance Win32_Process` on Windows (an absolute path, an argument array, constant text, 30 seconds; `tasklist`
 has no parent process id) and through `/proc` on Linux (the gate image has no `ps`); a survivor is matched by process id and start time, and a Linux zombie is not one. The
-hard ends run on an idle AIM, not in the middle of an import. Whatever happens it ends every AIM it started (the stop command, then `endTree`) and removes the temporary
+hard ends run on an idle AIM, not in the middle of an import. Inside `preflight:linux` it runs in the container after that stage's own install, which needs network for the first `corepack pnpm install`. Whatever happens it ends every AIM it started (the stop command, then `endTree`) and removes the temporary
 folders, and a run interrupted with Ctrl+C does the same. The build it starts with is described in
 [deploy.md](deploy.md#build-the-folder-from-a-clone).
 
@@ -535,7 +535,10 @@ for them; anything they find is a follow-up. Later waves add the card reader, ej
 3. **A PC shutdown, or a kill, during an import.** The native smoke's hard ends run on an idle AIM. Start a long import (a big card in the drop folder), then shut the
    PC down or end `node.exe` in Task Manager; start AIM again and check no tool was left running, the job is marked `failed (interrupted)`, and a retry or the next import
    finishes it with no copy twice.
-4. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
+4. **A phone, or another PC, reaching AIM.** Set `HOSTNAME=0.0.0.0` and add the `netsh` firewall rule from [deploy.md](deploy.md#reaching-aim-from-other-computers), start
+   AIM and open `http://<this PC>:8000` from another device on the network; then remove the setting and check that the other device no longer reaches it. If a destination is a
+   network share, type its UNC root (`\\nas\share\folder`) into a Folder destination and check an import lands there (no automated test reaches a real share).
+5. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
    72-hour limit and the battery conditions off, log off and on, and check AIM answers; then run the second, on-demand task (`node start.mjs stop`) and
    check AIM stops.
 

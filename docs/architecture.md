@@ -115,8 +115,9 @@ Immich CLI is started as `node <its JavaScript entry>` when the shim is npm's.
 ### Where the platform matters
 
 Behaviour that differs by operating system takes a `Platform` (`'linux' | 'win32' | 'darwin'`, `@aim/core/platform`) as a parameter, or an
-injected value that defaults to the real one, and its tests run every value on every machine. `process.platform` is read directly only in
-`main.ts` and the scripts' entry points. `packages/core/src/platform.ts` is the one place for the default folders (Linux `/config` and
+injected value that defaults to the real one, and its tests run every value on every machine. That is the rule for new platform-specific behaviour. The default is read in one place, `currentPlatform()` in `packages/core/src/platform.ts`, and `main.ts` and the
+scripts' entry points pass it down. A few existing defaults still read `process.platform` directly: `GROUPS` and the execute-bit check of `isFile` in `apps/worker/src/sys.ts`,
+and the `SYSTEMROOT` entry of the Script exporter's environment in `apps/worker/src/exporters/script.ts`. `packages/core/src/platform.ts` is the one place for the default folders (Linux `/config` and
 `/import`; Windows `%ProgramData%\AIM` and `%SystemDrive%\AIM\import`; none on macOS, which refuses to start until `AIM_CONFIG_DIR` and
 `AIM_ALLOWED_ROOTS` are set) and for the delimiter of `AIM_ALLOWED_ROOTS`; a test fails when a quoted `'/config'` or `'/import'` appears in
 product source anywhere else. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
@@ -152,7 +153,7 @@ standard streams: one JSON object per line, UTF-8, ASCII on the wire (every othe
   database or starts any tool, and adopts itself. A crash, a process killed in Task Manager or a closed console therefore ends the worker,
   the web server and every tool they started, within seconds, and the next start recovers as after any crash.
 - A helper that dies is, by design, a hard end of AIM: the job it holds kills the adopted process. The job-holding helper is never
-  restarted; the supervisor restarts the worker if it is the worker that died, and the next start recovers. The helper ends when its standard
+  restarted. The supervisor does not restart the worker either: a worker that ends on its own makes it stop the web server and exit with the worker's code, so AIM as a whole ends, and whoever started it (the user, a Task Scheduler entry) starts it again; that start recovers. The helper ends when its standard
   input closes. It is started with all three streams piped, which gives it a console of its own, and it ignores Ctrl+C, Ctrl+Break and the
   console close, so a keypress in AIM's console does not end its own job.
 - An orderly stop ends the tools first, as on Linux, then the worker releases its lock, sends `job.release` and closes the helper's standard

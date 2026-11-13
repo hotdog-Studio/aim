@@ -249,10 +249,10 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
   `COM¹` to `COM³`, `LPT¹` to `LPT³`, in any case, alone or before an extension) gets a `_` in front at the destination (`AUX.JPG` is
   copied as `_AUX.JPG`), because a Windows machine may read the share. Nothing else about a name changes ([operations.md](operations.md#making-the-names-safe)).
 - A rename into place that fails with `EPERM`, `EBUSY` or `EACCES` is retried for about a second before it fails, and emptying the work folder
-  at start-up retries the same way.
+  at start-up retries a few times (Node's own `rm` retry).
 - A second AIM started on the same config folder prints "AIM is already running on this config folder (process N)" and exits with code 3
   instead of running; the lock is `aim.lock` in the config folder ([operations.md](operations.md#one-aim-per-config-folder)). A lock a crash
-  left behind never blocks the next start.
+  left behind is taken over when its process is gone; the limits (a reused process id) are in operations.md.
 - AIM looks for each outside program in `<config folder>/tools` (`AIM_TOOLS_DIR`) before `PATH`; the folder is empty unless you fill it, so
   nothing changes until you do. The Dashboard's status strip shows "N tools missing" and Settings has a Tools section
   ([operations.md](operations.md#tools)). A restic repository `rclone:` is started with `-o rclone.program=<path>` only when the rclone comes
@@ -284,9 +284,10 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 AIM runs natively on Windows 10 and 11 (x64): the worker and the web server run directly on Node, started by `start.mjs`, with no Docker. This
 is the first step of Windows support, and what it covers is narrower than the image:
 
-- **Works.** AIM starts, creates a private config folder, imports from a drop folder, a browser upload or an rclone remote, writes to a
-  folder on a drive letter or a network share, lists the programs it can use and which are missing, and stops cleanly (with the 30 second
-  grace for a running import) or, when it is ended outright, leaves no tool of its own running (with the helper below).
+- **What this release delivers.** AIM starts, creates a private config folder, imports from a drop folder and a browser upload, starts the rclone
+  remote source and says whether rclone is installed, takes a folder on a drive letter or a network share as a destination root, lists the
+  programs it can use and which are missing, and stops cleanly (with the 30 second grace for a running import) or, when it is ended outright, ends the
+  tools it had started (with the helper below; a helper that dies ends AIM). The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here.
 - **Not yet.** Card readers and cameras (USB and network) do not work on Windows yet, so the card-reader and camera sources have nothing
   to list there. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
   but they are not yet proven to work on Windows; you install them yourself.
@@ -308,15 +309,16 @@ is the first step of Windows support, and what it covers is narrower than the im
 
 ### Build the folder from a clone
 
-You need Node 24.2 or later, a clone of the repository and network access (no SDK, no administrator rights). In the clone:
+You need Node 24.2 or later, a clone of the repository and network access (no SDK, no administrator rights; run it in a normal console). Every command is
+`corepack pnpm …`, which needs no set-up step; Corepack may ask once whether to download pnpm.
+In the clone:
 
 ```powershell
-corepack enable
 corepack pnpm install
 corepack pnpm build:app
 ```
 
-`build:app` takes about a minute. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
+`build:app` takes a minute or two (the web build is the long part). It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
 helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe` and
 `VERSION` (the version of the clone). The folder holds copies only, with no links to the clone, so it can be moved to another place on the same machine
 type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.0.0.1:8000`, and `node dist\aim\start.mjs stop` stops it.
@@ -325,7 +327,9 @@ type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.
 - **Build on the machine type that will run it.** The folder holds native modules (SQLite, the password hash, the image library) built for the
   platform and Node version that built it, and the Node that runs it must be the Node that built it. Fetching them needs network access (better-sqlite3's
   prebuilt binary; without it the build needs Visual Studio Build Tools).
-- **`--out`** must be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
+- **`--out`** on Windows must have no space and none of ``& | < > ^ " % !`` in its path relative to the clone (pnpm runs through `cmd.exe` there, and the build
+  folder is given to it as a command-line argument): `--out=C:\Program Files\AIM` and a profile folder with a space are refused with "the build folder … must have no space
+  or shell character in its path relative to the repo", after the web and worker builds have run. Build in a folder without one, then move the result. It must also be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
   the clone, a folder that holds it and any other folder with files in it, before it deletes anything.
 - The build never copies `.env` files, `.env.*` files or `*.log` files into the folder, checks the version of every deployed package against the
   lockfile and fails if one differs (or if a package folder has a missing or unreadable `package.json`), and fails if a link is left anywhere under the folder.
@@ -385,8 +389,9 @@ node start.mjs
 ```
 
 `start.mjs` first joins the helper's kill-on-close job (below), then starts the worker and the web server. The web server answers on
-`http://127.0.0.1:8000`: a native run gives the web server `HOSTNAME=127.0.0.1` and `PORT=8000` when neither is set, so it listens on this PC
-only, at the same port as the image (set `PORT` to use another). Open it and
+`http://127.0.0.1:8000`: a native run gives the web server `HOSTNAME=127.0.0.1` when `HOSTNAME` is unset and `PORT=8000` when `PORT` is unset (each on its own), so it
+listens on this PC only, at the same port as the image (set `PORT` to use another). Set either one *empty* and it is left empty, which makes Next listen on
+every interface (`HOSTNAME`) or on port 3000 (`PORT`): do not. Open it and
 follow [First run](../README.md#first-run) in the README; the login is created on `/setup` as in the image.
 
 The config folder holds a lock, `aim.lock`: a second AIM started on the same config folder (a Task Scheduler entry plus a start by hand,
@@ -399,15 +404,20 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
   ended and the console prompt returns. In a shell that ignores Ctrl+C, use **Ctrl+Break**, or the stop command.
 - **`node start.mjs stop`**, from another console in the build folder. It finds the running AIM through `aim.lock` and asks the same way,
   then waits up to 45 seconds for it to be gone. It prints `AIM stopped` and exits 0; it prints `AIM is not running` (no lock, a lock whose
-  process is gone, or nothing answering) or `AIM did not stop within 45 s` and exits 1. It finds the lock through `AIM_CONFIG_DIR` and the
+  process is gone, or nothing answering) or `AIM did not stop within 45 s` and exits 1. It also exits 1 with `The worker answered <status> to the stop request` (the worker is there and refused: a wrong token, say), `Could not read the worker token: …` (the lock was found but `worker.token` could not be read: a different `AIM_CONFIG_DIR` than the running AIM's, or an account that cannot read the config folder) or `Could not ask AIM to stop: …` (any other failure). It finds the lock through `AIM_CONFIG_DIR` and the
   worker through `AIM_WORKER_URL`, so give it the same values as the running AIM if you changed them.
 - **Closing the console window** or logging off is a hard end. AIM starts its shutdown, but Windows gives the process about 5 seconds,
   so a running import is cut off; the helper's job ends every tool AIM had started, and the next start recovers as after a crash
   ([operations.md](operations.md#start-up)). Use the stop command instead.
 - **Task Manager, or any outright end** of `node.exe`, is the same hard end: the helper's job ends the worker, the web server and every
   tool they had started, within seconds.
-- **A PC shutdown or restart** is a hard end too. A "shutdown" with Fast Startup on can leave `aim.lock` naming a process id that another
-  program now has, and AIM then refuses to start; if you know no AIM is running, delete `aim.lock` by hand.
+- **A PC shutdown or restart** is a hard end too.
+- **The helper dying** is a hard end by design: the job it holds ends the worker and everything under it. Nothing restarts AIM; whoever started it (you, or
+  the Task Scheduler entry at the next logon) starts it again, and that start recovers as after a crash.
+- **A stale lock can refuse the next start on Windows.** After any hard end, a lock whose process id another program has been given since (in the same
+  boot) reads as a running AIM, because on Windows nothing tells that program from the dead worker. A "shutdown" with Fast Startup on makes it likelier, but any kill or
+  crash can do it. AIM then exits with code 3 and "AIM is already running on this config folder (process <pid>)"; if you know no AIM is running (the pid is some other
+  program), delete `aim.lock` in the config folder and start again.
 
 ### A native run on Linux
 
@@ -450,7 +460,7 @@ in your user session:
 5. Settings: untick "Stop the task if it runs longer than". Task Scheduler's default ends a task after 72 hours, and AIM is meant to
    run for much longer than that.
 
-Task Scheduler cannot set a task's environment: set `AIM_CONFIG_DIR`, `HOSTNAME`, `PORT` and the like as user environment variables
+The task's console window is visible, and closing it is the hard end described under [Stop](#stop). Task Scheduler cannot set a task's environment: set `AIM_CONFIG_DIR`, `HOSTNAME`, `PORT` and the like as user environment variables
 (search the Start menu for "environment variables") before the task starts.
 
 A task has no graceful stop: "End" in Task Scheduler ends `node.exe` outright, which is the hard end described under [Stop](#stop). For a
