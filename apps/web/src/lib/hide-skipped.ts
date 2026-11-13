@@ -32,6 +32,14 @@ export function hidesSkipped(stored: boolean, skippedSelected: boolean): boolean
   return stored && !skippedSelected;
 }
 
+/**
+ * Whether a file is left out while skipped files are hidden: it is skipped and it is not the one the person opened (which
+ * shows regardless, until they open another or change the filter).
+ */
+export function isHiddenFile(skipped: boolean, id: number, opened: number | undefined): boolean {
+  return skipped && id !== opened;
+}
+
 /** `files` without the skipped ones while `hide`; the list itself when not. */
 export function shownFiles<T>(files: readonly T[], hide: boolean, isSkipped: (file: T) => boolean): readonly T[] {
   return hide ? files.filter((file) => !isSkipped(file)) : files;

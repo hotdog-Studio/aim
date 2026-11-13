@@ -336,7 +336,11 @@ describe('<ThumbStrip>', () => {
     tile(42).click();
     tile(42).click();
     tile(41).click();
-    cy.wrap(asked).should('deep.equal', [{ rowid: 42 }, { rowid: 42 }, { rowid: 41 }]);
+    cy.wrap(asked).should('deep.equal', [
+      { rowid: 42, skipped: false },
+      { rowid: 42, skipped: false },
+      { rowid: 41, skipped: false },
+    ]);
     // The spec's window outlives the test; the listener does not.
     cy.window().then((win) => win.removeEventListener('aim:show-file', onShowFile));
   });

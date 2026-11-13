@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
-import { needsMore, shownFiles } from '../../lib/hide-skipped.ts';
+import { isHiddenFile, needsMore, shownFiles } from '../../lib/hide-skipped.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
@@ -12,7 +12,7 @@ import { ERROR, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { FileRow } from './FileRow.tsx';
 import type { ExporterName } from './FileRow.tsx';
 import { FileTree } from './FileTree.tsx';
-import { useHidesSkipped, useLooksOn, useReportFiles } from './HideSkipped.tsx';
+import { useHidesSkipped, useLooksOn, useMarkOpened, useOpenedFile, useReportFiles } from './HideSkipped.tsx';
 import { SHOW_FILE_EVENT } from './ThumbStrip.tsx';
 import type { ShowFileDetail } from './ThumbStrip.tsx';
 
@@ -88,24 +88,44 @@ interface RowAsk {
  * (the browser's own jump leaves it under the table's sticky header). When that list is already
  * shown (the same tile again) that is at once. The row the hash names as the tab mounts is
  * scrolled to once rows that hold it load. Each ask scrolls once: a later filter or page change
- * does not jump back to it.
+ * does not jump back to it. A file asked for this way is one the person opened: `mark` tells the page, which shows it
+ * although it is skipped and skipped files are hidden. `rowCount` is how many rows are drawn: rows the list looks on
+ * for by itself (pages after the one asked for) can bring the row in later, and then it is scrolled to.
  */
-function useShownRow(loaded: Loaded | undefined, url: string, open: (rowid: number) => void): void {
+function useShownRow(
+  loaded: Loaded | undefined,
+  url: string,
+  rowCount: number,
+  open: (rowid: number, skipped: boolean) => void,
+  mark: (rowid: number) => void,
+  isSkippedRowid: (rowid: number) => boolean,
+): void {
   const [ask, setAsk] = useState<RowAsk>();
   const shown = useRef<RowAsk>(undefined);
+  // What the rows held say of a file, read when the URL changes rather than subscribed to: a tile click changes the URL
+  // too, after it has sent its own event, and must not undo what that event decided.
+  const skippedNow = useRef(isSkippedRowid);
+  skippedNow.current = isSkippedRowid;
+  const lastEvent = useRef<ShowFileDetail>(undefined);
   useEffect(() => {
     const rowid = hashedRowid();
-    if (rowid !== undefined) setAsk({ rowid });
-  }, []);
+    if (rowid === undefined) return;
+    mark(rowid);
+    setAsk({ rowid });
+  }, [mark]);
   useEffect(() => {
-    const show = (rowid: number): void => {
-      open(rowid);
+    const show = (rowid: number, skipped: boolean): void => {
+      open(rowid, skipped);
       setAsk({ rowid });
     };
-    const onShowFile = (event: Event): void => show((event as CustomEvent<ShowFileDetail>).detail.rowid);
+    const onShowFile = (event: Event): void => {
+      const detail = (event as CustomEvent<ShowFileDetail>).detail;
+      lastEvent.current = detail;
+      show(detail.rowid, detail.skipped);
+    };
     const onHashChange = (): void => {
       const rowid = hashedRowid();
-      if (rowid !== undefined) show(rowid);
+      if (rowid !== undefined) show(rowid, lastEvent.current?.rowid === rowid ? lastEvent.current.skipped : skippedNow.current(rowid));
     };
     window.addEventListener(SHOW_FILE_EVENT, onShowFile);
     window.addEventListener('hashchange', onHashChange);
@@ -121,7 +141,7 @@ function useShownRow(loaded: Loaded | undefined, url: string, open: (rowid: numb
     if (row === null) return;
     row.scrollIntoView({ block: 'center' });
     shown.current = ask;
-  }, [ask, loaded, url]);
+  }, [ask, loaded, url, rowCount]);
 }
 
 const NO_PAGES: readonly ListBody[] = [];
@@ -130,21 +150,40 @@ const NO_ROWS: readonly JobFileItem[] = [];
 /** A row of a skipped file, whatever the reason. */
 const isSkippedRow = (item: JobFileItem): boolean => item.status === 'skipped';
 
+/** The rows of `first` and then those of `pages`, each row once: a page of a live job can repeat a row an insert pushed across. */
+function appendedRows(first: readonly JobFileItem[], pages: readonly ListBody[]): readonly JobFileItem[] {
+  const held = new Set(first.map((item) => item.id));
+  const rows = [...first];
+  for (const item of pages.flatMap((page) => page.items)) {
+    if (!held.has(item.id)) {
+      held.add(item.id);
+      rows.push(item);
+    }
+  }
+  return rows;
+}
+
 /**
  * Prev, Next and where the rows shown come from. `list` is the page asked for and `last` the last page held, which is
  * later when the list looked on by itself (`hidden`: the rows of skipped files left out of what is shown).
  */
-function Pager({ list, last, hidden, onPage }: Readonly<{ list: ListBody; last: ListBody; hidden: number; onPage: (page: number) => void }>): ReactElement {
+function Pager({
+  list,
+  last,
+  hidden,
+  onPrev,
+  onNext,
+}: Readonly<{ list: ListBody; last: ListBody; hidden: number; onPrev: () => void; onNext: () => void }>): ReactElement {
   const from = (list.page - 1) * list.per_page + 1;
   const to = Math.min(last.page * last.per_page, last.total);
   const skippedHidden = hidden > 0 ? `, ${hidden} skipped hidden` : '';
   return (
     <p className="mt-1 flex items-center gap-2">
-      <span>{`Showing ${from}–${to} of ${list.total}${skippedHidden}`}</span>
-      <Button size="sm" disabled={list.page <= 1} onClick={() => onPage(list.page - 1)}>
+      <span>{`Showing ${from}–${to} of ${last.total}${skippedHidden}`}</span>
+      <Button size="sm" disabled={list.page <= 1} onClick={onPrev}>
         Prev
       </Button>
-      <Button size="sm" disabled={to >= list.total} onClick={() => onPage(last.page + 1)}>
+      <Button size="sm" disabled={to >= last.total} onClick={onNext}>
         Next
       </Button>
     </p>
@@ -152,14 +191,16 @@ function Pager({ list, last, hidden, onPage }: Readonly<{ list: ListBody; last: 
 }
 
 /**
- * The rows of the pages held. While the page hides skipped files (`useHidesSkipped`) the rows of skipped files are
- * left out here, in the browser only; `looking`: the list is asking for more pages by itself, so an empty list is not
- * yet the end.
+ * The rows of the pages held, `items` of them shown (the rows of skipped files are left out while the page hides
+ * them, in the browser only); `looking`: the list is asking for more pages by itself, so an empty list is not yet the end.
  */
-function FileList({ rows, looking, exporters }: Readonly<{ rows: readonly JobFileItem[]; looking: boolean; exporters: ExporterName[] }>): ReactElement {
-  const hide = useHidesSkipped();
+function FileList({
+  rows,
+  items,
+  looking,
+  exporters,
+}: Readonly<{ rows: readonly JobFileItem[]; items: readonly JobFileItem[]; looking: boolean; exporters: ExporterName[] }>): ReactElement {
   if (rows.length === 0) return <p className={MUTED}>No files</p>;
-  const items = shownFiles(rows, hide, isSkippedRow);
   if (items.length === 0) {
     return <p className={MUTED}>{looking ? 'Looking for files that were not skipped…' : 'No files to show: every file listed here was skipped.'}</p>;
   }
@@ -240,6 +281,71 @@ function CountsLine({ counts, status, dropJob, onFilter }: Readonly<CountsLinePr
   );
 }
 
+interface ChainedList {
+  /** The rows of the page asked for and of the pages looked through after it, each once. */
+  rows: readonly JobFileItem[];
+  /** Those of them that show. */
+  shown: readonly JobFileItem[];
+  /** The last page held: later than the page asked for when the list looked on. */
+  last: ListBody | undefined;
+  /** The list is asking for more pages by itself. */
+  wants: boolean;
+  /** The request that stopped the chain, for the url being looked through. */
+  failed: { url: string; message: string } | undefined;
+  /** Clears `failed`, which starts the chain again. */
+  retry: () => void;
+}
+
+/**
+ * The list's chain: while skipped files are hidden (and the stored choice is known: `looksOn`), pages remain and fewer
+ * rows show than a page holds, the next page is asked for through the pager's own request, one at a time (the effect runs
+ * again for the page that arrives), aborted when the tab goes, when skipped files stop being hidden and when the filters,
+ * the view or the page change; its requests are marked automatic. Pages are kept per url, each row once, and dropped when
+ * skipped files show again.
+ */
+function useChainedList(o: {
+  jobId: number;
+  url: string;
+  status: string | undefined;
+  q: string;
+  list: ListBody | undefined;
+  listView: boolean;
+  hide: boolean;
+  looksOn: boolean;
+  opened: number | undefined;
+}): ChainedList {
+  const { jobId, url, status, q, list, listView, hide, looksOn, opened } = o;
+  /** The pages the list asked for by itself after the page of `url`, in order; they belong to that url alone. */
+  const [chained, setChained] = useState<{ url: string; pages: ListBody[] }>();
+  const [chainError, setChainError] = useState<{ url: string; message: string }>();
+  const pages = hide && chained?.url === url ? chained.pages : NO_PAGES;
+  const last = pages.at(-1) ?? list;
+  const rows = list === undefined ? NO_ROWS : appendedRows(list.items, pages);
+  const shown = shownFiles(rows, hide, (item) => isHiddenFile(isSkippedRow(item), item.id, opened));
+  const failed = chainError?.url === url ? chainError : undefined;
+  const more = last !== undefined && last.page * last.per_page < last.total;
+  const wants = listView && failed === undefined && list !== undefined && needsMore({ hiding: looksOn, more, visible: shown.length, wanted: list.per_page });
+  const nextPage = last === undefined ? 0 : last.page + 1;
+  useEffect(() => {
+    if (!hide) setChained(undefined);
+  }, [hide]);
+  useEffect(() => {
+    if (!wants) return;
+    const controller = new AbortController();
+    const next = `/api/jobs/${jobId}/files${filtersQuery(status, q, { page: String(nextPage) })}`;
+    api<ListBody>(next, { signal: controller.signal, automatic: true })
+      .then((body) => {
+        if (!controller.signal.aborted) setChained((held) => ({ url, pages: held?.url === url ? [...held.pages, body] : [body] }));
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setChainError({ url, message: errorText(err, 'Could not load more files') });
+      });
+    return () => controller.abort();
+  }, [wants, nextPage, url, jobId, status, q]);
+  const retry = useCallback(() => setChainError(undefined), []);
+  return { rows, shown, last, wants, failed, retry };
+}
+
 interface FilesTabProps {
   jobId: number;
   counts: Record<string, number>;
@@ -262,7 +368,10 @@ interface FilesTabProps {
  * the request the pager makes, one at a time, until a page's worth shows or the last page is held; the rows append
  * under the page asked for and the pager's Next goes on from the last page held. The chain is aborted when the tab
  * goes, when skipped files stop being hidden and when the filters or the page change; a failed page stops it, says so
- * and offers "Try again". The tree is built by the server with no state per file: it is not filtered.
+ * and offers "Try again". A skipped file the person opens (a tile click, a `#file-<rowid>` link) shows although skipped
+ * files are hidden (`useMarkOpened`), until they open another or change the filter or search; a tile of a skipped file
+ * clicked while Skipped is selected keeps that selection. The pager's Prev goes back to the page the person came from.
+ * The tree is built by the server with no state per file: it is not filtered.
  */
 export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();
@@ -272,12 +381,12 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
   const [page, setPage] = useState(1);
   const [around, setAround] = useState<number>(); // a strip click's row: the list is the page that holds it
   const [loaded, setLoaded] = useState<Loaded>();
-  /** The pages the list asked for by itself after the page of `url`, in order (the chain); they belong to that url alone. */
-  const [chained, setChained] = useState<{ url: string; pages: ListBody[] }>();
-  /** The chain's failed request, for the url it was looking through. */
-  const [chainError, setChainError] = useState<{ url: string; message: string }>();
+  /** The first page of each run the person left by Next, so Prev goes back to where they were rather than a page they have seen. */
+  const [trail, setTrail] = useState<number[]>([]);
   const hide = useHidesSkipped();
   const looksOn = useLooksOn();
+  const opened = useOpenedFile();
+  const mark = useMarkOpened();
 
   useEffect(() => {
     if (typed === q) return;
@@ -285,9 +394,11 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
       setQ(typed);
       setPage(1);
       setAround(undefined);
+      setTrail([]);
+      mark(undefined);
     }, SEARCH_SETTLE_MS);
     return () => clearTimeout(timer);
-  }, [typed, q]);
+  }, [typed, q, mark]);
 
   const extra: Record<string, string> = {};
   if (view === 'tree') extra.view = 'tree';
@@ -316,55 +427,52 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
   }, [url]);
 
   const list = loaded?.url === url && 'list' in loaded ? loaded.list : undefined;
-  const chainedPages = hide && chained?.url === url ? chained.pages : NO_PAGES;
-  const last = chainedPages.at(-1) ?? list;
-  const rows = list === undefined ? NO_ROWS : [...list.items, ...chainedPages.flatMap((p) => p.items)];
-  const hasMore = last !== undefined && last.page * last.per_page < last.total;
-  const shown = shownFiles(rows, hide, isSkippedRow);
-  const failed = chainError?.url === url ? chainError : undefined;
-  const wants =
-    view === 'list' && failed === undefined && list !== undefined && needsMore({ hiding: looksOn, more: hasMore, visible: shown.length, wanted: list.per_page });
-  const nextPage = last === undefined ? 0 : last.page + 1;
-  const looked = last === undefined ? 0 : Math.min(last.page * last.per_page, last.total);
+  const { rows, shown, last, wants, failed, retry } = useChainedList({ jobId, url, status, q, list, listView: view === 'list', hide, looksOn, opened });
   useReportFiles({
     skippedSelected: status === 'skipped',
     tree: view === 'tree',
-    ...(wants ? { looking: { looked, total: list?.total ?? 0 } } : {}),
+    exception: hide && opened !== undefined && rows.some((item) => item.id === opened && isSkippedRow(item)),
+    empty: hide && rows.length > 0 && shown.length === 0 && !wants,
+    ...(wants ? { looking: { looked: last === undefined ? 0 : Math.min(last.page * last.per_page, last.total), total: last?.total ?? 0 } } : {}),
   });
 
-  // The chain: the next page, one request at a time (the effect runs again for the page that arrives).
-  useEffect(() => {
-    if (!wants) return;
-    const controller = new AbortController();
-    const next = `/api/jobs/${jobId}/files${filtersQuery(status, q, { page: String(nextPage) })}`;
-    api<ListBody>(next, { signal: controller.signal, automatic: true })
-      .then((body) => {
-        if (!controller.signal.aborted) setChained((held) => ({ url, pages: held?.url === url ? [...held.pages, body] : [body] }));
-      })
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) setChainError({ url, message: errorText(err, 'Could not load more files') });
-      });
-    return () => controller.abort();
-  }, [wants, nextPage, url, jobId, status, q]);
-
   // A strip click: the list, with no filter and no search, at the page that holds the row.
-  const open = useCallback((rowid: number): void => {
-    setView('list');
-    setStatus(undefined);
-    setTyped('');
-    setQ('');
-    setAround(rowid);
-  }, []);
-  useShownRow(loaded, url, open);
+  // A skipped file's tile clicked while Skipped is selected keeps that selection (the row is in it); any other opening
+  // clears the filter, and a skipped file it then finds hidden shows as the one the person opened (`mark`).
+  const open = useCallback(
+    (rowid: number, skipped: boolean): void => {
+      setView('list');
+      setStatus((current) => (skipped && current === 'skipped' ? current : undefined));
+      setTyped('');
+      setQ('');
+      setAround(rowid);
+      setTrail([]);
+      mark(rowid);
+    },
+    [mark],
+  );
+  useShownRow(loaded, url, rows.length, open, mark, (rowid) => rows.some((item) => item.id === rowid && isSkippedRow(item)));
 
   const filter = (next: string | undefined): void => {
     setStatus(next);
     setPage(1);
     setAround(undefined);
+    setTrail([]);
+    mark(undefined);
   };
   const toPage = (next: number): void => {
     setPage(next);
     setAround(undefined);
+  };
+  const next = (): void => {
+    if (list === undefined || last === undefined) return;
+    setTrail((t) => [...t, list.page]);
+    toPage(last.page + 1);
+  };
+  const prev = (): void => {
+    if (list === undefined) return;
+    toPage(Math.max(1, trail.at(-1) ?? list.page - 1));
+    setTrail((t) => t.slice(0, -1));
   };
 
   return (
@@ -399,17 +507,17 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
       {loaded !== undefined && 'tree' in loaded && <FileTree tree={loaded.tree} />}
       {list !== undefined && last !== undefined && (
         <>
-          <FileList rows={rows} looking={wants} exporters={exporters} />
+          <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />
           {failed !== undefined && (
             <p role="alert" className={`mt-1 ${ERROR}`}>
               {failed.message}{' '}
-              <Button size="sm" onClick={() => setChainError(undefined)}>
+              <Button size="sm" onClick={() => retry()}>
                 Try again
               </Button>
             </p>
           )}
-          {list.total > list.per_page && (
-            <Pager list={list} last={last} hidden={rows.length - shown.length} onPage={toPage} />
+          {last.total > last.per_page && (
+            <Pager list={list} last={last} hidden={rows.length - shown.length} onPrev={prev} onNext={next} />
           )}
         </>
       )}

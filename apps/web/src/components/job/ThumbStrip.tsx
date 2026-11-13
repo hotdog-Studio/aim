@@ -3,19 +3,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, Ref } from 'react';
 import { api, errorMessages } from '../../lib/api.ts';
-import { needsMore, shownFiles } from '../../lib/hide-skipped.ts';
-import { STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
+import { isHiddenFile, needsMore, shownFiles } from '../../lib/hide-skipped.ts';
+import { STRIP_MAX_LIMIT, STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { FOCUS_RING } from '../ui/focusRing.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
-import { useHidesSkipped, useLooksOn, useReportGrid } from './HideSkipped.tsx';
+import { useHidesSkipped, useLooksOn, useOpenedFile, useReportGrid } from './HideSkipped.tsx';
 
 /** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
 export const SHOW_FILE_EVENT = 'aim:show-file';
 
 export interface ShowFileDetail {
   rowid: number;
+  /** The tile's file is a skipped one: the Files tab keeps the Skipped filter when that is what it shows, so the row stays. */
+  skipped: boolean;
 }
 
 const TILE =
@@ -32,7 +34,7 @@ function Tile({ file, ref }: Readonly<{ file: StripFile; ref?: Ref<HTMLAnchorEle
   const [gone, setGone] = useState(false);
   // The hash changes only for another tile; the event goes on every click, the same tile again too.
   const show = (): void => {
-    window.dispatchEvent(new CustomEvent<ShowFileDetail>(SHOW_FILE_EVENT, { detail: { rowid: file.rowid } }));
+    window.dispatchEvent(new CustomEvent<ShowFileDetail>(SHOW_FILE_EVENT, { detail: { rowid: file.rowid, skipped: file.skipped } }));
   };
   return (
     <a ref={ref} href={`#file-${file.rowid}`} className={TILE} onClick={show}>
@@ -62,8 +64,6 @@ interface StripPage {
   total: number;
 }
 
-const isSkipped = (f: StripFile): boolean => f.skipped;
-
 /** `files` with `more` after them, a tile once however often the pages repeat it. */
 const appended = (files: readonly StripFile[], more: readonly StripFile[]): StripFile[] => {
   const held = new Set(files.map((f) => f.rowid));
@@ -79,11 +79,13 @@ const appended = (files: readonly StripFile[], more: readonly StripFile[]): Stri
  * a tile sets `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens
  * the page that holds the file's row and scrolls to it. Nothing for a job without files.
  *
- * While the page hides skipped files (`useHidesSkipped`) their tiles are left out of the grid, in the browser only,
- * and the strip keeps on looking for tiles that show: while fewer show than a page holds (60, a page more after
- * each "Load more") and pages remain, it asks for the next one itself, one request at a time, through the same
- * request "Load more" makes. That chain is aborted when the page is left, when skipped files stop being hidden and
- * when the page's data is replaced; a failed page stops it and shows the usual error. The button reads "Load more
+ * While the page hides skipped files (`useHidesSkipped`) their tiles are left out of the grid, in the browser only
+ * (but for the one the person opened, `useOpenedFile`), and the strip keeps on looking for tiles that show: while
+ * fewer show than a page holds (60, a page more after each "Load more") and pages remain, it asks for the next one
+ * itself, one request at a time, through the same request "Load more" makes but for its `limit`, the most the route
+ * allows (200: a job of 10 000 skipped files takes 50 requests, not 166). That chain is aborted when the page is left,
+ * when skipped files stop being hidden and when the page's data is replaced (a response that still arrives is dropped
+ * by a generation check); a failed page stops it and shows the usual error. The button reads "Load more
  * (N left to look through)", for N counts files, not tiles that will show. A grid whose every loaded tile is hidden,
  * with nothing more to load, says so instead of showing nothing.
  */
@@ -100,6 +102,8 @@ export function ThumbStrip({
   const [error, setError] = useState<string>();
   /** How many tiles should show before the strip stops looking for more by itself: a page, a page more after each "Load more". */
   const [wanted, setWanted] = useState(STRIP_PAGE_SIZE);
+  /** Counts the data sets the page has handed over: a response for an earlier one is dropped when it arrives. */
+  const [generation, setGeneration] = useState(0);
   /** The index of the first tile a keyboard "Load more" will add: the focus goes to a tile that shows from there on, once the looking is done. */
   const [focusFrom, setFocusFrom] = useState<number>();
   /** The tile to focus once it is drawn. */
@@ -110,6 +114,9 @@ export function ThumbStrip({
   const [focusNote, setFocusNote] = useState(false);
   const hide = useHidesSkipped();
   const looksOn = useLooksOn();
+  const opened = useOpenedFile();
+  const generationNow = useRef(generation);
+  generationNow.current = generation;
   const busy = useRef(false);
   const mounted = useRef(false);
   /** The request in flight, and whether the strip sent it on its own (the chain) rather than at a person's ask. */
@@ -134,17 +141,21 @@ export function ThumbStrip({
     setError(undefined);
     setWanted(STRIP_PAGE_SIZE);
     setFocusFrom(undefined);
+    setGeneration((g) => g + 1);
   }
 
-  const shown = shownFiles(tiles, hide, isSkipped);
+  const leftOut = (f: StripFile): boolean => isHiddenFile(f.skipped, f.rowid, opened);
+  const shown = shownFiles(tiles, hide, leftOut);
   const more = !finished && tiles.length < total;
   const wants = needsMore({ hiding: looksOn, more, visible: shown.length, wanted }) && error === undefined;
-  const skippedHeld = useMemo(() => tiles.filter((f) => f.skipped).length, [tiles]);
+  const hiddenHeld = useMemo(() => tiles.filter((f) => isHiddenFile(f.skipped, f.rowid, opened)).length, [tiles, opened]);
 
   async function loadMore(keyboard: boolean, chain = false): Promise<void> {
     if (busy.current) return;
     busy.current = true;
     const controller = new AbortController();
+    const started = generationNow.current;
+    const limit = chain ? STRIP_MAX_LIMIT : STRIP_PAGE_SIZE;
     inflight.current = { controller, chain };
     setLoading(true);
     setError(undefined);
@@ -153,19 +164,21 @@ export function ThumbStrip({
     if (keyboard) setFocusFrom(tiles.length);
     try {
       const after = tiles.at(-1)?.rowid ?? 0;
-      const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${STRIP_PAGE_SIZE}`, {
+      const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${limit}`, {
         signal: controller.signal,
         automatic: chain,
       });
-      if (controller.signal.aborted) return; // left, or no longer wanted, or the page's data was replaced meanwhile
+      // Left, or no longer wanted, or the page's data was replaced meanwhile (the generation catches an answer that came
+      // between the render that replaced it and the effect that aborts).
+      if (controller.signal.aborted || generationNow.current !== started) return;
       const next = appended(tiles, page.items);
       // A page shorter than asked for is the end; so is a chained page that added nothing, which must never loop.
-      const ends = page.items.length < STRIP_PAGE_SIZE || (chain && next.length === tiles.length);
+      const ends = page.items.length < limit || (chain && next.length === tiles.length);
       setTiles(next);
       setTotal(page.total);
       if (ends) setFinished(true);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || generationNow.current !== started) return;
       setError(errorMessages(err)[0]);
     } finally {
       busy.current = false;
@@ -209,13 +222,14 @@ export function ThumbStrip({
   useEffect(() => {
     if (focusFrom === undefined || loading || wants) return;
     setFocusFrom(undefined);
-    const added = shownFiles(tiles.slice(focusFrom), hide, isSkipped).at(0);
-    const kept = shownFiles(tiles.slice(0, focusFrom), hide, isSkipped).at(-1);
+    const isLeftOut = (f: StripFile): boolean => isHiddenFile(f.skipped, f.rowid, opened);
+    const added = shownFiles(tiles.slice(focusFrom), hide, isLeftOut).at(0);
+    const kept = shownFiles(tiles.slice(0, focusFrom), hide, isLeftOut).at(-1);
     if (error === undefined && added !== undefined) setFocusRowid(added.rowid);
     else if (error !== undefined || more) setRefocusButton(true);
     else if (kept === undefined) setFocusNote(true);
     else setFocusRowid(kept.rowid); // the button goes with the end of the strip
-  }, [focusFrom, loading, wants, tiles, error, more, hide]);
+  }, [focusFrom, loading, wants, tiles, error, more, hide, opened]);
   useEffect(() => {
     if (refocusButton && !loading) {
       button.current?.focus();
@@ -234,7 +248,12 @@ export function ThumbStrip({
       setFocusRowid(undefined);
     }
   }, [focusRowid]);
-  useReportGrid({ hidden: skippedHeld, more, ...(wants ? { looking: { looked: tiles.length, total } } : {}) });
+  useReportGrid({
+    hidden: hiddenHeld,
+    more,
+    empty: tiles.length > 0 && shown.length === 0 && !more,
+    ...(wants ? { looking: { looked: tiles.length, total } } : {}),
+  });
 
   if (tiles.length === 0) return null;
   const listId = `job-${jobId}-thumbs`;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HIDE_SKIPPED_KEY, hiddenCountLine, hidesSkipped, lookingLine, needsMore, readHideSkipped, shownFiles, storeHideSkipped } from './hide-skipped.ts';
+import { HIDE_SKIPPED_KEY, hiddenCountLine, hidesSkipped, isHiddenFile, lookingLine, needsMore, readHideSkipped, shownFiles, storeHideSkipped } from './hide-skipped.ts';
 
 /** A localStorage over a Map, and the Map to look into. */
 function memoryStorage(entries: Record<string, string> = {}) {
@@ -148,5 +148,15 @@ describe('needsMore: do I ask for another page', () => {
     expect(needsMore({ ...base, visible: 60, wanted: 120 })).toBe(true);
     expect(needsMore({ ...base, visible: 119, wanted: 120 })).toBe(true);
     expect(needsMore({ ...base, visible: 120, wanted: 120 })).toBe(false);
+  });
+});
+
+describe('isHiddenFile', () => {
+  it('hides a skipped file, shows any other, and shows the skipped file the person opened', () => {
+    expect(isHiddenFile(true, 7, undefined)).toBe(true);
+    expect(isHiddenFile(true, 7, 8)).toBe(true);
+    expect(isHiddenFile(true, 7, 7)).toBe(false);
+    expect(isHiddenFile(false, 7, undefined)).toBe(false);
+    expect(isHiddenFile(false, 7, 7)).toBe(false);
   });
 });

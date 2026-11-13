@@ -1707,12 +1707,13 @@ components:
         line: {type: [string, 'null']}
     StripFile:
       type: object
-      required: [rowid, relpath, kind, thumb]
+      required: [rowid, relpath, kind, thumb, skipped]
       properties:
         rowid: {type: integer}
         relpath: {type: string}
         kind: {type: string, enum: [photo, video, audio]}
         thumb: {type: boolean, description: '`GET /api/thumbs/{rowid}` has an image to send.'}
+        skipped: {type: boolean, description: "The file's state is `skipped`, whatever the reason (already imported, at the destination, not taken, a duplicate, merged). The job page's Hide skipped box leaves its tile out of the grid."}
     Volume:
       description: A `volumes` row.
       type: object
