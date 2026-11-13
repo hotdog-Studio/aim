@@ -835,17 +835,21 @@ above and below it keep the loaded page's numbers until you reload.
 
 ## Network cameras: what each maker needs
 
-The "Network camera" source reads a camera over Wi-Fi or Ethernet and never writes to it. It speaks the standard picture-transfer protocol (PTP/IP) and nothing a maker added to it: the sources AIM
-could read show that two of the three makers can only be reached with the maker's own program, so AIM does not guess at their steps. **Nothing in this table has been tried on a camera.**
-Where the camera has a USB socket, the USB camera source covers every maker.
+The "Network camera" source reads a camera over Wi-Fi or Ethernet and never writes to it. It speaks the standard picture-transfer protocol (PTP/IP) and no step that a maker added to it. **Nothing in this table has been tried on any camera, and nothing here says that a maker's cameras work over the network.** USB is the supported way to import from a camera: where the camera has a USB socket, the USB camera source covers every maker, and the network source is best effort.
+
+The sources AIM could read give two different answers:
+
+- **Not supported over the network; use USB.** For Sony, and for Nikon's current Z-series bodies, the exchange needed to connect is the maker's own, and what is known of it needs AIM to send data to the camera or to write to it, which AIM never does.
+- **Standard connection only: not tried on any camera; use USB if it does not connect.** For Canon, and for any older body said to accept a plain PTP/IP connection, nothing beyond the standard connection is known to be needed. That is not the same as knowing it works.
 
 | Maker | What the camera must be set to | Status |
 |---|---|---|
-| Canon (EOS) | Wi-Fi or LAN set to connect to a computer through EOS Utility, with the camera on the same network as the PC. The first time AIM connects, the camera asks you on its own screen to accept the new computer; accept it within ten seconds (AIM waits ten seconds for each step of a connection and asks again at its next check). The camera then remembers AIM; AIM keeps its identity for the camera across restarts and "Forget history". | Built (the standard client, no Canon-specific step), not tried on a camera. |
-| Nikon | An older body whose Wi-Fi accepts a plain PTP/IP connection: network mode on, on the same network as the PC. A current Z-series body must first be paired with Nikon's Wireless Transmitter Utility (the camera shows a code that the utility asks for); AIM cannot do that pairing. | Older bodies: built (the standard client), not tried on a camera. Z-series: not supported over the network; use USB. |
-| Sony (Alpha) | Nothing: AIM has no way to connect. Current bodies connect to a computer with a user name, a password and a fingerprint through Sony's own program, and older ones only to a computer Sony's program registered. | Not supported over the network; use USB. |
+| Canon (EOS) | Wi-Fi or LAN set to connect to a computer through EOS Utility, on the same network as the PC. Canon's manuals have you confirm a new computer on the camera's own screen the first time. Whether that prompt appears for AIM's connection, and whether the camera asks once or at every connection, is not confirmed. What AIM does today: it tries the standard connection and gives the whole connection step ten seconds. A camera that is waiting for a person to confirm on its screen will most likely read "Camera not reachable" on that try, because AIM hangs up at ten seconds; AIM then tries again after 30 seconds, 60, 120, and then every 300 seconds. Whether a confirmation made after AIM hung up is remembered is not known. | Standard connection only: not tried on any camera; use USB if it does not connect. |
+| Nikon, older bodies | No model is confirmed. The only evidence is an early list of Nikon CoolPix models (P1 to P4, S6) that use PTP/IP, which says nothing about any DSLR or current model. A camera owner should treat this row as "unknown". If you try it: put the camera in its network mode on the same network as the PC. One report says a Z50 dropped its own saved Wi-Fi setup when a plain client disconnected (a single report, not confirmed): do not try it on a body whose Wi-Fi setup you do not want to redo. | Standard connection only: not tried on any camera; use USB if it does not connect. |
+| Nikon, current Z-series | Nikon's manuals pair the camera with Nikon's Wireless Transmitter Utility, which asks for a code shown on the camera. No source describes that exchange, and the operations that would write a Wi-Fi profile to a camera are not ones AIM may send. | Not supported over the network; use USB. |
+| Sony (Alpha) | Sony's current guides describe controlling a camera from a computer (Remote Shoot or PC Remote) through Sony's own program, with a user name, a password and a fingerprint or a pairing. libgphoto2's exchange for Sony over PTP/IP sends data to the camera, which AIM never does, and older "Send to Computer" bodies are linked to a computer by Sony's program. Which bodies need the exchange is not known: libgphoto2 sends it only when the camera lists the two operations concerned. | Not supported over the network; use USB. |
 
-If a camera in the first two rows refuses the connection, the error on its card names the camera's own answer where it gave one. Send that line with the camera's model; it is what decides the next step.
+If a camera in the Canon or Nikon-older rows does not connect, its card reads "Camera not reachable", and the worker's log has one line for the streak: `ptpip: network camera <address> is not reachable: <reason>` (the reason is the camera's own refusal or a timeout). Send that line with the camera's model; it is what decides the next step.
 
 ## Tools
 
