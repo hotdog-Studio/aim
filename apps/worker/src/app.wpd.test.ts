@@ -1,0 +1,161 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { notifications } from '@aim/core/db';
+import type { HealthView } from '@aim/core/events';
+import type { Platform } from '@aim/core/platform';
+import { createWorker } from './app.ts';
+import type { WorkerHandle, WorkerOptions } from './app.ts';
+import { spawnHelper } from './win-helper.ts';
+import type { HelperChild } from './win-helper.ts';
+
+/**
+ * The USB camera in the worker (Task 205): the `wpd` type is registered on win32 only, and only when the device helper has `wpd.list`; a new
+ * Windows install seeds a `wpd` instance, which is then built and polled through the device helper; Linux and macOS register, seed and run
+ * nothing of it. Both helpers are the fake helper (a Node script) with request logs of their own.
+ */
+const FAKE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
+const RUN = () => Promise.resolve({ stdout: '', stderr: '', code: 0 });
+const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
+const CAMERA = { id: ID, vendor: 'Canon Inc.', model: 'Canon EOS R5', serial: '000A1B2C3D4E', name: 'Canon EOS R5', protocol: 'PTP: 1.00', files: [] };
+
+let dir: string;
+let configDir: string;
+let worker: WorkerHandle | undefined;
+let started: Array<{ role: string; log: string; child: HelperChild }>;
+let wpdFile: string;
+
+beforeEach(async () => {
+  dir = await mkdtemp(path.join(tmpdir(), 'aim-app-wpd-'));
+  configDir = path.join(dir, 'config');
+  wpdFile = path.join(dir, 'wpd.json');
+  await writeFile(wpdFile, JSON.stringify({ devices: [CAMERA] }));
+  started = [];
+});
+
+afterEach(async () => {
+  await worker?.stop(1000).catch(() => {});
+  worker = undefined;
+  await rm(dir, { recursive: true, force: true });
+});
+
+/** A spawn that starts the fake helper with a log of its own; with `wpd` it also answers the portable-device commands. */
+function spawner(role: string, wpd: boolean): (file: string) => HelperChild {
+  return () => {
+    const log = path.join(dir, `${role}-${started.length}.log`);
+    const child = spawnHelper(process.execPath, [FAKE, `--log=${log}`, ...(wpd ? [`--wpd=${wpdFile}`] : [])]);
+    started.push({ role, log, child });
+    return child;
+  };
+}
+
+const options = (extra: Partial<WorkerOptions> = {}): WorkerOptions => ({
+  configDir,
+  port: 0,
+  env: { AIM_ALLOWED_ROOTS: path.join(dir, 'import'), AIM_REQUIRE_DCIM: 'false', AIM_AUTO_IMPORT: 'false' },
+  log: () => {},
+  helperPath: process.execPath,
+  run: RUN,
+  ...extra,
+});
+
+const systemErrors = (w: WorkerHandle): string[] =>
+  w.db
+    .select()
+    .from(notifications)
+    .all()
+    .filter((n) => n.event === 'system.error')
+    .map((n) => n.body);
+
+const requestsOf = async (log: string): Promise<string[]> =>
+  (await readFile(log, 'utf8').catch(() => ''))
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => (JSON.parse(line) as { cmd: string }).cmd);
+
+/** The worker's `/state` health, as the browser gets it. */
+async function health(w: WorkerHandle): Promise<HealthView> {
+  const res = await fetch(`http://127.0.0.1:${w.port}/state`, { headers: { Authorization: `Bearer ${w.token}` } });
+  return ((await res.json()) as { health: HealthView }).health;
+}
+
+describe('the USB camera type in the worker', { timeout: 20_000 }, () => {
+  it('is registered on win32 when the device helper has wpd.list, shown as Camera (USB), and the seeded instance is built: no unknown source type', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
+    expect(worker.plugins.get('source', 'wpd')).toMatchObject({ typeId: 'wpd', displayName: 'Camera (USB)', capabilities: { mounts: false, camera: true, cameraFolders: true, removable: true } });
+    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes', 'wpd']);
+    expect(worker.sources.entries().map((e) => e.source.kind)).toContain('wpd');
+    expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual([]);
+  });
+
+  it('polls the camera through the DEVICE helper, never the job helper, and sends it nothing but wpd.list while nothing is imported', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
+    await worker.devices.pollNow();
+    expect(worker.devices.list().map((d) => [d.id, d.sourceKind])).toContainEqual(['ptp-000A1B2C3D4E', 'wpd']);
+    const job = await requestsOf(started[0]!.log);
+    const device = await requestsOf(started[1]!.log);
+    expect(job).toEqual(['hello', 'job.adopt']);
+    expect(device).toContain('wpd.list');
+    expect(device.filter((c) => c.startsWith('wpd.') && c !== 'wpd.list')).toEqual([]);
+  });
+
+  it('is not registered when the device helper is an older one with no wpd.list: the seeded instance reads unknown, once, and nothing else is affected', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', false) }));
+    expect(worker.plugins.get('source', 'wpd')).toBeUndefined();
+    expect(worker.plugins.get('source', 'volumes')).toBeDefined();
+    expect(systemErrors(worker)).toEqual(['Source "Camera" (wpd): unknown source type "wpd"']);
+    await worker.devices.pollNow();
+    await worker.devices.pollNow();
+    expect(systemErrors(worker)).toEqual(['Source "Camera" (wpd): unknown source type "wpd"']);
+  });
+
+  it('is not registered when there is no helper at all (the exe is missing): the helper’s one report and the camera’s one unknown type, no storm', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));
+    expect(worker.plugins.get('source', 'wpd')).toBeUndefined();
+    await worker.devices.pollNow();
+    expect(systemErrors(worker)).toEqual([
+      'The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed',
+      'Source "Camera" (wpd): unknown source type "wpd"',
+    ]);
+  });
+
+  it.each(['linux', 'darwin'] satisfies Platform[])('on %s registers nothing, seeds nothing, starts no helper and runs nothing of it', async (platform) => {
+    worker = await createWorker(options({ platform, helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
+    expect(worker.plugins.get('source', 'wpd')).toBeUndefined();
+    expect(worker.settings.get().sources.map((s) => s.type)).not.toContain('wpd');
+    expect(worker.sources.entries().map((e) => e.source.kind)).not.toContain('wpd');
+    expect(started).toEqual([]);
+  });
+});
+
+describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () => {
+  const helperTool = (h: HealthView): HealthView['tools'][number] | undefined => h.tools.find((t) => t.name === 'aim-helper');
+
+  it('on win32 with the helper there: found at its path, needed by the card reader and the USB camera', async () => {
+    worker = await createWorker(options({ platform: 'win32', healthIntervalMs: 60_000, helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
+    await worker.devices.pollNow();
+    await expect.poll(async () => helperTool(await health(worker!))?.found).toBe(true);
+    expect(helperTool(await health(worker))).toEqual({
+      name: 'aim-helper',
+      found: true,
+      path: process.execPath,
+      neededBy: [
+        { kind: 'source', typeId: 'volumes', enabled: true },
+        { kind: 'source', typeId: 'wpd', enabled: true },
+      ],
+    });
+  });
+
+  it('on win32 with the helper missing: not found, and counted (needed by two sources that are on)', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));
+    await expect.poll(async () => helperTool(await health(worker!))?.found).toBe(false);
+    expect(helperTool(await health(worker))?.neededBy.map((n) => n.enabled)).toEqual([true, true]);
+  });
+
+  it.each(['linux', 'darwin'] satisfies Platform[])('on %s shows nothing new: the helper is not in the report', async (platform) => {
+    worker = await createWorker(options({ platform }));
+    await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
+    expect(helperTool(await health(worker))).toBeUndefined();
+  });
+});

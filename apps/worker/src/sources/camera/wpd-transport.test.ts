@@ -94,7 +94,7 @@ describe('detect and identify', () => {
     helper.list = () => Promise.resolve(listOf([deviceOf(ID, { vendor: 'Sony Corporation', model: 'ZV-E10', serial: ' 12/34\\56 ' })]));
     const port = await camera();
     const before = helper.sent.length;
-    expect(await transport.identify(port, 30_000)).toEqual({ serial: '12_34_56', model: 'Sony ZV-E10', label: 'Sony ZV-E10', vendor: 'Sony Corporation' });
+    expect(await transport.identify(port)).toEqual({ serial: '12_34_56', model: 'Sony ZV-E10', label: 'Sony ZV-E10', vendor: 'Sony Corporation' });
     expect(helper.sent).toHaveLength(before);
   });
 
@@ -102,16 +102,16 @@ describe('detect and identify', () => {
     helper.list = () => Promise.resolve(listOf([deviceOf(ID, { serial: null }), deviceOf(OTHER, { serial: '   ', model: null, name: 'Pixel 7', vendor: null })]));
     const ports = await transport.detect();
     expect(ports.map((p) => p.model)).toEqual(['Canon EOS R5', 'Pixel 7']);
-    expect((await transport.identify(ports[0]!, 1)).serial).toBeUndefined();
-    expect((await transport.identify(ports[1]!, 1)).serial).toBeUndefined();
+    expect((await transport.identify(ports[0]!)).serial).toBeUndefined();
+    expect((await transport.identify(ports[1]!)).serial).toBeUndefined();
   });
 
   it('lists a device Windows would not let AIM open as a port the core finds busy, by the name Windows gives it', async () => {
     helper.list = () => Promise.resolve(listOf([], [{ id: OTHER, name: 'Pixel 7', code: 'BUSY' }, { id: ID, name: 'Camera', code: 'FAILED' }]));
     const ports = await transport.detect();
     expect(ports.map((p) => [p.model, p.network])).toEqual([['Pixel 7', false], ['Camera', false]]);
-    await expect(transport.identify(ports[0]!, 1)).rejects.toBeInstanceOf(BusyError);
-    const other = await transport.identify(ports[1]!, 1).catch((e: unknown) => e);
+    await expect(transport.identify(ports[0]!)).rejects.toBeInstanceOf(BusyError);
+    const other = await transport.identify(ports[1]!).catch((e: unknown) => e);
     expect(other).toBeInstanceOf(Error);
     expect(other).not.toBeInstanceOf(BusyError);
   });
@@ -133,7 +133,7 @@ describe('detect and identify', () => {
     await transport.detect();
     helper.list = () => Promise.resolve(listOf([]));
     expect(await transport.detect()).toEqual([]);
-    await expect(transport.identify({ key: portKeyOf(ID), network: false }, 1)).rejects.toThrow(NOT_LISTED_MESSAGE);
+    await expect(transport.identify({ key: portKeyOf(ID), network: false })).rejects.toThrow(NOT_LISTED_MESSAGE);
   });
 
   it('keeps a listed camera listed while the helper is down or restarting, adds no new one, and reads the list again when it is back', async () => {
@@ -144,7 +144,7 @@ describe('detect and identify', () => {
     expect((await transport.detect()).map((p) => p.key)).toEqual([portKeyOf(ID)]);
     expect(helper.sent).toHaveLength(before);
     // The camera that was listed can still be identified from what the helper last said.
-    expect((await transport.identify({ key: portKeyOf(ID), network: false }, 1)).serial).toBe('000A1B2C3D4E');
+    expect((await transport.identify({ key: portKeyOf(ID), network: false })).serial).toBe('000A1B2C3D4E');
     helper.up = true;
     expect((await transport.detect()).map((p) => p.key)).toEqual([portKeyOf(ID), portKeyOf(OTHER)]);
   });

@@ -52,6 +52,7 @@ import { pruneNotifications } from './notifiers/retention.ts';
 import { builtinRegistry, linkPluginModules, loadDropIns, reportLoadErrors } from './plugins/load.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { SharedRcd, rcloneFlags } from './rclone/shared.ts';
+import { withHelperTool } from './helper-tool.ts';
 import { SettingsStore } from './settings-store.ts';
 import type { DropSource } from './sources/drop.ts';
 import { entryOf } from './sources/entries.ts';
@@ -62,7 +63,10 @@ import { dbGuids } from './sources/ptpip-guids.ts';
 import { UploadSource } from './sources/upload.ts';
 import { ownRootsOf } from './sources/volume-own-roots.ts';
 import { volumesTypeFor } from './sources/volumes.ts';
+import { wpdTypeFor } from './sources/wpd.ts';
 import { run } from './sys.ts';
+import type { ToolLookup } from './tool-needs.ts';
+import { resolveTool } from './tools.ts';
 import { thumbsForJob } from './thumbs.ts';
 import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
@@ -366,10 +370,11 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const releaseLock = await acquireInstanceLock(opts.configDir, { log });
   // On Windows the worker joins the helper's kill-on-close job before it opens the database or starts any tool, so a hard end of
   // the worker (a crash, a killed process) ends everything it started (design 5.4). Without the helper it goes on, with one system.error.
+  const helperFile = opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env);
   const helper =
     opts.platform === 'win32'
       ? await startOwnHelper({
-          file: opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env),
+          file: helperFile,
           spawn: opts.helperSpawn,
           log,
           report: (message) => reportProblem(message),
@@ -382,11 +387,13 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     helper === undefined
       ? undefined
       : await startDeviceHelper({
-          file: opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env),
+          file: helperFile,
           spawn: opts.deviceHelperSpawn ?? opts.helperSpawn,
           log,
           report: (message) => reportProblem(message),
         });
+  // Where a tool is, for the tools report and the save-time warnings: the helper (Windows only) is found by its own path (Task 205).
+  const toolLookup: ToolLookup = opts.platform === 'win32' ? withHelperTool(resolveTool, helperFile) : resolveTool;
   let db: Db;
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));
@@ -445,6 +452,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           ownRoots: () => ownRootsOf({ configDir: opts.configDir, env, platform, settings: () => settings.get() }),
           systemDrive: env.SystemDrive || 'C:',
         }),
+      // The USB camera of Windows (Task 205): registered when the device helper has the portable-device commands.
+      wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log }),
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
       // AIM_PTP=1 forces cameras on; otherwise they are polled while gphoto2 is installed.
@@ -516,6 +525,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
       platform: opts.platform,
+      resolveTool: toolLookup,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
       daily: () => {
@@ -642,6 +652,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       pluginErrors: () => plugins.errors,
       validateInstanceConfig: (kind, typeId, config, settings) =>
         plugins.validateInstanceConfig(kind, typeId, config, settings),
+      toolLookup,
       commands: makeCommands({
         db,
         devices,

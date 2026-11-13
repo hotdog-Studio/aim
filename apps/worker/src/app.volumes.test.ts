@@ -23,12 +23,17 @@ let worker: WorkerHandle | undefined;
 /** Every helper process started, in order, with the request log it writes. */
 let started: Array<{ role: string; log: string; child: HelperChild }>;
 let volumesFile: string;
+let wpdFile: string;
+/** What a Windows worker without a working camera helper also reports: the seeded USB camera instance of Task 205 reads "unknown source type" once. */
+const NO_CAMERA_TYPE = 'Source "Camera" (wpd): unknown source type "wpd"';
 
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'aim-app-volumes-'));
   configDir = path.join(dir, 'config');
   volumesFile = path.join(dir, 'volumes.json');
   await writeFile(volumesFile, '{}');
+  wpdFile = path.join(dir, 'wpd.json');
+  await writeFile(wpdFile, '{"devices":[]}');
   started = [];
 });
 
@@ -38,11 +43,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-/** A spawn that starts the fake helper with a log of its own; the device helper's fake also answers the volume commands. */
+/** A spawn that starts the fake helper with a log of its own; the device helper's fake also answers the volume commands and the portable-device ones (Task 205). */
 function spawner(role: string, withVolumes: boolean): (file: string) => HelperChild {
   return () => {
     const log = path.join(dir, `${role}-${started.length}.log`);
-    const args = [FAKE, `--log=${log}`, ...(withVolumes ? [`--volumes=${volumesFile}`] : [])];
+    const args = [FAKE, `--log=${log}`, ...(withVolumes ? [`--volumes=${volumesFile}`, `--wpd=${wpdFile}`] : [])];
     const child = spawnHelper(process.execPath, args);
     started.push({ role, log, child });
     return child;
@@ -72,13 +77,13 @@ const systemErrors = (w: WorkerHandle): string[] =>
     .filter((n) => n.event === 'system.error')
     .map((n) => n.body);
 
-/** The commands a helper received, without `volume.info`: the lister asks it about every drive letter this machine has (none on Linux), which is not what is pinned here. */
+/** The commands a helper received, without `volume.info` and `wpd.list` (the poll of the USB camera, Task 205; app.wpd.test.ts pins it): the lister asks it about every drive letter this machine has (none on Linux), which is not what is pinned here. */
 const requestsOf = async (log: string): Promise<string[]> =>
   (await readFile(log, 'utf8').catch(() => ''))
     .split('\n')
     .filter(Boolean)
     .map((line) => (JSON.parse(line) as { cmd: string }).cmd)
-    .filter((cmd) => cmd !== 'volume.info');
+    .filter((cmd) => cmd !== 'volume.info' && cmd !== 'wpd.list');
 
 describe('the device helper in the worker', { timeout: 20_000 }, () => {
   it('on win32 starts a second helper after the job helper, which adopts the worker; the device helper adopts nothing', async () => {
@@ -129,7 +134,7 @@ describe('the device helper in the worker', { timeout: 20_000 }, () => {
   it('starts no device helper when the job helper is missing: the one system.error says so, and no second report follows', async () => {
     worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe'), helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
     expect(started).toEqual([]);
-    expect(systemErrors(worker)).toEqual(['The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed']);
+    expect(systemErrors(worker)).toEqual(['The Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed', NO_CAMERA_TYPE]);
   });
 
   it('goes on with one system.error of its own when only the device helper cannot start', async () => {
@@ -145,7 +150,7 @@ describe('the device helper in the worker', { timeout: 20_000 }, () => {
       }),
     );
     expect(spawns).toBe(1);
-    expect(systemErrors(worker)).toEqual(['The Windows helper for card readers could not be started (spawn EACCES): card readers are not listed']);
+    expect(systemErrors(worker)).toEqual(['The Windows helper for card readers could not be started (spawn EACCES): card readers are not listed', NO_CAMERA_TYPE]);
     expect(worker.port).toBeGreaterThan(0);
     await worker.stop(1000);
     worker = undefined;
@@ -162,7 +167,7 @@ describe('the volumes source type in the worker', { timeout: 20_000 }, () => {
     worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
     expect(worker.plugins.get('source', 'volumes')).toMatchObject({ typeId: 'volumes', displayName: 'Card reader', capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true } });
     expect(worker.plugins.get('source', 'block')).toBeUndefined();
-    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes']);
+    expect(worker.settings.get().sources.map((s) => s.type)).toEqual(['volumes', 'wpd']);
     expect(worker.sources.entries().map((e) => e.source.kind)).toContain('volumes');
     expect(systemErrors(worker).filter((m) => m.includes('unknown source type'))).toEqual([]);
   });

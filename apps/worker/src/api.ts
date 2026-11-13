@@ -28,6 +28,7 @@ import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugi
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
 import { missingToolWarnings } from './tool-needs.ts';
+import type { ToolLookup } from './tool-needs.ts';
 import { forgetTools, notUnpackedTools, resolveTool, toolsPlatform } from './tools.ts';
 import type { TestHookDeps } from './test-hooks.ts';
 import { UploadQueuedError } from './uploads/errors.ts';
@@ -44,6 +45,8 @@ export interface ApiDeps {
   pluginErrors: () => PluginLoadError[];
   validateInstanceConfig: PluginRegistry['validateInstanceConfig'];
   commands: WorkerCommands;
+  /** Where a tool is, for the save-time warnings; default `resolveTool` (the tools folder, then PATH). The Windows worker adds its helper (Task 205). */
+  toolLookup?: ToolLookup;
   /** What the test hooks act on; they are only routed when `env.AIM_TEST_HOOKS` is '1'. */
   testHooks: TestHookDeps;
   /** `AIM_DROP_DIR`, when set: a folder exporter root may neither lie inside it nor hold it. */
@@ -349,7 +352,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   // The warnings a save answers: each enabled instance in the document whose tool is not installed. Never an error (Task 190).
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
-    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, resolveTool, toolsPlatform(), notUnpackedTools(process.env, toolsPlatform())) : [] };
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, toolsPlatform(), notUnpackedTools(process.env, toolsPlatform())) : [] };
   });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));

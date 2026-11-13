@@ -12,6 +12,13 @@ import type { ResolvedTool } from './tools.ts';
 
 export type NeedKind = ToolView['neededBy'][number]['kind'];
 
+/**
+ * The Windows helper (`aim-helper.exe`, design 5.8): not a program the runners start but the one AIM talks to through its own client
+ * (`win-helper.ts`), listed here so the Tools section and the Dashboard strip say when it is missing. It is found by its path (the folder
+ * the build puts it in, or `AIM_HELPER_PATH`), never by the tools folder or PATH (`helper-tool.ts`), and exists on Windows only.
+ */
+export const HELPER_TOOL = 'aim-helper';
+
 /** A feature and the programs it starts. `tools` are the names asked of the resolver (`heif-convert` stays that when `heif-dec` is found). */
 export interface ToolNeed {
   kind: NeedKind;
@@ -28,6 +35,11 @@ export interface ToolNeed {
   fetchedBy?: string;
   /** The platforms where AIM does this feature's work itself (the built-in HEIC decoder): the tools are not used there, never missing, listed as built in. */
   builtIn?: readonly Platform[];
+  /**
+   * `true`: the tools exist on Windows only (the Windows helper). On any other platform the need is left out altogether: a tool only such
+   * needs name is not in the report, and the need raises no warning, so Linux shows nothing new.
+   */
+  windowsOnly?: true;
   /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
   when?: (config: Record<string, unknown>) => boolean;
 }
@@ -57,6 +69,9 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
     { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
+    // The card reader's volume commands (and its eject) and the USB camera's portable-device commands are the helper's (Tasks 193, 205).
+    { kind: 'source', typeId: 'volumes', tools: [HELPER_TOOL], windowsOnly: true },
+    { kind: 'source', typeId: 'wpd', tools: [HELPER_TOOL], windowsOnly: true },
   ],
 };
 
@@ -80,14 +95,18 @@ export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
 
 const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
 
+/** Whether `need` is left out on `platform`: its tools exist for Windows only and this is not Windows. */
+const absentOn = (need: ToolNeed, platform: Platform): boolean => platform !== 'win32' && need.windowsOnly === true;
+
 /**
- * Whether `need` does not apply on `platform`: its tools have no build there, or (`'when-found'`) the fetch recorded that what stands for them did not unpack
+ * Whether `need` does not apply on `platform`: it is a Windows-only need elsewhere, its tools have no build there, or (`'when-found'`) the fetch recorded that what stands for them did not unpack
  * (`notUnpacked` holds those tool names) and they are not all there to start. A tool that was simply never fetched is MISSING, not unavailable.
  * `usable` holds the names found and runnable.
  */
 const notOn = (need: ToolNeed, platform: Platform, usable: ReadonlySet<string>, notUnpacked: ReadonlySet<string>): boolean =>
-  platform === 'win32' &&
-  (need.windows === false || (need.windows === 'when-found' && need.fetchedBy !== undefined && notUnpacked.has(need.fetchedBy) && !need.tools.every((tool) => usable.has(tool))));
+  absentOn(need, platform) ||
+  (platform === 'win32' &&
+    (need.windows === false || (need.windows === 'when-found' && need.fetchedBy !== undefined && notUnpacked.has(need.fetchedBy) && !need.tools.every((tool) => usable.has(tool)))));
 
 /** Whether AIM does `need`'s work itself on `platform`, with no outside program. */
 const builtInOn = (need: ToolNeed, platform: Platform): boolean => need.builtIn?.includes(platform) === true;
@@ -124,10 +143,12 @@ function settle(found: ResolvedTool | undefined): Settled {
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
 export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set()): Promise<ToolView[]> {
-  const needs = allNeeds();
-  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, settle(await lookup(name))] as const)));
+  // A Windows-only need is not in the report off Windows, and its tool is not looked up.
+  const needs = allNeeds().filter((need) => !absentOn(need, platform));
+  const names = [...new Set(needs.flatMap((need) => need.tools))];
+  const answers = new Map(await Promise.all(names.map(async (name) => [name, settle(await lookup(name))] as const)));
   const usable = usableNames(answers);
-  return toolNames().map((name): ToolView => {
+  return names.map((name): ToolView => {
     const { found, runs } = answers.get(name) ?? {};
     const users = needs.filter((need) => need.tools.includes(name));
     // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.

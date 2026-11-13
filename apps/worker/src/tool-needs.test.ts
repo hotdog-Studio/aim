@@ -3,11 +3,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolView } from '@aim/core/events';
+import { z } from 'zod';
+import type { SourceType } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
-import { FETCHED_ON_WINDOWS, TOOL_NEEDS, allNeeds, bareToolNames, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
+import { FETCHED_ON_WINDOWS, HELPER_TOOL, TOOL_NEEDS, allNeeds, bareToolNames, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
 import type { ResolvedTool } from './tools.ts';
 
@@ -50,6 +52,7 @@ describe('TOOL_NEEDS', () => {
         'mount',
         'umount',
         'blockdev',
+        HELPER_TOOL,
       ]),
     );
     expect(TOOL_NEEDS.core).toEqual([{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }]);
@@ -67,10 +70,13 @@ describe('TOOL_NEEDS', () => {
 
   it('names only type ids that exist: each transform, exporter and source entry matches a built-in type', () => {
     const registry = builtinRegistry();
+    // The Windows sources are registered where the platform has them: a Windows registry with both seams given (stand-ins; only the ids matter).
+    const stand = (typeId: string): SourceType => ({ pluginKind: 'source', typeId, displayName: typeId, config: z.object({}), capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true }, create: () => ({ kind: typeId, poll: async () => [], open: () => Promise.reject(new Error('not opened')) }) });
+    const windows = builtinRegistry({ platform: 'win32', volumes: () => stand('volumes'), wpd: () => stand('wpd') });
     const typeIds = {
       transform: new Set(registry.transformers.keys()),
       exporter: new Set(registry.exporters.keys()),
-      source: new Set(registry.sources.keys()),
+      source: new Set([...registry.sources.keys(), ...windows.sources.keys()]),
     };
     for (const need of allNeeds()) {
       if (need.kind === 'core') continue;
@@ -215,7 +221,7 @@ describe('toolsReport', () => {
   const all = lookupOf({});
 
   it('lists every tool once, missing ones included, in the registry order', async () => {
-    const report = await toolsReport(doc({}), all);
+    const report = await toolsReport(doc({}), all, 'win32');
     expect(report.map((t) => t.name)).toEqual(toolNames());
     expect(new Set(report.map((t) => t.name)).size).toBe(report.length);
     expect(report.every((t) => !t.found)).toBe(true);
@@ -274,10 +280,14 @@ describe('toolsReport', () => {
 
   it('asks the lookup once per tool, and never to run anything', async () => {
     const asked: string[] = [];
-    await toolsReport(doc({}), async (name) => {
-      asked.push(name);
-      return undefined;
-    });
+    await toolsReport(
+      doc({}),
+      async (name) => {
+        asked.push(name);
+        return undefined;
+      },
+      'win32',
+    );
     expect(asked.toSorted()).toEqual(toolNames().toSorted());
   });
 });
@@ -563,6 +573,70 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
       expect(yielded.get(file), file).toEqual(expect.arrayContaining(tools));
     }
     // The other way round: a name in the table that nothing runs is a dead entry (or the scan lost a call shape).
-    expect(toolNames().filter((name) => !seen.has(name))).toEqual([]);
+    // The Windows helper is a file AIM starts through its own client (win-helper.ts), found by its path and never by this scan's runners.
+    expect(toolNames().filter((name) => name !== HELPER_TOOL && !seen.has(name))).toEqual([]);
   }, 20_000);
+});
+
+describe('the Windows helper as a need of the Windows sources (Task 205)', () => {
+  const sources = (...types: string[]): AppSettings => doc({ sources: types.map((type) => instance(type, type)) });
+  const helper = (report: ToolView[]): ToolView | undefined => report.find((t) => t.name === HELPER_TOOL);
+  const FILE = String.raw`C:\aim\helper\aim-helper.exe`;
+
+  it('is a need of the card reader (volumes) and of the USB camera (wpd), both Windows-only', () => {
+    const needs = allNeeds().filter((need) => need.tools.includes(HELPER_TOOL));
+    expect(needs.map((need) => [need.kind, need.typeId, need.windowsOnly])).toEqual([
+      ['source', 'volumes', true],
+      ['source', 'wpd', true],
+    ]);
+  });
+
+  it('on win32 with the helper found: found at its path, needed by both, enabled as the instances are', async () => {
+    const found: ToolLookup = async (name) => (name === HELPER_TOOL ? { name, path: FILE, via: 'tools', runnable: true } : undefined);
+    const report = await toolsReport(sources('volumes', 'wpd'), found, 'win32');
+    expect(helper(report)).toEqual({
+      name: HELPER_TOOL,
+      found: true,
+      path: FILE,
+      neededBy: [
+        { kind: 'source', typeId: 'volumes', enabled: true },
+        { kind: 'source', typeId: 'wpd', enabled: true },
+      ],
+    });
+    expect(await missingToolWarnings(sources('volumes', 'wpd'), found, 'win32')).toEqual([]);
+  });
+
+  it('on win32 with the helper missing: not found, counted by the strip while a Windows source is on, and one warning for each source that is on', async () => {
+    const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), 'win32');
+    expect(helper(report)).toEqual({ name: HELPER_TOOL, found: false, neededBy: [{ kind: 'source', typeId: 'volumes', enabled: true }, { kind: 'source', typeId: 'wpd', enabled: true }] });
+    expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), 'win32')).toEqual([
+      'volumes name is on but needs aim-helper, which is not installed.',
+      'wpd name is on but needs aim-helper, which is not installed.',
+    ]);
+    // Neither instance on: the helper is listed as missing but nothing is counted or warned about.
+    const off = await toolsReport(doc({ sources: [instance('volumes', 'volumes', { enabled: false })] }), lookupOf({}), 'win32');
+    expect(helper(off)?.neededBy.map((n) => n.enabled)).toEqual([false, false]);
+  });
+
+  it('a helper that is there but too old for cameras is found: the report says what is on disk, and the camera type reads unknown (the log and one report say why)', async () => {
+    // The tools report looks at the file system only (nothing is started), so a helper with no wpd.* commands is found like any other.
+    const found: ToolLookup = async (name) => (name === HELPER_TOOL ? { name, path: FILE, via: 'tools', runnable: true } : undefined);
+    expect(helper(await toolsReport(sources('wpd'), found, 'win32'))?.found).toBe(true);
+  });
+
+  it.each(['linux', 'darwin'] as const)('on %s shows nothing new: no helper in the report, no warning for a stored Windows source', async (platform) => {
+    const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), platform);
+    expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL));
+    expect(helper(report)).toBeUndefined();
+    expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), platform)).toEqual([]);
+  });
+
+  it('does not ask the lookup for the helper off Windows', async () => {
+    const asked: string[] = [];
+    await toolsReport(doc({}), async (name) => {
+      asked.push(name);
+      return undefined;
+    }, 'linux');
+    expect(asked).not.toContain(HELPER_TOOL);
+  });
 });
