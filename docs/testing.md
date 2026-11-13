@@ -254,6 +254,9 @@ Sprint 18 made Windows a platform, and the rule behind its tests is that a branc
   and none requests a real eject. The order of lock, dismount, allow removal and eject has its test in `tools/win-helper/selftest/EjectSequenceSelfTest.cs`, compiled with the helper's
   sources by `apps/worker/test/helpers/win-helper-exe.ts` and never part of `aim-helper.exe`. The clock-shift rule (`scan-shift.test.ts`, `importer.clock-shift.test.ts`,
   `after-import.clock-shift.e2e.test.ts`) uses made-up times: a measurement on a PC whose zone is at UTC in winter would prove nothing.
+- **AIM never writes to a card** is proved in `apps/worker/test/read-only.test.ts` and guarded in `apps/worker/src/sources/read-only.guard.test.ts` (R1120; how they work and
+  what the guard cannot see is in [architecture.md](architecture.md#invariants)). The proof runs on both platforms over a temp tree standing for the card; its Linux-only second net (every
+  folder made read-only, as an unprivileged user) skips on Windows and as root, so `preflight:linux` is where it runs.
 - **Renames that Windows refuses for a moment.** The retry waits only through an injected `wait` (R501): `fsutil.rename.test.ts` drives the
   schedule (20, 40, 80, 160, 320, 400 ms) and the one default `waitFor` with fake timers. A test of a site that needs instant waits mocks
   `../fsutil.ts`'s `renameRetry` with `wait: async () => undefined` and spreads the real module for the rest. `rename-sites.test.ts` also reads every

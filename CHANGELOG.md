@@ -69,6 +69,12 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
 - (`v1.18.1`) A card's file count on the Cards page, and the numbers Forget history and Delete card report, count a file once by its path, size and checksum, so a file recognised under two times is one file. A card whose
   index already held two records of one path, size and checksum now shows one file less for each; nothing is deleted or imported differently.
 - (`v1.18.1`) Additive API: `DeviceState` gains `ejected`, a device's view can carry `ejects: true` (a source that can eject), and Unmount, Import and Retry can answer 409 `Unmount in progress` (Unmount and Import also `This card was ejected`; a Retry of an ejected card says `Card not connected`).
+- (`v1.18.1`) `System Volume Information`, `$RECYCLE.BIN` and `RECYCLER` at the top of a card (any letter case) are no longer scanned, on every platform and for every source: their files are recorded `ignored` / `hidden`
+  and never read. Only the first path segment counts (`DCIM/RECYCLER` and `RECYCLER copy` are read); a file named `RECYCLER` at the top is skipped too; files already imported from such a folder stay in the history.
+- (`v1.18.1`) The after-import step (move or delete) runs only for the built-in drop folder. A stored `move` or `delete` on a card of any other source is ignored, with one warning line in the job log, and the files stay;
+  a plugin source gets no step even if it defines `afterImport` and `afterImportFor`, and its exporters no longer receive `ctx.source` (so a Folder destination does not link its originals into place). No built-in
+  source other than the drop folder ever ran the step; a test now proves that AIM never writes to a card (a card tree hashed and timestamped before and after, for the fake card, the Windows card reader and the Linux
+  block source), and a source guard fails on a write call under a card's root.
 - The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
   it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 

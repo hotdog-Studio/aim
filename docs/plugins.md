@@ -674,6 +674,13 @@ The rules:
 - Files are read in place when the session has a `root`, or through `materialize`, which returns a
   local path (copy the file into `workDir` first when it is not local). AIM never writes to a card,
   and a source must not either.
+- **A source plugin never gets the After import step** (v1.18.1). Only the built-in drop folder moves or deletes files after an import: AIM runs the step only for a
+  source whose settings entry is the built-in drop folder's, and removes the drop folder's `flow`, `start` and `stop` from the entry of every other type, yours
+  included. A `Source` object that defines `afterImport` and `afterImportFor` is not asked, whatever a card's rules say; a stored `move` or `delete` on one of your
+  cards is ignored with one warning line in the job log, and its files stay. What that takes from an author is only the step and the hint that went with it: your
+  exporters no longer receive `ctx.source` (`{ kind: 'drop', after_import, … }`) for your cards, so a Folder-like exporter does not link a card's original into place
+  for them (an earlier release would have told such a source's exporters that, although no step ever ran for it). Nothing else changes for a source. The scan
+  also treats a `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` folder at the top of your source's root as hidden: its files get an `ignored` / `hidden` row and are never read.
 - A source that has something to plug in (`mounts`, `camera` or `removable`) names the hardware in
   `vendor` and `model`, and Dashboard shows those. For any other source the Dashboard row shows the
   instance's name ("Studio NAS"), so `vendor` and `model` can stay empty.

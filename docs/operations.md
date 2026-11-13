@@ -1070,7 +1070,7 @@ The state and the reason of a file:
 | `ignored` | `file_type` | An extension that is not in the import list, or a file outside the camera folders. |
 | `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
 | `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
-| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`). |
+| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card ([AIM never writes to a card](#aim-never-writes-to-a-card)). |
 | `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
 
@@ -1442,8 +1442,8 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 
 On Windows the source type `volumes`, shown as **Card reader**, takes the place of `block` and `ptp`, which are registered on Linux only. It
 mounts nothing: Windows has already put the card under a drive letter, and AIM reads it in place, as it reads a drop folder. The type has no
-settings of its own. AIM writes nothing to a card. Windows itself may write to a card it mounts (a `System Volume Information` folder, for
-instance), which AIM cannot prevent; the card's write-protect switch is the only guarantee in hardware.
+settings of its own. AIM writes nothing to a card ([AIM never writes to a card](#aim-never-writes-to-a-card)); the card's folders `System Volume Information`,
+`$RECYCLE.BIN` and `RECYCLER` are not read.
 
 - **Which install gets it.** A new Windows install has one Card reader, on (a new Linux install keeps `block` and `ptp`, macOS gets none). An install that
   already stores its sources keeps them. The first run of 1.18.0 on Windows stored a `block` and a `ptp`; Windows has neither type, so after the
@@ -1533,6 +1533,29 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
   With it on, a job that did not fail (success, partial or cancelled) closes the session and ejects the card the same way: ejected, the row reads `Ejected
   — safe to remove` and `card.removable` is sent; refused, the card stays `Imported` with the reason added to the job's message, and no notification says
   it is safe.
+
+### AIM never writes to a card
+
+AIM reads a card and never writes to it. For every source but a drop folder nothing is created, renamed, deleted, locked or touched under a card's
+root: no file or folder, no temp or lock file, no change of a time or an attribute, and nothing left behind, in an import that succeeds, one that fails
+halfway, one that is cancelled, an Unmount, and the second plug that reads the files again after a clock change. The card's own files are read through
+`materialize` or in place, and AIM's work happens in its own work folder and the destinations. (On Windows the eject opens the volume with write access
+only to lock it; no data goes through that handle, [above](#unmount-and-eject-on-windows).)
+
+- **The one exception** is a drop folder: its After import step can move or delete a file whose bytes landed at every destination that keeps a copy
+  ([After import](#after-import-move-or-delete)). A drop folder is a folder other tools fill, not a card.
+- **A stored After import on any other source is ignored.** A card reader, a camera, an rclone remote, an upload, a fake card and a plugin source have no step.
+  If a `move` or `delete` is stored on such a card's rules (written by hand, or kept from an older document), the job still runs and succeeds, the files stay
+  on the card, the stored rules are left as they are, and the job log says once, `This card's stored after-import rule (delete) is ignored: only a drop
+  folder can move or delete its files after an import, so the files stay on the card`. Saving such a rule through the API is refused (`After import applies to
+  drop folder cards only`). A plugin source gets no step even if its object has the step's methods ([plugins.md](plugins.md#sources)).
+- **Three folders are skipped.** `System Volume Information`, `$RECYCLE.BIN` and `RECYCLER` (in any letter case) at the top of a card are treated as hidden
+  files: their files get a row, `ignored` / `hidden`, and are never read, on every platform and for every source, a card reader, a camera listing, an rclone
+  remote or an upload alike. Only the first segment of a path counts: a folder of that name deeper down (`DCIM/RECYCLER`), or a longer name that starts with
+  one (`RECYCLER copy`), is read. A file at the top level named `RECYCLER` is skipped too. Files already imported from such a folder stay in the history.
+- **What AIM cannot prevent.** Windows itself may write to a card it mounts (a `System Volume Information` folder, for instance), and any program can. The
+  card's write-protect switch is the only guarantee in hardware.
+- **How it is tested.** A test hashes and timestamps a card's whole tree before and after each kind of job ([architecture.md](architecture.md#invariants)).
 
 ### The Cards page
 
@@ -3369,6 +3392,8 @@ the check records.
   over only when a file with those bytes is recorded as copied at every destination that keeps a copy (After import, below).
 
 ### After import: move or delete
+
+Only the built-in drop folder has this step. For a card of any other source a stored rule is ignored with one line in the job log ([AIM never writes to a card](#aim-never-writes-to-a-card)).
 
 - A Drop folder source (Settings, Sources) has two fields for it. "After import" (`after_import`)
   is `keep` (the default: the files stay where they are), `move` or `delete`. "Done folder"
