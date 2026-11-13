@@ -833,6 +833,20 @@ above and below it keep the loaded page's numbers until you reload.
   frozen tab resumes, the badge can read `down` for a moment before the queued pings arrive and the page reconnects. A reverse proxy that buffers the stream
   holds the pings back and makes the badge flip every 45 seconds: switch buffering off for `/api/events` (see [deploy.md](deploy.md)).
 
+## Network cameras: what each maker needs
+
+The "Network camera" source reads a camera over Wi-Fi or Ethernet and never writes to it. It speaks the standard picture-transfer protocol (PTP/IP) and nothing a maker added to it: the sources AIM
+could read show that two of the three makers can only be reached with the maker's own program, so AIM does not guess at their steps. **Nothing in this table has been tried on a camera.**
+Where the camera has a USB socket, the USB camera source covers every maker.
+
+| Maker | What the camera must be set to | Status |
+|---|---|---|
+| Canon (EOS) | Wi-Fi or LAN set to connect to a computer through EOS Utility, with the camera on the same network as the PC. The first time AIM connects, the camera asks you on its own screen to accept the new computer; accept it within ten seconds (AIM waits ten seconds for each step of a connection and asks again at its next check). The camera then remembers AIM; AIM keeps its identity for the camera across restarts and "Forget history". | Built (the standard client, no Canon-specific step), not tried on a camera. |
+| Nikon | An older body whose Wi-Fi accepts a plain PTP/IP connection: network mode on, on the same network as the PC. A current Z-series body must first be paired with Nikon's Wireless Transmitter Utility (the camera shows a code that the utility asks for); AIM cannot do that pairing. | Older bodies: built (the standard client), not tried on a camera. Z-series: not supported over the network; use USB. |
+| Sony (Alpha) | Nothing: AIM has no way to connect. Current bodies connect to a computer with a user name, a password and a fingerprint through Sony's own program, and older ones only to a computer Sony's program registered. | Not supported over the network; use USB. |
+
+If a camera in the first two rows refuses the connection, the error on its card names the camera's own answer where it gave one. Send that line with the camera's model; it is what decides the next step.
+
 ## Tools
 
 Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumbnails, and the video and timelapse transforms), dnglab, libheif's
