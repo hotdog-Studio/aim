@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
-import { ascmhlVersion, dockerfilePin, probesFor, toolSteps } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin, probesFor, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -276,5 +277,62 @@ describe('the lane image', () => {
   it('reads the ASC MHL pin like the lane always did', () => {
     assert.equal(ascmhlVersion(requirements), PINS.ascmhl);
     assert.equal(ascmhlVersion('# nothing'), undefined);
+  });
+});
+
+describe('the Windows tools list (Task 197): docs/deploy.md, the install groups, TOOL_NEEDS and the lane probes agree', async () => {
+  const deploy = readFileSync(join(ROOT, 'docs', 'deploy.md'), 'utf8');
+  const { allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+  /** The lines of the "Tools on Windows" section, up to the next heading of its level or above. */
+  const section = (() => {
+    const lines = deploy.split('\n');
+    const from = lines.findIndex((l) => l === '### Tools on Windows');
+    const to = lines.findIndex((l, i) => i > from && /^#{1,3} /.test(l));
+    return lines.slice(from, to === -1 ? undefined : to);
+  })();
+  const rows = section.filter((l) => l.startsWith('| '));
+
+  it('has the section, with a table', () => {
+    assert.ok(section.length > 5, 'docs/deploy.md has no "### Tools on Windows" section');
+    assert.ok(rows.length >= WINDOWS_TOOL_GROUPS.length + 1);
+  });
+
+  it('puts every lane probe in exactly one install group, and every tool AIM starts that has a Windows build in one too', () => {
+    const inGroups = WINDOWS_TOOL_GROUPS.flatMap((g) => g.names);
+    assert.equal(new Set(inGroups).size, inGroups.length, 'a tool is in two groups');
+    for (const { cmd } of probesFor(PINS)) assert.ok(inGroups.includes(cmd), `probe ${cmd} is in no group`);
+    const onWindows = toolNames().filter((name) => allNeeds().some((n) => n.tools.includes(name) && n.windows !== false));
+    for (const name of onWindows) assert.ok(inGroups.includes(name), `${name} (TOOL_NEEDS) is in no group`);
+    const known = new Set([...probesFor(PINS).map((p) => p.cmd), ...toolNames()]);
+    for (const name of inGroups) assert.ok(known.has(name), `${name} is in a group but is no probe and no TOOL_NEEDS tool`);
+  });
+
+  it('has one row per group, starting with the group’s label, and every tool of the group named in it (windowsDocsLine finds it)', () => {
+    for (const group of WINDOWS_TOOL_GROUPS) {
+      const own = rows.filter((l) => l.startsWith(`| ${group.label} |`));
+      assert.equal(own.length, 1, `docs/deploy.md has ${own.length} rows for ${group.label}`);
+      for (const name of group.names) assert.ok(own[0].includes(`\`${name}\``), `the ${group.label} row does not name ${name}`);
+      assert.equal(deploy.split('\n')[windowsDocsLine(deploy, group.label) - 1], own[0]);
+    }
+    assert.equal(windowsDocsLine(deploy, 'no such group'), undefined);
+  });
+
+  it('says "Not available on Windows" for every tool whose features have no Windows build, and no row claims one', () => {
+    const unavailable = toolNames().filter((name) => allNeeds().filter((n) => n.tools.includes(name)).every((n) => n.windows === false));
+    assert.ok(unavailable.length > 0);
+    const line = section.find((l) => l.includes('Not available on Windows'));
+    assert.ok(line, 'the section never says "Not available on Windows"');
+    for (const name of unavailable) assert.ok(line.includes(`\`${name}\``), `${name} is not in the "Not available on Windows" line`);
+    for (const name of unavailable) assert.ok(!rows.some((r) => r.includes(`\`${name}\``)), `${name} has no Windows build but has a row`);
+  });
+
+  it('states the release of every pinned tool as the Dockerfile pins it, so the table moves when a pin does', () => {
+    const text = section.join('\n');
+    for (const [name, pin] of Object.entries(PINS)) assert.ok(text.includes(pin), `the Windows table does not show the ${name} pin ${pin}`);
+  });
+
+  it('never sends the reader to a .cmd or .bat, or to a third-party mirror of a program', () => {
+    const text = section.join('\n');
+    assert.ok(!/\bportableapps\b|\bchocolatey\b|\bscoop\b/i.test(text), 'a repackager is named');
   });
 });

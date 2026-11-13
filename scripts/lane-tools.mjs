@@ -8,6 +8,9 @@
 //   skipped suite: the suites skip themselves when a binary is absent (`describe.skipIf(!HAS_X)`), which is right on a developer's
 //   machine and wrong on CI.
 //
+// scripts/preflight-lane-native.mjs (Task 197) runs the same probes on a Windows host, through the worker's resolver; WINDOWS_TOOL_GROUPS below
+// says which docs/deploy.md row installs each tool there.
+//
 // The steps run in /w, whose Dockerfile (the repo's) holds the pins they read with sed: RCLONE_VERSION, DNGLAB_VERSION and its
 // SHA-256s, RESTIC_VERSION and its SHA-256s, IMMICH_CLI_VERSION. scripts/ascmhl-requirements.txt holds the ASC MHL pin.
 import { readFileSync } from 'node:fs';
@@ -148,4 +151,38 @@ export function probesFor(pins) {
     tool('ascmhl', 'ascmhl', ['--version'], (out) => pins.ascmhl !== undefined && mentions(pins.ascmhl)(out)),
     tool('ascmhl-debug', 'ascmhl-debug', ['verify', '--help'], undefined),
   ];
+}
+
+/**
+ * The Windows install groups (Task 197, D66): the tools that come from one install, in the order the owner installs them. `label` is
+ * the first cell of the group's row in docs/deploy.md's "Tools on Windows" table; `names` are the tool names the row covers (the lane's
+ * probes and the names of TOOL_NEEDS). scripts/preflight-lane-native.mjs sends the reader to that row for every tool it did not find, and
+ * scripts/lane-tools.test.mjs fails when a probe or a tool of TOOL_NEEDS is in no group or a group has no row.
+ */
+export const WINDOWS_TOOL_GROUPS = [
+  { label: 'ffmpeg, ffprobe', names: ['ffmpeg', 'ffprobe'] },
+  { label: 'rclone', names: ['rclone'] },
+  { label: 'restic', names: ['restic'] },
+  { label: 'dnglab', names: ['dnglab'] },
+  { label: 'Hugin', names: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'] },
+  { label: 'libheif tools', names: ['heif-convert', 'heif-enc', 'heif-info'] },
+  { label: 'ascmhl', names: ['ascmhl', 'ascmhl-debug'] },
+  { label: 'Immich CLI', names: ['immich'] },
+];
+
+/** The group `name` is installed with, or undefined. */
+export const groupOfTool = (name) => WINDOWS_TOOL_GROUPS.find((group) => group.names.includes(name));
+
+/** The heading of the table's section in docs/deploy.md. */
+export const WINDOWS_TOOLS_HEADING = '### Tools on Windows';
+
+/** The 1-based line of docs/deploy.md that holds the row for the group `label` inside the "Tools on Windows" section, or undefined. */
+export function windowsDocsLine(deployText, label) {
+  const lines = deployText.split('\n');
+  const from = lines.indexOf(WINDOWS_TOOLS_HEADING);
+  if (from === -1) return undefined;
+  const to = lines.findIndex((line, i) => i > from && /^#{1,3} /.test(line));
+  const end = to === -1 ? lines.length : to;
+  const at = lines.findIndex((line, i) => i > from && i < end && line.startsWith(`| ${label} |`));
+  return at === -1 ? undefined : at + 1;
 }

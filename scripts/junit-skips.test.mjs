@@ -2,12 +2,14 @@
 // releasing branch) and the real-tool lane (a skipped suite is a red build).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { laneProblems, skippedCases, testCases } from './junit-skips.mjs';
+import { LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const SCRIPT = join(import.meta.dirname, 'junit-skips.mjs');
 
@@ -126,5 +128,56 @@ describe('as a program', () => {
     assert.equal(out.status, 1);
     assert.match(out.stderr, /SKIPPED in the real-tool lane/);
     assert.match(out.stderr, /NO CASE RAN in the real-tool lane: apps\/worker\/src\/exporters\/ascmhl\.test\.ts/);
+  });
+});
+
+describe('--allow=windows (Task 197): the Windows list joins the lane’s own, and nothing else', () => {
+  let dir;
+  before(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'aim-junit-skips-win-'));
+  });
+  after(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const run = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+  const [first] = WINDOWS_ALLOWED_SKIPS;
+  /** One case per lane suite that ran, so only the skips decide the outcome. */
+  const everySuiteRan = LANE_SUITES.map((file) => ({ file, name: 'ran', skipped: false }));
+
+  it('lets the skip a Windows entry names through, and still fails the same skip without the option', async () => {
+    const source = readFileSync(join(import.meta.dirname, '..', first.suite), 'utf8').replaceAll(String.raw`\'`, "'");
+    const xml = join(dir, 'windows.xml');
+    await writeFile(xml, report([...everySuiteRan, { file: first.suite, name: first.title.exec(source)[0], skipped: true }]));
+    const without = run(['--lane', xml]);
+    assert.equal(without.status, 1);
+    assert.match(without.stderr, /SKIPPED in the real-tool lane/);
+    const withIt = run(['--lane', '--allow=windows', xml]);
+    assert.equal(withIt.status, 0, withIt.stderr);
+    assert.match(withIt.stdout, /every lane suite ran/);
+  });
+
+  it('still fails a skip that no list allows, and a suite that ran no case, with the option on', async () => {
+    const xml = join(dir, 'red.xml');
+    await writeFile(xml, report([...everySuiteRan.slice(1), { file: 'apps/worker/src/thumbs.test.ts', name: 'some real case', skipped: true }]));
+    const out = run(['--lane', '--allow=windows', xml]);
+    assert.equal(out.status, 1);
+    assert.match(out.stderr, /SKIPPED in the real-tool lane: apps\/worker\/src\/thumbs\.test\.ts: some real case/);
+    assert.match(out.stderr, /NO CASE RAN in the real-tool lane/);
+  });
+
+  it('refuses an option it does not know instead of ignoring it (exit 2)', async () => {
+    const xml = join(dir, 'any.xml');
+    await writeFile(xml, report(everySuiteRan));
+    const out = run(['--lane', '--allow=mac', xml]);
+    assert.equal(out.status, 2);
+    assert.match(out.stderr, /--allow=windows/);
+    assert.equal(run(['--lane', '--alow=windows', xml]).status, 2);
+  });
+
+  it('allows nothing outside lane mode: --allow without --lane is refused (exit 2)', async () => {
+    const xml = join(dir, 'loop.xml');
+    await writeFile(xml, report(everySuiteRan));
+    assert.equal(run(['--allow=windows', xml]).status, 2);
   });
 });

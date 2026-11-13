@@ -1,0 +1,369 @@
+// Tests for the native real-tool gate (Task 197, D66, D68): scripts/preflight-lane-native.mjs, and the host mode of
+// scripts/assert-lane-tools.mjs that it starts with. The stage is driven through a fake world (no tool, no vitest, no process is
+// started), and the tool resolution is driven through a temp folder of stand-in files resolved by the worker's own rules
+// (apps/worker/src/tools.ts), for both platforms on both machines. The real run is `corepack pnpm preflight:lane:native`.
+// Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { after, before, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { checkToolsOnHost, pinsOf } from './assert-lane-tools.mjs';
+import { probesFor, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
+import { LANE_SUITES } from './lane-suites.mjs';
+import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const { createToolResolver } = await import(pathToFileURL(path.join(ROOT, 'apps', 'worker', 'src', 'tools.ts')).href);
+const { cliCommandFor } = await import(pathToFileURL(path.join(ROOT, 'apps', 'worker', 'src', 'exporters', 'immich-cli.ts')).href);
+
+const deployText = await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8');
+const PINS = pinsOf(await readFile(path.join(ROOT, 'Dockerfile'), 'utf8'), await readFile(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
+
+/** What a healthy machine answers to each probe, by tool name. */
+const HEALTHY = {
+  rclone: `rclone v${PINS.rclone}\n- os/version: Microsoft Windows 11`,
+  restic: `restic ${PINS.restic} compiled with go on windows/amd64`,
+  dnglab: `dnglab ${PINS.dnglab}`,
+  immich: `${PINS.immich}\n`,
+  ffmpeg: 'ffmpeg version 9.0.2-full_build',
+  ffprobe: 'ffprobe version 9.0.2-full_build',
+  'heif-convert': 'libde265 HEVC decoder',
+  'heif-enc': 'x265 HEVC encoder',
+  align_image_stack: 'align_image_stack: align overlapping images',
+  enfuse: 'enfuse 4.2',
+  enblend: 'enblend 4.2',
+  pto_gen: 'pto_gen: generate project file from images',
+  cpfind: "Hugin's cpfind 2025.0.1",
+  cpclean: 'cpclean: remove wrong control points',
+  autooptimiser: 'autooptimiser: optimize image positions',
+  pano_modify: 'pano_modify: change output parameters',
+  hugin_executor: 'usage',
+  ascmhl: `ascmhl, version ${PINS.ascmhl}`,
+  'ascmhl-debug': 'usage',
+};
+
+describe('the stage (a fake world)', () => {
+  const BAD = [
+    { name: 'ffmpeg', ok: false, problem: 'not found or cannot start (ENOENT)' },
+    { name: 'ffprobe', ok: false, problem: 'not found or cannot start (ENOENT)' },
+    { name: 'rclone', ok: false, problem: 'answered something else than expected: rclone v1.0.0' },
+  ];
+  const GOOD = probesFor(PINS).map(({ name }) => ({ name, ok: true, problem: undefined }));
+
+  /** A world where `results` are what the tools check finds, vitest ends with `vitest`, and the report check with `check`. */
+  function world({ platform = 'win32', results = GOOD, vitest = 0, check = 0, report = true } = {}) {
+    const calls = [];
+    const out = [];
+    const errs = [];
+    return {
+      calls,
+      out,
+      errs,
+      deps: {
+        platform,
+        deployText,
+        suites: LANE_SUITES,
+        checkTools: async () => {
+          calls.push('tools');
+          return { results, where: new Map(results.map((r) => [r.name, `C:\\tools\\${r.name}.exe`])) };
+        },
+        removeReport: async () => void calls.push('remove'),
+        runVitest: async (args) => {
+          calls.push(['vitest', args]);
+          return vitest;
+        },
+        reportExists: async () => report,
+        checkReport: async (file) => {
+          calls.push(['check', file]);
+          return check;
+        },
+        log: (line) => out.push(line),
+        err: (line) => errs.push(line),
+      },
+    };
+  }
+
+  it('is not a stage off Windows: it says so, starts nothing and passes', async () => {
+    for (const platform of ['linux', 'darwin']) {
+      const w = world({ platform });
+      assert.equal(await runNativeLane(w.deps), 0);
+      assert.deepEqual(w.calls, []);
+      assert.match(w.out.join('\n'), /not Windows/);
+    }
+  });
+
+  it('asks the tools first, then removes the old report, runs every lane suite on the host, then judges the report with the Windows list', async () => {
+    const w = world();
+    assert.equal(await runNativeLane(w.deps), 0);
+    assert.equal(w.calls[0], 'tools');
+    assert.equal(w.calls[1], 'remove');
+    const [kind, args] = w.calls[2];
+    assert.equal(kind, 'vitest');
+    assert.deepEqual(args, vitestArgs(LANE_SUITES));
+    assert.deepEqual(w.calls[3], ['check', REPORT]);
+    assert.equal(w.errs.length, 0);
+    assert.match(w.out.join('\n'), /preflight:lane:native PASSED/);
+  });
+
+  it('runs vitest on the worker project with the lane suites, the junit reporter and no pass-with-no-tests', () => {
+    const args = vitestArgs(['a.test.ts', 'b.test.ts']);
+    assert.deepEqual(args.slice(0, 4), ['run', '--project', 'worker', 'a.test.ts']);
+    assert.ok(args.includes('b.test.ts'));
+    assert.ok(args.includes('--passWithNoTests=false'));
+    assert.ok(args.includes('--reporter=junit'));
+    assert.ok(args.includes(`--outputFile.junit=${REPORT}`));
+    assert.ok(!args.some((a) => a.includes('bail')));
+  });
+
+  it('stops at once, with ONE message naming every missing tool and its line of docs/deploy.md, and runs no suite', async () => {
+    const w = world({ results: [...GOOD.filter((r) => !['ffmpeg', 'ffprobe', 'rclone'].includes(r.name)), ...BAD] });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.deepEqual(w.calls, ['tools']);
+    assert.equal(w.errs.length, 1, 'one message, not one per tool');
+    const message = w.errs[0];
+    for (const bad of BAD) assert.ok(message.includes(bad.name), `${bad.name} is not named`);
+    assert.match(message, /docs\/deploy\.md:\d+/);
+    assert.match(message, /Tools on Windows/);
+    assert.match(message, /3 of 19 tools/);
+    assert.ok(!message.includes('heif-convert'), 'a tool that answers is not in the message');
+    assert.match(w.out.join('\n'), /preflight:lane:native FAILED/);
+  });
+
+  it('points each missing tool at the table row of its own install group, found in the real docs/deploy.md', () => {
+    const lines = deployText.split('\n');
+    const message = missingToolsMessage(
+      [
+        { name: 'ffprobe', ok: false, problem: 'not found' },
+        { name: 'pto_gen', ok: false, problem: 'not found' },
+        { name: 'ascmhl-debug', ok: false, problem: 'not found' },
+      ],
+      deployText,
+      19,
+    );
+    for (const [tool, label] of [['ffprobe', 'ffmpeg, ffprobe'], ['pto_gen', 'Hugin'], ['ascmhl-debug', 'ascmhl']]) {
+      const group = WINDOWS_TOOL_GROUPS.find((g) => g.names.includes(tool));
+      assert.ok(group.label.startsWith(label), `${tool} is in the ${group.label} group`);
+      const at = lines.findIndex((l) => l.startsWith(`| ${group.label} |`)) + 1;
+      assert.ok(at > 0, `no row for ${group.label}`);
+      assert.ok(message.includes(`docs/deploy.md:${at}`), `${tool} should point at line ${at}: ${message}`);
+    }
+  });
+
+  it('says plainly when a tool is in no install group (a new probe nobody wrote a row for) and still names it', () => {
+    const message = missingToolsMessage([{ name: 'brand-new', ok: false, problem: 'not found' }], deployText, 20);
+    assert.match(message, /brand-new/);
+    assert.match(message, /no row in docs\/deploy\.md/);
+  });
+
+  it('still judges the report when vitest failed, and fails with both reasons; a failed report check fails a green vitest', async () => {
+    const red = world({ vitest: 1 });
+    assert.equal(await runNativeLane(red.deps), 1);
+    assert.deepEqual(red.calls.at(-1), ['check', REPORT]);
+    const skips = world({ check: 1 });
+    assert.equal(await runNativeLane(skips.deps), 1);
+    assert.match(skips.out.join('\n'), /preflight:lane:native FAILED/);
+  });
+
+  it('fails when vitest wrote no report, and does not pass the old one off as this run\u2019s', async () => {
+    const w = world({ report: false });
+    assert.equal(await runNativeLane(w.deps), 1);
+    assert.ok(w.calls.includes('remove'));
+    assert.ok(!w.calls.some((c) => Array.isArray(c) && c[0] === 'check'));
+    assert.match(w.errs.join('\n'), /no JUnit report/);
+  });
+});
+
+describe('the tools check on the host (stand-in tools resolved by the worker\u2019s rules)', () => {
+  let root;
+  before(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'aim-lane-native-'));
+  });
+  after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /** A stand-in file for `name` in `dir`: `.exe` when the platform is win32. */
+  async function standIn(dir, name, platform) {
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, platform === 'win32' ? `${name}.exe` : name);
+    await writeFile(file, '');
+    await chmod(file, 0o755);
+    return file;
+  }
+
+  /** The Immich CLI the way npm lays it out beside its shim: the shim, and the package with its `bin` entry. */
+  async function npmImmich(dir, platform) {
+    await mkdir(path.join(dir, 'node_modules', '@immich', 'cli', 'bin'), { recursive: true });
+    await writeFile(path.join(dir, 'node_modules', '@immich', 'cli', 'package.json'), JSON.stringify({ name: '@immich/cli', bin: { immich: './bin/immich' } }));
+    await writeFile(path.join(dir, 'node_modules', '@immich', 'cli', 'bin', 'immich'), '');
+    if (platform !== 'win32') return standIn(dir, 'immich', platform);
+    const shim = path.join(dir, 'immich.cmd');
+    await writeFile(shim, '@ECHO off\r\n');
+    return shim;
+  }
+
+  /** A fake `spawnSync` answering by the tool's file name, recording the file and arguments it was asked to run. */
+  function fakeRun(asked) {
+    return (file, args) => {
+      asked.push({ file, args });
+      const wanted = path.basename(file).replace(/\.exe$/i, '');
+      const own = wanted === path.basename(process.execPath).replace(/\.exe$/i, '');
+      const key = own ? 'immich' : wanted;
+      // libheif 1.23 calls its converter heif-dec; AIM asks for heif-convert and is answered by either.
+      return { status: 0, stdout: HEALTHY[key === 'heif-dec' ? 'heif-convert' : key] ?? '', stderr: '' };
+    };
+  }
+
+  for (const platform of ['win32', 'linux']) {
+    describe(`as ${platform}`, () => {
+      const probes = probesFor(PINS);
+      const env = { PATH: '', PATHEXT: '.EXE;.CMD;.BAT;.COM' };
+
+      /** A tools folder holding every tool, spread the ways the resolver reads: in the folder, in a subfolder, in a subfolder's bin. */
+      async function toolsFolder(name, leave = []) {
+        const tools = path.join(root, `${platform}-${name}`);
+        for (const [i, { cmd }] of probes.entries()) {
+          if (leave.includes(cmd)) continue;
+          if (cmd === 'immich') {
+            await npmImmich(tools, platform);
+            continue;
+          }
+          const place = [tools, path.join(tools, 'a-folder'), path.join(tools, 'b-folder', 'bin')][i % 3];
+          // libheif 1.23 calls its converter heif-dec: on Windows that is the name the stand-in has.
+          await standIn(place, cmd === 'heif-convert' && platform === 'win32' ? 'heif-dec' : cmd, platform);
+        }
+        return tools;
+      }
+
+      const check = (tools, asked) =>
+        checkToolsOnHost(probes, {
+          resolve: createToolResolver({ platform, env, toolsDir: tools }).resolve,
+          cliCommandFor,
+          runSync: fakeRun(asked),
+        });
+
+      it('finds every tool wherever the tools folder keeps it (heif-dec answers to heif-convert), runs it by its absolute path, and reports where', async () => {
+        const tools = await toolsFolder('all');
+        const asked = [];
+        const { results, where } = await check(tools, asked);
+        assert.deepEqual(results.filter((r) => !r.ok), []);
+        assert.equal(results.length, probes.length);
+        for (const { file } of asked) assert.ok(path.isAbsolute(file), `${file} is not an absolute path`);
+        assert.ok(asked.every(({ file }) => file.startsWith(tools) || file === process.execPath));
+        assert.ok(where.get('ffmpeg').startsWith(tools));
+        if (platform === 'win32') assert.match(where.get('heif-convert'), /heif-dec\.exe$/i);
+      });
+
+      it('starts the Immich CLI the way the exporter does: AIM\u2019s own Node on the package entry when only npm\u2019s .cmd shim is there', async () => {
+        const tools = await toolsFolder('immich');
+        const asked = [];
+        await check(tools, asked);
+        const immich = asked.find(({ args }) => args.includes('--version') && (args[0] ?? '').includes('immich'));
+        if (platform === 'win32') {
+          assert.equal(immich.file, process.execPath);
+          assert.equal(immich.args[0], path.join(tools, 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+        } else {
+          assert.equal(immich, undefined);
+          assert.ok(asked.some(({ file, args }) => path.basename(file) === 'immich' && args[0] === '--version'));
+        }
+      });
+
+      it('names each tool that is missing, and only those, with a problem that says it was not found', async () => {
+        const tools = await toolsFolder('missing', ['ffprobe', 'cpfind', 'ascmhl-debug']);
+        const { results } = await check(tools, []);
+        const bad = results.filter((r) => !r.ok);
+        assert.deepEqual(bad.map((r) => r.name), ['ffprobe', 'cpfind', 'ascmhl-debug']);
+        for (const r of bad) assert.match(r.problem, /not found/);
+      });
+
+      it('does not run a .cmd shim that is not the Immich CLI, and says so (a false green: the product would refuse it too)', async () => {
+        const tools = await toolsFolder('shim', ['rclone']);
+        await mkdir(tools, { recursive: true });
+        await writeFile(path.join(tools, 'rclone.cmd'), '@echo off\r\n');
+        await chmod(path.join(tools, 'rclone.cmd'), 0o755);
+        const asked = [];
+        const { results } = await check(tools, asked);
+        const rclone = results.find((r) => r.name === 'rclone');
+        if (platform === 'win32') {
+          assert.equal(rclone.ok, false);
+          assert.match(rclone.problem, /\.cmd shim/);
+          assert.ok(!asked.some(({ file }) => file.endsWith('rclone.cmd')));
+        } else {
+          assert.equal(rclone.ok, false, 'off Windows a .cmd file is no rclone');
+        }
+      });
+
+      it('holds a tool of the wrong release to its pin even when it is found', async () => {
+        const tools = await toolsFolder('wrong');
+        const asked = [];
+        const { results } = await checkToolsOnHost(probes, {
+          resolve: createToolResolver({ platform, env, toolsDir: tools }).resolve,
+          cliCommandFor,
+          runSync: (file, args) => {
+            const answer = fakeRun(asked)(file, args);
+            return path.basename(file).startsWith('restic') ? { ...answer, stdout: 'restic 0.1.0 compiled' } : answer;
+          },
+        });
+        assert.deepEqual(results.filter((r) => !r.ok).map((r) => r.name), ['restic']);
+      });
+    });
+  }
+});
+
+describe('what the stage does not touch', () => {
+  it('is a package.json script, and the Windows preflight runs it after the native smoke', async () => {
+    const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['preflight:lane:native'], 'node scripts/preflight-lane-native.mjs');
+    const steps = pkg.scripts.preflight.split(' && ');
+    const at = steps.indexOf('corepack pnpm preflight:lane:native');
+    assert.ok(at > 0, 'preflight does not run preflight:lane:native');
+    assert.equal(steps[at - 1], 'corepack pnpm preflight:native');
+  });
+
+  it('leaves the Linux lane exactly as it was: no host mode in the container script, nothing of the stage in preflight:linux or the lane runner', async () => {
+    const { inContainer } = await import('./lane-run.mjs');
+    const script = inContainer();
+    assert.ok(script.split('\n').includes('node scripts/assert-lane-tools.mjs || exit 1'));
+    assert.ok(!script.includes('--host') && !script.includes('--allow'));
+    for (const file of ['preflight-linux.mjs', 'preflight-lane.mjs', 'lane-run.mjs', 'lane-image.mjs']) {
+      const text = await readFile(path.join(ROOT, 'scripts', file), 'utf8');
+      assert.ok(!text.includes('lane-native') && !text.includes('--allow=windows'), `${file} mentions the native stage`);
+    }
+    const pkg = JSON.parse(await readFile(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(pkg.scripts['preflight:lane'], 'node scripts/preflight-lane.mjs');
+    assert.equal(pkg.scripts['preflight:linux'], 'node scripts/preflight-linux.mjs');
+  });
+});
+
+describe('assert-lane-tools --host as a program, on a machine with none of the tools', () => {
+  let empty;
+  before(async () => {
+    empty = await mkdtemp(path.join(tmpdir(), 'aim-lane-host-'));
+  });
+  after(async () => {
+    await rm(empty, { recursive: true, force: true });
+  });
+
+  it('exits 1 and lists every tool, looking only in the tools folder it is given and on PATH', { timeout: 60_000 }, async () => {
+    const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['PATH', 'AIM_TOOLS_DIR', 'AIM_CONFIG_DIR'].includes(name.toUpperCase())));
+    const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'assert-lane-tools.mjs'), '--host'], {
+      env: { ...base, PATH: empty, AIM_TOOLS_DIR: empty, AIM_CONFIG_DIR: empty },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (c) => (stdout += c));
+    child.stderr.setEncoding('utf8').on('data', (c) => (stderr += c));
+    const code = await new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('exit', resolve);
+    });
+    assert.equal(code, 1, stderr);
+    for (const { name } of probesFor(PINS)) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
+    assert.match(stdout, /MISSING {2}ffmpeg: not found in the tools folder or on PATH/);
+  });
+});

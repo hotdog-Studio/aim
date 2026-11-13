@@ -45,3 +45,40 @@ export const LANE_ALLOWED_SKIPS = [
   /converts the phone HEIC with its capture time and camera/,
   /converts or passes through the camera HIF, with its capture time when converted/,
 ];
+
+/**
+ * Whether a JUnit `classname` (`file`) is the lane suite `suite`: vitest names the file relative to the project's root (src/...) or to the
+ * repo's (apps/worker/src/...), and either spelling is that suite.
+ */
+export function sameSuite(file, suite) {
+  const posix = file.replaceAll('\\', '/');
+  return posix !== '' && (suite.endsWith(posix) || posix.endsWith(suite));
+}
+
+/**
+ * Cases the real-tool lane may skip on Windows (`junit-skips.mjs --lane --allow=windows`, Task 197, D68): what CANNOT exist there, not what
+ * is red (a red case is fixed, never listed). Each entry names its suite (a lane suite), a pattern for the one case's title, and the reason.
+ * scripts/lane-suites.test.mjs fails an entry with no reason, in no lane suite, or whose title is no longer in its suite.
+ */
+export const WINDOWS_ALLOWED_SKIPS = [
+  {
+    suite: 'apps/worker/src/exporters/ascmhl.test.ts',
+    title: /takes the folder name from the root, whatever characters it has/,
+    reason: 'The root is named "My: Trip?"; Windows file systems refuse a folder with a colon or a question mark in its name, so the case has no Windows form.',
+  },
+  {
+    suite: 'apps/worker/src/exporters/restic.lane.test.ts',
+    title: /fails a file restic cannot read with its message/,
+    reason: 'The case makes the file unreadable with mode 000; Windows has no mode bits, and an access-list denial is another mechanism this case does not model.',
+  },
+];
+
+/** `{ test(text) }` matchers for `entries`, to be used where a list of patterns is (`text` is "<file> <case name>"): the suite must match too. */
+export function allowedSkipMatchers(entries) {
+  return entries.map(({ suite, title }) => ({
+    test: (text) => {
+      const space = text.indexOf(' ');
+      return space > 0 && sameSuite(text.slice(0, space), suite) && title.test(text.slice(space + 1));
+    },
+  }));
+}

@@ -390,6 +390,37 @@ example `tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`): AIM lo
 and in each of their `bin` folders, and the first match wins. The details, the `.cmd` shim rule and the Immich CLI are in
 [operations.md](operations.md#the-tools-folder).
 
+### Tools on Windows
+
+The table is the install list: for each program, the Windows build AIM is tested with, how its version compares with the release the repo's
+`Dockerfile` pins for the Linux image, the install line, and where the file has to end up for AIM to find it. All of them are 64-bit
+builds for Windows 10 or 11 on Intel or AMD. A feature whose program is missing stays off and says which program it wants (Settings,
+Tools); AIM runs without any of them. After installing, `node scripts\assert-lane-tools.mjs --host` asks the programs the real-tool tests
+use, one by one, in the way AIM looks for them, and prints the path where each was found.
+
+| Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | Install | Where AIM finds it |
+| --- | --- | --- | --- | --- | --- |
+| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | gyan.dev "full" build, a zip | 9.0.2 (no pin: the image has Debian's 5.1) | `winget install --id Gyan.FFmpeg -e --version 9.0.2`, or unzip [ffmpeg-9.0.2-full_build.zip](https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.zip) into the tools folder | `tools\ffmpeg-9.0.2-full_build\bin\ffmpeg.exe` (the zip), or the winget link folder on `PATH` |
+| rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | rclone.org's official build, a zip | 1.75.2 (the pin) | `winget install --id Rclone.Rclone -e --version 1.75.2`, or unzip [rclone-v1.75.2-windows-amd64.zip](https://github.com/rclone/rclone/releases/download/v1.75.2/rclone-v1.75.2-windows-amd64.zip) into the tools folder | `tools\rclone-v1.75.2-windows-amd64\rclone.exe` (the zip), or the winget link folder on `PATH` |
+| restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | `winget install --id restic.restic -e --version 0.19.1`, or unzip [restic_0.19.1_windows_amd64.zip](https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_windows_amd64.zip) into `tools\restic` and rename the exe to `restic.exe` | `tools\restic\restic.exe`: the file must be called `restic.exe` |
+| dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | no winget package; unzip [dnglab-win-x64_v0.8.0.zip](https://github.com/dnglab/dnglab/releases/download/v0.8.0/dnglab-win-x64_v0.8.0.zip) into `tools\dnglab` | `tools\dnglab\dnglab.exe` |
+| Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | `winget install --id Hugin.Hugin -e --version 2025.0.1` (Windows asks for permission), then a link into the tools folder: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\hugin" -Target "$env:ProgramFiles\Hugin"` | `tools\hugin\bin\` (Hugin's `bin` folder, through the link) |
+| libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`; AIM accepts either), `heif-info`: the HEIC/HEIF transform; `heif-enc` only in the real-tool tests | **no build from the libheif project** (source only). The one packaged build found is MSYS2's `mingw-w64-x86_64-libheif`; it is not one of the project's usual sources, so the choice is yours | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | `winget install --id MSYS2.MSYS2 -e`, then in the "MSYS2 MINGW64" shell `pacman -S mingw-w64-x86_64-libheif`, then a link: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\msys2-mingw64" -Target C:\msys64\mingw64` | `tools\msys2-mingw64\bin\heif-dec.exe` (through the link) |
+| ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | in a virtual environment: `python -m venv %LOCALAPPDATA%\AIM\ascmhl`, then `pip install --require-hashes -r scripts\ascmhl-requirements.txt` with that environment's pip, then copy `ascmhl.exe` and `ascmhl-debug.exe` from its `Scripts` folder into the tools folder | `tools\ascmhl.exe`, `tools\ascmhl-debug.exe` (pip's launchers; they start the environment's Python by its full path) |
+| Immich CLI | `immich`: the Immich (CLI) exporter | the Immich project's npm package `@immich/cli` | 3.3.5 (the pin) | `npm install -g @immich/cli@3.3.5` | `%APPDATA%\npm\immich.cmd`: a shim AIM never runs itself; the exporter starts AIM's own Node on the package's entry beside it |
+| exiftool | `exiftool`: capture dates and camera data | comes inside AIM (`exiftool-vendored.exe`) | 13.59.3 (the Linux image has the same release) | nothing to install | inside the install |
+
+**Not available on Windows:** `lsblk`, `blkid`, `mount`, `umount` and `blockdev` (the Block source: card readers are the Card reader source on Windows) and `gphoto2` (the PTP source: USB and network cameras on Windows come with a later release). Settings shows them as "Not available on Windows" and does not count them as missing.
+
+- **The tools folder** is `%ProgramData%\AIM\tools` (or `AIM_TOOLS_DIR`). The links above are folder junctions, which need no administrator rights: AIM looks inside a
+  folder directly in the tools folder and in its `bin` folder, and a junction is such a folder. Start AIM once before you make the folder, so AIM creates `%ProgramData%\AIM` as a private
+  folder, or set `AIM_TOOLS_DIR` to a folder of your own.
+- **winget's portable packages** (ffmpeg, rclone, restic) put their command in `%LOCALAPPDATA%\Microsoft\WinGet\Links` through a symbolic link, which Windows lets only an
+  administrator or a user with Developer Mode on make. If `winget` reports that it could not create the link, or the command is not found in a new console, use the zip instead;
+  a link that is there is found (AIM follows it, and never a `.cmd`).
+- **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says (with a one-line note in the job log when the option is on).
+- **Restic and rclone.** A restic repository `rclone:` is started with the rclone AIM found: when that one is in the tools folder AIM tells restic its path; when it is on `PATH`, restic finds it itself.
+
 ### Start
 
 In a console, in the build folder:

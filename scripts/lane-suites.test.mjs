@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES } from './lane-suites.mjs';
+import { allowedSkipMatchers, LANE_ALLOWED_SKIPS, LANE_SUITES, NOT_LANE_SUITES, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 
@@ -51,5 +51,45 @@ describe('the real-tool lane suites', () => {
     const runtimeSkip = /(?:ctx|context|task|t)\.skip\(|\b(?:it|test|describe)\.skip\(/;
     const found = LANE_SUITES.filter((suite) => runtimeSkip.test(readFileSync(join(ROOT, suite), 'utf8')));
     assert.deepEqual(found, [], 'a runtime ctx.skip() is invisible to scripts/junit-skips.mjs --lane: use skipIf/runIf');
+  });
+});
+
+describe('the Windows allow-list (Task 197): what can NOT exist on Windows, each with its reason', () => {
+  it('gives every entry a suite of the lane, a title pattern, and a reason of its own', () => {
+    assert.ok(WINDOWS_ALLOWED_SKIPS.length > 0);
+    for (const entry of WINDOWS_ALLOWED_SKIPS) {
+      assert.ok(LANE_SUITES.includes(entry.suite), `${entry.suite} is not a lane suite`);
+      assert.ok(entry.title instanceof RegExp, `${entry.suite}: the title is not a pattern`);
+      assert.equal(typeof entry.reason, 'string');
+      assert.ok(entry.reason.trim().length >= 20, `${entry.suite} ${entry.title}: the reason is missing or too short to be one`);
+    }
+    const reasons = WINDOWS_ALLOWED_SKIPS.map((e) => e.reason);
+    assert.equal(new Set(reasons).size, reasons.length, 'a reason copied from another entry is not a reason');
+  });
+
+  it('names a suite that exists and a title that is still in it, so an entry cannot outlive its test', () => {
+    for (const entry of WINDOWS_ALLOWED_SKIPS) {
+      assert.ok(existsSync(join(ROOT, entry.suite)), `${entry.suite} does not exist`);
+      const source = readFileSync(join(ROOT, entry.suite), 'utf8').replaceAll(String.raw`\'`, "'");
+      assert.ok(entry.title.test(source), `${entry.suite} holds no title for ${entry.title}`);
+    }
+  });
+
+  it('allows a skip only in the suite the entry names, and not the Linux list’s own cases twice', () => {
+    const [entry] = WINDOWS_ALLOWED_SKIPS;
+    const matchers = allowedSkipMatchers(WINDOWS_ALLOWED_SKIPS);
+    // The text of a title as the suite's source holds it (a case's name in the JUnit report is that text).
+    const source = readFileSync(join(ROOT, entry.suite), 'utf8').replaceAll(String.raw`\'`, "'");
+    const title = entry.title.exec(source)[0];
+    assert.ok(matchers.some((m) => m.test(`${entry.suite.replace('apps/worker/', '')} ${title}`)), 'relative to the project root');
+    assert.ok(matchers.some((m) => m.test(`${entry.suite} ${title}`)), 'relative to the repo root');
+    assert.ok(!matchers.some((m) => m.test(`apps/worker/src/thumbs.test.ts ${title}`)), 'the same title in another suite is not allowed');
+  });
+
+  it('does not allow what is merely red: no entry covers a whole suite or a suite’s every case', () => {
+    for (const entry of WINDOWS_ALLOWED_SKIPS) {
+      assert.ok(!entry.title.test('x'), `${entry.suite}: the title pattern matches anything`);
+      assert.ok(entry.title.source.length >= 12, `${entry.suite}: the title pattern is too loose to be one case`);
+    }
   });
 });

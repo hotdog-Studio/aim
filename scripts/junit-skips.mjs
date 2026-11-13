@@ -5,13 +5,14 @@
 //   there are any.
 // - the real-tool lane: `node scripts/junit-skips.mjs --lane results/vitest-lane/test-results.xml` exits 1 when a case was skipped that
 //   is not on LANE_ALLOWED_SKIPS, or when a suite of LANE_SUITES ran no case at all, so a suite that skips itself (a tool its own probe
-//   cannot find) is a red build even if scripts/assert-lane-tools.mjs found the tool.
+//   cannot find) is a red build even if scripts/assert-lane-tools.mjs found the tool. `--allow=windows` adds WINDOWS_ALLOWED_SKIPS (what
+//   cannot exist on Windows, each with its reason) to the allowed list: the native real-tool gate, scripts/preflight-lane-native.mjs (Task 197).
 // Exit 2: the report is missing or empty.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { LANE_ALLOWED_SKIPS, LANE_SUITES } from './lane-suites.mjs';
+import { allowedSkipMatchers, LANE_ALLOWED_SKIPS, LANE_SUITES, sameSuite, WINDOWS_ALLOWED_SKIPS } from './lane-suites.mjs';
 
 const ENTITIES = [
   ['&lt;', '<'],
@@ -81,18 +82,25 @@ export function laneProblems(xml, suites = LANE_SUITES, allowed = LANE_ALLOWED_S
   const cases = testCases(xml);
   const unexpected = cases.filter((c) => c.skipped && !allowed.some((re) => re.test(`${c.file} ${c.name}`)));
   // Vitest names the file relative to the project's root (src/...) or to the repo's (apps/worker/src/...): either spelling is that suite.
-  const isSuite = (file, suite) => file !== '' && (suite.endsWith(file.replaceAll('\\', '/')) || file.replaceAll('\\', '/').endsWith(suite));
-  const empty = suites.filter((suite) => !cases.some((c) => !c.skipped && isSuite(c.file, suite)));
+  const empty = suites.filter((suite) => !cases.some((c) => !c.skipped && sameSuite(c.file, suite)));
   return { unexpected, empty };
 }
+
+const USAGE = 'usage: junit-skips.mjs [--lane [--allow=windows]] <junit.xml>';
+const ALLOW_LISTS = { windows: WINDOWS_ALLOWED_SKIPS };
 
 function main(argv) {
   const lane = argv.includes('--lane');
   const file = argv.find((a) => !a.startsWith('--'));
-  if (file === undefined) {
-    console.error('usage: junit-skips.mjs [--lane] <junit.xml>');
+  const options = argv.filter((a) => a.startsWith('--') && a !== '--lane');
+  const unknown = options.filter((a) => !a.startsWith('--allow=') || !(a.slice('--allow='.length) in ALLOW_LISTS));
+  if (file === undefined || unknown.length > 0 || (options.length > 0 && !lane)) {
+    if (unknown.length > 0) console.error(`junit-skips: unknown option ${unknown.join(' ')}`);
+    console.error(USAGE);
     return 2;
   }
+  // `--allow=<list>` adds that list's cases (WINDOWS_ALLOWED_SKIPS: what cannot exist on Windows) to the lane's own allowed skips.
+  const extra = options.flatMap((a) => allowedSkipMatchers(ALLOW_LISTS[a.slice('--allow='.length)]));
   let xml;
   try {
     xml = readFileSync(file, 'utf8');
@@ -108,7 +116,7 @@ function main(argv) {
     for (const c of skippedCases(xml)) console.log(`${c.file}: ${c.name}`);
     return 0;
   }
-  const { unexpected, empty } = laneProblems(xml);
+  const { unexpected, empty } = laneProblems(xml, LANE_SUITES, [...LANE_ALLOWED_SKIPS, ...extra]);
   for (const c of unexpected) console.error(`SKIPPED in the real-tool lane: ${c.file}: ${c.name}`);
   for (const suite of empty) console.error(`NO CASE RAN in the real-tool lane: ${suite}`);
   if (unexpected.length + empty.length > 0) return 1;

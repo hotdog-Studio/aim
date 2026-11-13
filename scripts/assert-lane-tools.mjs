@@ -5,11 +5,16 @@
 // it exits 0.
 //
 //   node scripts/assert-lane-tools.mjs        # in the lane image (the repo's Dockerfile holds the pins)
+//   node scripts/assert-lane-tools.mjs --host # on this machine (Windows, Task 197): each tool is found the way AIM finds it
+//
+// `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then PATH; PATHEXT on
+// Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a tool the product finds. The
+// Immich CLI's npm .cmd shim is started the way the exporter starts it (AIM's Node on the package's entry). A line shows where each was found.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import { ascmhlVersion, dockerfilePin, probesFor } from './lane-tools.mjs';
 import { runner } from './run.mjs';
 
@@ -36,7 +41,7 @@ export function checkTools(probes, runSync) {
   return probes.map(({ name, cmd, args, expect }) => {
     const res = runSync(cmd, args);
     if (res.error !== undefined && res.error !== null) {
-      return { name, ok: false, problem: `not found or cannot start (${res.error.code ?? res.error.message})` };
+      return { name, ok: false, problem: res.error.problem ?? `not found or cannot start (${res.error.code ?? res.error.message})` };
     }
     if (!OK_EXITS.has(res.status)) {
       const how = res.status ?? 'by ' + String(res.signal);
@@ -50,14 +55,49 @@ export function checkTools(probes, runSync) {
   });
 }
 
-function main() {
-  const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
-  const requirements = readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
-  const { runSync } = runner(ROOT, process.env);
-  const results = checkTools(probesFor(pinsOf(dockerfile, requirements)), (cmd, args) =>
-    runSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }),
-  );
-  for (const r of results) console.log(r.ok ? `ok       ${r.name}` : `MISSING  ${r.name}: ${r.problem}`);
+/** A `spawnSync`-shaped failure that carries its own wording. */
+const failure = (problem, code) => ({ error: Object.assign(new Error(problem), { code, problem }), status: null, stdout: '', stderr: '' });
+
+/**
+ * checkTools for this machine: every probe's tool is looked up with `resolve(name)` (the worker's resolveTool, or a resolver of the
+ * tests), then run by the path it was found at through `runSync(file, args)`. A `.cmd` shim is never run, except npm's shim of the Immich
+ * CLI, which `cliCommandFor` (the exporter's own decision) turns into AIM's Node on the package's entry. Resolves with the results and
+ * `where`: tool name to the path it was found at.
+ */
+export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync }) {
+  const found = new Map(await Promise.all(probes.map(async ({ cmd }) => [cmd, await resolve(cmd)])));
+  const results = checkTools(probes, (cmd, args) => {
+    const tool = found.get(cmd);
+    if (tool === undefined) return failure('not found in the tools folder or on PATH', 'ENOENT');
+    if (tool.runnable) return runSync(tool.path, args);
+    const command = tool.name === 'immich' ? cliCommandFor(tool) : undefined;
+    if (command === undefined) return failure(`${tool.path} is a .cmd shim AIM cannot run: install the program itself or put its .exe in the tools folder`, 'EACCES');
+    if ('problem' in command) return failure(command.problem, 'EACCES');
+    return runSync(command.cmd, [...command.lead, ...args]);
+  });
+  return { results, where: new Map([...found].flatMap(([name, tool]) => (tool === undefined ? [] : [[name, tool.path]]))) };
+}
+
+/** The seams of `--host`, loaded when it is asked for only: the worker's resolver and the Immich exporter's command decision (type-stripped .ts). */
+export async function hostDeps(env = process.env) {
+  const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+  const immich = await import(new URL('../apps/worker/src/exporters/immich-cli.ts', import.meta.url).href);
+  const { runSync } = runner(ROOT, env);
+  return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: (file, args) => runSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'] }) };
+}
+
+/** Prints one line per tool: where it was found (`--host`), or what is wrong with it. */
+export function printLines(results, where) {
+  for (const r of results) {
+    const found = where?.get(r.name);
+    const at = found === undefined ? '' : `  ${found}`;
+    console.log(r.ok ? `ok       ${r.name}${at}` : `MISSING  ${r.name}: ${r.problem}`);
+  }
+}
+
+/** Prints the lines and the summary; returns the exit code. */
+export function report(results, where) {
+  printLines(results, where);
   const bad = results.filter((r) => !r.ok);
   if (bad.length > 0) {
     console.error(
@@ -69,4 +109,16 @@ function main() {
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = main();
+async function main(argv) {
+  const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+  const requirements = readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
+  const probes = probesFor(pinsOf(dockerfile, requirements));
+  if (argv.includes('--host')) {
+    const { results, where } = await checkToolsOnHost(probes, await hostDeps());
+    return report(results, where);
+  }
+  const { runSync } = runner(ROOT, process.env);
+  return report(checkTools(probes, (cmd, args) => runSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));
