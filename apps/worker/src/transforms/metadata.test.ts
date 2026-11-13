@@ -56,6 +56,8 @@ async function run(file: MediaFile, config: Partial<MetadataConfig> = {}, type =
 
 const sidecarsOf = (outputs: Out[]): SidecarOutput[] => outputs.filter((o): o is SidecarOutput => isSidecarOutput(o));
 const filesOf = (outputs: Out[]): MediaFile[] => outputs.filter((o): o is MediaFile => !isSidecarOutput(o));
+/** The tags an exiftool argument list leaves out (`-x <tag>`), read from the list itself: a joined string also holds temp paths, and a random folder name can spell any short token. */
+const excludedBy = (args: readonly string[]): string[] => args.flatMap((arg, i) => (arg === '-x' ? [args[i + 1] ?? ''] : []));
 const sha = async (file: string): Promise<string> => createHash('sha256').update(await readFile(file)).digest('hex');
 
 /** A GPX document with `points`, each `[time, lat, lon, ele?]`. */
@@ -881,16 +883,17 @@ describe('the best metadata of the shot (R687)', () => {
     await runShot(jpg, [nef], { artist: 'Jane' }, type);
     expect(calls).toHaveLength(2);
     expect(calls[0]!.args.slice(0, 5)).toEqual(['-wm', 'cg', '-TagsFromFile', nef.path, '-xmp:all<all']);
-    for (const tag of ['PreviewImage', 'JpgFromRaw', 'ExifImageWidth', 'PixelYDimension', 'ImageWidth', 'Orientation']) expect(calls[0]!.args.join(' ')).toContain(`-x ${tag}`);
+    expect(excludedBy(calls[0]!.args)).toEqual(expect.arrayContaining(['PreviewImage', 'JpgFromRaw', 'ExifImageWidth', 'PixelYDimension', 'ImageWidth', 'Orientation']));
     expect(calls[0]!.args.at(-1)).toBe('-overwrite_original');
     expect(calls[1]!.args).toContain('-XMP-dc:Creator=Jane');
     calls.length = 0;
     await runShot(jpg, [nef], { artist: 'Jane', write: 'copy' }, type);
     expect(calls).toHaveLength(2);
     expect(calls[0]!.args.slice(0, 3)).toEqual(['-TagsFromFile', nef.path, '-all:all']);
-    expect(calls[0]!.args.join(' ')).toContain('-x Orientation');
-    expect(calls[0]!.args.join(' ')).toContain('-x PixelXDimension');
-    expect(calls[0]!.args.join(' ')).not.toContain('-wm');
+    expect(excludedBy(calls[0]!.args)).toEqual(expect.arrayContaining(['Orientation', 'PixelXDimension']));
+    // No create-only write mode: neither the flag nor its value is an argument (a whole argument, never a piece of a path).
+    expect(calls[0]!.args).not.toContain('-wm');
+    expect(calls[0]!.args).not.toContain('cg');
     expect(calls[0]!.file).toBe(calls[1]!.file);
     expect(calls[0]!.file.startsWith(ctx.workDir)).toBe(true);
   });

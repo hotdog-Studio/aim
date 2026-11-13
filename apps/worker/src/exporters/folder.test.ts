@@ -935,7 +935,7 @@ describe('export', () => {
         const [, second] = await runExport({ sidecars: true, collision: 'overwrite' }, [jpg, raw], ctx);
         expect(second?.sidecars ?? []).toEqual([]);
         const line = ctx.logs.find((l) => l.includes(XMP_NAME));
-        expect(line).toContain('info');
+        expect(line).toMatch(/^info: /);
         expect(line).toContain('not counted as copied');
       });
 

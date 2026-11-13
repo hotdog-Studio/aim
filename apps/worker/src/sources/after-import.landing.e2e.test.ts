@@ -321,7 +321,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
     });
     expect(await left('sidecar-on')).toEqual([]);
     expect((await readdir(dropDir)).includes('sidecar-on')).toBe(false);
-    expect(stepLine(job.id)).not.toContain('kept');
+    expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
     expect(worker.db.select().from(sidecarCopies).all().map((r) => [r.volume_id, r.relpath, r.exporter_id, r.job_id])).toEqual([[id, 'REC001.xmp', 'nas', job.id]]);
     // The sidecar's row stays an ignored sidecar and the job's totals count the clip alone (R745).
     expect(worker.db.select().from(jobFiles).where(eq(jobFiles.job_id, job.id)).all().map((r) => `${r.relpath}:${r.status}:${r.reason}`).sort()).toEqual(['REC001.MP4:imported:null', 'REC001.xmp:ignored:sidecar']);
@@ -334,7 +334,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
     });
     expect(await left('sidecar-one-capable')).toEqual([]);
-    expect(stepLine(job.id)).not.toContain('kept');
+    expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
     // The clip is at both destinations, the sidecar at the one that places sidecars.
     expect((await tree(backup)).some((f) => f.endsWith('.xmp'))).toBe(false);
     expect((await tree(nas)).some((f) => f.endsWith('.xmp'))).toBe(true);
@@ -346,7 +346,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
       await writeFile(path.join(dir, 'REC001.xmp'), '<x:xmpmeta/>');
     });
     expect(await left('sidecar-archive')).toEqual([]);
-    expect(stepLine(job.id)).not.toContain('kept');
+    expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
   });
 
   it('D47: with no instance able to place the sidecar (an archive alone), the clip goes and the sidecar stays', { timeout: 40_000 }, async () => {
@@ -467,7 +467,7 @@ describe('the step takes only what landed at every destination that keeps bytes 
       expect((await worker.send('POST', `/jobs/${job.id}/retry`)).status).toBe(202);
       const retried = await worker.finishedJob(id, 2);
       expect(await left('group-replaced')).toEqual(['group-replaced/REC001.MP4', 'group-replaced/REC001.xmp']);
-      expect(stepLine(retried.id)).toContain('kept');
+      expect(stepLine(retried.id)).toContain('kept (not at every destination)');
     });
   });
 

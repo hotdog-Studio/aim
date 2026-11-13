@@ -120,7 +120,7 @@ describe('after_import delete under a skipped transform phase (D5, D1)', () => {
     expect(transformCalls).toBe(0);
     expect(await tree(nas)).toContain('2026/2026-10-23/REC001.MP4');
     expect((await readdir(dropDir)).includes('skipped-replaced')).toBe(false);
-    expect(stepLine(job.id)).not.toContain('kept');
+    expect(stepLine(job.id)).not.toContain('kept (not at every destination)');
   });
 
   it('keeps the original in the drop folder when the transform ran (the replaced original never reached the destination: its copy did)', { timeout: 40_000 }, async () => {

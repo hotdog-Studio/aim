@@ -313,7 +313,7 @@ describe.each(['move', 'delete'] as const)('the step takes the files imported be
     expect(await inFolder('.aim-done/sw-pair/')).toEqual(policy === 'move' ? ['.aim-done/sw-pair/REC001.MP4', '.aim-done/sw-pair/REC001.xmp'] : []);
     // job 1's copy was re-checked and stood: no second copy, no "kept".
     expect(copiesOf(id).map((r) => r.job_id)).toEqual([first.id]);
-    expect(logOf(job.id).filter((l) => l.includes('kept') || l.startsWith('Copied'))).toEqual([]);
+    expect(logOf(job.id).filter((l) => l.includes('kept (not at every destination)') || l.startsWith('Copied'))).toEqual([]);
   });
 
   it('D52: Sidecars off in job 1 and on in job 2: job 2 copies the .xmp beside the existing copy of the clip, then the pair goes together (R889)', { timeout: 60_000 }, async () => {

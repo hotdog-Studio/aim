@@ -257,7 +257,7 @@ describe('sliding cookie refresh', () => {
     expect(info?.slid).toBe(true);
     expect(info?.refreshCookie).toBe(sessionCookie(s.token, info!.expiresAt, false));
     expect(info?.refreshCookie).toContain(`Expires=${new Date(info!.expiresAt).toUTCString()}`);
-    expect(info?.refreshCookie).not.toContain('Secure');
+    expect(info?.refreshCookie?.split('; ')).not.toContain('Secure'); // an attribute, not a piece of the random token
 
     const secure = getSession(withCookie(s.token, {}, 'https://localhost/api/x'), at(20 * MIN));
     expect(secure?.refreshCookie).toMatch(/; Secure$/);

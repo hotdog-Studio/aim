@@ -106,7 +106,7 @@ describe('Landing: an owed sidecar of a clip imported before is copied beside th
     expect(record).toEqual([
       { volume_id: VOLUME, relpath: 'DCIM/A.xmp', size: 5, mtime: 7, exporter_id: 'nas', job_id: 3, copied_at: WHEN, location: copy, xxh128: (await hashFile(copy)).xxh128, destination: null },
     ]);
-    expect(lines.some(([level, line]) => level === 'info' && line.includes('DCIM/A.xmp') && line.includes('nas') && line.includes(copy))).toBe(true);
+    expect(lines.some(([level, line]) => level === 'info' && line.includes('DCIM/A.xmp') && line.includes('"nas"') && line.includes(copy))).toBe(true);
   });
 
   it('copies beside the clip’s copy at each capable instance that has no standing record', async () => {

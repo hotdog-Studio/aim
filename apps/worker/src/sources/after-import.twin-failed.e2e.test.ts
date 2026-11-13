@@ -103,7 +103,7 @@ describe('the step and a duplicate whose twin did not land (after_import delete,
     expect(stateOf(job.id)).toEqual({ 'other/IMG_0002.JPG': 'imported', 'slot1/IMG_0001.JPG': 'failed', 'slot2/IMG_0001.JPG': 'skipped/duplicate' });
     // The step ran (the solo shot is gone) and kept the failed twin and its duplicate.
     expect(await left('twin-failed')).toEqual(['twin-failed/slot1/IMG_0001.JPG', 'twin-failed/slot2/IMG_0001.JPG']);
-    expect(stepLine(job.id)).toContain('kept');
+    expect(stepLine(job.id)).toContain('kept (not at every destination)');
   });
 
   it('R724: takes the duplicate with its twin when the twin landed (the control: the same card without the blocker)', { timeout: 60_000 }, async () => {

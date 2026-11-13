@@ -88,7 +88,7 @@ describe('start-up recovery of the work dir', () => {
     const actual = existsSync(path.join(work, '.case-check'));
     await rm(path.join(work, '.Case-Check'), { force: true });
     expect(isWorkDirCaseInsensitive()).toBe(actual);
-    expect(lines.filter((line) => line.includes('case'))).toEqual([]);
+    expect(lines.filter((line) => line.startsWith('Could not probe the work folder'))).toEqual([]);
   }, 20_000);
 });
 
