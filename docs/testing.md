@@ -114,6 +114,12 @@ Three shapes stay out of lint, because the tree has too many of them: S9382 (an 
 promise rejected with something that may not be an `Error`; ESLint's core `prefer-promise-reject-errors` lets any variable through and
 `@typescript-eslint/prefer-promise-reject-errors` would flag 5 places, two of them in `exporters/http.ts` where a timeout's `reason` is
 rejected as it comes) means: reject with `new Error(…)`, or use `util.promisify` over a callback API and let it do the rejecting. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
+`corepack pnpm lint` and `lint:report` start ESLint as `node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js` (R1111): the type-reading
+`@typescript-eslint/no-floating-promises` needs more than the 2 GB heap a Linux container's Node allows by default, and without the bound `eslint .` aborts with a V8
+out-of-memory (exit 134), as the release gate of wave 1 found in `preflight:linux`. The bound is a ceiling, not a reservation; a machine with under about 4 GB
+free could swap. `scripts/lint-script.test.mjs` pins it (and that no inline environment variable carries it, so it is the same in cmd, PowerShell and sh). Lint the merged
+head before a gate starts: a rule added on one branch fails the files written on another, and that same gate found a `String.raw` error from a branch that
+predated the rule.
 `scripts/lint-rules.test.mjs` pins each rule with a failing and an allowed sample. It sets `TSESTREE_SINGLE_RUN=false` for its own process: with
 `CI=true` (Jenkins sets it) typescript-eslint takes the process for a single command-line run and builds its programs from the files on disk, so a
 sample linted at the path of an existing file reports that file's own text, not the sample. `corepack pnpm lint` itself is such a run and keeps the inference.
@@ -214,7 +220,7 @@ Sprint 18 made Windows a platform, and the rule behind its tests is that a branc
   private with the real `icacls`, checks it, grants `Everyone` read and checks that the next start reports it. `sys.test.ts` runs the Windows branch of
   `endTree` against an injected `taskkill` and has real Windows twins that end a Node parent with a Node grandchild.
 - **The fake helper** `apps/worker/test/fixtures/fake-win-helper.mjs` (started with `process.execPath`; its header lists its commands and flags: `echo`,
-  `fail`, `park`/`unpark`, `events`, `die`, `--exit-on-start`, `--log=`, `--no-release`) speaks the helper's protocol in Node, so `win-helper.test.ts` and the
+  `fail`, `park`/`unpark`, `events`, `die`, `--exit-on-start`, `--log=`, `--no-release`, `--volumes=<file>`) speaks the helper's protocol in Node, so `win-helper.test.ts` and the
   scripted child in `app.helper.test.ts` run on every machine.
 - **The real helper.** `win-helper.windows.test.ts` builds `aim-helper.exe` once per file into a temp folder through `scripts/build-win-helper.mjs`
   (about half a second) and skips without Windows or the C# compiler, printing why. It holds the protocol cases against the real exe and the job
@@ -223,12 +229,31 @@ Sprint 18 made Windows a platform, and the rule behind its tests is that a branc
   (`cmd /c start /b`), because Node ends its own children itself when its process is killed. `scripts/start-job.test.mjs` does the same for the
   supervisor with a copy of `start.mjs` and the real exe beside it. A process the job kills reports exit code 0, so these tests assert the
   supervisor's last log line, `start: stopped, exit 0`, which is printed only when `job.release` worked.
+- **No pid-only liveness on Windows** (R1109). `process.kill(pid, 0)` does not show that a process is gone: Windows gives an ended process's pid to the next one started (9 of
+  600 new processes took an ended pid on an idle box), so a stand-in that is gone reads as running, and a cleanup that signals the pid would end somebody else's process.
+  A script test that needs "this process is gone" asks `scripts/test-processes.mjs`: a pid is the test's own process only if the process now holding it was created no later than a
+  moment the test knew the pid to be its own (`knownAlive`: when a stand-in wrote its ready file, or right after the pid was read from something running; `stillOurs`), read
+  by one PowerShell CIM call on Windows and the pid alone elsewhere. A cleanup never signals a pid it has not proven is still its own, and a test that can ask a resource only
+  the process holds asks that instead (`start-native.test.mjs` asks a port). The same evidence made the supervisor's `restarting in …` line for a web that ends before the
+  worker's end is seen during a stop accepted behaviour (R1110): the worker's end cancels the restart and the exit is 0, so a test pins the cancel
+  (`start-supervisor.test.mjs`), not the line's absence.
 - **Console events.** `scripts/start-console.test.mjs` (Windows with the C# compiler) compiles a small launcher with the in-box `csc`: it owns a hidden
   console, re-enables Ctrl+C on it (a Ctrl+C-ignored state is inherited, and without this the event never arrives), starts a production-shaped tree
-  on that console (a copy of `start.mjs`, the real helper, the real worker, a stand-in web server) and calls `GenerateConsoleCtrlEvent`
+  on that console (a copy of `start.mjs`, the real helper, the real worker with its device helper, a stand-in web server: three helper processes in all) and calls `GenerateConsoleCtrlEvent`
   for `CTRL_C_EVENT` and `CTRL_BREAK_EVENT`. It asserts the worker's own handler ran, the supervisor exited 0 and said `start: stopped, exit 0`,
   the lock is gone, no `.dirty-shutdown` was written and nothing is left running. It cannot type Ctrl+C into a visible window or press the close button;
   those are the owner's ([below](#checks-only-the-owner-can-make)).
+- **Card readers** are tested without a card. `sources/volume-lister-win.test.ts` drives the Windows lister with an injected `stat`, a fake helper and timers it fires by hand
+  (a letter whose stat never answers, a helper that is down or restarting, every eject reply and the 11-second budget); `volumes.test.ts` the source, `volumes.manager.test.ts`
+  the real `DeviceManager` over it, `volumes.helper.test.ts` a real `WinHelper` over `fake-win-helper.mjs --volumes=<file>` (a JSON file re-read at every request, so a test puts a
+  different card in a slot or pulls one), `app.volumes.test.ts` the wiring through `createWorker`, and `devices.eject.test.ts` and `devices.eject-races.test.ts` the manager with
+  deferred polls and ejects that a test settles by hand. `volumes.guard.test.ts` reads the sources: they import `fs` for one `stat`, name no write call, send `volume.eject` from one
+  place and never answer an eject as `unsupported`. `win-helper-volumes.test.ts` runs the protocol against the fake and `win-helper-volumes.windows.test.ts` against the real exe,
+  which is asked `volume.eject` only for letters the helper refuses or that are no drive (the system drive, a fixed SATA disk, a letter nothing has), with `AIM_HELPER_TRACE=1`
+  asserting that no write-access open and no control code but the property query reached a volume: no test on a development PC may be able to dismount a volume (R1106),
+  and none requests a real eject. The order of lock, dismount, allow removal and eject has its test in `tools/win-helper/selftest/EjectSequenceSelfTest.cs`, compiled with the helper's
+  sources by `apps/worker/test/helpers/win-helper-exe.ts` and never part of `aim-helper.exe`. The clock-shift rule (`scan-shift.test.ts`, `importer.clock-shift.test.ts`,
+  `after-import.clock-shift.e2e.test.ts`) uses made-up times: a measurement on a PC whose zone is at UTC in winter would prove nothing.
 - **Renames that Windows refuses for a moment.** The retry waits only through an injected `wait` (R501): `fsutil.rename.test.ts` drives the
   schedule (20, 40, 80, 160, 320, 400 ms) and the one default `waitFor` with fake timers. A test of a site that needs instant waits mocks
   `../fsutil.ts`'s `renameRetry` with `wait: async () => undefined` and spreads the real module for the rest. `rename-sites.test.ts` also reads every
@@ -475,6 +500,11 @@ state, at 1280×800 and 375×812, light and dark, and walk each page with the Ta
 ordinary end-to-end specs, so the lane above runs them; `upload.cy.ts` covers the upload panel and
 an upload's row, `dashboard.cy.ts` a drop folder's row, and `notifications.cy.ts` the Notifications
 page empty, with an unread entry and with it read; the bell is a Tab stop in every page's top bar. The Tab walk judges a focused control that is only partly scrolled into view by its visible part (WCAG 2.4.11, not entirely hidden); one wholly off screen, covered or hidden still fails (R932).
+A check waits for the page's `<title>` before axe runs: `checkA11y` (`apps/web/cypress/support/a11y.ts`) first requires a non-empty `document.title`, retrying up to the command timeout
+and failing there, naming WCAG 2.4.2, when none ever comes (R1108). One e2e run once saw `document-title` fail on `/notifications` after a client-side navigation, with the content
+rendered and no `<title>` yet; it was not reproduced in 25 idle runs and about 100 loaded navigations. The probable mechanism, from `next/dist/client/components/app-router.js`, is
+that Next re-keys its head on a client-side navigation and renders the title a pass after the content; a gap on a hard load is not excluded. (After such a navigation the
+document holds two `<title>` elements with the same text; axe counts the first.)
 `contrast.cy.tsx` among the component tests measures every colour pair the UI uses. With
 `CYPRESS_A11Y_SHOTS=1` and `--browser chrome` the same specs take the visual pass's screenshots and
 measurements into `apps/web/cypress/screenshots/`.
@@ -537,7 +567,7 @@ folders, and a run interrupted with Ctrl+C does the same. The build it starts wi
 ### Checks only the owner can make
 
 A Windows run is proved without hardware by the suites above. These Windows checks need a person at the machine, and the sprint does not wait
-for them; anything they find is a follow-up. Later waves add the card reader, eject and camera checks to this list.
+for them; anything they find is a follow-up. Wave 2 adds the card reader and eject checks (6 to 11); later waves add the camera checks.
 
 1. **Ctrl+C in a visible console.** Start AIM from the build folder with `node start.mjs`, press Ctrl+C in its window and see the prompt return with
    no `node.exe` left in Task Manager, then start it again (it must not report a lock). Do the same while an import is running: it should finish the
@@ -553,6 +583,27 @@ for them; anything they find is a follow-up. Later waves add the card reader, ej
 5. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
    72-hour limit and the battery conditions off, log off and on, and check AIM answers; then run the second, on-demand task (`node start.mjs stop`) and
    check AIM stops.
+6. **The real eject on a card.** Needs a card in a reader slot, or a USB stick, and a normal (not administrator) account. Build the helper (`node scripts\build-win-helper.mjs
+   --out=C:\Temp\aim-helper.exe`), note the card's letter (`E` below), and in a console run `set AIM_HELPER_TRACE=1` and `C:\Temp\aim-helper.exe`, typing one JSON line at a time (the
+   trace goes to the console). `{"id":1,"cmd":"volume.info","letter":"E"}` should say `removable` (or `fixed` on `usb`), `hasMedia` true, the card's file system and a serial of
+   8 digits (exFAT, FAT) or 16 (NTFS). Open a file from the card in a program (or `cd E:\` in a console) and send `{"id":2,"cmd":"volume.eject","letter":"E"}`: after about
+   2 seconds it should answer `IN_USE`, and the trace should show one open with access `0xC0000000`, repeated `LOCK_VOLUME` and a close, and no `DISMOUNT_VOLUME`, `MEDIA_REMOVAL`
+   or `EJECT_MEDIA`. Close the program and send it again: `{"ok":true}`, with the trace `LOCK_VOLUME`, `DISMOUNT_VOLUME`, `MEDIA_REMOVAL`, `EJECT_MEDIA`, and `volume.info` for `E` now
+   says `hasMedia:false` (a reader slot) or `NOT_FOUND` (a stick). Put a different card in the same slot: the serial under the same letter should differ. A USB hard disk is allowed;
+   the internal disks and the system drive must answer `REFUSED`. Then the same through AIM: Unmount on the card's row reads `Ejected — safe to remove`, and with a file open on the
+   card reads `Windows could not eject this card: another program is using it`.
+7. **If the eject is refused for rights.** If step 6 answers `ACCESS_DENIED` from a normal account, the helper needs more than a normal account has: report it, try once from an
+   elevated console to confirm that the sequence itself works, and try opening the volume with read access only (`GENERIC_READ`) to see whether the write access is needed at all.
+   AIM then says `Windows did not let AIM eject this card. Eject it in Windows before removing it.`
+8. **A USB disk with two partitions**, with a file open on the second one: ejecting the first (its own letter) should leave the second alone, and ejecting the second should be
+   refused while the file is open.
+9. **A laptop's internal SD reader.** It may be a fixed disk on a vendor bus, which is no card and which the helper answers `REFUSED` for. Note what `volume.info` says for its letter
+   and whether AIM offers the card.
+10. **An empty reader slot.** AIM must show nothing for it (no row, no alert), notice the card when it goes in, and show nothing again after Unmount; the other cards of a
+    multi-slot reader must stay listed when one is ejected.
+11. **The low 32 bits of a removable card's serial equal `stat().dev`.** Measured only on fixed NTFS disks (C: and D:). On a removable FAT, exFAT or NTFS card, `volume.info`'s
+    `serial` must end in the 8 hex digits of `fs.statSync('E:\\').dev.toString(16)` (upper case, padded to 8). If not, AIM hides that card with one log line, `volumes: the serial of
+    E:\ does not match its stat; it is not offered as a card until the next change`, and the question per poll has to move to the helper.
 
 ### Loop devices (`preflight:loop`)
 

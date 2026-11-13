@@ -7,7 +7,7 @@ releases are the git tags `v1.0.0` to `v1.17.4`; the tag `v0.1.0` is the first p
 
 ## [1.18.x] - 2026-11-13
 
-Sprint 18, AIM runs natively on Windows. The first wave is `v1.18.0`: AIM starts, imports and stops on Windows 10 and 11 (x64) with Node 24. Card readers, real tools proven on
+Sprint 18, AIM runs natively on Windows. The first wave is `v1.18.0`: AIM starts, imports and stops on Windows 10 and 11 (x64) with Node 24. The second wave is `v1.18.1`: card readers (below). Real tools proven on
 Windows and cameras are the later waves, and are added to this section as they are released. There is still no Windows service, installer or container image, no
 Windows CI agent, no macOS or Windows on Arm, and video transforms encode in software on Windows.
 
@@ -15,7 +15,7 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 
 - A native Windows run: `node start.mjs` in a build folder starts the worker and the web server directly on Node, and the web server listens on `127.0.0.1` unless `HOSTNAME` says
   otherwise (the image keeps `0.0.0.0`). The drop folder and browser uploads import, the rclone remote source starts and reports whether rclone is installed, and a Folder destination takes a root on a drive letter or a network share. The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here. `docs/deploy.md` has a Windows section (the folders and their privacy, the tools folder, start, stop, the firewall command for reaching AIM from other computers,
-  and Task Scheduler at logon with the 72-hour limit and the battery conditions off), and the README a Windows quick start. Card readers and cameras do not work on Windows yet.
+  and Task Scheduler at logon with the 72-hour limit and the battery conditions off), and the README a Windows quick start. Cameras do not work on Windows yet; card readers came with `v1.18.1`.
 - Default folders per system, from one place: `%ProgramData%\AIM` and `%SystemDrive%\AIM\import` on Windows (the picker offers only that root until `AIM_ALLOWED_ROOTS` is set,
   separated by `;` there), `/config` and `/import` on Linux, and none on macOS, where AIM refuses to start until both variables are set. A new Folder or Manifest destination starts with the
   platform's import root.
@@ -38,6 +38,16 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 - A stop on Windows: Ctrl+C or Ctrl+Break in the console, or `node start.mjs stop` from another one (it prints "AIM stopped", or "AIM is not running" or "AIM did not stop within 45 s" and exits 1), gives a running import
   its 30 seconds. Closing the console window, Task Manager and a PC shutdown are hard ends that the next start recovers from.
 - On Windows a Script exporter's file must be `.mjs`, `.cjs`, `.js` or `.exe`; any other file is refused when Settings are saved.
+- (`v1.18.1`) A card reader on Windows. A new source, **Card reader** (`volumes`), lists the volumes Windows has mounted that are removable drives or sit on a USB, SD or MMC bus, and reads a card in
+  place; it is what a new Windows install has, and Linux keeps `block` and `ptp`. It never offers the system drive, a network, RAM or optical drive, an empty reader slot, or a disk that holds AIM's config
+  folder, an allowed root, the drop folder, or a destination's or source's folder. A card has the same id as on Linux (`XXXX-XXXX` for FAT and exFAT, 16 digits for NTFS), so its history is shared with a Linux AIM.
+  It asks Windows about a drive only when the drive's serial changes, through a second copy of `aim-helper.exe` that holds no job and is started again once if it dies (a card already identified stays
+  listed while the helper is down). The real eject has not been tried on a card yet; it is the owner's check.
+- (`v1.18.1`) Unmount ejects the volume on Windows: it closes AIM's reading and asks Windows to lock, dismount and eject that one volume (never the reader behind it). The card then reads "Ejected — safe to
+  remove" and stays until it is put back or 24 hours have passed; if another program has a file open on it, or Windows or the helper refuses or does not answer, the row says why and the card is not marked
+  safe. While an eject runs, a second Unmount, an Import or a Retry answers 409 "Unmount in progress". "Unmount when done" is off on a new Windows install, so a finished card reads "Imported" until you
+  press Unmount; an install that exists keeps its value. A 1.18.0 Windows install stored the Linux `block` and `ptp` sources, which no longer exist there: remove them and add a Card reader.
+- (`v1.18.1`) The aim-helper has two commands, `volume.info` and `volume.eject`, and `AIM_HELPER_TRACE=1` makes it write every volume it opens and every control code it sends to standard error.
 
 ### Changed
 
@@ -53,6 +63,12 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
 - A second AIM started on one config folder prints "AIM is already running on this config folder (process N)" and exits with code 3, before it touches the database. The lock, `aim.lock`, is taken over when its process is gone or
   the machine has rebooted since it was written; a process id that another program has been given since can still refuse a start on Windows and macOS (delete `aim.lock`).
 - The worker has `POST /shutdown` (the same stop as SIGTERM, unused by the image) and listens on the port of `AIM_WORKER_URL` (8001 by default). `node start.mjs` with an argument other than `stop` prints a usage line and exits 2.
+- (`v1.18.1`) A file on a card whose modified time moved by a whole number of quarter-hours (up to 26 hours) since it was imported, after a clock or time-zone change on the PC that reads a FAT or exFAT card or
+  between a Linux and a Windows AIM, is recognised by its content instead of being imported again: AIM reads the file once, and only a file whose checksum equals the one recorded is counted as imported (the
+  hash is required, because size and time alone would skip a new picture under a re-used name). It applies to every source read in place, on every platform, and never changes the card.
+- (`v1.18.1`) A card's file count on the Cards page, and the numbers Forget history and Delete card report, count a file once by its path, size and checksum, so a file recognised under two times is one file. A card whose
+  index already held two records of one path, size and checksum now shows one file less for each; nothing is deleted or imported differently.
+- (`v1.18.1`) Additive API: `DeviceState` gains `ejected`, a device's view can carry `ejects: true` (a source that can eject), and Unmount, Import and Retry can answer 409 for "Unmount in progress" and "This card was ejected".
 - The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
   it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 

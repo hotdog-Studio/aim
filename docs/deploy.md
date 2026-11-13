@@ -263,6 +263,11 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
   (8001 in the image, as before). `node start.mjs` with any argument other than `stop` prints a usage line and exits 2; the image passes none.
 - `GET /state` carries `health.tools`, `GET /fs/dirs` carries `platform`, and a `PUT /api/settings` answer can carry `warnings`
   ([api.md](api.md#reading-and-saving-the-settings)).
+- (1.18.1) A file on a card whose modified time moved by a whole number of quarter-hours, up to 26 hours, since it was imported (a clock or time-zone change on the PC
+  that reads a FAT or exFAT card) is read once and recognised by its checksum instead of being imported again; a file whose bytes differ is imported as before
+  ([operations.md](operations.md#a-cards-history-across-clock-and-time-zone-changes)). The Cards page's file count, and the number Forget history and Delete card report,
+  count a recognised file once, so a card whose index holds such a file twice shows one file less. Nothing else changes on Linux: `block` and `ptp` are still the sources of a
+  new install, and Unmount and "Safe to remove" read as before.
 
 ### To 1.17
 
@@ -284,12 +289,14 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 AIM runs natively on Windows 10 and 11 (x64): the worker and the web server run directly on Node, started by `start.mjs`, with no Docker. This
 is the first step of Windows support, and what it covers is narrower than the image:
 
-- **What this release delivers.** AIM starts, creates a private config folder, imports from a drop folder and a browser upload, starts the rclone
+- **What this release delivers.** AIM starts, creates a private config folder, imports from a card reader (a USB card reader or stick that Windows mounts), a drop folder and a browser upload, starts the rclone
   remote source and says whether rclone is installed, takes a folder on a drive letter or a network share as a destination root, lists the
   programs it can use and which are missing, and stops cleanly (with the 30 second grace for a running import) or, when it is ended outright, ends the
   tools it had started (with the helper below; a helper that dies ends AIM). The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here.
-- **Not yet.** Card readers and cameras (USB and network) do not work on Windows yet, so the card-reader and camera sources have nothing
-  to list there. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
+- **The card reader** reads a card in place, as a drop folder is read, and Unmount ejects the volume; both are built and tested with a fake helper and without a card. The first real eject on
+  a card is the owner's check ([testing.md](testing.md#checks-only-the-owner-can-make)), so if a row says Windows would not let AIM eject a card, eject it in Windows. It needs the
+  device helper ([below](#the-windows-helper)); what counts as a card is in [operations.md](operations.md#card-readers-on-windows).
+- **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
   but they are not yet proven to work on Windows; you install them yourself.
 - **Not offered.** A Windows service, an installer, a Windows container image and a Windows build agent do not exist. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
@@ -484,10 +491,19 @@ killed process can leave a tool running. A relative `AIM_HELPER_PATH` is refused
 but cannot start (for instance a parent job that forbids nesting) raises "The Windows helper could not be started (<reason>): …" with the
 same limits.
 
+The card reader needs a second copy of the helper: the worker starts one more `aim-helper.exe`, with no job, to ask Windows about drive letters and to eject a volume. If a crash
+ends it, AIM starts it again once; a second crash within a minute leaves it down until AIM is restarted. It never ends AIM (only the helper that holds the job does), but with it down no
+new card is listed and an eject answers that the helper is not running ([operations.md](operations.md#card-readers-on-windows)). `AIM_HELPER_TRACE=1` in the environment makes the helper
+write every volume it opens and every control code it sends to its standard error, which the worker's log shows as `win-helper: aim-helper: trace: …` lines, for finding out what reached a card.
+
 ### Upgrading on Windows
 
 The database, the settings and the history live in the config folder, not in the build folder. Stop AIM (`node start.mjs stop`), put the new
 build folder where the old one was, and start it: the worker migrates the database at its start, and Task Scheduler's task needs no change.
+
+From 1.18.0 to 1.18.1 one thing is left for you to do. A 1.18.0 install on Windows stored the Linux card reader and camera (`block` and `ptp`) as its sources, and Windows has neither type,
+so each raises one alert at the first start, `Source "Card reader" (block): unknown source type "block"`, and no card reader is on. Under Settings, Sources, remove those two and add a
+Card reader. A new install gets one by itself, and an install's stored sources are never changed by the platform.
 
 ## Devices and privileges
 

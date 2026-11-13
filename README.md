@@ -5,7 +5,7 @@ server. It copies every new file to the destinations you choose (a folder or NAS
 any rclone remote), sorted into dated folders, and remembers what each destination has, so a card
 plugged in again copies nothing twice and a destination you add later still gets the earlier files.
 It runs as one Docker container on a Linux host, or natively on Windows ([Quick start on Windows](#quick-start-on-windows):
-card readers and cameras not yet), and its web UI shows each import live, keeps a catalogue of past
+card readers work there, cameras not yet), and its web UI shows each import live, keeps a catalogue of past
 imports and holds the settings. A bell in the top bar counts what needs a look, and a Notifications
 page keeps a history of finished imports, problems and system errors, with or without a push
 notifier.
@@ -117,13 +117,14 @@ answers `{"status":"ok", …}`. To update, `git pull` and run the same command a
 
 ## Quick start on Windows
 
-AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. This is the first step of Windows support, and
+AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. This is the first part of Windows support, and
 it has limits you should know before you start:
 
-- **What this release delivers.** AIM starts, imports from a drop folder and a browser upload, starts the rclone remote source and says whether
+- **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a drop folder and a browser upload, starts the rclone remote source and says whether
   rclone is installed, takes a folder on a drive letter or a network share as a destination root, says in Settings which of the programs it can
   use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
-- **Not yet.** Card readers and cameras (USB and network) do not work on Windows yet: use the Linux image for those. The programs
+- **The card reader is new and unproven on hardware.** It is tested with a fake Windows helper and without a card; the first real eject on a card is still to be made (an owner's check in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)). If a row says Windows would not let AIM eject a card, eject it in Windows.
+- **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those. The programs
   AIM uses for transforms and some destinations (ffmpeg, rclone, restic and the rest) are looked up and reported, but they are not yet
   proven on Windows; you install them yourself.
 - **Not offered.** A Windows service, an installer, a Windows container image, macOS, Windows on Arm. Video transforms encode in software
@@ -141,6 +142,12 @@ it has limits you should know before you start:
    run `node dist\aim\start.mjs stop` from another console (in the build folder, `node start.mjs stop`). In a shell that ignores Ctrl+C, use Ctrl+Break or the
    stop command. Closing the console window ends AIM abruptly: AIM starts its shutdown, but Windows ends the
    process within about 5 seconds, and the next start recovers as after a crash.
+
+A card in a reader, or a USB stick, shows on the Dashboard once Windows has mounted it, if it is a removable drive or sits on a USB, SD or MMC bus (AIM never offers the system drive, or a
+disk that holds AIM's own folders). **Unmount** closes AIM's reading and asks Windows to eject that one volume; the row then reads `Ejected — safe to remove`, or says why Windows refused
+(a program has a file open on the card). **Unmount when done** is off on a new Windows install, so nothing ejects by itself and a finished card reads `Imported`. A computer that ran 1.18.0
+keeps its old card-reader and camera entries, which no longer exist on Windows: remove them under Settings, Sources and add a Card reader
+([docs/operations.md](docs/operations.md#card-readers-on-windows)).
 
 Then follow [First run](#first-run), with `C:\AIM\import` where it says `/import`. To start AIM when you log on, see
 [Task Scheduler](docs/deploy.md#start-at-logon-with-task-scheduler).
@@ -481,7 +488,7 @@ which means the first start; after that Settings wins and they are ignored. Bool
 | --- | --- | --- |
 | `AIM_AUTO_IMPORT` | `true` | Start a job as soon as a card is detected |
 | `AIM_REQUIRE_DCIM` | `true` | Only treat volumes with a known camera folder (`DCIM`, `PRIVATE/M4ROOT`, …) as camera cards; Settings calls it "Only camera folders" |
-| `AIM_UNMOUNT_WHEN_DONE` | `true` | Unmount the card once every exporter has finished |
+| `AIM_UNMOUNT_WHEN_DONE` | `true`; `false` on a new Windows install unless this is set | Unmount the card once every exporter has finished (on Windows, eject it) |
 | `AIM_ASK_ON_NEW_CARD` | `false` | Hold a card AIM has never seen until you import it or set its rules |
 | `AIM_EXTENSIONS` | `jpg,jpeg,heic,heif,png,dng,cr2,cr3,nef,arw,raf,orf,rw2,mp4,mov,mts,m2ts,insv,insp,mxf,braw,r3d,crm,nev,avi,mkv,3gp,360,hif,mpo,gpr,iiq,3fr,fff,pef,nrw,srw,rwl,x3f,wav,bwf,flac,mp3,m4a` | The extensions imported, comma-separated, case-insensitive |
 | `AIM_POLL_INTERVAL_S` | `3` | Seconds between device polls, 1 to 30 |
