@@ -386,12 +386,30 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * walks their whole volume), and the download phase is labelled `receiving` for an upload.
  */
 export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>; close(): Promise<void> }
+/** What a card shows when the OS refused to eject it because another program has it open (`Source.eject`'s `in_use`; also a thrown `eject`). */
+export const EJECT_IN_USE_MESSAGE = 'Windows could not eject this card: another program is using it';
+
+/**
+ * What `Source.eject` answers. `ejected: true`: the OS ejected the volume (its letter is gone, or it is still there with no media) and the
+ * card is safe to remove. `in_use`: the OS refused because something holds the volume open; `message` is what the card's row then shows
+ * (`EJECT_IN_USE_MESSAGE`). `unsupported`: this volume cannot be ejected by AIM; the manager then behaves as for a source without `eject`
+ * (the session is closed and the card reads "Unmounted").
+ */
+export type EjectResult = { ejected: true } | { ejected: false; reason: 'in_use' | 'unsupported'; message: string };
+
 /**
  * `kind`: the source's type id. `cleanup`: called at start-up, for a type with `mounts`, to undo what a dead
  * process left (stale mounts); it never throws, failures go to `log`. `forceUnmount`: for a type with `mounts`,
  * called when a card leaves mid-job; best effort.
+ *
+ * `eject` (optional, a drop-in may have it): asks the OS to eject the volume of card `id` (its `DeviceInfo.id`), for a source whose cards
+ * the OS mounted and AIM only reads. The manager calls it only after it has closed the card's session (a failed close means no eject),
+ * from the Unmount command and, when "Unmount when done" is on, after a finished job. `ejected` puts the card in the state `ejected`
+ * ("Ejected — safe to remove"): its row stays although its volume has left the poll, until the same key reports media again or 24 hours
+ * pass. `in_use` leaves the card as it was, with `message`. A throw reads as `in_use`: the card is never marked safe on an error.
+ * It asks for the volume only, never for the device behind it. A source without `eject` behaves as it always did.
  */
-export interface Source { kind: string; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession>; cleanup?(log: (line: string) => void): Promise<void>; forceUnmount?(id: string): Promise<void> }
+export interface Source { kind: string; poll(): Promise<DeviceInfo[]>; open(dev: DeviceInfo): Promise<SourceSession>; cleanup?(log: (line: string) => void): Promise<void>; forceUnmount?(id: string): Promise<void>; eject?(id: string): Promise<EjectResult> }
 
 /** What a device shows when its camera cannot be claimed (spec: Sources). */
 export const CAMERA_BUSY_MESSAGE = 'Camera busy or locked';

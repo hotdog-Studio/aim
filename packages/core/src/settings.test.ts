@@ -3,6 +3,8 @@ import {
   AppSettingsSchema,
   DEFAULT_EXTENSIONS,
   GeneralSettingsSchema,
+  defaultGeneral,
+  defaultSourceInstances,
   NotifierInstanceSchema,
   SourceInstanceSchema,
   OLD_DEFAULT_EXTENSIONS,
@@ -473,5 +475,34 @@ describe('source instances', () => {
     const { settings, replaced } = normaliseSettings({ sources: [{ id: 'ok', type: 'block', name: 'Ok' }, { id: 'bad', type: '', name: 'Bad' }] });
     expect(settings.sources.map((s) => s.id)).toEqual(['ok']);
     expect(replaced.join(' ')).toContain('sources.1');
+  });
+});
+
+describe('defaults per platform (Task 192)', () => {
+  it('linux keeps the two instances it always had, and the document a parse gives is the same as before', () => {
+    expect(defaultSourceInstances('linux')).toEqual([
+      { id: 'block', type: 'block', name: 'Card reader', enabled: true, config: {} },
+      { id: 'ptp', type: 'ptp', name: 'Camera', enabled: true, config: {} },
+    ]);
+    expect(defaultSourceInstances('linux')).toEqual(parseSettings({}).sources);
+    expect(defaultGeneral('linux')).toEqual({});
+  });
+  it('win32 seeds one card reader of the volumes type, and turns Unmount when done off', () => {
+    expect(defaultSourceInstances('win32')).toEqual([{ id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} }]);
+    expect(defaultGeneral('win32')).toEqual({ unmount_when_done: false });
+  });
+  it('darwin seeds no source, and changes no general setting', () => {
+    expect(defaultSourceInstances('darwin')).toEqual([]);
+    expect(defaultGeneral('darwin')).toEqual({});
+  });
+  it('a call gets its own array and its own objects', () => {
+    const a = defaultSourceInstances('win32');
+    a[0]!.name = 'changed';
+    expect(defaultSourceInstances('win32')[0]?.name).toBe('Card reader');
+  });
+  it('the platform never reaches a parse of a stored document: no sources stays the two linux defaults, and unmount_when_done stays on', () => {
+    expect(parseSettings({ version: 1 }).sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(normaliseSettings({ version: 1 }).settings.sources.map((s) => s.type)).toEqual(['block', 'ptp']);
+    expect(parseSettings({ version: 1 }).general.unmount_when_done).toBe(true);
   });
 });

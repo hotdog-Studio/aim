@@ -148,7 +148,11 @@ interface Source {
   open(dev: DeviceInfo): Promise<SourceSession>;
   cleanup?(log: (line: string) => void): Promise<void>;   // start-up, with `mounts`
   forceUnmount?(id: string): Promise<void>;               // a card left mid-job, with `mounts`
+  eject?(id: string): Promise<EjectResult>;               // Unmount: ask the OS to eject the card's volume
 }
+type EjectResult =
+  | { ejected: true }
+  | { ejected: false; reason: 'in_use' | 'unsupported'; message: string };
 interface DeviceInfo {
   id: string;            // the volume id: unique among every connected card
   sourceKind: string;    // your type id
@@ -640,6 +644,20 @@ The rules:
   instances. A card whose id another connected card already has is held, with a warning naming the
   other card. Build ids from something stable, and from the instance id when two instances of your
   type can see folders of the same name.
+- `eject(id)` is optional, for a source whose cards the operating system mounted and AIM only
+  reads (a card reader on Windows). `id` is the `DeviceInfo.id` of the card. AIM calls it from
+  Unmount, and after a finished job only when "Unmount when done" is on, and never before it has
+  closed the card's session: a session that will not close means no eject. Answer
+  `{ ejected: true }` once the volume is ejected (its drive letter is gone, or the letter is still
+  there with no media in it) and the card reads "Ejected — safe to remove". Its row then stays,
+  although the volume has left the poll, until the same key reports media again (a new plug) or 24
+  hours have passed; it starts no job and offers no Unmount, and a restart of the worker forgets
+  it. Answer `{ ejected: false, reason: 'in_use', message }` when the system refused because
+  another program has the volume open: the card keeps its state and shows `message`, and is not
+  marked safe. `reason: 'unsupported'` says the volume cannot be ejected, and AIM then treats the
+  card like one of a source without `eject`: the session is closed and the card reads "Unmounted".
+  A throw counts as `in_use`. Ask for the one volume only, never for the device behind it. A
+  source without `eject` behaves as before.
 - Files are read in place when the session has a `root`, or through `materialize`, which returns a
   local path (copy the file into `workDir` first when it is not local). AIM never writes to a card,
   and a source must not either.

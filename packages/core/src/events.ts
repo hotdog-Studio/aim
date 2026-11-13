@@ -20,12 +20,17 @@ export type FileStatus = (typeof FILE_STATUSES)[number];
 export const FILE_REASONS = ['already_imported', 'at_destination', 'file_type', 'hidden', 'sidecar', 'support', 'read_error', 'not_received', 'not_taken', 'duplicate', 'merged'] as const;
 export type FileReason = (typeof FILE_REASONS)[number];
 
-export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'error';
+/**
+ * `ejected`: the OS ejected the card's volume at the owner's request (or after a job with "Unmount when done" on); the row stays,
+ * reading "Ejected — safe to remove", although the volume has left the poll. It starts no job and offers no Unmount.
+ */
+export type DeviceState = 'detected' | 'not_camera' | 'ignored' | 'waiting' | 'importing' | 'done' | 'ejected' | 'error';
 /**
  * `sourceKind`: the type id of the source; `sourceName`: the instance's display name ("Studio NAS", "Card reader",
- * "Camera"); `capabilities`: what its type declares, from which the web words the card (never by `sourceKind`).
+ * "Camera"); `capabilities`: what its type declares, from which the web words the card (never by `sourceKind`). `ejects`: the source
+ * can eject a card (`Source.eject`): its `done` card reads "Imported", not "Safe to remove", until the card is ejected.
  */
-export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: string; sourceName: string; capabilities: SourceCapabilities; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean }
+export interface DeviceView { id: string; state: DeviceState; message?: string; warning?: string; sourceKind: string; sourceName: string; capabilities: SourceCapabilities; label?: string; nickname?: string; vendor?: string; model?: string; size?: number; fstype?: string; newFiles?: number; hasRules: boolean; jobId?: number; busy?: boolean; ejects?: boolean }
 export interface ExporterProgress { id: string; name: string; status: 'pending' | 'running' | 'done' | 'failed' | 'skipped'; files_done: number; files_total: number; bytes_done: number }
 /** `waiting`: set while a receiving upload has had no chunk for 60 s: the row shows "Waiting for the browser" and when the job gives up (ISO). */
 export interface JobView { id: number; volume_id: string; status: JobStatus; phase: JobPhase; files_done: number; files_total: number; bytes_done: number; bytes_total: number; rate_bps: number; eta_s: number | null; current_file?: string; exporters: ExporterProgress[]; waiting?: { reason: 'browser'; gives_up_at: string } }
