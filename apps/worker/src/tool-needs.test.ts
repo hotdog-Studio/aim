@@ -7,7 +7,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
-import { TOOL_NEEDS, allNeeds, bareToolNames, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
+import { FETCHED_ON_WINDOWS, TOOL_NEEDS, allNeeds, bareToolNames, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
 import type { ResolvedTool } from './tools.ts';
 
@@ -222,7 +222,7 @@ describe('toolsReport', () => {
   });
 
   it('gives a found tool its path and no problem; a missing one neither', async () => {
-    const report = await toolsReport(doc({}), lookupOf({ ffmpeg: '/usr/bin/ffmpeg' }));
+    const report = await toolsReport(doc({}), lookupOf({ ffmpeg: '/usr/bin/ffmpeg' }), 'linux'); // on win32 a missing fetched tool also says it can be fetched
     const ffmpeg = report.find((t) => t.name === 'ffmpeg');
     expect(ffmpeg).toEqual({ name: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', neededBy: expect.any(Array) });
     expect(ffmpeg).not.toHaveProperty('problem');
@@ -294,10 +294,9 @@ describe('tools with no Windows build (windows: false)', () => {
     expect(flagged.flatMap((need) => need.tools).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
   });
 
-  it('on win32 with the default settings and nothing installed: the six device tools and the eight Hugin tools are unavailable, only ffmpeg is counted', async () => {
+  it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
     const report = await toolsReport(AppSettingsSchema.parse({}), none, 'win32');
-    const hugin = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
-    expect(report.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual([...DEVICE_TOOLS, ...hugin].toSorted());
+    expect(report.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
     expect(counted(report)).toEqual(['ffmpeg']);
     // They still say what needs them, as the settings have it.
     expect(report.find((t) => t.name === 'lsblk')).toEqual({ name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] });
@@ -365,44 +364,89 @@ describe('tools the built-in decoder replaces (builtIn)', () => {
   });
 });
 
-describe("Hugin's tools on Windows: available when they are there (windows: 'when-found'; its installer may not unpack, D75)", () => {
+describe('a row is bundled or built in, never both (W3-fetch + W3-heic)', () => {
+  const heifOn = doc({ transforms: [instance('h1', 'heif')] });
+  const bundledAnswer: ToolLookup = async (name) => ({ name, path: path.win32.join('C:\\', 'aim', 'tools', `${name}.exe`), via: 'bundled', runnable: true });
+
+  it('a program found in the bundled folder is bundled, unless AIM does that work itself on this platform: then it is built in and not bundled', async () => {
+    const win = await toolsReport(heifOn, bundledAnswer, 'win32');
+    const heif = win.find((t) => t.name === 'heif-convert');
+    expect(heif).toMatchObject({ found: true, builtIn: true });
+    expect(heif).not.toHaveProperty('bundled');
+    const ffmpeg = win.find((t) => t.name === 'ffmpeg');
+    expect(ffmpeg).toMatchObject({ found: true, bundled: true });
+    expect(ffmpeg).not.toHaveProperty('builtIn');
+    const linux = (await toolsReport(heifOn, bundledAnswer, 'linux')).find((t) => t.name === 'heif-convert');
+    expect(linux).toMatchObject({ found: true, bundled: true });
+    expect(linux).not.toHaveProperty('builtIn');
+  });
+});
+
+describe("Hugin's tools on Windows: 'Not available on Windows' only when its installer did not unpack (windows: 'when-found'; D75)", () => {
   const HUGIN = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
   const hugin = (names: string[]): ToolLookup => lookupOf(Object.fromEntries(names.map((n) => [n, path.win32.join('C:\\', 'vendor', 'hugin', 'bin', `${n}.exe`)])));
   const on = doc({ transforms: [instance('t1', 'hdr'), instance('t2', 'focus-stack'), instance('t3', 'panorama')] });
   const unavailable = (tools: ToolView[]): string[] => tools.filter((t) => t.unavailable === true).map((t) => t.name).toSorted();
-  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.builtIn !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+  const DID_NOT_UNPACK: ReadonlySet<string> = new Set(['hugin']);
 
-  it('marks the three Hugin transforms, and only them, with the conditional state (the device sources keep false)', () => {
+  it('marks the three Hugin transforms, and only them, with the conditional state (the device sources keep false), each naming the fetched tool that stands for it', () => {
     const conditional = allNeeds().filter((need) => need.windows === 'when-found');
     expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
+    expect(conditional.every((need) => need.fetchedBy === 'hugin')).toBe(true);
     expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp']);
   });
 
-  it('on win32 with none of them found: all eight are unavailable ("Not available on Windows"), none counted as missing, the warnings are silent', async () => {
+  it('NEVER fetched (no record that the installer failed): the eight tools are missing, counted, warned about and say they can be fetched: nothing reads "Not available"', async () => {
     const report = await toolsReport(on, lookupOf({}), 'win32');
+    expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual([]);
+    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
+    expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.fetchable === true)).toBe(true);
+    expect((await missingToolWarnings(on, lookupOf({}), 'win32')).length).toBe(3);
+  });
+
+  it('the installer did NOT unpack (the fetch recorded it): all eight are unavailable ("Not available on Windows"), not counted, no warning, and not offered for fetching', async () => {
+    const report = await toolsReport(on, lookupOf({}), 'win32', DID_NOT_UNPACK);
     expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual(HUGIN.toSorted());
     expect(counted(report)).toEqual(['ffmpeg']);
-    expect(await missingToolWarnings(on, lookupOf({}), 'win32')).toEqual([]);
+    expect(report.filter((t) => HUGIN.includes(t.name)).some((t) => 'fetchable' in t)).toBe(false);
+    expect(await missingToolWarnings(on, lookupOf({}), 'win32', DID_NOT_UNPACK)).toEqual([]);
   });
 
-  it('on win32 with all of them found: found, not unavailable, counted nowhere (the state follows what was fetched)', async () => {
-    const report = await toolsReport(on, hugin(HUGIN), 'win32');
-    expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.found && t.unavailable === undefined)).toBe(true);
-    expect(await missingToolWarnings(on, hugin(HUGIN), 'win32')).toEqual([]);
+  it('with all of them found: found, not unavailable, nothing to fetch, whatever the record says (a stale record does not hide a Hugin that is there)', async () => {
+    for (const state of [new Set<string>(), DID_NOT_UNPACK]) {
+      const report = await toolsReport(on, hugin(HUGIN), 'win32', state);
+      expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.found && t.unavailable === undefined && !('fetchable' in t))).toBe(true);
+      expect(await missingToolWarnings(on, hugin(HUGIN), 'win32', state)).toEqual([]);
+    }
   });
 
-  it('on win32 with the panorama chain incomplete: those tools are unavailable, the HDR pair (found) stays available', async () => {
+  it('did not unpack but the panorama chain is incomplete: those tools are unavailable, the HDR pair that is found stays available', async () => {
     const some = HUGIN.filter((n) => n !== 'cpfind');
-    const report = await toolsReport(on, hugin(some), 'win32');
+    const report = await toolsReport(on, hugin(some), 'win32', DID_NOT_UNPACK);
     expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual(['autooptimiser', 'cpclean', 'cpfind', 'hugin_executor', 'pano_modify', 'pto_gen']);
     expect(report.filter((t) => ['align_image_stack', 'enfuse'].includes(t.name)).every((t) => t.found && t.unavailable === undefined)).toBe(true);
   });
 
-  it('on linux nothing changes: missing Hugin tools are counted and warned about, none is unavailable', async () => {
-    const report = await toolsReport(on, lookupOf({}), 'linux');
-    expect(report.some((t) => t.unavailable === true)).toBe(false);
-    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
-    expect(await missingToolWarnings(on, lookupOf({}), 'linux')).toHaveLength(3);
+  it('offers the fetch for the other fetched programs too (ffmpeg here), only on win32 and only while they are missing', async () => {
+    const win = await toolsReport(on, lookupOf({}), 'win32');
+    expect(win.find((t) => t.name === 'ffmpeg')?.fetchable).toBe(true);
+    expect(win.find((t) => t.name === 'lsblk')).not.toHaveProperty('fetchable');
+    expect((await toolsReport(on, lookupOf({ ffmpeg: 'C:\\x\\ffmpeg.exe' }), 'win32')).find((t) => t.name === 'ffmpeg')).not.toHaveProperty('fetchable');
+    expect((await toolsReport(on, lookupOf({}), 'linux')).some((t) => 'fetchable' in t)).toBe(false);
+  });
+
+  it('on linux nothing changes: missing Hugin tools are counted and warned about, none is unavailable, the record is ignored', async () => {
+    for (const state of [new Set<string>(), DID_NOT_UNPACK]) {
+      const report = await toolsReport(on, lookupOf({}), 'linux', state);
+      expect(report.some((t) => t.unavailable === true)).toBe(false);
+      expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
+      expect(await missingToolWarnings(on, lookupOf({}), 'linux', state)).toHaveLength(3);
+    }
+  });
+
+  it('is exactly the programs the fetch command provides that AIM starts (a script test pins the same list against the manifest)', () => {
+    expect([...FETCHED_ON_WINDOWS].toSorted()).toEqual(['cpclean', 'cpfind', 'dnglab', 'enfuse', 'ffmpeg', 'ffprobe', 'hugin_executor', 'pano_modify', 'pto_gen', 'rclone', 'restic', 'autooptimiser', 'align_image_stack'].toSorted());
   });
 });
 

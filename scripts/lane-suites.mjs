@@ -87,7 +87,9 @@ export const WINDOWS_ALLOWED_SKIPS = [
  * The suites that start Hugin's programs (the HDR merge, the focus stack, the panorama and the exit check, which runs all of them). Hugin's only
  * Windows file is an MSI that `corepack pnpm tools:fetch` unpacks with `msiexec /a`, which may not work on a given PC (D75); when the last fetch
  * recorded that it did not, these suites skip themselves (they skip when a Hugin program is missing) and `junit-skips.mjs --allow=windows-no-hugin`
- * lets them, whole and with that reason only. scripts/lane-suites.test.mjs fails when this list and the suites that ask for Hugin differ.
+ * lets them, whole and with that reason only: ANY case of these suites may skip then, not only one that needs a missing Hugin program, and the exit check,
+ * which also covers ffmpeg, dnglab and restic, may skip whole, so in that state the exit check gives no coverage of the others. scripts/lane-suites.test.mjs
+ * fails when this list and the suites that ask for Hugin differ.
  */
 export const HUGIN_SUITES = [
   'apps/worker/src/transforms/exit-check.lane.test.ts',

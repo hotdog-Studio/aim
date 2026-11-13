@@ -501,7 +501,7 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
     const refuse = (code) => () => {
       throw Object.assign(new Error(code), { code });
     };
-    for (const code of ['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK']) {
+    for (const code of ['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'EISDIR']) {
       const copied = copyTools({ root, out: path.join(dir, `b-${code}`), platform: 'win32', arch: 'x64', manifest, link: refuse(code), log: () => undefined });
       assert.deepEqual([copied.placed[0].linked, copied.placed[0].copied], [0, 3], code);
       assert.equal(readFileSync(path.join(dir, `b-${code}`, 'tools', KEY, 'rclone', 'sub', 'x.dll'), 'utf8'), 'DLL');

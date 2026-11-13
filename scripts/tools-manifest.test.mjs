@@ -181,6 +181,20 @@ describe('the tools manifest', () => {
     assert.match(toolsOf(manifest, 'win32-x64').hugin.builtByNote, /steps of its own with the user's rights/);
   });
 
+  it('keeps the two lists of the worker of fetched things in step with the manifest: the platforms that have a bundled place, and the programs offered for fetching', async () => {
+    const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+    const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
+    assert.deepEqual([...tools.BUNDLED_PLATFORM_KEYS].toSorted((a, b) => a.localeCompare(b)), Object.keys(manifest.platforms).toSorted((a, b) => a.localeCompare(b)));
+    const provided = Object.entries(toolsOf(manifest, 'win32-x64')).filter(([, t]) => t.ships).flatMap(([, t]) => t.provides);
+    const asked = new Set(needs.toolNames());
+    assert.deepEqual([...needs.FETCHED_ON_WINDOWS].toSorted((a, b) => a.localeCompare(b)), provided.filter((p) => asked.has(p)).toSorted((a, b) => a.localeCompare(b)));
+    for (const need of needs.allNeeds().filter((n) => n.windows === 'when-found')) assert.ok(Object.hasOwn(toolsOf(manifest, 'win32-x64'), need.fetchedBy), `${need.typeId} names a tool the manifest has`);
+  });
+
+  it('is left alone by the linter: eslint ignores vendor, where a fetched install may hold script files', () => {
+    assert.match(readFileSync(path.join(ROOT, 'eslint.config.js'), 'utf8'), /'vendor\/\*\*'/);
+  });
+
   it('safeRelative: forward-slash relative paths only', () => {
     for (const ok of ['a', 'bin/ffmpeg.exe', 'a/b/c.dll']) assert.equal(safeRelative(ok), true, ok);
     for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b', 'nul', 'NUL.dll', 'bin/COM1', 'a/lpt9.txt', 'aux', 'Con.exe', 'prn']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));

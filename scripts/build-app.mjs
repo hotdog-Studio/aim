@@ -13,7 +13,8 @@
 //   corepack pnpm build:app [--out=<folder>]       default dist/aim
 //   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
 //
-// It copies and never links (the fetched tools are hard links, which are real files to everything but a count: see `copyTools`): the folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
+// It copies and never links, bar one thing: the big executables of the fetched tools are hard links, real files to everything but a count (see `copyTools`).
+// The folder can be moved or packaged. The worker is deployed with pnpm's hoisted linker (a flat
 // node_modules of real folders), because the default linker joins the virtual store with absolute Windows junctions that break the
 // moment the folder moves. The deploy is not pnpm's `--legacy` one: that one ignores the lockfile under the hoisted linker (it resolved
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
@@ -266,7 +267,7 @@ export async function assertBundledCli(workerDir) {
 }
 
 /** The errors that mean "this volume or file system cannot hard-link": the file is copied instead. */
-const LINK_FALLBACK = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'ENOSYS']);
+const LINK_FALLBACK = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'ENOSYS', 'EISDIR']); // EISDIR: libuv's name for what CreateHardLink answers on FAT and exFAT (from its mapping, not seen on such a volume)
 
 /** Hard-links `source` to `target`; false when this volume or file system cannot (the caller copies), an error otherwise. */
 function tryLink(io, source, target) {
@@ -323,9 +324,10 @@ function describePlaced({ name, files, linked, copied }) {
  * Puts the fetched tools a build ships (the manifest's `ships: true`, complete: they carry the marker) under `<out>/tools/<platform>-<arch>/<tool>`,
  * where the worker looks from its own module folder (`bundledToolsDir`). Hundreds of MB, so each big file (LINK_MIN_BYTES and up: the executables) is
  * a hard link into `vendor/tools` where the volume allows (nothing is copied, the build stays fast) and a copy where it does not; the small ones are
- * copied (another volume, a file system without links, too). A hard
- * link is a real file to the packager and to a move within the volume; it is only a second name for the same bytes, and nothing writes through
- * it. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
+ * copied (as is every file where the volume or file system cannot link). A hard link is a real file to a packager and to a move within the volume; it
+ * is a second name for the same bytes, and nothing here writes through it. A later step that changes a file in place (signing the executables, for
+ * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
+ * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
  */
 export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined }) {
   const key = platformKey(platform, arch);

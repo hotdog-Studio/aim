@@ -9,7 +9,9 @@ import {
   bundledImmichEntry,
   bundledDirOf,
   bundledRefusal,
+  BUNDLED_PLATFORM_KEYS,
   bundledToolsDir,
+  notUnpackedTools,
   configureTools,
   createToolResolver,
   forgetTools,
@@ -701,35 +703,74 @@ describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (th
   });
 });
 
-describe('bundledToolsDir: where the worker finds the programs that ship with it, from its own module location', () => {
+describe('bundledToolsDir: the programs that ship with the worker are at a KNOWN place relative to its own module, never searched for up the tree (W3-fetch fix round 1)', () => {
   const folder = (relative: string): string => {
     const dir = path.join(root, relative);
     fs.mkdirSync(dir, { recursive: true });
     return dir;
   };
 
-  it('finds vendor/tools/<platform>-<arch> above the worker in a checkout, and tools/<platform>-<arch> above it in a build folder', () => {
+  it('is repo/vendor/tools/<platform>-<arch> from apps/worker/src or apps/worker/dist in a checkout, and app/tools/<platform>-<arch> from app/worker/dist in a build folder', () => {
     const checkout = folder('repo/vendor/tools/win32-x64');
     expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'win32', 'x64')).toBe(checkout);
+    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'dist'), 'win32', 'x64')).toBe(checkout);
     const app = folder('app/tools/win32-x64');
     expect(bundledToolsDir(path.join(root, 'app', 'worker', 'dist'), 'win32', 'x64')).toBe(app);
   });
 
-  it('asks for this platform and architecture only, and says nothing when there is no folder (Linux, the image)', () => {
-    folder('repo/vendor/tools/win32-x64');
-    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'linux', 'x64')).toBeUndefined();
-    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'win32', 'arm64')).toBeUndefined();
-    expect(bundledToolsDir(path.join(root, 'nowhere', 'dist'), 'win32', 'x64', () => false)).toBeUndefined();
+  it('never picks up a stray tools/win32-x64 or vendor/tools/win32-x64 higher up the disk, wherever the worker is', () => {
+    folder('tools/win32-x64');
+    folder('vendor/tools/win32-x64');
+    folder('a/tools/win32-x64');
+    folder('a/b/vendor/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'a', 'b', 'c', 'repo', 'apps', 'worker', 'src'), 'win32', 'x64')).toBeUndefined();
+    expect(bundledToolsDir(path.join(root, 'a', 'b', 'c', 'app', 'worker', 'dist'), 'win32', 'x64')).toBeUndefined();
+    expect(bundledToolsDir(path.join(root, 'a', 'b', 'c', 'd', 'e', 'worker', 'dist'), 'win32', 'x64')).toBeUndefined();
   });
 
-  it('takes the nearest folder first, and never reads the working folder', () => {
-    folder('repo/vendor/tools/win32-x64');
-    const near = folder('repo/apps/worker/tools/win32-x64');
-    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'dist'), 'win32', 'x64')).toBe(near);
+  it('has a place for a platform only when the manifest has its key (win32-x64 now): Linux, macOS and other architectures have none, whatever folder is there', () => {
+    folder('repo/vendor/tools/linux-x64');
+    folder('repo/vendor/tools/win32-arm64');
+    folder('repo/vendor/tools/darwin-arm64');
+    folder('app/tools/linux-x64');
+    const src = path.join(root, 'repo', 'apps', 'worker', 'src');
+    for (const [platform, arch] of [['linux', 'x64'], ['win32', 'arm64'], ['darwin', 'arm64'], ['linux', 'arm64']] as const) {
+      expect(bundledToolsDir(src, platform, arch), `${platform}-${arch}`).toBeUndefined();
+      expect(bundledDirOf({}, platform, src, arch), `${platform}-${arch}`).toBeUndefined();
+    }
+    expect(bundledDirOf({}, 'linux', path.join(root, 'app', 'worker', 'dist'), 'x64')).toBeUndefined();
+    expect([...BUNDLED_PLATFORM_KEYS]).toEqual(['win32-x64']);
+  });
+
+  it('never reads the working folder', () => {
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.join(root, 'decoy'));
     folder('decoy/vendor/tools/win32-x64');
-    expect(bundledToolsDir(path.join(root, 'elsewhere', 'dist'), 'win32', 'x64')).toBeUndefined();
+    expect(bundledToolsDir(path.join(root, 'elsewhere', 'apps', 'worker', 'src'), 'win32', 'x64')).toBeUndefined();
     cwd.mockRestore();
+  });
+});
+
+describe('notUnpackedTools: what the last tools:fetch recorded about an installer that did not unpack', () => {
+  const stateFile = (folder: string): string => path.join(folder, '.fetch-state.json');
+
+  it('names the tools whose status is not-unpacked, read from the bundled folder, on win32', () => {
+    const bundled = path.join(root, 'bundled');
+    fs.mkdirSync(bundled, { recursive: true });
+    fs.writeFileSync(stateFile(bundled), JSON.stringify({ schema: 1, tools: { hugin: { status: 'not-unpacked', reason: 'x' }, other: { status: 'fine' } } }));
+    expect([...notUnpackedTools({ AIM_BUNDLED_TOOLS_DIR: bundled }, 'win32')]).toEqual(['hugin']);
+  });
+
+  it('is empty with no file, a damaged file, no bundled folder, or a platform with no bundled place', () => {
+    const bundled = path.join(root, 'bundled');
+    fs.mkdirSync(bundled, { recursive: true });
+    expect(notUnpackedTools({ AIM_BUNDLED_TOOLS_DIR: bundled }, 'win32').size).toBe(0);
+    fs.writeFileSync(stateFile(bundled), '{ not json');
+    expect(notUnpackedTools({ AIM_BUNDLED_TOOLS_DIR: bundled }, 'win32').size).toBe(0);
+    fs.writeFileSync(stateFile(bundled), JSON.stringify({ tools: 'nope' }));
+    expect(notUnpackedTools({ AIM_BUNDLED_TOOLS_DIR: bundled }, 'win32').size).toBe(0);
+    expect(notUnpackedTools({ AIM_BUNDLED_TOOLS_DIR: '' }, 'win32').size).toBe(0);
+    fs.writeFileSync(stateFile(bundled), JSON.stringify({ tools: { hugin: { status: 'not-unpacked' } } }));
+    expect(notUnpackedTools({}, 'linux', path.join(root, 'nowhere'), 'x64').size).toBe(0);
   });
 });
 

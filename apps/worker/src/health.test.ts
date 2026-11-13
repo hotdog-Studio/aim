@@ -166,7 +166,7 @@ describe('HealthMonitor', () => {
 
     it('is empty before the first check, then lists every tool with its path or its absence', async () => {
       foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
-      const m = monitorWith([]);
+      const m = monitorWith([], { platform: 'linux' });
       expect(m.view().tools).toEqual([]);
       await m.check();
       const { tools } = m.view();
@@ -238,14 +238,26 @@ describe('HealthMonitor', () => {
     });
 
     it.each([
-      // The six device tools have no Windows build; Hugin's eight are unavailable when none was found (D75: its installer may not unpack).
-      { platform: 'win32' as const, unavailable: ['align_image_stack', 'autooptimiser', 'blkid', 'blockdev', 'cpclean', 'cpfind', 'enfuse', 'gphoto2', 'hugin_executor', 'lsblk', 'mount', 'pano_modify', 'pto_gen', 'umount'] },
+      { platform: 'win32' as const, unavailable: ['blkid', 'blockdev', 'gphoto2', 'lsblk', 'mount', 'umount'] },
       { platform: 'linux' as const, unavailable: [] },
-    ])('marks the tools only the Linux device sources use, and Hugin\'s when none is found, unavailable on $platform, from the monitor’s platform', async ({ platform, unavailable }) => {
+    ])('marks the tools only the Linux device sources use unavailable on $platform, from the monitor’s platform', async ({ platform, unavailable }) => {
       const m = monitorWith([], { platform });
       settings = AppSettingsSchema.parse({});
       await m.check();
       expect(m.view().tools.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual(unavailable);
+    });
+
+    it('marks Hugin\u2019s eight tools unavailable on win32 only when the fetch recorded that its installer did not unpack (the injected record), and not otherwise', async () => {
+      settings = AppSettingsSchema.parse({});
+      const without = monitorWith([], { platform: 'win32' });
+      await without.check();
+      expect(without.view().tools.filter((t) => t.unavailable === true).map((t) => t.name)).not.toContain('enfuse');
+      const recorded = monitorWith([], { platform: 'win32', notUnpacked: () => new Set(['hugin']) });
+      await recorded.check();
+      expect(recorded.view().tools.filter((t) => t.unavailable === true).map((t) => t.name)).toContain('enfuse');
+      const linux = monitorWith([], { platform: 'linux', notUnpacked: () => new Set(['hugin']) });
+      await linux.check();
+      expect(linux.view().tools.some((t) => t.unavailable === true)).toBe(false);
     });
 
     it('uses the worker’s own resolver when none is injected (nothing is started: no throw, one entry per tool)', async () => {

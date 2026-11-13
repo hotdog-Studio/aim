@@ -328,20 +328,23 @@ function bundledEntry(name: string): string | undefined {
 }
 
 /**
- * The folder of the programs that ship with AIM for `platform` and `arch`, found from `fromDir` (the worker's own module folder, never the
- * working folder) upwards, the nearest first: `<ancestor>/tools/<platform>-<arch>` in a build folder (`scripts/build-app.mjs` copies the fetched
- * tools there) and `<ancestor>/vendor/tools/<platform>-<arch>` in a checkout (`corepack pnpm tools:fetch` puts them there; git ignores it).
- * Undefined when neither exists: the Linux image and any machine that never fetched have none, and nothing about their lookup changes.
- * `isFolder` is the test seam.
+ * The platform-arch keys that have a bundled place: the ones `scripts/tools-manifest.json` has tools for (a script test pins the two together). On every
+ * other platform (Linux and the Docker image among them) there is none, so no folder anywhere can change a lookup there.
+ */
+export const BUNDLED_PLATFORM_KEYS: ReadonlySet<string> = new Set(['win32-x64']);
+
+/**
+ * The folder of the programs that ship with AIM for `platform` and `arch`, at a KNOWN place relative to `fromDir` (the worker's own module folder,
+ * never the working folder), never searched for up the tree: in a checkout `<repo>/vendor/tools/<platform>-<arch>` (the worker's code is `<repo>/apps/worker/src`
+ * or `<repo>/apps/worker/dist`: three folders up; `corepack pnpm tools:fetch` puts the programs there and git ignores it), in a build folder
+ * `<app>/tools/<platform>-<arch>` (the bundle is `<app>/worker/dist`: two folders up; `scripts/build-app.mjs` copies the fetched tools there). Undefined when
+ * the platform has no bundled place (`BUNDLED_PLATFORM_KEYS`: Linux and the Docker image have none) or neither folder exists. `isFolder` is the test seam.
  */
 export function bundledToolsDir(fromDir: string, platform: Platform, arch: string, isFolder: (dir: string) => boolean = isDirectory): string | undefined {
   const key = `${platform}-${arch}`;
-  for (let dir = path.resolve(fromDir); ; dir = path.dirname(dir)) {
-    for (const candidate of [path.join(dir, 'tools', key), path.join(dir, 'vendor', 'tools', key)]) {
-      if (isFolder(candidate)) return candidate;
-    }
-    if (path.dirname(dir) === dir) return undefined;
-  }
+  if (!BUNDLED_PLATFORM_KEYS.has(key)) return undefined;
+  const here = path.resolve(fromDir);
+  return [path.resolve(here, '..', '..', '..', 'vendor', 'tools', key), path.resolve(here, '..', '..', 'tools', key)].find((candidate) => isFolder(candidate));
 }
 
 /**
@@ -352,6 +355,23 @@ export function bundledDirOf(env: NodeJS.ProcessEnv, platform: Platform, fromDir
   const named = env.AIM_BUNDLED_TOOLS_DIR;
   if (named !== undefined) return named === '' ? undefined : named;
   return bundledToolsDir(fromDir, platform, arch);
+}
+
+/**
+ * The names of the fetched tools that the last `corepack pnpm tools:fetch` recorded as "did not unpack" (`.fetch-state.json` in the bundled folder; Hugin's
+ * installer): their features read "Not available on Windows" instead of missing. Empty with no folder, no file, a file that cannot be read, or on a platform with
+ * no bundled place. A file read, nothing started.
+ */
+export function notUnpackedTools(env: NodeJS.ProcessEnv = process.env, platform: Platform = currentPlatform(), fromDir: string = import.meta.dirname, arch: string = process.arch): ReadonlySet<string> {
+  const folder = bundledDirOf(env, platform, fromDir, arch);
+  if (folder === undefined) return new Set();
+  try {
+    const state = JSON.parse(readFileSync(path.join(folder, '.fetch-state.json'), 'utf8')) as { tools?: Record<string, { status?: unknown }> };
+    const entries = typeof state.tools === 'object' && state.tools !== null ? Object.entries(state.tools) : [];
+    return new Set(entries.filter(([, entry]) => entry?.status === 'not-unpacked').map(([name]) => name));
+  } catch {
+    return new Set();
+  }
 }
 
 function isDirectory(dir: string): boolean {

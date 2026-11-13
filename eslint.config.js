@@ -42,6 +42,7 @@ export default tseslint.config(
       '**/results/**',
       '.claude/**',
       '.superpowers/**',
+      'vendor/**', // what `corepack pnpm tools:fetch` unpacks: other projects' files, never linted
     ],
   },
   js.configs.recommended,

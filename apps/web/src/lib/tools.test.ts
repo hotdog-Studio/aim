@@ -34,6 +34,14 @@ describe('missingCount', () => {
   });
 });
 
+describe('needsNotes on a feature whose missing tools tools:fetch can fetch', () => {
+  it('adds the command to the note, only when a missing tool is fetchable', () => {
+    const tools: ToolView[] = [{ ...missing('cpfind', need('transform', 'panorama')), fetchable: true }, missing('dnglab', need('transform', 'dng'))];
+    expect(needsNotes(tools, 'transform', 'panorama')).toEqual(['Needs cpfind, which is not installed (run corepack pnpm tools:fetch)']);
+    expect(needsNotes(tools, 'transform', 'dng')).toEqual(['Needs dnglab, which is not installed']);
+  });
+});
+
 describe('needsNotes (the line on a feature that needs a tool that is not usable)', () => {
   const tools = [
     missing('pano_modify', need('transform', 'panorama')),
@@ -141,6 +149,14 @@ describe('toolLine (a row of the Tools section)', () => {
   it('says a missing tool is not installed and what needs it, the enabled ones first and all of them named', () => {
     const tool = missing('ffmpeg', need('core', 'thumbnails'), need('transform', 'timelapse', false), need('transform', 'video'));
     expect(toolLine(tool, names)).toBe('Not installed — needed by core:thumbnails, transform:video, transform:timelapse (off)');
+  });
+
+  it('says how to get a missing tool that tools:fetch fetches (Windows), and nothing of the kind for one that is not fetchable', () => {
+    const fetchable: ToolView = { ...missing('ffmpeg', need('core', 'thumbnails')), fetchable: true };
+    expect(toolLine(fetchable, names)).toBe('Not installed — needed by core:thumbnails. Run corepack pnpm tools:fetch to get it');
+    expect(toolLine({ ...fetchable, neededBy: [] }, names)).toBe('Not installed. Run corepack pnpm tools:fetch to get it');
+    expect(toolLine(missing('ffmpeg', need('core', 'thumbnails')), names)).toBe('Not installed — needed by core:thumbnails');
+    expect(toolLine({ ...fetchable, found: true, path: 'C:\\x\\ffmpeg.exe' }, names)).toBe('Found at C:\\x\\ffmpeg.exe');
   });
 
   it('says a tool that ships with AIM is included with it, and where, on either platform\'s path style', () => {

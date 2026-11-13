@@ -9,6 +9,9 @@ type Need = ToolView['neededBy'][number];
 /** A tool found on disk that is a `.cmd` or `.bat` shim. */
 const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
 
+/** What a missing tool that `corepack pnpm tools:fetch` fetches is told: the one command. */
+const FETCH_HINT = 'run corepack pnpm tools:fetch';
+
 /** The words for a tool the worker's system has no build of. */
 const UNAVAILABLE = 'Not available on Windows';
 
@@ -32,8 +35,10 @@ function listed(names: readonly string[]): string {
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
   const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
   const notes: string[] = [];
-  const absent = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true).map((tool) => tool.name);
-  if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed`);
+  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true);
+  const absent = absentTools.map((tool) => tool.name);
+  const how = absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '';
+  if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
   return notes;
@@ -70,5 +75,6 @@ export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string
     const why = `${tool.name} was found at ${tool.path ?? ''}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
     return by === '' ? why : `${why} Needed by ${by}`;
   }
-  return by === '' ? 'Not installed' : `Not installed — needed by ${by}`;
+  const how = tool.fetchable === true ? '. Run corepack pnpm tools:fetch to get it' : '';
+  return (by === '' ? 'Not installed' : `Not installed — needed by ${by}`) + how;
 }
