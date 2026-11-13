@@ -228,7 +228,8 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     await waitUntil(() => existsSync(join(folder, 'web.ready')), 'the web');
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
     const pids = await helperPids(exe);
-    assert.equal(pids.length, 2, `the supervisor's helper and the worker's: ${pids.join(',')}`);
+    // The supervisor's job helper, the worker's job helper, and the worker's job-less device helper (R1076, Task 193).
+    assert.equal(pids.length, 3, `the supervisor's helper and the worker's two: ${pids.join(',')}`);
     const web = Number(await readFile(join(folder, 'web.ready'), 'utf8'));
     // All of them alive at this moment (nothing has been fired yet): a pid is gone unless the process holding it was created by now, as
     // Windows gives a dead pid to the next process (R1109).
