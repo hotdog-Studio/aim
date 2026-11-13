@@ -125,7 +125,7 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
 
   it('releases the lock at stop, and on a start that fails after taking it', async () => {
     const worker = await createWorker(options());
-    expect(JSON.parse(await readFile(lockFile(), 'utf8'))).toEqual({ pid: process.pid, started: expect.any(String) });
+    expect(JSON.parse(await readFile(lockFile(), 'utf8'))).toEqual({ pid: process.pid, started: expect.any(String), token: expect.any(String) });
     await worker.stop();
     await expect(readFile(lockFile())).rejects.toMatchObject({ code: 'ENOENT' });
 

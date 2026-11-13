@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { link as fsLink, mkdir, mkdtemp, readFile, readdir, rename as fsRename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultDirs } from '@aim/core/platform';
@@ -353,7 +353,7 @@ describe('acquireInstanceLock', () => {
 
   it('writes { pid, started } and removes the file on release, and a second release is harmless', async () => {
     const release = await acquireInstanceLock(base, { pid: 4242, now: () => new Date('2026-11-13T10:00:00.000Z'), bootIdOf: () => undefined, startTimeOf: () => undefined });
-    expect(await read()).toEqual({ pid: 4242, started: '2026-11-13T10:00:00.000Z' });
+    expect(await read()).toEqual({ pid: 4242, started: '2026-11-13T10:00:00.000Z', token: expect.any(String) });
     await release();
     expect(existsSync(lockFile())).toBe(false);
     await release();
@@ -439,13 +439,11 @@ describe('acquireInstanceLock', () => {
       expect(await leftovers()).toEqual([]);
     }, 20_000);
 
-    it('falls back to the exclusive create where hard links are not supported, and fails on any other link error', async () => {
+    it('falls back to the exclusive create where hard links are not supported, and leaves no temp name behind a failed write', async () => {
       const unsupported = () => Promise.reject(Object.assign(new Error('no links'), { code: 'ENOTSUP' }));
       const release = await acquireInstanceLock(base, { pid: 100, link: unsupported, ...none });
       expect((await read()).pid).toBe(100);
       await release();
-      const broken = () => Promise.reject(Object.assign(new Error('disk'), { code: 'EIO' }));
-      await expect(acquireInstanceLock(base, { pid: 100, link: broken, ...none })).rejects.toThrow('disk');
       expect(await leftovers()).toEqual([]); // the temp name is removed on a failure too
     });
 
@@ -530,16 +528,171 @@ describe('acquireInstanceLock', () => {
     });
   });
 
+  describe('exact evidence wins over the wall clock (the clock may have jumped within one boot)', () => {
+    const NOW = new Date('2026-11-13T12:00:00.000Z');
+    const long = { now: () => NOW, uptimeS: () => 3600, isAlive: () => true }; // booted at 11:00 by the clock
+    const twoDaysBefore = '2026-11-11T08:00:00.000Z';
+
+    it('holds a live lock of the same boot with the same start time, whatever its started says', async () => {
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: twoDaysBefore, procStart: '5000', bootId: 'boot-A' }));
+      await expect(acquireInstanceLock(base, { pid: 7, ...long, startTimeOf: (p) => (p === 100 ? '5000' : '9'), bootIdOf: () => 'boot-A' })).rejects.toBeInstanceOf(
+        AlreadyRunning,
+      );
+    });
+
+    it('holds on the start time alone, and on the boot id alone, against a started far before boot', async () => {
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: twoDaysBefore, procStart: '5000' }));
+      await expect(acquireInstanceLock(base, { pid: 7, ...long, startTimeOf: (p) => (p === 100 ? '5000' : undefined), bootIdOf: () => undefined })).rejects.toBeInstanceOf(
+        AlreadyRunning,
+      );
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: twoDaysBefore, bootId: 'boot-A' }));
+      await expect(acquireInstanceLock(base, { pid: 7, ...long, startTimeOf: () => undefined, bootIdOf: () => 'boot-A' })).rejects.toBeInstanceOf(AlreadyRunning);
+    });
+
+    it('still takes over when the exact evidence says another process or another boot, and decides by the clock only where there is none', async () => {
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: '2026-11-13T11:30:00.000Z', procStart: '5000' }));
+      await acquireInstanceLock(base, { pid: 7, ...long, startTimeOf: (p) => (p === 100 ? '6000' : undefined), bootIdOf: () => undefined });
+      expect((await read()).pid).toBe(7);
+      await rm(lockFile());
+      await writeFile(lockFile(), JSON.stringify({ pid: 100, started: twoDaysBefore }));
+      await acquireInstanceLock(base, { pid: 8, ...long, startTimeOf: () => undefined, bootIdOf: () => undefined });
+      expect((await read()).pid).toBe(8);
+    });
+  });
+
+  describe('an unreadable lock with a modification time in the future (the clock was set back) is taken over, not waited for', () => {
+    it('does not sleep', async () => {
+      await writeFile(lockFile(), 'junk');
+      const future = new Date(Date.now() + 3_600_000);
+      await utimes(lockFile(), future, future);
+      const sleeps: number[] = [];
+      await acquireInstanceLock(base, { pid: 300, isAlive: () => true, sleep: (ms) => Promise.resolve(void sleeps.push(ms)), startTimeOf: () => undefined, bootIdOf: () => undefined });
+      expect(sleeps).toEqual([]);
+      expect((await read()).pid).toBe(300);
+    });
+  });
+
+  describe('whoever ends holding the lock carries its own token, and a lock displaced by a takeover is put back', () => {
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    const stale = JSON.stringify({ pid: 9, started: '2026-11-13T11:59:00.000Z', token: 'tok-stale' });
+    const freshOf = (pid: number, token: string) => JSON.stringify({ pid, started: new Date().toISOString(), token });
+    const alive = (p: number) => p !== 9;
+
+    it('writes a token of its own into the lock', async () => {
+      await acquireInstanceLock(base, { pid: 100, token: () => 'tok-100', ...none });
+      expect(await read()).toMatchObject({ pid: 100, token: 'tok-100' });
+    });
+
+    it('throws AlreadyRunning when the lock it published is not the one it finds afterwards, and retries when there is none', async () => {
+      // Another start replaced the file between our publish and our look.
+      let swapped = false;
+      const link = async (existing: string, created: string) => {
+        await fsLink(existing, created);
+        if (!swapped) {
+          swapped = true;
+          await writeFile(lockFile(), freshOf(600, 'tok-other'));
+        }
+      };
+      await expect(acquireInstanceLock(base, { pid: 100, link, isAlive: () => true, token: () => 'tok-100', ...none })).rejects.toThrow(
+        'AIM is already running on this config folder (process 600)',
+      );
+      expect((await read()).pid).toBe(600);
+      await rm(lockFile());
+
+      // The file was gone at our look: the whole acquisition is tried again.
+      let removed = false;
+      const linkThenRemove = async (existing: string, created: string) => {
+        await fsLink(existing, created);
+        if (!removed) {
+          removed = true;
+          await rm(lockFile());
+        }
+      };
+      await acquireInstanceLock(base, { pid: 101, link: linkThenRemove, token: () => 'tok-101', ...none });
+      expect(await read()).toMatchObject({ pid: 101, token: 'tok-101' });
+
+      // ... a bounded number of times.
+      await rm(lockFile());
+      const alwaysRemove = async (existing: string, created: string) => {
+        await fsLink(existing, created);
+        await rm(lockFile());
+      };
+      await expect(acquireInstanceLock(base, { pid: 102, link: alwaysRemove, ...none })).rejects.toThrow(/keeps changing under us/);
+    });
+
+    it('puts a fresh lock back when the starter moved it away on a stale reading, and then is refused by it', async () => {
+      await writeFile(lockFile(), stale);
+      const logs: string[] = [];
+      // Between our reading of the stale lock and our rename, another start took it over and published its own.
+      const rename = async (from: string, to: string) => {
+        await rm(lockFile());
+        await writeFile(lockFile(), freshOf(500, 'tok-500'));
+        await fsRename(from, to);
+      };
+      await expect(acquireInstanceLock(base, { pid: 400, rename, isAlive: alive, log: (l) => logs.push(l), ...none })).rejects.toThrow('(process 500)');
+      expect(await read()).toMatchObject({ pid: 500, token: 'tok-500' });
+      expect(logs).toEqual([]);
+      expect((await readdir(base)).filter((n) => n.startsWith(`${LOCK_FILE}.`))).toEqual([]);
+    });
+
+    it('puts it back without hard links too: by an exclusive create of the same text', async () => {
+      await writeFile(lockFile(), stale);
+      const rename = async (from: string, to: string) => {
+        await rm(lockFile());
+        await writeFile(lockFile(), freshOf(500, 'tok-500'));
+        await fsRename(from, to);
+      };
+      const noLinks = () => Promise.reject(Object.assign(new Error('no links'), { code: 'EPERM' }));
+      await expect(acquireInstanceLock(base, { pid: 400, rename, link: noLinks, isAlive: alive, ...none })).rejects.toThrow('(process 500)');
+      expect(await read()).toMatchObject({ pid: 500, token: 'tok-500' });
+    });
+
+    it('reports, and does not swallow, a put-back that a third start got in front of; the third start holds, the loser is refused', async () => {
+      await writeFile(lockFile(), stale);
+      const logs: string[] = [];
+      const rename = async (from: string, to: string) => {
+        await rm(lockFile());
+        await writeFile(lockFile(), freshOf(500, 'tok-500'));
+        await fsRename(from, to);
+      };
+      // The put-back is the link of the moved file to aim.lock: a third start publishes in the gap just before it.
+      let thirdHolds: (() => Promise<void>) | undefined;
+      const link = async (existing: string, created: string) => {
+        if (path.basename(existing).startsWith(`${LOCK_FILE}.stale.`)) {
+          thirdHolds = await acquireInstanceLock(base, { pid: 700, isAlive: alive, token: () => 'tok-700', ...none });
+        }
+        await fsLink(existing, created);
+      };
+      await expect(acquireInstanceLock(base, { pid: 400, rename, link, isAlive: alive, log: (l) => logs.push(l), token: () => 'tok-400', ...none })).rejects.toThrow(
+        '(process 700)',
+      );
+      expect(thirdHolds).toBeDefined();
+      expect(await read()).toMatchObject({ pid: 700, token: 'tok-700' });
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toMatch(/could not be put back/);
+      expect(logs[0]).toContain('tok-500');
+    });
+
+    it('takes any link failure other than "exists" for a file system without hard links, and uses the exclusive create', async () => {
+      for (const code of ['EPERM', 'ENOSYS', 'EISDIR', 'UNKNOWN', 'EIO', 'ENOTSUP']) {
+        const link = () => Promise.reject(Object.assign(new Error(code), { code }));
+        const release = await acquireInstanceLock(base, { pid: 100, link, ...none });
+        expect((await read()).pid).toBe(100);
+        await release();
+      }
+    });
+  });
+
   describe('the holder is told by its start time where the system gives one', () => {
     /** A start time per pid, as /proc would give it; a pid missing from the table has none readable. */
     const times = (table: Record<number, string>) => (p: number): string | undefined => table[p];
 
     it('stores the start time of this process beside { pid, started }', async () => {
       await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }), bootIdOf: () => undefined });
-      expect(await read()).toEqual({ pid: 100, started: expect.any(String), procStart: '5000' });
+      expect(await read()).toEqual({ pid: 100, started: expect.any(String), token: expect.any(String), procStart: '5000' });
       await rm(lockFile());
       await acquireInstanceLock(base, { pid: 100, startTimeOf: times({}), bootIdOf: () => undefined });
-      expect(Object.keys(await read()).toSorted()).toEqual(['pid', 'started']);
+      expect(Object.keys(await read()).toSorted()).toEqual(['pid', 'started', 'token']);
     });
 
     it('takes over a lock whose pid is alive but belongs to another process now: the start time differs', async () => {

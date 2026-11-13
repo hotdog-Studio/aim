@@ -338,7 +338,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     env,
   });
   // One AIM per config folder, taken before the database is opened and before recovery empties the work folder (design 5.4).
-  const releaseLock = await acquireInstanceLock(opts.configDir);
+  const releaseLock = await acquireInstanceLock(opts.configDir, { log });
   let db: Db;
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));

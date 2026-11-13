@@ -229,6 +229,12 @@ export interface LockDeps {
   link?: (existing: string, created: string) => Promise<unknown>;
   /** Waits `ms` before a lock that may be half written is read again. Default a timer. */
   sleep?: (ms: number) => Promise<unknown>;
+  /** Renames `from` to `to` (the takeover of a stale lock). Default `fs.promises.rename`. */
+  rename?: (from: string, to: string) => Promise<unknown>;
+  /** A token unique to this acquisition, written into the lock and looked for afterwards. Default a random UUID. */
+  token?: () => string;
+  /** A lock that was displaced and could not be put back is said here. Default `console.warn`. */
+  log?: (line: string) => void;
 }
 
 /**
@@ -281,14 +287,13 @@ export const YOUNG_LOCK_MS = 5000;
 const RETRY_MS = 200;
 /** Enough rounds to wait out a young unreadable lock (about 8 s) and a few takeovers. */
 const LOCK_ROUNDS = 40;
-/** The errors of `link()` on a file system without hard links (exFAT, some network shares): the exclusive create is used instead. */
-const LINK_UNSUPPORTED = new Set(['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EXDEV']);
 
 interface Holder {
   pid: number;
   started?: string;
   procStart?: string;
   bootId?: string;
+  token?: string;
 }
 
 /** What a lock file says; undefined when its text is not `{ pid, started, … }` with a positive integer pid. */
@@ -298,7 +303,7 @@ function holderOf(text: string): Holder | undefined {
     const pid = raw.pid;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
     const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId) };
+    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId), token: str(raw.token) };
   } catch {
     return undefined;
   }
@@ -320,27 +325,46 @@ function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
 }
 
 /**
- * Whether the lock's holder is a running AIM other than us: its pid is alive and is not ours, the lock is not from before this
- * boot nor from another boot id, and wherever both start times are known they are equal.
+ * Whether the lock's holder is a running AIM other than us. Its pid must be alive and not ours. Then the exact evidence decides, in
+ * this order: another boot id means the lock is from before a reboot (stale); two known start times decide whether the pid is still
+ * that process; the same boot id means the lock is from this boot, so the wall clock is not asked (it may have been corrected since:
+ * a live lock must never read as stale because the clock jumped). Only where there is no such evidence (Windows, macOS) the lock
+ * counts as stale when its `started` is earlier than the boot by more than the slack.
  */
 function heldBy(holder: Holder, p: Probes): boolean {
   if (holder.pid === p.pid || !p.isAlive(holder.pid)) return false;
-  if (startedBeforeBoot(holder.started, p)) return false;
   if (holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId) return false;
   const now = p.startTimeOf(holder.pid);
-  return holder.procStart === undefined || now === undefined || now === holder.procStart;
+  if (holder.procStart !== undefined && now !== undefined) return now === holder.procStart;
+  if (holder.bootId !== undefined && holder.bootId === p.bootId) return true;
+  return !startedBeforeBoot(holder.started, p);
+}
+
+/** What the file says about the lock after a start published it: ours, somebody else's, or nothing readable. */
+type Standing = { kind: 'mine' } | { kind: 'other'; pid: number } | { kind: 'none' };
+
+async function standing(file: string, token: string): Promise<Standing> {
+  const text = await readLock(file);
+  const holder = text === undefined ? undefined : holderOf(text);
+  if (holder === undefined) return { kind: 'none' };
+  return holder.token === token ? { kind: 'mine' } : { kind: 'other', pid: holder.pid };
 }
 
 /**
  * Takes the exclusive `aim.lock` of `dir` and returns the function that releases it. The file is
- * `{ pid, started, procStart?, bootId? }` as JSON, published whole: it is written under a name of its own and hard-linked to
+ * `{ pid, started, token, procStart?, bootId? }` as JSON, published whole: it is written under a name of its own and hard-linked to
  * `aim.lock`, which fails if the lock is there, so no start ever sees it half written. A lock is taken over when its process is not
- * running, is this very process, started before this boot or under another boot id, is a process that started at another time than the
- * lock says (the pid was reused, as a restarted container does), or is unreadable and older than a few seconds (a younger one may be
- * being written: it is waited for). One held by a running process throws AlreadyRunning. A takeover renames the stale file away
- * first, so two starters cannot both take it over. Where no start time can be read and the lock is not from before the boot, a
- * live pid counts as the holder, so a pid that a stranger reused reads as running there: delete `aim.lock` by hand. The release
- * removes the file only while it is still ours.
+ * running, is this very process, belongs to another boot, is a process that started at another time than the lock says (the pid was
+ * reused, as a restarted container does), started before this boot where nothing exact can be read, or is unreadable and older than a
+ * few seconds (a younger one may be being written: it is waited for). One held by a running process throws AlreadyRunning. A
+ * takeover renames the stale file away first, so two starters cannot both take it over, and puts a lock back that it moved by mistake.
+ *
+ * The invariant: every acquisition writes a token of its own, and a start holds the lock only if, after its last write, `aim.lock`
+ * is read back carrying THAT token. A start that finds another token is refused (AlreadyRunning); one that finds no lock tries again,
+ * a bounded number of times. So the only way two starts can both have held is that a takeover moved a live holder's lock away on a
+ * stale reading and the put-back lost to a third start publishing in the gap of two file-system calls; that is logged, never swallowed.
+ * Where no start time can be read and nothing else is exact, a live pid counts as the holder, so a pid that a stranger reused reads as
+ * running there: delete `aim.lock` by hand. The release removes the file only while it is still ours.
  */
 export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Promise<() => Promise<void>> {
   const probes: Probes = {
@@ -351,35 +375,63 @@ export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Pro
     bootId: (deps.bootIdOf ?? processBootId)(),
     uptimeS: deps.uptimeS ?? (() => os.uptime()),
   };
-  const sleep = deps.sleep ?? ((ms: number) => delay(ms));
+  const ops = {
+    link: deps.link ?? link,
+    rename: deps.rename ?? rename,
+    sleep: deps.sleep ?? ((ms: number) => delay(ms)),
+    log: deps.log ?? ((line: string) => console.warn(line)),
+  };
   const file = path.join(dir, LOCK_FILE);
   const procStart = probes.startTimeOf(probes.pid);
+  const token = (deps.token ?? randomUUID)();
   const mine = JSON.stringify({
     pid: probes.pid,
     started: probes.now().toISOString(),
+    token,
     ...(procStart === undefined ? {} : { procStart }),
     ...(probes.bootId === undefined ? {} : { bootId: probes.bootId }),
   });
+  const round: Round = { dir, file, mine, token, probes, ops };
   // Rounds: each takeover, release or wait by a racing start may need one more try, and a stuck file must not loop for ever.
-  for (let round = 0; round < LOCK_ROUNDS; round++) {
-    if (await publishLock(dir, file, mine, deps.link ?? link)) return () => release(file, mine); // NOSONAR S9382: each round depends on the last
-    const text = await readLock(file); // NOSONAR S9382: each round depends on the last
-    if (text === undefined) continue; // released between the create and the read: try again
-    const holder = holderOf(text);
-    if (holder !== undefined && heldBy(holder, probes)) throw new AlreadyRunning(holder.pid);
-    if (holder === undefined && (await isYoung(file, probes.now()))) { // NOSONAR S9382: each round depends on the last
-      await sleep(RETRY_MS); // NOSONAR S9382: each round depends on the last
-      continue;
-    }
-    await takeOver(dir, file, text); // NOSONAR S9382: each round depends on the last
+  for (let i = 0; i < LOCK_ROUNDS; i++) {
+    if ((await attempt(round)) === 'held') return () => release(file, mine); // NOSONAR S9382: each round depends on the last
   }
   throw new Error(`Could not take the lock ${file}: it keeps changing under us`);
 }
 
+interface Round {
+  dir: string;
+  file: string;
+  mine: string;
+  token: string;
+  probes: Probes;
+  ops: Required<Pick<LockDeps, 'link' | 'rename' | 'sleep' | 'log'>>;
+}
+
+/** One try at the lock: 'held' when it is ours and read back as ours, 'again' after a wait, a takeover or a lock that was gone at the look. */
+async function attempt(r: Round): Promise<'held' | 'again'> {
+  if (await publishLock(r.dir, r.file, r.mine, r.ops.link)) {
+    const now = await standing(r.file, r.token);
+    if (now.kind === 'other') throw new AlreadyRunning(now.pid);
+    return now.kind === 'mine' ? 'held' : 'again'; // 'none': gone or unreadable at the look, the whole acquisition again
+  }
+  const text = await readLock(r.file);
+  if (text === undefined) return 'again'; // released between the create and the read
+  const holder = holderOf(text);
+  if (holder !== undefined && heldBy(holder, r.probes)) throw new AlreadyRunning(holder.pid);
+  if (holder === undefined && (await isYoung(r.file, r.probes.now()))) {
+    await r.ops.sleep(RETRY_MS);
+    return 'again';
+  }
+  await takeOver(r.dir, r.file, text, r.ops);
+  return 'again';
+}
+
 /**
  * Makes `file` appear with `text` already in it: written under a name of its own and hard-linked to `file`, which fails with EEXIST
- * when the lock is there. false when it is. Where hard links are not supported, the exclusive create is used (the lock may then be
- * seen empty for a moment, which the young-lock wait covers).
+ * when the lock is there (false). Any other failure of the link means a file system without hard links (exFAT, FAT, some shares; the
+ * error code differs by system and could not be tried on every one), and the exclusive create is used instead; the lock may then be seen
+ * empty for a moment, which the young-lock wait covers.
  */
 async function publishLock(dir: string, file: string, text: string, linkFile: NonNullable<LockDeps['link']>): Promise<boolean> {
   const temp = path.join(dir, `${LOCK_FILE}.${process.pid}.${randomUUID()}.tmp`);
@@ -389,9 +441,7 @@ async function publishLock(dir: string, file: string, text: string, linkFile: No
       await linkFile(temp, file);
       return true;
     } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code ?? '';
-      if (code === 'EEXIST') return false;
-      if (!LINK_UNSUPPORTED.has(code)) throw e;
+      if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
       return await createExclusive(file, text);
     }
   } finally {
@@ -410,10 +460,11 @@ async function createExclusive(file: string, text: string): Promise<boolean> {
   }
 }
 
-/** Whether `file` was changed less than a few seconds ago; false when it is not there. */
+/** Whether `file` was changed a few seconds ago at most; false when it is not there, and for a time in the future (the clock was set back). */
 async function isYoung(file: string, now: Date): Promise<boolean> {
   try {
-    return now.getTime() - (await stat(file)).mtimeMs < YOUNG_LOCK_MS;
+    const age = now.getTime() - (await stat(file)).mtimeMs;
+    return age >= 0 && age < YOUNG_LOCK_MS;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw e;
@@ -422,20 +473,38 @@ async function isYoung(file: string, now: Date): Promise<boolean> {
 
 /**
  * Removes the lock `judged` stale by renaming it to a name of its own, which only one starter can do to a given file. If what was
- * moved is not the text that was judged (another start replaced it in between), it is put back when the name is still free.
+ * moved is not the text that was judged (another start replaced it in between), it is put back: by a hard link, or by an exclusive
+ * create of the same text where there are none. When another start already took the name, the displaced lock is lost, and the log
+ * says whose it was.
  */
-async function takeOver(dir: string, file: string, judged: string): Promise<void> {
+async function takeOver(dir: string, file: string, judged: string, ops: Required<Pick<LockDeps, 'link' | 'rename' | 'log'>>): Promise<void> {
   const moved = path.join(dir, `${LOCK_FILE}.stale.${randomUUID()}`);
   try {
-    await rename(file, moved);
+    await ops.rename(file, moved);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; // another starter took it first
     throw e;
   }
   try {
-    if ((await readFile(moved, 'utf8').catch(() => undefined)) !== judged) await link(moved, file).catch(() => undefined);
+    // On Windows two renames of one file can both succeed (each opened it before the other moved it), the second moving it on to its
+    // own name: then the file is not under ours, and the starter that has it does the judging.
+    const got = await readLock(moved);
+    if (got !== undefined && got !== judged && !(await putBack(file, moved, got, ops.link))) {
+      ops.log(`A lock that another start had just taken could not be put back, because a third start took its place: ${got}`);
+    }
   } finally {
     await rm(moved, { force: true });
+  }
+}
+
+/** Puts the moved lock back under its name; false when the name is taken. */
+async function putBack(file: string, moved: string, text: string, linkFile: NonNullable<LockDeps['link']>): Promise<boolean> {
+  try {
+    await linkFile(moved, file);
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    return createExclusive(file, text);
   }
 }
 
