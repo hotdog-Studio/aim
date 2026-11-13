@@ -32,7 +32,7 @@ import { spawnHelper } from './win-helper.ts';
 import { declared } from '../test/helpers/entries.ts';
 
 const FAKE_HELPER = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
-const WORKER_MODULES =path.join(import.meta.dirname, '..', 'node_modules');
+const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
 
 // Records every database the worker opens, so a test can check a failed start closed it.
 const opened = vi.hoisted(() => [] as Db[]);

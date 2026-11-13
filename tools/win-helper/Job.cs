@@ -13,10 +13,8 @@ namespace AimHelper
         private const uint ProcessTerminate = 0x0001;
         private const uint ProcessSetQuota = 0x0100;
         private const uint JobObjectLimitKillOnJobClose = 0x2000;
-        private const int JobObjectBasicProcessIdList = 3;
         private const int JobObjectExtendedLimitInformation = 9;
         private const int ErrorInvalidParameter = 87;
-        private const int ErrorMoreData = 234;
 
         private static IntPtr job = IntPtr.Zero;
         private static readonly List<uint> adopted = new List<uint>();
@@ -64,16 +62,10 @@ namespace AimHelper
         private static extern bool SetInformationJobObject(IntPtr job, int informationClass, IntPtr information, uint length);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool QueryInformationJobObject(IntPtr job, int informationClass, IntPtr information, uint length, IntPtr returned);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
@@ -111,41 +103,16 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// The orderly end: terminates every process in the job except the adopted ones, then clears the kill-on-close flag so that
-        /// the adopted processes outlive this helper. Returns how many it ended. Without a job it does nothing.
+        /// The orderly end: clears the kill-on-close flag, so that the adopted processes outlive this helper. It ends nothing and
+        /// lists nothing: ending tools is the owner's job, as on Linux. Without a job there is nothing to do. When clearing the
+        /// flag fails the job stays armed, and the adopted process is ended when this helper exits (the caller says so).
         /// </summary>
-        public static int Release()
+        public static void Release()
         {
-            if (job == IntPtr.Zero)
+            if (job != IntPtr.Zero)
             {
-                return 0;
+                SetLimitFlags(0);
             }
-            int ended = 0;
-            foreach (uint pid in ProcessIds())
-            {
-                if (adopted.Contains(pid))
-                {
-                    continue;
-                }
-                IntPtr process = OpenProcess(ProcessTerminate, false, pid);
-                if (process == IntPtr.Zero)
-                {
-                    continue; // already gone
-                }
-                try
-                {
-                    if (TerminateProcess(process, 1))
-                    {
-                        ended++;
-                    }
-                }
-                finally
-                {
-                    CloseHandle(process);
-                }
-            }
-            SetLimitFlags(0);
-            return ended;
         }
 
         /// <summary>Closes the job handle; with the kill-on-close flag still set, that ends everything left in it.</summary>
@@ -198,40 +165,6 @@ namespace AimHelper
             finally
             {
                 Marshal.FreeHGlobal(buffer);
-            }
-        }
-
-        /// <summary>The ids of the processes in the job (JOBOBJECT_BASIC_PROCESS_ID_LIST: two DWORDs, then ULONG_PTR ids).</summary>
-        private static List<uint> ProcessIds()
-        {
-            int capacity = 256;
-            while (true)
-            {
-                int size = 8 + (capacity * IntPtr.Size);
-                IntPtr buffer = Marshal.AllocHGlobal(size);
-                try
-                {
-                    if (QueryInformationJobObject(job, JobObjectBasicProcessIdList, buffer, (uint)size, IntPtr.Zero))
-                    {
-                        int count = Marshal.ReadInt32(buffer, 4);
-                        List<uint> ids = new List<uint>();
-                        for (int i = 0; i < count; i++)
-                        {
-                            ids.Add((uint)Marshal.ReadIntPtr(buffer, 8 + (i * IntPtr.Size)).ToInt64());
-                        }
-                        return ids;
-                    }
-                    int error = Marshal.GetLastWin32Error();
-                    if (error != ErrorMoreData)
-                    {
-                        throw Failed("QueryInformationJobObject", error);
-                    }
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-                capacity *= 4;
             }
         }
 

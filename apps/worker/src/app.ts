@@ -367,15 +367,15 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));
   } catch (e) {
-    await helper?.stop();
     await releaseLock();
+    await helper?.stop();
     throw e;
   }
 
   // Each part pushes its undo as it starts; stop() runs them newest first, so a start-up that fails part way
-  // still releases what it got, above all the DB file, and the lock last of all. The helper goes just before the lock: the job
-  // it holds ends whatever is left, so it is let go only when the daemon, the tools and the database are done.
-  const undo: Array<() => unknown> = [releaseLock, () => helper?.stop(), () => db.sqlite.close(), () => endExiftool()];
+  // still releases what it got, above all the DB file, and the lock after them. The helper goes after the lock, last of
+  // all: its job releases the worker only when the daemon, the tools, the database and the lock are done.
+  const undo: Array<() => unknown> = [() => helper?.stop(), releaseLock, () => db.sqlite.close(), () => endExiftool()];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {

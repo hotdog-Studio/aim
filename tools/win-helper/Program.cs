@@ -179,10 +179,25 @@ namespace AimHelper
             return reply;
         }
 
-        /// <summary>One line on stdout, whole: replies and (later) events from other threads never interleave.</summary>
+        /// <summary>
+        /// One line on stdout, whole: replies and (later) events from other threads never interleave. A message that cannot be
+        /// written as JSON (an unsupported type, NaN) is answered with a FAILED reply for the same id instead: no reply path ends
+        /// the helper. Only a broken pipe (IOException) does, and then the worker is gone.
+        /// </summary>
         private static void Send(Dictionary<string, object> message)
         {
-            string line = Json.Write(message);
+            string line;
+            try
+            {
+                line = Json.Write(message);
+            }
+            catch (InvalidOperationException e)
+            {
+                object id;
+                message.TryGetValue("id", out id);
+                Console.Error.WriteLine("aim-helper: a reply could not be written: " + e.Message);
+                line = Json.Write(ErrorReply(id, ErrorCodes.Failed, "the reply could not be written: " + e.Message));
+            }
             lock (WriteLock)
             {
                 output.Write(line);
@@ -211,12 +226,11 @@ namespace AimHelper
             return result;
         }
 
-        /// <summary>job.release: ends what the adopted processes left running in the job and lets the adopted ones outlive this helper.</summary>
+        /// <summary>job.release: clears the kill-on-close flag so the adopted processes outlive this helper. Ends nothing.</summary>
         private static Dictionary<string, object> JobRelease(Request request)
         {
-            Dictionary<string, object> result = new Dictionary<string, object>();
-            result["ended"] = Job.Release();
-            return result;
+            Job.Release();
+            return new Dictionary<string, object>();
         }
     }
 }

@@ -177,12 +177,12 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     expect(order.indexOf('helper:job.adopt')).toBeLessThan(order.indexOf('rcd:new'));
     await worker.stop(1000);
     worker = undefined;
-    // The helper is told to let go (its stdin closes) after the rclone daemon is stopped, while the lock is still held, and last of all.
+    // The helper is told to let go (job.release, then its stdin closes) after the rclone daemon is stopped and the lock is released, and last of all.
     const tail = events.slice(order.length);
     expect(tail.indexOf('rcd:stop')).toBeGreaterThanOrEqual(0);
     expect(tail.slice(-2)).toEqual(['helper:job.release', 'helper:stdin-end']);
     expect(tail.indexOf('rcd:stop')).toBeLessThan(tail.indexOf('helper:job.release'));
-    expect(helper.lockHeldAtRelease).toEqual([true]);
+    expect(helper.lockHeldAtRelease).toEqual([false]);
     expect(existsSync(lock)).toBe(false);
   });
 
@@ -250,13 +250,27 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     ]);
   });
 
-  it('sends the system.error of a helper that is restarted to the notifications, and adopts the worker again', async () => {
+  it('does not restart the job helper when it dies: that is a hard end of the worker, and the supervisor restarts the worker', async () => {
     const helper = scripted(path.join(configDir, LOCK_FILE));
     worker = await createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: helper.spawn }));
     helper.children[0]!.emit('close', 1, null);
-    await vi.waitFor(() => expect(helper.adopted).toEqual([process.pid, process.pid]));
-    await vi.waitFor(() => expect(systemErrors(worker!)).toHaveLength(1));
-    expect(systemErrors(worker)[0]).toMatch(/stopped and was restarted/);
+    // Let the client see the close; nothing follows it.
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(helper.children).toHaveLength(1);
+    expect(helper.adopted).toEqual([process.pid]);
+    expect(systemErrors(worker)).toEqual([]);
+  });
+
+  it.each(['aim-helper.exe', './aim-helper.exe'])('refuses AIM_HELPER_PATH=%s, which is not absolute, with one system.error', async (value) => {
+    const helper = scripted(path.join(configDir, LOCK_FILE));
+    const run = () => Promise.resolve({ stdout: '', stderr: '', code: 0 });
+    const env = { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_HELPER_PATH: value };
+    worker = await createWorker({ configDir, port: 0, env, log: () => {}, platform: 'win32', run, helperSpawn: helper.spawn });
+    expect(helper.children).toHaveLength(0);
+    const errors = systemErrors(worker);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('AIM_HELPER_PATH must be an absolute path');
   });
 
   it.each(['win32', 'linux', 'darwin'] satisfies Platform[])('gives the %s worker\'s platform to its commands and its health monitor', async (platform) => {

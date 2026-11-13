@@ -10,7 +10,7 @@
 //   events { n }          sends n lines { id, event: 'file', n: <i> } and then the reply { count: n }
 //   die                   exits at once without a reply (a crash)
 // Arguments: `--exit-on-start` exits before answering `hello`; `--log=<file>` appends every request line it receives to the
-// file (so a test sees what reached the helper, in order); `--no-release` leaves `job.release` out of `hello`'s commands.
+// file (so a test sees what reached the helper, in order); `--no-release` leaves `job.release` out of `hello`'s commands; `--fail-release` makes `job.release` fail.
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
@@ -42,7 +42,8 @@ function handle(request) {
       else send({ id, ok: true, pid: request.pid });
       return;
     case 'job.release':
-      if (commands.includes('job.release')) send({ id, ok: true, ended: 0 });
+      if (args.includes('--fail-release')) fail(id, 'FAILED', 'SetInformationJobObject failed (Win32 error 5)');
+      else if (commands.includes('job.release')) send({ id, ok: true });
       else fail(id, 'UNKNOWN_COMMAND', 'unknown command: job.release');
       return;
     case 'echo':

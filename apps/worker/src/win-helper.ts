@@ -64,6 +64,13 @@ export interface WinHelperDeps {
   report?: (message: string) => void;
   /** Runs after every start and every restart, once `hello` has answered and before any other request: the worker adopts itself here. */
   onReady?: (send: SendToProcess) => Promise<void>;
+  /**
+   * What a helper that dies on its own gets. `never` (the default) is for the helper that holds the worker's job: its death is a hard
+   * end of the worker (the system ends the adopted process and everything under it), so there is nothing to restart. `once-a-minute`
+   * is for a helper that holds no job (the device helper of the later waves): it is started again, `onReady` runs again, and a
+   * second death within a minute leaves it down.
+   */
+  restart?: 'never' | 'once-a-minute';
   /** A monotonic millisecond clock for the restart rule; default `performance.now`. */
   now?: () => number;
   /** A one-shot timer returning its cancel; default `setTimeout`. Tests fire these by hand. */
@@ -253,9 +260,10 @@ class Session {
 type State = 'up' | 'restarting' | 'down' | 'stopped';
 
 /**
- * The Windows helper as the worker sees it. `start` spawns it and waits for `hello`; `request` sends a command; a helper that
- * dies is restarted once (`onReady` runs again, so the worker is adopted into a new job), and a second death within the same
- * minute leaves it down; `stop` is the last step of the worker's shutdown.
+ * The Windows helper as the worker sees it. `start` spawns it and waits for `hello`; `request` sends a command; `stop` is the
+ * last step of the worker's shutdown. A helper that dies is left down (the default: it holds the worker's job, and its death ends
+ * the worker), or, with `restart: 'once-a-minute'`, started again with `onReady` run again; a second death within the same minute
+ * leaves it down.
  */
 export class WinHelper {
   private session: Session | undefined;
@@ -315,7 +323,7 @@ export class WinHelper {
       try {
         await session.request('job.release', {}, { timeoutMs: RELEASE_TIMEOUT_MS });
       } catch (e) {
-        this.deps.log(`win-helper: job.release failed: ${messageOf(e)}`);
+        this.deps.log(`win-helper: job.release failed (${messageOf(e)}): the worker will be ended when the helper exits`);
       }
     }
     await session.finish(this.deps.stopTimeoutMs ?? STOP_TIMEOUT_MS);
@@ -338,14 +346,19 @@ export class WinHelper {
     this.state = 'up';
   }
 
-  /** The current helper has gone without `stop()`: restart it once, unless it was restarted a minute ago or less. */
+  /** The current helper has gone without `stop()`: with the `once-a-minute` rule restart it, unless it was restarted a minute ago or less. */
   private died(session: Session): void {
     if (session !== this.session || this.stopping) return;
     this.session = undefined;
+    if (this.deps.restart !== 'once-a-minute') {
+      this.state = 'down';
+      this.deps.log('The Windows helper stopped and was not restarted');
+      return;
+    }
     const at = this.now();
     if (this.lastRestartAt !== undefined && at - this.lastRestartAt < RESTART_WINDOW_MS) {
       this.state = 'down';
-      this.report('The Windows helper stopped again within a minute and was not restarted: tools may be left running after a crash, and card readers and USB cameras are not listed.');
+      this.report('The Windows helper stopped again within a minute and was not restarted: what it provides is not available.');
       return;
     }
     this.lastRestartAt = at;
@@ -358,10 +371,10 @@ export class WinHelper {
   private async relaunch(): Promise<void> {
     try {
       await this.launch();
-      this.report('The Windows helper stopped and was restarted. The tools AIM had running were ended with it, so an import that was running may have failed and can be retried.');
+      this.report('The Windows helper stopped and was restarted.');
     } catch (e) {
       this.state = 'down';
-      this.report(`The Windows helper stopped and could not be restarted (${messageOf(e)}): tools may be left running after a crash, and card readers and USB cameras are not listed.`);
+      this.report(`The Windows helper stopped and could not be restarted (${messageOf(e)}): what it provides is not available.`);
     }
   }
 
@@ -389,14 +402,19 @@ export interface OwnHelperDeps {
 
 /**
  * The worker's helper: starts aim-helper.exe and puts this process in its kill-on-close job before the worker spawns anything
- * else (design 5.4). A missing or failing helper is one `system.error` and the worker goes on without job protection: the
- * result is undefined then. The job is re-made for the same pid whenever the helper is restarted.
+ * else (design 5.4). A missing, relative or failing helper is one `system.error` and the worker goes on without job protection:
+ * the result is undefined then. The helper is never restarted: its death ends the worker with it.
  */
 export async function startOwnHelper(deps: OwnHelperDeps): Promise<WinHelper | undefined> {
   const say = (message: string): void => {
     deps.log(message);
     deps.report(message);
   };
+  // A relative path would be looked up against the current folder or the PATH; the helper is only ever started from a computed absolute path.
+  if (!path.isAbsolute(deps.file)) {
+    say(`AIM_HELPER_PATH must be an absolute path, not "${deps.file}": the Windows helper was not started; ${WITHOUT_HELPER}`);
+    return undefined;
+  }
   if (!(deps.exists ?? existsSync)(deps.file)) {
     say(`The Windows helper is missing: ${WITHOUT_HELPER}`);
     return undefined;

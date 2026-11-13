@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
-import { HelperError, WinHelper, helperPath, helperPathOf, spawnHelper } from './win-helper.ts';
+import { HelperError, WinHelper, helperPath, helperPathOf, spawnHelper, startOwnHelper } from './win-helper.ts';
 import type { HelperChild, WinHelperDeps } from './win-helper.ts';
 
 const FAKE = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
@@ -78,6 +78,8 @@ async function start(
     report: (message) => reports.push(message),
     now: () => clock.value,
     timer: timers.timer,
+    // The device helper's rule; the job helper of app.ts has none (see the 'never' tests).
+    restart: 'once-a-minute',
     ...extra,
   });
   helpers.push(h.helper);
@@ -222,8 +224,36 @@ describe('WinHelper', { timeout: 20_000 }, () => {
     expect(seen.map((r) => r.cmd)).toEqual(['hello', 'job.adopt', 'die', 'hello', 'job.adopt', 'echo']);
     expect(reports).toHaveLength(1);
     expect(reports[0]).toMatch(/restarted/);
+    expect(reports[0]).not.toMatch(/tools|import/);
     expect(logs.some((l) => l.includes('restarted'))).toBe(true);
     expect(helper.has('job.adopt')).toBe(true);
+  });
+
+  it('restarts nothing by default: a death leaves the helper down, with no respawn and no report', async () => {
+    const h = await start(undefined, { restart: 'never' });
+    await expect(h.helper.request('die')).rejects.toMatchObject({ code: 'HELPER_DIED' });
+    await expect(h.helper.request('echo', {})).rejects.toMatchObject({ code: 'HELPER_UNAVAILABLE' });
+    expect(h.spawned).toBe(1);
+    expect(h.reports).toEqual([]);
+    expect(h.helper.has('job.adopt')).toBe(false);
+    expect(h.logs.some((l) => l.includes('not restarted'))).toBe(true);
+  });
+
+  it('does not restart when no rule is given', async () => {
+    const logFile = path.join(dir, 'no-rule.log');
+    let spawned = 0;
+    const helper = await WinHelper.start({
+      path: FAKE,
+      spawn: () => {
+        spawned += 1;
+        return spawnFake(`--log=${logFile}`);
+      },
+      log: () => {},
+    });
+    helpers.push(helper);
+    await expect(helper.request('die')).rejects.toMatchObject({ code: 'HELPER_DIED' });
+    await expect(helper.request('echo', {})).rejects.toMatchObject({ code: 'HELPER_UNAVAILABLE' });
+    expect(spawned).toBe(1);
   });
 
   it('does not restart a second death within the minute: the helper is down and its requests reject', async () => {
@@ -323,6 +353,13 @@ describe('WinHelper', { timeout: 20_000 }, () => {
     await h.helper.stop(); // idempotent
   });
 
+  it('stop() logs that the worker will be ended with the helper when job.release fails, and still closes the helper', async () => {
+    const h = await start(() => ['--fail-release']);
+    await h.helper.stop();
+    expect((await requestsSeen(h.logFile)).map((r) => r.cmd)).toEqual(['hello', 'job.release']);
+    expect(h.logs.some((l) => l.includes('job.release failed') && l.includes('ended when the helper exits'))).toBe(true);
+  });
+
   it('stop() leaves out job.release for a helper that does not list it', async () => {
     const h = await start(() => ['--no-release']);
     await h.helper.stop();
@@ -354,6 +391,51 @@ describe('WinHelper', { timeout: 20_000 }, () => {
     timers.fire(999);
     await stopping;
     expect(killed).toEqual(['kill']);
+  });
+});
+
+describe('startOwnHelper', () => {
+  it.each(['aim-helper.exe', './aim-helper.exe', path.join('..', 'x', 'aim-helper.exe')])(
+    'refuses %s, a path that is not absolute, with one report and no process',
+    async (file) => {
+      const reports: string[] = [];
+      let spawned = 0;
+      const helper = await startOwnHelper({
+        file,
+        exists: () => true,
+        spawn: () => {
+          spawned += 1;
+          return spawnFake();
+        },
+        log: () => {},
+        report: (m) => reports.push(m),
+      });
+      expect(helper).toBeUndefined();
+      expect(spawned).toBe(0);
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toContain('must be an absolute path');
+      expect(reports[0]).toContain(file);
+    },
+  );
+
+  it('starts an absolute path and adopts the pid it is given, and does not restart it', async () => {
+    const logFile = path.join(dir, 'own.log');
+    let spawned = 0;
+    const helper = await startOwnHelper({
+      file: FAKE,
+      pid: 4321,
+      spawn: () => {
+        spawned += 1;
+        return spawnFake(`--log=${logFile}`);
+      },
+      log: () => {},
+      report: () => {},
+    });
+    expect(helper).toBeDefined();
+    helpers.push(helper!);
+    expect((await requestsSeen(logFile)).map((r) => [r.cmd, r.pid])).toEqual([['hello', undefined], ['job.adopt', 4321]]);
+    await expect(helper!.request('die')).rejects.toMatchObject({ code: 'HELPER_DIED' });
+    expect(spawned).toBe(1);
   });
 });
 

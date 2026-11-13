@@ -5,6 +5,7 @@ import type { ChildProcessByStdio } from 'node:child_process';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { buildHelperExe, realHelperSkipReason } from '../test/helpers/win-helper-exe.ts';
 import { WinHelper, spawnHelper } from './win-helper.ts';
@@ -184,7 +185,7 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe (Windows only, with
     });
   });
 
-  describe('the job (review focus 3)', () => {
+  describe('the job (review focus 3)', { timeout: 20_000 }, () => {
     /** Starts the stand-in worker, waits for its one line, and notes every pid for the clean-up. */
     async function startWorker(...flags: string[]) {
       const child = spawn(process.execPath, [JOB_WORKER, exe, ...flags], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
@@ -194,10 +195,11 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe (Windows only, with
       return {
         child,
         exited,
-        async report(): Promise<{ pid: number; child: number; grandchild: number }> {
+        async report(): Promise<{ pid: number; child: number; grandchild: number; helper?: number }> {
           const line = (await first.next()).value as string;
-          const r = JSON.parse(line) as { pid: number; child: number; grandchild: number };
+          const r = JSON.parse(line) as { pid: number; child: number; grandchild: number; helper?: number };
           pids.push(r.pid, r.child, r.grandchild);
+          if (r.helper !== undefined) pids.push(r.helper);
           return r;
         },
       };
@@ -235,12 +237,53 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe (Windows only, with
       await gone(r.pid, r.grandchild);
     });
 
-    it('an orderly stop ends what is left in the job and lets the worker exit 0', async () => {
+    it('an orderly stop (job.release, then the helper exits) lets the worker exit with its own code', async () => {
+      const worker = await startWorker('adopt');
+      await worker.report();
+      worker.child.stdin.write('stop 7\n');
+      expect(await worker.exited).toBe(7);
+    });
+
+    it('job.release only lets go: the adopted process and its tree outlive the helper, and nothing is ended', async () => {
+      const outer = rawHelper();
+      children.push(outer.child as never);
+      const worker = await startWorker('wait');
+      expect(await outer.ask(JSON.stringify({ id: 1, cmd: 'job.adopt', pid: worker.child.pid }))).toMatchObject({ ok: true });
+      worker.child.stdin.write('go\n');
+      const r = await worker.report(); // the grandchild was started after the adoption: it is in the job
+      expect(await outer.ask('{"id":2,"cmd":"job.release"}')).toEqual({ id: 2, ok: true });
+      outer.child.stdin.end();
+      expect(await outer.exited).toBe(0);
+      // The helper is gone; the job's handle closed with it, and nothing in the job was ended.
+      await delay(1000); // a real process: no event says "still running", so the kill, had there been one, gets a second
+      expect([r.pid, r.grandchild].every(isAlive)).toBe(true);
+      worker.child.stdin.write('stop 7\n');
+      expect(await worker.exited).toBe(7);
+    });
+
+    it('without job.release the adopted process is ended when the helper exits (the control)', async () => {
+      const outer = rawHelper();
+      children.push(outer.child as never);
+      const worker = await startWorker('wait');
+      expect(await outer.ask(JSON.stringify({ id: 1, cmd: 'job.adopt', pid: worker.child.pid }))).toMatchObject({ ok: true });
+      worker.child.stdin.write('go\n');
+      const r = await worker.report();
+      outer.child.stdin.end();
+      await gone(r.pid, r.grandchild);
+    });
+
+    it('job.release is accepted without a job, with no arguments', async () => {
+      const raw = rawHelper();
+      children.push(raw.child as never);
+      expect(await raw.ask('{"id":1,"cmd":"job.release"}')).toEqual({ id: 1, ok: true });
+    });
+
+    it('a helper that is killed outright ends the worker it holds and everything under it within 5 s (a death is a hard end)', async () => {
       const worker = await startWorker('adopt');
       const r = await worker.report();
-      worker.child.stdin.write('stop\n');
-      expect(await worker.exited).toBe(0);
-      await gone(r.grandchild);
+      expect(r.helper).toBeGreaterThan(0);
+      await run(taskkill, ['/F', '/PID', String(r.helper)]);
+      await gone(r.pid, r.grandchild);
     });
 
     it('lets two helpers each hold a job for different processes', async () => {

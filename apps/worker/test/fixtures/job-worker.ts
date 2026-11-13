@@ -2,7 +2,8 @@
 //   wait    do nothing until a line arrives on stdin (so a test can put this process in another helper's job first)
 //   adopt   start the real helper through WinHelper and adopt this process, as app.ts does
 // It then starts a child, cmd.exe, which starts a grandchild (node) with `start /b`; prints one JSON line { pid, child, grandchild }
-// and idles. A line containing `stop` on stdin stops the helper in order (WinHelper.stop) and exits 0.
+// and idles. A line `stop` or `stop <n>` on stdin stops the helper in order (WinHelper.stop, if there is one) and exits with n
+// (default 0). The report also carries the helper's pid (`helper`) when there is one.
 //
 // Why cmd.exe: Node ends its own direct children (and their children, level by level) when it dies, because libuv puts each child in a
 // job of its own. A program that is not Node does not, and a process libuv started lets ITS children go free (silent breakaway). So
@@ -20,10 +21,15 @@ const CMD = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.
 if (flags.includes('wait')) await new Promise<void>((resolve) => process.stdin.once('data', () => resolve()));
 
 let helper: WinHelper | undefined;
+let helperPid: number | undefined;
 if (flags.includes('adopt')) {
   helper = await WinHelper.start({
     path: exe,
-    spawn: spawnHelper,
+    spawn: (file) => {
+      const child = spawnHelper(file);
+      helperPid = child.pid;
+      return child;
+    },
     log: (line) => console.error(line),
     onReady: async (send) => {
       await send('job.adopt', { pid: process.pid });
@@ -40,10 +46,11 @@ const child = spawn(CMD, ['/d', '/s', '/c', `"start "" /b "${process.execPath}" 
 const grandchild = await new Promise<number>((resolve) => {
   child.stdout.once('data', (chunk: Buffer) => resolve(Number(chunk.toString().trim())));
 });
-console.log(JSON.stringify({ pid: process.pid, child: child.pid, grandchild }));
+console.log(JSON.stringify({ pid: process.pid, child: child.pid, grandchild, helper: helperPid }));
 
 process.stdin.on('data', (chunk: Buffer) => {
-  if (!chunk.toString().includes('stop')) return;
-  void (helper?.stop() ?? Promise.resolve()).then(() => process.exit(0));
+  const stop = /stop(?: (\d+))?/.exec(chunk.toString());
+  if (stop === null) return;
+  void (helper?.stop() ?? Promise.resolve()).then(() => process.exit(Number(stop[1] ?? 0)));
 });
 setInterval(() => {}, 1000);
