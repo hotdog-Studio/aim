@@ -1053,7 +1053,42 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       const copies = fake.copyFile.mock.calls.filter((c) => c[3].includes('0001AB00'));
       expect(copies.map((c) => c[3]).sort((a, b) => (a < b ? -1 : 1))).toEqual([`${DATED}/0001AB00.MXF`, `${DATED}/0001AB00_1.MXF`]);
       expect(copies.map((c) => path.relative(cardDir, c[0]).split(path.sep)[0]).sort((a, b) => (a! < b! ? -1 : 1))).toEqual(['CARD1', 'CARD2']);
-      expect(results.map((r) => r.sidecars)).toEqual([[channels[0]], [channels[1]]]);
+      // The results come in the order the files finish, not the order they were given: each file reports its own channel, whichever finished first.
+      expect(results.find((r) => r.file === one)?.sidecars).toEqual([channels[0]]);
+      expect(results.find((r) => r.file === two)?.sidecars).toEqual([channels[1]]);
+    });
+
+    it('gives the file that finishes second the `_1`, and each file still reports its own channel', async () => {
+      const channels = ['CARD1/CONTENTS/AUDIO/0001AB00.MXF', 'CARD2/CONTENTS/AUDIO/0001AB00.MXF'];
+      await Promise.all(channels.map((channel, i) => onCard(channel, {}, 100 + i)));
+      const one = await onCard('CARD1/CONTENTS/VIDEO/0001AB.MXF', { sidecars: [channels[0]!] }, 1000);
+      const two = await onCard('CARD2/CONTENTS/VIDEO/0001AC.MXF', { sidecars: [channels[1]!] }, 1000);
+      const fake = installed().serve(one, two);
+      // The first file's clip probe is held until the second file's channel has been handed to rclone, so the second file is the one that finishes first:
+      // the order the files were given in says nothing about the order they come back in or the names they get.
+      let channelStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        channelStarted = resolve;
+      });
+      const probe = fake.stat.getMockImplementation()!;
+      fake.stat.mockImplementation(async (fs, remote) => {
+        if (remote.endsWith('/0001AB.MXF')) await started;
+        return probe(fs, remote);
+      });
+      const copy = fake.copyFile.getMockImplementation()!;
+      fake.copyFile.mockImplementation(async (...args) => {
+        if (args[3].includes('0001AB00')) channelStarted();
+        return copy(...args);
+      });
+      const results = await runExport({ transfers: 2 }, [one, two]);
+      expect(results.map((r) => r.status)).toEqual(['done', 'done']);
+      const landed = fake.copyFile.mock.calls.filter((c) => c[3].includes('0001AB00')).map((c) => [path.relative(cardDir, c[0]).split(path.sep)[0], c[3]]);
+      expect(landed.toSorted((a, b) => (a[0]! < b[0]! ? -1 : 1))).toEqual([
+        ['CARD1', `${DATED}/0001AB00_1.MXF`],
+        ['CARD2', `${DATED}/0001AB00.MXF`],
+      ]);
+      expect(results.find((r) => r.file === one)?.sidecars).toEqual([channels[0]]);
+      expect(results.find((r) => r.file === two)?.sidecars).toEqual([channels[1]]);
     });
   });
 
