@@ -67,11 +67,27 @@ describe('the scanner reads every form of a skip', () => {
     assert.deepEqual(found("for (const platform of ['win32', 'linux']) {\n  it('x', () => {\n    if (platform !== 'win32') return;\n  });\n}"), []);
     assert.deepEqual(found("function build(dir, platform) {\n  if (platform !== 'win32') return 1;\n}"), []);
     assert.deepEqual(found("it.skipIf(platform !== 'win32')('p', () => {});"), []);
-    // Host: the machine's own platform, directly, through the helpers that read it, or through one constant of the file.
+    assert.deepEqual(found("describe.each(['win32', 'linux'])('as %s', (platform) => {\n  it.skipIf(platform !== 'win32')('q', () => {});\n});"), []);
+    assert.deepEqual(found("import { platform } from './mine.ts';\nit.skipIf(platform !== 'win32')('r', () => {});"), []);
+    assert.deepEqual(found("const { platform } = options;\nit.skipIf(platform !== 'win32')('s', () => {});"), []);
+    assert.deepEqual(found("const platform = 'linux';\nit.skipIf(platform === 'x')('e', () => {});"), []);
+    assert.deepEqual(found("it.skipIf(label === 'linux')('t', () => {});"), []);
+    // Host: the machine's own platform, directly, through the helpers that read it, or through a name the file binds from it.
     assert.deepEqual(found("it('a', () => {\n  if (process.platform === 'win32') return;\n});"), ['a [early return]']);
     assert.deepEqual(found("it.skipIf(currentPlatform() !== 'win32')('b', () => {});\nit.skipIf(os.platform() === 'linux')('c', () => {});"), ['b [it.skipIf]', 'c [it.skipIf]']);
     assert.deepEqual(found("const platform = process.platform;\nit.skipIf(platform !== 'win32')('d', () => {});"), ['d [it.skipIf]']);
-    assert.deepEqual(found("const platform = 'linux';\nit.skipIf(platform === 'x')('e', () => {});"), []);
+    assert.deepEqual(found("const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';\nit.skipIf(platform !== 'win32')('typed', () => {});"), ['typed [it.skipIf]']);
+    assert.deepEqual(found("const platform = process.platform;\nit('a', () => {\n  if (platform !== 'win32') return;\n});"), ['a [early return]']);
+    assert.deepEqual(found("const { platform } = process;\nit.skipIf(platform !== 'win32')('u', () => {});"), ['u [it.skipIf]']);
+    assert.deepEqual(found("const { platform: host, arch } = process;\nit.skipIf(host !== 'win32')('v', () => {});"), ['v [it.skipIf]']);
+    assert.deepEqual(found("import { platform } from 'node:os';\nit.skipIf(platform() !== 'win32')('w', () => {});"), ['w [it.skipIf]']);
+    assert.deepEqual(found("import { arch, platform as hostOs } from 'node:process';\nit.skipIf(hostOs !== 'win32')('x', () => {});"), ['x [it.skipIf]']);
+    assert.deepEqual(found("import { platform } from \"os\";\nit('y', () => {\n  if (platform() === 'win32') return;\n});"), ['y [early return]']);
+    assert.deepEqual(found("it.skipIf(process['platform'] === 'win32')('z', () => {});"), ['z [it.skipIf]']);
+    assert.deepEqual(found("for (const platform of [process.platform]) {\n  it.skipIf(platform !== 'win32')('loop', () => {});\n}"), ['loop [it.skipIf]']);
+    assert.deepEqual(found("it.skipIf(onWindows)('n1', () => {});\ndescribe.runIf(WINDOWS)('n2', () => {});\nit.skipIf(process.env.OS === 'Windows_NT')('n3', () => {});"), ['n1 [it.skipIf]', 'n2 [describe.runIf]', 'n3 [it.skipIf]']);
+    // A host name shadowed by a parameter of the same name in one file: counted (the safe side), and the list says why.
+    assert.deepEqual(found("const platform = process.platform;\nfunction f(platform) {\n  if (platform !== 'win32') return;\n}"), ['function f [early return]']);
   });
 
   it('leaves out a skip whose condition is not about the platform (a missing tool, a missing file)', () => {
@@ -89,7 +105,7 @@ describe('the scanner reads every form of a skip', () => {
     assert.equal(balanced("f(a === ')' && (b), c)", 1), "a === ')' && (b), c");
     assert.equal(balanced('f(never closed', 1), undefined);
     assert.equal(titleAfter("  ('it\\'s a title', x)", 0), "it's a title");
-    assert.equal(initializerOf('const A = 1 +\n  2;\nconst B = 3;', 'A'), 'const A = 1 +\n  2');
+    assert.equal(initializerOf('const A = 1 +\n  2;\nconst B = 3;', 'A'), 'const A = 1 +\n  2;');
     assert.equal(initializerOf('nothing', 'A'), undefined);
   });
 

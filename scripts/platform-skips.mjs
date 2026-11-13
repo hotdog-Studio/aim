@@ -10,16 +10,16 @@
 //   - `it.skipIf(cond)(`, `describe.skipIf(cond)(`, `test.skipIf(cond)(`, and the same with `runIf(cond)`;
 //   - a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`);
 //   - a node:test `{ skip: <expression> }` (also `{skip:`) on the line of its `it(`/`describe(`/`test(`;
-//   - an early `if (...platform...) return` and a static `it.skip(` / `describe.skip(` / `xit(`.
+//   - an early `if (<condition>) return` (the condition judged like a `skipIf` one) and a static `it.skip(` / `describe.skip(` / `xit(`.
 // A skip is a PLATFORM skip when its condition reads the HOST's platform (`process.platform`, `os.platform()`, `currentPlatform()`, `getuid`, `posix`, `os.type`, `isMac`, `IS_LINUX`; NOT a bare
-// `platform` parameter or loop variable, which is an injected value: see PLATFORM_WORDS) or one of the
-// helpers that decide by it (`realHelperSkipReason`, `caseSensitive`), directly or through ONE `const NAME = ...` in the same file.
+// `platform` parameter or loop variable, which is an injected value: see PLATFORM_WORDS), `process['platform']`, `process.env.OS`, a name such as `onWindows` or `isMac`, or one of the
+// helpers that decide by it (`realHelperSkipReason`, `caseSensitive`), directly or through a name the file binds from the host: ONE `const NAME = <host read>` (typed or not), `const { platform } = process`,
+// `import { platform } from 'node:os'` (and `as`), a `for (const NAME of [<host read>])`. A host binding and a parameter of the same name in one file: the site is counted (safe side).
 //
 // What it cannot see (the limits are the point of a pin, so they are written down): a condition that reaches the platform through a
-// second constant or through a function in another module (`skip` read from an import); a skip decided inside a test body by anything
+// second constant, an alias (`const p = process; p.platform`) or a function in another module (`skip` read from an import); a skip decided inside a test body by anything
 // but the one-line early-return form (`if (...) { expect(...) }` around an assertion, as `start.test.mjs` does for the signal case, and a
-// multi-line `if (...) {` followed by `return` are not seen); a platform that is named by none of the words (`process.env.OS`, a bare
-// `isCI`); a `{ skip: }` whose call is split over lines before its title; a title built by a template with a placeholder (it is read as written); the number of
+// multi-line `if (...) {` followed by `return` are not seen); a platform that is named by none of the words (a bare `isCI`, `navigator.platform`); a `{ skip: }` whose call is split over lines before its title; a title built by a template with a placeholder (it is read as written); the number of
 // cases an `it.each` expands to (the list says it). Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`) and the loop suite are not platform
 // skips and are not listed; the real-tool lane owns them (scripts/lane-suites.mjs, junit-skips.mjs).
 import console from 'node:console';
@@ -39,6 +39,7 @@ const PLATFORM_WORDS = [
   'posix',
   'macos',
   'os.type',
+  'process.env.os',
   'is_win',
   'iswin',
   'ismac',
@@ -48,14 +49,18 @@ const PLATFORM_WORDS = [
   'realhelperskipreason',
   'casesensitive',
 ];
+// A name that says it is about the machine: isMac, onWindows, WINDOWS, IS_LINUX, posixOnly. Read on identifiers, never on quoted text.
+const HOST_NAME = /^(?:is|on)?_?(?:windows|linux|mac|macos|darwin|posix)(?:_?only)?$/i;
+const QUOTED = /'[^']*'|"[^"]*"|`[^`]*`/g;
+const HOST_MODULES = new Set(['node:os', 'os', 'node:process', 'process']);
 const CONDITION_FORMS = ['skipIf', 'runIf'];
 const RUNTIME_RECEIVERS = ['ctx', 'context', 'task', 't', 'this'];
 const TEST_CALLS = ['it', 'test', 'describe'];
 
 /** Whether `text` names the platform (any case). */
 export function namesPlatform(text) {
-  const lower = text.toLowerCase();
-  return PLATFORM_WORDS.some((word) => lower.includes(word)) || /\bmac\b/.test(lower);
+  const lower = text.toLowerCase().replaceAll('"', "'");
+  return PLATFORM_WORDS.some((word) => lower.includes(word)) || lower.includes("process['platform']") || /\bmac\b/.test(lower);
 }
 
 /** The pin's own test: its made-up sources hold every form of a skip as text, so it is the one file never read. */
@@ -112,14 +117,21 @@ export function titleAfter(text, from) {
   return undefined;
 }
 
-/** Every initializer of `const|let NAME = ...` (or `NAME: Type = ...`) in `text`, each to the end of its statement (at most 600 characters). */
+/** The statement that starts at `at`: whole lines up to the first one that ends with `;` (a trailing comment is not read), at most 600 characters. */
+function statementFrom(text, at) {
+  const lines = text.slice(at, at + 600).split('\n');
+  const end = lines.findIndex((line) => line.split(' //')[0].trimEnd().endsWith(';'));
+  return (end < 0 ? lines : lines.slice(0, end + 1)).join('\n');
+}
+
+/** Every initializer of `const|let NAME = ...` (or `NAME: Type = ...`) in `text`, each to the end of its statement. */
 export function initializersOf(text, name) {
   const found = [];
   for (const keyword of ['const', 'let']) {
     const needle = `${keyword} ${name}`;
     for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
       const next = text.slice(at + needle.length).trimStart()[0];
-      if (next === '=' || next === ':') found.push(text.slice(at, at + 600).split(/;\s*\n/)[0]);
+      if (next === '=' || next === ':') found.push(statementFrom(text, at));
     }
   }
   return found;
@@ -130,14 +142,51 @@ export function initializerOf(text, name) {
   return initializersOf(text, name)[0];
 }
 
+/** The `[from, to]` pairs of a destructuring or import pattern: `platform`, `platform: host` and `platform as host`. */
+function pairsOf(pattern) {
+  return pattern.split(',').map((entry) => {
+    const [from, to] = entry.replaceAll(' as ', ':').split(':').map((part) => part.trim());
+    return [from, to ?? from];
+  });
+}
+
+/** Whether the file binds `name` from the host: `const { platform [: name] } = process|os`, or `import { platform [as name] } from` os or process. */
+function bindsFromHost(source, name) {
+  for (const keyword of ['const', 'let', 'import']) {
+    const needle = `${keyword} {`;
+    for (let at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + needle.length)) {
+      const pattern = balanced(source, at + needle.length - 1);
+      if (pattern === undefined) continue;
+      const after = source.slice(at + needle.length + pattern.length + 1).trimStart();
+      const fromHost = keyword === 'import' ? HOST_MODULES.has(titleAfter(after, 4) ?? '') && after.startsWith('from') : /^=\s*(?:process|os)\b/.test(after);
+      if (fromHost && pairsOf(pattern).some(([from, to]) => from === 'platform' && to === name)) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether the file loops `for (const NAME of <a list that holds a host read>)`. */
+function iteratesHost(source, name) {
+  const needle = `for (const ${name} of `;
+  for (let at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + needle.length)) {
+    if (namesPlatform(balanced(source, at + 4) ?? '')) return true;
+  }
+  return false;
+}
+
 /**
- * Whether a condition is a platform condition: it reads the HOST's platform, or an identifier in it is a constant of the file that does
- * (every `const` of that name is looked at, so a loop variable `platform` is found only when the file also has a host `const platform`).
+ * Whether a condition is a platform condition: it reads the HOST's platform, or an identifier in it is a name that does: a name like
+ * `onWindows` or `isMac`, a `const` of the file initialised from the host (every `const` of that name is looked at), or a name the file
+ * binds from the host (a destructured or imported `platform`, a `for…of` over a host read). A parameter, a loop variable over literals and a
+ * `describe.each` argument are injected values and are not; when one file has both a host binding and a parameter of the same name the site
+ * is counted, which is the safe side (the list's reason says it). Quoted text is not read for names.
  */
 export function isPlatformCondition(condition, source) {
   if (namesPlatform(condition)) return true;
-  const identifiers = condition.match(/[A-Za-z_$][\w$]*/g) ?? [];
-  return identifiers.some((name) => initializersOf(source, name).some((init) => namesPlatform(init)));
+  const identifiers = condition.replace(QUOTED, '').match(/[A-Za-z_$][\w$]*/g) ?? [];
+  return identifiers.some(
+    (name) => HOST_NAME.test(name) || initializersOf(source, name).some((init) => namesPlatform(init)) || bindsFromHost(source, name) || iteratesHost(source, name),
+  );
 }
 
 /** Whether `index` sits inside a quoted string of its own line (an odd number of quote marks of one kind before it on the line). */
@@ -157,6 +206,8 @@ function enclosingTitle(text, index) {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const fn = /^\s*(?:export\s+)?(?:async\s+)?function\s+([\w$]+)/.exec(lines[i]);
     if (fn !== null) return `function ${fn[1]}`;
+    const hook = /^\s*(before|after)(All|Each)\(/.exec(lines[i]);
+    if (hook !== null) return `${hook[1]}${hook[2]}`;
     const call = /^\s*(?:it|test)(?:\.\w+)*\(\s*(['"`])/.exec(lines[i]);
     if (call !== null) return titleAfter(lines[i], lines[i].indexOf(call[0]) + call[0].length - 1);
   }
@@ -231,7 +282,9 @@ function earlyForms(file, source) {
     const lineStart = offset;
     offset += text.length + 1;
     const trimmed = text.trim();
-    if (trimmed.startsWith('if (') && (trimmed.includes(') return') || trimmed.includes(') { return')) && namesPlatform(trimmed.split('//')[0])) {
+    const condition = trimmed.startsWith('if (') ? balanced(trimmed, 3) : undefined;
+    const after = condition === undefined ? '' : trimmed.slice(3 + condition.length + 2).trimStart();
+    if (condition !== undefined && (after.startsWith('return') || after.startsWith('{ return')) && isPlatformCondition(condition, source)) {
       found.push({ file, line: i + 1, kind: 'early return', title: enclosingTitle(source, lineStart) ?? '(no title)', condition: trimmed, platform: true });
     }
     if (trimmed.startsWith('xit(') || TEST_CALLS.some((name) => trimmed.startsWith(`${name}.skip(`))) {

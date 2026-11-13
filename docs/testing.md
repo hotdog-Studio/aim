@@ -228,17 +228,17 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 | `windows-real-helper` | 4 | 40 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
-| `skip-reason-helper` | 2 | 0 | neither | not a skip: `realHelperSkipReason()` and `aclsOnTemp()`, which the real-helper and access-list suites skip on |
+| `skip-reason-helper` | 5 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
 Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
-call, the one-line early return `if (…platform…) return`, and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`, `mac`/`macos`,
-`isMac`/`IS_LINUX`/`isWin`-style names, or one `const` of the same file that does (a `const platform = process.platform` is found, with or without a type). A branch on an INJECTED platform, a parameter or a loop variable named `platform` that
-runs every value on every machine, skips nothing for the machine and is not a platform skip: such a case registers only the iterations that assert something.
+call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,
+`isMac`/`IS_LINUX`/`onWindows`/`WINDOWS`-style names, or a name the file binds from the host: `const x = process.platform` (typed or not), `const { platform } = process` (renamed or not), `import { platform [as x] } from 'node:os' | 'os' | 'node:process' | 'process'`, a `for…of` over a list holding a host read.
+A branch on an INJECTED platform, a parameter, a loop variable over literals or a `describe.each` argument named `platform`, runs every value on every machine, skips nothing for the machine and is not a platform skip: such a case registers only the iterations that assert something. When one file has both a host binding and a parameter of the same name, the site is counted (the safe side) and the list's reason says so.
 
 What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition
-that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (`process.env.OS`, a bare `isCI`); a skip decided
+that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (a bare `isCI`, `navigator.platform`); a host read through a function or an alias of another module, or `const p = process; p.platform`; a skip decided
 inside a test body other than the one-line early return (a multi-line `if (…) {` then `return` is not seen; `start.test.mjs` skips two assertions with `if (process.platform !== 'win32')`
 inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines
 before its title; a vitest title built with a placeholder; the number of cases an `it.each` expands to, which is why the list carries it; and a new test file that git does not track yet. Tool-missing

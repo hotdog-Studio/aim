@@ -68,7 +68,7 @@
     "skip-reason-helper": {
       "skippedOn": "neither",
       "titleNote": false,
-      "reason": "Not a skip: the early return of realHelperSkipReason() and of aclsOnTemp(), whose answers the real-helper and access-list suites skip on. Listed so the reason cannot change unnoticed."
+      "reason": "Not a skip: an early return whose answer a suite skips on, or that a skipped suite never reaches: realHelperSkipReason() and aclsOnTemp() (the real-helper and access-list suites skip on them), the beforeAll of a real-helper suite that returns when the suite is skipped, and loopSuiteEnabled() (the loop suite is container-only, owned by preflight:loop). Listed so none of them can change unnoticed."
     }
   },
   "skips": [
@@ -319,10 +319,22 @@
       "cases": 15
     },
     {
+      "file": "apps/worker/src/win-helper-volumes.windows.test.ts",
+      "title": "beforeAll",
+      "group": "skip-reason-helper",
+      "cases": 0
+    },
+    {
       "file": "apps/worker/src/win-helper.windows.test.ts",
       "title": "the real aim-helper.exe (Windows only, with the in-box C# compiler)",
       "group": "windows-real-helper",
       "cases": 21
+    },
+    {
+      "file": "apps/worker/src/win-helper.windows.test.ts",
+      "title": "beforeAll",
+      "group": "skip-reason-helper",
+      "cases": 0
     },
     {
       "file": "apps/worker/test/contract/describeTransformer.ts",
@@ -455,6 +467,12 @@
       "title": "with-loop-lock.sh",
       "group": "posix-shell",
       "cases": 9
+    },
+    {
+      "file": "test/helpers/loop.ts",
+      "title": "function loopSuiteEnabled",
+      "group": "skip-reason-helper",
+      "cases": 0
     }
   ]
 }
