@@ -147,6 +147,12 @@
       "cases": 1
     },
     {
+      "file": "apps/worker/src/sources/camera/wpd-transport.round2.test.ts",
+      "title": "looks at the .part through a work folder spelled in 8.3 form (Windows only, where the volume gives short names: skipped with that reason where it does not): a growing .part keeps the copy alive",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
       "file": "apps/worker/src/sources/drop.test.ts",
       "title": "counts a folder it cannot list, reports it and goes on (POSIX only: mode 000 and not root; the Windows twin is an ACL deny)",
       "group": "posix-modes",
