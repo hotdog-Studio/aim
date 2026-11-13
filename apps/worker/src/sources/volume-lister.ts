@@ -49,7 +49,8 @@ export interface VolumeHelper {
 }
 
 export interface VolumeListerDeps {
-  /** The running device helper, or undefined while there is none (never started, restarting, down): the lister then lists nothing. */
+  /** The running device helper, or undefined while there is none (never started, restarting, down): a card already identified stays listed while its root answers with the same `dev`; a new or changed
+   * volume is not listed until the helper has answered for it (R1118). */
   helper: () => VolumeHelper | undefined;
   log: (line: string) => void;
   /** `fs.promises.stat` by default. A test passes one that never settles. */

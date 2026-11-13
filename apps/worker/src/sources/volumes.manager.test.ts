@@ -24,11 +24,12 @@ let events: AimEvent[];
 let enqueued: string[];
 let world: FakeVolumes;
 let clock: number;
+let helperUp: boolean;
 
 const SECOND = { ...CARD, serial: '5E6F7A8B', label: 'SECOND' };
 
 function make(): DeviceManager {
-  const lister = listerFor('win32', { helper: () => world.helper, log: () => {}, stat: world.stat, timer: manualTimer().schedule });
+  const lister = listerFor('win32', { helper: () => (helperUp ? world.helper : undefined), log: () => {}, stat: world.stat, timer: manualTimer().schedule });
   const source = new VolumesSource({ lister: lister!, instance: 'volumes', ownRoots: () => [], systemDrive: 'C:', log: () => {}, platform: 'win32' });
   const bus = new Bus();
   bus.on((e) => events.push(e));
@@ -62,6 +63,7 @@ beforeEach(() => {
   world = new FakeVolumes();
   world.put('E', CARD);
   clock = Date.parse('2026-01-01T00:00:00Z');
+  helperUp = true;
 });
 
 afterEach(() => {
@@ -177,6 +179,20 @@ describe('the volumes source under the device manager', () => {
     expect(rows.filter((d) => d.message?.startsWith(DUPLICATE_ID_WARNING))).toHaveLength(1);
     // The first card is admitted as usual; the second only says whose id it shares.
     expect(rows.map((d) => d.message).toSorted()).toEqual(['Another connected card has the same ID', 'Auto-import is off']);
+  });
+
+  it('R1118: a helper that is down or restarting during a poll does not read as the card being pulled: the row stays and its session stays open', async () => {
+    const dm = make();
+    await dm.tick();
+    helperUp = false;
+    await dm.tick();
+    await dm.tick();
+    expect(stateOf(dm, '1A2B-3C4D')).toBe('waiting');
+    expect(dm.get('1A2B-3C4D')?.session).toBeDefined();
+    expect(removed()).toEqual([]);
+    helperUp = true;
+    await dm.tick();
+    expect(removed()).toEqual([]);
   });
 
   it('Unmount when done: a finished card is ejected once, and the polls after it list nothing, so no second job follows', async () => {

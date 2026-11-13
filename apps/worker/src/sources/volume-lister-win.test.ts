@@ -59,31 +59,166 @@ describe('listerFor', () => {
   });
 });
 
-describe('the Windows lister without a device helper (R1115)', () => {
-  it('lists nothing and does not even stat a root while there is no helper', async () => {
+describe('the Windows lister without a device helper (R1115, amended by R1118)', () => {
+  it('lists nothing for a volume it never identified, whether the helper is gone or lacks volume.info, and asks it nothing', async () => {
     world.put('E', CARD);
     helperUp = false;
     expect(await makeLister().list()).toEqual([]);
-    expect(world.statted).toEqual([]);
     expect(world.requests).toEqual([]);
-  });
-
-  it('lists nothing while the helper lacks volume.info (an older exe, the job helper)', async () => {
-    world.put('E', CARD);
+    helperUp = true;
     world.commands.delete('volume.info');
     expect(await makeLister().list()).toEqual([]);
     expect(world.requests).toEqual([]);
   });
 
-  it('forgets what it knew while the helper is away, and asks again when it is back', async () => {
+  it('R1118 A: a card already identified stays listed, unchanged, while the helper is down, restarting or gone, and nothing is asked', async () => {
     world.put('E', CARD);
     const lister = makeLister();
+    const [card] = await lister.list();
+    helperUp = false;
+    const [kept] = await lister.list();
+    expect(kept).toBe(card);
+    helperUp = true;
+    world.commands.delete('volume.info');
+    expect((await lister.list())[0]).toBe(card);
+    expect(world.infos()).toEqual(['E']);
+  });
+
+  it('R1118 A: a new volume is not listed while the helper is down (no guess from stat alone), and is identified when the helper is back', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    await lister.list();
+    helperUp = false;
+    world.put('F', SECOND);
     expect(mounts(await lister.list())).toEqual(['E:\\']);
+    expect(mounts(await lister.list())).toEqual(['E:\\']);
+    helperUp = true;
+    expect(mounts(await lister.list())).toEqual(['E:\\', 'F:\\']);
+    expect(world.infos()).toEqual(['E', 'F']);
+  });
+
+  it('R1118 A: a card whose dev changed while the helper is down is removed and nothing new is listed in its place, until the helper answers', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    await lister.list();
+    helperUp = false;
+    world.put('E', SECOND);
+    expect(await lister.list()).toEqual([]);
+    helperUp = true;
+    const [fresh] = await lister.list();
+    expect(fresh?.serial).toBe('5E6F7A8B');
+  });
+
+  it('R1118 A: a card pulled while the helper is down is gone at once (the stat fails)', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    await lister.list();
+    helperUp = false;
+    world.pull('E');
+    expect(await lister.list()).toEqual([]);
+  });
+});
+
+describe('R1118 B: a stat that times out is not a card gone', () => {
+  const hungPoll = async (lister: VolumeLister): Promise<VolumeInfo[]> => {
+    const poll = lister.list();
+    await Promise.resolve();
+    timer.fire();
+    return poll;
+  };
+
+  it('keeps an identified card listed, with its cached description, for the poll whose stat timed out', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    world.hang('E');
+    const [kept] = await hungPoll(lister);
+    expect(kept).toBe(card);
+    expect(log.some((l) => l.includes('E:\\') && l.includes('did not answer'))).toBe(true);
+  });
+
+  it('has at most one outstanding stat per letter: later polls keep the card without a second stat, and the letter is stat\'d again once the first has settled', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    world.hang('E');
+    await hungPoll(lister);
+    const askedAbout = (): number => world.statted.filter((r) => r === 'E:\\').length;
+    const before = askedAbout();
+    expect((await lister.list())[0]).toBe(card);
+    expect((await lister.list())[0]).toBe(card);
+    expect(askedAbout()).toBe(before);
+    world.release('E');
+    await Promise.resolve();
+    expect((await lister.list())[0]).toBe(card);
+    expect(askedAbout()).toBe(before + 1);
+  });
+
+  it('removes the card when the stat that was hanging fails at last, or the next stat fails', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    await lister.list();
+    world.hang('E');
+    await hungPoll(lister);
+    world.release('E');
+    world.pull('E');
+    await Promise.resolve();
+    expect(await lister.list()).toEqual([]);
+  });
+
+  it('never admits a new card on a letter whose stat times out, and never asks the helper about it', async () => {
+    world.put('F', SECOND);
+    world.hang('F');
+    const lister = makeLister();
+    expect(await hungPoll(lister)).toEqual([]);
+    expect(world.infos()).toEqual([]);
+  });
+
+  it('keeps the old card of a slot whose stat times out even though a new card may be in it: only an answer can replace it', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    world.put('E', SECOND);
+    world.hang('E');
+    expect((await hungPoll(lister))[0]).toBe(card);
+  });
+});
+
+describe('R1118: never listed after an eject, whatever the helper or the stat do next', () => {
+  it('an ok eject, then the helper goes down and the stat of the slot times out: the card is not listed', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: true });
+    helperUp = false;
+    world.hang('E');
+    const poll = lister.list();
+    await Promise.resolve();
+    timer.fire();
+    expect(await poll).toEqual([]);
+  });
+
+  it('an ok eject, then the helper goes down while the volume still answers a stat with the same dev: the card is not listed (nothing can identify it)', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    world.emptySlotAfterEject = false;
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: true });
+    world.put('E', CARD);
     helperUp = false;
     expect(await lister.list()).toEqual([]);
     helperUp = true;
     expect(mounts(await lister.list())).toEqual(['E:\\']);
-    expect(world.infos()).toEqual(['E', 'E']);
+  });
+
+  it('NOT_FOUND after the helper reports no volume is ejected only on a stat that fails, and then nothing stays cached', async () => {
+    world.put('E', CARD);
+    const lister = makeLister();
+    const [card] = await lister.list();
+    world.ejectRefusals.set('E', { code: 'NOT_FOUND', effect: () => world.pull('E') });
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: true });
+    helperUp = false;
+    expect(await lister.list()).toEqual([]);
   });
 });
 

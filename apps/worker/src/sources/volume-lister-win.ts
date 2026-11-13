@@ -141,12 +141,10 @@ class WindowsLister implements VolumeLister {
   }
 
   async list(): Promise<VolumeInfo[]> {
-    const helper = this.deps.helper();
-    if (helper === undefined || !helper.has('volume.info')) {
-      // Without the helper nothing can tell a card from a fixed disk (R1115): no card, and everything is asked again once it is back.
-      this.remembered.clear();
-      return [];
-    }
+    // The helper is needed to IDENTIFY a volume, not to keep one (R1118 A): without it a card already identified stays listed while its
+    // root still answers with the same dev, and a new or changed volume waits, unlisted, until the helper is back (R1115: no guess from stat alone).
+    const running = this.deps.helper();
+    const helper = running?.has('volume.info') === true ? running : undefined;
     const found = await Promise.all(LETTERS.map((letter) => this.refresh(letter, helper)));
     return found.filter((info): info is VolumeInfo => info !== undefined);
   }
@@ -197,17 +195,19 @@ class WindowsLister implements VolumeLister {
     return { ejected: true };
   }
 
-  private async refresh(letter: string, helper: VolumeHelper): Promise<VolumeInfo | undefined> {
+  private async refresh(letter: string, helper: VolumeHelper | undefined): Promise<VolumeInfo | undefined> {
     const probe = await this.probe(letter);
-    if (probe.kind !== 'dev') {
-      // No media, no letter, or no answer: not a card now, and asked again when the root answers.
+    // Unknown is not gone (R1118 B): a stat that timed out keeps a card already identified for this poll, and admits none.
+    if (probe.kind === 'timeout') return this.remembered.get(letter)?.info;
+    if (probe.kind === 'none') {
+      // No media, no letter: not a card now, and asked again when the root answers.
       this.remembered.delete(letter);
       return undefined;
     }
     const known = this.remembered.get(letter);
     if (known?.dev === probe.dev) return known.info;
     this.remembered.delete(letter);
-    return this.ask(letter, probe.dev, helper);
+    return helper === undefined ? undefined : this.ask(letter, probe.dev, helper);
   }
 
   private async ask(letter: string, dev: number, helper: VolumeHelper): Promise<VolumeInfo | undefined> {
@@ -261,7 +261,7 @@ class WindowsLister implements VolumeLister {
     };
     const outcome = await boundedStat(root, tracked, this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS, this.deps.timer);
     if (outcome.kind === 'timeout') {
-      this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; it is not offered as a card until it does`);
+      this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);
       return { kind: 'timeout' };
     }
     this.said.delete(`${root}:timeout`);
