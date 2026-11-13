@@ -333,6 +333,8 @@ export class AdmissionGate {
     // after `stop()` no card is opened or started again. An upload is never gated: its job is its own.
     if (this.host.isStopped() || this.gating.has(device) || device.entry.flow === 'upload')
       return false;
+    // A card whose eject is under way is not opened or started again; the Unmount re-evaluates it once the eject has answered.
+    if (device.ejecting === true) return false;
     if (device.state !== 'waiting' && device.state !== 'ignored') return false;
     const row = volumeRow(this.host.db, device.info.id);
     const source = this.host.sourceOf(device);

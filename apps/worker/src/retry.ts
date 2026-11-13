@@ -7,6 +7,7 @@ import type { RetryRow } from '@aim/core/retry';
 import { parseRules, resolveSettings } from '@aim/core/rules';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
 import { isUploadVolume } from '@aim/core/upload';
+import { UNMOUNTING_MESSAGE } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
 import { ConflictError, NotFoundError } from './errors.ts';
 import { keepSidecarSources, leftSupportLine } from './importer/state.ts';
@@ -378,6 +379,7 @@ export async function requestRetry(
   // An ejected card is still on the dashboard but no longer in its reader: its jobs cannot be retried.
   const device = volumeId === null ? undefined : deps.devices.get(volumeId);
   if (volumeId === null || device === undefined || device.state === 'ejected') throw new ConflictError('Card not connected');
+  if (device.ejecting === true) throw new ConflictError(UNMOUNTING_MESSAGE);
   if (job.ignored) throw new ConflictError('Card is ignored');
   // The plan's files, without resolving their instances.
   if (retryTargets(deps.db, jobId).length === 0) throw new ConflictError('Nothing to retry');

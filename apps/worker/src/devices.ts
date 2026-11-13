@@ -43,7 +43,13 @@ export interface Device {
   announcedName?: string;
   /** When the card was ejected (`now()`), set with the state `ejected`: the row is kept 24 hours from it (`EJECTED_KEEP_MS`). */
   ejectedAt?: number;
-  /** An eject of this card is in flight: a poll that no longer lists it leaves its row alone until the eject has answered. */
+  /** The logical time (`DeviceManager.seq`) the eject answered at: a listing begun before it says nothing about whether the card is back. */
+  ejectedSeq?: number;
+  /**
+   * An eject sequence of this card is under way (the Unmount's close and eject, or the finished job's release and eject): a poll that no
+   * longer lists it leaves its row alone, and a second Unmount, an Import, a retry, a session open or a re-evaluation are refused or skipped
+   * until it has answered.
+   */
   ejecting?: boolean;
 }
 
@@ -111,6 +117,15 @@ export const DEVICES_STOP_CAP_MS = 10_000;
  */
 export const EJECTED_KEEP_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * How long a source's `eject` may take before the manager gives up on it and reads it as a throw (the card is never marked safe, a late answer
+ * is ignored). Longer than the Windows helper's own bound for an eject: 2 s to lock the volume and 3 s to verify it is gone.
+ */
+export const EJECT_DEADLINE_MS = 15_000;
+
+/** What a second Unmount, an Import, a retry or a session open says while the card's eject is under way. */
+export const UNMOUNTING_MESSAGE = 'Unmount in progress';
+
 /** What Unmount, an import or a session open says of a card that was ejected: it is no longer there to use. */
 export const EJECTED_MESSAGE = 'This card was ejected';
 
@@ -131,6 +146,8 @@ type EjectOutcome = { kind: 'ejected' } | { kind: 'refused'; message: string } |
 interface PolledDevice {
   info: DeviceInfo;
   entry: SourceEntry;
+  /** The logical time (`DeviceManager.seq`) the listing was asked for: before an eject's answer, it cannot show the card back. */
+  listedAt: number;
 }
 
 /** A poll in progress. */
@@ -198,6 +215,8 @@ export class DeviceManager {
   private inflight: Tick | null = null;
   /** Set by `stop()` for good: nothing is polled, mounted or enqueued after it. */
   private stopped = false;
+  /** A logical clock: every listing is stamped when it is asked for and every eject when it answers, so their order is known without a wall clock. */
+  private seq = 0;
 
   constructor(deps: DeviceManagerDeps) {
     this.deps = deps;
@@ -325,6 +344,7 @@ export class DeviceManager {
     await this.removeGone(present);
     const admitted: Array<Promise<void>> = [];
     for (const [key, { info, entry }] of present) {
+      if (this.staleForEjected(key, info)) continue;
       const known = this.devices.get(key);
       const admission = known ? this.refresh(key, known, info, entry) : this.handleAdded(key, info, entry);
       if (admission !== undefined) admitted.push(admission);
@@ -358,8 +378,16 @@ export class DeviceManager {
    * keeps it. Nothing is closed or unmounted: the card was released before it was ejected.
    */
   private ejectedGone(device: Device, key: string, present: Map<string, PolledDevice>): boolean {
-    if (present.has(key) || [...present.values()].some((p) => p.info.id === device.info.id)) return true;
+    // Only a listing asked for after the eject answered can show the card back: an older one still saw the volume the eject was removing.
+    const after = (p: PolledDevice): boolean => device.ejectedSeq === undefined || p.listedAt > device.ejectedSeq;
+    const here = present.get(key);
+    if ((here !== undefined && after(here)) || [...present.values()].some((p) => after(p) && p.info.id === device.info.id)) return true;
     return device.ejectedAt === undefined || this.now() - device.ejectedAt >= EJECTED_KEEP_MS;
+  }
+
+  /** A listing that is left over for an ejected row after `removeGone` (it was begun before the eject answered): it adds and refreshes nothing. */
+  private staleForEjected(key: string, info: DeviceInfo): boolean {
+    return [...this.devices.values()].some((d) => d.state === 'ejected' && (keyOf(d.info) === key || d.info.id === info.id));
   }
 
   /**
@@ -426,6 +454,7 @@ export class DeviceManager {
    */
   private async pollSource(entry: SourceEntry, present: Map<string, PolledDevice>): Promise<void> {
     const { source } = entry;
+    const listedAt = ++this.seq;
     // Its last poll is still out: still failing, its cards kept, and no second call or error (R494).
     if (this.pendingPolls.has(source)) {
       this.keepCards(entry, present);
@@ -448,7 +477,7 @@ export class DeviceManager {
     for (const found of infos) {
       // The instance that was polled owns the card, whatever the source wrote.
       const info = found.sourceInstance === entry.instance ? found : { ...found, sourceInstance: entry.instance };
-      present.set(keyOf(info), { info, entry });
+      present.set(keyOf(info), { info, entry, listedAt });
     }
   }
 
@@ -456,7 +485,7 @@ export class DeviceManager {
   private keepCards(entry: SourceEntry, present: Map<string, PolledDevice>): void {
     for (const [key, d] of this.devices) {
       // An ejected card is not on the volume any more: a failed poll must not read as media at its key (a new plug).
-      if (d.entry.source === entry.source && d.state !== 'ejected') present.set(key, { info: d.info, entry });
+      if (d.entry.source === entry.source && d.state !== 'ejected') present.set(key, { info: d.info, entry, listedAt: this.seq });
     }
   }
 
@@ -687,6 +716,7 @@ export class DeviceManager {
   async openSession(id: string): Promise<SourceSession> {
     const device = this.require(id);
     if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
+    if (device.ejecting === true) throw new ConflictError(UNMOUNTING_MESSAGE);
     if (device.entry.flow === 'drop') this.drops.opened(device);
     if (device.session) return device.session;
     try {
@@ -700,30 +730,57 @@ export class DeviceManager {
 
   /**
    * Unmount: closes the card's session; for a source that can eject, then asks it to (design 6.2). Ejected: the row reads `ejected` and
-   * stays. Refused (or a throw): the card keeps its state and shows the source's message, and is never marked safe. A source that cannot
-   * eject this card, or has no `eject`, leaves it `done` and "Unmounted" as always. A session that will not close is no eject.
+   * stays. Refused (or a throw, or an eject that does not answer in time): the card keeps its state and shows the source's message, and is
+   * never marked safe. A source that cannot eject this card, or has no `eject`, leaves it `done` and "Unmounted" as always. A session that
+   * will not close is no eject. For a source that ejects the whole sequence is exclusive: the card is `ejecting` from the first line, so a
+   * second Unmount, an Import or a retry is refused until the first has answered, and the first alone decides the row.
    */
   async unmount(id: string): Promise<void> {
     const device = this.require(id);
     if (device.state === 'importing') throw new ConflictError('Import in progress');
     if (device.state === 'ejected') throw new ConflictError(EJECTED_MESSAGE);
-    const session = device.session;
-    device.session = undefined;
-    await session?.close();
-    const outcome = await this.ejectCard(device);
+    if (device.ejecting === true) throw new ConflictError(UNMOUNTING_MESSAGE);
+    const ejectable = typeof device.entry.source.eject === 'function';
+    // The add-time gate is still opening the card: an eject would race its session (a source that cannot eject is unmounted as ever).
+    if (ejectable && device.state === 'detected') throw new ConflictError('Card is still being detected');
+    if (ejectable) device.ejecting = true;
+    const before = device.state;
+    let outcome: EjectOutcome;
+    try {
+      const session = device.session;
+      device.session = undefined;
+      await session?.close();
+      outcome = await this.ejectCard(device);
+    } catch (e) {
+      device.ejecting = false;
+      throw e;
+    }
     if (outcome.kind === 'gone') return;
     if (outcome.kind === 'refused') {
-      device.message = outcome.message;
+      // Only a row nothing else has moved on in the meantime reads the refusal.
+      if (device.state === before) device.message = outcome.message;
     } else if (outcome.kind === 'unsupported') {
       device.state = 'done';
       device.message = 'Unmounted';
     }
     this.emitDevice(device);
+    // A re-evaluation skipped while the eject ran (an Ignore, an un-ignore, a settings reload) is made up for now.
+    if (ejectable && outcome.kind === 'refused') await this.regateAfterEject(device);
+  }
+
+  /** The gate's re-evaluation of a card whose eject was refused; a failure is only logged. */
+  private async regateAfterEject(device: Device): Promise<void> {
+    try {
+      await this.gate.reevaluateOne(keyOf(device.info), device);
+    } catch (e) {
+      this.log('error', `re-evaluating ${device.info.id} after its eject failed: ${messageOf(e)}`);
+    }
   }
 
   /**
-   * Asks the card's source to eject it, once its session is closed. A source without `eject` is `unsupported`; so is one that says so. A
-   * throw is `refused`. The state `ejected` is set here, in the turn the answer comes back in, so no poll can read the card absent in
+   * Asks the card's source to eject it, once its session is closed; the caller has set `ejecting`, and this clears it in the turn the
+   * answer comes back in. A source without `eject` is `unsupported`; so is one that says so. A throw, and an answer later than
+   * `EJECT_DEADLINE_MS`, are `refused`. The state `ejected` is set here, in that same turn, so no poll can read the card absent in
    * between; a card that left the dashboard while the eject ran is not brought back (`gone`).
    */
   private async ejectCard(device: Device): Promise<EjectOutcome> {
@@ -732,7 +789,7 @@ export class DeviceManager {
     device.ejecting = true;
     let result: EjectResult;
     try {
-      result = await source.eject(device.info.id);
+      result = await this.ejectWithin(source, device.info.id);
     } catch (e) {
       this.log('warn', `eject of ${device.info.id} failed: ${messageOf(e)}`);
       result = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
@@ -743,9 +800,21 @@ export class DeviceManager {
       device.state = 'ejected';
       device.message = undefined;
       device.ejectedAt = this.now();
+      device.ejectedSeq = ++this.seq;
       return { kind: 'ejected' };
     }
     return result.reason === 'unsupported' ? { kind: 'unsupported' } : { kind: 'refused', message: result.message };
+  }
+
+  /** `source.eject(id)`, or a rejection once `EJECT_DEADLINE_MS` has passed; an answer after that is dropped, a late rejection handled. */
+  private ejectWithin(source: Source, id: string): Promise<EjectResult> {
+    let cancel: (() => void) | undefined;
+    const asked = Promise.resolve().then(() => source.eject?.(id) ?? Promise.reject(new Error('the source cannot eject')));
+    void asked.catch(() => undefined);
+    const late = new Promise<never>((_, reject) => {
+      cancel = this.pollTimer(() => reject(new Error(`the source did not answer the eject within ${EJECT_DEADLINE_MS / 1000} s`)), EJECT_DEADLINE_MS, `the eject of ${id}`);
+    });
+    return Promise.race([asked, late]).finally(() => cancel?.());
   }
 
   setState(id: string, state: DeviceState, message?: string): void {
@@ -831,10 +900,18 @@ export class DeviceManager {
   private async releaseAfterJob(device: Device, unmountWhenDone: boolean, message: string | undefined): Promise<boolean> {
     const { camera } = device.entry.capabilities;
     const hadSession = device.session !== undefined;
+    // The eject sequence starts here, before the release awaits, so a user's Unmount meanwhile is refused instead of racing it.
+    const mayEject = typeof device.entry.source.eject === 'function' && unmountWhenDone && isFinished(device) && device.ejecting !== true;
+    if (mayEject) device.ejecting = true;
     const released = (camera || unmountWhenDone) && (await this.gate.release(device));
     const safe = camera || released;
-    // Read afresh: the state may have moved while the release awaited.
-    if (typeof device.entry.source.eject !== 'function' || !unmountWhenDone || !isFinished(device) || !(released || !hadSession)) return safe;
+    if (!mayEject) return safe;
+    // Read afresh: the state may have moved while the release awaited. A session that would not close is no eject.
+    const holdsNothing = released || !hadSession;
+    if (!isFinished(device) || !holdsNothing) {
+      device.ejecting = false;
+      return safe;
+    }
     const outcome = await this.ejectCard(device);
     if (outcome.kind === 'refused') device.message = message === undefined ? outcome.message : `${message}. ${outcome.message}`;
     return outcome.kind === 'ejected' || (outcome.kind === 'unsupported' && safe);

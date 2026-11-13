@@ -1115,6 +1115,10 @@ describe('Unmount and the commands of a card whose source can eject (Task 192)',
   /** What the stand-in volume does: the card is listed until it is ejected, the way Windows drops a volume's letter. */
   let listed: boolean;
   let ejectAnswer: EjectResult;
+  /** While set, the stand-in's eject waits for it, and `ejectAsked` says it was asked. */
+  let holdEject: Promise<void> | undefined;
+  let ejectAsked: () => void;
+  let asked: Promise<void>;
 
   const ID = 'E1E1-0001';
   const CAPS = { mounts: false, camera: false, cameraFolders: true, removable: true };
@@ -1124,6 +1128,10 @@ describe('Unmount and the commands of a card whose source can eject (Task 192)',
     await writeFiveCard(path.join(scratch, 'card'));
     listed = true;
     ejectAnswer = { ejected: true };
+    holdEject = undefined;
+    asked = new Promise<void>((resolve) => {
+      ejectAsked = resolve;
+    });
   });
   afterEach(async () => {
     await worker?.stop();
@@ -1138,6 +1146,8 @@ describe('Unmount and the commands of a card whose source can eject (Task 192)',
       poll: async () => (listed ? [{ id: ID, sourceKind: 'volumes', sourceInstance: 'volumes', devPath: 'volume:E', label: 'one' }] : []),
       open: async (dev) => new DirSession(dev.id, path.join(scratch, 'card'), async () => {}),
       eject: async () => {
+        ejectAsked();
+        await holdEject;
         const answer = ejectAnswer;
         if (answer.ejected) listed = false;
         return answer;
@@ -1165,6 +1175,29 @@ describe('Unmount and the commands of a card whose source can eject (Task 192)',
     ejectAnswer = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
     expect((await w.post(`/devices/${ID}/unmount`)).status).toBe(204);
     expect(deviceIn(await stateOf(w), ID)).toMatchObject({ state: 'waiting', message: EJECT_IN_USE_MESSAGE });
+  });
+
+  it('answers 409 to an Import and to a retry while the card is being ejected, leaves its state, and the refusal then decides the row', async () => {
+    const w = await withEjectingReader();
+    const started = await w.post(`/devices/${ID}/import`, { exporters: ['broken'] });
+    const { job_id: jobId } = await json<{ job_id: number }>(started);
+    await jobEnds(w, jobId, 'failed');
+    let release: () => void = () => undefined;
+    holdEject = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    ejectAnswer = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
+    const unmounting = w.post(`/devices/${ID}/unmount`);
+    await asked;
+    for (const refused of [await w.post(`/devices/${ID}/import`, {}), await w.post(`/jobs/${jobId}/retry`), await w.post(`/devices/${ID}/unmount`)]) {
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: 'Unmount in progress' });
+    }
+    expect(deviceIn(await stateOf(w), ID)?.state).toBe('error');
+    release();
+    expect((await unmounting).status).toBe(204);
+    expect(deviceIn(await stateOf(w), ID)).toMatchObject({ state: 'error', message: EJECT_IN_USE_MESSAGE });
+    expect(jobsOfVolume(w, ID)).toHaveLength(1);
   });
 
   it('answers 409 to a second Unmount, to an Import and to a retry of the card\'s failed job: an ejected card starts nothing', async () => {
