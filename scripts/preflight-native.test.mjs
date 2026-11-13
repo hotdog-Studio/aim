@@ -9,6 +9,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import net from 'node:net';
 import process from 'node:process';
 import { describe, it } from 'node:test';
+import { lockPidOf } from './start.mjs';
 import {
   KILL_LIMIT_MS,
   describeAll,
@@ -17,7 +18,6 @@ import {
   killShapes,
   killTarget,
   listProcesses,
-  lockPidOf,
   mustLeaveNothing,
   nativeEnv,
   parseProcStat,
@@ -92,7 +92,7 @@ describe('parseProcStat', () => {
     fields[0] = 'S';
     fields[1] = '77'; // ppid
     fields[19] = '123456'; // starttime (field 22)
-    assert.deepEqual(parseProcStat(`4242 (tmux: server (x)) ${fields.join(' ')}`), { pid: 4242, ppid: 77, started: '123456', name: 'tmux: server (x)' });
+    assert.deepEqual(parseProcStat(`4242 (tmux: server (x)) ${fields.join(' ')}`), { pid: 4242, ppid: 77, started: '123456', name: 'tmux: server (x)', state: 'S' });
   });
 
   it('answers undefined for text that is not a stat line', () => {
@@ -181,6 +181,15 @@ describe('descendants and survivors', () => {
     assert.equal(descendants([p(1, 2), p(2, 1)], 1).length, 2);
   });
 
+  it('does not count a zombie as a survivor: it is dead and only waits to be reaped', () => {
+    const before = [p(2, 1, 'worker', '10'), p(3, 2, 'web', '11')];
+    const now = [
+      { ...p(2, 1, 'worker', '10'), state: 'Z' },
+      { ...p(3, 2, 'web', '11'), state: 'S' },
+    ];
+    assert.deepEqual(survivors(before, now), [before[1]]);
+  });
+
   it('names a survivor by pid and start time, so a pid taken by a later process is not one', () => {
     const before = [p(2, 1, 'worker', '10'), p(3, 2, 'web', '11')];
     const now = [p(2, 1, 'worker', '10'), p(3, 8, 'other', '99')];
@@ -238,7 +247,7 @@ describe('the hard ends', () => {
 function makeWorld(platform, faults = {}) {
   const procs = new Map();
   const groups = new Map();
-  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, procs };
+  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, ended: [], procs };
   let counter = 100;
   let lockPid;
   let clock = 0;
@@ -257,9 +266,12 @@ function makeWorld(platform, faults = {}) {
     for (const pid of groups.get(group)) if (!keep.includes(pid)) end(pid);
   };
   const names = platform === 'win32' ? { supervisor: 'node.exe', helper: 'aim-helper.exe' } : { supervisor: 'node', helper: 'helper' };
+  // The script's own process (pid 1) is in every honest listing; the fault `listLacksOwn` drops it.
+  procs.set(1, { pid: 1, ppid: 0, started: '1', name: names.supervisor, alive: true, group: 0 });
 
   world.deps = {
     platform,
+    ownPid: 1,
     interrupted: faults.interrupted,
     log: (line) => world.log.push(line),
     now: () => clock,
@@ -272,7 +284,6 @@ function makeWorld(platform, faults = {}) {
       return Promise.resolve();
     },
     prepare: () => world.calls.push('prepare'),
-    cleanupFolders: () => world.calls.push('cleanupFolders'),
     showAimLog: () => world.calls.push('showAimLog'),
     start() {
       world.starts += 1;
@@ -305,7 +316,7 @@ function makeWorld(platform, faults = {}) {
       }
       return Promise.resolve({ code: 0, output: 'AIM stopped\n' });
     },
-    list: () => Promise.resolve([...procs.values()].filter((p) => p.alive)),
+    list: () => (faults.listThrows ? Promise.reject(new Error('powershell timed out')) : Promise.resolve([...procs.values()].filter((p) => p.alive && !(faults.listLacksOwn && p.pid === 1)))),
     readLockPid: () => Promise.resolve(lockPid),
     pidAlive: (pid) => procs.get(pid)?.alive === true,
     kill(pid) {
@@ -317,17 +328,22 @@ function makeWorld(platform, faults = {}) {
       const sup = world.last.group === group ? world.last : undefined;
       if (platform === 'win32' && !faults.hardEndLeavesWorker) endGroup(group);
       else if (platform === 'win32') endGroup(group, [groups.get(group)[1]]);
-      else if (pid !== supervisorPid) endGroup(group);
+      else if (pid !== supervisorPid || faults.linuxKillEndsAll) endGroup(group);
       if (sup && !procs.get(supervisorPid).alive) sup.result = { code: null, signal: 'SIGKILL' };
       return Promise.resolve();
     },
     endTree(pid) {
+      world.ended.push(pid);
       end(pid);
-      for (const p of procs.values()) if (p.ppid === pid) end(p.pid);
+      for (const p of procs.values()) if (p.ppid === pid && p.alive) world.deps.endTree(p.pid);
       return Promise.resolve();
     },
+    cleanupFolders() {
+      world.calls.push('cleanupFolders');
+      if (faults.foldersThrow) throw new Error('EBUSY: resource busy or locked');
+    },
   };
-  world.alive = () => [...procs.values()].filter((p) => p.alive);
+  world.alive = () => [...procs.values()].filter((p) => p.alive && p.pid !== 1);
   return world;
 }
 
@@ -353,7 +369,7 @@ describe('runNative', () => {
     const { world, code, text } = await run('linux');
     assert.equal(code, 0, text);
     assert.equal(world.starts, 4);
-    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) still run/);
+    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) survived/);
     assert.deepEqual(world.alive(), []);
   });
 
@@ -395,10 +411,67 @@ describe('runNative', () => {
     assert.deepEqual(world.alive(), []);
   });
 
-  it('fails when AIM is not healthy in time', async () => {
-    const { code, text } = await run('linux', { neverHealthy: true });
+  it('fails when AIM is not healthy in time, and ends the whole AIM although the stop command ends nothing', async () => {
+    // The stop command answers "not running" while the worker is up late: only the script itself can end what it started.
+    for (const platform of ['linux', 'win32']) {
+      const { world, code, text } = await run(platform, { neverHealthy: true, stopCode: 1 });
+      assert.equal(code, 1, platform);
+      assert.match(text, /not healthy within 90 s/, platform);
+      assert.deepEqual(world.alive(), [], platform);
+      assert.equal(world.calls.at(-1), 'cleanupFolders', platform);
+      assert.match(text, /preflight:native FAILED/, platform);
+    }
+  });
+
+  it('ends the supervisor it started even when the process listing fails, and reports the original failure', async () => {
+    const { world, code, text } = await run('win32', { neverHealthy: true, stopCode: 1, listThrows: true });
     assert.equal(code, 1);
-    assert.match(text, /not healthy within 90 s/);
+    assert.match(text, /not healthy within 90 s|powershell timed out/);
+    assert.deepEqual(world.alive(), []);
+    assert.equal(world.calls.at(-1), 'cleanupFolders');
+  });
+
+  it('ends what it started when a start ends hard before it was healthy, whatever the stop command said', async () => {
+    const { world, code } = await run('linux', { endsWhileStarting: true, stopCode: 1 });
+    assert.equal(code, 1);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('does not let a failing folder removal mask the original failure or skip the process clean-up', async () => {
+    const { world, code, text } = await run('win32', { smokeCode: 1, foldersThrow: true });
+    assert.equal(code, 1);
+    assert.match(text, /the smoke test exited 1/);
+    assert.match(text, /could not remove the temp folders: EBUSY/);
+    assert.deepEqual(world.alive(), []);
+    assert.doesNotMatch(text, /PASSED/);
+  });
+
+  it('fails a run that passed when the folders cannot be removed, since it left something behind', async () => {
+    const { code, text } = await run('linux', { foldersThrow: true });
+    assert.equal(code, 1);
+    assert.match(text, /could not remove the temp folders/);
+  });
+
+  it('does not trust a process listing that lacks this script', async () => {
+    const { world, code, text } = await run('win32', { listLacksOwn: true });
+    assert.equal(code, 1);
+    assert.match(text, /listing does not include this script/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('on linux says exactly what a killed supervisor left, and the summary line cannot be read as "nothing left"', async () => {
+    const { code, text } = await run('linux');
+    assert.equal(code, 0, text);
+    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) survived .* a known limit of a native Linux run/);
+    assert.match(text, /preflight:native PASSED in [\d.]+ min, with a known limit on linux: 2 process\(es\) survived a killed supervisor/);
+  });
+
+  it('on linux prints no finding, and a plain summary, when the killed supervisor left nothing', async () => {
+    const { code, text } = await run('linux', { linuxKillEndsAll: true });
+    assert.equal(code, 0, text);
+    assert.doesNotMatch(text, /FINDING|known limit/);
+    assert.match(text, /the supervisor ended hard: nothing left \(measured, not required on linux\)/);
+    assert.match(text, /preflight:native PASSED in [\d.]+ min$/);
   });
 
   it('fails when AIM ends while starting', async () => {

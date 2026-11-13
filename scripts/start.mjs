@@ -348,7 +348,7 @@ const STOP_WAIT_MS = 45_000;
 const STOP_POLL_MS = 200;
 
 /** The running worker's pid from the text of `aim.lock`; undefined when it is not a lock. */
-function lockPidOf(text) {
+export function lockPidOf(text) {
   try {
     const pid = JSON.parse(text)?.pid;
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;

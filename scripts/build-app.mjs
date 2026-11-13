@@ -22,6 +22,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rm
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
@@ -103,6 +104,11 @@ export function flattenStore(store, destModules) {
   }
 }
 
+/** A file of a developer's checkout that a build folder must never carry: an environment file (`.env`, `.env.local`, ...) or a log. */
+export function isDeveloperFile(name) {
+  return name === '.env' || name.startsWith('.env.') || name.endsWith('.log');
+}
+
 /**
  * Next's standalone output into `webOut`, without a link and runnable from there. Its node_modules is a pnpm virtual store joined by
  * absolute junctions; copied as folders, each package would lose the dependencies that sat beside it in the store. So the store is
@@ -119,6 +125,7 @@ export function copyWebServer(standalone, webOut) {
     dereference: true,
     filter: (src) => {
       if (src === store || src.startsWith(store + path.sep)) return false;
+      if (isDeveloperFile(path.basename(src))) return false;
       const parent = path.dirname(src);
       const inAppModules = path.basename(parent) === 'node_modules' && path.dirname(path.dirname(parent)) === appsDir;
       if (inAppModules && lstatSync(src).isSymbolicLink()) {
@@ -171,6 +178,83 @@ export function realRun(argv, { cwd, env }, platform = process.platform) {
 }
 
 /**
+ * Refuses an output folder that `rmSync` must not clear: a drive or filesystem root, the repository or a folder that holds it, a file, a
+ * folder that has files and does not carry the marker of an earlier build of this script (a `VERSION` file and a `start.mjs`). A missing
+ * folder and an empty one are fine.
+ */
+export function assertSafeOut(root, out, { stat = lstatSync, readdir = (d) => readdirSync(d) } = {}) {
+  const target = path.resolve(out);
+  if (target === path.parse(target).root) throw new Error(`${target} is the root of a drive; the build folder must be a folder of its own`);
+  const toRepo = path.relative(target, path.resolve(root));
+  if (toRepo === '' || !(toRepo.startsWith('..') || path.isAbsolute(toRepo))) {
+    throw new Error(`${target} is the repository or holds it; the build folder must be a folder of its own`);
+  }
+  let stats;
+  try {
+    stats = stat(target);
+  } catch (e) {
+    if (e.code === 'ENOENT') return;
+    throw e;
+  }
+  if (!stats.isDirectory()) throw new Error(`${target} exists and is not a folder`);
+  const names = readdir(target);
+  if (names.length > 0 && !(names.includes('VERSION') && names.includes('start.mjs'))) {
+    throw new Error(`${target} is not empty and is not an earlier build folder (no VERSION and start.mjs): it is not cleared`);
+  }
+}
+
+/** The `name@version` keys of the `packages:` section of a pnpm-lock.yaml, as a Set. */
+export function lockedPackages(lockText) {
+  return new Set(Object.keys(parseYaml(lockText)?.packages ?? {}));
+}
+
+/**
+ * The deploy must install the lockfile's set (the build folder runs what the tests ran): every package under `workerDir/node_modules`, at
+ * any depth, must be at a version the root lockfile lists for it. The workspace package `@aim/core` is the one exception. Fails naming the
+ * first few that are not.
+ */
+export function checkLockedVersions(workerDir, lockText) {
+  const locked = lockedPackages(lockText);
+  const unlocked = [];
+  const visit = (dir) => {
+    let info;
+    try {
+      info = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    } catch {
+      return; // not a package folder (a scope, or a folder of files)
+    }
+    if (typeof info.name === 'string' && typeof info.version === 'string' && info.name !== '@aim/core' && !locked.has(`${info.name}@${info.version}`)) {
+      unlocked.push(`${info.name}@${info.version}`);
+    }
+    walk(path.join(dir, 'node_modules'));
+  };
+  const walk = (modules) => {
+    if (!existsSync(modules)) return;
+    for (const name of readdirSync(modules)) {
+      if (name.startsWith('.')) continue;
+      if (name.startsWith('@')) for (const sub of readdirSync(path.join(modules, name))) visit(path.join(modules, name, sub));
+      else visit(path.join(modules, name));
+    }
+  };
+  walk(path.join(workerDir, 'node_modules'));
+  if (unlocked.length > 0) {
+    throw new Error(`the deployed worker holds ${unlocked.length} package version(s) the root pnpm-lock.yaml does not list, for example ${unlocked.slice(0, 5).join(', ')}`);
+  }
+}
+
+/** The web output assembled into `webOut`: the standalone server, its static files and its public folder. */
+function assembleWeb(root, webOut, log) {
+  const web = path.join(root, 'apps', 'web');
+  const standalone = path.join(web, '.next', 'standalone');
+  if (!existsSync(path.join(standalone, 'apps', 'web', 'server.js'))) throw new Error(`the web build left no ${path.join(standalone, 'apps', 'web', 'server.js')}`);
+  log('build-app: copying the web server');
+  copyWebServer(standalone, webOut);
+  cpSync(path.join(web, '.next', 'static'), path.join(webOut, 'apps', 'web', '.next', 'static'), { recursive: true, dereference: true });
+  cpSync(path.join(web, 'public'), path.join(webOut, 'apps', 'web', 'public'), { recursive: true, dereference: true });
+  removeBinFolders(webOut);
+}
+
+/**
  * Builds the folder `out` from the repo at `root`. `platform` decides about the helper (win32 compiles it into `helper/`); `run(argv,
  * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. Returns `{ out, version }`.
  */
@@ -180,9 +264,16 @@ export async function buildApp({
   platform = process.platform,
   run = realRun,
   buildHelper = buildWinHelper,
+  readLock = (file) => readFileSync(file, 'utf8'),
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
+  assertSafeOut(root, out);
+  // `next build` rewrites apps/web/.next, which a `next dev` of the same checkout is using (it holds .next/lock while it runs).
+  if (existsSync(path.join(root, 'apps', 'web', '.next', 'lock'))) {
+    throw new Error('apps/web/.next/lock exists: a next dev (or another build) is using this checkout\'s apps/web/.next, and the web build would overwrite its files. Stop it first (or delete the file if nothing runs)');
+  }
+  log('build-app: note: the web build rewrites apps/web/.next; do not run it beside a `next dev` of this same checkout (another checkout is fine)');
   const workerOut = path.join(out, 'worker');
   const deployTarget = path.relative(root, workerOut);
   if (platform === 'win32' && /[\s&|<>^"%!]/.test(deployTarget)) {
@@ -195,25 +286,19 @@ export async function buildApp({
     log(`build-app: ${step.argv.slice(1).join(' ')}`);
     await runStep(run, step, root);
   }
-  rmSync(out, { recursive: true, force: true });
+  rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
   mkdirSync(out, { recursive: true });
+  // The marker of a build folder goes in first, so a build that fails half way leaves a folder the next build may clear.
+  writeFileSync(path.join(out, 'VERSION'), `${version}\n`);
+  cpSync(path.join(root, 'scripts', 'start.mjs'), path.join(out, 'start.mjs'));
   log(`build-app: ${deploy.argv.slice(1).join(' ')}`);
   await runStep(run, deploy, root);
   pruneSqliteBuild(workerOut);
   removeBinFolders(workerOut);
+  checkLockedVersions(workerOut, readLock(path.join(root, 'pnpm-lock.yaml')));
 
-  const standalone = path.join(root, 'apps', 'web', '.next', 'standalone');
-  const webOut = path.join(out, 'web');
-  if (!existsSync(path.join(standalone, 'apps', 'web', 'server.js'))) throw new Error(`the web build left no ${path.join(standalone, 'apps', 'web', 'server.js')}`);
-  log('build-app: copying the web server');
-  copyWebServer(standalone, webOut);
-  cpSync(path.join(root, 'apps', 'web', '.next', 'static'), path.join(webOut, 'apps', 'web', '.next', 'static'), { recursive: true, dereference: true });
-  cpSync(path.join(root, 'apps', 'web', 'public'), path.join(webOut, 'apps', 'web', 'public'), { recursive: true, dereference: true });
-
-  removeBinFolders(webOut);
-  cpSync(path.join(root, 'scripts', 'start.mjs'), path.join(out, 'start.mjs'));
+  assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
-  writeFileSync(path.join(out, 'VERSION'), `${version}\n`);
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);

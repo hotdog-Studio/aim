@@ -29,7 +29,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { buildApp } from './build-app.mjs';
 import { runner } from './run.mjs';
-import { endTree } from './start.mjs';
+import { endTree, lockPidOf } from './start.mjs';
 
 const { fetch, AbortSignal } = globalThis;
 const ROOT = path.join(import.meta.dirname, '..');
@@ -111,7 +111,7 @@ export function parseProcStat(text) {
   const ppid = Number(fields[1]);
   if (!Number.isInteger(pid) || !Number.isInteger(ppid)) return undefined;
   // starttime is field 22 of the line, which is fields[19] once pid and name are cut off.
-  return { pid, ppid, started: fields[19] ?? '', name: text.slice(open + 1, close) };
+  return { pid, ppid, started: fields[19] ?? '', name: text.slice(open + 1, close), state: fields[0] };
 }
 
 /** The PowerShell command that prints the Windows listing. */
@@ -119,7 +119,7 @@ const WINDOWS_LISTING = "Get-CimInstance Win32_Process | ForEach-Object { '{0},{
 
 /** `<SystemRoot>\System32\<tail>` for a Windows system program; `C:\Windows` when the variable is missing. */
 export function systemTool(env, ...tail) {
-  return path.win32.join(env.SystemRoot ? env.SystemRoot : 'C:\\Windows', 'System32', ...tail);
+  return path.win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', ...tail);
 }
 
 /**
@@ -143,9 +143,10 @@ export function descendants(list, rootPid) {
   if (root === undefined) return [];
   const out = [root];
   const seen = new Set([rootPid]);
-  for (let next = 0; next < out.length; next += 1) {
+  // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
+  for (const current of out) {
     for (const p of list) {
-      if (p.ppid === out[next].pid && !seen.has(p.pid)) {
+      if (p.ppid === current.pid && !seen.has(p.pid)) {
         seen.add(p.pid);
         out.push(p);
       }
@@ -154,20 +155,11 @@ export function descendants(list, rootPid) {
   return out;
 }
 
-/** The processes of `before` that `now` still lists with the same pid and creation time. */
+/** The processes of `before` that `now` still lists with the same pid and creation time; a zombie (state Z: ended, waiting to be reaped) is not one. */
 export function survivors(before, now) {
-  return before.filter((b) => now.some((p) => p.pid === b.pid && p.started === b.started));
+  return before.filter((b) => now.some((p) => p.pid === b.pid && p.started === b.started && p.state !== 'Z'));
 }
 
-/** The pid in the text of `aim.lock`, or undefined when it is not a lock. */
-export function lockPidOf(text) {
-  try {
-    const pid = JSON.parse(text)?.pid;
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 /** The hard ends to try, in order: the shapes of the header. */
 export function killShapes(platform) {
@@ -207,6 +199,8 @@ export async function runNative(deps) {
   /** The supervisors started and not yet seen to end. */
   const open = new Set();
   let previousLock;
+  /** What a hard end showed that is a known limit and not a failure; the summary line repeats it. */
+  const findings = [];
 
   const check = (condition, message) => {
     if (!condition) throw new Error(message);
@@ -221,15 +215,26 @@ export async function runNative(deps) {
       await d.sleep(POLL_MS); // NOSONAR S9382: a poll
     }
   }
+  /**
+   * The process listing, trusted only when it holds this script's own process: a listing that failed in a way that still printed
+   * something (an empty or cut-off one) would otherwise read as "everyone is gone".
+   */
+  async function listed() {
+    const list = await d.list();
+    if (d.ownPid !== undefined && !list.some((p) => p.pid === d.ownPid)) {
+      throw new Error(`the process listing does not include this script (pid ${d.ownPid}): its answer cannot be trusted`);
+    }
+    return list;
+  }
   async function snapshot(proc) {
-    const tree = descendants(await d.list(), proc.pid);
+    const tree = descendants(await listed(), proc.pid);
     for (const p of tree) known.set(p.pid, p);
     return tree;
   }
   async function goneWithin(tree, limitMs) {
     let left = tree;
     await poll(async () => {
-      left = survivors(tree, await d.list());
+      left = survivors(tree, await listed());
       return left.length === 0;
     }, limitMs);
     return left;
@@ -244,8 +249,17 @@ export async function runNative(deps) {
     d.log(`preflight:native: start (${label})`);
     const proc = d.start();
     open.add(proc);
-    const healthy = await poll(() => (proc.result === undefined ? d.healthy() : Promise.resolve(true)), HEALTH_LIMIT_MS);
+    // The tree is recorded however the wait ends (healthy, late, interrupted, ended): the script ends what it started in its `finally`,
+    // and a stop command that answers "not running" to a worker that is up late ends nothing.
+    let healthy;
+    let listFailure;
+    try {
+      healthy = await poll(() => (proc.result === undefined ? d.healthy() : Promise.resolve(true)), HEALTH_LIMIT_MS);
+    } finally {
+      listFailure = await snapshot(proc).then(() => undefined, (e) => e);
+    }
     check(healthy && proc.result === undefined, proc.result === undefined ? `AIM was not healthy within ${HEALTH_LIMIT_MS / 1000} s` : `AIM ended while starting (${JSON.stringify(proc.result)})`);
+    if (listFailure !== undefined) throw listFailure;
     // The web answers its health route as soon as the database is migrated, which a second start finds done: the worker may not hold the lock yet.
     let lock;
     await poll(async () => {
@@ -290,8 +304,15 @@ export async function runNative(deps) {
     if (mustLeaveNothing(d.platform, shape)) {
       check(left.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(left)} still run(s) after ${took} s`);
       d.log(`preflight:native: the ${shape} ended hard: nothing left after ${took} s`);
+    } else if (left.length === 0) {
+      d.log(`preflight:native: the ${shape} ended hard: nothing left (measured, not required on ${d.platform})`);
     } else {
-      d.log(`preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${left.length} process(es) still run after ${took} s (${describeAll(left)}); nothing ends them off Windows but the container's init`);
+      const found = `${left.length} process(es) survived a killed ${shape}`;
+      findings.push(found);
+      d.log(
+        `preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${found} (${describeAll(left)}) after ${took} s; a known limit of a native Linux run ` +
+          `(nothing outside a container ends the worker and the web of a killed supervisor; the image's init does), measured and not required; this script ends them`,
+      );
       for (const p of left) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
     }
     await endedWithin(proc, KILL_LIMIT_MS);
@@ -319,23 +340,60 @@ export async function runNative(deps) {
     d.log(`preflight:native: FAILED: ${failure}`);
     d.showAimLog();
   } finally {
-    // Whatever happened: the stop command for a supervisor still up, then every process ever seen below one, then the folders.
+    failure = await tidyUp(failure);
+  }
+
+  /**
+   * The end of every run: whatever happened, and whatever the stop command said, the stop command for a supervisor still up (its answer is
+   * dropped: it says "not running" to a worker that is late), then the end of every supervisor this script started that is still running,
+   * then every process ever seen below one, then the folders. No step may skip the next or hide the failure that brought the run here:
+   * resolves with that failure, or with the first problem of the clean-up itself.
+   */
+  async function tidyUp(failure) {
+    let result = failure;
     for (const proc of open) {
       if (proc.result === undefined) await d.stop().catch(() => undefined); // NOSONAR S9382: at most one running AIM
     }
+    for (const proc of open) {
+      if (proc.result === undefined) await endQuietly(proc.pid); // NOSONAR S9382: at most one running AIM
+    }
     const leftovers = await cleanup();
-    if (leftovers > 0) failure ??= `${leftovers} process(es) of AIM were still running at the end of the run and were ended`;
-    d.cleanupFolders();
+    if (leftovers > 0) result ??= `${leftovers} process(es) of AIM were still running at the end of the run and were ended`;
+    try {
+      d.cleanupFolders();
+    } catch (e) {
+      const why = `could not remove the temp folders: ${e instanceof Error ? e.message : String(e)}`;
+      d.log(`preflight:native: ${why}`);
+      result ??= why;
+    }
+    return result;
   }
 
+  /** Ends one process tree; a failure is one log line (the clean-up goes on). */
+  async function endQuietly(pid) {
+    try {
+      await d.endTree(pid);
+    } catch (e) {
+      d.log(`preflight:native: could not end pid ${pid}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** Ends everything ever seen below a supervisor that is still there; with no usable listing, only the supervisors are ended (done above). */
   async function cleanup() {
-    const alive = survivors([...known.values()], await d.list().catch(() => []));
-    for (const p of alive) await d.endTree(p.pid); // NOSONAR S9382: each end is a taskkill or a signal; the order does not matter, the count does
+    let alive;
+    try {
+      alive = survivors([...known.values()], await listed());
+    } catch (e) {
+      d.log(`preflight:native: could not list the processes (${e instanceof Error ? e.message : String(e)}); only the supervisors this script started were ended`);
+      return 0;
+    }
+    for (const p of alive) await endQuietly(p.pid); // NOSONAR S9382: each end is a taskkill or a signal; the order does not matter, the count does
     return alive.length;
   }
 
   const minutes = ((d.now() - startedAt) / 60_000).toFixed(1);
-  d.log(failure === undefined ? `preflight:native PASSED in ${minutes} min` : `preflight:native FAILED in ${minutes} min`);
+  if (failure !== undefined) d.log(`preflight:native FAILED in ${minutes} min`);
+  else d.log(findings.length === 0 ? `preflight:native PASSED in ${minutes} min` : `preflight:native PASSED in ${minutes} min, with a known limit on ${d.platform}: ${findings.join('; ')}`);
   return failure === undefined ? 0 : 1;
 }
 
@@ -397,6 +455,7 @@ export async function main() {
   const deps = {
     platform,
     interrupted: () => interrupted,
+    ownPid: process.pid,
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),

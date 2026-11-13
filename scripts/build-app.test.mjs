@@ -9,7 +9,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { buildApp, buildCommands, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertSafeOut, buildApp, buildCommands, checkLockedVersions, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 
 let dir;
 let root;
@@ -20,6 +20,9 @@ function put(file, text = 'x') {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, text);
 }
+
+/** Files that belong to a developer's checkout, not to a build folder. */
+const SECRET_FILES = ['.env', '.env.local', '.env.production', 'next-debug.log'];
 
 /** Writes a package folder with its package.json and an index.js that exports its name and version. */
 function putPackage(folder, name, version) {
@@ -39,6 +42,8 @@ function link(target, at) {
  */
 function makeStandalone(standalone) {
   put(path.join(standalone, 'apps', 'web', 'server.js'), '// server');
+  // What a developer's checkout may leave in the standalone output; none of it may reach the build folder.
+  for (const name of SECRET_FILES) put(path.join(standalone, 'apps', 'web', name), 'SECRET=1');
   const store = path.join(standalone, 'node_modules', '.pnpm');
   const modulesOf = (id) => path.join(store, id, 'node_modules');
   putPackage(path.join(modulesOf('next@1'), 'next'), 'next', '1.0.0');
@@ -53,6 +58,7 @@ function makeStandalone(standalone) {
 /** A stand-in repo: what the web build and the start script leave for build-app to collect. */
 function makeRepo() {
   put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
+  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages: {}\n");
   put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
   makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
   put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
@@ -174,6 +180,7 @@ describe('buildApp', () => {
     await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     const web = path.join(out, 'web');
     assert.deepEqual(findLinks(out), []);
+    for (const name of SECRET_FILES) assert.equal(existsSync(path.join(web, 'apps', 'web', name)), false, name);
     assert.equal(existsSync(path.join(web, 'node_modules', '.pnpm')), false);
     assert.equal(existsSync(path.join(web, 'apps', 'web', 'node_modules', 'next')), false, 'the app folder keeps no second copy of next');
     // The server finds next, and next finds its dependency, the way Node resolves them from the folders they now sit in.
@@ -207,7 +214,7 @@ describe('buildApp', () => {
   });
 
   it('removes what an earlier build left in the folder', async () => {
-    put(path.join(out, 'stale.txt'));
+    for (const name of ['VERSION', 'start.mjs', 'stale.txt']) put(path.join(out, name));
     await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     assert.equal(existsSync(path.join(out, 'stale.txt')), false);
   });
@@ -229,7 +236,7 @@ describe('buildApp', () => {
   });
 
   it('stops at the first command that fails, naming it, and does not touch the folder', async () => {
-    put(path.join(out, 'old.txt'));
+    for (const name of ['VERSION', 'start.mjs', 'old.txt']) put(path.join(out, name));
     const run = (argv) => Promise.resolve(argv.includes('@aim/worker') && !argv.includes('deploy') ? 2 : 0);
     await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /corepack pnpm --filter @aim\/worker build exited with 2/);
     assert.ok(existsSync(path.join(out, 'old.txt')));
@@ -240,6 +247,13 @@ describe('buildApp', () => {
     await assert.rejects(buildApp({ root, out: spaced, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined }), /no space or shell character/);
     await buildApp({ root, out: spaced, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
     assert.ok(existsSync(path.join(spaced, 'VERSION')));
+  });
+
+  it('refuses to build beside a running next dev of the same checkout, which holds .next/lock', async () => {
+    put(path.join(root, 'apps', 'web', '.next', 'lock'));
+    const calls = [];
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined }), /next dev/);
+    assert.deepEqual(calls, []);
   });
 
   it('fails when the web build left no server', async () => {
@@ -267,6 +281,79 @@ describe('flattenStore', () => {
     assert.equal(readFileSync(path.join(dir, 'flat', 'a', 'index.js'), 'utf8'), "module.exports = 'a@1.0.0';");
     assert.equal(readFileSync(path.join(dir, 'flat', '@s', 'b', 'index.js'), 'utf8'), "module.exports = '@s/b@1.0.0';");
     assert.deepEqual(findLinks(path.join(dir, 'flat')), []);
+  });
+});
+
+describe('assertSafeOut', () => {
+  it('accepts a missing folder, an empty one and one an earlier build of this script left', () => {
+    assert.doesNotThrow(() => assertSafeOut(root, path.join(dir, 'nowhere')));
+    mkdirSync(path.join(dir, 'empty'));
+    assert.doesNotThrow(() => assertSafeOut(root, path.join(dir, 'empty')));
+    put(path.join(dir, 'earlier', 'VERSION'), '1.0.0\n');
+    put(path.join(dir, 'earlier', 'start.mjs'), '// supervisor');
+    put(path.join(dir, 'earlier', 'worker', 'dist', 'main.mjs'));
+    assert.doesNotThrow(() => assertSafeOut(root, path.join(dir, 'earlier')));
+  });
+
+  it('refuses the repository root and a folder that holds it', () => {
+    assert.throws(() => assertSafeOut(root, root), /repository/);
+    assert.throws(() => assertSafeOut(root, path.join(root, 'dist', '..')), /repository/);
+    assert.throws(() => assertSafeOut(root, dir), /repository/);
+  });
+
+  it('refuses a drive or filesystem root', () => {
+    assert.throws(() => assertSafeOut(root, path.parse(root).root), /root of a drive/);
+  });
+
+  it('refuses a folder that has files and is not an earlier build, and a file', () => {
+    put(path.join(dir, 'mine', 'notes.txt'));
+    assert.throws(() => assertSafeOut(root, path.join(dir, 'mine')), /not empty/);
+    put(path.join(dir, 'half', 'VERSION'), '1\n');
+    assert.throws(() => assertSafeOut(root, path.join(dir, 'half')), /not empty/);
+    put(path.join(dir, 'a-file'));
+    assert.throws(() => assertSafeOut(root, path.join(dir, 'a-file')), /not a folder/);
+  });
+
+  it('is checked before anything is built', async () => {
+    put(path.join(dir, 'mine', 'notes.txt'));
+    const calls = [];
+    await assert.rejects(buildApp({ root, out: path.join(dir, 'mine'), platform: 'linux', run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined }), /not empty/);
+    assert.deepEqual(calls, []);
+    assert.ok(existsSync(path.join(dir, 'mine', 'notes.txt')));
+  });
+});
+
+describe('checkLockedVersions', () => {
+  const lock = ["lockfileVersion: '9.0'", 'packages:', "  'a@1.0.0': {}", "  '@s/b@2.0.0': {}", '  c@3.0.0: {}', ''].join('\n');
+
+  it('accepts packages the lockfile lists, scoped and nested ones included, and skips the workspace package', () => {
+    const worker = path.join(dir, 'worker');
+    putPackage(path.join(worker, 'node_modules', 'a'), 'a', '1.0.0');
+    putPackage(path.join(worker, 'node_modules', '@s', 'b'), '@s/b', '2.0.0');
+    putPackage(path.join(worker, 'node_modules', 'a', 'node_modules', 'c'), 'c', '3.0.0');
+    putPackage(path.join(worker, 'node_modules', '@aim', 'core'), '@aim/core', '1.18.0');
+    assert.doesNotThrow(() => checkLockedVersions(worker, lock));
+  });
+
+  it('fails naming a package at a version the lockfile does not list', () => {
+    const worker = path.join(dir, 'worker');
+    putPackage(path.join(worker, 'node_modules', 'a'), 'a', '1.0.1');
+    assert.throws(() => checkLockedVersions(worker, lock), /a@1\.0\.1/);
+  });
+
+  it('fails for a nested package at an unlocked version', () => {
+    const worker = path.join(dir, 'worker');
+    putPackage(path.join(worker, 'node_modules', 'a'), 'a', '1.0.0');
+    putPackage(path.join(worker, 'node_modules', 'a', 'node_modules', 'c'), 'c', '3.1.0');
+    assert.throws(() => checkLockedVersions(worker, lock), /c@3\.1\.0/);
+  });
+
+  it('is part of the build, read from the root lockfile through an injected reader', async () => {
+    const run = fakeRun([], { afterDeploy: (target) => putPackage(path.join(target, 'node_modules', 'zzz'), 'zzz', '2.0.0') });
+    const base = { root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined };
+    await assert.rejects(buildApp({ ...base, readLock: () => "lockfileVersion: '9.0'\npackages:\n  'zzz@1.0.0': {}\n" }), /zzz@2\.0\.0/);
+    await buildApp({ ...base, readLock: () => "lockfileVersion: '9.0'\npackages:\n  'zzz@2.0.0': {}\n" });
+    assert.ok(existsSync(path.join(out, 'VERSION')));
   });
 });
 
