@@ -146,16 +146,39 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
 }
 
 /**
- * The global options that make restic start the rclone AIM resolved (the tools folder first, then PATH) for an `rclone:` repository:
- * `-o rclone.program=<path>`, ahead of the subcommand. Nothing for any other repository, and nothing when rclone is nowhere (restic then
- * reports its own failure). A `.cmd` shim is refused here: restic's own lookup would run it through a shell (design 5.4).
+ * `file` as restic reads the value of `rclone.program`. restic splits that value like a shell (`SplitShellStrings`): outside quotes a
+ * backslash and any white space separate the words, a quote mark that does not follow a backslash opens or closes a quoted run (and is
+ * itself a separator), and inside a run every character, a backslash and a space included, is kept as it is. So a path with a space
+ * or a Windows path with backslashes breaks when bare, and is whole inside double quotes. A path holding a double quote goes in single
+ * quotes; one holding both kinds cannot be written, and neither can one ending in a backslash (it would escape the closing quote):
+ * those come back undefined.
+ */
+export function quoteForRestic(file: string): string | undefined {
+  if (file === '' || file.endsWith('\\')) return undefined;
+  const double = file.includes('"');
+  if (double && file.includes("'")) return undefined;
+  const mark = double ? "'" : '"';
+  return `${mark}${file}${mark}`;
+}
+
+/**
+ * The global options that make restic start the rclone AIM found in the tools folder for an `rclone:` repository:
+ * `-o rclone.program=<quoted path>`, ahead of the subcommand. An rclone on PATH is left to restic, which finds it itself exactly as it
+ * always did, so nothing is added for it; nothing for any other repository, and nothing when rclone is nowhere (restic then reports its
+ * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell (design 5.4).
  */
 async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   if (!config.repository.startsWith('rclone:')) return [];
   const found = await resolveTool('rclone');
   if (found === undefined) return [];
   if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');
-  return ['-o', `rclone.program=${found.path}`];
+  if (found.via !== 'tools') return [];
+  const quoted = quoteForRestic(found.path);
+  if (quoted === undefined) {
+    const why = 'its path holds both kinds of quote mark or ends in a backslash';
+    throw new SysError('rclone', [], null, '', `The rclone at ${found.path} cannot be given to restic: ${why}. Move it to a folder without them.`, 'failed');
+  }
+  return ['-o', `rclone.program=${quoted}`];
 }
 
 /** A password shorter than this is not replaced in a shown text: a 1-3 character one would mangle unrelated words. URL credentials are always masked. */

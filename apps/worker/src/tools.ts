@@ -45,11 +45,12 @@ export function shimRefusal(tool: Pick<ResolvedTool, 'name' | 'path'>): string {
   return `${tool.name} was found at ${tool.path}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
 }
 
-const SHIM = /\.(?:cmd|bat)$/i;
+/** `.cmd` or `.bat`, then any trailing dots and spaces: Windows strips those when it opens a file, so `x.cmd.` is `x.cmd`. */
+const SHIM = /\.(?:cmd|bat)[. ]*$/i;
 const PROGRAM_EXTENSIONS = ['.exe', '.com', '.cmd', '.bat'];
 const DEFAULT_PATHEXT = '.EXE;.CMD;.BAT;.COM';
 
-/** Whether `file` names a `.cmd` or `.bat` shim. */
+/** Whether `file` names a `.cmd` or `.bat` shim (a trailing dot or space does not hide it). */
 export const isShimName = (file: string): boolean => SHIM.test(file);
 
 /** The value of the variable `name`; on Windows the name matches in any case, as the system reads it. */

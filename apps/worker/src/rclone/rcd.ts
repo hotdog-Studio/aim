@@ -449,12 +449,17 @@ export class Rcd {
   }
 
   private async spawnChild(): Promise<void> {
-    // A name that is nowhere is started as it is, and the system's own error says so; a .cmd shim is never started (design 5.4).
+    // A stop() during the lookup finds no child to end, so the start must give itself up afterwards (as one during the address lookup does).
+    const stops = this.stops;
     const found = await this.resolveFn(RCLONE);
-    if (found !== undefined && !found.runnable) throw new SysError(RCLONE, this.args, null, '', shimRefusal(found), 'failed');
+    if (this.stops !== stops) throw new Error('rclone rcd was stopped before it started');
+    // A .cmd shim is never started (design 5.4), and a name that is nowhere is not handed to the system by its bare name (on Windows
+    // that would search the working directory): it fails as a spawn of a missing program did.
+    if (found === undefined) throw new SysError(RCLONE, this.args, null, '', `rclone rcd could not start: spawn ${RCLONE} ENOENT`);
+    if (!found.runnable) throw new SysError(RCLONE, this.args, null, '', shimRefusal(found), 'failed');
     this.spawned += 1;
     const proc = new RcdChild(
-      this.spawnFn(found?.path ?? RCLONE, this.args, {
+      this.spawnFn(found.path, this.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: rcdEnv(this.env ?? process.env),

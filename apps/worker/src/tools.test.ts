@@ -385,6 +385,11 @@ describe('shims', () => {
     expect(['a.cmd', 'A.BAT', 'dir\\x.Cmd'].map(isShimName)).toEqual([true, true, true]);
     expect(['a.exe', 'cmd', 'a.cmd.exe', 'a.bat.txt'].map(isShimName)).toEqual([false, false, false, false]);
   });
+
+  it('isShimName: Windows drops trailing dots and spaces when it opens a file, so x.cmd. and x.bat  are shims too', () => {
+    expect(['x.cmd.', 'x.bat ', 'x.cmd. .', 'C:\\npm\\immich.CMD..'].map(isShimName)).toEqual([true, true, true, true]);
+    expect(['x.exe.', 'x.exe ', 'x. cmd', 'x.cmdx'].map(isShimName)).toEqual([false, false, false, false]);
+  });
 });
 
 describe('locateCommand', () => {

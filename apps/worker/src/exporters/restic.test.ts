@@ -20,6 +20,7 @@ import {
   USERINFO_REFUSED,
   backupArgs,
   locationProblem,
+  quoteForRestic,
   resticEnv,
   resticExporter,
   scrub,
@@ -528,13 +529,97 @@ describe('restic backup', () => {
   });
 });
 
-describe('the rclone that restic starts is the resolved one (Task 186, design 5.5)', () => {
-  const RCLONE_PROGRAM = ['-o', 'rclone.program=/opt/aim/tools/rclone'];
+/**
+ * restic's `SplitShellStrings` (internal/backend/shell_split.go), ported line for line: the splitter every `rclone.program` value goes
+ * through. A quote mark that does not follow a backslash opens or closes a quoted run and is itself a separator; outside quotes a
+ * backslash and any Unicode white space separate; inside quotes nothing does. Throws where restic would.
+ */
+function resticSplit(data: string): string[] {
+  let quote = '';
+  let lastChar = '';
+  const isSplitChar = (c: string): boolean => {
+    if (lastChar !== '\\') {
+      if (quote !== '' && c === quote) {
+        quote = '';
+        return true;
+      }
+      if (quote === '' && (c === '"' || c === "'")) {
+        quote = c;
+        return true;
+      }
+    }
+    lastChar = c;
+    if (quote !== '') return false;
+    return c === '\\' || /\s/u.test(c);
+  };
+  const fields: string[] = [];
+  let start = -1;
+  let at = 0;
+  for (const c of data) {
+    if (isSplitChar(c)) {
+      if (start >= 0) {
+        fields.push(data.slice(start, at));
+        start = -1;
+      }
+    } else if (start === -1) {
+      start = at;
+    }
+    at += c.length;
+  }
+  if (start >= 0) fields.push(data.slice(start));
+  if (quote !== '') throw new Error('quoted string not terminated');
+  if (fields.length === 0) throw new Error('command string is empty');
+  return fields;
+}
+
+describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () => {
+  const samples = [
+    '/usr/local/bin/rclone',
+    '/opt/my tools/rclone',
+    '/opt/aim/tools/rclone-v1.68/bin/rclone',
+    '/data/tab\there/rclone',
+    '/data/tools\u00a0nb/rclone',
+    "/data/it's/rclone",
+    '/data/say "hi"/rclone',
+    'C:\\ProgramData\\AIM\\tools\\rclone.exe',
+    'C:\\Program Files\\AIM tools\\rclone\\rclone.exe',
+    '\\\\nas\\share\\tools\\rclone.exe',
+    'D:\\tools\\it\'s\\rclone.exe',
+    '/weird/a\\b c/rclone',
+  ];
+
+  it('is a path restic gets back whole, whatever it holds: spaces, tabs, other white space, backslashes and one kind of quote mark', () => {
+    for (const sample of samples) {
+      const quoted = quoteForRestic(sample);
+      expect(quoted, sample).toBeDefined();
+      expect(resticSplit(quoted!), sample).toEqual([sample]);
+    }
+  });
+
+  it('a path left bare would not survive (the splitter\'s own rules, so the quoting is not decoration)', () => {
+    expect(resticSplit('/opt/my tools/rclone')).toEqual(['/opt/my', 'tools/rclone']);
+    expect(resticSplit('C:\\ProgramData\\AIM\\tools\\rclone.exe')).toEqual(['C:', 'ProgramData', 'AIM', 'tools', 'rclone.exe']);
+  });
+
+  it('wraps in double quotes, in single quotes when the path holds a double quote', () => {
+    expect(quoteForRestic('/opt/my tools/rclone')).toBe('"/opt/my tools/rclone"');
+    expect(quoteForRestic('C:\\Program Files\\rclone\\rclone.exe')).toBe('"C:\\Program Files\\rclone\\rclone.exe"');
+    expect(quoteForRestic('/data/say "hi"/rclone')).toBe("'/data/say \"hi\"/rclone'");
+  });
+
+  it('is undefined for a path restic cannot be given: both kinds of quote mark in it, or a trailing backslash (it would escape the closing quote)', () => {
+    expect(quoteForRestic('/data/it\'s "x"/rclone')).toBeUndefined();
+    expect(quoteForRestic('/data/odd\\')).toBeUndefined();
+    expect(quoteForRestic('')).toBeUndefined();
+  });
+});
+
+describe('the rclone that restic starts is the one AIM resolved (Task 186, design 5.5)', () => {
   const asked: string[] = [];
-  const resolveWith = (answer: Awaited<ReturnType<typeof resolveTool>>): void => {
+  const resolveWith = (answer: Awaited<ReturnType<typeof resolveTool>>, platform: 'linux' | 'win32' = 'linux'): void => {
     asked.length = 0;
     setToolResolver({
-      platform: 'linux',
+      platform,
       resolve: (name) => {
         asked.push(name);
         return Promise.resolve(answer === undefined ? undefined : { ...answer, name });
@@ -542,25 +627,49 @@ describe('the rclone that restic starts is the resolved one (Task 186, design 5.
       forget: () => undefined,
     });
   };
-  const rclone = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'tools' as const, runnable: true as const };
+  const inTools = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'tools' as const, runnable: true as const };
+  const onPath = { name: 'rclone', path: '/usr/bin/rclone', via: 'path' as const, runnable: true as const };
+  const OPTION = ['-o', 'rclone.program="/opt/aim/tools/rclone"'];
 
   afterEach(() => {
     setToolResolver(null);
   });
 
-  it('puts -o rclone.program=<resolved rclone> ahead of the subcommand of every call on an rclone: repository', async () => {
-    resolveWith(rclone);
+  it('puts -o rclone.program=<quoted path> ahead of the subcommand of every call on an rclone: repository when rclone is in the tools folder', async () => {
+    resolveWith(inTools);
     const runs = scriptRuns([{ code: 10 }, { code: 0 }]);
     const backup = scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
     const done = await exportFiles(configOf({ repository: 'rclone:nas:photos', init_if_missing: true }));
-    expect(runs.map((r) => r.args)).toEqual([[...RCLONE_PROGRAM, 'cat', 'config'], [...RCLONE_PROGRAM, 'init']]);
-    expect(backup[0]!.args.slice(0, 3)).toEqual([...RCLONE_PROGRAM, 'backup']);
+    expect(runs.map((r) => r.args)).toEqual([[...OPTION, 'cat', 'config'], [...OPTION, 'init']]);
+    expect(backup[0]!.args.slice(0, 3)).toEqual([...OPTION, 'backup']);
     expect(statuses(done)).toEqual(['done', 'done', 'done']);
-    expect(asked).toContain('rclone');
+  });
+
+  it('quotes a tools-folder path with a space or backslashes so restic splits it back to the path', async () => {
+    for (const toolPath of ['/opt/my tools/rclone', 'C:\\ProgramData\\AIM\\tools\\rclone.exe', 'C:\\Program Files\\AIM tools\\rclone.exe']) {
+      resolveWith({ ...inTools, path: toolPath });
+      const calls = scriptRuns([{ code: 0 }]);
+      expect(await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate()).toEqual([]);
+      expect(calls[0]!.args.slice(0, 2)).toEqual(['-o', expect.stringMatching(/^rclone\.program=/)]);
+      const value = calls[0]!.args[1]!.slice('rclone.program='.length);
+      expect(resticSplit(value), toolPath).toEqual([toolPath]);
+    }
+  });
+
+  it('adds nothing for an rclone found on PATH: restic finds it by itself, as it always did, so the argv is the old one', async () => {
+    resolveWith(onPath);
+    const calls = scriptRuns([{ code: 0 }]);
+    expect(await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate()).toEqual([]);
+    expect(calls[0]!.args).toEqual(['cat', 'config']);
+    const backup = scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    scriptRuns([]);
+    await exportFiles(configOf({ repository: 'rclone:nas:photos' }));
+    expect(backup[0]!.cmd).toBe('restic');
+    expect(backup[0]!.args[0]).toBe('backup');
   });
 
   it('adds nothing for a local, s3, b2 or rest repository, and does not even look for rclone', async () => {
-    resolveWith(rclone);
+    resolveWith(inTools);
     for (const repository of [path.join(dir, 'repo'), 's3:s3.amazonaws.com/bucket', 'b2:bucket:path', 'rest:https://host:8000/repo']) {
       const calls = scriptRuns([{ code: 0 }]);
       expect(await resticExporter.create('t', configOf({ repository })).validate()).toEqual([]);
@@ -576,12 +685,21 @@ describe('the rclone that restic starts is the resolved one (Task 186, design 5.
     expect(calls[0]!.args).toEqual(['cat', 'config']);
   });
 
-  it('refuses an rclone that is a .cmd shim, with the shim message, before restic is run', async () => {
-    resolveWith({ name: 'rclone', path: 'C:\\scoop\\shims\\rclone.cmd', via: 'path', runnable: false, reason: 'cmd-shim' });
+  it.each(['tools', 'path'] as const)('refuses an rclone that is a .cmd shim (found in %s), with the shim message, before restic is run: restic\'s own lookup would run it through a shell', async (via) => {
+    resolveWith({ name: 'rclone', path: 'C:\\scoop\\shims\\rclone.cmd', via, runnable: false, reason: 'cmd-shim' }, 'win32');
     const calls = scriptRuns([]);
     const problems = await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate();
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain('rclone was found at C:\\scoop\\shims\\rclone.cmd, but it is a .cmd shim AIM cannot run.');
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses a tools-folder rclone whose path cannot be quoted for restic, saying so, before restic is run', async () => {
+    resolveWith({ ...inTools, path: '/data/it\'s "x"/rclone' });
+    const calls = scriptRuns([]);
+    const problems = await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate();
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('cannot be given to restic');
     expect(calls).toEqual([]);
   });
 });

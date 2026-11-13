@@ -69,13 +69,14 @@ export class SysError extends Error {
 
 /**
  * The program a command starts: the tool's absolute path for a name (tools folder first, then PATH), a path as written. A `.cmd` or
- * `.bat` shim is refused (design 5.4); a name that is nowhere is passed on as it is, and the system's own failure to start it is the
- * error, as it always was.
+ * `.bat` shim is refused (design 5.4). A name that is nowhere starts nothing, and never goes to the system by its bare name (on
+ * Windows that would search the working directory first): it fails with the error a spawn of a missing program always gave.
  */
 async function programOf(cmd: string, args: string[]): Promise<string> {
   const located = await locateCommand(cmd);
   if ('refused' in located) throw new SysError(cmd, args, null, '', located.refused, 'failed');
-  return 'file' in located ? located.file : cmd;
+  if ('missing' in located) throw new SysError(cmd, args, null, `spawn ${cmd} ENOENT`, `${cmd} ${args.join(' ')} failed`, 'failed');
+  return located.file;
 }
 
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */

@@ -9,12 +9,14 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Mock } from 'vitest';
 import { startRcd } from '../../test/helpers/rclone.ts';
 import { currentPlatform } from '@aim/core/platform';
+import { createToolResolver } from '../tools.ts';
 import { commandExists, SysError } from '../sys.ts';
 import type { EndTreeOptions } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { JobStatus, RcdOptions } from './rcd.ts';
 
 const ADDR = '127.0.0.1:5999';
+const RCLONE_AT = '/usr/bin/rclone';
 const CONFIG = '/config/rclone/rclone.conf';
 const MiB = 1024 * 1024;
 /** The pid of the last FakeChild; each one gets the next. */
@@ -116,8 +118,8 @@ function harness(
     env: opts.env,
     spawn: spawnMock as unknown as typeof spawn,
     fetch: fetchMock,
-    // No tool is installed as far as these tests go: rclone is started by its bare name, as before the resolver.
-    resolveTool: opts.resolveTool ?? (async () => undefined),
+    // rclone is found at one fixed place as far as these tests go, whatever this machine has installed.
+    resolveTool: opts.resolveTool ?? (async (name) => ({ name, path: RCLONE_AT, via: 'path' as const, runnable: true as const })),
   });
   const paths = (): string[] =>
     fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname.slice(1));
@@ -276,10 +278,54 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
     expect(h.rcd.starts).toBe(0);
   });
 
-  it('starts the bare name when rclone is nowhere, so the system says why', async () => {
-    const h = harness();
-    await h.rcd.ensure();
-    expect(h.spawnMock.mock.calls[0][0]).toBe('rclone');
+  it('starts nothing, by its bare name or otherwise, when rclone is nowhere: the start fails as a spawn that found no program did', async () => {
+    const h = harness({ resolveTool: async () => undefined });
+    const err = (await h.rcd.ensure().catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.message).toBe('rclone rcd could not start: spawn rclone ENOENT');
+    expect(err.kind).toBe('failed');
+    expect(h.spawnMock).not.toHaveBeenCalled();
+    expect(h.rcd.starts).toBe(0);
+  });
+
+  it.each([
+    ['an address function', () => ADDR],
+    ['a fixed address', undefined],
+  ])('a stop() during the lookup of %s leaves nothing running: the start is given up and nothing is spawned', async (_name, addr) => {
+    let stopped: Promise<void> | undefined;
+    const holder: { rcd?: Rcd } = {};
+    const h = harness({
+      addr,
+      resolveTool: async (name) => {
+        stopped = holder.rcd?.stop();
+        return { name, path: RCLONE_AT, via: 'path' as const, runnable: true as const };
+      },
+    });
+    holder.rcd = h.rcd;
+    const err = (await h.rcd.ensure().catch((e: unknown) => e)) as Error;
+    await stopped;
+    expect(err.message).toBe('rclone rcd was stopped before it started');
+    expect(h.spawnMock).not.toHaveBeenCalled();
+    expect(h.rcd.starts).toBe(0);
+  });
+
+  it('with the real resolver over an empty tools folder, starts the PATH program with the argv it always had', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aim-rcd-tools-'));
+    try {
+      const onPath = path.join(root, 'bin', 'rclone');
+      await fs.mkdir(path.dirname(onPath), { recursive: true });
+      await fs.writeFile(onPath, '', { mode: 0o755 });
+      const resolver = createToolResolver({ platform: 'linux', env: { PATH: path.dirname(onPath) }, toolsDir: path.join(root, 'tools') });
+      const h = harness({ resolveTool: (name) => resolver.resolve(name) });
+      await h.rcd.ensure();
+      expect(h.spawnMock).toHaveBeenCalledWith(
+        onPath,
+        ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -290,7 +336,7 @@ describe('Rcd.ensure', () => {
     await h.rcd.ensure();
     expect(h.spawnMock).toHaveBeenCalledTimes(1);
     expect(h.spawnMock).toHaveBeenCalledWith(
-      'rclone',
+      RCLONE_AT,
       ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG, '--bwlimit', '10M'],
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
     );

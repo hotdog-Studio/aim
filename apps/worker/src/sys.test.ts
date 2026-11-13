@@ -1,11 +1,11 @@
 import type { ChildProcess } from 'node:child_process';
 import { constants, existsSync, readFileSync } from 'node:fs';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
-import { setToolResolver, resolveTool } from './tools.ts';
+import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
 import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
 
@@ -1194,6 +1194,42 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(streamed).not.toBeInstanceOf(SysError);
     expect(streamed.message).toBe('definitely-not-here not found');
   });
+
+  it.each(['linux', 'win32'] as const)('%s: a name the resolver does not find is never handed to the system by its bare name, even one the system could find', async (platform) => {
+    // `node` is on this machine's PATH, so a bare-name spawn would run it; the resolver says it is nowhere, so nothing starts.
+    resolverFor(platform, undefined);
+    const ran = (await realRun('node', ['-e', 'console.log("started")']).catch((e: unknown) => e)) as SysError;
+    expect(ran).toBeInstanceOf(SysError);
+    expect(ran).toMatchObject({ cmd: 'node', args: ['-e', 'console.log("started")'], code: null, kind: 'failed', stderr: 'spawn node ENOENT' });
+    expect(ran.message).toBe('node -e console.log("started") failed: spawn node ENOENT');
+    const streamed = (await stream('node', ['-e', 'console.log("started")']).catch((e: unknown) => e)) as Error;
+    expect(streamed.message).toBe('node not found');
+  });
+
+  it('with an empty tools folder the real resolver starts the PATH program with the caller\'s argv, and a missing name fails as it always did', async () => {
+    const bin = await mkdtemp(path.join(tmpdir(), 'aim-bin-'));
+    const empty = await mkdtemp(path.join(tmpdir(), 'aim-empty-tools-'));
+    try {
+      const tool = path.join(bin, process.platform === 'win32' ? 'aimtool.exe' : 'aimtool');
+      // A copy of Node on Windows (a link needs rights), a link elsewhere.
+      if (process.platform === 'win32') await copyFile(node, tool);
+      else await symlink(node, tool);
+      const platform = currentPlatform();
+      setToolResolver(createToolResolver({ platform, env: { PATH: bin }, toolsDir: empty }));
+      const args = ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', 'a b', '--flag=1'];
+      expect(JSON.parse((await realRun('aimtool', args)).stdout)).toEqual(['a b', '--flag=1']);
+      const out: string[] = [];
+      await stream('aimtool', args, { onStdoutLine: (l) => out.push(l) });
+      expect(JSON.parse(out[0] ?? '[]')).toEqual(['a b', '--flag=1']);
+      expect((await resolveTool('aimtool'))?.path).toBe(tool);
+      const missing = (await realRun('nothing-here', ['x']).catch((e: unknown) => e)) as SysError;
+      expect(missing).toMatchObject({ kind: 'failed', code: null, cmd: 'nothing-here' });
+      expect(missing.message).toBe('nothing-here x failed: spawn nothing-here ENOENT');
+    } finally {
+      await rm(bin, { recursive: true, force: true });
+      await rm(empty, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('refuses a .cmd shim in run and stream, with the one message, and starts nothing', async () => {
     resolverFor('win32', shim);

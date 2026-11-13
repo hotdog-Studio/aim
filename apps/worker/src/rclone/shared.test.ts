@@ -120,6 +120,9 @@ function standIn(stopped: Promise<void>) {
   } satisfies ManagedRcd;
 }
 
+/** Where the stand-in children say rclone is: found, whatever this machine has installed. */
+const foundRclone = async (name: string) => ({ name, path: '/usr/bin/rclone', via: 'path' as const, runnable: true as const });
+
 /** A SharedRcd over a real Rcd whose children and rc answers are fakes; `events` logs spawns and posts in order. */
 function overFakeChildren() {
   const children: FakeChild[] = [];
@@ -149,7 +152,7 @@ function overFakeChildren() {
     flags: () => ({ flags: [] }),
     log: () => {},
     // The tree killer is never aimed at a stand-in's made-up pid: it ends the stand-in itself.
-    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async (pid) => void children.find((c) => c.pid === pid)?.kill() }),
+    build: (opts) => new Rcd({ ...opts, resolveTool: foundRclone, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async (pid) => void children.find((c) => c.pid === pid)?.kill() }),
   });
   return { shared, children, events };
 }
@@ -594,7 +597,7 @@ function refusedWith(stderr: string, instances: ExporterInstance[]) {
     addr: '127.0.0.1:5999',
     flags: () => rcloneFlags(instances),
     log: () => {},
-    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async () => {} }),
+    build: (opts) => new Rcd({ ...opts, resolveTool: foundRclone, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async () => {} }),
   });
 }
 

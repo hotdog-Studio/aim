@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { commandExists } from '../sys.ts';
+import { forgetTools, resolveTool } from '../tools.ts';
 import { ResticConfigSchema, resticEnv, resticExporter } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
 
@@ -26,6 +27,7 @@ import type { ResticConfig } from './restic.ts';
  */
 const RESTIC_BIN = '/usr/local/bin/restic';
 const HAS_RESTIC = await commandExists(RESTIC_BIN);
+const HAS_RCLONE = (await resolveTool('rclone')) !== undefined;
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -183,5 +185,38 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     const outside = path.join(os.tmpdir(), `aim-restic-outside-${process.pid}`);
     expect(await resticExporter.create('lane', configOf(outside, { init_if_missing: true })).validate()).toEqual(['A local repository must be under AIM_ALLOWED_ROOTS']);
     expect(existsSync(outside)).toBe(false);
+  });
+
+  // Task 186: restic splits `rclone.program` like a shell, so a tools-folder rclone in a folder with a space must reach it quoted. restic's
+  // own PATH holds nothing but restic, so the only way it can start rclone is the option AIM passes.
+  it.skipIf(!HAS_RCLONE)('backs up to an rclone: repository through the rclone in a tools folder whose path has a space', async () => {
+    const real = (await resolveTool('rclone'))!.path;
+    const tools = await mkdtemp(path.join(dir, 'my tools-'));
+    const copy = path.join(tools, 'rclone');
+    await copyFile(real, copy);
+    await chmod(copy, 0o755);
+    const onlyRestic = await mkdtemp(path.join(dir, 'path-'));
+    await symlink(RESTIC_BIN, path.join(onlyRestic, 'restic'));
+    await mkdir(path.join(configDir, 'rclone'), { recursive: true });
+    await writeFile(path.join(configDir, 'rclone', 'rclone.conf'), '[loc]\ntype = local\n');
+    const saved = { PATH: process.env.PATH, AIM_TOOLS_DIR: process.env.AIM_TOOLS_DIR };
+    process.env.PATH = onlyRestic;
+    process.env.AIM_TOOLS_DIR = tools;
+    forgetTools();
+    try {
+      expect(await resolveTool('rclone')).toMatchObject({ path: copy, via: 'tools' });
+      const repository = newRepository();
+      const config = configOf(`rclone:loc:${repository}`, { init_if_missing: true });
+      expect(await resticExporter.create('lane', config).validate()).toEqual([]);
+      expect(statusesOf(await exportJob(config, await makeFiles()))).toEqual(['done', 'done', 'done']);
+      // Read back as the local folder it is (restic run by hand has no rclone on its PATH).
+      expect(await snapshotsOf(configOf(repository))).toHaveLength(1);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      forgetTools();
+    }
   });
 });
