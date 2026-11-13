@@ -55,6 +55,11 @@ export interface BuiltinSourceContext {
    * (`volumesTypeFor`; the worker fills it, Windows only). Absent, no platform registers `volumes`.
    */
   volumes?: (platform: Platform) => SourceType | undefined;
+  /**
+   * The seam of the Windows "Camera (USB)" source (Task 205): given the platform, the type when the platform has a device helper that can read
+   * portable devices (`wpdTypeFor`; the worker fills it, Windows only), else `undefined`. Absent, no platform registers `wpd`.
+   */
+  wpd?: (platform: Platform) => SourceType | undefined;
 }
 
 /** A check that answers from its last call for `ms`. */
@@ -165,7 +170,7 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
 
 /**
  * The source types AIM ships on `ctx.platform`: the card reader (`block`) and the gphoto2 camera (`ptp`) on Linux only, the `volumes` card
- * reader where `ctx.volumes` gives a type for the platform, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
+ * reader where `ctx.volumes` gives a type for the platform, the `wpd` USB camera where `ctx.wpd` does, and everywhere the network camera (`ptpip`), the drop folder and an rclone remote. `fake` and `upload` are
  * internal sources, not types. A stored instance whose type is not registered here reads "Unknown source type", as it does today.
  */
 export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[] {
@@ -174,6 +179,8 @@ export function builtinSourceTypes(ctx: BuiltinSourceContext = {}): SourceType[]
   if (platform === 'linux') types.push(blockType(ctx) as SourceType, ptpType(ctx) as SourceType);
   const volumes = ctx.volumes?.(platform);
   if (volumes !== undefined) types.push(volumes);
+  const wpd = ctx.wpd?.(platform);
+  if (wpd !== undefined) types.push(wpd);
   // The network camera speaks PTP/IP itself and needs no tool, so it is on every platform (seeded on none).
   types.push(ptpipType({ ...ctx.ptpip, platform: ctx.ptpip?.platform ?? ctx.platform }) as SourceType);
   types.push(dropType(ctx) as SourceType, rcloneSourceType as SourceType);

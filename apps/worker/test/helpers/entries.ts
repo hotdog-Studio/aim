@@ -9,6 +9,7 @@ const BY_KIND: Record<string, Partial<Omit<SourceEntry, 'source'>>> = {
   block: { capabilities: { mounts: true, camera: false, cameraFolders: true, removable: true } },
   ptp: { capabilities: { mounts: false, camera: true, cameraFolders: true, removable: true } },
   ptpip: { capabilities: { mounts: false, camera: true, cameraFolders: true, removable: true } },
+  wpd: { capabilities: { mounts: false, camera: true, cameraFolders: true, removable: true } },
   fake: { capabilities: { mounts: false, camera: false, cameraFolders: true, removable: true } },
   drop: { capabilities: NONE, flow: 'drop' },
   upload: { capabilities: NONE, flow: 'upload' },

@@ -414,12 +414,15 @@ describe('the seed by platform (Task 192, design 6.6)', () => {
     expect(JSON.parse(rowText()!).sources.map((s: { type: string }) => s.type)).toEqual(['block', 'ptp']);
   });
 
-  it('a win32 seed has the one volumes card reader and Unmount when done off', () => {
+  it('a win32 seed has the volumes card reader and the wpd USB camera, and Unmount when done off', () => {
     const seeded = new SettingsStore(db, {}, { log, platform: 'win32' }).load();
-    expect(seeded.sources).toEqual([{ id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} }]);
+    expect(seeded.sources).toEqual([
+      { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
+      { id: 'wpd', type: 'wpd', name: 'Camera', enabled: true, config: {} },
+    ]);
     expect(seeded.general.unmount_when_done).toBe(false);
     const stored = JSON.parse(rowText()!);
-    expect(stored.sources.map((s: { type: string }) => s.type)).toEqual(['volumes']);
+    expect(stored.sources.map((s: { type: string }) => s.type)).toEqual(['volumes', 'wpd']);
     expect(stored.general.unmount_when_done).toBe(false);
   });
 
@@ -438,7 +441,7 @@ describe('the seed by platform (Task 192, design 6.6)', () => {
     const store = new SettingsStore(db, {}, { log, platform: 'win32' });
     store.load();
     writeRow({ version: 1, sources: [] });
-    expect(store.reset().sources.map((s) => s.type)).toEqual(['volumes']);
+    expect(store.reset().sources.map((s) => s.type)).toEqual(['volumes', 'wpd']);
   });
 
   it('a stored document is never changed by the platform: a Linux config moved to Windows keeps block and ptp and its Unmount when done', () => {

@@ -487,8 +487,11 @@ describe('defaults per platform (Task 192)', () => {
     expect(defaultSourceInstances('linux')).toEqual(parseSettings({}).sources);
     expect(defaultGeneral('linux')).toEqual({});
   });
-  it('win32 seeds one card reader of the volumes type, and turns Unmount when done off', () => {
-    expect(defaultSourceInstances('win32')).toEqual([{ id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} }]);
+  it('win32 seeds the card reader of the volumes type and the USB camera of the wpd type (Task 205), and turns Unmount when done off', () => {
+    expect(defaultSourceInstances('win32')).toEqual([
+      { id: 'volumes', type: 'volumes', name: 'Card reader', enabled: true, config: {} },
+      { id: 'wpd', type: 'wpd', name: 'Camera', enabled: true, config: {} },
+    ]);
     expect(defaultGeneral('win32')).toEqual({ unmount_when_done: false });
   });
   it('darwin seeds no source, and changes no general setting', () => {

@@ -1,0 +1,606 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { lstat, utimes } from 'node:fs/promises';
+import { BusyError } from '@aim/core/plugins';
+import type { Materialized } from '@aim/core/plugins';
+import { HelperError } from '../../win-helper.ts';
+import type { RequestOptions } from '../../win-helper.ts';
+import { parseSummaryLabel, parseSummaryModel } from '../gphoto2-parse.ts';
+import { OBJECT_SIZE_UNKNOWN_32, parsePtpDate } from '../ptpip/packets.ts';
+import { serialOf } from '../ptpip/transport.ts';
+import { cameraLocalPath } from './transport.ts';
+import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
+
+/*
+ * The USB camera transport of Windows (design §8.3, Task 205): `CameraTransport` over the device helper's portable-device commands
+ * (`wpd.list`, `wpd.files`, `wpd.copy`, `wpd.cancel`, Task 204). It decides nothing the camera core decides (when to ask, back-off,
+ * batching, path safety, ids); it reports what the helper said and throws what went wrong.
+ *
+ * READ-ONLY: the only commands this file names are the four above (`wpd.guard.test.ts` pins the set and that `volume.eject` is not one
+ * of them: a camera is never ejected). The helper opens a device with read access only and never writes to it; on this PC it writes only
+ * `<name>.part` files, renamed when whole, under the work folder it is given. This file writes nothing but the time of a finished copy.
+ *
+ * RESULTS ARE THE CALLER'S OWN OBJECTS: `fetch` yields `{ file }` with the very object it was given (the core matches by identity), and
+ * the path it yields is the one it COMPUTED (`cameraLocalPath`), never the one the helper reported: the helper reports the folder as
+ * Windows spells it with long names, the work folder may be spelled in 8.3 form, and the core refuses a result outside the work folder
+ * by the spelling it gave. The helper's path is information; what is on disk at the computed path is checked.
+ *
+ * THE HELPER IDENTIFIES, it does not keep a device: while it is down or restarting (it restarts once a minute at most) a camera that was
+ * listed stays listed, a new one waits, and nothing is announced as gone because the helper went away.
+ */
+
+/** The longest one `wpd.list` is waited for before the poll goes on with the last list (the list stays outstanding: it is never asked twice at once). */
+export const WPD_LIST_TIMEOUT_MS = 20_000;
+/** The longest a listing of a camera's files is waited for (a card of tens of thousands of files is read an object at a time). */
+export const WPD_FILES_TIMEOUT_MS = 30 * 60_000;
+/** How long a copy that was cancelled is given to answer, before the transport stops waiting and lets the next copy start. */
+export const WPD_CANCEL_WAIT_MS = 10_000;
+/** How long the helper is given to take a `wpd.cancel` (it answers at once; a helper that does not is dead or wedged). */
+const CANCEL_REQUEST_TIMEOUT_MS = 5000;
+/** What a copy is staged as (the helper writes `<name>.part` and renames it): the core refuses a camera file that would collide with one. */
+export const STAGING_SUFFIX = '.part';
+/** The size a listing gives a file whose size the device did not say (a clip of 4 GiB or more whose stream would not open), as a PTP/IP camera's. */
+export const SIZE_UNKNOWN = OBJECT_SIZE_UNKNOWN_32;
+
+export const HELPER_DOWN_MESSAGE = 'The Windows helper is not running, so AIM cannot read USB cameras right now';
+export const NOT_LISTED_MESSAGE = 'This camera is no longer connected';
+export const CAMERA_GONE_MESSAGE = 'The camera was disconnected';
+const NO_ANSWER_MESSAGE = 'The camera did not answer in time';
+const CANCELLED_MESSAGE = 'Cancelled';
+const NO_NAME = 'USB camera';
+
+/** The part of the device helper this transport uses (`WinHelper` is one; tests pass a stand-in). */
+export interface WpdHelper {
+  has(cmd: string): boolean;
+  request<T>(cmd: string, args?: object, opts?: RequestOptions): Promise<T>;
+}
+
+/** The injected clock: `after(ms, fn)` runs `fn` once after `ms` and returns the function that cancels it. */
+export interface WpdClock {
+  after(ms: number, fn: () => void): () => void;
+}
+
+const realClock: WpdClock = {
+  after: (ms, fn) => {
+    const timer = setTimeout(fn, ms);
+    return () => clearTimeout(timer);
+  },
+};
+
+export interface WpdTransportDeps {
+  /** The running device helper, or undefined while there is none (never started, restarting, down). */
+  helper: () => WpdHelper | undefined;
+  timers?: WpdClock;
+  log?: (line: string) => void;
+  /** A tag for a request that can be cancelled: unique among the requests running at once. Default: a counter and random bytes. */
+  newTag?: () => string;
+  /**
+   * What the disk says of a finished copy (`lstat` by default): its kind and size. A test that proves a size of 4 GiB and more through the
+   * wire gives the size here instead of writing that many bytes.
+   */
+  stat?: (file: string) => Promise<{ isFile(): boolean; size: number }>;
+}
+
+// ---- what the helper says ---------------------------------------------------------------------------------------------------
+
+type Json = Record<string, unknown>;
+const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
+
+/** The key of a camera's port: a short digest of the device id (which is a long path with `\`, `#` and `?`), the same in any case. */
+export function portKeyOf(deviceId: string): string {
+  return `wpd:${createHash('sha256').update(deviceId.toLowerCase()).digest('hex').slice(0, 16)}`;
+}
+
+/** A control character (the C0 set and DEL). */
+const isControl = (ch: string): boolean => (ch.codePointAt(0) ?? 0) < 0x20 || ch.codePointAt(0) === 0x7f;
+/** Free text from the device with every control character a space, so it cannot add a line to the summary the name is read from. */
+const plain = (s: string): string => [...s].map((ch) => (isControl(ch) ? ' ' : ch)).join('');
+
+/** A device as the last `wpd.list` described it, with what the core asks of it. */
+interface Known {
+  id: string;
+  port: CameraPort;
+  identity: CameraIdentity;
+  /** The helper's code for a device Windows listed but would not let AIM open (locked, in use); absent for a device that was identified. */
+  unreadable?: string;
+}
+
+/** The camera's name, read as the gphoto2 transport reads a summary, so a card keeps its name and its `ptp-<model>-<port>` id across transports. */
+function identityOf(device: Json): { identity: CameraIdentity; model: string } {
+  const name = text(device.model) ?? text(device.name) ?? NO_NAME;
+  const vendor = text(device.vendor)?.trim();
+  const summary = [...(vendor === undefined ? [] : [`Manufacturer: ${plain(vendor)}`]), `Model: ${plain(name.trim())}`].join('\n');
+  const serial = typeof device.serial === 'string' ? serialOf(device.serial) : undefined;
+  const model = parseSummaryModel(summary) ?? name;
+  return { identity: { serial, model, label: parseSummaryLabel(summary), vendor }, model };
+}
+
+/** Whether the protocol the helper named is one a camera speaks (the helper lists only those; this is the second look at it). */
+const isCameraProtocol = (protocol: unknown): boolean => protocol === undefined || protocol === null || (typeof protocol === 'string' && /^(?:MTP|PTP)/i.test(protocol));
+
+function knownOf(device: Json): Known | undefined {
+  const id = text(device.id);
+  if (id === undefined || !isCameraProtocol(device.protocol)) return undefined;
+  const { identity, model } = identityOf(device);
+  return { id, port: { key: portKeyOf(id), network: false, model }, identity };
+}
+
+function unreadableOf(entry: Json): Known | undefined {
+  const id = text(entry.id);
+  if (id === undefined) return undefined;
+  const model = text(entry.name)?.trim() ?? NO_NAME;
+  const code = text(entry.code) ?? 'BUSY';
+  return { id, port: { key: portKeyOf(id), network: false, model }, identity: { model }, unreadable: code };
+}
+
+/** The devices of a `wpd.list` reply, devices first and then the ones Windows would not let AIM open; undefined for a reply that is not a list. */
+function devicesIn(reply: unknown): Known[] | undefined {
+  if (!isRecord(reply) || !Array.isArray(reply.devices)) return undefined;
+  const entries = (list: unknown): Json[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+  return [...entries(reply.devices).map((d) => knownOf(d)), ...entries(reply.unreadable).map((u) => unreadableOf(u))].filter((k) => k !== undefined);
+}
+
+/** `2024-03-15T14:30:12[.4]`, the device's own clock as the helper gives it. */
+const DEVICE_DATE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?$/;
+
+/**
+ * A file's time: the device's clock text read as a PTP date is read (as if UTC, whatever zone this PC is in and whatever its clock does),
+ * by the very function the PTP/IP transport uses. 0 (no time) when the text is absent or no date, which can only make a dedupe miss.
+ */
+export function mtimeOf(modified: unknown): number {
+  const m = typeof modified === 'string' ? DEVICE_DATE.exec(modified.trim()) : null;
+  if (m === null) return 0;
+  return parsePtpDate(`${m[1]}${m[2]}${m[3]}T${m[4]}${m[5]}${m[6]}${m[7] ?? ''}`) ?? 0;
+}
+
+const sizeOf = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : SIZE_UNKNOWN);
+
+/** A file of a `wpd.files` reply: the relpath is the device's object names joined by `/`, the last one the file's. */
+function fileOf(entry: unknown): CameraFile | undefined {
+  if (!isRecord(entry)) return undefined;
+  const handle = text(entry.handle);
+  const relpath = text(entry.relpath);
+  if (handle === undefined || relpath === undefined) return undefined;
+  const parents = relpath.split('/');
+  const name = parents.pop() ?? '';
+  return { relpath, size: sizeOf(entry.size), mtime: mtimeOf(entry.modified), handle, folder: `/${parents.join('/')}`, name };
+}
+
+/** Every folder of the files (each ancestor of each one), and `DCIM` when the helper counted a storage that has one. */
+function foldersOf(files: readonly CameraFile[], storages: unknown): string[] {
+  const folders = new Set<string>(typeof storages === 'number' && storages > 0 ? ['DCIM'] : []);
+  for (const f of files) {
+    const parents = f.relpath.split('/').slice(0, -1);
+    for (let n = 1; n <= parents.length; n++) folders.add(parents.slice(0, n).join('/'));
+  }
+  return [...folders];
+}
+
+function listingOf(reply: unknown, log: (line: string) => void): CameraListing {
+  if (!isRecord(reply) || !Array.isArray(reply.files)) throw new Error('The Windows helper sent a list of files that AIM could not read');
+  const files = reply.files.map((entry) => fileOf(entry));
+  const kept = files.filter((f) => f !== undefined);
+  if (kept.length < files.length) log(`wpd: ${files.length - kept.length} entries of a camera's file list were skipped: no handle or no path`);
+  return { files: kept, folders: foldersOf(kept, reply.storages) };
+}
+
+/** What went wrong, as the core wants it: busy is `BusyError`, the rest a plain error whose message the user may read. */
+function failureOf(e: unknown): Error {
+  if (!(e instanceof HelperError)) {
+    if (e instanceof Error) return e;
+    return new Error(typeof e === 'string' ? e : 'The camera failed');
+  }
+  switch (e.code) {
+    case 'BUSY':
+      return new BusyError();
+    case 'DEVICE_GONE':
+      return new Error(CAMERA_GONE_MESSAGE);
+    case 'NOT_FOUND':
+      return new Error(NOT_LISTED_MESSAGE);
+    case 'CANCELLED':
+      return new Error(CANCELLED_MESSAGE);
+    case 'HELPER_UNAVAILABLE':
+      return new Error(HELPER_DOWN_MESSAGE);
+    default:
+      return new Error(e.message);
+  }
+}
+
+// ---- the copy ---------------------------------------------------------------------------------------------------------------
+
+/** How a copy request ended: its ok reply, an error, or the transport gave up waiting for a cancelled copy. */
+type Ended = { ok: Json } | { error: unknown } | { gaveUp: true };
+
+type Step = { kind: 'event'; event: Json } | { kind: 'end'; end: Ended };
+
+/** The events of one `wpd.copy` as they arrive, then how it ended: a queue the generator reads one step at a time. */
+class Pump {
+  private readonly steps: Step[] = [];
+  private wake: (() => void) | undefined;
+  private finished = false;
+  private readonly enders: Array<() => void> = [];
+  private readonly settled: Promise<void>;
+  private settle: () => void = () => undefined;
+
+  constructor() {
+    this.settled = new Promise<void>((resolve) => {
+      this.settle = resolve;
+    });
+  }
+
+  get ended(): boolean {
+    return this.finished;
+  }
+
+  /** Resolves once the copy has ended, however. */
+  whenEnded(): Promise<void> {
+    return this.settled;
+  }
+
+  /** Runs `fn` when the copy ends (at once when it has). */
+  onEnd(fn: () => void): void {
+    if (this.finished) fn();
+    else this.enders.push(fn);
+  }
+
+  push(event: Json): void {
+    if (!this.finished) this.add({ kind: 'event', event });
+  }
+
+  end(end: Ended): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.add({ kind: 'end', end });
+    for (const fn of this.enders) fn();
+    this.settle();
+  }
+
+  async next(): Promise<Step> {
+    const step = this.steps.shift();
+    if (step !== undefined) return step;
+    await new Promise<void>((resolve) => {
+      this.wake = resolve;
+    });
+    return this.next();
+  }
+
+  private add(step: Step): void {
+    this.steps.push(step);
+    const wake = this.wake;
+    this.wake = undefined;
+    wake?.();
+  }
+}
+
+/** A copy that was started: its events, and the ways to stop it and to wait for its end. */
+interface Run {
+  pump: Pump;
+  /** Asks the helper to cancel the copy and stops waiting for its answer after `WPD_CANCEL_WAIT_MS`; once. */
+  cancel(): void;
+  /** Leaves nothing running: cancels a copy that is still going and waits for its own reply (bounded). */
+  close(): Promise<void>;
+}
+
+/** The turns at the helper's one copy: one `wpd.copy` at a time, in the order asked, whichever camera it is for. */
+class Turns {
+  private tail: Promise<void> = Promise.resolve();
+
+  /** Waits for the turn; the way to give it back, or undefined when `signal` aborted first (the place in the line is given up at once). */
+  async acquire(signal: AbortSignal | undefined): Promise<(() => void) | undefined> {
+    const before = this.tail;
+    let release: () => void = () => undefined;
+    const mine = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.tail = before.then(() => mine);
+    let stop = (): void => undefined;
+    const aborted = new Promise<boolean>((resolve) => {
+      if (signal?.aborted === true) resolve(true);
+      const onAbort = (): void => resolve(true);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      stop = () => signal?.removeEventListener('abort', onAbort);
+    });
+    const gaveUp = await Promise.race([aborted, before.then(() => false)]);
+    stop();
+    if (gaveUp) {
+      release();
+      return undefined;
+    }
+    return release;
+  }
+}
+
+/** What stands at the copy's path when the helper said it wrote it: a problem in words, or undefined when it is a file of the size the helper wrote. */
+async function problemWith(target: string, size: unknown, stat: NonNullable<WpdTransportDeps['stat']>): Promise<string | undefined> {
+  let found;
+  try {
+    found = await stat(target);
+  } catch {
+    return 'the copy is not in the work folder where it was expected';
+  }
+  if (!found.isFile()) return 'what is at the expected path is not a file';
+  if (typeof size === 'number' && found.size !== size) return `its size on disk (${found.size} bytes) is not the size the helper wrote (${size} bytes)`;
+  return undefined;
+}
+
+const cancelled = (file: CameraFile): Materialized => ({ file, error: `Download failed: ${CANCELLED_MESSAGE}` });
+
+export class WpdTransport implements CameraTransport {
+  private readonly helper: () => WpdHelper | undefined;
+  private readonly timers: WpdClock;
+  private readonly log: (line: string) => void;
+  private readonly makeTag: () => string;
+  private readonly stat: NonNullable<WpdTransportDeps['stat']>;
+  private readonly turns = new Turns();
+  /** The cameras the last list that worked described, by port key. */
+  private known = new Map<string, Known>();
+  /** The one `wpd.list` that is outstanding, if any. */
+  private listing: Promise<void> | undefined;
+  private tags = 0;
+  /** What was last said about the helper being unavailable or a list failing, so a poll every few seconds says it once. */
+  private said: string | undefined;
+
+  constructor(deps: WpdTransportDeps) {
+    this.helper = deps.helper;
+    this.timers = deps.timers ?? realClock;
+    this.log = deps.log ?? ((line) => console.warn(line));
+    this.makeTag = deps.newTag ?? (() => `aim-${++this.tags}-${randomBytes(4).toString('hex')}`);
+    this.stat = deps.stat ?? lstat;
+  }
+
+  /** The camera behind a card's `port` key: what the last list said, else a cable's port with nothing known. */
+  portOf(key: string): CameraPort {
+    return this.known.get(key)?.port ?? { key, network: false };
+  }
+
+  private ports(): CameraPort[] {
+    return [...this.known.values()].map((k) => k.port);
+  }
+
+  /** The helper, when it is up and has `cmd`; the one message the user reads when it is not. */
+  private usable(cmd: string): WpdHelper {
+    const helper = this.helper();
+    if (helper?.has(cmd) !== true) throw new Error(HELPER_DOWN_MESSAGE);
+    return helper;
+  }
+
+  /** Says `line` once until something else is said. */
+  private say(line: string): void {
+    if (this.said === line) return;
+    this.said = line;
+    this.log(line);
+  }
+
+  // -- the cameras --
+
+  /**
+   * The cameras plugged in, from the helper's list. While the helper is down or restarting, or a list is slow, the last list stands
+   * (so nothing is announced as gone); a list that worked and no longer holds a camera is what takes it away. At most one list is asked
+   * at a time: a poll that finds one outstanding waits for it, and a camera that hangs the helper in `Open` is not asked again meanwhile.
+   */
+  async detect(): Promise<CameraPort[]> {
+    const helper = this.helper();
+    if (helper?.has('wpd.list') !== true) {
+      this.say('wpd: the Windows helper is not running; the cameras listed before stay listed and a new one waits for it');
+      return this.ports();
+    }
+    await this.within(this.refresh(helper), WPD_LIST_TIMEOUT_MS, () => this.say('wpd: the camera list did not answer in time; the last list stands'));
+    return this.ports();
+  }
+
+  /** `work`, or `late()` once `ms` have passed, whichever comes first; `work` itself is never cut short. */
+  private async within(work: Promise<void>, ms: number, late: () => void): Promise<void> {
+    let stop = (): void => undefined;
+    const slow = new Promise<void>((resolve) => {
+      stop = this.timers.after(ms, () => {
+        late();
+        resolve();
+      });
+    });
+    await Promise.race([work, slow]);
+    stop();
+  }
+
+  private refresh(helper: WpdHelper): Promise<void> {
+    this.listing ??= helper
+      .request<unknown>('wpd.list', {})
+      .then(
+        (reply) => this.accept(reply),
+        (e: unknown) => this.say(`wpd: the camera list failed: ${failureOf(e).message}; the last list stands`),
+      )
+      .finally(() => {
+        this.listing = undefined;
+      });
+    return this.listing;
+  }
+
+  private accept(reply: unknown): void {
+    const devices = devicesIn(reply);
+    if (devices === undefined) {
+      this.say('wpd: the Windows helper sent a camera list that AIM could not read; the last list stands');
+      return;
+    }
+    this.said = undefined;
+    const next = new Map<string, Known>();
+    for (const device of devices) if (!next.has(device.port.key)) next.set(device.port.key, device);
+    this.known = next;
+  }
+
+  /**
+   * Answers from the last list, with no request: the helper opened the device once, read-only, to say who it is. A device Windows would not
+   * let AIM open is busy (locked, in use by another program) and anything else is a plain failure.
+   */
+  identify(port: CameraPort): Promise<CameraIdentity> {
+    const device = this.lookup(port.key);
+    return device instanceof Error ? Promise.reject(device) : Promise.resolve(device.identity);
+  }
+
+  /** The camera on a port the last list described and AIM may read, or why not. */
+  private lookup(key: string): Known | Error {
+    const device = this.known.get(key);
+    if (device === undefined) return new Error(NOT_LISTED_MESSAGE);
+    if (device.unreadable === undefined) return device;
+    return device.unreadable === 'BUSY' ? new BusyError() : new Error(`Windows would not let AIM open this device (${device.unreadable})`);
+  }
+
+  // -- the files --
+
+  /** The device's files, from `wpd.files`: the job's cancel and a listing that never ends both cancel the helper's own listing. */
+  async list(port: CameraPort, signal?: AbortSignal): Promise<CameraListing> {
+    const device = this.lookup(port.key);
+    if (device instanceof Error) throw device;
+    const helper = this.usable('wpd.files');
+    if (signal?.aborted === true) throw new Error(CANCELLED_MESSAGE);
+    let reply: unknown;
+    try {
+      reply = await this.ask(helper, { device: device.id, tag: this.makeTag() }, signal);
+    } catch (e) {
+      throw failureOf(e);
+    }
+    return listingOf(reply, this.log);
+  }
+
+  /** `wpd.files`, ended by `signal` or by `WPD_FILES_TIMEOUT_MS`: either way the helper is told to cancel (the client's own timeout and signal do not stop it). */
+  private async ask(helper: WpdHelper, args: { device: string; tag: string }, signal: AbortSignal | undefined): Promise<unknown> {
+    const stops: Array<() => void> = [];
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      const give = (message: string): void => {
+        void this.sendCancel(helper, args.tag);
+        reject(new Error(message));
+      };
+      stops.push(this.timers.after(WPD_FILES_TIMEOUT_MS, () => give(NO_ANSWER_MESSAGE)));
+      if (signal === undefined) return;
+      const onAbort = (): void => give(CANCELLED_MESSAGE);
+      signal.addEventListener('abort', onAbort, { once: true });
+      stops.push(() => signal.removeEventListener('abort', onAbort));
+    });
+    try {
+      return await Promise.race([helper.request<unknown>('wpd.files', args), interrupted]);
+    } finally {
+      for (const stop of stops) stop();
+    }
+  }
+
+  /** `wpd.cancel` by the tag of the request to stop; never rejects (a cancel that cannot be sent leaves the request to end by itself). */
+  private sendCancel(helper: WpdHelper, tag: string): Promise<void> {
+    return helper.request('wpd.cancel', { tag }, { timeoutMs: CANCEL_REQUEST_TIMEOUT_MS }).then(
+      () => undefined,
+      () => undefined,
+    );
+  }
+
+  // -- the copy --
+
+  /**
+   * Copies `files` (one folder's, which the core judged path-safe) with ONE `wpd.copy` into `workDir`, where the helper writes
+   * `<relpath>` under it: the relpath is the device's own names joined by `/`, which is `folder` + `name` of the file, so that is
+   * `cameraLocalPath(workDir, file)`. Each file is yielded when its event arrives. A copy is one at a time through the helper, in the order
+   * asked. A cancel (the job's, or the consumer that stops reading) sends `wpd.cancel` by the copy's tag and waits for the copy's own reply
+   * (bounded by `WPD_CANCEL_WAIT_MS`) before the next copy starts, because the next one would be refused as busy.
+   */
+  async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
+    if (files.length === 0) return;
+    const device = this.lookup(port.key);
+    if (device instanceof Error) throw device;
+    this.usable('wpd.copy');
+    const turn = await this.turns.acquire(signal);
+    if (turn === undefined) {
+      yield* files.map((f) => cancelled(f));
+      return;
+    }
+    try {
+      if (signal?.aborted === true) yield* files.map((f) => cancelled(f));
+      else yield* this.copy(this.usable('wpd.copy'), device.id, files, workDir, signal);
+    } finally {
+      turn();
+    }
+  }
+
+  private begin(helper: WpdHelper, args: { device: string; handles: string[]; dir: string }): Run {
+    const pump = new Pump();
+    const tag = this.makeTag();
+    helper
+      .request<Json>('wpd.copy', { ...args, tag }, { onEvent: (event) => pump.push(event) })
+      .then(
+        (ok) => pump.end({ ok }),
+        (error: unknown) => pump.end({ error }),
+      );
+    let asked = false;
+    const cancel = (): void => {
+      if (asked || pump.ended) return;
+      asked = true;
+      void this.sendCancel(helper, tag);
+      pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, () => pump.end({ gaveUp: true })));
+    };
+    return {
+      pump,
+      cancel,
+      close: async () => {
+        cancel();
+        await pump.whenEnded();
+      },
+    };
+  }
+
+  private async *copy(helper: WpdHelper, device: string, files: CameraFile[], workDir: string, signal: AbortSignal | undefined): AsyncGenerator<Materialized> {
+    const byHandle = new Map(files.map((f) => [f.handle, f]));
+    const run = this.begin(helper, { device, handles: [...byHandle.keys()], dir: workDir });
+    const answered = new Set<string>();
+    const onAbort = (): void => run.cancel();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let end: Ended;
+    try {
+      if (signal?.aborted === true) run.cancel();
+      for (;;) {
+        const step = await run.pump.next(); // NOSONAR S9382: the events of one copy are read in the order they arrive
+        if (step.kind === 'end') {
+          end = step.end;
+          break;
+        }
+        const result = await this.resultOf(step.event, byHandle, answered, workDir); // NOSONAR S9382: one file is checked at a time, in order
+        if (result !== undefined) yield result;
+      }
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      await run.close();
+    }
+    // Files the helper reported are valid whatever the reply says. A reply that is ok without an event for a file says nothing of it: the
+    // core marks it not handed over.
+    if ('ok' in end) return;
+    const left = files.filter((f) => !answered.has(f.handle));
+    const stopped = 'gaveUp' in end || (end.error instanceof HelperError && end.error.code === 'CANCELLED');
+    if (stopped && signal?.aborted === true) {
+      yield* left.map((f) => cancelled(f));
+      return;
+    }
+    throw 'error' in end ? failureOf(end.error) : new Error(NO_ANSWER_MESSAGE);
+  }
+
+  /** The result of one event of the copy: undefined for an event that names no file of the batch or one already answered. */
+  private async resultOf(event: Json, byHandle: ReadonlyMap<string, CameraFile>, answered: Set<string>, workDir: string): Promise<Materialized | undefined> {
+    const file = typeof event.handle === 'string' ? byHandle.get(event.handle) : undefined;
+    if (file === undefined || answered.has(file.handle)) return undefined;
+    answered.add(file.handle);
+    if (typeof event.error === 'string') return { file, error: `Download failed: ${event.error}` };
+    const target = cameraLocalPath(workDir, file);
+    const problem = typeof event.path === 'string' ? await this.accepted(file, target, event.size) : 'the helper did not say where it wrote the file';
+    return problem === undefined ? { file, path: target } : { file, error: `Download failed: ${problem}` };
+  }
+
+  /** The copy is a file of the size the helper wrote, at the path the core asked for; its time becomes the camera's. A problem in words, or undefined. */
+  private async accepted(file: CameraFile, target: string, size: unknown): Promise<string | undefined> {
+    const problem = await problemWith(target, size, this.stat);
+    if (problem !== undefined || file.mtime <= 0) return problem;
+    try {
+      await utimes(target, file.mtime / 1000, file.mtime / 1000);
+    } catch (e) {
+      return `its time could not be set to the camera's (${e instanceof Error ? e.message : String(e)})`;
+    }
+    return undefined;
+  }
+
+  release(): Promise<void> {
+    // No request outlives its call, so there is nothing to let go.
+    return Promise.resolve();
+  }
+}

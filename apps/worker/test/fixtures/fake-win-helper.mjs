@@ -26,7 +26,7 @@
 // wpd.files, wpd.list). The device id is sent as `device`, because `id` is the request's own number. The file holds JSON
 //   { "devices": [ { "id", "vendor", "model", "serial", "name", "protocol"?: "MTP: 1.00", "busy"?: true, "noStorage"?: true,
 //                    "filesHold"?: true, "files"?: [ <file> ] } ],
-//     "unreadable"?: [ { "id", "name", "code" } ], "listHold"?: true }
+//     "unreadable"?: [ { "id", "name", "code" } ], "listHold"?: true, "canonicalDir"?: true }
 // and is read again for EVERY request, so a test rewrites it between requests. A <file> is
 //   { "handle", "relpath", "size", "modified"?: "2024-03-15T14:30:12" | null,
 //     "content"?: "<utf8 text written to disk>", "error"?: "<text>", "delay"?: <ms>, "hold"?: true, "unplug"?: true, "busy"?: true,
@@ -56,11 +56,14 @@
 //                                 that many ms (a wpd.cancel ends the wait), which is how a test cancels BETWEEN files; one with "hold" waits
 //                                 until a wpd.cancel; a cancelled copy answers CANCELLED (no event for the file it hit, no .part). A second
 //                                 copy while one runs is BUSY. When stdin closes a running copy is cancelled and the fake exits.
+//   "canonicalDir": true          the `path` of every file event is built on the folder as the file system spells it (`fs.realpathSync.native`: long
+//                                 names for an 8.3 spelling, the real folder for a link), as the real helper's path is (Task 204 fix round 1, B2), while
+//                                 the file is still written through the folder as it was sent. Off by default: the event path is `dir` as sent.
 //   tag                           (any wpd request) a string, or BAD_REQUEST; a tag that a running request already has is BAD_REQUEST.
 //   wpd.cancel { request } | { tag }   { cancelled: true } when a running wpd request has that number (or tag), else { cancelled: false };
 //                                 BAD_REQUEST otherwise. `request` wins when both are given. The cancelled request answers for itself.
 import { Buffer } from 'node:buffer';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
@@ -270,11 +273,13 @@ async function wpdCopy(id, request, state) {
   if (start === undefined) return;
   const { dir, device } = start;
   const total = request.handles.length;
+  // The folder the events name: as sent, or (canonicalDir) as the file system spells it.
+  const shown = readWpd().canonicalDir === true ? realpathSync.native(dir) : dir;
   const counts = { copied: 0, failed: 0 };
   const progress = () => `${counts.copied} copied and ${counts.failed} failed of ${total} files`;
   for (const handle of request.handles) {
     if (state.cancelled) break;
-    const outcome = await wpdCopyFile(id, dir, device.files?.find((f) => f.handle === handle), handle, state);
+    const outcome = await wpdCopyFile(id, { dir, shown }, device.files?.find((f) => f.handle === handle), handle, state);
     if (DEVICE_LEVEL[outcome] !== undefined) {
       counts.failed += 1;
       fail(id, DEVICE_LEVEL[outcome].code, `${DEVICE_LEVEL[outcome].text}: ${progress()}`);
@@ -312,7 +317,7 @@ function wpdScriptedFailure(file) {
  * 'busy' (the device refused the file's stream: its error event is sent) or 'hold' (nothing is sent: the script held this file until a
  * wpd.cancel). A file with `delay` waits that many ms, ending early when a wpd.cancel arrives, so a cancel can be sent between files.
  */
-async function wpdCopyFile(id, dir, file, handle, state) {
+async function wpdCopyFile(id, { dir, shown }, file, handle, state) {
   const target = file === undefined ? '' : path.join(dir, ...String(file.relpath).split('/'));
   let error = wpdRefusal(file, target);
   if (error === undefined && (file.hold === true ? await waitCancelled(state) : await waitCancelled(state, file.delay ?? 0))) return 'hold';
@@ -326,7 +331,7 @@ async function wpdCopyFile(id, dir, file, handle, state) {
   const bytes = typeof file.content === 'string' ? Buffer.from(file.content) : Buffer.alloc(Math.min(file.size ?? 0, 65_536));
   writeFileSync(`${target}.part`, bytes);
   renameSync(`${target}.part`, target);
-  send({ id, event: 'file', handle, path: target, size: file.size ?? bytes.length });
+  send({ id, event: 'file', handle, path: path.join(shown, ...String(file.relpath).split('/')), size: file.size ?? bytes.length });
   return 'copied';
 }
 
