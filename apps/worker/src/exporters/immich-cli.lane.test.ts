@@ -19,7 +19,9 @@ import { immichCliExporter } from './immich-cli.ts';
 // IMMICH_CLI_VERSION) as a child process against test/msw/immich.ts served from a loopback listener, so the CLI's real `-j` output, its
 // exit codes and its requests (bulk check, upload, album) are what the exporter parses. It runs in the real-tool lane
 // (scripts/lane-suites.mjs; scripts/assert-lane-tools.mjs fails the lane when `immich` is missing) and skips without the CLI elsewhere.
-const HAS_IMMICH = process.platform !== 'win32' && (await commandExists('immich'));
+// The CLI ships inside AIM (a dependency of the worker, D74), so `immich` resolves on every machine that has the workspace installed, Windows
+// included: the exporter starts the bundled copy with AIM's own Node on its entry file.
+const HAS_IMMICH = await commandExists('immich');
 
 const KEY = 'lane-key';
 const TAKEN = { year: 2026, month: 10, day: 23, hour: 14, minute: 30, second: 12 };

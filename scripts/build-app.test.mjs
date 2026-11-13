@@ -9,7 +9,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertSafeOut, buildApp, buildCommands, checkLockedVersions, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertSafeOut, buildApp, buildCommands, checkLockedVersions, findLinks, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 
 let dir;
 let root;
@@ -58,15 +58,23 @@ function makeStandalone(standalone) {
 /** A stand-in repo: what the web build and the start script leave for build-app to collect. */
 function makeRepo() {
   put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
-  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n");
+  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n");
   put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
   makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
   put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
   put(path.join(root, 'apps', 'web', 'public', 'icon.svg'), '<svg/>');
 }
 
+/** The Immich CLI as a deploy leaves it: the package, its bin entry (beside package.json) and a version the lockfile lists. */
+function putBundledCli(modules) {
+  const folder = path.join(modules, '@immich', 'cli');
+  put(path.join(folder, 'package.json'), JSON.stringify({ name: '@immich/cli', version: '3.3.5', bin: { immich: './bin/immich' } }));
+  put(path.join(folder, 'bin', 'immich'), '// cli');
+  return folder;
+}
+
 /** A runner that records its commands and, for the deploy, writes what pnpm would: the bundle and a compiled better-sqlite3 with build leftovers. */
-function fakeRun(calls, { afterDeploy } = {}) {
+function fakeRun(calls, { afterDeploy, withoutCli } = {}) {
   return async (argv, { cwd, env }) => {
     calls.push({ argv, cwd, env });
     if (argv.includes('deploy')) {
@@ -77,6 +85,7 @@ function fakeRun(calls, { afterDeploy } = {}) {
       put(path.join(build, 'Release', 'better_sqlite3.node'), 'binary');
       put(path.join(build, 'Release', 'obj', 'sqlite3.o'), 'object');
       put(path.join(build, 'Makefile'), 'makefile');
+      if (!withoutCli) putBundledCli(path.join(target, 'node_modules'));
       afterDeploy?.(target);
     }
     return 0;
@@ -373,10 +382,36 @@ describe('checkLockedVersions', () => {
   it('is part of the build, read from the root lockfile through an injected reader', async () => {
     const run = fakeRun([], { afterDeploy: (target) => putPackage(path.join(target, 'node_modules', 'zzz'), 'zzz', '2.0.0') });
     const base = { root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined };
-    const lockWith = (zzz) => `lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  'zzz@${zzz}': {}\n`;
+    const lockWith = (zzz) => `lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n  'zzz@${zzz}': {}\n`;
     await assert.rejects(buildApp({ ...base, readLock: () => lockWith('1.0.0') }), /zzz@2\.0\.0/);
     await buildApp({ ...base, readLock: () => lockWith('2.0.0') });
     assert.ok(existsSync(path.join(out, 'VERSION')));
+  });
+});
+
+describe('the Immich CLI in the build folder (D74)', () => {
+  it('is in the deployed worker where the worker finds it: worker/node_modules/@immich/cli, from the folder the bundle sits in', async () => {
+    await buildApp({ root, out, platform: 'linux', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    const entry = path.join(out, 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
+    assert.equal(readFileSync(entry, 'utf8'), '// cli');
+    assert.equal(await assertBundledCli(path.join(out, 'worker')), entry);
+  });
+
+  it('fails the build, naming the folder, when the deploy leaves no Immich CLI', async () => {
+    const run = fakeRun([], { withoutCli: true });
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /holds no Immich CLI/);
+  });
+
+  it('fails when the package is there without the entry its package.json names', async () => {
+    const run = fakeRun([], { afterDeploy: (target) => rmSync(path.join(target, 'node_modules', '@immich', 'cli', 'bin'), { recursive: true }) });
+    await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /holds no Immich CLI/);
+  });
+
+  it('does not take a copy from above the worker folder for the deployed one', async () => {
+    putBundledCli(path.join(dir, 'node_modules'));
+    const worker = path.join(dir, 'aim', 'worker');
+    put(path.join(worker, 'dist', 'main.mjs'));
+    await assert.rejects(assertBundledCli(worker), /holds no Immich CLI/);
   });
 });
 

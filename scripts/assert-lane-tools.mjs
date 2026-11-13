@@ -7,9 +7,11 @@
 //   node scripts/assert-lane-tools.mjs        # in the lane image (the repo's Dockerfile holds the pins)
 //   node scripts/assert-lane-tools.mjs --host # on this machine (Windows, Task 197): each tool is found the way AIM finds it
 //
-// `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then PATH; PATHEXT on
-// Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a tool the product finds. The
-// Immich CLI's npm .cmd shim is started the way the exporter starts it (AIM's Node on the package's entry). A line shows where each was found.
+// `--host` asks the worker's own resolver (apps/worker/src/tools.ts: the tools folder, its subfolders and their bin, then the copy that ships
+// with AIM, then PATH; PATHEXT on Windows; never a .cmd) where every tool is, and runs it by that absolute path, so a tool the check finds is a
+// tool the product finds. The Immich CLI is the one that ships with AIM (a dependency of the worker, D74): no install step, and it wins over a
+// global copy on PATH; it and npm's .cmd shim of one in the tools folder are started the way the exporter starts them (AIM's Node on the
+// package's entry). A line shows where each was found.
 import console from 'node:console';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -72,7 +74,8 @@ export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync
   const results = checkTools(probes, (cmd, args) => {
     const tool = found.get(cmd);
     if (tool === undefined) return failure('not found in the tools folder or on PATH', 'ENOENT');
-    if (tool.runnable) return runSync(tool.path, args);
+    // The Immich CLI that ships with AIM is a package, not a program: its path is the JavaScript entry (the exporter starts AIM's Node on it).
+    if (tool.runnable && tool.via !== 'bundled') return runSync(tool.path, args);
     const command = tool.name === 'immich' ? cliCommandFor(tool) : undefined;
     if (command === undefined) return failure(`${tool.path} is a .cmd shim AIM cannot run: install the program itself or put its .exe in the tools folder`, 'EACCES');
     if ('problem' in command) return failure(command.problem, 'EACCES');

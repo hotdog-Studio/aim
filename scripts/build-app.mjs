@@ -3,7 +3,7 @@
 // platform, in one folder that starts with `node start.mjs`:
 //
 //   dist/aim/
-//     worker/               the worker's production deploy: dist/main.mjs and node_modules
+//     worker/               the worker's production deploy: dist/main.mjs and node_modules (the Immich CLI among them, D74)
 //     web/                  Next's standalone output (the server is web/apps/web/server.js) with .next/static and public beside it
 //     start.mjs             the supervisor (scripts/start.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
@@ -21,7 +21,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { runner } from './run.mjs';
@@ -248,6 +248,21 @@ export function checkLockedVersions(workerDir, lockText) {
   }
 }
 
+/**
+ * The Immich CLI ships inside AIM (D74): the deployed worker must hold it where the worker finds it, `<worker>/node_modules/@immich/cli`
+ * from the folder the bundle sits in (`<worker>/dist`, the worker's own `bundledImmichEntry`). Returns the entry file; fails the build
+ * when there is none inside `workerDir` (a copy further up the tree is not the deployed one).
+ */
+export async function assertBundledCli(workerDir) {
+  const { bundledImmichEntry } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+  const entry = bundledImmichEntry(path.join(workerDir, 'dist'));
+  const inside = entry === undefined ? '..' : path.relative(workerDir, entry);
+  if (inside.startsWith('..') || path.isAbsolute(inside)) {
+    throw new Error(`the deployed worker (${workerDir}) holds no Immich CLI at node_modules/@immich/cli: @immich/cli must be a dependency of @aim/worker`);
+  }
+  return entry;
+}
+
 /** The web output assembled into `webOut`: the standalone server, its static files and its public folder. */
 function assembleWeb(root, webOut, log) {
   const web = path.join(root, 'apps', 'web');
@@ -300,6 +315,7 @@ export async function buildApp({
   pruneSqliteBuild(workerOut);
   removeBinFolders(workerOut);
   checkLockedVersions(workerOut, readLock(path.join(root, 'pnpm-lock.yaml')));
+  await assertBundledCli(workerOut);
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });

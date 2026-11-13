@@ -298,6 +298,65 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
         }
       });
 
+      describe('the Immich CLI that ships with AIM (D74)', () => {
+        /** The bundled package the way a deployed worker lays it out: `<app>/worker/node_modules/@immich/cli`, its entry beside its package.json. */
+        async function bundledImmich(name) {
+          const dir = path.join(root, `${platform}-${name}`);
+          await mkdir(path.join(dir, 'node_modules', '@immich', 'cli', 'bin'), { recursive: true });
+          const entry = path.join(dir, 'node_modules', '@immich', 'cli', 'bin', 'immich');
+          await writeFile(entry, '');
+          return entry;
+        }
+
+        const withBundled = (entry, { tools, onPath }, asked) =>
+          checkToolsOnHost(probes, {
+            resolve: createToolResolver({ platform, env: { ...env, PATH: onPath ?? '' }, toolsDir: tools, bundled: (n) => (n === 'immich' ? entry : undefined) }).resolve,
+            cliCommandFor,
+            runSync: fakeRun(asked),
+          });
+
+        it('is found with no install step, started as AIM’s own Node on its entry, and held to the pin', async () => {
+          const entry = await bundledImmich('bundled-only');
+          const tools = await toolsFolder('bundled-only', ['immich']);
+          const asked = [];
+          const { results, where } = await withBundled(entry, { tools }, asked);
+          assert.deepEqual(results.filter((r) => !r.ok), []);
+          assert.equal(where.get('immich'), entry);
+          const immich = asked.find(({ file }) => file === process.execPath);
+          assert.deepEqual(immich.args, [entry, '--version']);
+        });
+
+        it('wins over a global copy on PATH, so an older global install never decides the gate', async () => {
+          const entry = await bundledImmich('bundled-wins');
+          const tools = await toolsFolder('bundled-wins', ['immich']);
+          const global = path.join(root, `${platform}-bundled-wins-global`);
+          const globalFile = await npmImmich(global, platform);
+          const asked = [];
+          const { where } = await withBundled(entry, { tools, onPath: global }, asked);
+          assert.equal(where.get('immich'), entry);
+          assert.ok(!asked.some(({ file }) => file === globalFile));
+        });
+
+        it('loses to a copy the user put in the tools folder', async () => {
+          const entry = await bundledImmich('bundled-loses');
+          const tools = await toolsFolder('bundled-loses', ['immich']);
+          const own = path.join(tools, 'immich');
+          const ownFile = await npmImmich(own, platform);
+          const asked = [];
+          const { where } = await withBundled(entry, { tools }, asked);
+          assert.equal(where.get('immich'), ownFile);
+          assert.ok(!asked.some(({ args }) => args[0] === entry));
+        });
+
+        it('is reported missing, with the tools check’s own wording, when the package is absent and nothing else has it', async () => {
+          const tools = await toolsFolder('bundled-none', ['immich']);
+          const { results } = await withBundled(undefined, { tools }, []);
+          const immich = results.find((r) => r.name === 'immich');
+          assert.equal(immich.ok, false);
+          assert.match(immich.problem, /not found/);
+        });
+      });
+
       it('names each tool that is missing, and only those, with a problem that says it was not found', async () => {
         const tools = await toolsFolder('missing', ['ffprobe', 'cpfind', 'ascmhl-debug']);
         const { results } = await check(tools, []);
@@ -374,7 +433,7 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
     await rm(empty, { recursive: true, force: true });
   });
 
-  it('exits 1 and lists every tool, looking only in the tools folder it is given and on PATH', { timeout: 60_000 }, async () => {
+  it('exits 1 and lists every tool but the Immich CLI, which ships with AIM and answers at its pin; it looks only in the tools folder it is given, the bundled copy and PATH', { timeout: 60_000 }, async () => {
     const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['PATH', 'AIM_TOOLS_DIR', 'AIM_CONFIG_DIR'].includes(name.toUpperCase())));
     const child = spawn(process.execPath, [path.join(ROOT, 'scripts', 'assert-lane-tools.mjs'), '--host'], {
       env: { ...base, PATH: empty, AIM_TOOLS_DIR: empty, AIM_CONFIG_DIR: empty },
@@ -389,7 +448,11 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
       child.on('exit', resolve);
     });
     assert.equal(code, 1, stderr);
-    for (const { name } of probesFor(PINS)) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
+    for (const { name } of probesFor(PINS).filter((p) => p.name !== 'immich')) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
+    // The bundled copy of the worker (apps/worker/node_modules/@immich/cli), run for real by AIM’s own Node: no install step, and its version is the pin.
+    const bundled = path.join('apps', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
+    const line = stdout.split(/\r?\n/).find((l) => l.startsWith('ok       immich'));
+    assert.ok(line?.endsWith(bundled), `immich is not read ok from the bundled copy: ${stdout}`);
     assert.match(stdout, /MISSING {2}ffmpeg: not found in the tools folder or on PATH/);
   });
 });

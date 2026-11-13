@@ -127,12 +127,6 @@
       "cases": 5
     },
     {
-      "file": "apps/worker/src/exporters/immich-cli.lane.test.ts",
-      "title": "the Immich (CLI) exporter against the real immich CLI",
-      "group": "lane-platform-half",
-      "cases": 4
-    },
-    {
       "file": "apps/worker/src/exporters/restic.lane.test.ts",
       "title": "fails a file restic cannot read with its message and still makes the snapshot of the rest (POSIX only: mode 000 and not root)",
       "group": "posix-modes",

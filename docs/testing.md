@@ -226,7 +226,7 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 
 **A list that is pinned is refreshed in the change that moves it.** A change that adds, removes or renames a platform skip edits `scripts/platform-skips.json` and this table in the same
 commit, and when two branches each change the list, the merge that joins them runs `test:scripts` again and refreshes it before it goes anywhere: a count that was right on each branch is wrong on
-the merged head. The three `lane-platform-half` entries are keyed by the titles of the real-tool lane's guards (the `win32` half of `ascmhl.test.ts`, `folder.test.ts` and `immich-cli.lane.test.ts`): a change that
+the merged head. The two `lane-platform-half` entries are keyed by the titles of the real-tool lane's guards (the `win32` half of `ascmhl.test.ts` and `folder.test.ts`; `immich-cli.lane.test.ts` had a third until the Immich CLI shipped inside AIM, D74, and its guard became `commandExists`, true on both machines): a change that
 removes the Windows half of a guard removes the site from the scan, and the pin fails until those entries are updated, which is meant.
 
 | group | skips | cases | skipped on | why |
@@ -239,14 +239,14 @@ removes the Windows half of a guard removes the site from the scan, and the pin 
 | `posix-no-op` | 1 | 1 | Windows | a script that does nothing off Windows |
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
 | `fs-probe` | 1 | 1 | Windows | needs a case-sensitive destination, probed (default NTFS is not) |
-| `lane-platform-half` | 3 | 21 | Windows | the Windows half of the real-tool lane guards of Tasks 197 and 198 |
+| `lane-platform-half` | 2 | 17 | Windows | the Windows half of the real-tool lane guards of Tasks 197 and 198 |
 | `windows-real-os` | 11 | 19 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 4 | 40 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 5 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
+Skipped on Windows: **90** cases in 39 places (17 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,
@@ -778,8 +778,9 @@ A new worker test file that calls `commandExists(` must be added to `LANE_SUITES
 lane suite (a skip at run time writes no `<skipped/>`). The Immich CLI's version is the `Dockerfile`'s `ARG IMMICH_CLI_VERSION`,
 which the image and the lane read alike. Its suite, `immich-cli.lane.test.ts`, runs the real `immich` CLI through the
 `immich-cli` exporter against the fake Immich (`test/msw/immich.ts`) served on a loopback port by `test/msw/serve.ts`, and the fake
-answers the requests the CLI makes before it uploads (ping, `api-keys/me`, media types, statistics, `.well-known`). That suite skips
-on Windows, where the CLI is an npm `.cmd` shim that `execFile` cannot start.
+answers the requests the CLI makes before it uploads (ping, `api-keys/me`, media types, statistics, `.well-known`). That suite runs
+on both machines: since the Immich CLI ships inside AIM (D74) the guard is `commandExists('immich')`, which the bundled copy answers everywhere, and the
+exporter starts it with AIM's own Node on its entry file.
 
 ### The native real-tool gate (`preflight:lane:native`)
 
@@ -808,9 +809,9 @@ and a pattern that would match a whole suite. The entries are matched against `<
 writer's case whose root folder is named `My: Trip?` (Windows refuses a colon and a question mark in a name), and the Restic suite's case that makes a file unreadable with mode 000 (a Windows file has no such mode; an
 unreadable file there, from a deny entry or an exclusive lock, is another case that is not written yet). A case that is skipped for a Windows reason that is not on the list fails the gate until it has a twin or an entry.
 
-Three suites decide to skip on Windows in their own guards (the ASC MHL reference-tool cases of `ascmhl.test.ts` and of `folder.test.ts`, and the whole of `immich-cli.lane.test.ts`), and one case of `folder.test.ts`
-skips on a case-insensitive destination, which default NTFS is (`it.skipIf(!caseSensitive)`, group `fs-probe`). None of them is on `LANE_ALLOWED_SKIPS` or `WINDOWS_ALLOWED_SKIPS`, so the skip check fails on each skipped case and on the
-Immich suite for running no case: the gate cannot end green on Windows until those guards and that case are replaced (the three `lane-platform-half` entries and the `fs-probe` one of the platform-skips list name them). Nothing here says a
+Two suites decide to skip on Windows in their own guards (the ASC MHL reference-tool cases of `ascmhl.test.ts` and of `folder.test.ts`), and one case of `folder.test.ts`
+skips on a case-insensitive destination, which default NTFS is (`it.skipIf(!caseSensitive)`, group `fs-probe`). None of them is on `LANE_ALLOWED_SKIPS` or `WINDOWS_ALLOWED_SKIPS`, so the skip check fails on each skipped case:
+the gate cannot end green on Windows until those guards and that case are replaced (the two `lane-platform-half` entries and the `fs-probe` one of the platform-skips list name them). Nothing here says a
 real-tool suite passes on Windows.
 
 The Linux lane does not use any of this: the in-container script still runs `node scripts/assert-lane-tools.mjs || exit 1` with no `--host` and no `--allow`, and `scripts/preflight-linux.mjs`, `scripts/lane-run.mjs`,
