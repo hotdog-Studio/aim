@@ -14,14 +14,17 @@ from `pnpm-lock.yaml`, the `Dockerfile` and `scripts/third-party-licenses.json`,
 | @img/sharp-libvips-linux-x64 | 1.3.4 | LGPL-3.0-or-later | https://sharp.pixelplumbing.com |
 | @immich/cli | 3.3.5 | GNU Affero General Public License version 3 | https://github.com/immich-app/immich |
 | @immich/sdk | 3.3.5 | GNU Affero General Public License version 3 | https://github.com/immich-app/immich |
+| libheif-js | 1.23.5 | LGPL-3.0 | https://github.com/catdad-experiments/libheif-js#readme |
 
 The worker imports `@immich/sdk` (AGPL-3.0) to talk to Immich servers, so a published image would carry that package and this notice. It also ships the Immich CLI (`@immich/cli`, a dependency of the worker, under the same licence), which AIM starts as a separate program with its own Node.
-`sharp` links the libvips library, which its `@img/sharp-libvips-*` packages carry under the LGPL. `eslint-plugin-sonarjs` (LGPL-3.0-only) is a development
+`sharp` links the libvips library, which its `@img/sharp-libvips-*` packages carry under the LGPL. `libheif-js` (LGPL-3.0) is libheif compiled to WebAssembly: its `.wasm` file ships
+inside the package, and the worker runs it, in a process of its own, to decode HEIC and HEIF pictures on a system that has no libheif command-line tools (Windows, macOS); the image carries it
+too. `eslint-plugin-sonarjs` (LGPL-3.0-only) is a development
 dependency of the lint step; it is not in the production tree and not in the image.
 
 ## Production dependencies
 
-148 packages.
+149 packages.
 
 | Package | Version | Licence | Home page |
 | --- | --- | --- | --- |
@@ -108,6 +111,7 @@ dependency of the lint step; it is not in the production tree and not in the ima
 | is-number | 7.0.0 | MIT | https://github.com/jonschlinkert/is-number |
 | json-schema-ref-resolver | 3.0.1 | MIT | https://github.com/fastify/json-schema-ref-resolver#readme |
 | json-schema-traverse | 1.0.0 | MIT | https://github.com/epoberezkin/json-schema-traverse#readme |
+| libheif-js | 1.23.5 | LGPL-3.0 | https://github.com/catdad-experiments/libheif-js#readme |
 | light-my-request | 6.8.0 | BSD-3-Clause | https://github.com/fastify/light-my-request#readme |
 | lodash-es | 4.18.1 | MIT | https://lodash.com/custom-builds |
 | luxon | 3.7.2 | MIT | https://github.com/moment/luxon |

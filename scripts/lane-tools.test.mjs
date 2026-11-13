@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
-import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, probesFor, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
+import { ascmhlVersion, BUILT_IN_OFF_LINUX, dockerfilePin, immichClosure, immichPinProblems, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -428,5 +428,32 @@ describe('the ASC MHL requirements on Windows (Task 197 fix round)', () => {
   it('gives every requirement at least one hash, and still reads the ascmhl pin', () => {
     for (const block of blocks) assert.ok(/--hash=sha256:[0-9a-f]{64}/.test(block), `${firstLine(block)} has no hash`);
     assert.equal(ascmhlVersion(text), '1.2');
+  });
+});
+
+describe('the probes a host is asked for: the libheif tools only where the transform runs them', () => {
+  const all = probesFor(PINS).map((p) => p.name);
+
+  it('asks Linux for every probe, as the lane image always has', () => {
+    assert.deepEqual(probesForHost(PINS, 'linux').map((p) => p.name), all);
+  });
+
+  for (const platform of ['win32', 'darwin']) {
+    it(`leaves heif-convert and heif-enc out on ${platform}, where the transform decodes by itself, and nothing else`, () => {
+      const asked = probesForHost(PINS, platform).map((p) => p.name);
+      assert.deepEqual(asked, all.filter((name) => name !== 'heif-convert' && name !== 'heif-enc'));
+      assert.ok(asked.includes('ffmpeg') && asked.includes('rclone'));
+    });
+  }
+
+  it('names only probes that exist, so a renamed tool cannot leave a stale entry', () => {
+    for (const name of BUILT_IN_OFF_LINUX) assert.ok(all.includes(name), name);
+  });
+
+  it('agrees with TOOL_NEEDS, which says the HEIC transform decodes by itself on Windows and macOS: the tools it names are the ones left out', async () => {
+    const { allNeeds } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+    const heif = allNeeds().find((need) => need.kind === 'transform' && need.typeId === 'heif');
+    assert.deepEqual(heif.builtIn, ['win32', 'darwin']);
+    for (const name of heif.tools.filter((tool) => all.includes(tool))) assert.ok(BUILT_IN_OFF_LINUX.has(name), `${name} is built in off Linux but still probed there`);
   });
 });

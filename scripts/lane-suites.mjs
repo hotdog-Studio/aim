@@ -62,6 +62,16 @@ export function sameSuite(file, suite) {
  */
 export const WINDOWS_ALLOWED_SKIPS = [
   {
+    suite: 'apps/worker/src/transforms/heif.lane.test.ts',
+    title: /the HEIC\/HEIF transform against the real libheif/,
+    reason: "heif-convert and heif-enc have no Windows build, and on Windows the transform decodes with the built-in decoder: its cases (the describe before this one in the same file) run on Windows over committed files. These hold the libheif tools' own behaviour, which only Linux has.",
+  },
+  {
+    suite: 'apps/worker/src/transforms/heif.lane.test.ts',
+    title: /the built-in decoder against heif-convert, picture for picture/,
+    reason: "The comparison needs heif-convert, and on Windows there is none to compare with; the built-in decoder's own pictures are checked on both machines in the cases above it, and Linux runs this one.",
+  },
+  {
     suite: 'apps/worker/src/exporters/ascmhl.test.ts',
     title: /takes the folder name from the root, whatever characters it has/,
     reason: 'The root is named "My: Trip?"; Windows file systems refuse a folder with a colon or a question mark in its name, so the case has no Windows form.',

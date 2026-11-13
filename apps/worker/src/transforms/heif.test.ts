@@ -8,7 +8,10 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
-import { createHeifTransformer, exiftoolCopyArgs, heifConvertArgs, HeifConfigSchema, heifTransformer, isHdrTransfer, isHeif, primaryPosition } from './heif.ts';
+import type { Platform } from '@aim/core/platform';
+import { createHeifTransformer, exiftoolCopyArgs, heifConvertArgs, HeifConfigSchema, heifTransformer, isHdrTransfer, isHeif, primaryPosition, toolsDecoder } from './heif.ts';
+import type { HeifDecoder } from './heif-decode.ts';
+import { RESULT_PREFIX } from './heif-wasm.ts';
 import { derivedPath } from './paths.ts';
 
 describe('the arguments', () => {
@@ -122,14 +125,18 @@ async function run(transformer: Transformer, file: MediaFile): Promise<Array<Par
   return out;
 }
 
+/** The transform as Linux makes it: these cases are about the libheif tools, and run the same on every machine. */
 const type = (): ReturnType<typeof createHeifTransformer> =>
-  createHeifTransformer({
-    exiftoolWrite: async (file, args) => {
-      writes.push({ file, args });
-      await answers.write(file);
+  createHeifTransformer(
+    {
+      exiftoolWrite: async (file, args) => {
+        writes.push({ file, args });
+        await answers.write(file);
+      },
+      transferOf: async () => answers.transfer,
     },
-    transferOf: async () => answers.transfer,
-  });
+    'linux',
+  );
 
 const make = (given: Record<string, unknown> = {}, instance = 'heif-1'): Transformer => {
   const heif = type();
@@ -358,5 +365,86 @@ describe('heif transformer: a file with several images', () => {
   it('does not ask heif-info about a file with one image', async () => {
     await run(make(), await photo('DCIM/100/IMG_1.HEIC'));
     expect(calls.filter((c) => c.cmd === 'heif-info')).toEqual([]);
+  });
+});
+
+describe('heif transformer: the platform picks the decoder', () => {
+  const made = (platform: Platform, extra: Parameters<typeof createHeifTransformer>[0] = {}): Transformer => {
+    const heif = createHeifTransformer({ exiftoolWrite: async (file, args) => void writes.push({ file, args }), transferOf: async () => answers.transfer, ...extra }, platform);
+    return heif.create('heif-1', heif.config.parse({ quality: 80 }));
+  };
+
+  /** A fake of the built-in decoder's child: writes the .part the way the real one does and reports. */
+  const fakeChild =
+    (images = 1) =>
+    async (call: Call): Promise<StreamResult> => {
+      await writeFile(call.args[3]!, TINY_JPEG);
+      call.opts.onStdoutLine?.(`${RESULT_PREFIX}${JSON.stringify({ width: 4, height: 3, images, primary: 1 })}`);
+      return ok;
+    };
+
+  it("is the tools' decoder on Linux, whichever machine the test runs on: heif-convert, not AIM's Node", async () => {
+    await run(made('linux'), await photo('DCIM/100/IMG_1.HEIC'));
+    expect(calls.map((c) => c.cmd)).toEqual(['heif-convert']);
+  });
+
+  it.each<Platform>(['win32', 'darwin'])("is the built-in decoder on %s: AIM's own Node on the child, no libheif tool asked for", async (platform) => {
+    answers.convert = fakeChild();
+    const file = await photo('DCIM/100/IMG_1.HEIC');
+    const [original, jpeg] = await run(made(platform), file);
+    expect(original!.path).toBe(file.path);
+    expect(jpeg).toMatchObject({ relpath: file.relpath, variant: 'jpeg' });
+    expect(calls.map((c) => c.cmd)).toEqual([process.execPath]);
+    expect(calls[0]!.args.slice(-5, -2)).toEqual([file.path, `${jpeg!.path}.part`, '80']);
+    expect(await readFile(jpeg!.path!)).toEqual(TINY_JPEG);
+    expect(writes).toEqual([{ file: jpeg!.path, args: exiftoolCopyArgs(file.path) }]);
+  });
+
+  it.each<Platform>(['win32', 'darwin'])('%s: still passes PQ and HLG files through, before any decoder starts', async (platform) => {
+    answers.transfer = 16;
+    const out = await run(made(platform), await photo('DCIM/100/ONE.HIF'));
+    expect(out).toHaveLength(1);
+    expect(calls).toEqual([]);
+  });
+
+  it.each<Platform>(['win32', 'darwin'])("%s: keeps the original flowing and gives the decoder's own words when it fails", async (platform) => {
+    answers.convert = async (call) => {
+      throw new SysError(process.execPath, call.args, 1, 'the file is not a HEIC/HEIF file libheif can read');
+    };
+    const file = await photo('DCIM/100/IMG_1.HEIC');
+    const seen: Array<Partial<MediaFile>> = [];
+    const attempt = async (): Promise<void> => {
+      for await (const yielded of made(platform).transform([structuredClone(file)], ctx)) seen.push(yielded);
+    };
+    await expect(attempt()).rejects.toThrow('the file is not a HEIC/HEIF file libheif can read');
+    expect(seen.map((m) => m.path)).toEqual([file.path]);
+    expect(writes).toEqual([]);
+  });
+
+  it('says a several-image file once per job, with the built-in decoder as with the tools', async () => {
+    answers.convert = fakeChild(2);
+    const transformer = made('win32');
+    await run(transformer, await photo('DCIM/100/IMG_1.HEIC'));
+    await run(transformer, await photo('DCIM/100/IMG_2.HEIC'));
+    expect(ctx.logs).toEqual([expect.stringContaining('holds 2 images; converting the primary one (1)')]);
+  });
+
+  it("takes a decoder given to it over the platform's own", async () => {
+    const seen: string[] = [];
+    const decoder: HeifDecoder = {
+      kind: 'wasm',
+      toJpeg: async (file, out, _ctx, notes) => {
+        seen.push(`${path.basename(file.path)} q${notes.quality}`);
+        await writeFile(out, TINY_JPEG);
+      },
+    };
+    const [, jpeg] = await run(made('linux', { decoder }), await photo('DCIM/100/IMG_1.HEIC'));
+    expect(seen).toEqual(['IMG_1.HEIC q80']);
+    expect(calls).toEqual([]);
+    expect(jpeg).toMatchObject({ variant: 'jpeg' });
+  });
+
+  it('keeps the tools decoder as the one object every Linux transform shares', () => {
+    expect(toolsDecoder.kind).toBe('tools');
   });
 });

@@ -49,6 +49,9 @@ const boxOf = (type: string, ...payload: Buffer[]): Buffer => {
 /** The `irot` property: the image is shown turned `quarterTurns` quarter turns anticlockwise. */
 export const irotProperty = (quarterTurns: 1 | 2 | 3): Buffer => boxOf('irot', Buffer.from([quarterTurns]));
 
+/** The `imir` property: the image is shown mirrored; `axis` 0 swaps top and bottom, 1 swaps left and right (as libheif and Windows read it). */
+export const imirProperty = (axis: 0 | 1): Buffer => boxOf('imir', Buffer.from([axis]));
+
 /** The `colr` property with an `nclx` colour description (H.273 code points). */
 export const nclxProperty = (colour: Colour): Buffer =>
   boxOf('colr', Buffer.from('nclx', 'latin1'), u16(colour.primaries), u16(colour.transfer), u16(colour.matrix), Buffer.from([0x80]));

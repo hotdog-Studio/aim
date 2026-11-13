@@ -20,6 +20,8 @@ export interface ToolNeed {
   tools: string[];
   /** `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. Absent: they do. */
   windows?: false;
+  /** The platforms where AIM does this feature's work itself (the built-in HEIC decoder): the tools are not used there, never missing, listed as built in. */
+  builtIn?: readonly Platform[];
   /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
   when?: (config: Record<string, unknown>) => boolean;
 }
@@ -32,7 +34,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
   core: [{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }],
   transform: [
     { kind: 'transform', typeId: 'video', tools: ['ffmpeg', 'ffprobe'] },
-    { kind: 'transform', typeId: 'heif', tools: ['heif-convert', 'heif-info'] },
+    { kind: 'transform', typeId: 'heif', tools: ['heif-convert', 'heif-info'], builtIn: ['win32', 'darwin'] },
     { kind: 'transform', typeId: 'dng', tools: ['dnglab'] },
     { kind: 'transform', typeId: 'timelapse', tools: ['ffmpeg'] },
     { kind: 'transform', typeId: 'hdr', tools: ['align_image_stack', 'enfuse'] },
@@ -65,6 +67,9 @@ const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources
 
 /** Whether `need` does not apply on `platform`: its tools have no build there. */
 const notOn = (need: ToolNeed, platform: Platform): boolean => platform === 'win32' && need.windows === false;
+
+/** Whether AIM does `need`'s work itself on `platform`, with no outside program. */
+const builtInOn = (need: ToolNeed, platform: Platform): boolean => need.builtIn?.includes(platform) === true;
 
 /** Whether `instance` (of the type `need` names) needs the tools: it is on, and the need's `when` agrees with its config. */
 const needsOf = (need: ToolNeed, instance: { enabled: boolean; config: Record<string, unknown> }): boolean =>
@@ -105,11 +110,13 @@ export function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Plat
       const users = needs.filter((need) => need.tools.includes(name));
       // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
       const unavailable = users.every((need) => notOn(need, platform)) ? ({ unavailable: true } as const) : {};
+      // Built in: every feature that asks for it does the work itself here (nothing to install, whatever is on disk).
+      const builtIn = users.every((need) => builtInOn(need, platform)) ? ({ builtIn: true } as const) : {};
       const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform)) }));
-      if (found === undefined) return { name, found: false, ...unavailable, neededBy };
-      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, neededBy };
+      if (found === undefined) return { name, found: false, ...unavailable, ...builtIn, neededBy };
+      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...builtIn, neededBy };
       const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};
-      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, neededBy };
+      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, ...builtIn, neededBy };
     }),
   );
 }
@@ -141,7 +148,7 @@ export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, 
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
       // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
-      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform) && needsOf(n, instance));
+      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform) && !builtInOn(n, platform) && needsOf(n, instance));
       warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers));
     }
   }

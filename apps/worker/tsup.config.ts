@@ -2,12 +2,13 @@ import { cp } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'tsup';
 
-// The production worker: one ESM file, dist/main.mjs. Node does not strip types inside
+// The production worker: one ESM file, dist/main.mjs, and beside it dist/heif-wasm-child.mjs, the process the built-in HEIC decoder
+// starts with AIM's own Node (heif-decode.ts looks for it next to main.mjs). Node does not strip types inside
 // node_modules, where `pnpm deploy` puts @aim/core, so core's TypeScript source is bundled in.
 // Every other dependency stays external (tsup's default for package.json dependencies) and ships
 // in the deployed node_modules; the natives are named here as well so they can never be inlined.
 export default defineConfig({
-  entry: { main: 'src/main.ts' },
+  entry: { main: 'src/main.ts', 'heif-wasm-child': 'src/transforms/heif-wasm-child.ts' },
   outDir: 'dist',
   outExtension: () => ({ js: '.mjs' }),
   format: ['esm'],
@@ -15,7 +16,7 @@ export default defineConfig({
   target: 'node24',
   clean: true,
   noExternal: ['@aim/core'],
-  external: ['better-sqlite3', 'sharp', 'exiftool-vendored'],
+  external: ['better-sqlite3', 'sharp', 'exiftool-vendored', 'libheif-js'],
   // A bundled CommonJS module's `require` needs a real one in ESM output; aliased so it cannot
   // clash with the bundle's own `createRequire` import.
   banner: {

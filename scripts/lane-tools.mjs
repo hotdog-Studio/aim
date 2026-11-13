@@ -155,6 +155,19 @@ export function probesFor(pins) {
 }
 
 /**
+ * The tools AIM does not ask a machine that is not Linux for: the HEIC/HEIF transform decodes with the built-in decoder there (libheif
+ * has no Windows build; apps/worker/src/transforms/heif-decode.ts), and the lane's HEICs on such a machine are committed files, not
+ * `heif-enc`'s. On Linux the image's libheif tools are what the transform runs.
+ */
+export const BUILT_IN_OFF_LINUX = new Set(['heif-convert', 'heif-enc']);
+
+/** The probes for a machine of `platform` (`process.platform` of the script that asks): all of them on Linux, without the built-in ones elsewhere. */
+export function probesForHost(pins, platform) {
+  const probes = probesFor(pins);
+  return platform === 'linux' ? probes : probes.filter((probe) => !BUILT_IN_OFF_LINUX.has(probe.name));
+}
+
+/**
  * The Windows install groups (Task 197, D66): the tools that come from one install, in the order the owner installs them. `label` is
  * the first cell of the group's row in docs/deploy.md's "Tools on Windows" table; `names` are the tool names the row covers (the lane's
  * probes and the names of TOOL_NEEDS). scripts/preflight-lane-native.mjs sends the reader to that row for every tool it did not find, and

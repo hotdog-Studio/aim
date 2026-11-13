@@ -331,6 +331,10 @@
     "license": "MIT",
     "homepage": "https://github.com/epoberezkin/json-schema-traverse#readme"
   },
+  "libheif-js@1.23.5": {
+    "license": "LGPL-3.0",
+    "homepage": "https://github.com/catdad-experiments/libheif-js#readme"
+  },
   "light-my-request@6.8.0": {
     "license": "BSD-3-Clause",
     "homepage": "https://github.com/fastify/light-my-request#readme"

@@ -1,5 +1,7 @@
 # Linux container build: keep LF in the working tree on every platform.
 * text=auto eol=lf
+# The committed HEIC fixtures are binary whatever their bytes look like (test/fixtures/heic).
+test/fixtures/heic/*.heic binary
 
 # Safety net: strip whole lines ending in `#gitignore` from *.properties at commit
 # time (git config filter.gitignore.clean). Do not rely on it for sonar.token —

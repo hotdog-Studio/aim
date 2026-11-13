@@ -23,7 +23,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
-import { groupOfTool, probesFor, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
+import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
 import { LANE_SUITES } from './lane-suites.mjs';
 
 // An upper-case drive letter: vitest names its projects' files by the path it was started from, and the repo's own scripts are run from one.
@@ -108,7 +108,7 @@ async function main() {
     platform: process.platform,
     deployText: await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8'),
     suites: LANE_SUITES,
-    checkTools: async () => checkToolsOnHost(probesFor(pinsOf(dockerfile, requirements)), await hostDeps()),
+    checkTools: async () => checkToolsOnHost(probesForHost(pinsOf(dockerfile, requirements), process.platform), await hostDeps()),
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
     runVitest: (args) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args]),
     reportExists: (file) => Promise.resolve(existsSync(path.join(ROOT, file))),

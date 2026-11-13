@@ -324,6 +324,46 @@ describe('tools with no Windows build (windows: false)', () => {
   });
 });
 
+describe('tools the built-in decoder replaces (builtIn)', () => {
+  const none = lookupOf({});
+  const HEIF_TOOLS = ['heif-convert', 'heif-info'];
+  const heifOn = doc({ transforms: [instance('h1', 'heif')] });
+  /** What the strip counts: not usable, not unavailable, not built in, and needed by something that is on. */
+  const counted = (tools: ToolView[]): string[] =>
+    tools.filter((t) => !t.found && t.unavailable !== true && t.builtIn !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+
+  it('marks the HEIC/HEIF transform on Windows and macOS and nothing else', () => {
+    const flagged = allNeeds().filter((need) => need.builtIn !== undefined);
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['transform:heif']);
+    expect(flagged[0]!.builtIn).toEqual(['win32', 'darwin']);
+    expect(flagged[0]!.tools).toEqual(HEIF_TOOLS);
+  });
+
+  it.each(['win32', 'darwin'] as const)('%s: the two libheif tools are built in, still say what would have needed them, and are not counted missing', async (platform) => {
+    const report = await toolsReport(heifOn, none, platform);
+    expect(report.filter((t) => t.builtIn === true).map((t) => t.name)).toEqual(HEIF_TOOLS);
+    expect(report.find((t) => t.name === 'heif-convert')).toEqual({ name: 'heif-convert', found: false, builtIn: true, neededBy: [{ kind: 'transform', typeId: 'heif', enabled: true }] });
+    expect(counted(report)).toEqual(['ffmpeg']);
+  });
+
+  it.each(['win32', 'darwin'] as const)('%s: a libheif tool that is installed is reported found and still built in (it is not used)', async (platform) => {
+    const report = await toolsReport(heifOn, lookupOf({ 'heif-convert': 'C:\\tools\\heif-dec.exe' }), platform);
+    expect(report.find((t) => t.name === 'heif-convert')).toMatchObject({ found: true, path: 'C:\\tools\\heif-dec.exe', builtIn: true });
+  });
+
+  it('linux: the tools are needed as before, not built in, counted missing when the transform is on', async () => {
+    const report = await toolsReport(heifOn, none, 'linux');
+    expect(report.some((t) => 'builtIn' in t)).toBe(false);
+    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HEIF_TOOLS].toSorted());
+  });
+
+  it('warns about missing libheif tools on linux and not on win32 or darwin', async () => {
+    expect(await missingToolWarnings(heifOn, none, 'linux')).toEqual(['h1 name is on but needs heif-convert and heif-info, which are not installed.']);
+    expect(await missingToolWarnings(heifOn, none, 'win32')).toEqual([]);
+    expect(await missingToolWarnings(heifOn, none, 'darwin')).toEqual([]);
+  });
+});
+
 describe('missingToolWarnings', () => {
   it('names an enabled instance whose tool is missing, once per instance, in list order', async () => {
     const warnings = await missingToolWarnings(

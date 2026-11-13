@@ -1,19 +1,24 @@
 import { mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
 import { getExiftool } from '../dates.ts';
 import { renameRetry } from '../fsutil.ts';
 import { exclude, STALE_SIZE_TAGS } from './copy-tags.ts';
 import { writeTags } from '../exiftool-fmt.ts';
+import { createWasmDecoder, decoderKindFor } from './heif-decode.ts';
+import type { DecodeNotes, HeifDecoder } from './heif-decode.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
 import { runTool } from './tools.ts';
 
 /**
  * The built-in HEIC/HEIF transform (Task 104): a JPEG copy of each phone `.heic`, `.heif` and Canon or Sony `.hif` still.
- * `heif-convert` (Debian's `libheif-examples`) decodes it and applies the file's rotation and mirror properties itself;
- * exiftool then copies the EXIF, XMP and ICC profile across and sets `Orientation` to 1, because the pixels are already
+ * A decoder makes the JPEG and applies the file's rotation and mirror properties itself: on Linux `heif-convert` (Debian's
+ * `libheif-examples`), elsewhere the built-in WebAssembly one (`heif-decode.ts`, picked by the platform parameter, never by reading the
+ * host here); both are libheif. exiftool then copies the EXIF, XMP and ICC profile across and sets `Orientation` to 1, because the pixels are already
  * upright and the EXIF turn libheif leaves in the JPEG would turn them a second time. 10-bit HDR files (PQ, HLG) are left
  * alone: neither heif-convert nor anything else in the image can tone-map them, and a plain 8-bit copy would look washed
  * out. Which of the two the task chose, and why, is in `docs/operations.md`.
@@ -71,15 +76,17 @@ export function primaryPosition(lines: string[]): number | undefined {
 
 // --- The transformer -------------------------------------------------------------------------------------
 
-/** The things tests replace: exiftool, which a unit test has no real HEIC for. */
+/** The things tests replace: exiftool, which a unit test has no real HEIC for, and the decoder. */
 export interface HeifDeps {
   /** The worker's exiftool writing `args` to `file`. */
   exiftoolWrite(file: string, args: string[]): Promise<void>;
   /** The numeric transfer characteristic of the file's `nclx` colour description; undefined when it has none. */
   transferOf(file: string): Promise<number | undefined>;
+  /** Makes the JPEG: the libheif tools or the built-in decoder, by the platform the transformer was made for. */
+  decoder: HeifDecoder;
 }
 
-const defaultDeps: HeifDeps = {
+const defaultDeps: Omit<HeifDeps, 'decoder'> = {
   async exiftoolWrite(file, args) {
     await writeTags(file, args);
   },
@@ -109,7 +116,7 @@ async function linesOf(tool: string, args: string[], ctx: ExportContext): Promis
  * The JPEG heif-convert made in `scratch`. A file with one image gives `image.jpg`; one with several (a collection)
  * gives `image-1.jpg`, `image-2.jpg` ... and no `image.jpg`: the primary one is taken, found through `heif-info`.
  */
-async function chooseImage(job: Job, file: MediaFile, scratch: string, ctx: ExportContext): Promise<string> {
+async function chooseImage(notes: DecodeNotes, file: MediaFile, scratch: string, ctx: ExportContext): Promise<string> {
   const names = await readdir(scratch);
   if (names.includes(`${SCRATCH_NAME}.jpg`)) return path.join(scratch, `${SCRATCH_NAME}.jpg`);
   const numbered = names.map((n) => NUMBERED.exec(n)?.[1]).filter((n): n is string => n !== undefined).map(Number).sort((a, b) => a - b);
@@ -117,21 +124,29 @@ async function chooseImage(job: Job, file: MediaFile, scratch: string, ctx: Expo
   const primary = numbered.length > 1 ? primaryPosition(await linesOf('heif-info', [file.path], ctx)) : 1;
   const wanted = primary !== undefined && numbered.includes(primary) ? primary : numbered[0]!;
   // One line per job (ledger 228): a phone's burst of multi-image files would otherwise say it for every file.
-  sayOnce(job, ctx, onceKey('images'), `${file.relpath} holds ${numbered.length} images; converting the primary one (${wanted}), as for every such file of the job`);
+  notes.say('images', `${file.relpath} holds ${numbered.length} images; converting the primary one (${wanted}), as for every such file of the job`);
   return path.join(scratch, `${SCRATCH_NAME}-${wanted}.jpg`);
 }
 
+/** The libheif tools (Linux): `heif-convert` into a scratch folder, the primary image of it renamed to `out`. */
+export const toolsDecoder: HeifDecoder = {
+  kind: 'tools',
+  async toJpeg(file, out, ctx, notes) {
+    const scratch = `${out}.work`;
+    await rm(scratch, { recursive: true, force: true });
+    await mkdir(scratch, { recursive: true });
+    try {
+      await runTool('heif-convert', heifConvertArgs(file.path, path.join(scratch, `${SCRATCH_NAME}.jpg`), notes.quality), { ctx });
+      await renameRetry(await chooseImage(notes, file, scratch, ctx), out);
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  },
+};
+
 /** Decodes `file` into `out` and gives the JPEG its metadata. */
 async function convert(job: Job, deps: HeifDeps, file: MediaFile, out: string, ctx: ExportContext): Promise<void> {
-  const scratch = `${out}.work`;
-  await rm(scratch, { recursive: true, force: true });
-  await mkdir(scratch, { recursive: true });
-  try {
-    await runTool('heif-convert', heifConvertArgs(file.path, path.join(scratch, `${SCRATCH_NAME}.jpg`), job.config.quality), { ctx });
-    await renameRetry(await chooseImage(job, file, scratch, ctx), out);
-  } finally {
-    await rm(scratch, { recursive: true, force: true });
-  }
+  await deps.decoder.toJpeg(file, out, ctx, { quality: job.config.quality, say: (key, line) => sayOnce(job, ctx, onceKey(key), line) });
   await deps.exiftoolWrite(out, exiftoolCopyArgs(file.path));
 }
 
@@ -179,9 +194,12 @@ function makeTransformer(instanceId: string, config: HeifConfig, deps: HeifDeps)
 
 export type HeifTransformerType = TransformerType<typeof HeifConfigSchema>;
 
-/** The HEIC/HEIF transform; `overrides` replace what a unit test cannot have (a real HEIC for exiftool). */
-export function createHeifTransformer(overrides: Partial<HeifDeps> = {}): HeifTransformerType {
-  const deps: HeifDeps = { ...defaultDeps, ...overrides };
+/**
+ * The HEIC/HEIF transform for `platform` (the real one by default): the libheif tools on Linux, the built-in decoder on Windows and
+ * macOS. `overrides` replace what a unit test cannot have (a real HEIC for exiftool, a real decoder).
+ */
+export function createHeifTransformer(overrides: Partial<HeifDeps> = {}, platform: Platform = currentPlatform()): HeifTransformerType {
+  const deps: HeifDeps = { ...defaultDeps, decoder: decoderKindFor(platform) === 'tools' ? toolsDecoder : createWasmDecoder(), ...overrides };
   return {
     pluginKind: 'transformer',
     typeId: HEIF_TYPE,

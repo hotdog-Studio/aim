@@ -12,7 +12,7 @@ import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner } from './assert-lane-tools.mjs';
-import { probesFor, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
+import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_SUITES } from './lane-suites.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
@@ -448,7 +448,8 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
       child.on('exit', resolve);
     });
     assert.equal(code, 1, stderr);
-    for (const { name } of probesFor(PINS).filter((p) => p.name !== 'immich')) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
+    // Every tool this machine is asked for: not the libheif tools off Linux, where the transform decodes by itself.
+    for (const { name } of probesForHost(PINS, process.platform).filter((p) => p.name !== 'immich')) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
     // The bundled copy of the worker (apps/worker/node_modules/@immich/cli), run for real by AIM’s own Node: no install step, and its version is the pin.
     const bundled = path.join('apps', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
     const line = stdout.split(/\r?\n/).find((l) => l.startsWith('ok       immich'));

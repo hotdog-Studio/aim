@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
-import { ascmhlVersion, dockerfilePin, probesFor } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin, probesFor, probesForHost } from './lane-tools.mjs';
 import { runner } from './run.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -121,13 +121,13 @@ export function report(results, where) {
 async function main(argv) {
   const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
   const requirements = readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
-  const probes = probesFor(pinsOf(dockerfile, requirements));
+  const pins = pinsOf(dockerfile, requirements);
   if (argv.includes('--host')) {
-    const { results, where } = await checkToolsOnHost(probes, await hostDeps());
+    const { results, where } = await checkToolsOnHost(probesForHost(pins, process.platform), await hostDeps());
     return report(results, where);
   }
   const { runSync } = runner(ROOT, process.env);
-  return report(checkTools(probes, (cmd, args) => runSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })));
+  return report(checkTools(probesFor(pins), (cmd, args) => runSync(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) process.exitCode = await main(process.argv.slice(2));

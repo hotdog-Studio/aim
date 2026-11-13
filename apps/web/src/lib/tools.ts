@@ -12,9 +12,12 @@ const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
 /** The words for a tool the worker's system has no build of. */
 const UNAVAILABLE = 'Not available on Windows';
 
+/** The words for a tool AIM does the work of itself on the worker's system: nothing to install. */
+const BUILT_IN = 'Built in on this system: AIM does not use this program';
+
 /** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts; one with no build for this system does not). Tools, not features. */
 export function missingCount(tools: readonly ToolView[]): number {
-  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.neededBy.some((need) => need.enabled)).length;
+  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.builtIn !== true && tool.neededBy.some((need) => need.enabled)).length;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -29,7 +32,7 @@ function listed(names: readonly string[]): string {
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
   const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
   const notes: string[] = [];
-  const absent = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true).map((tool) => tool.name);
+  const absent = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true).map((tool) => tool.name);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
@@ -55,6 +58,10 @@ function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
 
 /** A row of the Tools section: where a found tool is, or that it is not installed (or a shim) and which features need it. */
 export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
+  if (tool.builtIn === true) {
+    const features = neededByText(tool, nameOf);
+    return features === '' ? BUILT_IN : `${BUILT_IN} (${features})`;
+  }
   if (tool.found && tool.bundled === true) return `Included with AIM at ${tool.path ?? ''}`;
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);
