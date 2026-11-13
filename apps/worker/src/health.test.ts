@@ -238,9 +238,10 @@ describe('HealthMonitor', () => {
     });
 
     it.each([
-      { platform: 'win32' as const, unavailable: ['blkid', 'blockdev', 'gphoto2', 'lsblk', 'mount', 'umount'] },
+      // The six device tools have no Windows build; Hugin's eight are unavailable when none was found (D75: its installer may not unpack).
+      { platform: 'win32' as const, unavailable: ['align_image_stack', 'autooptimiser', 'blkid', 'blockdev', 'cpclean', 'cpfind', 'enfuse', 'gphoto2', 'hugin_executor', 'lsblk', 'mount', 'pano_modify', 'pto_gen', 'umount'] },
       { platform: 'linux' as const, unavailable: [] },
-    ])('marks the tools only the Linux device sources use unavailable on $platform, from the monitor’s platform', async ({ platform, unavailable }) => {
+    ])('marks the tools only the Linux device sources use, and Hugin\'s when none is found, unavailable on $platform, from the monitor’s platform', async ({ platform, unavailable }) => {
       const m = monitorWith([], { platform });
       settings = AppSettingsSchema.parse({});
       await m.check();

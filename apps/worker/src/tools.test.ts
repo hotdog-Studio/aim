@@ -348,6 +348,7 @@ describe('the module-level resolver', () => {
     it('reads the process environment: AIM_TOOLS_DIR, else tools in AIM_CONFIG_DIR', async () => {
       const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
       vi.stubEnv('PATH', '');
+      vi.stubEnv('AIM_BUNDLED_TOOLS_DIR', ''); // a checkout that ran tools:fetch has a bundled folder: this test is about the other two places
       const viaDir = touch(`dir/${fileOf(platform, 'ffmpeg')}`);
       const viaConfig = touch(`conf/tools/${fileOf(platform, 'ffprobe')}`);
       vi.stubEnv('AIM_CONFIG_DIR', path.join(root, 'conf'));
@@ -363,6 +364,7 @@ describe('the module-level resolver', () => {
 
     it('finds the Immich CLI that ships with AIM, and under no other name, with the tools folder empty and PATH empty', async () => {
       vi.stubEnv('PATH', '');
+      vi.stubEnv('AIM_BUNDLED_TOOLS_DIR', ''); // (no fetched programs either: the Immich CLI is the one bundled package)
       vi.stubEnv('AIM_CONFIG_DIR', path.join(root, 'conf'));
       vi.stubEnv('AIM_TOOLS_DIR', '');
       vi.resetModules();
