@@ -1485,8 +1485,10 @@ so the next plug matches by time as usual and reads nothing.
 - Any doubt means "new": an earlier import that recorded no checksum (some exporters report none), earlier entries that disagree about
   the bytes, a file that cannot be read, a time that moved by something other than whole quarter-hours or by more than 26 hours.
 - The reads cost time, once per file: a card of large clips whose times all moved is read in full once. The job log says so in one line,
-  `N files recognised by content after a clock or time-zone change`, and nothing is copied again. The checksum is kept in memory until the
-  worker restarts, so a file that was read and not matched is not read again by the next job.
+  `N files recognised by content after a clock or time-zone change`, and nothing is copied again. A recognised file is remembered under its new
+  time, so later plugs match it by time and read nothing. A file that was read and did not match is imported, and is then known by its
+  own time too; if that import did not finish, the checksum AIM computed stays in memory (for that path, size and time) until the worker
+  restarts, so another job in the same run does not read it again, and the first job after a restart does.
 - The rule only decides that a file is already imported. It never moves, deletes or changes anything on the card. On a drop folder with
   **After import** set to move or delete, such a file leaves the folder only under the same condition as any other already-imported file:
   its bytes are found at every destination that keeps them.

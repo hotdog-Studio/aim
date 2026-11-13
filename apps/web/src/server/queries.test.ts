@@ -157,6 +157,27 @@ describe('listVolumes', () => {
     expect(counts).toEqual({ v1: 4, v2: 2, v3: 0 });
   });
 
+  it('counts a recognised file once: a second index row with the same bytes under a shifted time is not another file (Task 196)', () => {
+    const hour = 3_600_000;
+    db.insert(importedFiles)
+      .values([
+        { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1000, job_id: 1, checksum: 'a'.repeat(32) },
+        { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1000 + hour, job_id: 1, checksum: 'a'.repeat(32) }, // the same file, recognised later
+        { volume_id: 'v2', relpath: 'b', size: 1, mtime: 1000, job_id: 1, checksum: 'b'.repeat(32) },
+        // A name re-used with other bytes is another file, though path and size are equal.
+        { volume_id: 'v2', relpath: 'b', size: 1, mtime: 1000 + hour, job_id: 2, checksum: 'c'.repeat(32) },
+      ])
+      .run();
+    db.insert(importedFileExporters)
+      .values([
+        { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1000, exporter_id: 'nas', job_id: 1 },
+        { volume_id: 'v2', relpath: 'a', size: 1, mtime: 1000 + hour, exporter_id: 'nas', job_id: 1 },
+      ])
+      .run();
+    const counts = Object.fromEntries(listVolumes(db, defaultSettings()).map((v) => [v.id, v.file_count]));
+    expect(counts).toMatchObject({ v1: 2, v2: 3 });
+  });
+
   it('counts jobs and files and reports rule errors', () => {
     const list = listVolumes(db, defaultSettings());
     expect(list.map((v) => v.id)).toEqual(['v1', 'v2', 'v3']);

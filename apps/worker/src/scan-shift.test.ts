@@ -273,6 +273,17 @@ describe('scanVolume: a file whose time moved by whole quarter-hours', () => {
     expect(reads).toEqual([]);
   });
 
+  it('leaves a file with an exact key alone that is pending only for an exporter added since: no hash, no marker', async () => {
+    const { file, reads } = await scan(REMEMBERED, await rowAt(REMEMBERED + HOUR), BYTES, {
+      imported: importedAt(REMEMBERED, new Set(['nas'])),
+      instances: ['nas', 'backup'],
+    });
+    expect(file?.classification).toEqual({ status: 'pending', only: ['backup'] });
+    expect(file?.shiftedFrom).toBeUndefined();
+    expect(file?.contentSum).toBeUndefined();
+    expect(reads).toEqual([]);
+  });
+
   it('leaves a file with a different path or size alone', async () => {
     const row = await rowAt(REMEMBERED);
     const other = await cardOf({ 'DCIM/100/IMG_0002.JPG': { bytes: BYTES, mtime: REMEMBERED + HOUR }, [RELPATH]: { bytes: `${BYTES}!`, mtime: REMEMBERED + HOUR } });

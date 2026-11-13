@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
-import { importedFileExporters, importedFiles, jobFiles, jobs, volumes } from '@aim/core/db';
+import { importedFileExporters, importedFiles, indexedFilesSql, jobFiles, jobs, volumes } from '@aim/core/db';
 import type { Db, JobFileRow, VolumeRow } from '@aim/core/db';
 import { isDropVolume } from '@aim/core/drop';
 import { ImportCommandSchema, LayoutPreviewBodySchema, MarkReadBodySchema, PluginTestBodySchema } from '@aim/core/events';
@@ -164,6 +164,12 @@ function afterTick<T>(fn: () => T): Promise<T> {
 
 const volumeRow = (db: Db, id: string): VolumeRow | undefined =>
   db.select().from(volumes).where(eq(volumes.id, id)).get();
+
+/** How many files the card's dedupe index holds: a file recognised under a second time (Task 196) is one file, not two rows. */
+function indexedFiles(db: Db, id: string): number {
+  const row = db.sqlite.prepare(`SELECT (${indexedFilesSql('@id', false)}) AS n`).get({ id }) as { n: number };
+  return row.n;
+}
 
 /**
  * The card's rules after `patch`: `rules` replaces them (null clears them), and the clock offset
@@ -420,7 +426,9 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
             .set({ source_state: null, ...(newest === undefined ? {} : { history_floor: newest.id }) })
             .where(eq(volumes.id, id))
             .run();
-          return tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
+          const files = indexedFiles(db, id);
+          tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run();
+          return files;
         });
         devices.forgetDrop(id);
         return { deleted };
@@ -435,7 +443,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         // migration 0013 took the foreign key off `jobs.volume_id` so the row can go.
         const files = db.transaction((tx) => {
           tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
-          const deleted = tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run().changes;
+          const deleted = indexedFiles(db, id);
+          tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run();
           tx.delete(volumes).where(eq(volumes.id, id)).run();
           return deleted;
         });

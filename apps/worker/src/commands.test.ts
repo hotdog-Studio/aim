@@ -2,7 +2,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   exportResults,
@@ -32,6 +32,7 @@ import { makeCommands } from './commands.ts';
 import { ConflictError, ForbiddenError } from './errors.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import { hashFile } from './hash.ts';
+import { recordShifted } from './scan-shift.ts';
 import { DirSession } from './sources/dir-session.ts';
 import { UploadSession, UploadSource } from './sources/upload.ts';
 
@@ -144,6 +145,14 @@ const volumeOf = (worker: TestWorker, id: string): VolumeRow | undefined =>
   worker.db.select().from(volumes).where(eq(volumes.id, id)).get();
 const dedupeOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, volumeId)).all();
+/** Gives each indexed file of the card a checksum and a second index row one hour later, as a recognised file has after a clock change (Task 196). */
+function shiftAll(worker: TestWorker, volumeId: string): void {
+  const rows = dedupeOf(worker, volumeId);
+  rows.forEach((r, i) => {
+    worker.db.update(importedFiles).set({ checksum: String(i).padStart(32, 'c') }).where(and(eq(importedFiles.volume_id, volumeId), eq(importedFiles.relpath, r.relpath))).run();
+  });
+  recordShifted(worker.db, volumeId, rows.map((r) => ({ relpath: r.relpath, size: r.size, mtime: r.mtime + 3_600_000, shiftedFrom: r.mtime })));
+}
 const recordsOf = (worker: TestWorker, volumeId: string) =>
   worker.db.select().from(importedFileExporters).where(eq(importedFileExporters.volume_id, volumeId)).all();
 
@@ -184,7 +193,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 
 // Each case plugs a card in and imports it over HTTP: file copies and child processes, which a loaded box needs longer than vitest's 5 s for.
 describe('worker commands', { timeout: 20_000 }, () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'erase', 'renew', 'preview', 'unmount', 'plugme'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -405,6 +414,16 @@ describe('worker commands', { timeout: 20_000 }, () => {
       expect((await send(worker, 'DELETE', '/volumes/fake-nope/history')).status).toBe(404);
     });
 
+    it('reports a recognised file once when it forgets: a shifted second index row is not a second file', async () => {
+      await plug(worker, 'twice');
+      await jobEnds(worker, await startImport(worker, 'twice', ['nas']), 'success');
+      shiftAll(worker, 'fake-twice');
+      expect(dedupeOf(worker, 'fake-twice')).toHaveLength(10);
+      const res = await send(worker, 'DELETE', '/volumes/fake-twice/history');
+      expect(await res.json()).toEqual({ deleted: 5 });
+      expect(dedupeOf(worker, 'fake-twice')).toEqual([]);
+    });
+
     it("records the card's newest job as the history floor, with the history it forgets (decision 4)", async () => {
       await plug(worker, 'floor');
       const floorOf = () => worker.db.select({ floor: volumes.history_floor }).from(volumes).where(eq(volumes.id, 'fake-floor')).get()?.floor;
@@ -436,6 +455,15 @@ describe('worker commands', { timeout: 20_000 }, () => {
   });
 
   describe('DELETE /volumes/:id', () => {
+    it('reports a recognised file once when it deletes the card: a shifted second index row is not a second file', async () => {
+      await plug(worker, 'erase2');
+      await jobEnds(worker, await startImport(worker, 'erase2', ['nas']), 'success');
+      shiftAll(worker, 'fake-erase2');
+      expect((await worker.post('/test/unplug', { name: 'erase2' })).status).toBe(204);
+      const res = await send(worker, 'DELETE', '/volumes/fake-erase2');
+      expect(await res.json()).toEqual({ deleted: { files: 5 } });
+    });
+
     it('answers 409 while a job runs, then 409 while the card is plugged in, then removes the record and its history but keeps its jobs', async () => {
       await plug(worker, 'erase');
       const running = await startImport(worker, 'erase', ['gate']);
