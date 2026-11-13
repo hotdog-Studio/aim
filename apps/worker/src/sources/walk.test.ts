@@ -44,6 +44,22 @@ describe('isHiddenPath', () => {
     expect(isHiddenPath('DCIM/100X/..')).toBe(false);
     expect(isHiddenPath('../.Trashes/x')).toBe(true);
   });
+
+  it('flags the three Windows system folders at the top of a volume, in any case, and nowhere else (D63)', () => {
+    for (const name of ['System Volume Information', '$RECYCLE.BIN', 'RECYCLER']) {
+      expect(isHiddenPath(`${name}/x.jpg`)).toBe(true);
+      expect(isHiddenPath(`${name.toLowerCase()}/deep/x.jpg`)).toBe(true);
+      expect(isHiddenPath(`${name.toUpperCase()}/x.jpg`)).toBe(true);
+      expect(isHiddenPath(name)).toBe(true);
+      // Only the FIRST segment, exactly: a deeper folder of that name is the user's own, and a prefix is another name.
+      expect(isHiddenPath(`DCIM/${name}/x.jpg`)).toBe(false);
+      expect(isHiddenPath(`${name} copy/x.jpg`)).toBe(false);
+      expect(isHiddenPath(`${name}2/x.jpg`)).toBe(false);
+      expect(isHiddenPath(`x${name}/x.jpg`)).toBe(false);
+    }
+    // A leading path step is not a segment (as for the dot rule): the folder is still the first named one.
+    expect(isHiddenPath('./RECYCLER/x.jpg')).toBe(true);
+  });
 });
 
 describe('walkDir', () => {
@@ -74,6 +90,21 @@ describe('walkDir', () => {
     expect(names(files)).toEqual(['DCIM/100X/A.JPG']);
     const exact = await collect(walkDir(root, { skipHidden: true, under: 'DCIM' }));
     expect(names(exact)).toEqual(['DCIM/100X/A.JPG']);
+  });
+
+  it('does not enter a system folder at the root, but reads the same name deeper down (D63)', async () => {
+    await mkdir(path.join(root, 'System Volume Information'));
+    await mkdir(path.join(root, '$RECYCLE.BIN', 'S-1-5'), { recursive: true });
+    await mkdir(path.join(root, 'recycler'));
+    await mkdir(path.join(root, 'DCIM', 'RECYCLER'));
+    await writeFile(path.join(root, 'System Volume Information', 'tracking.log'), 'x');
+    await writeFile(path.join(root, '$RECYCLE.BIN', 'S-1-5', 'old.jpg'), 'x');
+    await writeFile(path.join(root, 'recycler', 'old.jpg'), 'x');
+    await writeFile(path.join(root, 'DCIM', 'RECYCLER', 'mine.jpg'), 'x');
+    expect(names(await collect(walkDir(root, { skipHidden: true })))).toEqual(['DCIM/100X/A.JPG', 'DCIM/RECYCLER/mine.jpg', 'MISC/y.bin']);
+    expect(names(await collect(walkDir(root, { skipHidden: true, under: 'RECYCLER' })))).toEqual([]);
+    const all = await collect(walkDir(root, { skipHidden: false }));
+    expect(names(all)).toContain('System Volume Information/tracking.log');
   });
 
   it('yields nothing when under does not exist', async () => {

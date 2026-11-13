@@ -4,13 +4,20 @@ import path from 'node:path';
 import type { SourceFile } from '@aim/core/plugins';
 
 /**
- * True when any segment starts with '.', or the basename starts with '._' (AppleDouble). `.` and
- * `..` are path steps, not hidden names: a camera that lists one has the file marked unsafe and
+ * The folders Windows keeps at the top of a volume (lower case, compared in any case): the volume's index and tracking data and the
+ * recycle bin. A card that carries one is read without it, on every platform (D63); only the FIRST segment is looked at, so a folder
+ * of that name deeper down, or a longer name that starts with one, is the user's own.
+ */
+const SYSTEM_FOLDERS: ReadonlySet<string> = new Set(['system volume information', '$recycle.bin', 'recycler']);
+
+/**
+ * True when any segment starts with '.', or the basename starts with '._' (AppleDouble), or the first segment is a Windows system folder
+ * (`SYSTEM_FOLDERS`). `.` and `..` are path steps, not hidden names: a camera that lists one has the file marked unsafe and
  * read as an error (R164), which hiding it would bury.
  */
 export function isHiddenPath(relpath: string): boolean {
   const segments = relpath.split('/').filter((s) => s !== '' && s !== '.' && s !== '..');
-  return segments.some((s) => s.startsWith('.'));
+  return segments.some((s) => s.startsWith('.')) || (segments[0] !== undefined && SYSTEM_FOLDERS.has(segments[0].toLowerCase()));
 }
 
 /** A file-system error as a walk reports it: its code (`EACCES`), else its message. */

@@ -65,6 +65,13 @@ describe('classifyFile', () => {
     });
   });
 
+  it('ignores a file in a Windows system folder at the top of the volume, like a hidden one (D63)', () => {
+    expect(classifyFile(f('System Volume Information/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
+    expect(classifyFile(f('$RECYCLE.BIN/S-1-5/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
+    expect(classifyFile(f('recycler/x.jpg'), opts)).toEqual({ status: 'ignored', reason: 'hidden' });
+    expect(classifyFile(f('DCIM/RECYCLER/x.jpg'), opts)).toEqual({ status: 'pending' });
+  });
+
   it('skips already imported files with the previous job id', () => {
     const imported = indexed('DCIM/100/A.JPG', 7);
     expect(classifyFile(f('DCIM/100/A.JPG'), { ...opts, imported })).toEqual({
