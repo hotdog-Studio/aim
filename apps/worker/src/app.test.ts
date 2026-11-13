@@ -125,7 +125,12 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
 
   it('releases the lock at stop, and on a start that fails after taking it', async () => {
     const worker = await createWorker(options());
-    expect(JSON.parse(await readFile(lockFile(), 'utf8'))).toEqual({ pid: process.pid, started: expect.any(String), token: expect.any(String) });
+    const lock = JSON.parse(await readFile(lockFile(), 'utf8')) as Record<string, unknown>;
+    expect(lock).toMatchObject({ pid: process.pid, started: expect.any(String), token: expect.any(String) });
+    // Linux adds the process start time and the boot id; Windows and macOS read neither. Nothing else may appear.
+    const extra = Object.entries(lock).filter(([key]) => !['pid', 'started', 'token'].includes(key));
+    expect(extra.map(([key]) => key).every((key) => key === 'procStart' || key === 'bootId')).toBe(true);
+    expect(extra.every(([, value]) => typeof value === 'string')).toBe(true);
     await worker.stop();
     await expect(readFile(lockFile())).rejects.toMatchObject({ code: 'ENOENT' });
 
@@ -139,7 +144,7 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
   });
 
   it('refuses to start, with AlreadyRunning and nothing touched, when a running process holds the lock', async () => {
-    await writeFile(lockFile(), JSON.stringify({ pid: process.ppid, started: '2026-11-13T00:00:00.000Z' }));
+    await writeFile(lockFile(), JSON.stringify({ pid: process.ppid, started: new Date().toISOString() }));
     const work = path.join(configDir, 'work', '1', 'part.bin');
     await mkdir(path.dirname(work), { recursive: true });
     await writeFile(work, 'in flight');
