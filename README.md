@@ -4,7 +4,8 @@ AIM imports photos, videos and audio-recorder takes from memory cards and camera
 server. It copies every new file to the destinations you choose (a folder or NAS share, Immich, or
 any rclone remote), sorted into dated folders, and remembers what each destination has, so a card
 plugged in again copies nothing twice and a destination you add later still gets the earlier files.
-It runs as one Docker container whose web UI shows each import live, keeps a catalogue of past
+It runs as one Docker container on a Linux host, or natively on Windows ([Quick start on Windows](#quick-start-on-windows):
+card readers and cameras not yet), and its web UI shows each import live, keeps a catalogue of past
 imports and holds the settings. A bell in the top bar counts what needs a look, and a Notifications
 page keeps a history of finished imports, problems and system errors, with or without a push
 notifier.
@@ -114,6 +115,34 @@ answers `{"status":"ok", …}`. To update, `git pull` and run the same command a
 - `stop_grace_period: 40s` lets a running import finish the file it is copying when the container
   stops. Keep it in a compose file of your own.
 
+## Quick start on Windows
+
+AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. This is the first step of Windows support, and
+it has limits you should know before you start:
+
+- **What works.** AIM starts, imports from a drop folder, a browser upload or an rclone remote, writes to a folder on a drive letter or a
+  network share, says in Settings which of the programs it can use are missing, and stops cleanly. The Docker image on Docker Desktop
+  stays a second way to run it, for the same network sources.
+- **Not yet.** Card readers and cameras (USB and network) do not work on Windows yet: use the Linux image for those. The programs
+  AIM uses for transforms and some destinations (ffmpeg, rclone, restic and the rest) are looked up and reported, but they are not yet
+  proven on Windows; you install them yourself.
+- **Not offered.** A Windows service, an installer, a Windows container image, macOS, Windows on Arm. Video transforms encode in software
+  on Windows.
+
+1. Install Node 24.2 or later (64-bit), so that `node` runs in a console.
+2. Get AIM's build folder, the one that holds `start.mjs` beside `worker`, `web` and `helper`
+   ([docs/deploy.md](docs/deploy.md#windows) says what is in it).
+3. In a console in that folder, run `node start.mjs`. The first start creates the config folder `%ProgramData%\AIM`, which only your
+   account, SYSTEM and Administrators can open (it holds the worker token and the database), and the import folder `C:\AIM\import`.
+4. Open `http://127.0.0.1:3000`. A native run answers on this PC only; [docs/deploy.md](docs/deploy.md#reaching-aim-from-other-computers)
+   says how to open it to your network.
+5. To stop AIM, press Ctrl+C in its console (a running import gets up to 30 seconds to reach a file boundary), or run
+   `node start.mjs stop` from another console. Closing the console window ends AIM abruptly: AIM starts its shutdown, but Windows ends the
+   process within about 5 seconds, and the next start recovers as after a crash.
+
+Then follow [First run](#first-run), with `C:\AIM\import` where it says `/import`. To start AIM when you log on, see
+[Task Scheduler](docs/deploy.md#start-at-logon-with-task-scheduler).
+
 ## First run
 
 As shipped, `docker-compose.yml` has `AIM_USERNAME=` empty, which turns the login off: every request
@@ -126,7 +155,7 @@ The password is changed, and every session ended, under Settings → Account and
 Nothing is imported until a destination is set up:
 
 1. Open Settings. Under Pipeline, pick `Folder`, press `Add exporter`, check its root (`/import` by
-   default) and press Save.
+   default, `C:\AIM\import` on Windows) and press Save.
 2. Plug in a card. The dashboard shows it importing, with live progress, then `Safe to remove`.
 3. `/jobs` lists every import with its counts and per-destination results. `/cards` lists every card
    AIM has seen, with its nickname and any rules of its own (which destinations, which transforms, a folder template, a clock
@@ -407,7 +436,8 @@ links point there.
 
 ## Environment reference
 
-Set these in the compose file's `environment` list.
+Set these in the compose file's `environment` list. For a native run on Windows, set them in the console (or as user environment variables)
+before `node start.mjs`; the Windows defaults of the folders are in the table.
 
 ### Environment only
 
@@ -419,14 +449,16 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_USERNAME`, `AIM_PASSWORD` | unset | With both set and a password of 8 characters or more, that user is created, or its password reset, at every start, and `/setup` is closed. A shorter password changes nothing and is logged. |
 | `AIM_AUTH` | on | `off` turns login off: every request runs as an anonymous user. Any Host is accepted unless `AIM_PUBLIC_URL` is set; a change needs a same-origin `Origin`. No protection against DNS rebinding while `AIM_PUBLIC_URL` is unset: a DNS-rebinding page opened in a browser that can reach AIM can change things. Set `AIM_PUBLIC_URL` (a full address with its scheme) or turn the login on. |
 | `AIM_PUBLIC_URL` | unset | The address AIM is reached at, such as `https://aim.example.com`. Notifications link to the job there (the `{job_url}` token). With login off, setting it restricts AIM to that address, so opening AIM by any other host answers 403 "Host not allowed". It must be a full address with its scheme: a value without one (`aim.lan:8090`), or one with a user name or password, is ignored with a warning in the logs (never repeating it), as if unset. Links built from it use the address as AIM reads it (`HTTP:Aim.Lan/aim/` becomes `http://aim.lan/aim`); when it is ignored they are empty. |
-| `AIM_ALLOWED_ROOTS` | `/import` | The folders the Settings directory picker offers, separated by `:` (`;` on Windows, where a drive letter holds a colon). A path is checked on its real path, so a folder that is a symlink needs its target listed too. The picker says "Cannot access <folder>" for a folder AIM may not read, and "Path is outside the allowed roots" for one that is not under a root. |
+| `AIM_ALLOWED_ROOTS` | `/import`; `C:\AIM\import` on Windows (`%SystemDrive%\AIM\import`); none on macOS | The folders the Settings directory picker offers, separated by `:` (`;` on Windows, where a drive letter holds a colon). Roots are compared without regard to case on Windows, and `/` reads as `\`, so `d:/Photos/` and `D:\Photos` are one root. AIM does not browse the network: type a UNC root (`\\nas\share\photos`) in the field. A path is checked on its real path, so a folder that is a symlink needs its target listed too. The picker says "Cannot access <folder>" for a folder AIM may not read, and "Path is outside the allowed roots" for one that is not under a root. |
 | `AIM_PTP` | unset | `1` keeps cameras on even when `AIM_FAKE_DEVICES` is set. Otherwise cameras are polled when `gphoto2` is installed, as in the image, and `AIM_FAKE_DEVICES` is unset (and the `ptp` source instance is enabled, as it is by default). |
 | `AIM_ALLOW_LOOP` | unset | `1` treats loop devices as cards, for importing from a disk image attached with `losetup`. |
 | `AIM_DROP_DIR` | unset | The drop folder inside the container, such as `/drop`: each folder in it is a card, imported in place. Unset turns the drop source off. Mount it read-only, unless a Drop folder source moves or deletes imported files (After import). |
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
-| `AIM_CONFIG_DIR` | `/config` | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/` and `scripts/` live. The image sets it. |
-| `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker inside the container. The image sets it. |
-| `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` | The web server's port and address inside the container. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. |
+| `AIM_CONFIG_DIR` | `/config`; `%ProgramData%\AIM` on Windows (`C:\ProgramData\AIM` when `ProgramData` is missing); none on macOS | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/`, `scripts/` and `tools/` live. The image sets it. On macOS AIM does not start until this and `AIM_ALLOWED_ROOTS` are both set. |
+| `AIM_TOOLS_DIR` | `<config folder>/tools` | The folder AIM looks in for ffmpeg, rclone, restic and the other programs it starts, before it looks on `PATH`: the folder itself, then each folder inside it and each of their `bin` folders. Empty or unset means the default. See [The tools folder](docs/operations.md#the-tools-folder). |
+| `AIM_HELPER_PATH` | `helper\aim-helper.exe` beside `start.mjs` | Windows only: the full path of the small helper program that ties every tool AIM starts to AIM's own life. Must be an absolute path; a relative one is refused with an alert and AIM runs without the helper. See [The Windows helper](docs/architecture.md#the-windows-helper). |
+| `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker. The image sets it. The worker listens on the port in it (on `127.0.0.1` only), and `node start.mjs stop` finds the worker through it, so a run with another port must give the same value to the stop command. |
+| `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` in the image; `3000`, `127.0.0.1` in a native run | The web server's port and address. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. A native run (`node start.mjs` on Windows) listens on `127.0.0.1` only unless `HOSTNAME` is set, and on Next's own default port 3000 unless `PORT` is. |
 | `AIM_TEST_HOOKS` | unset | `1` adds the end-to-end tests' routes, which delete every row in the database or write history into it (`POST /test/seed`). Never set it on a real install; only the e2e stack and the local showcase's stack (`docker-compose.demo.hooks.yml`, [testing](docs/testing.md#the-local-showcase)) set it, never [the demo](docs/demo.md) a person runs. |
 | `AIM_TEST_CARDS` | unset | The folder of test cards that the test routes plug in. Tests only. |
 | `AIM_START_CMDS` | the worker and the web | The commands the container's supervisor (`start.mjs`) runs, as a JSON list of argument lists: the first is the worker, the rest are web processes it restarts. Its tests only. |

@@ -107,7 +107,9 @@ curl -sS -b jar.txt "$BASE/api/settings" | jq '.settings + {revision: .revision}
 - 400 `{ "error": "validation", "errors": [{ "path", "message" }] }` lists every rejected field, with
   the path inside the document (`exporters.0.config.root`).
 - 200 `{ "ok": true, "reloaded": true, "revision": N }` once it is saved. `reloaded: false` means the
-  worker did not pick it up now (it was restarting); it reads the saved document at its next start.
+  worker did not pick it up now (it was restarting); it reads the saved document at its next start. The answer also carries
+  `warnings`, a list of sentences, only when some enabled transform, exporter or source instance needs a program that is not installed
+  (`Proxy is on but needs ffmpeg and ffprobe, which are not installed.`); the save has still happened.
 - 503 means the worker was down before the write and nothing was saved.
 
 ### Importing from a browser by hand: the upload calls

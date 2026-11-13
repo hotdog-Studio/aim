@@ -216,6 +216,8 @@ delete something ask first, inline, on the same line.
 - A settings save that changes rcd's options (an `extra_flags` or `bwlimit` change, or enabling,
   disabling or reordering an instance that sets one) restarts rcd.
 - Copies in flight during that restart fail with `rclone restarted`. They can be retried.
+- AIM asks the daemon to quit through its own `core/quit` call before it signals it, at shutdown, at that restart and after a failed start; see
+  [How a tool is ended](#how-a-tool-is-ended).
 
 ### `extra_flags`
 
@@ -383,6 +385,10 @@ Settings lists this exporter as "Webhook (job manifest)", because the generic we
 - A file ending in `.mjs`, `.cjs` or `.js` is run under AIM's own Node (`node <file>`) and needs no execute bit. Any other file is
   run directly, so it needs the execute bit and a `#!` line (`chmod +x`), and the interpreter it names must be in the image: it
   has `sh` and `node`, not Python. Nothing is run through a shell, and the script gets no arguments.
+- On Windows a script must end `.mjs`, `.cjs`, `.js` (run with AIM's own Node) or `.exe` (run directly). A `.cmd`, `.bat`, `.ps1` or any other file is
+  refused when Settings are saved, when the job starts and by the Test button: `On Windows a script must be a .mjs, .cjs, .js or .exe file; <name> is not one`.
+  On Linux and macOS nothing changes. The scripts folder is `scripts` in the config folder (`/config/scripts` in the image,
+  `%ProgramData%\AIM\scripts` on Windows), and the Script field and the save-time message `The script must be a file in <folder>…` name the real one.
 - It runs in `/config/scripts` as its working directory, once per job, with:
   - the manifest on **stdin**, as one JSON document. Read it to the end;
   - the job's idempotency key in `AIM_IDEMPOTENCY_KEY` (the webhook's `Idempotency-Key`). **A script owns its idempotency:** AIM
@@ -549,6 +555,10 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   `rclone::sftp,host=…:repo`) are refused, as they are for the rclone exporter and source: an option appended to a
   remote's name could send that remote's stored password to another host. `s3:` and `b2:` repositories take their credentials (`AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`) from the container's environment.
+- **rclone for an `rclone:` repository.** restic starts rclone itself. When the rclone AIM resolved is in the tools folder
+  ([The tools folder](#the-tools-folder)), restic is started with `-o rclone.program=<that rclone>`, so the tools folder's rclone is the one it
+  uses; an rclone found on `PATH` is left for restic to find, as before. On Windows an rclone that is only a `.cmd` shim is refused with the
+  shim message before restic runs.
 - **Password** is a secret like the Immich key: Settings shows only its last four characters. AIM hands it to restic in the
   environment (`RESTIC_PASSWORD`), never in a command line, and it is masked in the job log and in an error (see Error text below). Any `RESTIC_*` or
   `RCLONE_*` variable the container itself has is removed for restic's calls (an encrypted `rclone.conf`'s `RCLONE_CONFIG_PASS`
@@ -765,7 +775,8 @@ above and below it keep the loaded page's numbers until you reload.
 - A save that lands while a check runs gets one more check right after it.
 - Each enabled folder exporter's root shows its free space and whether it is `mounted`.
 - `mounted` means the root sits on a mounted filesystem other than the container's own disk:
-  the root itself, or a folder above it, is a mountpoint.
+  the root itself, or a folder above it, is a mountpoint. On Windows it means the root's drive (or share) answers within 5 seconds;
+  see [Roots on Windows](#roots-on-windows).
 - A root that cannot be read shows 0 free and not mounted, and raises no low-disk alert. If the instance has `require_mountpoint`
   on, the check raises a `system.error`, `Destination not mounted: <root> is not a mountpoint`, for each of its roots (`root`,
   `videos_root`, `audio_root`) that is not itself a mountpoint, at most once an hour per instance and root. Without
@@ -790,6 +801,9 @@ above and below it keep the loaded page's numbers until you reload.
 - The strip updates when a root's free space changes at the precision it shows (`123 GB`), when a
   check result changes, or when a notifier's result changes.
 - A deleted notifier's last result is dropped from the health view.
+- The strip shows "N tools missing", linking to Settings, Tools, while a feature that is switched on needs a program that is not installed
+  (see [Tools](#tools)); it shows nothing at zero. The health view carries the report as `tools`, refreshed with the check and on every settings
+  save.
 - The `Service` badge in the strip follows the page's live update stream (`/api/events`). Until the stream has opened or failed once, it
   shows what the server said when it rendered the page. After that it reads `down` whenever the stream is not open: it shows `down` as soon
   as the browser sees the stream end (the worker or the web server stopped), and `ok` again when the page has reconnected (the page
@@ -800,6 +814,64 @@ above and below it keep the loaded page's numbers until you reload.
   awake computer: a hidden tab's timers are slowed by the browser, so `down` can come later there, and when a sleeping computer or a
   frozen tab resumes, the badge can read `down` for a moment before the queued pings arrive and the page reconnects. A reverse proxy that buffers the stream
   holds the pings back and makes the badge flip every 45 seconds: switch buffering off for `/api/events` (see [deploy.md](deploy.md)).
+
+## Tools
+
+Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumbnails, and the video and timelapse transforms), dnglab, libheif's
+converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info`, `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
+(`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, the Immich CLI, gphoto2
+(cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
+install. The image carries all of these; a native Windows run uses the ones the user installs.
+
+### The tools report
+
+- **Settings, Tools.** The Tools section lists every one of those programs as `Found at <path>` or `Not installed — needed by <features>`
+  (the features by their names in Settings, with `(off)` after one that is switched off). A tool that is missing turns off only the features that
+  need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
+  within a minute of being installed, and at once after a save of Settings. The section is the page as it loaded; it does not update live.
+- **A `.cmd` shim.** A tool whose only match is a `.cmd` or `.bat` file reads "`<tool>` was found at `<path>`, but it is a .cmd shim AIM cannot run.
+  Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. A Scoop or Chocolatey `rclone.exe`
+  shim is a real executable and works.
+- **The Immich CLI on Windows.** `npm install -g @immich/cli` leaves `immich.cmd`. AIM finds the package's JavaScript entry beside it
+  (`node_modules\@immich\cli`, from the `bin` of its `package.json`) and runs it with its own Node, so the Tools section lists the CLI as found
+  and says which file it starts ("Found at <shim>, started through <entry>"). If the package is not beside the shim (pnpm or yarn global, a moved
+  folder) the shim message applies: put the CLI's own install next to the shim, or use the image.
+- **Linux tools on Windows.** The card-reader and camera programs (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`, `gphoto2`) have no build for
+  Windows. They are listed as "Not available on Windows — needed by <features>", in the muted colour, and are never counted as missing. With
+  the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven.
+- **The strip.** The Dashboard's status strip shows "N tools missing" with a "see Tools" link to `/settings#tools`, only while a feature that is
+  switched on needs a tool that is not installed. N counts tools, not features; a `.cmd` shim counts; a tool with no build for this system does
+  not. It shows nothing when every tool a switched-on feature needs is there. A tool counts as needed when any instance of its type is
+  enabled; thumbnails always count.
+- **Each instance.** A source, transform or exporter whose tool is missing shows "Needs <tool>, which is not installed" (several: "Needs a and b,
+  which are not installed"; a shim: "which is a .cmd shim AIM cannot run") under its header, switched on or off, in the warning colour.
+- **Saving.** Saving Settings with an enabled transform, exporter or source that needs a missing tool still saves, and the Sources and Pipeline
+  sections say which, beside "Saved" ("Proxy is on but needs ffmpeg and ffprobe, which are not installed."); the next edit drops the note. A
+  restic exporter with an `rclone:` repository also needs rclone, and says so.
+
+### The tools folder
+
+- **Where.** `AIM_TOOLS_DIR`, else `tools` in the config folder (`/config/tools` in the image, `%ProgramData%\AIM\tools` on Windows). Empty or
+  unset means the default. The folder need not exist.
+- **Order.** For every tool name AIM looks in the tools folder itself; in each folder directly inside it, sorted by name; in each of those
+  folders' `bin` folder; and then on `PATH`. The first match wins, so several unzipped programs can sit side by side
+  (`tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`). The order is literal: with two layouts side by side the flat one wins.
+  The same on Linux; with the tools folder empty nothing changes there, and every tool is started from its `PATH` location as before.
+- **Windows file names.** In each folder AIM tries `.exe`, `.com`, `.cmd` and `.bat`, in the order of `PATHEXT` (the default is `.EXE;.CMD;.BAT;.COM`);
+  a file with no extension is not a program, and a `.js` or `.vbs` in `PATHEXT` is never a tool. An `.exe` that comes earlier wins over a
+  later shim. On Linux the name as written must be executable.
+- **`.cmd` and `.bat` are never run.** Node cannot start them without a shell, and AIM builds no shell string. A shim is reported (above) and
+  refused before anything starts: a job that needs it fails with the shim message. restic with an `rclone:` repository is refused the same way
+  when the only rclone is a shim, because restic would otherwise find it itself and run it through `cmd.exe`.
+- **Aliases.** libheif's converter is `heif-convert` or `heif-dec`: AIM takes the first found, `heif-convert` first within a folder, folder by
+  folder (a `heif-dec` in the tools folder beats a `heif-convert` on `PATH`).
+- **Remembered for 30 seconds.** Both found and missing answers; a save of Settings (`POST /settings/reload`) or a restart looks again.
+- **restic and rclone.** An `rclone:` repository is started with `-o rclone.program=<the rclone AIM resolved>` only when that rclone is in the
+  tools folder (an rclone on `PATH` is found by restic itself, so an existing install's arguments do not change). The path is quoted for
+  restic's own splitting. A path that cannot be written that way (it holds both kinds of quote mark, or ends in a backslash) is refused with
+  "The rclone at <path> cannot be given to restic: …".
+- **argv[0].** A tool is started by its absolute path, so the first word of its command line is the full path, where it used to be the bare
+  name; only a tool's usage text shows the difference.
 
 ## For plugin authors
 
@@ -1097,8 +1169,10 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 
 ### Start-up
 
-At start the worker migrates the database, loads the settings and recovers from the last run, in
-this order:
+Before anything else the worker prepares its config folder (on Windows it makes a folder it created private, [deploy.md](deploy.md#folders-and-their-privacy)),
+takes the lock that allows one AIM per config folder ([below](#one-aim-per-config-folder)) and, on Windows, starts the helper and adopts itself into its
+job ([architecture.md](architecture.md#the-windows-helper)). A second AIM, or a config folder that cannot be made private, stops here with a message. Then the
+worker migrates the database, loads the settings and recovers from the last run, in this order:
 
 1. Every job still `running` or `queued` is marked `failed` with the message `interrupted`. The log
    says `N interrupted jobs marked failed`, and each of those jobs sends one `job.problem`.
@@ -1106,7 +1180,7 @@ this order:
    config folder, which the sweep removes), the worker sweeps for its own partial copies the root of every enabled Folder, Media
    server and Manifest exporter, the videos and audio roots included. Each removal is logged as
    `Removed a stale partial copy: <path>`.
-3. `/config/work` is emptied.
+3. `/config/work` is emptied (a folder that is held for a moment, by antivirus say, is retried five times, 100 ms apart, instead of failing the start).
 4. Job log lines of jobs that finished more than 90 days ago are deleted. The same prune runs again once a day while the worker
    runs, on the health check's timer; it logs `N job log lines older than 90 days pruned` when it removed any, and
    `job log prune failed: <reason>` when it could not. The `jobs` and `job_files` rows are kept.
@@ -1140,15 +1214,81 @@ and `NO_PROXY` names neither. Neither stops the start; see [Behind a proxy](depl
   never carries another writer's time; a destination that refuses the change fails the copy every time, with the final name untouched.
 - On Windows, a failed copy can leave its `.part` file behind while its file handle is still
   closing. Only the sweep after a crash removes it.
+- **A rename that antivirus or the indexer holds up.** On every platform AIM retries a rename into place (a finished copy, a manifest, an ASC MHL
+  file, a transform's output, an upload, a drop-folder move) when the system answers `EPERM`, `EBUSY` or `EACCES`: six retries over about one second
+  (20, 40, 80, 160, 320 and 400 ms). A file still refused after that fails as before, with the system's own message. On Linux a real permission
+  error therefore waits about a second before it shows. Exclusive placement by hard link ("name already taken") is never retried: that answer stays
+  an answer.
+
+### One AIM per config folder
+
+AIM keeps a lock file, `aim.lock`, in its config folder: `{ "pid": …, "started": …, "token": … }`, and on Linux also the start time of the
+process (`procStart`) and the machine's boot id (`bootId`). The worker takes it first, before it opens the database, empties the work folder or
+starts any tool. A second AIM started on the same folder (a Task Scheduler entry plus a start by hand, say) prints "AIM is already running on
+this config folder (process <pid>)" on stderr and exits with code 3, touching nothing. The lock is removed on a clean stop. Each config folder has
+its own lock, so several AIMs on different folders do not interfere.
+
+- **A lock a dead process left is taken over.** A crash, Task Manager or a power cut never blocks the next start. A lock naming this very
+  process id is stale too (a restarted container reuses process ids).
+- **A lock from before the machine started is never a running AIM.** A lock whose `started` is more than ten minutes before the machine's last
+  boot is taken over whatever its process id says (the ten minutes allow for a clock that was corrected after boot). Where the system can
+  tell exactly, that outranks the clock: on Linux a lock written under another boot id is stale, and one with the same boot id and start
+  time is held; a process id that another program has been given since is told apart by its start time.
+- **The one case that can still refuse a start wrongly** is a Windows "shutdown" with Fast Startup on (Windows 11's default), which does not
+  reset the machine's uptime, followed by a start in which another program holds the old process id. If AIM refuses to start and you know none
+  is running, delete `aim.lock` by hand.
+- **A lock file that cannot be read** is waited for a few seconds (another start may be writing it) and then taken over; one with a
+  modification time in the future counts as old.
+- **The token.** The lock also carries a random token that the starting AIM reads back, to be sure that the lock it wrote is the one on disk;
+  a start that finds another token is refused as above. The lock appears whole (it is written under a temporary name and linked into place),
+  and a stale one is moved aside in one step; a crash in between can leave a small `aim.lock.*.tmp` or `aim.lock.stale.*` file, which is
+  harmless and not swept.
 
 ### Shutdown
 
-`docker stop` gives running jobs 30 seconds; see [deploy.md](deploy.md#stopping).
+`docker stop` gives running jobs 30 seconds; see [deploy.md](deploy.md#stopping). On Windows see [deploy.md](deploy.md#stop) and [How a stop reaches the worker](#how-a-stop-reaches-the-worker).
 
 - Once shutdown starts, device polling stops for good. No card is mounted, checked or queued
   after that, and a settings reload does not restart polling.
 - Stopping the worker waits at most 10 s for card admissions in progress (a camera listing its files, a mount still pending); the
   database and rclone are closed after that, so a slow phone no longer turns a restart into a kill.
+
+### How a stop reaches the worker
+
+`docker stop` is SIGTERM; so is `kill`. The worker also has `POST /shutdown` on `127.0.0.1:8001` (the bearer token from `worker.token`, like every
+route): it answers 202 `{ "stopping": true }` and then does exactly what SIGTERM does (stop taking work, give running imports up to 30 seconds,
+close, exit 0). The answer is on the wire before the listener closes. SIGTERM, SIGINT, the route and, on Windows, SIGBREAK and SIGHUP share one
+"already stopping" state: whichever comes first starts the shutdown and every later one is logged as `<source> received during shutdown; ignored`,
+so a second Ctrl+C or a second call changes nothing. The image does not use the route. The worker listens on the port in `AIM_WORKER_URL`
+(8001 by default, always on `127.0.0.1`), and `node start.mjs stop` reaches it through that same variable; a stop run with a different
+`AIM_WORKER_URL` than the running AIM's reads "AIM is not running".
+
+On Windows a signal sent to a process ends it outright, so the supervisor does not forward Ctrl+C: it posts `/shutdown` once, signals nobody,
+and waits for the worker. The web server exits on the interrupt by itself (it shares the console) and is ended as soon as the worker is gone.
+The supervisor then exits with the worker's code; the web server's code never counts once a stop is under way. A worker that ends with 0 on
+its own is read as a stop, any other code as a crash. The only force is the 38 second kill delay. [deploy.md](deploy.md#stop) has what the user
+types.
+
+- Ctrl+C or Ctrl+Break in the console, and `node start.mjs stop` from another console, are graceful and give a running import its 30 seconds.
+- Closing the console window or logging off starts the same shutdown, but Windows ends the process within about five seconds, so it is a hard
+  end: the helper's job ends the tools and the next start recovers as after a crash. The same holds for Task Manager, a Task Scheduler "End"
+  and a PC shutdown.
+- A shell that ignores Ctrl+C (an inherited "Ctrl+C ignored" state) never delivers it: use Ctrl+Break or the stop command.
+- The helper dying is also a hard end, by design ([architecture.md](architecture.md#the-windows-helper)).
+
+### How a tool is ended
+
+When a job is cancelled, a tool passes its time-out or AIM shuts down, AIM ends the tool and everything it started. On Linux and macOS it sends
+SIGTERM to the tool's process group and to every process below it, waits two seconds, then sends SIGKILL. On Windows it runs `taskkill /PID <pid> /T /F`
+from `%SystemRoot%\System32` once; a console program has no SIGTERM there, so there is no grace step. The tools AIM runs write only `.part` or scratch
+files that AIM discards, so nothing is lost. A `run` that hits its own time-out ends the whole tool tree on both platforms (it used to end only the
+tool). If `taskkill` fails for any reason other than the process already being gone, AIM logs one warning and goes on. A tool that outlives AIM
+itself is ended by the helper's job on Windows when AIM dies, however it dies.
+
+The rclone daemon is asked first. On shutdown, when a settings change restarts it, or after a failed start, AIM posts rclone's own `core/quit`
+(one second to be accepted) and waits up to three seconds for the daemon to exit; only a daemon that is still running, or could not be asked, is
+ended with the tree killer. `core/quit` is sent only to a daemon that has answered `core/pid` with its own pid, never to one that may belong to
+someone else.
 
 ### Crashes
 
@@ -1398,7 +1538,11 @@ A token is a name in braces. The Settings page lists them as buttons that insert
 Every rendered level and the file name are made safe as one path segment. AIM drops `/`, `\`, `:`, `<`, `>`, `"`, `|`,
 `?`, `*` and control characters, cuts what is left at 240 bytes of UTF-8 (never in the middle of a character), strips
 spaces at the start and dots and spaces at the end, and writes `_` for a name with nothing left (`.` and `..` included).
-A path that would leave the root is refused. Within one job two files never get one name; the second takes `_1` (see
+A segment that Windows reserves gets a `_` in front on every platform, because a Windows machine may read the share: `CON`, `PRN`, `AUX`, `NUL`,
+`CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to `LPT9` and `COM¹` to `COM³`, `LPT¹` to `LPT³`, in any case, alone or followed by extensions
+(`AUX.JPG` is copied as `_AUX.JPG`, `nul.tar.gz` as `_nul.tar.gz`; spaces before the first dot count as part of the name, so `CON .txt` becomes `_CON .txt`).
+A name that ends in a dot or a space loses it first (`IMG. ` becomes `IMG`, `CON.` becomes `_CON`), and the 240-byte limit still holds, so a very long
+reserved name loses one byte at its end. `CONSOLE`, `COM10` and `a.CON` are ordinary names. A path that would leave the root is refused. Within one job two files never get one name; the second takes `_1` (see
 [Destinations](#destinations)).
 
 ### Dates in a layout
@@ -1533,6 +1677,30 @@ These apply to the folder exporter. rclone's rules are under [rclone](#copies).
   `Root is not a mountpoint: <root>` at job start, and the health check (every minute) raises `Destination not mounted: <root> is not a
   mountpoint`, at most once an hour per root, without waiting for a job. Pointing `root` at a folder that exists only on the share with `create_root` off also
   works (`Root does not exist: <root>`), but raises no alert until a job runs.
+
+### Roots on Windows
+
+A root is read in the notation it is typed in, on any platform, and the same rules hold for the Folder, Media server, Manifest and Restic roots.
+
+- **Notations.** `/photos`, a drive letter (`D:\Photos` or `D:/Photos`) or a network share (`\\nas\share\photos`). The layout preview shows its paths
+  in the notation you typed. A drive root is `D:\`; a share needs a host and a share name. A drive without a separator (`D:photos`), `\photos`, a
+  share with no name (`\\nas`) and a device path (`\\?\…`, `\\.\…`) are refused with `Root must be an absolute path`. A UNC root needs backslashes:
+  `//nas/share` stays a Linux path.
+- **One root, however it is spelled.** On Windows roots are compared without regard to case, with `/` read as `\` and no trailing separator, so
+  `d:/Photos/` and `D:\Photos` are one root: in the folder picker, in the checks of the transforms' path options and of the Manifest and Restic
+  roots, in the exporters' destination claims (two instances that write to one root claim one set of names), in the start-up `.part` sweep (a
+  root is swept once), and in the low-disk alert. A root in a case-sensitive folder on Windows is not supported: two such roots would read as one.
+- **Typed, not browsed.** `AIM_ALLOWED_ROOTS` is separated by `;` on Windows, `:` elsewhere. AIM does not browse the network: type a UNC root in the
+  field; the picker lists its folders once the root is under an allowed root, and a share root is the top of what it browses. The picker says
+  "not a mountpoint" only for a Linux worker.
+- **Require mountpoint.** On Windows a root passes `require_mountpoint` when it is on a drive other than the system drive (`%SystemDrive%`, `C:`
+  when unset) or on a UNC share (`\\host\share\…`). A root on the system drive fails with `Root is not a mountpoint: <root>`. This check does not
+  ask the disk whether the drive exists: the export's own error says so. Its purpose is unchanged, to catch a missing external disk before
+  writing to the system disk.
+- **Is the drive there now.** The start-up `.part` sweep and the status strip's `mounted` ask more: on Windows the root's drive (or the share's
+  root) must answer within 5 seconds. An unplugged drive, an empty reader slot or a share that is down reads "not mounted", raises the
+  "Destination not mounted" alert for a root with `require_mountpoint`, and its root is not counted as swept (its partial copies wait for the next
+  start that finds it). A root on the system drive reads as not mounted, as a folder on the container's own disk does.
 
 ### Destination fields
 
@@ -3408,8 +3576,9 @@ corepack pnpm dev
 
 - How to run each test suite, and what each preflight and CI lane proves, is in
   [testing.md](testing.md).
-- AIM's layout code builds POSIX paths. On Windows, the layout preview of a root such as `C:\import`
-  fails with `Root must be an absolute path`.
+- AIM's layout code reads a root in any notation (POSIX, drive letter, UNC) on any machine, and its tests build Windows paths with
+  `path.win32` and Linux ones with `path.posix`, never the host's. A test fails when a quoted `'/config'` or `'/import'` appears in product source
+  outside `packages/core/src/platform.ts`.
 - The rclone integration suites skip when `rclone` is not on `PATH`.
 - The fake-`gphoto2` camera suite and other POSIX-only tests (file modes, symlinks, mountpoints)
   skip on Windows.
@@ -3432,8 +3601,10 @@ corepack pnpm dev
   `POST /api/notifiers/test`) make the worker call whatever URL the form holds. A signed-in user
   can therefore make the worker request any address it can reach, including services on the
   host's private network.
-- The worker's API listens on `127.0.0.1:8001` only. Every request needs the bearer token in
-  `/config/worker.token`, which the worker keeps at mode 0600 and reuses across restarts. On a
+- The worker's API listens on `127.0.0.1:8001` only (the port of `AIM_WORKER_URL`). Every request needs the bearer token in
+  `/config/worker.token`, which the worker keeps at mode 0600 and reuses across restarts. That includes `POST /shutdown`. On Windows the
+  protection is the config folder's access list (only your account, SYSTEM and Administrators; [deploy.md](deploy.md#folders-and-their-privacy)), and a
+  native run's web server also listens on `127.0.0.1` only, unless `HOSTNAME` is set. On a
   filesystem that cannot hold modes (vfat, exFAT, some CIFS mounts) it logs
   `Could not set mode 0600 on /config/worker.token: …` and starts anyway.
 - rclone's remote-control API listens on `127.0.0.1:5572` without authentication, and can read

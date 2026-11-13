@@ -2,7 +2,7 @@
 
 AIM runs as one container: the web UI on port 8000 and the import worker on loopback port 8001,
 both started by `start.mjs` under `tini`. Plug a card or a camera into the host and the container
-sees it through `/dev`. Settings and plugins are covered in the app itself; day-to-day operation is
+sees it through `/dev`. On Windows AIM also runs without Docker, started by `start.mjs` directly: see [Windows](#windows). Settings and plugins are covered in the app itself; day-to-day operation is
 in [operations.md](operations.md).
 
 ## First run
@@ -222,7 +222,7 @@ Fujifilm, [X-H2 manual, FTP upload](https://fujifilm-dsc.com/en/manual/x-h2_conn
 
 ## Stopping
 
-`docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file and
+This section is about the image; a native Windows run stops as [Windows, Stop](#stop) says. `docker stop` sends SIGTERM. The worker gives a running import 30 s to finish the current file and
 marks anything still running `failed (interrupted)`. When it had to mark a job, the job's
 `job.problem` notification gets up to 5 s more to go out; then the worker closes and exits. The web
 exits within about a second of SIGTERM, so the UI is down while the worker uses that time. The
@@ -241,6 +241,29 @@ yourself. If the worker dies on its own, `start.mjs` stops the web and the conta
 
 ## Upgrading
 
+### To 1.18
+
+AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install these are the changes:
+
+- A folder or file name that Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0` to `COM9`, `LPT0` to `LPT9`, and
+  `COM¹` to `COM³`, `LPT¹` to `LPT³`, in any case, alone or before an extension) gets a `_` in front at the destination (`AUX.JPG` is
+  copied as `_AUX.JPG`), because a Windows machine may read the share. Nothing else about a name changes ([operations.md](operations.md#making-the-names-safe)).
+- A rename into place that fails with `EPERM`, `EBUSY` or `EACCES` is retried for about a second before it fails, and emptying the work folder
+  at start-up retries the same way.
+- A second AIM started on the same config folder prints "AIM is already running on this config folder (process N)" and exits with code 3
+  instead of running; the lock is `aim.lock` in the config folder ([operations.md](operations.md#one-aim-per-config-folder)). A lock a crash
+  left behind never blocks the next start.
+- AIM looks for each outside program in `<config folder>/tools` (`AIM_TOOLS_DIR`) before `PATH`; the folder is empty unless you fill it, so
+  nothing changes until you do. The Dashboard's status strip shows "N tools missing" and Settings has a Tools section
+  ([operations.md](operations.md#tools)). A restic repository `rclone:` is started with `-o rclone.program=<path>` only when the rclone comes
+  from the tools folder.
+- On shutdown, and when a settings change restarts it, the rclone daemon is asked to quit before it is signalled, and a tool that outlives its
+  own time-out is now ended together with everything it started, not only itself.
+- The worker has a `POST /shutdown` route (the same stop as SIGTERM; the image does not use it) and listens on the port of `AIM_WORKER_URL`
+  (8001 in the image, as before). `node start.mjs` with any argument other than `stop` prints a usage line and exits 2; the image passes none.
+- `GET /state` carries `health.tools`, `GET /fs/dirs` carries `platform`, and a `PUT /api/settings` answer can carry `warnings`
+  ([api.md](api.md#reading-and-saving-the-settings)).
+
 ### To 1.17
 
 - A Folder or Media-server destination whose root (or videos or audio root) is inside the config folder (`/config`) is no
@@ -255,6 +278,171 @@ yourself. If the worker dies on its own, `start.mjs` stops the web and the conta
 - The fifth wrong password in 15 minutes now blocks the client (it was the sixth).
 - Only card filesystems are mounted (FAT, exFAT, NTFS, HFS+, UDF, ISO 9660); an ext4 or other Linux-formatted drive now reads
   `Unsupported filesystem <type>` ([operations.md](operations.md#mounting)).
+
+## Windows
+
+AIM runs natively on Windows 10 and 11 (x64): the worker and the web server run directly on Node, started by `start.mjs`, with no Docker. This
+is the first step of Windows support, and what it covers is narrower than the image:
+
+- **Works.** AIM starts, creates a private config folder, imports from a drop folder, a browser upload or an rclone remote, writes to a
+  folder on a drive letter or a network share, lists the programs it can use and which are missing, and stops cleanly (with the 30 second
+  grace for a running import) or, when it is ended outright, leaves no tool of its own running (with the helper below).
+- **Not yet.** Card readers and cameras (USB and network) do not work on Windows yet, so the card-reader and camera sources have nothing
+  to list there. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
+  but they are not yet proven to work on Windows; you install them yourself.
+- **Not offered.** A Windows service, an installer, a Windows container image and a Windows build agent do not exist. macOS and Windows on
+  Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
+  tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
+- **The image on Docker Desktop** still works as a second way to run AIM, with the same limit as before: it reaches network sources (the
+  drop folder, browser uploads, rclone remotes) but cannot be handed a USB card or camera. The rest of this page describes that
+  image.
+
+### What you need
+
+- Windows 10 or 11, 64-bit Intel or AMD (x64).
+- Node 24.2 or later, 64-bit, from nodejs.org, so `node` runs in a console.
+- AIM's build folder. It holds `start.mjs` and, beside it, `worker\` (the worker, `worker\dist\main.mjs`), `web\` (the Next.js server,
+  `web\apps\web\server.js`) and `helper\` (`helper\aim-helper.exe`, see [The Windows helper](#the-windows-helper)). `start.mjs` starts the
+  worker and the web server with the Node that runs it.
+- Optionally, the programs the features you use need ([Tools](#tools)). AIM starts without any of them.
+
+### Folders and their privacy
+
+With no variables set, AIM uses machine-wide folders:
+
+| What | Default | Override |
+| --- | --- | --- |
+| Config folder: the database, the settings, the worker token, thumbnails, work files, `plugins\`, `scripts\`, `tools\` | `%ProgramData%\AIM` (`C:\ProgramData\AIM` when `ProgramData` is missing) | `AIM_CONFIG_DIR` |
+| Import root: the folder a new Folder or Manifest destination starts with, and the only root the folder picker offers | `%SystemDrive%\AIM\import` (`C:\AIM\import` when `SystemDrive` is missing) | `AIM_ALLOWED_ROOTS`, separated by `;` (a drive letter holds a colon) |
+
+Both are created at the first start when they are missing; the import folder only while `AIM_ALLOWED_ROOTS` is not set. A Folder
+destination's root can be any folder on a drive letter or a network share that you type into the field, but the picker lists only the roots
+in `AIM_ALLOWED_ROOTS`, and some settings (the Manifest root, the Restic repository folder, a LUT or a GPX folder) must be under one. AIM
+does not browse the network: type a UNC root (`\\nas\share\photos`) in the field; the picker lists its folders once the root is under an
+allowed root. Roots are compared without regard to case, and `/` reads as `\`, so `d:/Photos/` and `D:\Photos` are one root everywhere AIM
+compares them (the picker, the checks of the Manifest and Restic roots, the destination claims, the start-up `.part` sweep). A root in a
+case-sensitive folder on Windows is not supported.
+
+`%ProgramData%` is readable by every account on the PC, and the config folder holds the worker token and the database (the password hash and
+the API keys). So when AIM creates the config folder itself it makes it private: it runs `icacls` with `/inheritance:r`, which leaves
+only your account, SYSTEM and Administrators with access.
+
+- If `icacls` is refused for the default folder, AIM does not start. It removes the empty folder it had just made, so the next start tries
+  again, and says to set `AIM_CONFIG_DIR` to a folder in your own profile (for example `C:\Users\<you>\AppData\Local\AIM`) and start again.
+  For a folder you chose with `AIM_CONFIG_DIR`, a refusal is a line in the log and one alert ("The AIM config folder <folder> could not be
+  made private …"), and AIM starts.
+- At every start AIM reads the folder's access list back (it works in any language of Windows) and, if an account other than yours, SYSTEM
+  and Administrators is allowed in, raises one alert, "The AIM config folder can be read by other accounts: <names>". The names are shown as
+  Windows writes them (`BUILTIN\Users`, `Everyone`, or a SID). If the list cannot be read, AIM writes a line to its log and says nothing else.
+- AIM never rewrites the access list of a folder that already exists, so a folder you made yourself, or changed on purpose, is only checked.
+- The import folder and any destination you choose are not touched: they hold your photos, and the permissions are yours to set.
+
+On macOS there are no default folders, and AIM refuses to start until `AIM_CONFIG_DIR` and `AIM_ALLOWED_ROOTS` are both set. macOS is not
+a supported system.
+
+### Tools
+
+AIM does not install or download programs. The user installs the ones a feature needs: ffmpeg and ffprobe (thumbnails, video,
+timelapse), dnglab, libheif's converter and `heif-info`, enfuse and align_image_stack, Hugin's tools (panorama), rclone, restic and the Immich
+CLI. Settings has a Tools section that says which are found and which features a missing one turns off ([operations.md](operations.md#tools)).
+
+For each name AIM looks in its tools folder first, then on `PATH`. The tools folder is `tools\` in the config folder
+(`%ProgramData%\AIM\tools`) unless `AIM_TOOLS_DIR` names another. Unzip a program into it, or into a folder of its own inside it (for
+example `tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`): AIM looks in the folder itself, in each folder directly inside it
+and in each of their `bin` folders, and the first match wins. The details, the `.cmd` shim rule and the Immich CLI are in
+[operations.md](operations.md#the-tools-folder).
+
+### Start
+
+In a console, in the build folder:
+
+```powershell
+node start.mjs
+```
+
+`start.mjs` first joins the helper's kill-on-close job (below), then starts the worker and the web server. The web server answers on
+`http://127.0.0.1:3000`: a native run listens on this PC only, and on Next's own default port 3000 unless `PORT` names another. Open it and
+follow [First run](../README.md#first-run) in the README; the login is created on `/setup` as in the image.
+
+The config folder holds a lock, `aim.lock`: a second AIM started on the same config folder (a Task Scheduler entry plus a start by hand,
+say) prints "AIM is already running on this config folder (process <pid>)" and exits with code 3 ([operations.md](operations.md#one-aim-per-config-folder)).
+
+### Stop
+
+- **Ctrl+C** in AIM's console. The supervisor asks the worker to stop through its own loopback route, and the worker gives a running
+  import up to 30 seconds to reach a file boundary, marks what is still running `failed (interrupted)` and exits. Then the web server is
+  ended and the console prompt returns. In a shell that ignores Ctrl+C, use **Ctrl+Break**, or the stop command.
+- **`node start.mjs stop`**, from another console in the build folder. It finds the running AIM through `aim.lock` and asks the same way,
+  then waits up to 45 seconds for it to be gone. It prints `AIM stopped` and exits 0; it prints `AIM is not running` (no lock, a lock whose
+  process is gone, or nothing answering) or `AIM did not stop within 45 s` and exits 1. It finds the lock through `AIM_CONFIG_DIR` and the
+  worker through `AIM_WORKER_URL`, so give it the same values as the running AIM if you changed them.
+- **Closing the console window** or logging off is a hard end. AIM starts its shutdown, but Windows gives the process about 5 seconds,
+  so a running import is cut off; the helper's job ends every tool AIM had started, and the next start recovers as after a crash
+  ([operations.md](operations.md#start-up)). Use the stop command instead.
+- **Task Manager, or any outright end** of `node.exe`, is the same hard end: the helper's job ends the worker, the web server and every
+  tool they had started, within seconds.
+- **A PC shutdown or restart** is a hard end too. A "shutdown" with Fast Startup on can leave `aim.lock` naming a process id that another
+  program now has, and AIM then refuses to start; if you know no AIM is running, delete `aim.lock` by hand.
+
+### Reaching AIM from other computers
+
+A native run listens on `127.0.0.1`, which only this PC can reach. To open it to your network, set `HOSTNAME` for the web server before
+starting (the image sets `HOSTNAME=0.0.0.0` itself, which is why the image answers on every interface):
+
+```powershell
+$env:HOSTNAME = '0.0.0.0'
+node start.mjs
+```
+
+and, once, in a console run as administrator, allow the web server's port through the Windows firewall (use the port the web server
+listens on; `profile=private` limits the rule to private networks):
+
+```powershell
+netsh advfirewall firewall add rule name="AIM" dir=in action=allow protocol=TCP localport=3000 profile=private
+```
+
+Open to a network, AIM wants a login ([First run](../README.md#first-run)) and, behind a proxy or under a name, `AIM_PUBLIC_URL`
+([operations.md](operations.md#login-and-sessions)). The worker's own port, 8001, stays on `127.0.0.1` whatever `HOSTNAME` says.
+
+### Start at logon with Task Scheduler
+
+There is no Windows service. To start AIM when you log on, create a task in Task Scheduler (Create Task, not Create Basic Task) that runs
+in your user session:
+
+1. General: a name such as `AIM`, and "Run only when user is logged on".
+2. Triggers: New, "At log on", for your user.
+3. Actions: New, "Start a program". Program: the full path of `node.exe` (for example `C:\Program Files\nodejs\node.exe`); arguments:
+   `start.mjs`; "Start in": the build folder.
+4. Conditions: untick "Start the task only if the computer is on AC power" and "Stop if the computer switches to battery power", so a
+   laptop on battery still runs AIM.
+5. Settings: untick "Stop the task if it runs longer than". Task Scheduler's default ends a task after 72 hours, and AIM is meant to
+   run for much longer than that.
+
+Task Scheduler cannot set a task's environment: set `AIM_CONFIG_DIR`, `HOSTNAME`, `PORT` and the like as user environment variables
+(search the Start menu for "environment variables") before the task starts.
+
+A task has no graceful stop: "End" in Task Scheduler ends `node.exe` outright, which is the hard end described under [Stop](#stop). For a
+graceful one, make a second task named `AIM stop` with no trigger, "Start a program" `node.exe`, arguments `start.mjs stop` and the same
+"Start in" folder, and run it when you want AIM to stop (right-click, Run, or `schtasks /run /tn "AIM stop"`). A task that runs while nobody
+is logged on is not documented or checked.
+
+### The Windows helper
+
+`helper\aim-helper.exe` is a small program compiled from `tools\win-helper` with the C# compiler that ships with Windows (no SDK is
+needed): `node scripts\build-win-helper.mjs` builds it, to `tools\win-helper\bin\aim-helper.exe` or to `--out=<file>`. The supervisor
+and the worker each put themselves in a job object with it, so that however AIM ends, nothing it started stays running
+([architecture.md](architecture.md#the-windows-helper)). `AIM_HELPER_PATH` overrides where AIM looks for it; it must be an absolute path.
+
+A build folder without the helper still starts, with limits: `start.mjs` logs that the helper is missing, the worker raises one alert ("The
+Windows helper is missing: tools may be left running after a crash, and card readers and USB cameras are not listed"), and a crash or a
+killed process can leave a tool running. A relative `AIM_HELPER_PATH` is refused with an alert and the same limits. A helper that is present
+but cannot start (for instance a parent job that forbids nesting) raises "The Windows helper could not be started (<reason>): …" with the
+same limits.
+
+### Upgrading on Windows
+
+The database, the settings and the history live in the config folder, not in the build folder. Stop AIM (`node start.mjs stop`), put the new
+build folder where the old one was, and start it: the worker migrates the database at its start, and Task Scheduler's task needs no change.
 
 ## Devices and privileges
 
