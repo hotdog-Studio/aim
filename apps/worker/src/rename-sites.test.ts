@@ -111,6 +111,13 @@ describe('no product code renames a finished file around renameRetry', () => {
   const ALLOWED = new Set(['apps/worker/src/fsutil.ts']);
   /** A member call on any identifier (`fsp.rename(`, `fs.promises.renameSync(`) or a bare imported `rename(`. */
   const RENAME_CALL = /(?:\.|(?<![\w$]))rename(?:Sync)?\(/;
+  /** A `.ts`/`.tsx` file that is not a unit test (`.test.`) or a component spec (`.cy.`). */
+  const isProductSource = (name: string): boolean => /\.tsx?$/.test(name) && !/\.(?:test|cy)\.tsx?$/.test(name);
+
+  it('scans product sources, including names that merely contain "test" or "cy", and skips specs and other files', () => {
+    for (const name of ['policy.ts', 'latest.ts', 'a.tsx', 'fsutil.ts']) expect(isProductSource(name)).toBe(true);
+    for (const name of ['a.test.ts', 'a.cy.tsx', 'a.test.tsx', 'notes.md', 'roots', 'a.d.mts']) expect(isProductSource(name)).toBe(false);
+  });
 
   it('only fsutil.ts calls rename in apps/*/src and packages/*/src; the rest call renameRetry', async () => {
     const repo = path.resolve(import.meta.dirname, '..', '..', '..');
@@ -120,7 +127,7 @@ describe('no product code renames a finished file around renameRetry', () => {
         const src = path.join(repo, group, pkg, 'src');
         if (!fs.existsSync(src)) continue;
         for (const e of fs.readdirSync(src, { recursive: true, withFileTypes: true })) {
-          if (e.isFile() && /.tsx?$/.test(e.name) && !/.(?:test|cy).tsx?$/.test(e.name)) files.push(path.join(e.parentPath, e.name));
+          if (e.isFile() && isProductSource(e.name)) files.push(path.join(e.parentPath, e.name));
         }
       }
     }
