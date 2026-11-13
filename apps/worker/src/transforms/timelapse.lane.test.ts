@@ -119,6 +119,15 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     expect((await videoFacts(video!.path!)).nb_read_frames).toBe(30);
   });
 
+  // Task 198: the concat list and ffmpeg's own argument for the frames' folder, with letters outside ASCII and a path past the 260 characters of MAX_PATH.
+  it('reads frames from a folder with non-ASCII letters whose path runs past 260 characters', async () => {
+    const deep = path.join(dir, 'Ünï cödé 日本', ...Array.from({ length: 6 }, (_, i) => `${i}-${'long folder name '.repeat(3).trim()}`));
+    expect(deep.length).toBeGreaterThan(260);
+    const frames = await group(await makeFrames(deep, 30));
+    const { video } = await timelapse(frames);
+    expect((await videoFacts(video!.path!)).nb_read_frames).toBe(30);
+  });
+
   it('leaves a run below min_frames alone: no video, the frames come back', async () => {
     const frames = await group(await makeFrames(path.join(dir, 'few'), 10));
     const { video, ctx } = await timelapse(frames);

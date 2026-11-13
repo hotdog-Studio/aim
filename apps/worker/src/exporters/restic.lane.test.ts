@@ -1,15 +1,18 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, copyFile, link, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
+import { endTree } from '../sys.ts';
 import { forgetTools, resolveTool } from '../tools.ts';
 import { ResticConfigSchema, resticEnv, resticExporter } from './restic.ts';
 import type { ResticConfig } from './restic.ts';
@@ -180,6 +183,27 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(results[0]!.location).toMatch(/^[0-9a-f]{8}:/);
   });
 
+  // Task 198: paths into restic. On Windows the temp folder is already in 8.3 form (C:\Users\NAME~1\...), and these add what a card and a destination can
+  // hold: letters outside ASCII, spaces, and a path past the 260 characters of MAX_PATH (restic and Node both reach it through the \\?\ form, and restic
+  // prints it back in whichever form, which the verdicts are read through).
+  it('backs up files whose paths hold non-ASCII letters and spaces or run past 260 characters, one verdict each, and finds them again', async () => {
+    const card = await mkdtemp(path.join(dir, 'card-'));
+    const deep = path.join(card, 'DCIM', 'Ünï cödé 日本 folder', ...Array.from({ length: 6 }, (_, i) => `${i}-${'long folder name '.repeat(3).trim()}`));
+    expect(deep.length).toBeGreaterThan(260);
+    await mkdir(deep, { recursive: true });
+    const names = ['IMG 0001 é.JPG', 'ÜBER.JPG'];
+    const files: MediaFile[] = [];
+    for (const [i, name] of names.entries()) {
+      const file = path.join(deep, name);
+      await writeFile(file, Buffer.alloc(500 + i, i + 7));
+      files.push({ path: file, relpath: `DCIM/${name}`, size: 500 + i, mtime: MTIME, kind: 'photo', fileRowId: i + 1 });
+    }
+    const config = configOf(newRepository(), { init_if_missing: true });
+    expect(statusesOf(await exportJob(config, files, 1))).toEqual(['done', 'done']);
+    expect(statusesOf(await exportJob(config, files, 2))).toEqual(['skipped', 'skipped']);
+    expect(await snapshotsOf(config)).toHaveLength(2);
+  });
+
   it('fails validate() and test() for a wrong password, and for a location with no repository', async () => {
     const repository = newRepository();
     const made = configOf(repository, { init_if_missing: true });
@@ -198,6 +222,45 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     const test = await resticExporter.create('lane', configOf(repository, { init_if_missing: true })).test!();
     expect(test).toEqual({ ok: true, message: 'There was no repository there, so a new one was created.' });
     expect(await resticExporter.create('lane', configOf(repository)).test!()).toEqual({ ok: true, message: 'Opened the repository.' });
+  });
+
+  // Design 5.4, "to verify" (Task 198): a restic that is killed mid-backup, by AIM's own tree killer and at once (what a cancel past its grace, or a
+  // stop, does), cannot remove its lock. `restic backup --stdin` takes the repository lock before it reads a byte, so it is held waiting for input; AIM's
+  // Restic exporter never uses --stdin, but a kill leaves the lock of any backup the same way. The lock is shared (`backup` is not exclusive), so
+  // the next job needs no unlock: AIM runs no exclusive restic command (no forget, prune or check) and so leaves the stale lock to restic and the owner.
+  it('leaves a stale lock when it is killed mid-backup through the tree killer, and the next job still backs up and skips as usual', async () => {
+    const config = configOf(newRepository(), { init_if_missing: true });
+    expect(await resticExporter.create('lane', config).validate()).toEqual([]);
+    const locks = path.join(config.repository, 'locks');
+    const locksNow = async (): Promise<string[]> => readdir(locks).catch(() => []);
+    const child = spawn(RESTIC_BIN, ['backup', '--json', '--host', 'killed', '--stdin', '--stdin-filename', 'held.bin'], {
+      env: { ...process.env, ...resticEnv(config) } as NodeJS.ProcessEnv,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      detached: process.platform !== 'win32', // a process group of its own, which the POSIX tree end signals
+      windowsHide: true,
+    });
+    const exited = once(child, 'exit');
+    try {
+      // Waiting for the effect (the lock file), bounded: restic takes it within a second or so of starting.
+      for (let waited = 0; (await locksNow()).length === 0; waited += 50) {
+        if (waited > 20_000) throw new Error('restic took no lock within 20 s');
+        await new Promise((resolve) => setTimeout(resolve, 50)); // NOSONAR S9382: polling for the lock file, one look after the other
+      }
+      expect(child.exitCode).toBeNull();
+      await endTree(child.pid!, { platform: currentPlatform(), grace: false, fallback: (signal) => child.kill(signal) });
+      await exited; // our own child's exit event: it is gone, by identity and not by its pid
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+    }
+    expect(child.exitCode).not.toBe(0); // 1 on Windows, null with a signal elsewhere: never a clean end
+    const stale = await locksNow();
+    expect(stale).toHaveLength(1);
+    const files = await makeFiles();
+    expect(statusesOf(await exportJob(config, files, 1))).toEqual(['done', 'done', 'done']);
+    expect(statusesOf(await exportJob(config, files, 2))).toEqual(['skipped', 'skipped', 'skipped']);
+    // The job's own lock is gone and the killed one's is not: AIM does nothing about it, and nothing it runs needs it gone.
+    expect(await locksNow()).toEqual(stale);
+    expect(await snapshotsOf(config)).toHaveLength(2);
   });
 
   it('refuses a local repository outside the allowed roots without touching it', async () => {

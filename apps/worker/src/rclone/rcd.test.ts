@@ -1046,6 +1046,23 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
     TIMEOUT,
   );
 
+  // Task 198: `--config <path>` is the one place rclone is told where its config is (it never reads the user's %APPDATA%\rclone or ~/.config/rclone).
+  it(
+    'reads a config whose path has spaces and non-ASCII letters, and none other',
+    async () => {
+      const odd = path.join(dir, 'Ünï cödé conf', 'rclone.conf');
+      await fs.mkdir(path.dirname(odd), { recursive: true });
+      await fs.writeFile(odd, '[odd]\ntype = local\n');
+      const second = await startRcd(odd);
+      try {
+        expect(await second.rcd.listRemotes()).toEqual(['odd']);
+      } finally {
+        await second.rcd.stop();
+      }
+    },
+    TIMEOUT,
+  );
+
   it(
     'ensure() refuses a port another rcd holds, naming it, with the bind error from rclone',
     async () => {
