@@ -96,6 +96,8 @@ const STOP_TIMEOUT_MS = 3000;
 const RELEASE_TIMEOUT_MS = 5000;
 /** A helper that dies is restarted unless it was restarted less than this long ago. */
 const RESTART_WINDOW_MS = 60_000;
+/** The request a restart on request waits for: it alters a volume, and is left to finish or fail on its own. */
+const EJECT_COMMAND = 'volume.eject';
 
 const defaultTimer = (fn: () => void, ms: number): (() => void) => {
   const handle = setTimeout(fn, ms);
@@ -103,6 +105,8 @@ const defaultTimer = (fn: () => void, ms: number): (() => void) => {
 };
 
 interface Pending {
+  /** The command the request is for, so a restart on request can see what is in flight. */
+  cmd: string;
   resolve: (value: never) => void;
   reject: (reason: HelperError) => void;
   onEvent: RequestOptions['onEvent'];
@@ -168,7 +172,7 @@ class Session {
         cancelTimer?.();
         opts.signal?.removeEventListener('abort', onAbort);
       };
-      this.pending.set(id, { resolve: resolve as (value: never) => void, reject, onEvent: opts.onEvent, cleanup });
+      this.pending.set(id, { cmd, resolve: resolve as (value: never) => void, reject, onEvent: opts.onEvent, cleanup });
       opts.signal?.addEventListener('abort', onAbort, { once: true });
       if (opts.timeoutMs !== undefined) {
         cancelTimer = this.timer(() => this.fail(id, new HelperError('TIMEOUT', `The Windows helper did not answer ${cmd} in time`)), opts.timeoutMs);
@@ -190,6 +194,17 @@ class Session {
     });
     await Promise.race([this.closedPromise, timeout]);
     cancel?.();
+  }
+
+  /** Whether a request for `cmd` has been sent and not answered. */
+  inFlight(cmd: string): boolean {
+    return [...this.pending.values()].some((entry) => entry.cmd === cmd);
+  }
+
+  /** Ends the process at once (its pending requests fail as `HELPER_DIED`); resolves when it has gone. */
+  kill(): Promise<void> {
+    if (!this.closed) this.child.kill();
+    return this.closedPromise;
   }
 
   /** Ends a process that never became usable. */
@@ -282,6 +297,8 @@ export class WinHelper {
   private restarting: Promise<void> | undefined;
   private lastRestartAt: number | undefined;
   private stopping: Promise<void> | undefined;
+  /** The session a restart on request has killed: its death is restarted whatever the minute rule says, and does not count toward it. */
+  private requested: Session | undefined;
   private readonly deps: WinHelperDeps;
   private readonly now: () => number;
   private readonly timer: (fn: () => void, ms: number) => () => void;
@@ -311,6 +328,23 @@ export class WinHelper {
     const session = this.session;
     if (this.state !== 'up' || !session) throw new HelperError('HELPER_UNAVAILABLE', 'The Windows helper is not running');
     return session.request<T>(cmd, args, opts);
+  }
+
+  /**
+   * Restarts the helper on request (Task 205: a camera copy of it is wedged and does not answer its cancel, so every later copy would be refused as busy).
+   * Only a helper that may be restarted (`restart: 'once-a-minute'`: the device helper; the one that holds the worker's job has no rule and is never
+   * touched), only while it is up, and never while a `volume.eject` is in flight on it (an eject must finish or fail on its own; the helper knows, it
+   * keeps what it was asked and has not been answered). The running process is ended, a new one is started as after a crash, but without the minute rule
+   * (a restart that was asked for is not a crash loop) and without using it up. Resolves with whether the helper is up again.
+   */
+  async restart(): Promise<boolean> {
+    const session = this.session;
+    if (this.deps.restart !== 'once-a-minute' || this.stopping !== undefined || this.state !== 'up' || session === undefined) return false;
+    if (session.inFlight(EJECT_COMMAND)) return false;
+    this.requested = session;
+    await session.kill();
+    if (this.restarting) await this.restarting;
+    return this.state === 'up';
   }
 
   /**
@@ -365,13 +399,15 @@ export class WinHelper {
       this.deps.log('The Windows helper stopped and was not restarted');
       return;
     }
+    const asked = this.requested === session;
+    if (asked) this.requested = undefined;
     const at = this.now();
-    if (this.lastRestartAt !== undefined && at - this.lastRestartAt < RESTART_WINDOW_MS) {
+    if (!asked && this.lastRestartAt !== undefined && at - this.lastRestartAt < RESTART_WINDOW_MS) {
       this.state = 'down';
       this.report('The Windows helper stopped again within a minute and was not restarted: what it provides is not available.');
       return;
     }
-    this.lastRestartAt = at;
+    if (!asked) this.lastRestartAt = at;
     this.state = 'restarting';
     this.restarting = this.relaunch().finally(() => {
       this.restarting = undefined;
