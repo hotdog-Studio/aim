@@ -108,7 +108,9 @@ describe('the exporters rename through renameRetry', () => {
 
 describe('no product code renames a finished file around renameRetry', () => {
   /** Product files that may call a rename themselves: the helper's own home. */
-  const ALLOWED = new Set(['apps/worker/src/fsutil.ts']);
+  // config-dir.ts moves a stale instance lock aside in one step (Task 182): not a finished file put into place, and a retried
+  // rename there would only widen the takeover's window.
+  const ALLOWED = new Set(['apps/worker/src/fsutil.ts', 'apps/worker/src/config-dir.ts']);
   /** A member call on any identifier (`fsp.rename(`, `fs.promises.renameSync(`) or a bare imported `rename(`. */
   const RENAME_CALL = /(?:\.|(?<![\w$]))rename(?:Sync)?\(/;
   /** A `.ts`/`.tsx` file that is not a unit test (`.test.`) or a component spec (`.cy.`). */
