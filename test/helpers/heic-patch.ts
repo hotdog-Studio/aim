@@ -105,9 +105,9 @@ function shiftOffsets(buf: Buffer, iloc: Box, delta: number): void {
 /**
  * The HEIC with one more item property (`property`, a whole box) on its primary image. Every size that holds the
  * change grows with it and the `iloc` offsets that moved are shifted, so libheif and ExifTool read it as if the
- * encoder had written it. heif-enc 1.15 cannot write a rotation or a colour description; phones and cameras do.
+ * encoder had written it. `itemId` puts it on another item (a tile of a grid) instead of the primary one. heif-enc 1.15 cannot write a rotation or a colour description; phones and cameras do.
  */
-export function withProperty(heic: Buffer, property: Buffer, essential: boolean): Buffer {
+export function withProperty(heic: Buffer, property: Buffer, essential: boolean, itemId?: number): Buffer {
   const meta = boxNamed(boxesIn(heic, 0, heic.length), 'meta');
   const children = boxesIn(heic, meta.start + 12, meta.end); // a full box: four bytes of version and flags
   const pitm = boxNamed(children, 'pitm');
@@ -118,7 +118,7 @@ export function withProperty(heic: Buffer, property: Buffer, essential: boolean)
   const ipma = boxNamed(inner, 'ipma');
   if (ipco.end !== ipma.start) throw new Error('HEIC: ipma does not follow ipco');
   const index = boxesIn(heic, ipco.start + 8, ipco.end).length + 1;
-  const entry = ipmaEntry(heic, ipma, primary);
+  const entry = ipmaEntry(heic, ipma, itemId ?? primary);
   const flag = essential ? 1 : 0;
   const association = entry.wide ? u16((flag << 15) | index) : Buffer.from([(flag << 7) | index]);
   const grown = Buffer.concat([

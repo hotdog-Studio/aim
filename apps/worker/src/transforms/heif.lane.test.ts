@@ -15,7 +15,8 @@ import { HLG_COLOUR, LANE_PLACE_SIGNED, makeHeics, PQ_COLOUR } from '../../../..
 import type { HeicName } from '../../../../test/helpers/transform-media.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { pixelDifference } from '../../test/helpers/heic-picture.ts';
+import { pixelDifference, writeSceneSource } from '../../test/helpers/heic-picture.ts';
+import type { PixelDifference } from '../../test/helpers/heic-picture.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
 import { createHeifTransformer, toolsDecoder } from './heif.ts';
@@ -434,17 +435,41 @@ describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture f
     await endExiftool();
   });
 
-  /** Both decoders over `source`; the two JPEGs' difference. */
-  async function compare(label: string, source: string): Promise<void> {
+  /** Both decoders over `source`: the paths of the two JPEGs. */
+  async function decodeBoth(label: string, source: string): Promise<{ viaTools: string; viaWasm: string }> {
     const file: MediaFile = { path: source, relpath: `DCIM/100/${path.basename(source)}`, size: (await stat(source)).size, mtime: 0, kind: 'photo', fileRowId: 1 };
     const [viaTools, viaWasm] = [path.join(dir, `${label}-tools.jpg`), path.join(dir, `${label}-wasm.jpg`)];
     const notes = { quality: 90, say: () => undefined };
     await Promise.all([toolsDecoder.toJpeg(file, viaTools, ctx, notes), createWasmDecoder().toJpeg(file, viaWasm, ctx, notes)]);
+    return { viaTools, viaWasm };
+  }
+
+  /** The largest difference, over the three channels, between the mean colours of the middle of each quarter. */
+  const worstQuarterOf = (difference: PixelDifference): number =>
+    Math.max(...difference.quarters.a.flatMap((q, i) => q.map((v, c) => Math.abs(v - difference.quarters.b[i]![c]!))));
+
+  /** Both decoders over `source`; the two JPEGs' difference. */
+  async function compare(label: string, source: string): Promise<void> {
+    const { viaTools, viaWasm } = await decodeBoth(label, source);
     const difference = await pixelDifference(viaTools, viaWasm);
-    const worstQuarter = Math.max(...difference.quarters.a.flatMap((q, i) => q.map((v, c) => Math.abs(v - difference.quarters.b[i]![c]!))));
+    const worstQuarter = worstQuarterOf(difference);
     console.info(`built-in decoder vs heif-convert, ${label}: ${difference.width}x${difference.height}, mean difference ${difference.mean.toFixed(2)}, worst quarter difference ${worstQuarter.toFixed(1)}`);
     expect(difference.mean, `${label}: mean difference`).toBeLessThan(MEAN_LIMIT);
     expect(worstQuarter, `${label}: worst quarter difference`).toBeLessThan(QUARTER_LIMIT);
+  }
+
+  /** A grid the Windows encoder wrote, judged against the SOURCE picture the encoder was given: each decoder alone, and the two together. */
+  async function againstSource(label: string, source: string) {
+    const { viaTools, viaWasm } = await decodeBoth(label, source);
+    const truth = path.join(dir, `${label}-source.png`);
+    await writeSceneSource(truth, { width: 2048, height: 1536 });
+    const [wasm, tools, between] = [await pixelDifference(viaWasm, truth), await pixelDifference(viaTools, truth), await pixelDifference(viaTools, viaWasm)];
+    const [wasmQuarter, toolsQuarter, betweenQuarter] = [worstQuarterOf(wasm), worstQuarterOf(tools), worstQuarterOf(between)];
+    const line = (who: string, d: PixelDifference, q: number): string => `${who}: mean difference ${d.mean.toFixed(2)}, worst quarter ${q.toFixed(1)}`;
+    console.info(
+      `grid ${label} (${wasm.width}x${wasm.height}) vs the source picture: ${line('built-in decoder', wasm, wasmQuarter)}; ${line('heif-convert', tools, toolsQuarter)}; ${line('the two together', between, betweenQuarter)}`,
+    );
+    return { wasm, wasmQuarter, tools, toolsQuarter, between };
   }
 
   it.each<HeicName>(['plain', 'exifRotated', 'rotated', 'preview', 'icc', 'collection', 'bare'])('makes the picture heif-convert makes of %s', async (name) => {
@@ -457,8 +482,33 @@ describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture f
     await compare('tenBit', heics.tenBit);
   });
 
-  it('makes the picture heif-convert makes of a grid of tiles (the committed 2048x1536 file, the shape of a phone photo)', async () => {
-    await compare('grid', await makeWicHeic(path.join(dir, 'card'), 'grid'));
+  // THE GRID (the shape of a phone photo; the colour description is on the grid item and not on the tiles). Measured in the Linux lane on the
+  // first run of this case: heif-convert (Debian's libheif 1.15.1) and the built-in decoder (libheif 1.23.5) differed by a mean of 12.33 and a
+  // worst quarter of 30.0. On the same file on Windows the built-in decoder is within 1 of the source picture (mean 0.72) while Windows' own
+  // decoder (WIC) is off by 12.06, like heif-convert. Cause, reproduced: heif-convert ignores the grid item's colour description and converts
+  // YCbCr with libheif's default (BT.601, full range); the built-in decoder reading the same file with that description removed is 12.33 from
+  // the right picture, exactly the gap measured. So the built-in decoder is the one that is right and heif-convert 1.15.1 gives wrong colours
+  // for such a file: a finding about the Linux transform, not fixed here. These cases hold the built-in decoder to the SOURCE and record
+  // heif-convert's measured behaviour, so a Debian libheif that fixes it fails the second case loudly and is noticed.
+  it('makes a grid of tiles the colours of its source picture, the built-in decoder to within 1.5 of 255 (the same file Windows itself and heif-convert get wrong)', async () => {
+    const { wasm, wasmQuarter } = await againstSource('grid', await makeWicHeic(path.join(dir, 'card'), 'grid'));
+    expect(wasm.mean, 'built-in decoder: mean difference from the source').toBeLessThan(1.5);
+    expect(wasmQuarter, 'built-in decoder: worst quarter difference from the source').toBeLessThan(2);
+  });
+
+  it('records what heif-convert 1.15.1 does with that grid: it ignores the colour description of the grid item, so its picture is far from the source', async () => {
+    const { tools, toolsQuarter, between } = await againstSource('grid-measured', await makeWicHeic(path.join(dir, 'card'), 'grid'));
+    // Measured: about 12 from the source (mean) and about 30 in the worst quarter. If a newer Debian libheif reads the description, these fall under 2
+    // and this case fails: then heif-convert agrees with the built-in decoder, the finding is closed, and this case becomes a plain comparison.
+    expect(tools.mean, 'heif-convert: mean difference from the source').toBeGreaterThan(8);
+    expect(toolsQuarter, 'heif-convert: worst quarter difference from the source').toBeGreaterThan(15);
+    expect(between.mean, 'the two decoders: mean difference').toBeGreaterThan(8);
+  });
+
+  it('measures the same grid with the colour description on each tile instead (numbers printed; the built-in decoder is held to the source)', async () => {
+    const { wasm, wasmQuarter } = await againstSource('grid-tile-colour', await makeWicHeic(path.join(dir, 'card'), 'gridTileColour'));
+    expect(wasm.mean, 'built-in decoder: mean difference from the source').toBeLessThan(1.5);
+    expect(wasmQuarter, 'built-in decoder: worst quarter difference from the source').toBeLessThan(2);
   });
 
   it.each([

@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HEIC_FIXTURE_DIR, makeWicHeics, WIC_SIZES } from '../../../../test/helpers/heic-fixtures.ts';
-import { pictureOf, TURNED_QUARTERS, UPRIGHT_QUARTERS } from '../../test/helpers/heic-picture.ts';
+import { pictureOf, pixelDifference, TURNED_QUARTERS, UPRIGHT_QUARTERS, writeSceneSource } from '../../test/helpers/heic-picture.ts';
+import type { SceneTurn } from '../../test/helpers/heic-picture.ts';
 import type { WicHeicName } from '../../../../test/helpers/heic-fixtures.ts';
 import { convertFile, HeifWasmError, main, MAX_FILE_BYTES, MAX_PIXELS, RESULT_PREFIX } from './heif-wasm.ts';
 import type { ConvertRequest } from './heif-wasm.ts';
@@ -213,6 +214,49 @@ describe('the child process entry', () => {
     const { code, err } = await run([path.join(dir, 'does-not-exist.heic'), path.join(dir, 'x.part'), '90', String(MAX_PIXELS), String(MAX_FILE_BYTES)]);
     expect(code).toBe(1);
     expect(err).toMatch(/could not read the file/);
+  });
+});
+
+// Every decode is judged by what the picture should be, not only by another decoder: the scene is drawn here at the file's size, turned
+// or mirrored the way the file's property says, and the JPEG must be within a stated distance of it. The distance is HEVC's and JPEG's
+// loss at the scene's edges: measured on this PC the mean is 0.7 to 1.1 of 255 and the worst quarter 1.0 (quality 90).
+describe('judged by the source picture (the scene the encoder was given)', () => {
+  const MEAN_LIMIT = 1.5;
+  const QUARTER_LIMIT = 2;
+
+  it.each<[WicHeicName, SceneTurn | undefined]>([
+    ['plain', undefined],
+    ['exifRotated', undefined],
+    ['icc', undefined],
+    ['bare', undefined],
+    ['collection', undefined],
+    ['grid', undefined],
+    ['gridTileColour', undefined],
+    ['rotated', 'quarter'],
+    ['turnedHalf', 'half'],
+    ['turnedThree', 'three-quarters'],
+    ['mirroredVertical', 'flip-top-bottom'],
+    ['mirroredHorizontal', 'flip-left-right'],
+  ])('%s: the JPEG is the source picture to within the codec\'s loss', async (name, turn) => {
+    const req = request(heics[name]);
+    await convertFile(req);
+    const source = path.join(dir, `source-${name}.png`);
+    await writeSceneSource(source, WIC_SIZES[name], turn);
+    const difference = await pixelDifference(req.out, source);
+    const worstQuarter = Math.max(...difference.quarters.a.flatMap((q, i) => q.map((v, c) => Math.abs(v - difference.quarters.b[i]![c]!))));
+    console.info(`built-in decoder vs the source picture, ${name}: mean difference ${difference.mean.toFixed(2)}, worst quarter ${worstQuarter.toFixed(1)}`);
+    expect(difference.width).toBe(WIC_SIZES[name].width);
+    expect(difference.mean, `${name}: mean difference from the source`).toBeLessThan(MEAN_LIMIT);
+    expect(worstQuarter, `${name}: worst quarter difference from the source`).toBeLessThan(QUARTER_LIMIT);
+  });
+
+  it('would catch a wrong colour matrix: the same grid with its colour description left out is far from the source', async () => {
+    const req = request(path.join(HEIC_FIXTURE_DIR, 'scene-grid.heic'));
+    await convertFile(req);
+    const source = path.join(dir, 'source-no-colr.png');
+    await writeSceneSource(source, WIC_SIZES.grid);
+    const difference = await pixelDifference(req.out, source);
+    expect(difference.mean).toBeGreaterThan(8);
   });
 });
 

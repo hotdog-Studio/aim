@@ -14,15 +14,15 @@ export const HEIC_FIXTURE_DIR = fileURLToPath(new URL('../fixtures/heic/', impor
 /** The colour the Windows encoder codes in, which its files do not say: BT.709 matrix, full range (H.273 matrix 1, `video_full_range_flag` 1). */
 const ENCODED_AS = { primaries: 1, transfer: 13, matrix: 1 } as const;
 
-export const WIC_HEIC_NAMES = ['plain', 'rotated', 'turnedHalf', 'turnedThree', 'mirroredVertical', 'mirroredHorizontal', 'icc', 'bare', 'grid', 'collection', 'exifRotated'] as const;
+export const WIC_HEIC_NAMES = ['plain', 'rotated', 'turnedHalf', 'turnedThree', 'mirroredVertical', 'mirroredHorizontal', 'icc', 'bare', 'grid', 'gridTileColour', 'collection', 'exifRotated'] as const;
 export type WicHeicName = (typeof WIC_HEIC_NAMES)[number];
 
 interface Recipe {
   /** The committed file it starts from. */
   from: 'scene-320.heic' | 'scene-320-exif.heic' | 'scene-grid.heic' | 'scene-two.heic';
   file: string;
-  /** Property boxes added to the primary image, in order, with whether each is `essential`. */
-  add?: Array<{ box: Buffer; essential: boolean }>;
+  /** Property boxes added, in order, with whether each is `essential`: to the primary image, or to each of the items named in `items`. */
+  add?: Array<{ box: Buffer; essential: boolean; items?: number[] }>;
 }
 
 const colour = { box: nclxProperty(ENCODED_AS), essential: false };
@@ -37,7 +37,10 @@ const RECIPES: Record<WicHeicName, Recipe> = {
   mirroredHorizontal: { from: 'scene-320.heic', file: 'mirrored-h.heic', add: [colour, { box: imirProperty(1), essential: true }] },
   icc: { from: 'scene-320.heic', file: 'icc.heif', add: [colour, { box: iccProperty(tinyIccProfile()), essential: false }] },
   bare: { from: 'scene-320.heic', file: 'bare.hif', add: [colour] },
+  // The colour description on the grid item only, as a phone writes it (the tiles carry none): what Debian's libheif 1.15.1 and Windows' own decoder ignore.
   grid: { from: 'scene-grid.heic', file: 'grid.heic', add: [colour] },
+  // The same description on each of the twelve tiles and not on the grid item.
+  gridTileColour: { from: 'scene-grid.heic', file: 'grid-tile-colour.heic', add: Array.from({ length: 12 }, (_, i) => ({ ...colour, items: [i + 1] })) },
   collection: { from: 'scene-two.heic', file: 'collection.heic', add: [colour] },
   // Written once by exiftool with the lane's camera tags and EXIF Orientation 6, and committed: exiftool's own HEIC writing is not repeatable on this encoder's files.
   exifRotated: { from: 'scene-320-exif.heic', file: 'exif-rotated.HEIC' },
@@ -54,6 +57,7 @@ export const WIC_SIZES: Record<WicHeicName, { width: number; height: number }> =
   icc: { width: 320, height: 240 },
   bare: { width: 320, height: 240 },
   grid: { width: 2048, height: 1536 },
+  gridTileColour: { width: 2048, height: 1536 },
   collection: { width: 320, height: 240 },
   exifRotated: { width: 320, height: 240 },
 };
@@ -67,7 +71,9 @@ async function makeOne(dir: string, recipe: Recipe): Promise<string> {
     return out;
   }
   let heic: Buffer = await readFile(path.join(HEIC_FIXTURE_DIR, recipe.from));
-  for (const { box, essential } of recipe.add) heic = withProperty(heic, box, essential);
+  for (const { box, essential, items } of recipe.add) {
+    for (const item of items ?? [undefined]) heic = withProperty(heic, box, essential, item);
+  }
   await writeFile(out, heic);
   return out;
 }

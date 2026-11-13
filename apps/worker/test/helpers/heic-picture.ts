@@ -70,3 +70,33 @@ export async function pixelDifference(fileA: string, fileB: string): Promise<Pix
   const { width, height, channels } = a!.info;
   return { width, height, mean: total / a!.data.length, quarters: { a: quarterMeans(a!.data, width, height, channels), b: quarterMeans(b!.data, width, height, channels) } };
 }
+
+/** How a file shows its stored picture: turned anticlockwise a quarter, a half or three quarters (`irot` 1, 2, 3), or mirrored (`imir` 0, 1). */
+export type SceneTurn = 'quarter' | 'half' | 'three-quarters' | 'flip-top-bottom' | 'flip-left-right';
+
+/** The scene's colour at a pixel, as every AIM HEIC test draws it (the same three colours as `test/helpers/transform-media.ts`). */
+const sceneAt = (x: number, y: number, width: number, height: number): readonly [number, number, number] => {
+  if (x < width / 2) return [220, 30, 30];
+  return y < height / 2 ? [30, 30, 220] : [30, 200, 30];
+};
+
+/**
+ * Writes the picture a test file SHOULD show as a PNG at `file`: the scene at the size the file displays (`shown`), turned or mirrored as
+ * the file's property says. This is the ground truth a decode is judged by; the encoder was given exactly these pixels.
+ */
+export async function writeSceneSource(file: string, shown: { width: number; height: number }, turn?: SceneTurn): Promise<void> {
+  // The scene is drawn at the STORED size (a quarter turn swaps the sides) and turned by sharp, which turns clockwise.
+  const swapped = turn === 'quarter' || turn === 'three-quarters';
+  const [width, height] = swapped ? [shown.height, shown.width] : [shown.width, shown.height];
+  const raw = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) raw.set(sceneAt(x, y, width, height), (y * width + x) * 3);
+  }
+  let image = sharp(raw, { raw: { width, height, channels: 3 } });
+  if (turn === 'quarter') image = image.rotate(270);
+  else if (turn === 'half') image = image.rotate(180);
+  else if (turn === 'three-quarters') image = image.rotate(90);
+  else if (turn === 'flip-top-bottom') image = image.flip();
+  else if (turn === 'flip-left-right') image = image.flop();
+  await image.png().toFile(file);
+}
