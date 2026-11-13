@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,9 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const SCRIPT = path.join(import.meta.dirname, '..', '..', '..', '..', 'scripts', 'build-win-helper.mjs');
+
+const SOURCE_DIR = path.join(import.meta.dirname, '..', '..', '..', '..', 'tools', 'win-helper');
+const SELFTEST_SOURCE = path.join(SOURCE_DIR, 'selftest', 'EjectSequenceSelfTest.cs');
 
 /** Where the in-box C# compiler is on this machine (the build script looks in the same place). */
 export function cscPath(): string {
@@ -29,5 +32,23 @@ export async function buildHelperExe(): Promise<{ exe: string; remove: () => Pro
   const exe = path.join(folder, 'aim-helper.exe');
   await mkdir(folder, { recursive: true });
   await run(process.execPath, [SCRIPT, `--out=${exe}`], { windowsHide: true });
+  return { exe, remove: () => rm(folder, { recursive: true, force: true }) };
+}
+
+/**
+ * Builds the helper's self-test: the helper's own sources plus tools/win-helper/selftest/EjectSequenceSelfTest.cs, whose `Main`
+ * drives the eject sequence and the refusal rule against a scripted fake volume (no real volume is opened). The self-test is
+ * never part of aim-helper.exe: the build script compiles only the `.cs` files directly inside tools/win-helper.
+ */
+export async function buildSelfTestExe(): Promise<{ exe: string; remove: () => Promise<void> }> {
+  const folder = path.join(tmpdir(), `aim-helper-selftest-${process.pid}-${Date.now()}`);
+  const exe = path.join(folder, 'selftest.exe');
+  await mkdir(folder, { recursive: true });
+  const sources = readdirSync(SOURCE_DIR)
+    .filter((name) => name.endsWith('.cs'))
+    .toSorted((a, b) => a.localeCompare(b))
+    .map((name) => path.join(SOURCE_DIR, name));
+  const args = ['/nologo', '/target:exe', '/platform:x64', '/langversion:5', '/warn:4', '/main:AimHelper.EjectSequenceSelfTest', `/out:${exe}`, ...sources, SELFTEST_SOURCE];
+  await run(cscPath(), args, { windowsHide: true });
   return { exe, remove: () => rm(folder, { recursive: true, force: true }) };
 }

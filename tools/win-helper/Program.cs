@@ -17,13 +17,19 @@ using System.Text;
 
 namespace AimHelper
 {
-    /// <summary>The codes a reply's "code" holds. Later waves add IN_USE and BUSY.</summary>
+    /// <summary>The codes a reply's "code" holds. Later waves add BUSY.</summary>
     internal static class ErrorCodes
     {
         public const string BadRequest = "BAD_REQUEST";
         public const string UnknownCommand = "UNKNOWN_COMMAND";
         public const string NotFound = "NOT_FOUND";
         public const string Failed = "FAILED";
+        /// <summary>volume.eject: Windows would not lock the volume, so another program has it open. Nothing else was sent.</summary>
+        public const string InUse = "IN_USE";
+        /// <summary>volume.eject: the volume is one the helper never ejects (the system drive, a fixed disk off USB/SD/MMC, network, RAM, optical).</summary>
+        public const string Refused = "REFUSED";
+        /// <summary>volume.eject: Windows would not open the volume for the eject (it needs rights this account lacks).</summary>
+        public const string AccessDenied = "ACCESS_DENIED";
     }
 
     /// <summary>A command that cannot be done: becomes { ok: false, code, message }.</summary>
@@ -97,6 +103,8 @@ namespace AimHelper
                 commands["hello"] = Hello;
                 commands["job.adopt"] = JobAdopt;
                 commands["job.release"] = JobRelease;
+                commands["volume.info"] = Volumes.Info;
+                commands["volume.eject"] = Volumes.Eject;
 
                 UTF8Encoding utf8 = new UTF8Encoding(false);
                 StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8);

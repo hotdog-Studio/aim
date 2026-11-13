@@ -140,7 +140,7 @@ describe('a real compile', { skip: process.platform !== 'win32' && 'needs the C#
     const answer = execFileSync(out, [], { input: '{"id":1,"cmd":"hello"}\n', encoding: 'utf8' });
     const reply = JSON.parse(answer.trim());
     assert.equal(reply.ok, true);
-    assert.deepEqual(reply.commands, ['hello', 'job.adopt', 'job.release']);
+    assert.deepEqual(reply.commands, ['hello', 'job.adopt', 'job.release', 'volume.eject', 'volume.info']);
   });
 
   it('exits non-zero with the compiler output when a source does not compile', { skip: !existsSync(csc) && `no compiler at ${csc}`, timeout: 60_000 }, async () => {
