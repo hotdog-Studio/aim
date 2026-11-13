@@ -13,6 +13,7 @@ import type { WicHeicName } from '../../../../test/helpers/heic-fixtures.ts';
 import { imirProperty, nclxProperty, withProperty } from '../../../../test/helpers/heic-patch.ts';
 import { HLG_COLOUR, LANE_PLACE_SIGNED, makeHeics, PQ_COLOUR } from '../../../../test/helpers/transform-media.ts';
 import type { HeicName } from '../../../../test/helpers/transform-media.ts';
+import { realToolFile } from '../../../../test/helpers/real-tool.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { pixelDifference, writeSceneSource } from '../../test/helpers/heic-picture.ts';
@@ -322,7 +323,7 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
 
     it('is why Orientation is reset: heif-convert turns the pixels and leaves the EXIF turn in, which would turn them again', async () => {
       const direct = path.join(dir, 'direct-rotated.jpg');
-      await execFileAsync('heif-convert', [heics.rotated, direct]);
+      await execFileAsync(await realToolFile('heif-convert'), [heics.rotated, direct]);
       expect((await tagsOf(direct)).Orientation).toBe(8);
       // Turned by the property, then by the EXIF: a half turn from upright, not a quarter.
       expect(await pictureOf(direct)).toEqual({ width: 320, height: 240, quarters: ['green', 'red', 'blue', 'red'] });
@@ -342,13 +343,13 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
 
   describe('files with other parts', () => {
     it('converts the primary image of a file whose preview image is HEVC too', async () => {
-      const { stdout } = await execFileAsync('heif-info', [heics.preview]);
+      const { stdout } = await execFileAsync(await realToolFile('heif-info'), [heics.preview]);
       expect(stdout).toContain('thumbnail: 128x96');
       expect(await pictureOf(await deriveOne('preview'))).toEqual(UPRIGHT);
     });
 
     it('makes one JPEG of a file with two images', async () => {
-      const { stdout } = await execFileAsync('heif-info', [heics.collection]);
+      const { stdout } = await execFileAsync(await realToolFile('heif-info'), [heics.collection]);
       expect(stdout.match(/^image: /gm)).toHaveLength(2);
       const [made] = await derive(heics.collection);
       expect(await pictureOf(made!.path!)).toEqual(UPRIGHT);
@@ -381,7 +382,7 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
 
     it('is why PQ and HLG pass through: heif-convert gives both the same pixels, with no tone curve applied', async () => {
       const [pq, hlg] = [path.join(dir, 'direct-pq.jpg'), path.join(dir, 'direct-hlg.jpg')];
-      await Promise.all([execFileAsync('heif-convert', [heics.pq, pq]), execFileAsync('heif-convert', [heics.hlg, hlg])]);
+      await Promise.all([execFileAsync(await realToolFile('heif-convert'), [heics.pq, pq]), execFileAsync(await realToolFile('heif-convert'), [heics.hlg, hlg])]);
       const raw = async (file: string) => (await sharp(file).raw().toBuffer()).toString('base64');
       expect(await raw(pq)).toBe(await raw(hlg));
     });

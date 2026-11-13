@@ -132,14 +132,21 @@ async function redCorner(image: Buffer): Promise<string> {
   return red.map(([name]) => name).join(',');
 }
 
-/** Runs `fn` with PATH set to `dirs` only. */
+/**
+ * Runs `fn` with PATH set to `dirs` only, and with no folder of programs that ship with AIM (`AIM_BUNDLED_TOOLS_DIR` empty: the one place a fetched ffmpeg
+ * can be found besides PATH), so "ffmpeg is not there" means what it says on a machine that ran `corepack pnpm tools:fetch`.
+ */
 async function withPath<T>(dirs: string[], fn: () => Promise<T>): Promise<T> {
-  const saved = process.env.PATH;
+  const saved = { PATH: process.env.PATH, AIM_BUNDLED_TOOLS_DIR: process.env.AIM_BUNDLED_TOOLS_DIR };
   process.env.PATH = dirs.join(path.delimiter);
+  process.env.AIM_BUNDLED_TOOLS_DIR = '';
   try {
     return await fn();
   } finally {
-    process.env.PATH = saved;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 }
 

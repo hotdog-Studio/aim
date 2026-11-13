@@ -9,6 +9,7 @@ import { resolveGroup } from '@aim/core/plugins';
 import type { MediaFile } from '@aim/core/plugins';
 import { BRACKET_FRAME, makeFocusBracket } from '../../../../test/helpers/transform-media.ts';
 import type { MadeFocusBracket } from '../../../../test/helpers/transform-media.ts';
+import { realToolFile } from '../../../../test/helpers/real-tool.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
@@ -113,7 +114,7 @@ async function alignedDifference(made: MadeFocusBracket, magnification: boolean)
   const work = path.join(dir, `aligned-${magnification ? 'm' : 'plain'}`);
   await mkdir(work, { recursive: true });
   // The lane test runs the tool directly on purpose: the comparison needs the same alignment without the transform's `-m`.
-  await execFileAsync('align_image_stack', alignArgs(path.join(work, 'a-'), made.files, magnification));
+  await execFileAsync(await realToolFile('align_image_stack'), alignArgs(path.join(work, 'a-'), made.files, magnification));
   const aligned = (await readdir(work)).filter((n) => /^a-\d{4}\.tif$/.test(n)).sort((a, b) => a.localeCompare(b));
   const [first, last] = await Promise.all([greySamples(path.join(work, aligned[0]!)), greySamples(path.join(work, aligned.at(-1)!))]);
   return first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length;

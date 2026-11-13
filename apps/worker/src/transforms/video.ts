@@ -2,6 +2,8 @@ import { access, copyFile, mkdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, SourceConfigProblem, Transformer, TransformerType } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { canCopyVideo, ffmpegArgs, isRawVideo, parseProbe, rawExtension, RENDER_NODE } from './video-args.ts';
@@ -56,7 +58,7 @@ export const VideoConfigSchema = z.object({
     .default('off')
     .meta({
       title: 'Hardware encoding',
-      description: 'Needs /dev/dri mapped into the container. Falls back to software with one log line when the device or the encoder is missing.',
+      description: 'Linux only: needs /dev/dri mapped into the container. Falls back to software with one log line when the device or the encoder is missing; on Windows and macOS AIM always encodes in software.',
     }),
 });
 export type VideoConfig = z.infer<typeof VideoConfigSchema>;
@@ -70,11 +72,17 @@ export const MIN_PROXY_HEIGHT = 240;
 export interface VideoDeps {
   /** Whether the GPU's render node is there (the container mapped `/dev/dri`). */
   renderNodeExists(): Promise<boolean>;
+  /** The platform the worker runs on: VAAPI and QSV are encoders of a Linux render device, so anywhere else the hardware option takes the software line. */
+  platform: Platform;
 }
 
 const defaultDeps: VideoDeps = {
   renderNodeExists: () => access(RENDER_NODE).then(() => true, () => false),
+  platform: currentPlatform(),
 };
+
+/** What a platform is called in a sentence a person reads. */
+const PLATFORM_NAMES: Readonly<Record<Platform, string>> = { linux: 'Linux', win32: 'Windows', darwin: 'macOS' };
 
 /** The config as the transformer uses it: an empty LUT field is no LUT. */
 function normalised(config: VideoConfig): VideoConfig {
@@ -165,6 +173,7 @@ interface Job {
 
 /** Why the GPU encoder cannot be used, or undefined. */
 async function whyNoHardware(deps: VideoDeps, encoder: string, ctx: ExportContext): Promise<string | undefined> {
+  if (deps.platform !== 'linux') return `VAAPI and QSV need a Linux render device, which ${PLATFORM_NAMES[deps.platform]} does not have`;
   if (!(await deps.renderNodeExists())) return `${RENDER_NODE} is not there (map /dev/dri into the container)`;
   const encoders = await capture('ffmpeg', ['-hide_banner', '-encoders'], ctx);
   return new RegExp(String.raw`\b${encoder}\b`).test(encoders) ? undefined : `this ffmpeg has no ${encoder}`;

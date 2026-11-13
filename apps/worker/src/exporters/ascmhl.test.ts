@@ -541,7 +541,7 @@ describe('the vendored schema', () => {
 // has `ascmhl create`/`diff`/`info`/`flatten`; its `verify` command is on the `ascmhl-debug` entry point.
 const referenceTool = await commandExists('ascmhl-debug');
 
-describe.skipIf(process.platform === 'win32' || !referenceTool)('the reference ascmhl tool', { timeout: 30_000 }, () => {
+describe.skipIf(!referenceTool)('the reference ascmhl tool', { timeout: 30_000 }, () => {
   const verify = () => run('ascmhl-debug', ['verify', root], { allowNonZero: true, timeoutMs: 60_000 });
 
   async function put(relpath: string, content: string, mtime: number): Promise<AscMhlEntry> {
@@ -573,7 +573,9 @@ describe.skipIf(process.platform === 'win32' || !referenceTool)('the reference a
   });
 
   it('verifies a tree with names that need XML escaping and non-ASCII names', async () => {
-    const files = [await put('A&B/<c>.txt', 'x\n', MTIME), await put('Café/日本.txt', 'y\n', MTIME)];
+    // A Windows file system refuses < and > in a name: there the name holds the TEXT of the entities instead (an & that must come back as an &).
+    const markup = process.platform === 'win32' ? 'A&B/&lt;c&gt;.txt' : 'A&B/<c>.txt';
+    const files = [await put(markup, 'x\n', MTIME), await put('Café/日本.txt', 'y\n', MTIME)];
     await appendGeneration(root, files, CREATOR, { now: () => T1 });
     expect((await verify()).code).toBe(0);
   });

@@ -3,6 +3,8 @@ import { access, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, MediaFile, Transformer, TransformerType } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { wallClockFromIso } from '@aim/core/layout';
 import { instantOf } from '../exporters/immich.ts';
 import { bestSourceOf, onePerStem, stemKey } from './frames.ts';
@@ -47,7 +49,7 @@ const quoted = (file: string): string => "'" + file.replaceAll("'", String.raw`'
 /** ffmpeg reads the concat list line by line, so a line break in a path would split its entry and the rest be read as a directive (C4-06). */
 const LINE_BREAK = /[\r\n]/;
 
-/** The path as ffmpeg's list wants it (forward slashes on Windows, where only tests run). */
+/** The path as ffmpeg's list wants it: forward slashes on Windows (the list's quotes make a backslash literal, and a drive letter's colon is no problem to the demuxer). */
 const listed = (file: string): string => (path.sep === '\\' ? file.replaceAll('\\', '/') : file);
 
 /**
@@ -110,40 +112,58 @@ const metadataArgs = (tags: ContainerTags): string[] => [
   ...(tags.model === undefined ? [] : ['-metadata', `com.apple.quicktime.model=${tags.model}`]),
 ];
 
-/** ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed (R688), progress on stdout. */
-export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, tags: ContainerTags = {}): string[] => [
-  '-hide_banner',
-  '-loglevel',
-  'error',
-  '-nostdin',
-  '-y',
-  '-progress',
-  'pipe:1',
-  '-nostats',
-  '-f',
-  'concat',
-  '-safe',
-  '0',
-  '-i',
-  list,
-  '-vf',
-  `${scaleFilter(config.max_height)},format=yuv420p`,
-  '-fps_mode',
-  'cfr',
-  '-r',
-  String(config.fps),
-  '-an',
-  '-c:v',
-  'libx264',
-  '-preset',
-  'medium',
-  '-crf',
-  '18',
-  ...metadataArgs(tags),
-  '-movflags',
-  tags.make === undefined && tags.model === undefined ? '+faststart' : '+faststart+use_metadata_tags',
-  out,
-];
+/** What `ffmpegArgs` knows of the machine and the run: the platform it encodes on (default: this one) and how many frames the list holds. */
+export interface EncodeTarget {
+  platform?: Platform;
+  frames?: number;
+}
+
+/**
+ * ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed (R688), progress on stdout.
+ *
+ * On Windows (the fetched build is ffmpeg 9, the Linux image's is Debian's 5.1; Task 198) two things differ, measured with the real ffmpeg and
+ * fixed there only, so the Linux arguments stay as they were: JPEG frames are full range and 9's `format=yuv420p` no longer converts the range, so
+ * the video would be tagged full range (`yuvj420p`) where 5.1 makes limited-range `yuv420p`: `scale=out_range=tv` makes the range explicit; and
+ * `-fps_mode cfr` adds one more frame at some rates (45 pictures at 30 fps gave 46 frames, because a duration of 0.033333 s is a hair
+ * under a period): `-frames:v` holds the video to one frame per picture, which the rule "one video frame per picture" always meant.
+ */
+export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, tags: ContainerTags = {}, target: EncodeTarget = {}): string[] => {
+  const windows = (target.platform ?? currentPlatform()) === 'win32';
+  return [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-nostdin',
+    '-y',
+    '-progress',
+    'pipe:1',
+    '-nostats',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+    '-i',
+    list,
+    '-vf',
+    `${scaleFilter(config.max_height)}${windows ? ',scale=out_range=tv' : ''},format=yuv420p`,
+    '-fps_mode',
+    'cfr',
+    '-r',
+    String(config.fps),
+    ...(windows && target.frames !== undefined ? ['-frames:v', String(target.frames)] : []),
+    '-an',
+    '-c:v',
+    'libx264',
+    '-preset',
+    'medium',
+    '-crf',
+    '18',
+    ...metadataArgs(tags),
+    '-movflags',
+    tags.make === undefined && tags.model === undefined ? '+faststart' : '+faststart+use_metadata_tags',
+    out,
+  ];
+};
 
 // --- The transformer -------------------------------------------------------------------------------------
 
@@ -167,7 +187,7 @@ async function encode(job: Job, frames: readonly MediaFile[], tags: ContainerTag
   const durationMs = (frames.length / job.config.fps) * 1000;
   let finished = false;
   try {
-    await runTool('ffmpeg', ffmpegArgs(list, out, job.config, tags), { ctx, onProgress: ffmpegLines(bytesReporter(ctx, bytes, durationMs, frames[0]!.relpath)) });
+    await runTool('ffmpeg', ffmpegArgs(list, out, job.config, tags, { frames: frames.length }), { ctx, onProgress: ffmpegLines(bytesReporter(ctx, bytes, durationMs, frames[0]!.relpath)) });
     finished = true;
   } finally {
     await rm(list, { force: true });

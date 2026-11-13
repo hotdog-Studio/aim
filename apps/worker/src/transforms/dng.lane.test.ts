@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { RAW_EXTENSIONS } from '@aim/core/layout';
 import type { MediaFile } from '@aim/core/plugins';
 import { TINY_JPEG } from '../../../../test/helpers/media.ts';
+import { realToolFile } from '../../../../test/helpers/real-tool.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
@@ -62,7 +63,7 @@ describe.skipIf(!HAS_DNGLAB)('the DNG transform against the real dnglab', { time
 
   it('is the release the Dockerfile pins', async () => {
     expect(PINNED).toBeDefined();
-    const { stdout } = await execFileAsync('dnglab', ['--version']);
+    const { stdout } = await execFileAsync(await realToolFile('dnglab'), ['--version']);
     expect(stdout.trim()).toBe(`dnglab ${PINNED}`);
   });
 

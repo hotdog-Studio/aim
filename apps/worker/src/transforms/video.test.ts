@@ -509,14 +509,14 @@ describe('video transformer: HDR and hardware', () => {
   });
 
   it('encodes on the GPU when the render node and the encoder are there', async () => {
-    const transformer = make({ hardware: 'vaapi' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(true) }));
+    const transformer = make({ hardware: 'vaapi' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(true), platform: 'linux' }));
     await run(transformer, await clip('DCIM/100/C0001.MP4'));
     expect(encodes()[0]!.args).toContain('h264_vaapi');
     expect(ctx.logs).toEqual([]);
   });
 
   it('falls back to software with one log line when /dev/dri is not mapped', async () => {
-    const transformer = make({ hardware: 'vaapi' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(false) }));
+    const transformer = make({ hardware: 'vaapi' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(false), platform: 'linux' }));
     await run(transformer, await clip('DCIM/100/C0001.MP4'));
     await run(transformer, await clip('DCIM/100/C0002.MP4'));
     expect(encodes().map((c) => c.args.includes('libx264'))).toEqual([true, true]);
@@ -524,8 +524,30 @@ describe('video transformer: HDR and hardware', () => {
     expect(ctx.logs[0]).toMatch(/^warn: Hardware encoding \(vaapi\) is not available: .*\/dev\/dri/);
   });
 
+  // Task 198: VAAPI and QSV are encoders of a Linux render device; the hint about the container is the Linux image's. Whatever the render node
+  // says, a worker that is not on Linux takes the software line with its own reason.
+  it.each([
+    ['win32', 'vaapi', 'Windows'],
+    ['win32', 'qsv', 'Windows'],
+    ['darwin', 'vaapi', 'macOS'],
+  ] as const)('on %s the %s option takes the software fallback with a reason that names %s, never the /dev/dri advice', async (platform, hardware, name) => {
+    const transformer = make({ hardware }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(true), platform }));
+    await run(transformer, await clip('DCIM/100/C0001.MP4'));
+    await run(transformer, await clip('DCIM/100/C0002.MP4'));
+    expect(encodes().map((c) => c.args.includes('libx264'))).toEqual([true, true]);
+    expect(ctx.logs).toEqual([`warn: Hardware encoding (${hardware}) is not available: VAAPI and QSV need a Linux render device, which ${name} does not have; encoding in software`]);
+    expect(ctx.logs.join('')).not.toContain('/dev/dri');
+    expect(calls.some((c) => c.args.includes('-encoders'))).toBe(false);
+  });
+
+  it('on Linux the render node is still asked, and the container advice is still given', async () => {
+    const transformer = make({ hardware: 'qsv' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(false), platform: 'linux' }));
+    await run(transformer, await clip('DCIM/100/C0001.MP4'));
+    expect(ctx.logs).toEqual([expect.stringContaining('map /dev/dri into the container')]);
+  });
+
   it('falls back to software when this ffmpeg lacks the encoder', async () => {
-    const transformer = make({ hardware: 'qsv' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(true) }));
+    const transformer = make({ hardware: 'qsv' }, createVideoTransformer({ renderNodeExists: () => Promise.resolve(true), platform: 'linux' }));
     await run(transformer, await clip('DCIM/100/C0001.MP4'));
     expect(encodes()[0]!.args).toContain('libx264');
     expect(ctx.logs).toEqual([expect.stringContaining('no h264_qsv')]);

@@ -93,7 +93,8 @@ describe.skipIf(!HAS_FFMPEG)('the video transform against the real ffmpeg', { ti
     });
 
     it('applies a LUT whose path needs filtergraph escaping', async () => {
-      const lut = path.join(dir, "import, it's:here", 'identity.cube');
+      // The characters the filtergraph syntax treats specially: a Windows folder cannot hold the colon, but its drive letter and backslashes are already in the path.
+      const lut = path.join(dir, process.platform === 'win32' ? "import, it's;[here]" : "import, it's:here", 'identity.cube');
       await writeIdentityLut(lut);
       vi.stubEnv('AIM_ALLOWED_ROOTS', dir);
       try {

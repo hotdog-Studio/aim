@@ -8,6 +8,7 @@ import { getExiftool } from '../../apps/worker/src/dates.ts';
 import { irotProperty, nclxProperty, iccProperty, tinyIccProfile, withProperty } from './heic-patch.ts';
 import type { Colour } from './heic-patch.ts';
 import { TINY_JPEG } from './media.ts';
+import { realToolFile } from './real-tool.ts';
 
 /**
  * Media for the transforms' Linux lane, made by the lane's own tools, ffmpeg and heif-enc (R535): nothing here is
@@ -20,7 +21,7 @@ const MAX_BUFFER = 16 * 1024 * 1024;
 
 /** Runs the lane's ffmpeg with `args` (after the quiet options); rejects with its stderr. */
 export async function ffmpeg(args: string[]): Promise<void> {
-  await execFileAsync('ffmpeg', [...QUIET, ...args], { maxBuffer: MAX_BUFFER });
+  await execFileAsync(await realToolFile('ffmpeg'), [...QUIET, ...args], { maxBuffer: MAX_BUFFER });
 }
 
 /** One stream of `ffprobe -show_streams`, the fields the lane checks. */
@@ -42,14 +43,14 @@ export interface Probed {
 
 /** `ffprobe` on a file: its streams and container. */
 export async function ffprobe(file: string): Promise<Probed> {
-  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file], { maxBuffer: MAX_BUFFER });
+  const { stdout } = await execFileAsync(await realToolFile('ffprobe'), ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file], { maxBuffer: MAX_BUFFER });
   return JSON.parse(stdout) as Probed;
 }
 
 /** The size of every video packet of a file, in order: two files with equal lists hold the same encoded video. */
 export async function videoPacketSizes(file: string): Promise<number[]> {
   const { stdout } = await execFileAsync(
-    'ffprobe',
+    await realToolFile('ffprobe'),
     ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'packet=size', '-of', 'csv=p=0', file],
     { maxBuffer: MAX_BUFFER },
   );
@@ -69,6 +70,9 @@ const pattern = (rate: number, seconds: number, tone = 'sample_rate=44100'): str
 
 const X265_QUIET = ['-x265-params', 'log-level=error'];
 const HLG = ['-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67', '-colorspace', 'bt2020nc'];
+// ffmpeg 9's libx265 writes the matrix from `-colorspace` but not the primaries and the transfer from `-color_primaries` and `-color_trc` (the clip then
+// probes as `unknown` and is not HLG at all), so the HLG clip also says them to x265 itself, which every ffmpeg takes.
+const X265_HLG = ['-x265-params', 'log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc'];
 
 /** The kinds of clip the video transform is proven on. */
 export const CLIP_NAMES = ['h264', 'hevc10', 'hlg', 'vfr', 'timecode', 'mjpeg', 'avchd'] as const;
@@ -81,7 +85,7 @@ const CLIPS: Record<ClipName, { file: string; args: string[] }> = {
   // 10-bit HEVC.
   hevc10: { file: 'hevc10.mp4', args: [...pattern(30, 2), '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', ...X265_QUIET, '-c:a', 'aac', '-ac', '2'] },
   // HLG: the HEVC clip tagged BT.2020 with the hybrid log-gamma transfer.
-  hlg: { file: 'hlg.mp4', args: [...pattern(30, 2), '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', ...X265_QUIET, ...HLG, '-c:a', 'aac', '-ac', '2'] },
+  hlg: { file: 'hlg.mp4', args: [...pattern(30, 2), '-c:v', 'libx265', '-pix_fmt', 'yuv420p10le', ...X265_HLG, ...HLG, '-c:a', 'aac', '-ac', '2'] },
   // A variable frame rate: 60 fps for the first second, then every fourth frame, timestamps kept.
   vfr: {
     file: 'vfr.mp4',
@@ -136,7 +140,7 @@ export interface VideoFacts {
 /** The first video stream of a file, with every frame counted by decoding it. */
 export async function videoFacts(file: string): Promise<VideoFacts> {
   const { stdout } = await execFileAsync(
-    'ffprobe',
+    await realToolFile('ffprobe'),
     ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_read_frames', '-of', 'json', file],
     { maxBuffer: MAX_BUFFER },
   );
@@ -146,7 +150,7 @@ export async function videoFacts(file: string): Promise<VideoFacts> {
 
 /** The container's own tags (ffprobe's `format_tags`): the creation time and the QuickTime keys a camera or phone writes. */
 export async function containerTags(file: string): Promise<Record<string, string>> {
-  const { stdout } = await execFileAsync('ffprobe', ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', file], { maxBuffer: MAX_BUFFER });
+  const { stdout } = await execFileAsync(await realToolFile('ffprobe'), ['-v', 'error', '-show_entries', 'format_tags', '-of', 'json', file], { maxBuffer: MAX_BUFFER });
   return (JSON.parse(stdout) as { format: { tags?: Record<string, string> } }).format.tags ?? {};
 }
 
@@ -287,7 +291,7 @@ export async function makeHeic(dir: string, spec: HeicSpec): Promise<string> {
   await writeFile(png, scenePng(spec.bits === 10 ? 16 : 8));
   const sources = spec.images === 2 ? [png, png] : [png];
   const bits = spec.bits === 10 ? ['-b', '10'] : [];
-  await execFileAsync('heif-enc', ['-q', '90', ...bits, ...(spec.thumbnail ? ['-t', '128'] : []), ...sources, '-o', out], { maxBuffer: MAX_BUFFER });
+  await execFileAsync(await realToolFile('heif-enc'), ['-q', '90', ...bits, ...(spec.thumbnail ? ['-t', '128'] : []), ...sources, '-o', out], { maxBuffer: MAX_BUFFER });
   await rm(png, { force: true });
   let heic: Buffer = await readFile(out);
   if (spec.quarterTurns !== undefined) heic = withProperty(heic, irotProperty(spec.quarterTurns), true);
