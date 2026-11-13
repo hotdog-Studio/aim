@@ -333,7 +333,8 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
       assert.ok(row, `no row for ${name}`);
       const cells = row.split(' | ');
       const version = cells[3] ?? '';
-      assert.ok(version.startsWith(pin), `the ${name} row’s version cell is "${version}", not the pin ${pin}`);
+      // The pin and then the end of the cell or a space or a bracket: not 1.23.7 for the pin 1.2.
+      assert.ok(version.startsWith(pin) && !/[\w.]/.test(version.charAt(pin.length)), `the ${name} row’s version cell is "${version}", not the pin ${pin}`);
     }
   });
 

@@ -414,7 +414,8 @@ use, one by one, in the way AIM looks for them, and prints the path where each w
 
 - **The tools folder** is `%ProgramData%\AIM\tools` (or `AIM_TOOLS_DIR`). The links above are folder junctions, which need no administrator rights: AIM looks inside a
   folder directly in the tools folder and in its `bin` folder, and a junction is such a folder. Start AIM once before you make the folder, so AIM creates `%ProgramData%\AIM` as a private
-  folder, or set `AIM_TOOLS_DIR` to a folder of your own.
+  folder, or set `AIM_TOOLS_DIR` to a folder of your own. Remove a link with `cmd /c rmdir "<the link>"`, which removes the link and never what it points to. If PowerShell says
+  "running scripts is disabled" for `npm`, use `npm.cmd` (and `immich.cmd`): the policy refuses the `.ps1` scripts npm installs, not the `.cmd` ones.
 - **winget's portable packages** (ffmpeg, rclone, restic) put their command in `%LOCALAPPDATA%\Microsoft\WinGet\Links` through a symbolic link, which Windows lets only an
   administrator or a user with Developer Mode on make. If `winget` reports that it could not create the link, or the command is not found in a new console, use the zip instead;
   a link that is there is found (AIM follows it, and never a `.cmd`).

@@ -85,10 +85,10 @@ export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync
 export const probeRunner = (runSync) => (file, args) => runSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS });
 
 /** The seams of `--host`, loaded when it is asked for only: the worker's resolver and the Immich exporter's command decision (type-stripped .ts). */
-export async function hostDeps(env = process.env) {
+export async function hostDeps(env = process.env, makeRunner = runner) {
   const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
   const immich = await import(new URL('../apps/worker/src/exporters/immich-cli.ts', import.meta.url).href);
-  const { runSync } = runner(ROOT, env);
+  const { runSync } = makeRunner(ROOT, env);
   return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: probeRunner(runSync) };
 }
 

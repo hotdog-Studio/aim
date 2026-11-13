@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkTools, checkToolsOnHost, PROBE_TIMEOUT_MS, pinsOf, probeRunner } from './assert-lane-tools.mjs';
+import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner } from './assert-lane-tools.mjs';
 import { probesFor, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_SUITES } from './lane-suites.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
@@ -403,5 +403,16 @@ describe('a tool that does not answer (Task 197 fix round: the probes are bounde
     assert.equal(result.ok, false);
     assert.match(result.problem, /did not answer in time and was ended/);
     assert.ok(!result.problem.includes('cannot start'));
+  });
+});
+
+describe('the host seams (Task 197 fix round 2)', () => {
+  it('runs every probe of --host through the bounded runner: hostDeps hands the repo runner’s runSync to probeRunner', async () => {
+    const seen = [];
+    const deps = await hostDeps({}, () => ({ runSync: (file, args, options) => (seen.push({ file, args, options }), { status: 0, stdout: '', stderr: '' }) }));
+    deps.runSync('some-tool', ['--version']);
+    assert.deepEqual(seen[0].options, { stdio: ['ignore', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS });
+    assert.equal(typeof deps.resolve, 'function');
+    assert.equal(typeof deps.cliCommandFor, 'function');
   });
 });
