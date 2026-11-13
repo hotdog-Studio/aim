@@ -142,13 +142,13 @@ export function workerUrlOf(env) {
 }
 
 /**
- * The environment of a child. The web server listens on `HOSTNAME`: when none is set it gets 127.0.0.1, so a native run is reachable
+ * The environment of a child. The web server listens on `HOSTNAME`: when none is set (an empty one is left as it is) it gets 127.0.0.1, so a native run is reachable
  * from this machine only (D73; the image sets 0.0.0.0 itself and keeps it). `helperPath`, when the supervisor found the helper
  * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder.
  */
 export function childEnv({ role, env, helperPath }) {
   const out = { ...env };
-  if (role === 'web' && !out.HOSTNAME) out.HOSTNAME = '127.0.0.1';
+  if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
   return out;
 }
@@ -166,8 +166,41 @@ export function supervisorHelperPath({ platform, env, dir, exists = existsSync }
   return exists(file) ? { file, fromEnv } : undefined;
 }
 
-/** A Windows helper process with its pipes (the real one, or a stand-in in a test). */
-const spawnHelper = (file) => spawn(file, [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+/**
+ * How the helper is started: all three streams piped, none inherited. With windowsHide and no inherited stream libuv starts the process
+ * with CREATE_NO_WINDOW, which gives it a console of its own; one stream inherited would leave it on the supervisor's console, where a
+ * Ctrl+C or Ctrl+Break reaches it too (the helper holds the job, so its death would end the supervisor and everything under it at once).
+ */
+export const HELPER_SPAWN_OPTIONS = { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true };
+
+/** Starts a helper process with its pipes (the real exe, or a stand-in with `args` in a test); its stderr goes on to `writeErr`, the supervisor's own stderr by default. */
+export function spawnHelper(file, args = [], writeErr = (chunk) => process.stderr.write(chunk)) {
+  const child = spawn(file, args, HELPER_SPAWN_OPTIONS);
+  child.stderr.on('data', writeErr);
+  return child;
+}
+
+/**
+ * Registers the stop signals at once and holds a first stop that comes before the supervisor exists (the helper handshake can take
+ * seconds, and a signal in that time would otherwise take Node's default and end the process at once). `attach(forward)` hands the
+ * held stop back, or undefined, and from then on every signal goes straight to `forward(signal, code)`.
+ */
+export function bufferStopSignals(signals, on, codeOf) {
+  let target;
+  let early;
+  for (const signal of signals) {
+    on(signal, () => {
+      if (target === undefined) early ??= { signal, code: codeOf(signal) };
+      else target(signal, codeOf(signal));
+    });
+  }
+  return {
+    attach(forward) {
+      target = forward;
+      return early;
+    },
+  };
+}
 
 /** The helper's line protocol: one JSON request per line out, one JSON reply with the same `id` back. Event lines and noise are skipped. */
 function helperLink(child, setTimer, clearTimer) {
@@ -555,6 +588,9 @@ async function supervise() {
 
   // On Windows the supervisor joins the helper's kill-on-close job before it starts anything, so a killed supervisor takes the worker,
   // the web server and their tools with it. A build without the helper still starts, with one line.
+  // The stop signals are taken first: a Ctrl+C while the helper is still being started must not end the process by Node's default.
+  const stopSignals = platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT'];
+  const stops = bufferStopSignals(stopSignals, (signal, fn) => process.on(signal, fn), (signal) => 128 + constants.signals[signal]);
   const helper = supervisorHelperPath({ platform, env: process.env, dir: import.meta.dirname });
   if (platform === 'win32' && helper === undefined) {
     log('start: the Windows helper is missing (AIM_HELPER_PATH, or helper/aim-helper.exe beside start.mjs): tools may be left running after a crash');
@@ -591,12 +627,14 @@ async function supervise() {
     platform,
     askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
   });
-  supervisor.start(workerCmd, webCmds);
-
-  // On Windows SIGBREAK is Ctrl+Break and SIGHUP is the console window being closed.
-  for (const signal of platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT']) {
-    process.on(signal, () => supervisor.forward(signal, 128 + constants.signals[signal]));
+  // A stop that came during the handshake: nothing has been started, so there is nothing to stop. The job is let go and AIM ends.
+  const early = stops.attach((signal, code) => supervisor.forward(signal, code));
+  if (early !== undefined) {
+    log(`start: ${early.signal} received before anything was started; stopping`);
+    await job?.release();
+    process.exit(0);
   }
+  supervisor.start(workerCmd, webCmds);
 }
 
 if (import.meta.main) {

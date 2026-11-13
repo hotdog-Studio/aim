@@ -65,6 +65,24 @@ namespace AimHelper
     {
         private const string Version = "1.0.0";
 
+        private delegate bool ConsoleCtrlHandler(uint controlType);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetConsoleCtrlHandler(ConsoleCtrlHandler handler, bool add);
+
+        // Kept in a field: the native side holds only a pointer to the delegate, and a collected delegate would crash the helper.
+        private static ConsoleCtrlHandler ctrlHandler;
+
+        /// <summary>
+        /// Ctrl+C, Ctrl+Break and the console window closing (control types 0, 1 and 2) do not end the helper: it holds the job, and
+        /// ending it ends the process that adopted it and everything under it at once, without the shutdown grace. It ends only when its
+        /// stdin closes. Returning true says the event is handled; any other type (logoff, shutdown) takes the default.
+        /// </summary>
+        private static bool OnConsoleControl(uint controlType)
+        {
+            return controlType <= 2;
+        }
+
         private static readonly object WriteLock = new object();
         private static TextWriter output;
         private static Dictionary<string, Func<Request, Dictionary<string, object>>> commands;
@@ -73,6 +91,8 @@ namespace AimHelper
         {
             try
             {
+                ctrlHandler = OnConsoleControl;
+                SetConsoleCtrlHandler(ctrlHandler, true);
                 commands = new Dictionary<string, Func<Request, Dictionary<string, object>>>();
                 commands["hello"] = Hello;
                 commands["job.adopt"] = JobAdopt;

@@ -125,6 +125,8 @@ describe('appDirOf', () => {
 describe('WinHelper', { timeout: 20_000 }, () => {
   it('spawnHelper starts a program with three pipes', async () => {
     const child = spawnHelper(process.execPath, [FAKE]);
+    // Piped, never inherited: an inherited stream would keep the helper on the worker's console, where a Ctrl+C would reach it.
+    expect([child.stdin, child.stdout, child.stderr].every((stream) => stream !== null)).toBe(true);
     const out = new Promise<string>((resolve) => child.stdout.once('data', (d: Buffer) => resolve(d.toString())));
     child.stdin.write('{"id":1,"cmd":"hello"}\n');
     expect(JSON.parse(await out)).toMatchObject({ id: 1, ok: true });

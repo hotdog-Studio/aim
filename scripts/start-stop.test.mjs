@@ -12,7 +12,18 @@ import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setImmediate } from 'node:timers';
 import { configDirOf } from '../packages/core/src/platform.ts';
-import { childEnv, defaultConfigDir, requestWorkerStop, startJobHelper, stopCommand, supervisorHelperPath, workerUrlOf } from './start.mjs';
+import {
+  HELPER_SPAWN_OPTIONS,
+  bufferStopSignals,
+  childEnv,
+  defaultConfigDir,
+  requestWorkerStop,
+  spawnHelper,
+  startJobHelper,
+  stopCommand,
+  supervisorHelperPath,
+  workerUrlOf,
+} from './start.mjs';
 
 const FAKE_HELPER = join(import.meta.dirname, '..', 'apps', 'worker', 'test', 'fixtures', 'fake-win-helper.mjs');
 
@@ -68,9 +79,11 @@ describe('workerUrlOf', () => {
 
 describe('childEnv', () => {
   it('gives the web HOSTNAME=127.0.0.1 when none is set (D73), on every platform', () => {
-    for (const env of [{}, { HOSTNAME: '' }]) {
-      assert.equal(childEnv({ role: 'web', env, helperPath: undefined }).HOSTNAME, '127.0.0.1', JSON.stringify(env));
-    }
+    assert.equal(childEnv({ role: 'web', env: {}, helperPath: undefined }).HOSTNAME, '127.0.0.1');
+  });
+
+  it('leaves an empty HOSTNAME as it is: the server then listens as it always did, and a native run cannot have one', () => {
+    assert.equal(childEnv({ role: 'web', env: { HOSTNAME: '' }, helperPath: undefined }).HOSTNAME, '');
   });
 
   it('keeps a HOSTNAME that is set (the image sets 0.0.0.0)', () => {
@@ -306,6 +319,42 @@ describe('startJobHelper (the fake helper speaks the real protocol)', () => {
       chunks.map((c) => c.cmd),
       ['hello', 'job.adopt'],
     );
+  });
+});
+
+describe('the helper process (the task review, Important 1)', () => {
+  it('is spawned with all three streams piped and never inherited, so it gets a console of its own', () => {
+    assert.deepEqual(HELPER_SPAWN_OPTIONS.stdio, ['pipe', 'pipe', 'pipe']);
+    assert.equal(HELPER_SPAWN_OPTIONS.windowsHide, true);
+  });
+
+  it('has its stderr forwarded to where the supervisor writes its own', async () => {
+    const seen = [];
+    const child = spawnHelper(process.execPath, ['-e', "process.stderr.write('aim-helper: boo')"], (chunk) => seen.push(String(chunk)));
+    assert.notEqual(child.stderr, null);
+    await new Promise((resolve) => child.on('close', resolve));
+    assert.equal(seen.join(''), 'aim-helper: boo');
+  });
+});
+
+describe('bufferStopSignals', () => {
+  it('holds the first stop that arrives before the supervisor exists and hands it over; later ones go straight through', () => {
+    const handlers = new Map();
+    const on = (signal, fn) => handlers.set(signal, fn);
+    const codeOf = (signal) => ({ SIGINT: 130, SIGBREAK: 149 })[signal];
+    const buffer = bufferStopSignals(['SIGINT', 'SIGBREAK'], on, codeOf);
+    handlers.get('SIGBREAK')();
+    handlers.get('SIGINT')();
+    const forwarded = [];
+    assert.deepEqual(buffer.attach((signal, code) => forwarded.push([signal, code])), { signal: 'SIGBREAK', code: 149 });
+    assert.deepEqual(forwarded, []);
+    handlers.get('SIGINT')();
+    assert.deepEqual(forwarded, [['SIGINT', 130]]);
+  });
+
+  it('hands over nothing when no stop came early', () => {
+    const buffer = bufferStopSignals(['SIGINT'], () => undefined, () => 130);
+    assert.equal(buffer.attach(() => undefined), undefined);
   });
 });
 
