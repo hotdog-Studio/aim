@@ -129,6 +129,10 @@ export interface ResponderOptions {
   openSession?: number;
   /** Send object data in packets of this size (at most 1 MiB); default 8192. */
   chunk?: number;
+  /** A camera that answers 0 ("every object") with the objects at the root only, as some do: the client must walk the folders. */
+  rootOnlyForZero?: boolean;
+  /** Never acknowledge the event connection (a camera that stalls half way through the handshake). */
+  silentEvents?: boolean;
   /** Offer the ObjectSize property (0xDC04) with the full 64-bit size; default true. */
   objectSizeProperty?: boolean;
   /** For an object of 4 GiB or more, report ObjectInfo's size as its low 32 bits instead of all ones. */
@@ -231,7 +235,7 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
       u32(o.storage),
       u16(o.folder === true ? 0x3001 : 0x3801),
       u16(0),
-      u32(o.folder === true ? 0 : (o.size32 ?? size32)),
+      u32(o.folder === true ? (o.size32 ?? 0) : (o.size32 ?? size32)),
       u16(0),
       u32(0),
       u32(0),
@@ -329,9 +333,12 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
   async function answerObjects(socket: net.Socket, op: number, tx: number, params: number[]): Promise<void> {
     switch (op) {
       case 0x1007: {
+        // StorageID all-ones: every store; ObjectFormatCode 0: every format; the association: 0 every object whatever its parent,
+        // all-ones only the objects at the root, a handle the children of that association (PTP's parameter table for GetObjectHandles).
         const [storage, , assoc] = params;
+        const root = assoc === ALL_ONES_32 || (assoc === 0 && options.rootOnlyForZero === true);
         const handles = objects()
-          .filter((o) => o.storage === storage && (assoc === ALL_ONES_32 || o.parent === assoc))
+          .filter((o) => (storage === ALL_ONES_32 || o.storage === storage) && (root ? o.parent === 0 : assoc === 0 || o.parent === assoc))
           .map((o) => o.handle);
         return write(socket, [...dataPhase(tx, ptpArray32(handles)), response(CODE.OK, tx)]);
       }
@@ -375,6 +382,7 @@ export function startResponder(initial: ResponderOptions = {}): Promise<Responde
     } else if (type === T.InitEventReq) {
       seen.push({ type, channel });
       eventSockets.add(socket);
+      if (options.silentEvents === true) return;
       void write(socket, [packet(T.InitEventAck)]);
     } else if (type === T.OpReq) {
       const op = payload.readUInt16LE(4);

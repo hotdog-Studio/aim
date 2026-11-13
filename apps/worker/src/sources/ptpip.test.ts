@@ -233,6 +233,24 @@ describe('a camera through the source, end to end', () => {
   });
 });
 
+describe('names that would be one file on the disk are refused by the core for this source (it stages <name>.part)', () => {
+  it.each([
+    ['win32', ['', 'duplicate name', 'reserved name']],
+    ['darwin', ['', 'duplicate name', 'reserved name']],
+    ['linux', ['', undefined, 'reserved name']],
+  ] as const)('on %s: the second of A.JPG and a.jpg, and a name ending in .part', async (platform, expected) => {
+    await start({ objects: [jpg(1, 'A.JPG', 'one'), jpg(2, 'a.jpg', 'two'), jpg(3, 'B.JPG.part', 'x')] });
+    const source = sourceOf({ platform });
+    const [device] = await source.poll();
+    const session = await source.open(device as DeviceInfo);
+    const listed = await collect(session.list());
+
+    const byName = new Map(listed.map((f) => [(f as CameraFile).name, f.readError]));
+    expect([byName.get('A.JPG'), byName.get('a.jpg'), byName.get('B.JPG.part')]).toEqual([undefined, expected[1], expected[2]]);
+    await session.close();
+  });
+});
+
 describe('the duplicate-id hold is the second net: one camera, two sources, one card', () => {
   /** A gphoto2-style camera source (a stand-in transport) that reports the same serial number the responder does. */
   class SameCameraTransport implements CameraTransport {

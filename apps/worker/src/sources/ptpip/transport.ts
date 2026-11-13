@@ -43,9 +43,14 @@ const FRIENDLY_NAME = 'AIM';
 
 // ---- where bytes land -------------------------------------------------------------------------------------------------------
 
-/** One file being written; `commit` makes it the file, `abort` leaves nothing behind. */
+/**
+ * One file being written; `commit` makes it the file, `abort` leaves nothing behind. `commit` asks `keep()` immediately before it puts the file in
+ * place: false (the job was cancelled) removes the copy instead and answers false, so nothing is renamed after an abort was signalled.
+ */
+export const STAGING_SUFFIX = '.part';
+
 export interface LocalCopy extends ByteSink {
-  commit(mtimeMs: number): Promise<void>;
+  commit(mtimeMs: number, keep: () => boolean): Promise<boolean>;
   abort(): Promise<void>;
 }
 
@@ -58,7 +63,7 @@ export interface LocalStore {
 export const fileStore: LocalStore = {
   async begin(target) {
     await mkdir(path.dirname(target), { recursive: true });
-    const part = `${target}.part`;
+    const part = `${target}${STAGING_SUFFIX}`;
     const handle = await open(part, 'w');
     return {
       async write(chunk) {
@@ -68,10 +73,15 @@ export const fileStore: LocalStore = {
           at += bytesWritten;
         }
       },
-      async commit(mtimeMs) {
+      async commit(mtimeMs, keep) {
         await handle.close();
         if (mtimeMs > 0) await utimes(part, mtimeMs / 1000, mtimeMs / 1000);
+        if (!keep()) {
+          await rm(part, { force: true });
+          return false;
+        }
         await renameRetry(part, target);
+        return true;
       },
       async abort() {
         await handle.close().catch(() => undefined);
@@ -215,7 +225,8 @@ function failureOf(e: unknown, unreachable: boolean): Error {
   if (e instanceof BusyError) return e;
   if (e instanceof PtpResponseError && (e.code === RC.DeviceBusy || e.code === RC.SessionAlreadyOpen)) return new BusyError();
   const error = e instanceof Error ? e : new Error(String(e));
-  const down = e instanceof PtpIpTimeoutError || e instanceof ConnectionClosedError || (e as NodeJS.ErrnoException).code !== undefined;
+  // A system error carries its code as text (ECONNREFUSED); a PtpResponseError's code is a number, the camera's own answer, and is not one.
+  const down = e instanceof PtpIpTimeoutError || e instanceof ConnectionClosedError || typeof (e as { code?: unknown } | null)?.code === 'string';
   return unreachable || down ? new UnreachableError(error.message, { cause: e }) : error;
 }
 
@@ -315,38 +326,75 @@ export class PtpIpTransport implements CameraTransport {
   private async listing(session: PtpIpSession): Promise<CameraListing> {
     const files: CameraFile[] = [];
     const folders = new Set<string>();
-    const taken = new Set<string>();
     const budget = { objects: 0 };
     for (const storageId of await session.storageIds()) {
       const entries = await this.readStore(session, storageId, budget);
       for (const entry of entries?.values() ?? []) {
         const names = folderPath(entry, entries as Map<number, Entry>);
-        if (entry.info.format !== FORMAT_ASSOCIATION) files.push(this.fileOf(storageId, entry, names, taken));
+        if (entry.info.format !== FORMAT_ASSOCIATION) files.push(this.fileOf(storageId, entry, names));
         else if (names !== undefined) folders.add([...names, entry.info.filename].join('/'));
       }
     }
     return { files, folders: [...folders] };
   }
 
-  /** Every object of one store with its info and size; undefined for a store that is not there (a card taken out). Any other refusal is the listing's. */
+  /**
+   * Every object of one store with its info and size; undefined for a store that is not there (a card taken out). The first question asks for
+   * every object (association 0); a camera may answer that with the root only, or leave a folder's children out, so the tree is then completed
+   * by asking for the children of a folder by its handle (`completeTree`). Any refusal after the store was found is the listing's: it fails,
+   * and never comes back short as though it were the whole card.
+   */
   private async readStore(session: PtpIpSession, storageId: number, budget: { objects: number }): Promise<Map<number, Entry> | undefined> {
     const entries = new Map<number, Entry>();
     try {
       await session.storageInfo(storageId);
-      for (const handle of await session.objectHandles(storageId)) {
-        if (++budget.objects > MAX_OBJECTS) throw new Error(`The camera lists more than ${MAX_OBJECTS} files and folders`);
-        const info = await session.objectInfo(handle); // NOSONAR S9382: one transaction at a time on a session
-        const size = info.format === FORMAT_ASSOCIATION ? 0 : ((await session.objectSize(handle)) ?? info.size32); // NOSONAR S9382: one transaction at a time on a session
-        entries.set(handle, { handle, info, size });
-      }
+      await this.addObjects(session, await session.objectHandles(storageId), entries, budget);
     } catch (e) {
       if (e instanceof PtpResponseError && e.code === RC.StoreNotAvailable) return undefined;
       throw e;
     }
+    await this.completeTree(session, storageId, entries, budget);
     return entries;
   }
 
-  private fileOf(storageId: number, entry: Entry, names: string[] | undefined, taken: Set<string>): CameraFile {
+  /** The handles not yet known, read (info and size) and added; the new entries are returned. */
+  private async addObjects(session: PtpIpSession, handles: readonly number[], entries: Map<number, Entry>, budget: { objects: number }): Promise<Entry[]> {
+    const added: Entry[] = [];
+    for (const handle of handles) {
+      if (entries.has(handle)) continue;
+      if (++budget.objects > MAX_OBJECTS) throw new Error(`The camera lists more than ${MAX_OBJECTS} files and folders`);
+      const info = await session.objectInfo(handle); // NOSONAR S9382: one transaction at a time on a session
+      const size = info.format === FORMAT_ASSOCIATION ? 0 : ((await session.objectSize(handle)) ?? info.size32); // NOSONAR S9382: one transaction at a time on a session
+      const entry: Entry = { handle, info, size };
+      entries.set(handle, entry);
+      added.push(entry);
+    }
+    return added;
+  }
+
+  /**
+   * Makes the listing the whole card. When the answer held only objects at the root (and a folder among them), every folder is walked; otherwise
+   * a folder that no listed object names as its parent and that the camera reports as not empty (a size in its ObjectInfo) is. A walk asks for a
+   * folder's children by its handle, level by level, each new folder in turn, to the same caps (objects, depth) as the listing itself.
+   */
+  private async completeTree(session: PtpIpSession, storageId: number, entries: Map<number, Entry>, budget: { objects: number }): Promise<void> {
+    const listed = [...entries.values()];
+    const folders = listed.filter((e) => e.info.format === FORMAT_ASSOCIATION);
+    const parents = new Set(listed.map((e) => e.info.parent));
+    const rootOnly = folders.length > 0 && listed.every((e) => isRoot(e.info.parent));
+    let level = (rootOnly ? folders : folders.filter((f) => !parents.has(f.handle) && f.info.size32 > 0)).map((f) => f.handle);
+    for (let depth = 1; level.length > 0; depth++) {
+      if (depth > MAX_FOLDER_DEPTH) throw new Error(`The camera nests its folders more than ${MAX_FOLDER_DEPTH} deep`);
+      const next: number[] = [];
+      for (const folder of level) {
+        const added = await this.addObjects(session, await session.objectHandles(storageId, folder), entries, budget); // NOSONAR S9382: one transaction at a time on a session
+        for (const entry of added) if (entry.info.format === FORMAT_ASSOCIATION) next.push(entry.handle);
+      }
+      level = next;
+    }
+  }
+
+  private fileOf(storageId: number, entry: Entry, names: string[] | undefined): CameraFile {
     const { info } = entry;
     const parents = names ?? [];
     const file: CameraFile = {
@@ -357,27 +405,31 @@ export class PtpIpTransport implements CameraTransport {
       folder: `/${[storeFolder(storageId), ...parents].join('/')}`,
       name: info.filename,
     };
+    // A file whose folder the listing does not hold is unreadable, not lost. Two names that are one file on disk, and a name that would be a
+    // staging copy's, are refused by the core (`stagingSuffix`), which knows the platform the copy lands on.
     if (names === undefined) return { ...file, readError: 'The folder of this file is not in the camera’s listing' };
-    // Two names that are one file on the disk the copy lands on (case does not tell Windows or macOS names apart), or a name that would be the
-    // copy's own `.part`: the first is copied, the others are listed as unreadable rather than overwriting it.
-    if (info.filename.toLowerCase().endsWith('.part')) return { ...file, readError: 'reserved name' };
-    const key = `${file.folder}/${file.name}`.toLowerCase();
-    if (taken.has(key)) return { ...file, readError: 'duplicate name' };
-    taken.add(key);
     return file;
   }
 
   async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
-    const link = new SessionLink(() => this.openSession(port).catch((e: unknown) => {
-      throw failureOf(e, false);
-    }));
+    const link = new SessionLink(() => this.openForJob(port, signal));
+    // A function, so that each look at the signal is a fresh one (it can change at any await).
+    const aborted = (): boolean => signal?.aborted === true;
     try {
       for (const [index, file] of files.entries()) {
-        if (signal?.aborted === true) {
+        if (aborted()) {
           yield* cancelled(files.slice(index));
           return;
         }
-        const session = await link.current();
+        let session: PtpIpSession;
+        try {
+          session = await link.current();
+        } catch (e) {
+          // A cancel while connecting, in the handshake or while the session opens ends the call as a cancel; anything else is the camera's.
+          if (!aborted()) throw failureOf(e, false);
+          yield* cancelled(files.slice(index));
+          return;
+        }
         try {
           yield await this.copy(session, file, workDir, signal);
         } catch (e) {
@@ -388,6 +440,22 @@ export class PtpIpTransport implements CameraTransport {
       }
     } finally {
       await link.close();
+    }
+  }
+
+  /**
+   * A session for a job: a cancel while it is being opened (connecting, the handshake, DeviceInfo, OpenSession) ends the open at once. The job's
+   * signal is NOT the session's: once the session is open a cancel goes the graceful way (the Cancel packet, then the connection closed).
+   */
+  private async openForJob(port: CameraPort, job: AbortSignal | undefined): Promise<PtpIpSession> {
+    if (job?.aborted === true) throw new CancelledError();
+    const opening = new AbortController();
+    const onAbort = (): void => opening.abort(new CancelledError());
+    job?.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await this.openSession(port, opening.signal);
+    } finally {
+      job?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -403,7 +471,8 @@ export class PtpIpTransport implements CameraTransport {
     }
     try {
       await session.getObject(handle, copy, { expected: file.size === SIZE_UNKNOWN ? undefined : file.size, signal });
-      await copy.commit(file.mtime);
+      // Nothing is put in place once the abort was signalled: the store asks again at the moment of the rename.
+      if (signal?.aborted === true || !(await copy.commit(file.mtime, () => signal?.aborted !== true))) throw new CancelledError();
       return { file, path: cameraLocalPath(workDir, file) };
     } catch (e) {
       await copy.abort().catch(() => undefined);

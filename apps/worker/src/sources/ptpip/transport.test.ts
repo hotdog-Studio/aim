@@ -192,18 +192,6 @@ describe('list', () => {
     expect(files[0]?.readError).toMatch(/not in the camera/);
   });
 
-  it('marks the second of two names that are one file on the disk, and a name that would be the copy’s own .part, as unreadable', async () => {
-    await start({ objects: [jpg(1, 'A.JPG', 'first'), jpg(2, 'a.jpg', 'second'), jpg(3, 'B.JPG.part', 'x'), jpg(4, 'C.JPG', 'fine')] });
-    const { files } = await listOf(transportOf());
-
-    expect(files.map((f) => [f.name, f.readError]).toSorted()).toEqual([
-      ['A.JPG', undefined],
-      ['B.JPG.part', 'reserved name'],
-      ['C.JPG', undefined],
-      ['a.jpg', 'duplicate name'],
-    ]);
-  });
-
   it('ends the listing with an error for a folder that is its own ancestor, and for folders nested absurdly deep', async () => {
     await start({ objects: [{ ...folder(1, 'A', 2) }, folder(2, 'B', 1), jpg(3, 'X.JPG', 'x', 2)] });
     await expect(listOf(transportOf())).rejects.toThrow('inside itself');
@@ -567,7 +555,7 @@ describe('an object of 4 GiB and more arrives whole, over the real session and t
         },
         commit: () => {
           this.committed.push(target);
-          return Promise.resolve();
+          return Promise.resolve(true);
         },
         abort: () => Promise.resolve(),
       };

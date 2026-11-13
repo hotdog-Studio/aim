@@ -3,7 +3,7 @@ import type { SourceType } from '@aim/core/plugins';
 import type { Platform } from '@aim/core/platform';
 import { CAMERA_CAPABILITIES, CameraSource } from './camera/core.ts';
 import { PtpConfigSchema, cameraAddressesField, ptpipCameraProblems } from './ptp.ts';
-import { PtpIpTransport } from './ptpip/transport.ts';
+import { PtpIpTransport, STAGING_SUFFIX } from './ptpip/transport.ts';
 import type { GuidStore, LocalStore } from './ptpip/transport.ts';
 import type { Connect, Timers } from './ptpip/session.ts';
 
@@ -58,6 +58,8 @@ export class PtpIpSource extends CameraSource {
       log: deps.log,
       reprobeMs: deps.reprobeMs,
       platform: deps.platform,
+      // A copy is written as <name>.part and renamed: the core refuses a camera file that would collide with one.
+      stagingSuffix: STAGING_SUFFIX,
     });
   }
 }
