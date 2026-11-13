@@ -7,8 +7,8 @@ releases are the git tags `v1.0.0` to `v1.17.4`; the tag `v0.1.0` is the first p
 
 ## [1.18.x] - 2026-11-13
 
-Sprint 18, AIM runs natively on Windows. The first wave is `v1.18.0`: AIM starts, imports and stops on Windows 10 and 11 (x64) with Node 24. The second wave is `v1.18.1`: card readers (below). Real tools proven on
-Windows and cameras are the later waves, and are added to this section as they are released. There is still no Windows service, installer or container image, no
+Sprint 18, AIM runs natively on Windows. The first wave is `v1.18.0`: AIM starts, imports and stops on Windows 10 and 11 (x64) with Node 24. The second wave is `v1.18.1`: card readers (below). The third wave, `v1.18.2`, is the real tools: so far the install list for them on Windows and a gate that
+runs their tests there (items marked `v1.18.2`); that the tests pass on Windows is not yet claimed. Cameras are the last wave. Both are added to this section as they are released. There is still no Windows service, installer or container image, no
 Windows CI agent, no macOS or Windows on Arm, and video transforms encode in software on Windows.
 
 ### Added
@@ -48,6 +48,16 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
   safe. While an eject runs, a second Unmount, an Import or a Retry answers 409 "Unmount in progress". "Unmount when done" is off on a new Windows install, so a finished card reads "Imported" until you
   press Unmount; an install that exists keeps its value. A 1.18.0 Windows install stored the Linux `block` and `ptp` sources, which no longer exist there: remove them and add a Card reader. That install also keeps "Unmount when done" on, so it ejects finished cards by itself once a Card reader is added; turn it off in Settings to press Unmount yourself.
 - (`v1.18.1`) The aim-helper has two commands, `volume.info` and `volume.eject`, and `AIM_HELPER_TRACE=1` makes it write every volume it opens and every control code it sends to standard error.
+- (`v1.18.2`) A list of the programs on Windows: `docs/deploy.md`, "Tools on Windows", gives for each program (ffmpeg and ffprobe, rclone, restic, dnglab, Hugin's tools, libheif's, ASC MHL, the Immich CLI; exiftool comes inside
+  AIM) the Windows build, its version against the release the `Dockerfile` pins for the image, the install line and where in the tools folder it has to end up. ffmpeg's and libheif's builds are named as third-party builds (their
+  projects publish source only); restic's zip must have its exe renamed `restic.exe`; Hugin and MSYS2 are reached through a folder junction in the tools folder; the Immich CLI has two install lines (replace the global one, or put
+  3.3.5 under the tools folder). The programs of the Linux card and camera sources are still "Not available on Windows". The list is not a claim that each program works with AIM on Windows.
+- (`v1.18.2`) `corepack pnpm preflight:lane:native`, in `preflight` on Windows and a one-line no-op elsewhere: it asks each of the 19 programs of the real-tool lane for its version the way AIM finds it (the worker's resolver, a
+  30 second bound each), stops with one message naming every program that is missing or wrong and the row of the list to follow, and only then runs the 20 real-tool suites and checks their skips; the only skips it allows are
+  `WINDOWS_ALLOWED_SKIPS` (what cannot exist on Windows, each with its reason). `node scripts\assert-lane-tools.mjs --host` is the program check alone. Three suites still skip on Windows in their own guards, which the gate reports.
+- (`v1.18.2`) The platform-only test skips are counted and pinned: `scripts/platform-skips.json` lists each one with its group and reason, a test in `test:scripts` fails on a skip that is not listed, and `docs/testing.md` holds the counts. There
+  are Windows twins for what can be proved there (the token's privacy, listing, linking and walking a folder under a real access-list deny, shell hooks as `.mjs`, the e2e camera task scripts as Node), and the "AIM never writes to a card"
+  test's locked half now runs on Windows.
 
 ### Changed
 
@@ -75,6 +85,8 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
   a plugin source gets no step even if it defines `afterImport` and `afterImportFor`, and its exporters no longer receive `ctx.source` (so a Folder destination does not link its originals into place). No built-in
   source other than the drop folder ever ran the step; a test now proves that AIM never writes to a card (a card tree hashed and timestamped before and after, for the fake card, the Windows card reader and the Linux
   block source), and a source guard fails on a write call under a card's root.
+- (`v1.18.2`) For people who run the gates on Linux: `scripts/ascmhl-requirements.txt` gains a `colorama` line with its hashes, marked for Windows only (R1122), so a Linux install of it is the same set as before; the file is part of the lane
+  image's tag, so the cached image is rebuilt once. The e2e stack's camera tasks run as `node -e` scripts inside the container instead of `sh`.
 - The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
   it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 

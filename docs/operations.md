@@ -821,7 +821,7 @@ Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumb
 converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info`, `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
 (`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, the Immich CLI, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
-install. The image carries all of these; a native Windows run uses the ones the user installs.
+install. The image carries all of these; a native Windows run uses the ones the user installs, from the list in [deploy.md](deploy.md#tools-on-windows).
 
 ### The tools report
 
@@ -839,7 +839,8 @@ install. The image carries all of these; a native Windows run uses the ones the 
   folder) the shim message applies: put the CLI's own install next to the shim, or use the image.
 - **Linux tools on Windows.** The card-reader and camera programs (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`, `gphoto2`) have no build for
   Windows. They are listed as "Not available on Windows — needed by <features>", in the muted colour, and are never counted as missing. With
-  the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven.
+  the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven. Every other program is in the list with its Windows build and install line in
+  [deploy.md](deploy.md#tools-on-windows) (libheif's only as a third-party build).
 - **The strip.** The Dashboard's status strip shows "N tools missing" with a "see Tools" link to `/settings#tools`, only while a feature that is
   switched on needs a tool that is not installed. N counts tools, not features; a `.cmd` shim counts; a tool with no build for this system does
   not. It shows nothing when every tool a switched-on feature needs is there. A tool counts as needed when any instance of its type is
@@ -857,7 +858,9 @@ install. The image carries all of these; a native Windows run uses the ones the 
 - **Order.** For every tool name AIM looks in the tools folder itself; in each folder directly inside it, sorted by name; in each of those
   folders' `bin` folder; and then on `PATH`. The first match wins, so several unzipped programs can sit side by side
   (`tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`). The order is literal: with two layouts side by side the flat one wins.
-  The same on Linux; with the tools folder empty nothing changes there, and every tool is started from its `PATH` location as before.
+  The same on Linux; with the tools folder empty nothing changes there, and every tool is started from its `PATH` location as before. A folder that is a link counts as a folder here: on
+  Windows a folder junction (made with `New-Item -ItemType Junction`, which needs no administrator rights) to a program's install, such as Hugin's, is read like a folder placed in the tools folder, and
+  `cmd /c rmdir "<the link>"` removes the link and never what it points to ([deploy.md](deploy.md#tools-on-windows)).
 - **Windows file names.** In each folder AIM tries `.exe`, `.com`, `.cmd` and `.bat`, in the order of `PATHEXT` (the default is `.EXE;.CMD;.BAT;.COM`);
   a file with no extension is not a program, and a `.js` or `.vbs` in `PATHEXT` is never a tool. An `.exe` that comes earlier wins over a
   later shim. On Linux the name as written must be executable.
@@ -3552,7 +3555,9 @@ Only the built-in drop folder has this step. For a card of any other source a st
   read-write, or keep "after import" at keep`. A card's rule gets the same refusal while the card
   is on the dashboard; a rule saved for a card that is not connected is accepted, and if the
   folder is read-only when the card next finishes a job, the step logs one warn line and the files
-  stay. [deploy.md](deploy.md#first-run) says when to take the `:ro` off.
+  stay. [deploy.md](deploy.md#first-run) says when to take the `:ro` off. On Windows the check cannot tell: a folder always answers writable, whatever its read-only attribute or its
+  access list says, so nothing is refused at save, and a move into a done folder the account may not write fails when it runs (the file stays and the job log names the first error;
+  [architecture.md](architecture.md#the-after-import-step)).
 - Under a two-way sync tool a move or a delete travels back to the sender. Make the drop folder
   receive-only there (Syncthing's "Receive Only" folder type), or keep the files.
 - The done folder keeps what was imported, and nothing prunes it. It is inside the drop folder but

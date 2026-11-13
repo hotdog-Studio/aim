@@ -297,7 +297,8 @@ is the first step of Windows support, and what it covers is narrower than the im
   a card is the owner's check ([testing.md](testing.md#checks-only-the-owner-can-make)), so if a row says Windows would not let AIM eject a card, eject it in Windows. It needs the
   device helper ([below](#the-windows-helper)); what counts as a card is in [operations.md](operations.md#card-readers-on-windows).
 - **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
-  but they are not yet proven to work on Windows; you install them yourself.
+  but they are not yet proven to work on Windows; you install them yourself, from [Tools on Windows](#tools-on-windows) (the Windows build of each, the install line and where AIM finds it). A test gate for those builds
+  exists ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)); it does not yet claim that they work.
 - **Not offered.** A Windows service, an installer, a Windows container image and a Windows build agent do not exist. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
   tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
@@ -388,7 +389,7 @@ For each name AIM looks in its tools folder first, then on `PATH`. The tools fol
 (`%ProgramData%\AIM\tools`) unless `AIM_TOOLS_DIR` names another. Unzip a program into it, or into a folder of its own inside it (for
 example `tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`): AIM looks in the folder itself, in each folder directly inside it
 and in each of their `bin` folders, and the first match wins. The details, the `.cmd` shim rule and the Immich CLI are in
-[operations.md](operations.md#the-tools-folder).
+[operations.md](operations.md#the-tools-folder). On Windows, [Tools on Windows](#tools-on-windows) below lists the build of each program, how to install it and where to put it.
 
 ### Tools on Windows
 
@@ -396,7 +397,9 @@ The table is the install list: for each program, the Windows build AIM is tested
 `Dockerfile` pins for the Linux image, the install line, and where the file has to end up for AIM to find it. All of them are 64-bit
 builds for Windows 10 or 11 on Intel or AMD. A feature whose program is missing stays off and says which program it wants (Settings,
 Tools); AIM runs without any of them. After installing, `node scripts\assert-lane-tools.mjs --host` asks the programs the real-tool tests
-use, one by one, in the way AIM looks for them, and prints the path where each was found.
+use, one by one, in the way AIM looks for them, and prints the path where each was found; it ends a program that does not answer within 30 seconds and says so. On a development PC the gate that then
+runs the real-tool tests against these programs is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)); it stops at its first step, one message naming
+each program it did not find or did not like and the row of this table to follow, until every program answers.
 
 | Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | Install | Where AIM finds it |
 | --- | --- | --- | --- | --- | --- |
@@ -406,7 +409,7 @@ use, one by one, in the way AIM looks for them, and prints the path where each w
 | dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | no winget package; unzip [dnglab-win-x64_v0.8.0.zip](https://github.com/dnglab/dnglab/releases/download/v0.8.0/dnglab-win-x64_v0.8.0.zip) into `tools\dnglab` | `tools\dnglab\dnglab.exe` |
 | Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | `winget install --id Hugin.Hugin -e --version 2025.0.1` (Windows asks for permission), then a link into the tools folder: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\hugin" -Target "$env:ProgramFiles\Hugin"` | `tools\hugin\bin\` (Hugin's `bin` folder, through the link) |
 | libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`; AIM accepts either), `heif-info`: the HEIC/HEIF transform; `heif-enc` only in the real-tool tests | **no build from the libheif project** (source only). The one packaged build found is a **third-party build**, MSYS2's `mingw-w64-x86_64-libheif`; MSYS2 is not among the sources the Dockerfile uses, so the choice is yours (without it the HEIC/HEIF transform is not available on Windows) | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | `winget install --id MSYS2.MSYS2 -e`, then in the "MSYS2 MINGW64" shell `pacman -Syu` and `pacman -S mingw-w64-x86_64-libheif`, then a link: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\msys2-mingw64" -Target C:\msys64\mingw64` | `tools\msys2-mingw64\bin\heif-dec.exe` (through the link) |
-| ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | in a virtual environment: `python -m venv %LOCALAPPDATA%\AIM\ascmhl`, then `pip install --only-binary=:all: --require-hashes -r scripts\ascmhl-requirements.txt` with that environment's pip (the file also holds `colorama`, which only Windows installs), then copy `ascmhl.exe` and `ascmhl-debug.exe` from its `Scripts` folder into the tools folder | `tools\ascmhl.exe`, `tools\ascmhl-debug.exe` (pip's launchers; they start the environment's Python by its full path) |
+| ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | in a virtual environment: `python -m venv "$env:LOCALAPPDATA\AIM\ascmhl"`, then `pip install --only-binary=:all: --require-hashes -r scripts\ascmhl-requirements.txt` with that environment's pip (the file also holds `colorama`, which only Windows installs), then copy `ascmhl.exe` and `ascmhl-debug.exe` from its `Scripts` folder into the tools folder | `tools\ascmhl.exe`, `tools\ascmhl-debug.exe` (pip's launchers; they start the environment's Python by its full path) |
 | Immich CLI | `immich`: the Immich (CLI) exporter | the Immich project's npm package `@immich/cli` | 3.3.5 (the pin; the CLI's major follows the Immich server's) | `npm install -g @immich/cli@3.3.5` (replaces a global CLI of another version), or `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@3.3.5` to leave that one alone | `%APPDATA%\npm\immich.cmd`, or `tools\immich\immich.cmd` for the second line (the tools folder is read first): a shim AIM never runs itself; the exporter starts AIM's own Node on the package's entry beside it |
 | exiftool | `exiftool`: capture dates and camera data | comes inside AIM (`exiftool-vendored.exe`) | 13.59.3 (the Linux image has the same release) | nothing to install | inside the install |
 
@@ -419,7 +422,7 @@ use, one by one, in the way AIM looks for them, and prints the path where each w
 - **winget's portable packages** (ffmpeg, rclone, restic) put their command in `%LOCALAPPDATA%\Microsoft\WinGet\Links` through a symbolic link, which Windows lets only an
   administrator or a user with Developer Mode on make. If `winget` reports that it could not create the link, or the command is not found in a new console, use the zip instead;
   a link that is there is found (AIM follows it, and never a `.cmd`).
-- **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says (with a one-line note in the job log when the option is on).
+- **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says. When the option is on, the job log carries one warning line, `Hardware encoding (<encoder>) is not available: /dev/dri/renderD128 is not there (map /dev/dri into the container); encoding in software`; the advice about the container is the Linux image's and does not apply here.
 - **Restic and rclone.** A restic repository `rclone:` is started with the rclone AIM found: when that one is in the tools folder AIM tells restic its path; when it is on `PATH`, restic finds it itself.
 
 ### Start

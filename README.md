@@ -126,7 +126,8 @@ it has limits you should know before you start:
 - **The card reader is new and unproven on hardware.** It is tested with a fake Windows helper and without a card; the first real eject on a card is still to be made (an owner's check in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)). If a row says Windows would not let AIM eject a card, eject it in Windows.
 - **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those. The programs
   AIM uses for transforms and some destinations (ffmpeg, rclone, restic and the rest) are looked up and reported, but they are not yet
-  proven on Windows; you install them yourself.
+  proven on Windows; you install them yourself. The list of programs, the Windows build of each and the install lines are in
+  [docs/deploy.md](docs/deploy.md#tools-on-windows).
 - **Not offered.** A Windows service, an installer, a Windows container image, macOS, Windows on Arm. Video transforms encode in software
   on Windows.
 
