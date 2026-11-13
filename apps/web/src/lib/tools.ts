@@ -12,6 +12,10 @@ const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
 /** What a missing tool that `corepack pnpm tools:fetch` fetches is told: the one command. */
 const FETCH_HINT = 'run corepack pnpm tools:fetch';
 
+/** The Windows helper: built with AIM and found by its own path, never installed by the user, so a missing one is worded apart. */
+const HELPER = 'aim-helper';
+const HELPER_MISSING = 'missing from this AIM build';
+
 /** The words for a tool the worker's system has no build of. */
 const UNAVAILABLE = 'Not available on Windows';
 
@@ -35,10 +39,11 @@ function listed(names: readonly string[]): string {
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
   const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
   const notes: string[] = [];
-  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true);
+  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true && tool.name !== HELPER);
   const absent = absentTools.map((tool) => tool.name);
   const how = absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '';
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
+  if (needed.some((tool) => tool.name === HELPER && !shimmed(tool) && tool.unavailable !== true)) notes.push(`Needs ${HELPER}, which is ${HELPER_MISSING}`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
   if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
   return notes;
@@ -82,6 +87,10 @@ function shimLine(tool: ToolView, by: string): string {
 
 /** A tool that is nowhere, what needs it, and (when `tools:fetch` fetches it here) the command that gets it. */
 function notInstalledLine(tool: ToolView, by: string): string {
+  if (tool.name === HELPER) {
+    const why = `Missing from this AIM build: the helper is built with AIM, not installed separately; build AIM again, or point AIM_HELPER_PATH at aim-helper.exe`;
+    return by === '' ? why : `${why} — needed by ${by}`;
+  }
   const how = tool.fetchable === true ? '. Run corepack pnpm tools:fetch to get it' : '';
   return (by === '' ? 'Not installed' : `Not installed — needed by ${by}`) + how;
 }

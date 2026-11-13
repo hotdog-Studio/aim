@@ -610,8 +610,8 @@ describe('the Windows helper as a need of the Windows sources (Task 205)', () =>
     const report = await toolsReport(sources('volumes', 'wpd'), lookupOf({}), 'win32');
     expect(helper(report)).toEqual({ name: HELPER_TOOL, found: false, neededBy: [{ kind: 'source', typeId: 'volumes', enabled: true }, { kind: 'source', typeId: 'wpd', enabled: true }] });
     expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), 'win32')).toEqual([
-      'volumes name is on but needs aim-helper, which is not installed.',
-      'wpd name is on but needs aim-helper, which is not installed.',
+      'volumes name is on but needs aim-helper, which is missing from this AIM build.',
+      'wpd name is on but needs aim-helper, which is missing from this AIM build.',
     ]);
     // Neither instance on: the helper is listed as missing but nothing is counted or warned about.
     const off = await toolsReport(doc({ sources: [instance('volumes', 'volumes', { enabled: false })] }), lookupOf({}), 'win32');
@@ -629,6 +629,21 @@ describe('the Windows helper as a need of the Windows sources (Task 205)', () =>
     expect(report.map((t) => t.name)).toEqual(toolNames().filter((name) => name !== HELPER_TOOL));
     expect(helper(report)).toBeUndefined();
     expect(await missingToolWarnings(sources('volumes', 'wpd'), lookupOf({}), platform)).toEqual([]);
+  });
+
+  it.each(['linux', 'darwin'] as const)('does not ask the lookup for the helper when saving settings on %s either', async (platform) => {
+    const asked: string[] = [];
+    await missingToolWarnings(sources('volumes', 'wpd'), async (name) => {
+      asked.push(name);
+      return undefined;
+    }, platform);
+    expect(asked).not.toContain(HELPER_TOOL);
+    asked.length = 0;
+    await missingToolWarnings(sources('volumes', 'wpd'), async (name) => {
+      asked.push(name);
+      return undefined;
+    }, 'win32');
+    expect(asked).toContain(HELPER_TOOL);
   });
 
   it('does not ask the lookup for the helper off Windows', async () => {

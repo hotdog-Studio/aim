@@ -18,8 +18,14 @@ const code = (file: string): string =>
     .map((line) => line.replace(/\s\/\/.*$/, ''))
     .join('\n');
 
-/** Every quoted string of the code that looks like a helper command (a word, a dot, a word). */
-const commandsIn = (text: string): string[] => [...text.matchAll(/'((?:wpd|volume|job)\.[a-z.]+|hello)'/g)].map((m) => m[1] ?? '');
+/** Every string of the code, in single or double quotes or a template, that looks like a helper command (a word, a dot, a word). */
+const commandsIn = (text: string): string[] => [...text.matchAll(/['"`]((?:wpd|volume|job)\.[a-z.]+|hello)['"`]/g)].map((m) => m[1] ?? '');
+
+/** The first argument of every `.request(` call of the code: the calls are counted, and each must begin with a string literal. */
+const requestCalls = (text: string): { all: number; literal: number } => ({
+  all: [...text.matchAll(/\.request\b/g)].length,
+  literal: [...text.matchAll(/\.request(?:<[^>(]*>)?\(\s*(?:'[^'\n]*'|"[^"\n]*")/g)].length,
+});
 
 describe('the USB camera source asks the helper for reading only (source guard)', () => {
   it.each(FILES)('%s names no helper command but the four of a read-only camera', (file) => {
@@ -30,6 +36,17 @@ describe('the USB camera source asks the helper for reading only (source guard)'
   it('the transport names all four, and the source file only wpd.list, to ask whether the helper has it: it otherwise just builds the transport', () => {
     expect([...new Set(commandsIn(code('camera/wpd-transport.ts')))].toSorted()).toEqual(ALLOWED);
     expect(commandsIn(code('wpd.ts'))).toEqual(['wpd.list']);
+  });
+
+  it.each(FILES)('%s builds no command name: every .request( of it begins with a plain string literal, so the scan above sees what is sent', (file) => {
+    const { all, literal } = requestCalls(code(file));
+    expect(literal).toBe(all);
+  });
+
+  it('sees a command in a double-quoted string and in a template, and a request whose name is not a literal', () => {
+    expect(commandsIn("send(\"wpd.delete\"); send(`volume.eject`); send('wpd.list');")).toEqual(['wpd.delete', 'volume.eject', 'wpd.list']);
+    expect(requestCalls("helper.request('wpd.list', {}); helper.request(name, {}); helper.request(`wpd.${x}`, {});")).toEqual({ all: 3, literal: 1 });
+    expect(requestCalls('helper\n.request<Json>(\n"wpd.copy", {})')).toEqual({ all: 1, literal: 1 });
   });
 
   it.each(FILES)('%s never ejects, formats, deletes or writes a camera: no eject, delete, format, move or write word at all', (file) => {
@@ -54,7 +71,7 @@ describe('the USB camera source asks the helper for reading only (source guard)'
 
   it('the copy request carries a device, its handles, the work folder and a tag, and nothing else', () => {
     const text = code('camera/wpd-transport.ts');
-    expect(text).toContain("'wpd.copy', { ...args, tag }");
+    expect(text).toMatch(/'wpd\.copy',\s*\{ \.\.\.args, tag \}/);
     expect(text).toContain('{ device, handles: [...byHandle.keys()], dir: workDir }');
   });
 });

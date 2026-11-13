@@ -177,7 +177,10 @@ function listed(names: readonly string[]): string {
 /** The warnings for one enabled instance named `name` that needs `tools`: those nowhere, then each that is a `.cmd` shim. */
 function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, Settled>): string[] {
   const lines: string[] = [];
-  const missing = tools.filter((tool) => answers.get(tool)?.found === undefined);
+  const absent = tools.filter((tool) => answers.get(tool)?.found === undefined);
+  // The helper is built with AIM, not installed: its absence is worded apart (the Tools section words it the same way).
+  const missing = absent.filter((tool) => tool !== HELPER_TOOL);
+  if (absent.includes(HELPER_TOOL)) lines.push(`${name} is on but needs ${HELPER_TOOL}, which is missing from this AIM build.`);
   if (missing.length > 0) lines.push(`${name} is on but needs ${listed(missing)}, which ${missing.length === 1 ? 'is' : 'are'} not installed.`);
   for (const tool of tools) {
     if (answers.get(tool)?.found?.runnable === false) lines.push(`${name} is on but ${tool} is a .cmd shim AIM cannot run.`);
@@ -190,7 +193,9 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
  */
 export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform(), notUnpacked: ReadonlySet<string> = new Set()): Promise<string[]> {
-  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, settle(await lookup(name))] as const)));
+  // A Windows-only need is not looked up off Windows.
+  const names = [...new Set(allNeeds().filter((need) => !absentOn(need, platform)).flatMap((need) => need.tools))];
+  const answers = new Map(await Promise.all(names.map(async (name) => [name, settle(await lookup(name))] as const)));
   const usable = usableNames(answers);
   const warnings: string[] = [];
   for (const kind of ['transform', 'exporter', 'source'] as const) {

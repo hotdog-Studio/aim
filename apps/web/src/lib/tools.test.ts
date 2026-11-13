@@ -178,3 +178,24 @@ describe('toolLine (a row of the Tools section)', () => {
     );
   });
 });
+
+describe('the Windows helper (aim-helper): part of the AIM build, not something a user installs', () => {
+  const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+  const helper = missing('aim-helper', need('source', 'volumes'), need('source', 'wpd'));
+
+  it('is a row that says it is missing from this AIM build, what to do, and what needs it', () => {
+    expect(toolLine(helper, names)).toBe(
+      'Missing from this AIM build: the helper is built with AIM, not installed separately; build AIM again, or point AIM_HELPER_PATH at aim-helper.exe — needed by source:volumes, source:wpd',
+    );
+  });
+
+  it('is a note on the source that needs it that does not say "not installed"', () => {
+    expect(needsNotes([helper], 'source', 'wpd')).toEqual(['Needs aim-helper, which is missing from this AIM build']);
+    expect(needsNotes([helper], 'source', 'volumes')).toEqual(['Needs aim-helper, which is missing from this AIM build']);
+  });
+
+  it('is still counted as missing while a source that needs it is on, and found reads as any tool does', () => {
+    expect(missingCount([helper])).toBe(1);
+    expect(toolLine(found('aim-helper', need('source', 'wpd')), names)).toBe('Found at /usr/bin/aim-helper');
+  });
+});
