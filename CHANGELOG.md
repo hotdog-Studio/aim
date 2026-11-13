@@ -41,7 +41,7 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
 
 ### Changed
 
-These are the changes to how a Linux install (the image) behaves; the other items above are Windows-only, and the API additions are listed at the end:
+These are the changes to how a Linux install (the image) behaves. Of the Added items, the tools folder, the tools report, roots in drive-letter and UNC notation (read on any system) and the build folder reach a Linux install too; the rest are Windows-only. The API additions are listed at the end:
 
 - A folder or file name that Windows reserves (`CON`, `NUL`, `COM1`, `LPT1`, in any case, alone or before an extension) gets a `_` in front at the destination (`AUX.JPG` is copied as `_AUX.JPG`). A name ending in a dot or a space already
   lost it.

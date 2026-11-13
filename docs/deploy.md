@@ -318,7 +318,7 @@ corepack pnpm install
 corepack pnpm build:app
 ```
 
-`build:app` takes a minute or two (the web build is the long part). It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
+`build:app` took under a minute on the development PC when the clone had been built once before (the whole native smoke, which includes this build, took about 0.7 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
 helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe` and
 `VERSION` (the version of the clone). The folder holds copies only, with no links to the clone, so it can be moved to another place on the same machine
 type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.0.0.1:8000`, and `node dist\aim\start.mjs stop` stops it.
@@ -327,9 +327,12 @@ type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.
 - **Build on the machine type that will run it.** The folder holds native modules (SQLite, the password hash, the image library) built for the
   platform and Node version that built it, and the Node that runs it must be the Node that built it. Fetching them needs network access (better-sqlite3's
   prebuilt binary; without it the build needs Visual Studio Build Tools).
-- **`--out`** on Windows must have no space and none of ``& | < > ^ " % !`` in its path relative to the clone (pnpm runs through `cmd.exe` there, and the build
-  folder is given to it as a command-line argument): `--out=C:\Program Files\AIM` and a profile folder with a space are refused with "the build folder … must have no space
-  or shell character in its path relative to the repo", after the web and worker builds have run. Build in a folder without one, then move the result. It must also be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
+- **`--out`** on Windows is refused at once, before any build step runs, when the path from the clone to `<out>\worker` holds a space or one of ``& | < > ^ " % !``
+  (pnpm runs through `cmd.exe` there, and that path is given to it as a command-line argument). Only the part of the path below the folder `--out` shares with the clone
+  counts, so a space in the clone's own path does not matter: with the clone at `C:\src\aim`, `--out=C:\Program Files\AIM` is refused (the path is `..\..\Program Files\AIM\worker`) and
+  `--out=D:\Users\Jo Smith\aim` too (another drive: the whole path counts), while `--out=C:\aim-build`, `--out=C:\src\aim-build` and the default `dist\aim` are accepted; with the clone at
+  `C:\Users\Jo Smith\aim-src`, `--out=C:\Users\Jo Smith\aim-build` is accepted (the path is `..\aim-build\worker`). The message is "the build folder … must have no space or shell
+  character in its path relative to the repo". Build in a folder without one, then move the result. It must also be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
   the clone, a folder that holds it and any other folder with files in it, before it deletes anything.
 - The build never copies `.env` files, `.env.*` files or `*.log` files into the folder, checks the version of every deployed package against the
   lockfile and fails if one differs (or if a package folder has a missing or unreadable `package.json`), and fails if a link is left anywhere under the folder.
@@ -404,7 +407,7 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
   ended and the console prompt returns. In a shell that ignores Ctrl+C, use **Ctrl+Break**, or the stop command.
 - **`node start.mjs stop`**, from another console in the build folder. It finds the running AIM through `aim.lock` and asks the same way,
   then waits up to 45 seconds for it to be gone. It prints `AIM stopped` and exits 0; it prints `AIM is not running` (no lock, a lock whose
-  process is gone, or nothing answering) or `AIM did not stop within 45 s` and exits 1. It also exits 1 with `The worker answered <status> to the stop request` (the worker is there and refused: a wrong token, say), `Could not read the worker token: …` (the lock was found but `worker.token` could not be read: a different `AIM_CONFIG_DIR` than the running AIM's, or an account that cannot read the config folder) or `Could not ask AIM to stop: …` (any other failure). It finds the lock through `AIM_CONFIG_DIR` and the
+  process is gone, or nothing answering) or `AIM did not stop within 45 s` and exits 1. It also exits 1, after it found a live lock, with one of three messages: `The worker answered <status> to the stop request` (the worker answered the request with anything but 202, a 401 for a token that is not its own, say), `Could not read the worker token: …` (only when `worker.token`, which is read from the same folder as the lock, does not exist: a deleted or half-made config folder) or `Could not ask AIM to stop: …` (every other failure: the token exists but cannot be read, say for lack of permission, the worker does not answer within 10 seconds, or the connection fails some way other than being refused). A refused connection reads `AIM is not running`, as does a different `AIM_CONFIG_DIR` than the running AIM's, which finds no lock. It finds the lock through `AIM_CONFIG_DIR` and the
   worker through `AIM_WORKER_URL`, so give it the same values as the running AIM if you changed them.
 - **Closing the console window** or logging off is a hard end. AIM starts its shutdown, but Windows gives the process about 5 seconds,
   so a running import is cut off; the helper's job ends every tool AIM had started, and the next start recovers as after a crash
