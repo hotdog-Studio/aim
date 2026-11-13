@@ -700,7 +700,9 @@ paths:
         moved on (409 `stale` with the current document, nothing saved); leave it out to write
         without that check, as a script does. A masked secret keeps its stored value. 400
         `validation` lists the rejected fields as `errors[].path`. `reloaded: false` means the
-        document is saved and the worker will pick it up at its next start.
+        document is saved and the worker will pick it up at its next start. `warnings` (present only when
+        there are some) names each enabled transform, exporter or source whose tool is not installed: it
+        is saved all the same and fails alone when it runs.
       security: [{session: [], csrf: []}]
       requestBody:
         required: true
@@ -719,6 +721,7 @@ paths:
                   ok: {type: boolean, enum: [true]}
                   reloaded: {type: boolean}
                   revision: {type: integer, description: The new revision.}
+                  warnings: {type: array, items: {type: string}, description: Enabled instances that need a tool which is not installed; absent when none.}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -1438,7 +1441,7 @@ components:
             gives_up_at: {type: string, format: date-time}
     HealthView:
       type: object
-      required: [worker_version, schema, immich, roots, notifiers, settings_repairs]
+      required: [worker_version, schema, immich, roots, notifiers, settings_repairs, tools]
       properties:
         worker_version: {type: string}
         schema: {type: integer}
@@ -1477,6 +1480,28 @@ components:
           type: array
           description: What the lenient read of the stored settings repaired, in short words; an instance listed is not in use. Ten lines, then one that says how many more.
           items: {type: string}
+        tools:
+          type: array
+          description: |
+            Every external tool AIM can use, found or not, with the features that need it. Refreshed with the
+            health check and on a settings reload. `found` is true only for a tool AIM can start.
+          items:
+            type: object
+            required: [name, found, neededBy]
+            properties:
+              name: {type: string, description: 'The name asked for: `heif-convert` stays that when `heif-dec` is what was found.'}
+              found: {type: boolean}
+              path: {type: string, description: Where it was found (also for a shim).}
+              problem: {type: string, enum: [cmd-shim], description: 'Found, but a `.cmd` or `.bat` shim, which AIM never runs.'}
+              neededBy:
+                type: array
+                items:
+                  type: object
+                  required: [kind, typeId, enabled]
+                  properties:
+                    kind: {type: string, enum: [transform, exporter, source, core]}
+                    typeId: {type: string, description: The plugin type id; for core, the part of AIM (`thumbnails`).}
+                    enabled: {type: boolean, description: Whether an instance of it is on now; a core need always is.}
     StateSnapshot:
       type: object
       required: [devices, jobs, queue, paused, health, unread_notifications]

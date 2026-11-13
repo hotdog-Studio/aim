@@ -5,7 +5,7 @@ import { messagesAt } from '../../lib/schema-form.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Checkbox } from '../ui/Checkbox.tsx';
 import { Field } from '../ui/Field.tsx';
-import { FIELD_ERROR, MUTED } from '../ui/text.ts';
+import { FIELD_ERROR, MUTED, WARNING } from '../ui/text.ts';
 import { ConfirmAction } from './ConfirmAction.tsx';
 
 /** What the header edits of an instance (an exporter, a transform or a notifier). */
@@ -24,6 +24,8 @@ export interface InstanceHeaderProps {
   leading?: ReactNode;
   /** Badges after the type (a notifier's failed last delivery). */
   badges?: ReactNode;
+  /** Lines under the row, in the warning colour: the tool this type needs and AIM cannot find (Task 190). */
+  notes?: readonly string[];
   onChange(patch: InstancePatch): void;
   onRemove(): void;
 }
@@ -31,7 +33,7 @@ export interface InstanceHeaderProps {
 /**
  * An instance's header row: `leading`, its name, its enable toggle, its type (the plugin's name,
  * else the type id with an "Unknown … type" badge), `badges`, and Remove with an inline confirm.
- * The errors at `<prefix>.name` show under the name, those at `<prefix>.type` under the row.
+ * The errors at `<prefix>.name` show under the name, those at `<prefix>.type` under the row, `notes` (a missing tool) under it.
  */
 export function InstanceHeader({
   instance,
@@ -41,6 +43,7 @@ export function InstanceHeader({
   errors,
   leading,
   badges,
+  notes = [],
   onChange,
   onRemove,
 }: Readonly<InstanceHeaderProps>): ReactElement {
@@ -66,6 +69,11 @@ export function InstanceHeader({
           <ConfirmAction label="Remove" prompt={`Remove "${instance.name}"?`} confirm="Yes, remove" onConfirm={onRemove} />
         </span>
       </div>
+      {notes.map((note) => (
+        <p key={note} className={WARNING}>
+          {note}
+        </p>
+      ))}
       {plugin && typeError && <p className={FIELD_ERROR}>{typeError}</p>}
     </>
   );

@@ -1,0 +1,105 @@
+import { describe, expect, it } from 'vitest';
+import type { ToolView } from '@aim/core/events';
+import { TOOLS_ANCHOR, featureName, missingCount, needsNotes, toolLine } from './tools.ts';
+
+const need = (kind: 'transform' | 'exporter' | 'source' | 'core', typeId: string, enabled = true) => ({ kind, typeId, enabled });
+const found = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: true, path: `/usr/bin/${name}`, neededBy });
+const missing = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: false, neededBy });
+const shim = (name: string, ...neededBy: ToolView['neededBy']): ToolView => ({ name, found: false, path: `C:\\npm\\${name}.cmd`, problem: 'cmd-shim', neededBy });
+
+describe('the tools anchor', () => {
+  it('is the id of the Settings "Tools" section', () => {
+    expect(TOOLS_ANCHOR).toBe('tools');
+  });
+});
+
+describe('missingCount', () => {
+  it('counts tools, not features: one tool needed by two enabled features is one', () => {
+    const tools = [missing('ffmpeg', need('core', 'thumbnails'), need('transform', 'video')), missing('ffprobe', need('transform', 'video'))];
+    expect(missingCount(tools)).toBe(2);
+  });
+
+  it('counts a missing tool only when an enabled feature needs it', () => {
+    expect(missingCount([missing('dnglab', need('transform', 'dng', false))])).toBe(0);
+    expect(missingCount([missing('dnglab', need('transform', 'dng', false), need('transform', 'other', true))])).toBe(1);
+  });
+
+  it('does not count a found tool, and counts a .cmd shim', () => {
+    expect(missingCount([found('ffmpeg', need('core', 'thumbnails'))])).toBe(0);
+    expect(missingCount([shim('immich', need('exporter', 'immich-cli'))])).toBe(1);
+  });
+
+  it('is 0 for no report (a worker older than the report)', () => {
+    expect(missingCount([])).toBe(0);
+  });
+});
+
+describe('needsNotes (the line on a feature that needs a tool that is not usable)', () => {
+  const tools = [
+    missing('pano_modify', need('transform', 'panorama')),
+    missing('pto_gen', need('transform', 'panorama')),
+    found('cpfind', need('transform', 'panorama')),
+    missing('dnglab', need('transform', 'dng', false)),
+    shim('immich', need('exporter', 'immich-cli')),
+    missing('rclone', need('exporter', 'rclone'), need('source', 'rclone')),
+  ];
+
+  it('names one missing tool', () => {
+    expect(needsNotes(tools, 'transform', 'dng')).toEqual(['Needs dnglab, which is not installed']);
+  });
+
+  it('lists several in the report’s order, and leaves out a found one', () => {
+    expect(needsNotes(tools, 'transform', 'panorama')).toEqual(['Needs pano_modify and pto_gen, which are not installed']);
+  });
+
+  it('words a .cmd shim apart', () => {
+    expect(needsNotes(tools, 'exporter', 'immich-cli')).toEqual(['Needs immich, which is a .cmd shim AIM cannot run']);
+  });
+
+  it('matches the kind as well as the type id', () => {
+    expect(needsNotes(tools, 'exporter', 'rclone')).toEqual(['Needs rclone, which is not installed']);
+    expect(needsNotes(tools, 'source', 'rclone')).toEqual(['Needs rclone, which is not installed']);
+    expect(needsNotes(tools, 'source', 'dng')).toEqual([]);
+  });
+
+  it('is empty for a feature with nothing missing, or when there is no report', () => {
+    expect(needsNotes(tools, 'transform', 'video')).toEqual([]);
+    expect(needsNotes([], 'transform', 'dng')).toEqual([]);
+  });
+});
+
+describe('featureName', () => {
+  const plugins = [
+    { kind: 'transformer' as const, typeId: 'video', displayName: 'Video proxy / compatible MP4' },
+    { kind: 'exporter' as const, typeId: 'rclone', displayName: 'rclone' },
+    { kind: 'source' as const, typeId: 'rclone', displayName: 'rclone remote' },
+  ];
+
+  it('is the plugin’s display name for its kind, the type id for one no plugin describes, and a name for the core', () => {
+    expect(featureName(plugins, need('transform', 'video'))).toBe('Video proxy / compatible MP4');
+    expect(featureName(plugins, need('source', 'rclone'))).toBe('rclone remote');
+    expect(featureName(plugins, need('exporter', 'rclone'))).toBe('rclone');
+    expect(featureName(plugins, need('transform', 'gone'))).toBe('gone');
+    expect(featureName(plugins, need('core', 'thumbnails'))).toBe('Thumbnails');
+    expect(featureName(plugins, need('core', 'other'))).toBe('other');
+  });
+});
+
+describe('toolLine (a row of the Tools section)', () => {
+  const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+
+  it('says where a found tool is', () => {
+    expect(toolLine(found('ffmpeg', need('core', 'thumbnails')), names)).toBe('Found at /usr/bin/ffmpeg');
+  });
+
+  it('says a missing tool is not installed and what needs it, the enabled ones first and all of them named', () => {
+    const tool = missing('ffmpeg', need('core', 'thumbnails'), need('transform', 'timelapse', false), need('transform', 'video'));
+    expect(toolLine(tool, names)).toBe('Not installed — needed by core:thumbnails, transform:video, transform:timelapse (off)');
+  });
+
+  it('puts a .cmd shim in the words the resolver uses', () => {
+    expect(toolLine(shim('immich', need('exporter', 'immich-cli')), names)).toBe(
+      'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder. Needed by exporter:immich-cli',
+    );
+  });
+});

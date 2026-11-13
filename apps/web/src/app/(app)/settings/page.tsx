@@ -24,7 +24,7 @@ export default async function SettingsRoute() {
   const username = session.user.username;
   const envUser = envUserResets(username);
   const noLogin = authDisabled();
-  const [initial, { deliveries, repairs }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
+  const [initial, { deliveries, repairs, tools }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);
   if (initial === null) {
     return (
       <div className="space-y-6">
@@ -44,6 +44,7 @@ export default async function SettingsRoute() {
       authDisabled={noLogin}
       notifierHealth={deliveries}
       repairs={repairs}
+      tools={tools}
       tz={timeZone()}
     />
   );

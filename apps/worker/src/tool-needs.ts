@@ -1,0 +1,138 @@
+// What each feature needs, and the tools report (design 5.5, D66). One table lists, for every transform, exporter and source type
+// that starts an outside program, the programs it starts; the health report and the Settings page read it. It names what is needed
+// and how that is worded; it does not change what a missing tool does: a feature whose tool is missing still fails on its own, with
+// the wording it has always had.
+import type { ToolView } from '@aim/core/events';
+import type { AppSettings } from '@aim/core/settings';
+import type { ResolvedTool } from './tools.ts';
+
+export type NeedKind = ToolView['neededBy'][number]['kind'];
+
+/** A feature and the programs it starts. `tools` are the names asked of the resolver (`heif-convert` stays that when `heif-dec` is found). */
+export interface ToolNeed {
+  kind: NeedKind;
+  /** The plugin type id (`video`, `restic`, `ptp`); for a `core` need, the part of AIM (`thumbnails`). */
+  typeId: string;
+  tools: string[];
+}
+
+/**
+ * Every program AIM starts, by the kind of feature that starts it. exiftool is not here: it comes inside the install. restic's
+ * `rclone:` repositories also start rclone; that need depends on the repository, so it is not listed for restic.
+ */
+export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
+  core: [{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }],
+  transform: [
+    { kind: 'transform', typeId: 'video', tools: ['ffmpeg', 'ffprobe'] },
+    { kind: 'transform', typeId: 'heif', tools: ['heif-convert', 'heif-info'] },
+    { kind: 'transform', typeId: 'dng', tools: ['dnglab'] },
+    { kind: 'transform', typeId: 'timelapse', tools: ['ffmpeg'] },
+    { kind: 'transform', typeId: 'hdr', tools: ['align_image_stack', 'enfuse'] },
+    { kind: 'transform', typeId: 'focus-stack', tools: ['align_image_stack', 'enfuse'] },
+    { kind: 'transform', typeId: 'panorama', tools: ['pano_modify', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'hugin_executor'] },
+  ],
+  exporter: [
+    { kind: 'exporter', typeId: 'immich-cli', tools: ['immich'] },
+    { kind: 'exporter', typeId: 'rclone', tools: ['rclone'] },
+    { kind: 'exporter', typeId: 'restic', tools: ['restic'] },
+  ],
+  source: [
+    { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'] },
+    { kind: 'source', typeId: 'ptp', tools: ['gphoto2'] },
+    { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
+  ],
+};
+
+/** The table flat, in the order of its kinds. */
+export const allNeeds = (): ToolNeed[] => Object.values(TOOL_NEEDS).flat();
+
+/** Every tool name in the table, once, in the order it first appears. */
+export const toolNames = (): string[] => [...new Set(allNeeds().flatMap((need) => need.tools))];
+
+/** The answer to "where is this tool": `resolveTool` in the worker. Only looks at the file system; nothing is started. */
+export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
+
+const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
+
+/** Whether a feature is on: a `core` need always; else any instance of its type that is enabled. */
+function enabledIn(need: ToolNeed, doc: AppSettings): boolean {
+  if (need.kind === 'core') return true;
+  return doc[LISTS[need.kind]].some((instance) => instance.type === need.typeId && instance.enabled);
+}
+
+/**
+ * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
+ * where it is, and the features that need it with whether one of their instances is on in `doc`.
+ */
+export function toolsReport(doc: AppSettings, lookup: ToolLookup): Promise<ToolView[]> {
+  const needs = allNeeds();
+  return Promise.all(
+    toolNames().map(async (name): Promise<ToolView> => {
+      const found = await lookup(name);
+      const neededBy = needs.filter((need) => need.tools.includes(name)).map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) }));
+      if (found === undefined) return { name, found: false, neededBy };
+      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, neededBy };
+      return { name, found: true, path: found.path, neededBy };
+    }),
+  );
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listed(names: readonly string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/** The warnings for one enabled instance named `name` that needs `tools`: those nowhere, then each that is a `.cmd` shim. */
+function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, ResolvedTool | undefined>): string[] {
+  const lines: string[] = [];
+  const missing = tools.filter((tool) => answers.get(tool) === undefined);
+  if (missing.length > 0) lines.push(`${name} is on but needs ${listed(missing)}, which ${missing.length === 1 ? 'is' : 'are'} not installed.`);
+  for (const tool of tools) {
+    if (answers.get(tool)?.runnable === false) lines.push(`${name} is on but ${tool} is a .cmd shim AIM cannot run.`);
+  }
+  return lines;
+}
+
+/**
+ * What saving `doc` should warn about: each enabled transform, exporter and source instance (in list order) whose type needs a tool
+ * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
+ */
+export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup): Promise<string[]> {
+  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, await lookup(name)] as const)));
+  const warnings: string[] = [];
+  for (const kind of ['transform', 'exporter', 'source'] as const) {
+    for (const instance of doc[LISTS[kind]]) {
+      if (!instance.enabled) continue;
+      const tools = (TOOL_NEEDS[kind] ?? []).find((need) => need.typeId === instance.type)?.tools ?? [];
+      warnings.push(...warningsOf(instance.name, tools, answers));
+    }
+  }
+  return warnings;
+}
+
+/** Files of the worker source that start programs: not tests, and not the runner and resolver that pass any name on. */
+const NOT_PRODUCT = new Set(['sys.ts', 'tools.ts', 'tool-needs.ts']);
+
+/** Whether `file` (relative to `apps/worker/src`, either separator) is product source the tool scan reads. */
+export function isProductSource(file: string): boolean {
+  const posix = file.replaceAll('\\', '/');
+  return posix.endsWith('.ts') && !posix.endsWith('.test.ts') && !posix.endsWith('.d.ts') && !NOT_PRODUCT.has(posix);
+}
+
+const CALL = /\b(?:run|stream|runTool|commandExists|resolveTool|capture|linesOf|tool|spawnFn)\(\s*(?:chain,\s*)?(?:'([^'\n]+)'|([A-Z][A-Z0-9_]*)\b)/g;
+const CONSTANT = /\bconst ([A-Z][A-Z0-9_]*) = '([^'\n]+)'/g;
+
+/** The bare tool names a file's source hands to the runners: a string literal first argument, or a constant of the file set to one. */
+export function bareToolNames(source: string): string[] {
+  const code = source
+    .split('\n')
+    .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+    .join('\n');
+  const constants = new Map([...code.matchAll(CONSTANT)].map((m) => [m[1], m[2]] as const));
+  const names = new Set<string>();
+  for (const call of code.matchAll(CALL)) {
+    const name = call[1] ?? constants.get(call[2] ?? '');
+    if (name !== undefined) names.add(name);
+  }
+  return [...names];
+}

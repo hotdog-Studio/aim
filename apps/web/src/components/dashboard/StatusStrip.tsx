@@ -1,6 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
 import type { HealthView } from '@aim/core/events';
 import { formatBytes } from '../../lib/format.ts';
+import { TOOLS_ANCHOR, missingCount } from '../../lib/tools.ts';
 import { Badge } from '../ui/Badge.tsx';
 import { Link } from '../ui/Link.ts';
 
@@ -27,7 +28,8 @@ function rootText(root: HealthView['roots'][string]): ReactNode {
 /**
  * One wrapping line: the import service, each Immich instance, the free space of each
  * destination root, a warning while the stored settings needed repairs (SW-A-01: an instance
- * the worker dropped is not in use; the title and the Settings page say which), and the
+ * the worker dropped is not in use; the title and the Settings page say which), "N tools missing"
+ * while an enabled feature needs a tool that is not installed (Task 190; nothing when none does), and the
  * auto-import toggle on the right.
  */
 export function StatusStrip({
@@ -41,6 +43,7 @@ export function StatusStrip({
   const roots = Object.entries(health.roots);
   // A frame from a worker that predates the field has none (R888); the type says it is always there.
   const repairs: readonly string[] = (health as { settings_repairs?: string[] }).settings_repairs ?? [];
+  const missing = missingCount((health as { tools?: HealthView['tools'] }).tools ?? []);
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-zinc-200 pb-2 dark:border-zinc-800">
       <span>
@@ -61,6 +64,11 @@ export function StatusStrip({
       {repairs.length > 0 && (
         <span title={repairs.join('\n')}>
           <Badge tone="warn">Settings repaired</Badge> <Link href="/settings">see Settings</Link>
+        </span>
+      )}
+      {missing > 0 && (
+        <span>
+          <Badge tone="warn">{`${missing} ${missing === 1 ? 'tool' : 'tools'} missing`}</Badge> <Link href={`/settings#${TOOLS_ANCHOR}`}>see Settings</Link>
         </span>
       )}
       <label className="ml-auto flex items-center gap-1.5">

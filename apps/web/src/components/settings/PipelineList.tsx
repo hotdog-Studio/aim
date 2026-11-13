@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import type { DragEvent, ReactElement } from 'react';
+import type { ToolView } from '@aim/core/events';
 import type { PluginDescription, PluginKind } from '@aim/core/plugins';
 import type { ExporterInstance, TransformInstance } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
 import { moved, newExporter, newTransform, pluginFor, removedAt } from '../../lib/settings-form.ts';
 import type { PipelineLists } from '../../lib/settings-form.ts';
+import { needsNotes } from '../../lib/tools.ts';
 import { Button } from '../ui/Button.tsx';
 import { HINT, WARNING } from '../ui/text.ts';
 import { AddInstance } from './AddInstance.tsx';
@@ -21,11 +23,15 @@ export interface PipelineListProps {
   /** The last refusal's field errors, dotted paths into these lists as given (`exporters.0.config.root`). */
   errors: readonly FieldError[];
   widgets?: Widgets;
+  /** The worker's tools report (Task 190): a type that needs a missing tool says so under its header. */
+  tools?: readonly ToolView[];
   onChange(next: PipelineLists): void;
 }
 
 const KIND: Record<PipelineListName, PluginKind> = { exporters: 'exporter', transforms: 'transformer' };
 const NOUN: Record<PipelineListName, string> = { exporters: 'exporter', transforms: 'transform' };
+const NEED_KIND = { exporters: 'exporter', transforms: 'transform' } as const;
+const NO_TOOLS: readonly ToolView[] = [];
 
 /** Where a drag started: a row of one list. */
 interface Dragging {
@@ -41,6 +47,8 @@ interface RowProps<T extends ExporterInstance> {
   plugin: PluginDescription | undefined;
   errors: readonly FieldError[];
   widgets?: Widgets;
+  /** What this type needs that is missing (`needsNotes`). */
+  notes: readonly string[];
   /** A drag from this row's own list is in progress, so the row takes the drop. */
   dropTarget: boolean;
   onDragStart(): void;
@@ -57,7 +65,7 @@ interface RowProps<T extends ExporterInstance> {
  * config read-only.
  */
 function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): ReactElement {
-  const { list, index, count, instance, plugin, errors, widgets, dropTarget, onMove, onChange } = props;
+  const { list, index, count, instance, plugin, errors, widgets, notes, dropTarget, onMove, onChange } = props;
   const prefix = `${list}.${index}`;
 
   function startDrag(e: DragEvent<HTMLElement>): void {
@@ -86,6 +94,7 @@ function InstanceRow<T extends ExporterInstance>(props: Readonly<RowProps<T>>): 
         noun={NOUN[list]}
         plugin={plugin}
         errors={errors}
+        notes={notes}
         leading={
           <>
             <span
@@ -147,6 +156,7 @@ interface ListProps<T extends ExporterInstance> {
   plugins: readonly PluginDescription[];
   errors: readonly FieldError[];
   widgets?: Widgets;
+  tools: readonly ToolView[];
   dragging: Dragging | null;
   setDragging(d: Dragging | null): void;
   onChange(next: T[]): void;
@@ -154,7 +164,7 @@ interface ListProps<T extends ExporterInstance> {
 
 /** One list's rows, in order; every change keeps the orders dense (0..n-1). */
 function InstanceList<T extends ExporterInstance>(props: Readonly<ListProps<T>>): ReactElement {
-  const { list, items, plugins, errors, widgets, dragging, setDragging, onChange } = props;
+  const { list, items, plugins, errors, widgets, tools, dragging, setDragging, onChange } = props;
   const move = (from: number, to: number): void => {
     const next = moved(items, from, to);
     if (next !== items) onChange(next);
@@ -172,6 +182,7 @@ function InstanceList<T extends ExporterInstance>(props: Readonly<ListProps<T>>)
           plugin={pluginFor(plugins, KIND[list], instance.type)}
           errors={errors}
           widgets={widgets}
+          notes={needsNotes(tools, NEED_KIND[list], instance.type)}
           dropTarget={dragging?.list === list}
           onDragStart={() => setDragging({ list, index })}
           onDragEnd={() => setDragging(null)}
@@ -200,12 +211,13 @@ export function PipelineList({
   plugins,
   errors,
   widgets,
+  tools = NO_TOOLS,
   onChange,
 }: Readonly<PipelineListProps>): ReactElement {
   const [dragging, setDragging] = useState<Dragging | null>(null);
   const setTransforms = (next: TransformInstance[]): void => onChange({ transforms: next, exporters });
   const setExporters = (next: ExporterInstance[]): void => onChange({ transforms, exporters: next });
-  const shared = { plugins, errors, widgets, dragging, setDragging };
+  const shared = { plugins, errors, widgets, tools, dragging, setDragging };
   return (
     <div className="space-y-3">
       <div className="space-y-2">

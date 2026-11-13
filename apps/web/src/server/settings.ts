@@ -188,10 +188,11 @@ function writeSettings(db: Db, doc: AppSettings, expected: number | undefined): 
 /**
  * A save's answer: written (whether the worker reloaded it, and the row's new revision), refused
  * with field errors, or stale: the revision it was built on is behind, so the current masked
- * document and its revision come back for the page to reload (Task 134b).
+ * document and its revision come back for the page to reload (Task 134b). `warnings`, only when there are some: the enabled
+ * instances that need a tool which is not installed (Task 190); the document is saved all the same.
  */
 export type SaveResult =
-  | { ok: true; reloaded: boolean; revision: number }
+  | { ok: true; reloaded: boolean; revision: number; warnings?: string[] }
   | { ok: false; errors: FieldError[] }
   | { ok: false; stale: true; settings: AppSettings; revision: number };
 
@@ -249,7 +250,18 @@ export async function saveSettings(db: Db, incoming: unknown): Promise<SaveResul
     if (!(e instanceof WorkerDownError)) console.error('Settings saved, but the worker could not reload them:', e);
     return { ok: true, reloaded: false, revision };
   }
-  return { ok: true, reloaded: true, revision };
+  const warnings = await toolWarnings(merged);
+  return { ok: true, reloaded: true, revision, ...(warnings.length > 0 ? { warnings } : {}) };
+}
+
+/** What the worker says about the tools the saved document's enabled instances need; nothing when it cannot say (the save stands). */
+async function toolWarnings(doc: AppSettings): Promise<string[]> {
+  try {
+    const answer = await workerJson<{ warnings?: unknown }>('/settings/tool-warnings', { method: 'POST', body: JSON.stringify(doc) });
+    return Array.isArray(answer.warnings) ? answer.warnings.filter((line): line is string => typeof line === 'string') : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The stale answer: the stored document as GET answers it now (masked), with its revision. */

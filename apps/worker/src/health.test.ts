@@ -35,6 +35,8 @@ let testImpl: () => Promise<TestResult>;
 let dispatched: NotifyEvent[];
 let notifierResults: HealthView['notifiers'];
 let monitor: HealthMonitor | undefined;
+/** The tools the stub lookup finds, by name, with their paths; none by default. */
+let foundTools: Record<string, string>;
 
 const stubImmich: ExporterType = {
   pluginKind: 'exporter',
@@ -62,6 +64,7 @@ beforeEach(async () => {
   testImpl = async () => ({ ok: true, message: 'Immich 1.2.3 as Admin' });
   dispatched = [];
   notifierResults = {};
+  foundTools = {};
 });
 
 afterEach(async () => {
@@ -85,6 +88,7 @@ function monitorWith(exporters: unknown[], extra: Partial<HealthMonitorDeps> = {
     version: '1.5.0',
     schema: 7,
     now: () => new Date(clock),
+    resolveTool: async (name) => (name in foundTools ? { name, path: foundTools[name]!, via: 'path', runnable: true } : undefined),
     ...extra,
   });
   return monitor;
@@ -113,6 +117,7 @@ describe('HealthMonitor', () => {
       schema: 7,
       immich: {},
       roots: {},
+      tools: [],
       notifiers: { phone: { ok: true, at: iso(T0) } },
       settings_repairs: [],
     });
@@ -140,7 +145,7 @@ describe('HealthMonitor', () => {
       const changes: HealthView[] = [];
       const m = monitorWith([], { repairs: () => repairs, onChange: (v) => changes.push(v) });
       await m.check();
-      expect(changes).toEqual([]);
+      changes.length = 0; // the first check brings the tools list (one frame); the repairs are what is asserted here
       repairs = ['exporters[0]: Invalid input; this one is not in use'];
       await m.check();
       await m.check();
@@ -148,6 +153,79 @@ describe('HealthMonitor', () => {
       repairs = [];
       await m.check();
       expect(changes.map((v) => v.settings_repairs)).toEqual([['exporters[0]: Invalid input; this one is not in use'], []]);
+    });
+  });
+
+  describe('the tools report (Task 190)', () => {
+    const dnglabTransform = (extra: Record<string, unknown> = {}) => ({ id: 'dng1', type: 'dng', name: 'DNG', config: {}, ...extra });
+    const withTransforms = (transforms: unknown[], extra: Partial<HealthMonitorDeps> = {}): HealthMonitor => {
+      const m = monitorWith([], extra);
+      settings = AppSettingsSchema.parse({ transforms, sources: [] });
+      return m;
+    };
+
+    it('is empty before the first check, then lists every tool with its path or its absence', async () => {
+      foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
+      const m = monitorWith([]);
+      expect(m.view().tools).toEqual([]);
+      await m.check();
+      const { tools } = m.view();
+      expect(tools.find((t) => t.name === 'ffmpeg')).toEqual({
+        name: 'ffmpeg',
+        found: true,
+        path: '/usr/bin/ffmpeg',
+        neededBy: expect.arrayContaining([{ kind: 'core', typeId: 'thumbnails', enabled: true }]),
+      });
+      expect(tools.find((t) => t.name === 'dnglab')).toEqual({ name: 'dnglab', found: false, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: false }] });
+    });
+
+    it('marks a feature enabled from the stored instances', async () => {
+      const m = withTransforms([dnglabTransform()]);
+      await m.check();
+      expect(m.view().tools.find((t) => t.name === 'dnglab')?.neededBy).toEqual([{ kind: 'transform', typeId: 'dng', enabled: true }]);
+    });
+
+    it('reports a .cmd shim as not found, with the problem', async () => {
+      const m = monitorWith([], { resolveTool: async (name) => ({ name, path: `C:\\npm\\${name}.cmd`, via: 'path', runnable: false, reason: 'cmd-shim' }) });
+      await m.check();
+      expect(m.view().tools[0]).toMatchObject({ found: false, problem: 'cmd-shim', path: expect.stringMatching(/\.cmd$/) });
+    });
+
+    it('is refreshed at each check: a tool installed in between shows at the next one, and pushes one state frame', async () => {
+      const changes: HealthView[] = [];
+      const m = withTransforms([dnglabTransform()], { onChange: (v) => changes.push(v) });
+      await m.check();
+      changes.length = 0;
+      foundTools = { dnglab: '/opt/dnglab' };
+      await m.check();
+      await m.check();
+      expect(changes).toHaveLength(1);
+      expect(changes[0]?.tools.find((t) => t.name === 'dnglab')).toMatchObject({ found: true, path: '/opt/dnglab' });
+    });
+
+    it('asks only the lookup: it starts nothing, once per tool per check', async () => {
+      const asked: string[] = [];
+      const m = monitorWith([], { resolveTool: async (name) => { asked.push(name); return undefined; } });
+      await m.check();
+      expect(asked).toHaveLength(m.view().tools.length);
+      expect(new Set(asked).size).toBe(asked.length);
+    });
+
+    it('keeps the last report when the lookup throws', async () => {
+      foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
+      let broken = false;
+      const m = monitorWith([], { resolveTool: async (name) => { if (broken) throw new Error('disk gone'); return name in foundTools ? { name, path: foundTools[name]!, via: 'path', runnable: true } : undefined; } });
+      await m.check();
+      const before = m.view().tools;
+      broken = true;
+      await m.check();
+      expect(m.view().tools).toEqual(before);
+    });
+
+    it('uses the worker’s own resolver when none is injected (nothing is started: no throw, one entry per tool)', async () => {
+      const m = monitorWith([], { resolveTool: undefined });
+      await m.check();
+      expect(m.view().tools.length).toBeGreaterThan(10);
     });
   });
 
@@ -663,7 +741,7 @@ describe('HealthMonitor', () => {
     const changes: HealthView[] = [];
     const m = monitorWith([], { onChange: (v) => changes.push(v) });
     await m.check();
-    expect(changes).toEqual([]);
+    changes.length = 0; // the first check brings the tools list (one frame); what follows is asserted here
 
     settings = AppSettingsSchema.parse({ exporters: [immich()] });
     await m.check();

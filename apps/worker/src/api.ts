@@ -27,6 +27,8 @@ import type { FieldError } from '@aim/core/util';
 import type { PluginDescription, PluginLoadError, PluginRegistry } from './plugins/registry.ts';
 import type { SettingsStore } from './settings-store.ts';
 import { registerTestHooks } from './test-hooks.ts';
+import { missingToolWarnings } from './tool-needs.ts';
+import { forgetTools, resolveTool } from './tools.ts';
 import type { TestHookDeps } from './test-hooks.ts';
 import { UploadQueuedError } from './uploads/errors.ts';
 import type { ChunkRange } from './uploads/types.ts';
@@ -323,6 +325,8 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   });
 
   app.post('/settings/reload', (_request, reply) => {
+    // A tool installed since the last look is found by the check the reload starts (Task 190).
+    forgetTools();
     deps.settings.reload();
     return reply.code(204).send();
   });
@@ -330,6 +334,12 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.post('/settings/validate', async (request) => ({
     errors: await validateSettings(request.body, deps),
   }));
+
+  // The warnings a save answers: each enabled instance in the document whose tool is not installed. Never an error (Task 190).
+  app.post('/settings/tool-warnings', async (request) => {
+    const parsed = AppSettingsSchema.safeParse(request.body);
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, resolveTool) : [] };
+  });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
 

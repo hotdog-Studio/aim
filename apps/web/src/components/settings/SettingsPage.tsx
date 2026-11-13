@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { HealthView } from '@aim/core/events';
+import type { HealthView, ToolView } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance, SourceInstance } from '@aim/core/settings';
@@ -41,6 +41,7 @@ import { PipelineList } from './PipelineList.tsx';
 import { RootPicker } from './RootPicker.tsx';
 import type { Widgets } from './SchemaForm.tsx';
 import { SourceList } from './SourceList.tsx';
+import { ToolsSection } from './ToolsSection.tsx';
 
 /** Custom SchemaForm widgets by their `widget` meta name: `dir` is the directory picker. */
 const WIDGETS: Widgets = { dir: RootPicker };
@@ -48,8 +49,8 @@ const REGISTERED = Object.keys(WIDGETS);
 
 /** What a PUT of the whole document came to. */
 type PutResult =
-  /** Written; `revision` is the stored document's new one, when the answer says. */
-  | { kind: 'saved'; revision?: number }
+  /** Written; `revision` is the stored document's new one, when the answer says; `warnings` the enabled instances that need a tool that is not installed (Task 190). */
+  | { kind: 'saved'; revision?: number; warnings?: string[] }
   /** Written, but the worker was down for the reload: it reads it at its next start (R85). */
   | { kind: 'not-reloaded'; revision?: number }
   | { kind: 'refused'; errors: FieldError[] }
@@ -86,14 +87,21 @@ function staleOf(err: ApiError): PutResult | undefined {
   return { kind: 'stale', settings: parsed.data, revision };
 }
 
+/** What a save's answer adds to the outcome: the new revision, and the tool warnings when there are some (Task 190). */
+function savedFields(answer: { revision?: number; warnings?: string[] } | undefined): { revision?: number; warnings?: string[] } {
+  const revision = answer?.revision === undefined ? {} : { revision: answer.revision };
+  const warnings = Array.isArray(answer?.warnings) && answer.warnings.length > 0 ? { warnings: answer.warnings } : {};
+  return { ...revision, ...warnings };
+}
+
 /** PUTs `doc` as built on `revision`, the stored document's revision the page last knew (Task 134b). */
 async function putSettings(doc: AppSettings, revision: number): Promise<PutResult> {
   try {
-    const answer = await api<{ ok: true; reloaded?: boolean; revision?: number } | undefined>('/api/settings', {
+    const answer = await api<{ ok: true; reloaded?: boolean; revision?: number; warnings?: string[] } | undefined>('/api/settings', {
       method: 'PUT',
       json: { ...doc, revision },
     });
-    const saved = answer?.revision === undefined ? {} : { revision: answer.revision };
+    const saved = savedFields(answer);
     return answer?.reloaded === false ? { kind: 'not-reloaded', ...saved } : { kind: 'saved', ...saved };
   } catch (err) {
     if (err instanceof ApiError) {
@@ -110,7 +118,13 @@ async function putSettings(doc: AppSettings, revision: number): Promise<PutResul
  * Save, and what the section's last save came to. "Saved" shows only while the section holds
  * nothing newer (an edit made while the save was in flight keeps the section dirty).
  */
-function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; busy: boolean; locked: boolean; outcome?: Outcome }>): ReactElement {
+function SaveBar({
+  dirty,
+  busy,
+  locked,
+  outcome,
+  showWarnings = false,
+}: Readonly<{ dirty: boolean; busy: boolean; locked: boolean; outcome?: Outcome; showWarnings?: boolean }>): ReactElement {
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap items-center gap-2">
@@ -119,6 +133,15 @@ function SaveBar({ dirty, busy, locked, outcome }: Readonly<{ dirty: boolean; bu
         </Button>
         {outcome?.kind === 'saved' && !dirty && <output className={MUTED}>Saved</output>}
       </div>
+      {showWarnings && outcome?.kind === 'saved' && !dirty && (outcome.warnings ?? []).length > 0 && (
+        <output className={`block ${WARNING}`}>
+          {(outcome.warnings ?? []).map((line) => (
+            <span key={line} className="block">
+              {line}
+            </span>
+          ))}
+        </output>
+      )}
       {outcome?.kind === 'not-reloaded' && (
         <output className={`block ${WARNING}`}>Saved, but the worker did not reload; it picks the change up at its next start.</output>
       )}
@@ -157,6 +180,7 @@ function SettingsSection({
   busy,
   locked,
   outcome,
+  showWarnings,
   onSave,
   children,
 }: Readonly<{
@@ -165,6 +189,8 @@ function SettingsSection({
   busy: boolean;
   locked: boolean;
   outcome?: Outcome;
+  /** Show the tool warnings a save answered (the Sources and Pipeline sections: the instances that need a tool live there). */
+  showWarnings?: boolean;
   onSave(): void;
   children: ReactNode;
 }>): ReactElement {
@@ -183,7 +209,7 @@ function SettingsSection({
         }}
       >
         {children}
-        <SaveBar dirty={dirty} busy={busy} locked={locked} outcome={outcome} />
+        <SaveBar dirty={dirty} busy={busy} locked={locked} outcome={outcome} showWarnings={showWarnings} />
       </form>
     </section>
   );
@@ -212,12 +238,15 @@ export interface SettingsPageProps {
   notifierHealth?: HealthView['notifiers'];
   /** What the worker repaired when it read the stored settings (`/state` `health.settings_repairs`, SW-A-01), as at page load; none when nothing was or the worker could not say. */
   repairs?: readonly string[];
+  /** The worker's tools report (`/state` `health.tools`, Task 190), as at page load; none when the worker could not say. */
+  tools?: readonly ToolView[];
   /** The container's zone, in which a last delivery's time shows (R78). */
   tz: string;
 }
 
 const NO_DELIVERIES: HealthView['notifiers'] = {};
 const NO_REPAIRS: readonly string[] = [];
+const NO_TOOLS: readonly ToolView[] = [];
 
 /**
  * Settings (`/settings`): Import behaviour, the sources, the pipeline, notifications, each saved on its own,
@@ -239,6 +268,7 @@ export function SettingsPage({
   authDisabled = false,
   notifierHealth = NO_DELIVERIES,
   repairs = NO_REPAIRS,
+  tools = NO_TOOLS,
   tz,
 }: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
@@ -424,6 +454,7 @@ export function SettingsPage({
       </SettingsSection>
       <SettingsSection
         title="Sources"
+        showWarnings
         {...sectionProps('sources', !sameJson(sources, doc.sources))}
         onSave={() =>
           void save(
@@ -434,10 +465,19 @@ export function SettingsPage({
           )
         }
       >
-        <SourceList sources={sources} plugins={plugins} pluginErrors={plugin_errors} errors={errorsOf('sources')} widgets={WIDGETS} onChange={changeSources} />
+        <SourceList
+          sources={sources}
+          plugins={plugins}
+          pluginErrors={plugin_errors}
+          errors={errorsOf('sources')}
+          widgets={WIDGETS}
+          tools={tools}
+          onChange={changeSources}
+        />
       </SettingsSection>
       <SettingsSection
         title="Pipeline"
+        showWarnings
         {...sectionProps('pipeline', !sameJson(pipeline, pipelineOf(doc)))}
         onSave={() =>
           void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
@@ -451,6 +491,7 @@ export function SettingsPage({
           plugins={plugins}
           errors={errorsOf('pipeline')}
           widgets={WIDGETS}
+          tools={tools}
           onChange={changePipeline}
         />
       </SettingsSection>
@@ -500,6 +541,7 @@ export function SettingsPage({
         )}
         <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
       </SettingsSection>
+      <ToolsSection tools={tools} plugins={plugins} />
       <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
     </div>
   );

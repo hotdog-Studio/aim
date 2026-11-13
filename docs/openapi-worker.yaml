@@ -132,6 +132,31 @@ paths:
                 properties:
                   errors: { type: array, items: { $ref: 'openapi.yaml#/components/schemas/FieldError' } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /settings/tool-warnings:
+    post:
+      operationId: settingsToolWarnings
+      tags: [Settings]
+      summary: Which enabled instances need a tool that is not installed
+      description: |
+        Called by the web after it saves the document. Looks up (never starts) the tools each enabled
+        transform, exporter and source needs, and names each instance whose tool is missing or is a `.cmd` shim.
+        A warning, never an error. A document the schema refuses answers no warnings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: 'openapi.yaml#/components/schemas/AppSettings' }
+      responses:
+        '200':
+          description: One line per instance and problem; empty when nothing is missing.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [warnings]
+                properties:
+                  warnings: { type: array, items: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /plugins:
     get:
       operationId: listPlugins

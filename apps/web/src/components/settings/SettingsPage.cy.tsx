@@ -1,4 +1,5 @@
 import { DEFAULT_BODY, DEFAULT_EVENTS, DEFAULT_TITLE } from '@aim/core/notifications';
+import type { ToolView } from '@aim/core/events';
 import type { PluginDescription } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
@@ -91,13 +92,13 @@ describe('<SettingsPage>', () => {
       });
   });
 
-  it('shows the five sections in order, says when changes apply, and starts with nothing to save', () => {
+  it('shows the six sections in order, says when changes apply, and starts with nothing to save', () => {
     mount();
     cy.contains('h1', 'Settings');
     cy.contains('Changes apply to the next job.').should('be.visible');
     cy.get('h2')
       .then((h) => [...h].map((e) => e.textContent))
-      .should('deep.equal', ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Account and storage']);
+      .should('deep.equal', ['Import behaviour', 'Sources', 'Pipeline', 'Notifications', 'Tools', 'Account and storage']);
     for (const title of ['Import behaviour', 'Sources', 'Pipeline', 'Notifications']) {
       cy.get(section(title)).contains('button', 'Save').should('be.disabled');
     }
@@ -718,6 +719,103 @@ describe('<SettingsPage>', () => {
     cy.get(photos).contains('label', 'Url').find('input').clear().type('http://photos.lan');
     cy.get(section('Pipeline')).contains('button', 'Save').click();
     cy.wait('@put').its('request.body.exporters.2.config').should('deep.equal', { url: 'http://photos.lan', api_key: '••••wxyz' });
+  });
+
+  describe('tools (Task 190)', () => {
+    const video = described('transformer', 'video', {});
+    const withVideo: MaskedSettings = {
+      ...initial,
+      settings: AppSettingsSchema.parse({
+        ...doc,
+        transforms: [
+          { id: 'vid', type: 'video', name: 'Proxy', config: {} },
+          { id: 'vid2', type: 'video', name: 'Proxy off', enabled: false, config: {} },
+        ],
+      }),
+      plugins: [...plugins, video],
+    };
+    const need = (kind: ToolView['neededBy'][number]['kind'], typeId: string, enabled = true): ToolView['neededBy'][number] => ({ kind, typeId, enabled });
+    const tools: ToolView[] = [
+      { name: 'ffmpeg', found: false, neededBy: [need('core', 'thumbnails'), need('transform', 'video')] },
+      { name: 'ffprobe', found: true, path: '/usr/bin/ffprobe', neededBy: [need('transform', 'video')] },
+      { name: 'lsblk', found: false, neededBy: [need('source', 'block')] },
+      { name: 'immich', found: false, path: 'C:\\npm\\immich.cmd', problem: 'cmd-shim', neededBy: [need('exporter', 'immich-cli', false)] },
+    ];
+    const mountWithTools = (given: ToolView[] = tools, from: MaskedSettings = withVideo): void => {
+      cy.mount(<SettingsPage initial={from} username="admin" envUser={false} tz="UTC" tools={given} />);
+    };
+
+    it('has a Tools section the strip’s link goes to, listing every tool as found or not installed', () => {
+      mountWithTools();
+      cy.get('section#tools h2').should('have.text', 'Tools');
+      cy.get('section#tools li').should('have.length', 4);
+      cy.get('section#tools li:contains("ffprobe")').should('contain.text', 'Found at /usr/bin/ffprobe');
+      cy.get('section#tools li:contains("lsblk")').should('contain.text', 'Not installed — needed by Card reader');
+      cy.get('section#tools li:contains("immich")')
+        .should('contain.text', 'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run')
+        .and('contain.text', 'immich-cli (off)');
+    });
+
+    it('names each feature that needs a tool by its display name, the core one included', () => {
+      mountWithTools();
+      cy.get('section#tools li:contains("ffmpeg")').should('contain.text', 'Not installed — needed by Thumbnails, video');
+    });
+
+    it('says the worker has not reported when it sent no tools', () => {
+      mountWithTools([]);
+      cy.get('section#tools').should('contain.text', 'The worker has not reported its tools yet.');
+      cy.get('section#tools li').should('not.exist');
+    });
+
+    it('puts "Needs <tool>, which is not installed" on each source, transform and exporter header that needs one, switched on or off', () => {
+      mountWithTools();
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Needs lsblk, which is not installed');
+      cy.get(section('Sources')).find('li[aria-label="Camera"]').should('not.contain.text', 'Needs');
+      cy.get(section('Pipeline')).find('li[aria-label="Proxy"]').should('contain.text', 'Needs ffmpeg, which is not installed');
+      cy.get(section('Pipeline')).find('li[aria-label="Proxy off"]').should('contain.text', 'Needs ffmpeg, which is not installed');
+      cy.get(section('Pipeline')).find('li[aria-label="NAS"]').should('not.contain.text', 'Needs');
+    });
+
+    it('shows no "Needs" line when nothing is missing', () => {
+      mountWithTools(tools.map((t) => ({ name: t.name, found: true, path: `/usr/bin/${t.name}`, neededBy: t.neededBy })));
+      cy.get(section('Sources')).should('not.contain.text', 'Needs');
+      cy.get(section('Pipeline')).should('not.contain.text', 'Needs');
+    });
+
+    it('words a save’s warning in the section saved, beside Saved, and not as an error', () => {
+      const line = 'Proxy is on but needs ffmpeg and ffprobe, which are not installed.';
+      cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: 4, warnings: [line] } }).as('put');
+      mountWithTools();
+      cy.get(section('Pipeline')).find('li[aria-label="Proxy"]').contains('label', 'Name').find('input').type(' 2');
+      cy.get(section('Pipeline')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Pipeline')).find('output').should('contain.text', 'Saved').and('contain.text', line);
+      cy.get(section('Pipeline')).find('[role="alert"]').should('not.exist');
+      cy.get(section('Pipeline')).contains('output', line).should('have.class', 'text-amber-700');
+    });
+
+    it('shows a save’s warning in the Sources and Pipeline sections only', () => {
+      const line = 'Card reader is on but needs lsblk, which is not installed.';
+      cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: 4, warnings: [line] } }).as('put');
+      mountWithTools();
+      cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').uncheck();
+      cy.get(section('Import behaviour')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.get(section('Import behaviour')).find('output').should('have.text', 'Saved');
+      cy.contains(line).should('not.exist');
+    });
+
+    it('drops the warning with the next edit', () => {
+      const line = 'Proxy is on but needs ffmpeg, which is not installed.';
+      cy.intercept(PUT, { body: { ok: true, reloaded: true, revision: 4, warnings: [line] } }).as('put');
+      mountWithTools();
+      cy.get(section('Pipeline')).find('li[aria-label="Proxy"]').contains('label', 'Name').find('input').type(' 2');
+      cy.get(section('Pipeline')).contains('button', 'Save').click();
+      cy.wait('@put');
+      cy.contains(line).should('be.visible');
+      cy.get(section('Pipeline')).find('li[aria-label="Proxy 2"]').contains('label', 'Name').find('input').type('3');
+      cy.contains(line).should('not.exist');
+    });
   });
 
   it('gives a folder exporter the layout editor, and every `dir` property the root picker', () => {

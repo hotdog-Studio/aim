@@ -160,6 +160,7 @@ const health: HealthView = {
   roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
   notifiers: { phone: { ok: true, at: '2026-10-29T09:58:00.000Z' } },
   settings_repairs: [],
+  tools: [],
 };
 
 describe('<Dashboard>', () => {
@@ -658,6 +659,22 @@ describe('<Dashboard>', () => {
     cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ paused: false, health }) }));
     cy.contains('Imports are paused').should('not.exist');
     cy.get('@refresh').should('not.have.been.called');
+  });
+
+  it('shows "N tools missing" from a state frame and drops it when the tool is found (Task 190)', () => {
+    cy.intercept('GET', '/api/state', { body: state() }).as('state');
+    mountDashboard();
+    streamsOpened(1).then(() => FakeEventSource.latest().open());
+    cy.wait('@state');
+    cy.contains('tools missing').should('not.exist');
+    const needing = (found: boolean): HealthView['tools'] => [
+      { name: 'ffmpeg', found, ...(found ? { path: '/usr/bin/ffmpeg' } : {}), neededBy: [{ kind: 'core', typeId: 'thumbnails', enabled: true }] },
+      { name: 'dnglab', found: false, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: true }] },
+    ];
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ health: { ...health, tools: needing(false) } }) }));
+    cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings#tools');
+    cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ health: { ...health, tools: needing(true) } }) }));
+    cy.contains('1 tool missing').should('be.visible');
   });
 
   it('follows the live stream: new device rows and the service status', () => {

@@ -396,7 +396,7 @@ describe('saveSettings', () => {
     expect(rowText()).toBeUndefined();
     expect(await saveSettings(getDb(), { general: { auto_import: false } })).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual({ ...defaultSettings(), general: { ...defaultSettings().general, auto_import: false } });
-    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
   });
 
   it('reports a reload the worker missed apart: the document is written, reloaded: false (R85)', async () => {
@@ -507,7 +507,7 @@ describe('/api/settings', () => {
     expect(put.status).toBe(200);
     expect(await put.json()).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(incoming);
-    expect(callsOf(s)).toEqual(['GET /plugins', 'GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
   });
 
   it('reads a row that is valid JSON but not a settings document as the defaults, field by field', async () => {
@@ -544,7 +544,41 @@ describe('/api/settings', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, reloaded: true, revision: 1 });
     expect(row()).toEqual(storedDoc());
-    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
+  });
+
+  it('answers the worker’s tool warnings with a save, after the reload; none when it has none (Task 190)', async () => {
+    const lines = ['DNG is on but needs dnglab, which is not installed.'];
+    const s = await startStub({ 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: lines } }) });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1, warnings: lines });
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
+    expect(s.calls.at(-1)?.body).toEqual(expect.objectContaining({ general: expect.objectContaining({ thumbnails: false }) }));
+  });
+
+  it('PUT answers the warnings next to ok; a worker that cannot say leaves the save as it was (Task 190)', async () => {
+    const lines = ['Panorama is on but needs cpfind, which is not installed.'];
+    await startStub({ 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: lines } }) });
+    writeRow(storedDoc());
+    const { settings: masked } = (await (await call('GET')).json()) as { settings: unknown };
+    expect(await (await call('PUT', { body: masked })).json()).toEqual({ ok: true, reloaded: true, revision: 1, warnings: lines });
+    await stub?.close();
+    await startStub({ 'POST /settings/tool-warnings': () => ({ status: 500, body: { error: 'boom' } }) });
+    const again = await call('PUT', { body: masked });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual({ ok: true, reloaded: true, revision: 2 });
+  });
+
+  it('asks for no warnings when the reload missed, and ignores an answer that is not a list of lines (Task 190)', async () => {
+    const s = await startStub({ 'POST /settings/reload': hangUp, 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: ['x'] } }) });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: false, revision: 1 });
+    expect(callsOf(s)).not.toContain('POST /settings/tool-warnings');
+    await s.close();
+    await startStub({ 'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: ['ok line', 4, null] } }) });
+    expect(await saveSettings(getDb(), { ...incoming, general: { ...incoming.general, thumbnails: true } })).toEqual({ ok: true, reloaded: true, revision: 2, warnings: ['ok line'] });
   });
 
   it('PUT answers 400 with the field path for poll_interval_s 99 and the worker sees no reload', async () => {
@@ -633,7 +667,7 @@ describe('the settings revision (Task 134b)', () => {
     expect(await saveSettings(getDb(), { ...edited(), revision: 3 })).toEqual({ ok: true, reloaded: true, revision: 4 });
     expect(row()).toEqual(edited()); // the revision is the column's, never part of the document
     expect(revisionOf()).toBe(4);
-    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload']);
+    expect(callsOf(s)).toEqual(['GET /plugins', 'POST /settings/validate', 'POST /settings/reload', 'POST /settings/tool-warnings']);
     expect(s.calls[1]?.body).toEqual(edited()); // nor does the worker see it
   });
 

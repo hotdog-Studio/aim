@@ -86,6 +86,46 @@ describe('<StatusStrip>', () => {
     cy.contains('Settings repaired').should('not.exist');
   });
 
+  describe('tools missing (Task 190)', () => {
+    const tool = (name: string, enabled: boolean, found = false): HealthView['tools'][number] => ({
+      name,
+      found,
+      ...(found ? { path: `/usr/bin/${name}` } : {}),
+      neededBy: [{ kind: 'transform', typeId: 'video', enabled }],
+    });
+    const mountWith = (tools: HealthView['tools']) =>
+      cy.mount(<StatusStrip health={health({ tools })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+
+    it('counts the tools an enabled feature needs and cannot find, and links to the Tools section', () => {
+      mountWith([tool('ffmpeg', true), tool('ffprobe', true), tool('dnglab', false), tool('cpfind', true, true)]);
+      cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings#tools');
+    });
+
+    it('says "1 tool missing" for one', () => {
+      mountWith([tool('ffmpeg', true)]);
+      cy.contains('[data-tone="warn"]', '1 tool missing').should('be.visible');
+    });
+
+    it('counts a .cmd shim as missing', () => {
+      mountWith([{ name: 'immich', found: false, path: 'C:\\npm\\immich.cmd', problem: 'cmd-shim', neededBy: [{ kind: 'exporter', typeId: 'immich-cli', enabled: true }] }]);
+      cy.contains('1 tool missing').should('be.visible');
+    });
+
+    it('shows nothing while every tool is found or only a switched-off feature needs it', () => {
+      mountWith([tool('ffmpeg', true, true), tool('dnglab', false)]);
+      cy.contains('Service').should('be.visible');
+      cy.contains('missing').should('not.exist');
+    });
+
+    it('reads a frame without tools (a worker older than the web) as none missing', () => {
+      const older: Partial<HealthView> = health();
+      delete older.tools;
+      cy.mount(<StatusStrip health={older as HealthView} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+      cy.contains('Service').should('be.visible');
+      cy.contains('missing').should('not.exist');
+    });
+  });
+
   it('shows an Immich badge and a free-space badge from the health the worker reports', () => {
     // As the worker fills it: immich and roots keyed by exporter id, and the notifiers, which the strip does not show.
     const reported: HealthView = {
@@ -95,6 +135,7 @@ describe('<StatusStrip>', () => {
       roots: { nas: { path: '/mnt/nas', free_bytes: 412e9, mounted: true } },
       notifiers: { phone: { ok: false, error: 'HTTP 502', at: checked_at } },
       settings_repairs: [],
+      tools: [],
     };
     cy.mount(<StatusStrip health={reported} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
     cy.get('[data-tone]')

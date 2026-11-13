@@ -1,0 +1,61 @@
+import type { ToolView } from '@aim/core/events';
+import type { PluginDescription } from '@aim/core/plugins';
+
+/** The id of the Settings "Tools" section: the strip's "N tools missing" links to `/settings#tools`. */
+export const TOOLS_ANCHOR = 'tools';
+
+type Need = ToolView['neededBy'][number];
+
+/** A tool found on disk that is a `.cmd` or `.bat` shim. */
+const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
+
+/** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts). Tools, not features. */
+export function missingCount(tools: readonly ToolView[]): number {
+  return tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.enabled)).length;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listed(names: readonly string[]): string {
+  return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+/**
+ * The lines on an instance of the feature `kind`/`typeId`: what it needs that is not installed, and what it needs that is a
+ * `.cmd` shim AIM cannot run. Shown whether the instance is on or off. Empty when nothing it needs is missing.
+ */
+export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
+  const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
+  const notes: string[] = [];
+  const absent = needed.filter((tool) => !shimmed(tool)).map((tool) => tool.name);
+  if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed`);
+  for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
+  return notes;
+}
+
+const CORE_NAMES: Readonly<Record<string, string>> = { thumbnails: 'Thumbnails' };
+const PLUGIN_KIND = { transform: 'transformer', exporter: 'exporter', source: 'source' } as const;
+
+/** What a feature is called: its plugin's display name, the type id for one no plugin describes, a name for a part of AIM itself. */
+export function featureName(plugins: readonly Pick<PluginDescription, 'kind' | 'typeId' | 'displayName'>[], need: Pick<Need, 'kind' | 'typeId'>): string {
+  const { kind, typeId } = need;
+  if (kind === 'core') return CORE_NAMES[typeId] ?? typeId;
+  return plugins.find((p) => p.kind === PLUGIN_KIND[kind] && p.typeId === typeId)?.displayName ?? typeId;
+}
+
+/** The features that need a tool: the enabled ones first, then the ones that are off (marked), as `nameOf` words them. */
+function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
+  const on = tool.neededBy.filter((need) => need.enabled).map((need) => nameOf(need));
+  const off = tool.neededBy.filter((need) => !need.enabled).map((need) => `${nameOf(need)} (off)`);
+  return [...on, ...off].join(', ');
+}
+
+/** A row of the Tools section: where a found tool is, or that it is not installed (or a shim) and which features need it. */
+export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
+  if (tool.found) return `Found at ${tool.path ?? ''}`;
+  const by = neededByText(tool, nameOf);
+  if (shimmed(tool)) {
+    const why = `${tool.name} was found at ${tool.path ?? ''}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
+    return by === '' ? why : `${why} Needed by ${by}`;
+  }
+  return by === '' ? 'Not installed' : `Not installed — needed by ${by}`;
+}

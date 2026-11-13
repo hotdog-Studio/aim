@@ -1,4 +1,5 @@
-import { copyFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { request } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,12 +19,14 @@ import { setCommandExists, setRcdProvider } from './exporters/rclone.ts';
 import type { RcClient } from './rclone/flags.ts';
 import { ChunkRangeError } from './errors.ts';
 import { DirSession } from './sources/dir-session.ts';
+import { createToolResolver, resolveTool, setToolResolver } from './tools.ts';
 
 const BASIC = { basic: { 'DCIM/100X/A.JPG': 'x' } };
 
 let worker: TestWorker | undefined;
 
 afterEach(async () => {
+  setToolResolver(null);
   vi.unstubAllEnvs();
   await worker?.stop();
   worker = undefined;
@@ -180,6 +183,8 @@ describe('health and state', () => {
       roots: {},
       notifiers: {},
       settings_repairs: [],
+      // Filled by the check start() runs (a list of every tool, found or not); which are found depends on the machine.
+      tools: expect.any(Array),
     });
   });
 
@@ -462,6 +467,46 @@ describe('settings routes', () => {
     const res = await worker.post('/settings/reload');
     expect(res.status).toBe(204);
     expect(worker.settings.get().general.auto_import).toBe(false);
+  });
+
+  it('POST /settings/reload drops the remembered tool answers, so a tool installed since is found (Task 190)', async () => {
+    worker = await startWorker();
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim-reload-tools-'));
+    try {
+      const resolver = createToolResolver({ platform: 'linux', env: { PATH: folder }, toolsDir: undefined });
+      setToolResolver(resolver);
+      expect(await resolveTool('dnglab')).toBeUndefined();
+      await writeFile(path.join(folder, 'dnglab'), '', { mode: 0o755 });
+      expect(await resolveTool('dnglab')).toBeUndefined(); // still remembered as missing
+      expect((await worker.post('/settings/reload')).status).toBe(204);
+      expect(await resolveTool('dnglab')).toMatchObject({ name: 'dnglab', runnable: true });
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  describe('POST /settings/tool-warnings (Task 190)', () => {
+    const nothingInstalled = (): void => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined }));
+    const warningsOf = async (doc: unknown): Promise<string[]> => ((await (await worker!.post('/settings/tool-warnings', doc)).json()) as { warnings: string[] }).warnings;
+
+    it('names each enabled instance whose tool is missing, and none for a disabled one', async () => {
+      worker = await startWorker();
+      nothingInstalled();
+      const warnings = await warningsOf({
+        sources: [],
+        transforms: [
+          { id: 'dng1', type: 'dng', name: 'DNG', config: {} },
+          { id: 'dng2', type: 'dng', name: 'DNG off', enabled: false, config: {} },
+        ],
+      });
+      expect(warnings).toEqual(['DNG is on but needs dnglab, which is not installed.']);
+    });
+
+    it('answers no warnings for a document the schema refuses', async () => {
+      worker = await startWorker();
+      nothingInstalled();
+      expect(await warningsOf({ general: { poll_interval_s: 99 } })).toEqual([]);
+    });
   });
 
   it('POST /settings/validate accepts a valid document', async () => {

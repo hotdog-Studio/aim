@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import type { ToolView } from '@aim/core/events';
 import type { PluginDescription, PluginLoadError } from '@aim/core/plugins';
 import type { SourceInstance } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
@@ -17,6 +18,8 @@ export interface SourceListProps {
   /** The last refusal's field errors, dotted paths into `sources` as given (`sources.0.config.dir`). */
   errors: readonly FieldError[];
   widgets?: Widgets;
+  /** The worker's tools report (Task 190). */
+  tools?: readonly ToolView[];
   onChange(next: SourceInstance[]): void;
 }
 
@@ -26,7 +29,7 @@ export interface SourceListProps {
  * drop-ins) below, and a warning while none is enabled. Controlled: every edit calls `onChange`
  * with the whole list; nothing is saved here.
  */
-export function SourceList({ sources, plugins, pluginErrors = [], errors, widgets, onChange }: Readonly<SourceListProps>): ReactElement {
+export function SourceList({ sources, plugins, pluginErrors = [], errors, widgets, tools, onChange }: Readonly<SourceListProps>): ReactElement {
   return (
     <div className="space-y-2">
       <PluginLoadErrors errors={pluginErrors} />
@@ -45,6 +48,7 @@ export function SourceList({ sources, plugins, pluginErrors = [], errors, widget
                 plugin={pluginFor(plugins, 'source', source.type)}
                 errors={errors}
                 widgets={widgets}
+                tools={tools}
                 onChange={(next) => onChange(sources.map((s, i) => (i === index ? next : s)))}
                 onRemove={() => onChange(sources.filter((_, i) => i !== index))}
               />

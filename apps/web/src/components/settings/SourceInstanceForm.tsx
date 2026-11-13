@@ -1,5 +1,7 @@
 import type { ReactElement } from 'react';
 import type { PluginDescription } from '@aim/core/plugins';
+import { needsNotes } from '../../lib/tools.ts';
+import type { ToolView } from '@aim/core/events';
 import type { SourceInstance } from '@aim/core/settings';
 import type { FieldError } from '@aim/core/util';
 import { InstanceHeader } from './InstanceHeader.tsx';
@@ -15,6 +17,8 @@ export interface SourceInstanceFormProps {
   plugin: PluginDescription | undefined;
   errors: readonly FieldError[];
   widgets?: Widgets;
+  /** The worker's tools report (Task 190): a type that needs a missing tool says so under the header. */
+  tools?: readonly ToolView[];
   onChange(next: SourceInstance): void;
   onRemove(): void;
 }
@@ -31,6 +35,7 @@ export function SourceInstanceForm({
   plugin,
   errors,
   widgets,
+  tools = [],
   onChange,
   onRemove,
 }: Readonly<SourceInstanceFormProps>): ReactElement {
@@ -43,6 +48,7 @@ export function SourceInstanceForm({
         noun="source"
         plugin={plugin}
         errors={errors}
+        notes={needsNotes(tools, 'source', instance.type)}
         onChange={(patch) => onChange({ ...instance, ...patch })}
         onRemove={onRemove}
       />

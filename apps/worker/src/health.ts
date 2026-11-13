@@ -13,6 +13,9 @@ import type { RootStat } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
 import { dedupeRoots, rootKey, sameRoot } from './root-compare.ts';
+import { toolsReport } from './tool-needs.ts';
+import type { ToolLookup } from './tool-needs.ts';
+import { resolveTool } from './tools.ts';
 
 export interface HealthMonitorDeps {
   registry: PluginRegistry;
@@ -42,6 +45,8 @@ export interface HealthMonitorDeps {
   daily?: () => void | Promise<void>;
   /** The repairs the settings store made reading the stored document (`SettingsStore.repairs`), shown as `settings_repairs` (SW-A-01). Default none. */
   repairs?: () => readonly string[];
+  /** Where a tool is: file-system lookups only, nothing is started. Default: `resolveTool` (the tools folder, then PATH). A test passes its own. */
+  resolveTool?: ToolLookup;
   /** Called after a check whose view differs from the one before it. */
   onChange?: (view: HealthView) => void;
 }
@@ -67,6 +72,7 @@ type RootHealth = HealthView['roots'][string];
 interface Checked {
   readonly immich: HealthView['immich'];
   readonly roots: HealthView['roots'];
+  readonly tools: HealthView['tools'];
 }
 
 const DEFAULT_INTERVAL_MS = 60_000;
@@ -147,7 +153,7 @@ export class HealthMonitor {
   private readonly unmountedAlerted = new Map<string, Map<string, number>>();
   /** When `daily` last ran, or the time of the first check after `start()` (epoch ms). */
   private dailyAt: number | undefined;
-  private last: Checked = { immich: {}, roots: {} };
+  private last: Checked = { immich: {}, roots: {}, tools: [] };
   private shown: string;
   private inFlight: Promise<void> | undefined;
   /** The one extra check queued behind `inFlight` (see `check()`). */
@@ -212,6 +218,7 @@ export class HealthMonitor {
       schema,
       immich: this.last.immich,
       roots: this.last.roots,
+      tools: this.last.tools,
       notifiers: notify.lastResults(),
       settings_repairs: shownRepairs(this.deps.repairs?.() ?? []),
     };
@@ -241,7 +248,7 @@ export class HealthMonitor {
         Promise.all(ofType(IMMICH).map(async (e) => [e.id, await this.checkImmich(e)] as const)),
         Promise.all(ofType(FOLDER).map(async (e) => [e.id, await this.checkRoot(e)] as const)),
       ]);
-      this.last = { immich: byId(immich), roots: byId(roots) };
+      this.last = { immich: byId(immich), roots: byId(roots), tools: await this.checkTools() };
       this.forgetAlerts();
     } catch {
       // Unreadable settings keep the last result.
@@ -256,6 +263,15 @@ export class HealthMonitor {
     }
     for (const id of this.unmountedAlerted.keys()) {
       if (!(id in this.last.roots)) this.unmountedAlerted.delete(id);
+    }
+  }
+
+  /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
+  private async checkTools(): Promise<HealthView['tools']> {
+    try {
+      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool);
+    } catch {
+      return this.last.tools;
     }
   }
 

@@ -1,5 +1,5 @@
 import { HttpError } from '@aim/core/events';
-import type { HealthView, StateSnapshot } from '@aim/core/events';
+import type { HealthView, StateSnapshot, ToolView } from '@aim/core/events';
 import { emptyState } from '../hooks/applyEvent.ts';
 import { isRecord } from '../lib/json.ts';
 import { WorkerDownError, workerJson } from './worker-client.ts';
@@ -24,12 +24,28 @@ type Delivery = HealthView['notifiers'][string];
 const isDelivery = (v: unknown): v is Delivery =>
   isRecord(v) && typeof v['ok'] === 'boolean' && typeof v['at'] === 'string' && (v['error'] === undefined || typeof v['error'] === 'string');
 
-/** The two things the Settings page reads from the worker's health. */
+const NEED_KINDS: readonly unknown[] = ['transform', 'exporter', 'source', 'core'];
+
+const isNeed = (v: unknown): boolean =>
+  isRecord(v) && NEED_KINDS.includes(v['kind']) && typeof v['typeId'] === 'string' && typeof v['enabled'] === 'boolean';
+
+const isTool = (v: unknown): v is ToolView =>
+  isRecord(v) &&
+  typeof v['name'] === 'string' &&
+  typeof v['found'] === 'boolean' &&
+  (v['path'] === undefined || typeof v['path'] === 'string') &&
+  (v['problem'] === undefined || v['problem'] === 'cmd-shim') &&
+  Array.isArray(v['neededBy']) &&
+  v['neededBy'].every((need) => isNeed(need));
+
+/** The three things the Settings page reads from the worker's health. */
 export interface SettingsHealth {
   /** The worker's last delivery per notifier (R117); undefined when the worker cannot say. */
   deliveries: HealthView['notifiers'] | undefined;
   /** What the worker repaired when it read the stored settings (SW-A-01); empty when nothing was or the worker cannot say. */
   repairs: string[];
+  /** The worker's tools report (Task 190); empty when it cannot say or is older than the report. */
+  tools: ToolView[];
 }
 
 /**
@@ -41,13 +57,15 @@ export interface SettingsHealth {
 export async function settingsHealth(): Promise<SettingsHealth> {
   const { state, serviceOk } = await dashboardState();
   const health: unknown = isRecord(state) ? state['health'] : undefined;
-  if (!serviceOk || !isRecord(health)) return { deliveries: undefined, repairs: [] };
+  if (!serviceOk || !isRecord(health)) return { deliveries: undefined, repairs: [], tools: [] };
   const notifiers: unknown = health['notifiers'];
   const repairs: unknown = health['settings_repairs'];
+  const tools: unknown = health['tools'];
   return {
     deliveries: isRecord(notifiers)
       ? Object.fromEntries(Object.entries(notifiers).filter((entry): entry is [string, Delivery] => isDelivery(entry[1])))
       : undefined,
     repairs: Array.isArray(repairs) ? repairs.filter((line): line is string => typeof line === 'string') : [],
+    tools: Array.isArray(tools) ? tools.filter(isTool) : [],
   };
 }
