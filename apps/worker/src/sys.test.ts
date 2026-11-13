@@ -1,10 +1,11 @@
+import type { ChildProcess } from 'node:child_process';
 import { constants, readFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
-import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, stream, runTaskkill, SysError, treePlatformOf } from './sys.ts';
+import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError, treePlatformOf } from './sys.ts';
 
 const node = process.execPath;
 
@@ -13,6 +14,7 @@ afterEach(() => {
   setStreamRunner(null);
   setProcessTable(null);
   setTreeEnd(null);
+  setTreePlatform(null);
 });
 
 describe('run', () => {
@@ -910,5 +912,176 @@ describe.skipIf(process.platform === 'win32')('a timed-out run ends what the too
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  }, 20_000);
+});
+
+describe('a tool that has already exited is never aimed at (Task 187 fix round 1)', () => {
+  /** A stand-in child: a pid, whether it has exited, and stdio whose destroy is counted. */
+  const standIn = (exit: { exitCode: number | null; signalCode: NodeJS.Signals | null }) => {
+    const destroyed: string[] = [];
+    const pipe = (name: string) => ({ destroy: () => destroyed.push(name) });
+    const kills: string[] = [];
+    const child = { pid: 4_100_003, ...exit, stdin: pipe('stdin'), stdout: pipe('stdout'), stderr: pipe('stderr'), kill: (signal: string) => kills.push(signal) };
+    return { child: child as unknown as ChildProcess, destroyed, kills };
+  };
+
+  it.each([
+    ['exit code', { exitCode: 0, signalCode: null }],
+    ['signal', { exitCode: null, signalCode: 'SIGKILL' as const }],
+  ])('on win32 it neither runs the killer nor signals a child that has exited (by %s); it closes stdio and says so', (_how, exit) => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    const { child, destroyed, kills } = standIn(exit);
+    expect(treeKiller(child).start()).toBe(true);
+    expect(ended).not.toHaveBeenCalled();
+    expect(kills).toEqual([]);
+    expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
+  });
+
+  it('on win32 a child still running is handed to the killer with the fallback and a cancel, and its stdio is left alone', () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    const { child, destroyed } = standIn({ exitCode: null, signalCode: null });
+    const killer = treeKiller(child);
+    expect(killer.start()).toBe(false);
+    expect(killer.start()).toBe(false);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(ended).toHaveBeenCalledWith(4_100_003, expect.objectContaining({ platform: 'win32', grace: true }));
+    expect(destroyed).toEqual([]);
+  });
+
+  it.each(['linux', 'darwin'] as const)('on %s a child that has exited is still handed to the killer (the group of a live descendant cannot be recycled)', (platform) => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform(platform);
+    const { child, destroyed } = standIn({ exitCode: 0, signalCode: null });
+    expect(treeKiller(child).start()).toBe(false);
+    expect(ended).toHaveBeenCalledTimes(1);
+    expect(destroyed).toEqual([]);
+  });
+
+  /** A tool that starts a grandchild holding its stdout/stderr pipes, records the grandchild's pid in `pidFile` and exits at once. */
+  const orphanMaker = (pidFile: string): string =>
+    `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "inherit" }); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); c.unref()`;
+
+  const withOrphan = async (act: (pidFile: string) => Promise<void>) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-orphan-'));
+    const pidFile = path.join(dir, 'pid');
+    try {
+      await act(pidFile);
+    } finally {
+      try {
+        process.kill(Number(readFileSync(pidFile, 'utf8')));
+      } catch {
+        // never started, or already gone
+      }
+      setTreePlatform(null);
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  // A Node grandchild holds its parent's pipes open only off Windows (libuv does not hand them down there), so these real cases run there.
+  it.skipIf(process.platform === 'win32')('on win32 a run whose tool exited (a grandchild holds the pipe) times out without taskkill, and is released', async () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    await withOrphan(async (pidFile) => {
+      const err = (await run(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e)) as SysError;
+      expect(err).toBeInstanceOf(SysError);
+      expect(err.kind).toBe('timeout');
+      expect(err.code).toBeNull();
+      expect(err.message).toContain('timed out after 500ms');
+      expect(ended).not.toHaveBeenCalled();
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('on win32 an aborted run whose tool exited is released as aborted, again without taskkill', async () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    await withOrphan(async (pidFile) => {
+      const controller = new AbortController();
+      const running = run(node, ['-e', orphanMaker(pidFile)], { signal: controller.signal });
+      await vi.waitFor(() => expect(Number(readFileSync(pidFile, 'utf8'))).toBeGreaterThan(1), { timeout: 10_000 });
+      // The tool has exited by now or is about to; the abort must not reach its pid either way.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      controller.abort();
+      const err = (await running.catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('aborted');
+      expect(ended).not.toHaveBeenCalled();
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('on win32 a stream whose tool exited times out released, without taskkill', async () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    await withOrphan(async (pidFile) => {
+      const err = (await stream(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
+      expect(ended).not.toHaveBeenCalled();
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('on POSIX a tool that exited is still handed to the killer: its group cannot be recycled while the grandchild lives', async () => {
+    setTreePlatform('linux');
+    await withOrphan(async (pidFile) => {
+      const ended = vi.fn(async () => {
+        // Stand in for the group kill: the grandchild goes, the pipes close.
+        process.kill(Number(readFileSync(pidFile, 'utf8')));
+      });
+      setTreeEnd(ended);
+      await run(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e);
+      expect(ended).toHaveBeenCalledTimes(1);
+    });
+  }, 20_000);
+});
+
+describe('a timed-out run with allowNonZero keeps the exit code of a tool that answered the kill itself (Task 187 fix round 1)', () => {
+  /** A tool that waits for `stopFile` and then exits with `code`; the stand-in tree killer creates the file. */
+  const waitsForStop = (stopFile: string, code: number): string[] => [
+    '-e',
+    `const fs = require("node:fs"); setInterval(() => { if (fs.existsSync(${JSON.stringify(stopFile)})) process.exit(${code}); }, 20)`,
+  ];
+  const withStopFile = async (platform: 'linux' | 'win32', act: (stopFile: string) => Promise<void>) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-stop-'));
+    try {
+      setTreePlatform(platform);
+      setTreeEnd(async () => {
+        await writeFile(path.join(dir, 'stop'), 'x');
+      });
+      await act(path.join(dir, 'stop'));
+    } finally {
+      setTreePlatform(null);
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('on POSIX (as at ef73f97: execFile reported the tool\'s own code unless a signal ended it) it resolves with allowNonZero and rejects kind exit without', async () => {
+    await withStopFile('linux', async (stopFile) => {
+      const resolved = await run(node, waitsForStop(stopFile, 7), { timeoutMs: 300, allowNonZero: true });
+      expect(resolved.code).toBe(7);
+    });
+    await withStopFile('linux', async (stopFile) => {
+      const err = (await run(node, waitsForStop(stopFile, 7), { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('exit');
+      expect(err.code).toBe(7);
+    });
+  }, 20_000);
+
+  it('on POSIX a tool that exits 0 on the kill resolves, as it did', async () => {
+    await withStopFile('linux', async (stopFile) => {
+      expect((await run(node, waitsForStop(stopFile, 0), { timeoutMs: 300 })).code).toBe(0);
+    });
+  }, 20_000);
+
+  it('on win32 taskkill\'s exit code means nothing, so the same tool is a timeout with a null code', async () => {
+    await withStopFile('win32', async (stopFile) => {
+      const err = (await run(node, waitsForStop(stopFile, 1), { timeoutMs: 300, allowNonZero: true }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
+      expect(err.code).toBeNull();
+    });
   }, 20_000);
 });

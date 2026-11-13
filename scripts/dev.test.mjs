@@ -11,8 +11,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
-import { devCommands, devDefaults, makeDefaultDirs } from './dev.mjs';
+import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
+import { once } from 'node:events';
+import { devCommands, devDefaults, launch, makeDefaultDirs } from './dev.mjs';
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -234,5 +235,43 @@ describe('dev.mjs', () => {
     assert.equal(result.code, 0, result.stderr);
     assert.equal(await readFile(join(dir, 'worker'), 'utf8'), 'SIGTERM');
     assert.equal(await readFile(join(dir, 'web'), 'utf8'), 'SIGTERM');
+  });
+});
+
+describe('launch: a stop on win32 is over only when the tree killer is (Task 187 fix round 1)', () => {
+  const hold = (extra) => ({ argv: [process.execPath, '-e', `setInterval(() => {}, 1000)${extra ?? ''}`], cwd: dir });
+
+  it('reports the child\'s exit (as 0, a stop is not a failure) only after the tree killer has finished', async () => {
+    const release = Promise.withResolvers();
+    const seen = [];
+    let gone;
+    const handle = launch(hold(), process.env, 'win32', (child, signal, platform) => {
+      seen.push([signal, platform]);
+      gone = once(child, 'exit');
+      child.kill();
+      return release.promise;
+    });
+    const exits = [];
+    handle.on('exit', (code) => exits.push(code));
+    handle.kill('SIGTERM');
+    // The child is gone, and its exit event has been delivered to the supervisor's side, before the killer is released.
+    await gone;
+    await nextTurn();
+    assert.deepEqual(exits, []);
+    release.resolve();
+    await waitUntil(() => exits.length > 0);
+    assert.deepEqual(exits, [0]);
+    assert.deepEqual(seen, [['SIGTERM', 'win32']]);
+  });
+
+  it('elsewhere a stop reports the exit code the child chose, without waiting for anything', async () => {
+    const handle = launch(hold(), process.env, 'linux', (child, signal) => {
+      child.kill(signal);
+    });
+    const exits = [];
+    handle.on('exit', (code, signal) => exits.push([code, signal]));
+    handle.kill('SIGTERM');
+    await waitUntil(() => exits.length > 0);
+    assert.deepEqual(exits, [[null, 'SIGTERM']]);
   });
 });

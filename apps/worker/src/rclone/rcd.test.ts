@@ -29,6 +29,9 @@ class FakeChild extends EventEmitter {
   diesOn = ['SIGTERM', 'SIGKILL'];
   /** Set once it has been told to exit, whether or not its pipes have drained yet. */
   dead = false;
+  /** What Node sets once the process has exited, before `close` (which waits for the pipes). */
+  exitCode: number | null = null;
+  signalCode: string | null = null;
 
   /** `spawned` false: a child whose spawn failed, so it has no pid. */
   constructor(spawned = true) {
@@ -673,6 +676,43 @@ describe('Rcd.stop', () => {
     await vi.advanceTimersByTimeAsync(200);
     await done;
     expect(h.ends).toHaveLength(1);
+  });
+
+  it('does not aim the tree killer at a daemon that has exited by then (its pid may belong to another process): quit refused, or the wait over', async () => {
+    const refusing = harness({ route: (p, child) => (p === 'core/quit' ? refused() : ignoresQuit(p, child, undefined)) });
+    await refusing.rcd.ensure();
+    refusing.children[0].exitCode = 1;
+    vi.useFakeTimers();
+    const refusedStop = refusing.rcd.stop();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await refusedStop;
+    expect(refusing.ends).toEqual([]);
+    vi.useRealTimers();
+
+    const waiting = harness({ route: ignoresQuit });
+    await waiting.rcd.ensure();
+    vi.useFakeTimers();
+    const done = waiting.rcd.stop();
+    // It exits (its pipes stay open) while the 3 s are running.
+    waiting.children[0].signalCode = 'SIGKILL';
+    // The 3 s for the quit, then (nothing to end) the 3 s for the close.
+    await vi.advanceTimersByTimeAsync(6_200);
+    await done;
+    expect(waiting.ends).toEqual([]);
+    expect(waiting.children[0].signals).toEqual([]);
+  });
+
+  it('hands the tree killer a cancel that fires when the daemon closes, so a gone pid is not signalled after the grace', async () => {
+    const h = harness({ route: ignoresQuit });
+    await h.rcd.ensure();
+    vi.useFakeTimers();
+    const done = h.rcd.stop();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await done;
+    const cancel = h.ends[0]?.opts.cancel;
+    expect(cancel).toBeInstanceOf(AbortSignal);
+    // The stand-in died of the fake kill, so its close has fired and the cancel with it.
+    expect(cancel?.aborted).toBe(true);
   });
 
   it('never posts core/quit to a child that has not proved itself: another rcd may hold the port (R101)', async () => {

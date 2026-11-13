@@ -72,11 +72,13 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
   return new Promise((resolve, reject) => {
     let cancelled = false;
     let timedOut = false;
+    // The tool had exited already (a grandchild held its pipes open) and was not aimed at; the pipes were closed instead.
+    let released = false;
     let timer: NodeJS.Timeout | undefined;
     let killer: TreeKiller | undefined;
     const onAbort = (): void => {
       cancelled = true;
-      killer?.start();
+      released ||= killer?.start() ?? false;
     };
     // execFile's own `timeout` ends only the direct child, once, with SIGTERM, and a taskkill-style end leaves an exit code, not a
     // signal: the timeout is armed here instead and ends the whole tree (design 5.4).
@@ -95,7 +97,7 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
         signal?.removeEventListener('abort', onAbort);
         clearTimeout(timer);
         killer?.stop();
-        if (!error) {
+        if (!error && !released) {
           resolve({ stdout, stderr, code: 0 });
           return;
         }
@@ -103,16 +105,17 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
           reject(aborted(stderr));
           return;
         }
-        // A tool that was ended for running out of time has no exit code of its own, whatever taskkill left it with.
-        const exitCode = typeof error.code === 'number' && !timedOut ? error.code : null;
+        // Ended by taskkill, a tool has no exit code of its own (it leaves 1, whatever the tool meant); ended by a signal it has none
+        // either, and one that answered the signal itself keeps the code it chose, as execFile's own timeout reported it (ef73f97).
+        const exitCode = typeof error?.code === 'number' && !(timedOut && hostTreePlatform() === 'win32') ? error.code : null;
         if (exitCode !== null && opts.allowNonZero) {
           resolve({ stdout, stderr, code: exitCode });
           return;
         }
-        const text = stderr || (exitCode === null ? error.message : '');
+        const text = stderr || (exitCode === null ? (error?.message ?? '') : '');
         let reason: string | undefined;
         let kind: SysErrorKind = 'exit';
-        if (timedOut) {
+        if (timedOut && exitCode === null) {
           reason = `${cmd} ${args.join(' ')} timed out after ${opts.timeoutMs}ms`;
           kind = 'timeout';
         } else if (exitCode === null) {
@@ -127,7 +130,7 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
     if (limit !== undefined) {
       timer = setTimeout(() => {
         timedOut = true;
-        killer?.start();
+        released ||= killer?.start() ?? false;
       }, limit);
     }
   });
@@ -353,7 +356,9 @@ async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> 
  * reaches it; the window is those two seconds, and the kernel only reuses a pid after the counter wraps, which one cancel does not do.
  */
 async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
-  const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => void process.kill(target, signal));
+  const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => {
+      process.kill(target, signal);
+    });
   /** Whether the signal was delivered: false for a process or group that is already gone. */
   const quietly = (target: number, signal: NodeJS.Signals): boolean => {
     try {
@@ -401,31 +406,63 @@ export function setTreeEnd(fn: typeof endTree | null): void {
   treeEnd = fn ?? endTree;
 }
 
-/** Ends `child` and what it started on demand: `start()` ends it now (once); `stop()` cancels a SIGKILL still pending. */
-interface TreeKiller {
-  start(): void;
+let platformOverride: TreePlatform | null = null;
+
+/** Test seam: the platform `run` and `stream` end their tool for, so both branches run on both machines; null restores the host's. */
+export function setTreePlatform(platform: TreePlatform | null): void {
+  platformOverride = platform;
+}
+
+/** The platform `run` and `stream` end their tool for: the host's, unless a test said otherwise. */
+function hostTreePlatform(): TreePlatform {
+  return platformOverride ?? treePlatformOf(process.platform);
+}
+
+/** Whether the process has ended (its `close` may still wait for stdio that a grandchild holds). */
+const hasExited = (child: ChildProcess): boolean => typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
+
+/**
+ * Ends `child` and what it started on demand: `start()` ends it now (once) and says whether it found the tool already gone;
+ * `stop()` cancels a SIGKILL still pending.
+ */
+export interface TreeKiller {
+  start(): boolean;
   stop(): void;
 }
 
 /** `stream` and an abortable or time-limited `run` both end their child this way (R576, R582); see `endTree`. */
-function treeKiller(child: ChildProcess): TreeKiller {
+/** Exported for the tests, which hand it stand-in children. */
+export function treeKiller(child: ChildProcess): TreeKiller {
   const cancel = new AbortController();
   let started = false;
   return {
     start: () => {
-      if (started) return;
+      if (started) return false;
       started = true;
       const pid = child.pid;
       if (pid === undefined) {
         child.kill('SIGTERM');
-        return;
+        return false;
       }
+      const platform = hostTreePlatform();
+      if (platform === 'win32' && hasExited(child)) {
+        // The tool is gone and Windows may have handed its pid to another process: taskkill /T would end that one's tree. The
+        // grandchild that still holds the pipes is not reached (the job object of Task 188 ends it with AIM); closing our end of the
+        // pipes lets the caller's close fire so it settles as aborted or timed out instead of waiting for it.
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        return true;
+      }
+      // On POSIX the group id of a tool whose descendants live cannot be recycled, and `ChildProcess.kill` (the fallback) is a no-op on
+      // an exited tool, so a tool that has exited is still handed to the killer: that is what ends a grandchild holding the pipes.
       treeEnd(pid, {
-        platform: treePlatformOf(process.platform),
+        platform,
         grace: true,
         cancel: cancel.signal,
         fallback: (signal) => child.kill(signal),
       }).catch(() => undefined);
+      return false;
     },
     stop: () => cancel.abort(),
   };

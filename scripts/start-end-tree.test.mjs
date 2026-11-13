@@ -101,10 +101,14 @@ describe('endChild', () => {
     return { pid, signals, kill: (signal) => signals.push(signal) };
   };
 
-  it('on win32 ends the child with the tree killer (no grace) instead of signalling it', () => {
+  it('on win32 ends the child with the tree killer (no grace) instead of signalling it, and hands back its promise', async () => {
     const c = child(99);
     const ended = [];
-    endChild(c, 'SIGTERM', 'win32', (pid, opts) => ended.push([pid, opts]));
+    const promise = endChild(c, 'SIGTERM', 'win32', async (pid, opts) => {
+      ended.push([pid, opts]);
+    });
+    assert.ok(promise instanceof Promise);
+    await promise;
     assert.deepEqual(ended, [[99, { platform: 'win32', grace: false }]]);
     assert.deepEqual(c.signals, []);
   });

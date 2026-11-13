@@ -211,6 +211,11 @@ class RcdChild {
     });
   }
 
+  /** Whether the process has exited (its `close` may still wait for stdio something else holds); a pid read after that may be another process's. */
+  get exited(): boolean {
+    return typeof this.child.exitCode === 'number' || typeof this.child.signalCode === 'string';
+  }
+
   get stderrTail(): string {
     return this.tail.trim();
   }
@@ -391,8 +396,13 @@ export class Rcd {
   private async terminate(proc: RcdChild): Promise<void> {
     if (proc.ended) return;
     if (proc.ready && (await this.quit()) && (await settlesWithin(proc.closed, STOP_GRACE_MS))) return;
+    // The daemon may have exited while it was asked to (or while the asking failed): its pid is then no one's to signal.
     const pid = proc.child.pid;
-    if (pid !== undefined) await this.endTreeFn(pid, { platform: this.platform, grace: true });
+    if (pid !== undefined && !proc.ended && !proc.exited) {
+      const closed = new AbortController();
+      proc.closed.then(() => closed.abort(), () => undefined);
+      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal });
+    }
     await settlesWithin(proc.closed, STOP_GRACE_MS);
   }
 

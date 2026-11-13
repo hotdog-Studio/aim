@@ -73,16 +73,21 @@ function commandsFrom(env, root) {
  * tree (`node --watch` runs the worker as a child, and a plain kill would leave it holding port 8001) through the scripts' one
  * tree killer (`endChild` in start.mjs); elsewhere it sends the signal, which `node --watch` and `next dev` pass on and exit for.
  */
-function launch({ argv: [command, ...args], cwd }, env, platform) {
+export function launch({ argv: [command, ...args], cwd }, env, platform, end = endChild) {
   const child = spawn(command, args, { cwd, env, stdio: 'inherit' });
   const handle = new EventEmitter();
   child.on('error', (err) => handle.emit('error', err));
   // taskkill /F ends a process with code 1, which is not a failure of the run: a child that was asked to stop reports 0.
   let stopping = false;
-  child.on('exit', (code, signal) => handle.emit('exit', stopping ? 0 : code, signal));
+  // The kill is a process of its own now (taskkill, which `spawnSync` used to wait for): the child's `exit` reaches the supervisor, and
+  // so the run's own exit, only once the tree killer has finished, so nothing of the tree is still being ended when the run is over.
+  let ending = Promise.resolve();
+  child.on('exit', (code, signal) => {
+    ending.then(() => handle.emit('exit', stopping ? 0 : code, signal));
+  });
   handle.kill = (signal) => {
     if (platform === 'win32') stopping = true;
-    endChild(child, signal, platform);
+    ending = Promise.all([ending, end(child, signal, platform)]).then(() => undefined);
   };
   return handle;
 }

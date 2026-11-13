@@ -96,15 +96,15 @@ export async function endTree(pid, { platform, grace, signal, run = runTaskkill,
 /**
  * Ends a supervised child the way its platform ends a process: on win32 its whole tree at once (`node --watch` and the Next server
  * run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
- * (the worker's own handler then runs its 30 s grace). A child without a pid never started: the signal is a no-op on it.
+ * (the worker's own handler then runs its 30 s grace). A child without a pid never started: the signal is a no-op on it. Returns the
+ * promise of the tree killer on win32 (a caller that must not outlive the `taskkill` awaits it), else undefined.
  */
 export function endChild(child, signal, platform, end = endTree) {
   if (platform === 'win32' && child.pid !== undefined) {
-    // Not awaited: the supervisor learns of the end from the child's `exit`, and `end` never rejects.
-    end(child.pid, { platform, grace: false });
-    return;
+    return end(child.pid, { platform, grace: false });
   }
   child.kill(signal);
+  return undefined;
 }
 
 /**
