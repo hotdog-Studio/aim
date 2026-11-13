@@ -8,6 +8,7 @@ import { describe, it } from 'node:test';
 import {
   baseId,
   current,
+  fetchedToolsSection,
   generate,
   homepageOf,
   imageInstalls,
@@ -277,5 +278,48 @@ describe('the licence of the project itself', () => {
     const files = ['LICENSE', 'README.md', 'CONTRIBUTING.md', 'CODE_OF_CONDUCT.md', 'SECURITY.md', 'CHANGELOG.md', 'THIRD-PARTY-NOTICES.md', 'docs/architecture.md', '.github/pull_request_template.md', ...templates];
     // The GitHub organisation's name inside an address is allowed (it spells `hotdog-Studio`, with a hyphen); a holder, author or contact is not.
     for (const file of files) assert.doesNotMatch(read(file), /hotdog[ .]?studio/i, file);
+  });
+});
+
+describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say what they are, who built them and where their source is', () => {
+  const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
+  const tools = Object.entries(manifest.platforms['win32-x64'].tools);
+  const notices = current(root);
+  const section = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## Not in the list'));
+
+  it('has a section with one row per fetched program: name, version, licence, who built the binary, where the source is, whether a build folder carries it', () => {
+    assert.ok(section.length > 200, 'THIRD-PARTY-NOTICES.md has no section for the fetched programs');
+    for (const [name, tool] of tools) {
+      const row = section.split('\n').find((l) => l.startsWith(`| ${name} (`));
+      assert.ok(row, `no row for ${name}`);
+      const cells = row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
+      assert.equal(cells[1], tool.version, name);
+      assert.equal(cells[2], tool.licence, name);
+      assert.ok(cells[3].includes(tool.builtBy.name), `${name}: built by ${cells[3]}`);
+      assert.equal(cells[4], tool.sourceUrl, name);
+      assert.equal(cells[5], tool.ships ? 'yes' : 'no (tests only)', name);
+    }
+  });
+
+  it('says the builds of ffmpeg and Hugin are GPL, that ffmpeg is a third party\u2019s build, and that AIM runs each as a separate program', () => {
+    assert.match(section, /ffmpeg[^|]*\|[^|]*\|\s*GPL-3\.0\s*\|[^|]*gyan\.dev \(a third party\)/);
+    assert.match(section, /Hugin[^\n]*GPL|GPL[^\n]*Hugin/);
+    assert.match(section, /separate program/);
+    assert.match(section, /vendor\/tools/);
+    assert.match(section, /build:app/);
+  });
+
+  it('draws no legal conclusion (it names no compliance, permission or obligation as settled) and leaves the release obligations to the packaging release', () => {
+    assert.doesNotMatch(section, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
+    assert.match(section, /packaging release/);
+  });
+
+  it('is generated from the manifest, with no machine-specific path', () => {
+    assert.equal(fetchedToolsSection(manifest, 'win32-x64').join('\n').trim(), section.trim());
+    assert.doesNotMatch(section, /[A-Za-z]:\\|\/Users\/|\/home\//);
+  });
+
+  it('is left out of render() when there are no tools (the section is generate()\u2019s, from the manifest)', () => {
+    assert.doesNotMatch(render([]), /Programs that/);
   });
 });

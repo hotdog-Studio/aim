@@ -178,9 +178,29 @@ dependency of the lint step; it is not in the production tree and not in the ima
 | yocto-queue | 1.2.2 | MIT | sindresorhus/yocto-queue |
 | zod | 4.6.7 | MIT | https://zod.dev |
 
+## Programs that `corepack pnpm tools:fetch` downloads (Windows x64)
+
+These are not part of the production image and not of the lockfile. `corepack pnpm tools:fetch` downloads them from the sources in `scripts/tools-manifest.json`,
+checks each against the SHA-256 recorded there and puts it in `vendor/tools/` (git ignores that folder); `corepack pnpm build:app` copies the ones marked "yes"
+into a build folder. AIM runs each as a separate program (it starts it with arguments and reads what it prints; it is not linked into AIM or part of its code). Each keeps
+its own licence; the version and the licence are what the publisher states, read on the date in the manifest, which also holds the pages they were read from.
+
+| Program | Version | Licence | Binary built by | Source code | In a build folder |
+| --- | --- | --- | --- | --- | --- |
+| ffmpeg (ffmpeg, ffprobe) | 9.0.2 | GPL-3.0 | gyan.dev (a third party) | https://github.com/FFmpeg/FFmpeg/commit/946fcce07b | yes |
+| rclone (rclone) | 1.75.2 | MIT | the rclone project | https://github.com/rclone/rclone/tree/v1.75.2 | yes |
+| restic (restic) | 0.19.1 | BSD-2-Clause | the restic project | https://github.com/restic/restic/tree/v0.19.1 | yes |
+| dnglab (dnglab) | 0.8.0 | LGPL-2.1 | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 | yes |
+| hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download | yes |
+| ascmhl (ascmhl, ascmhl-debug) | 1.2 | MIT | the ASC MHL project (PyPI) | https://github.com/ascmitc/mhl | no (tests only) |
+
+The ffmpeg build is gyan.dev's, not the FFmpeg project's (which publishes source only); it and Hugin's are GPL builds. Hugin's only Windows file is an installer (MSI), unpacked with
+Windows' own administrative install (`msiexec /a`), which copies the files and registers nothing. What releasing a build folder that carries these programs obliges
+is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
+
 ## Not in the list
 
-- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences.
+- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.
 - The programs the image installs: ffmpeg, libheif, Hugin, enfuse, enblend, gphoto2, exfatprogs, tini and Perl from Debian, and rclone, restic and dnglab at the
   versions its `Dockerfile` pins. Each keeps its own licence.
 - The packages that the global install of `@immich/cli` in the `Dockerfile` fetches when the image is built: the same release as the bundled copy, whose dependencies are in the list above.

@@ -215,8 +215,39 @@ const row = (r) => `| ${cell(r.name)} | ${cell(r.version)} | ${cell(r.license)} 
 
 const TABLE_HEAD = ['| Package | Version | Licence | Home page |', '| --- | --- | --- | --- |'];
 
-/** The text of THIRD-PARTY-NOTICES.md for `rows`. Ends with one newline. */
-export function render(rows) {
+/** The platform key whose fetched programs the notices list: the one the Windows build is made for (D75). */
+export const FETCHED_KEY = 'win32-x64';
+export const TOOLS_MANIFEST = 'scripts/tools-manifest.json';
+
+/**
+ * The notices section for the programs `corepack pnpm tools:fetch` downloads for `key`, as lines, from the manifest: name, version, licence, who
+ * built the binary (a third party is said so), where the source is, and whether a build folder carries it. Facts only, no legal conclusion.
+ */
+export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
+  const tools = Object.entries(manifest.platforms?.[key]?.tools ?? {});
+  const built = ({ builtBy }) => (builtBy.thirdParty ? `${builtBy.name} (a third party)` : builtBy.name);
+  const rows = tools.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | ${built(tool)} | ${tool.sourceUrl} | ${tool.ships ? 'yes' : 'no (tests only)'} |`);
+  return [
+    '## Programs that `corepack pnpm tools:fetch` downloads (Windows x64)',
+    '',
+    'These are not part of the production image and not of the lockfile. `corepack pnpm tools:fetch` downloads them from the sources in `scripts/tools-manifest.json`,',
+    'checks each against the SHA-256 recorded there and puts it in `vendor/tools/` (git ignores that folder); `corepack pnpm build:app` copies the ones marked "yes"',
+    'into a build folder. AIM runs each as a separate program (it starts it with arguments and reads what it prints; it is not linked into AIM or part of its code). Each keeps',
+    'its own licence; the version and the licence are what the publisher states, read on the date in the manifest, which also holds the pages they were read from.',
+    '',
+    '| Program | Version | Licence | Binary built by | Source code | In a build folder |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    '',
+    'The ffmpeg build is gyan.dev\'s, not the FFmpeg project\'s (which publishes source only); it and Hugin\'s are GPL builds. Hugin\'s only Windows file is an installer (MSI), unpacked with',
+    'Windows\' own administrative install (`msiexec /a`), which copies the files and registers nothing. What releasing a build folder that carries these programs obliges',
+    'is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.',
+    '',
+  ];
+}
+
+/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`) before "Not in the list" when given. Ends with one newline. */
+export function render(rows, fetched = []) {
   const copyleft = rows.filter((r) => COPYLEFT.test(r.license));
   const lines = [
     '# Third-party notices',
@@ -244,9 +275,10 @@ export function render(rows) {
     ...TABLE_HEAD,
     ...rows.map((entry) => row(entry)),
     '',
+    ...fetched,
     '## Not in the list',
     '',
-    '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences.',
+    '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.',
     '- The programs the image installs: ffmpeg, libheif, Hugin, enfuse, enblend, gphoto2, exfatprogs, tini and Perl from Debian, and rclone, restic and dnglab at the',
     '  versions its `Dockerfile` pins. Each keeps its own licence.',
     '- The packages that the global install of `@immich/cli` in the `Dockerfile` fetches when the image is built: the same release as the bundled copy, whose dependencies are in the list above.',
@@ -272,7 +304,7 @@ export const shippedFrom = (root) =>
   [...new Set([...shippedIds(parseLockfile(readFileSync(path.join(root, LOCKFILE), 'utf8'))), ...imageInstalls(readFileSync(path.join(root, DOCKERFILE), 'utf8'))])].toSorted(byText);
 
 /** The notices for the checkout at `root`, as its lockfile and licence map stand. */
-export const generate = (root) => render(rowsOf(shippedFrom(root), readMap(root)));
+export const generate = (root) => render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(JSON.parse(readFileSync(path.join(root, TOOLS_MANIFEST), 'utf8'))));
 
 /** The notices file on disk at `root`, with line endings as git stores them. */
 export const current = (root) => readFileSync(path.join(root, NOTICES), 'utf8').replaceAll('\r\n', '\n');
