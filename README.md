@@ -584,7 +584,7 @@ or Dark, remembered per browser.
 
 ## How AIM is built
 
-Most of AIM's code, tests and documentation are written by Anthropic's Claude models, working as coding agents (Claude Code) under the maintainer's direction. The maintainer sets the goals, makes the product decisions and checks the behaviour on real hardware; the agents write the code and the tests and review each other's work. The history shows it: a commit written by Claude carries a `Co-Authored-By: Claude … <noreply@anthropic.com>` trailer that names the model, and most commits have one.
+Most of AIM's code, tests and documentation are written by Anthropic's Claude models, working as coding agents (Claude Code) under the maintainer's direction. The maintainer sets the goals, makes the product decisions and checks the behaviour on real hardware; the agents write the code and the tests and review each other's work. The history shows it: a commit written by Claude carries a `Co-Authored-By: Claude … <noreply@anthropic.com>` trailer that names the model, and most commits have one. The maintainer also built AIM to test how good AI-written code is when the interfaces it has to meet are standardised and can be known definitively.
 
 That is not a promise that a person has read every line. What stands behind the code is what the repository holds: the automated suites and gates in [docs/testing.md](docs/testing.md), the [rulings register](docs/superpowers/plans/rulings-register.md) that records the decisions made along the way, and the read-only handling of cards in [What AIM never does](#what-aim-never-does). Where the docs say a camera or a tool has not been tested, take them at their word.
 
