@@ -2,7 +2,7 @@
 // notices need, the versions agree with the Dockerfile's pins where it has one, no URL is plain http, every host is on a short allow-list.
 // Each rule has a mutation in the "refuses" test, so a rule that stopped biting would fail here. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
@@ -136,7 +136,16 @@ describe('the tools manifest', () => {
   });
 
   describe('where the tools land: a folder git and Docker both ignore, started by one command', () => {
-    it('is vendor/tools/<platform>-<arch> in the checkout, which git ignores: nothing under it can be committed', () => {
+    it('has the rule in the files themselves: .gitignore ignores /vendor/ (nothing negates it) and .dockerignore has vendor, read as text (no git needed: the Linux lane tests a tree without .git)', () => {
+      const rules = (file) => readFileSync(path.join(ROOT, file), 'utf8').split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#'));
+      const ignore = rules('.gitignore');
+      assert.ok(ignore.includes('/vendor/'), '.gitignore has no /vendor/ line');
+      assert.deepEqual(ignore.filter((l) => l.startsWith('!') && /vendor/.test(l)), [], 'a rule un-ignores something under vendor');
+      assert.ok(rules('.dockerignore').includes('vendor'), '.dockerignore has no vendor line');
+    });
+
+    // The convention of the other tests that need git (scripts/list-files.test.mjs): the git half runs where there is a repository, and is skipped where there is none.
+    it('is vendor/tools/<platform>-<arch> in the checkout, which git ignores: nothing under it can be committed', { skip: !existsSync(path.join(ROOT, '.git')) }, () => {
       for (const file of ['vendor/tools/win32-x64/ffmpeg/bin/ffmpeg.exe', 'vendor/tools/win32-x64/hugin/bin/enfuse.exe', 'vendor/tools/win32-x64/ascmhl-env/Scripts/python.exe', 'vendor/tools/win32-x64/.aim-tool.json']) {
         assert.equal(git(ROOT, ['check-ignore', '-q', file], { okCodes: [0, 1] }), '', file);
         assert.equal(git(ROOT, ['check-ignore', file], { okCodes: [0, 1] }).trim(), file, `git does not ignore ${file}`);

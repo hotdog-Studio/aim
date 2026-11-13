@@ -28,7 +28,6 @@
 //
 // Everything that touches the system is injected (`deps`: the download, the process runners, the clock, the sleeper), so scripts/tools-fetch.test.mjs
 // drives it against stand-in archives served from 127.0.0.1 and a fake msiexec and pip. `main` wires the real ones.
-import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import console from 'node:console';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -39,9 +38,8 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
-import { endTree } from './start.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
-import { runInstaller, systemDirectory } from './tools-run.mjs';
+import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -415,14 +413,14 @@ const venvScripts = (env, platform) => path.join(env, platform === 'win32' ? 'Sc
 const hashText = (text) => createHash('sha256').update(text).digest('hex');
 
 /** The Python to use, or the result that says there is none (or one that is too old). */
-function choosePython(ctx) {
+async function choosePython(ctx) {
   const { name, tool, deps, platform } = ctx;
   const python = ctx.python ?? (deps.findPython ?? findPython)(deps.env, platform);
   if (python === undefined) {
     return { early: result(name, 'not-fetched', `${tool.version}: not fetched: no Python ${tool.pythonMinimum} or later on PATH (the Microsoft Store's stub is skipped); install Python and run this again, or pass --python=<python.exe>. ascmhl is only used by the tests`) };
   }
   const [major, minor] = tool.pythonMinimum.split('.');
-  const check = deps.run(python, ['-I', '-c', `import sys; sys.exit(0 if sys.version_info >= (${major}, ${minor}) else 1)`], { timeout: 30_000, env: pythonEnv(deps.env, platform) });
+  const check = await deps.run(python, ['-I', '-c', `import sys; sys.exit(0 if sys.version_info >= (${major}, ${minor}) else 1)`], { timeout: 30_000, env: pythonEnv(deps.env, platform) });
   if (check.error || check.status !== 0) return { early: result(name, 'not-fetched', `${tool.version}: not fetched: ${python} is not Python ${tool.pythonMinimum} or later (or did not answer)`) };
   return { python };
 }
@@ -431,7 +429,7 @@ function choosePython(ctx) {
 const lastLines = (text) => (text ?? '').trim().split('\n').slice(-3).join(' | ');
 
 /** Makes the environment and installs the hashed requirements into it; the failure's result, or undefined when both steps worked. */
-function buildEnvironment(ctx, python, envDir, requirements) {
+async function buildEnvironment(ctx, python, envDir, requirements) {
   const { name, tool, deps, platform } = ctx;
   const steps = [
     [python, ['-I', '-m', 'venv', '--clear', envDir], 'creating the environment'],
@@ -439,7 +437,7 @@ function buildEnvironment(ctx, python, envDir, requirements) {
   ];
   for (const [file, args, what] of steps) {
     deps.progress(`  ${what} ...`);
-    const done = deps.run(file, args, { timeout: PIP_TIMEOUT_MS, env: pythonEnv(deps.env, platform) });
+    const done = await deps.run(file, args, { timeout: PIP_TIMEOUT_MS, env: pythonEnv(deps.env, platform) }); // NOSONAR S9382: the two steps run one after the other
     if (done.error || done.status !== 0) {
       const how = done.error ? done.error.message : `exit ${done.status}`;
       const detail = lastLines(done.stderr);
@@ -472,14 +470,14 @@ async function fetchPipVenv(ctx) {
   const envDir = path.join(platformDir, `${name}-env`);
   const requirements = path.join(ctx.root, tool.requirements);
   const marker = buildingMarker(envDir);
-  const { python, early } = choosePython(ctx);
+  const { python, early } = await choosePython(ctx);
   if (early !== undefined) return early;
   if (existsSync(envDir)) {
     if (!existsSync(marker)) return result(name, 'refused', `${tool.version}: ${refusedMessage(envDir, 'is not an environment this command was building')}`);
     await rm(envDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }); // an earlier run of this command that did not finish: its own half-built environment
   }
   await writeFile(marker, 'a virtual environment tools:fetch is building beside this file; delete both when no run is going\n');
-  const failure = buildEnvironment(ctx, python, envDir, requirements);
+  const failure = await buildEnvironment(ctx, python, envDir, requirements);
   if (failure !== undefined) return failure;
   const suffix = platform === 'win32' ? '.exe' : '';
   const scripts = venvScripts(envDir, platform);
@@ -664,7 +662,7 @@ async function fetchAll({ names, all, platformDir, platform, root, options }, de
 
 /**
  * The command. `options`: `{ root, platform, arch, only, skip, from, dryRun, python }`. `deps`: `manifest`, `download`, `run(file, args, { timeout })`
- * (spawnSync's result shape: the system Python), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
+ * (async, `{ status, stdout, stderr, error }`: the system Python, whose timeout ends the whole process tree), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
  * tree), `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,
  * `env`, `log(line)` (the lines of the result, stdout), `progress(line)` (stderr), and the test seams `request`, `timers`, `hooks`, `findPython`.
  * Resolves with `{ exitCode, results }`.
@@ -681,7 +679,13 @@ export async function fetchTools(options, deps) {
     return { exitCode: 2, results: [] };
   }
   await mkdir(platformDir, { recursive: true });
-  const lock = await acquireLock(platformDir, deps);
+  let lock;
+  try {
+    lock = await acquireLock(platformDir, deps);
+  } catch (e) {
+    deps.log(`tools:fetch: ${e instanceof Error ? e.message : String(e)}`);
+    return { exitCode: 1, results: [] };
+  }
   if (lock.held !== undefined) {
     deps.log(`tools:fetch: ${lock.held}`);
     return { exitCode: 1, results: [] };
@@ -739,7 +743,8 @@ const targetOf = (options) => (options.for === undefined ? [process.platform, pr
 
 /** What identifies a process, for the lock: its creation time on Windows (where an ended pid is handed on), the bare pid elsewhere. */
 async function processIdentity(pid) {
-  // On Windows the creation time is read with PowerShell, located under the system directory the process loader reports (not from SystemRoot).
+  // Off Windows the identity is the pid alone (`createdAt` answers 0 for a process that is running, and a zombie does not count as running: a pid is not handed on
+  // within milliseconds there). On Windows the creation time is read with PowerShell, located under the system directory the process loader reports (not from SystemRoot).
   const directory = process.platform === 'win32' ? systemDirectory() : undefined;
   if (process.platform === 'win32' && directory === undefined) throw new Error('could not establish the Windows directory from the process loader: the fetch lock cannot tell a live run from a stale one, so nothing was fetched');
   const read = directory === undefined ? undefined : (pids) => readWindows(pids, path.win32.join(directory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
@@ -748,14 +753,17 @@ async function processIdentity(pid) {
 }
 
 /**
- * The real way to run Windows' installer: the system directory comes from the process loader (no environment variable is trusted for it), and the
- * timeout ends the tree of the process that was started by `taskkill /PID <pid> /T /F` with that same directory.
+ * The real way to start the two programs the command does not control, on `platform` (the machine's: this is the entry point): the system Python (version check,
+ * `venv`, pip) and Windows' installer. Both go through `runProgram`, whose timeout ends the WHOLE tree they started with the product's tree killer: on Windows
+ * `taskkill /PID <pid> /T /F` from the system directory the process loader reports (no environment variable is trusted for it), elsewhere the process group the
+ * program leads and its descendants. `msiexec` itself only ever runs on Windows (`unpackMsi` refuses another platform before anything starts).
  */
-function installerDeps() {
+function processDeps(platform) {
+  const end = (pid) => endProcessTree(pid, { platform, systemDirectory: systemDirectory() });
   return {
     systemDirectory,
-    runInstaller: (file, args, { timeout }) =>
-      runInstaller(file, args, { timeoutMs: timeout, endTree: (pid) => endTree(pid, { platform: 'win32', env: { SystemRoot: path.win32.dirname(systemDirectory() ?? '') } }) }),
+    run: (file, args, { timeout, env }) => runProgram(file, args, { timeoutMs: timeout, env: env ?? process.env, capture: true, platform, endTree: end }),
+    runInstaller: (file, args, { timeout }) => runInstaller(file, args, { timeoutMs: timeout, platform, endTree: end }),
   };
 }
 
@@ -776,8 +784,7 @@ export async function main(argv, io = {}) {
   const deps = {
     manifest: loadManifest(),
     download: downloadFile,
-    run: (file, args, { timeout, env }) => spawnSync(file, args, { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: env ?? process.env }),
-    ...installerDeps(),
+    ...processDeps(process.platform),
     identityOf: processIdentity,
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),

@@ -7,7 +7,7 @@
 // The Windows reader is injectable, so the logic runs on every platform; `readWindows` answers "<pid> <creation time, epoch ms>" lines
 // for the pids that exist.
 import { execFile } from 'node:child_process';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { promisify } from 'node:util';
@@ -24,14 +24,27 @@ export async function readWindows(pids, powershell = POWERSHELL) {
   return stdout;
 }
 
-function existsPosix(pid) {
+/**
+ * Whether the process `pid` is running off Windows: it exists AND is not a zombie. A process that has exited but whose parent has not reaped it (in a container whose PID 1
+ * does not reap, every orphan of a killed tree) still answers `kill(pid, 0)`; its state in `/proc/<pid>/stat` is Z (or X). Without /proc (macOS) the pid alone is kept.
+ * `kill` and `read` are the test seams.
+ */
+export function isRunningPosix(pid, { kill = process.kill, read = (file) => readFileSync(file, 'utf8') } = {}) {
   try {
-    process.kill(pid, 0);
-    return true;
+    kill(pid, 0);
   } catch {
     return false;
   }
+  try {
+    const stat = read(`/proc/${pid}/stat`);
+    const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+    return state !== 'Z' && state !== 'X';
+  } catch {
+    return true;
+  }
 }
+
+const existsPosix = (pid) => isRunningPosix(pid);
 
 /** pid -> creation time (epoch ms) of each of `pids` that exists now; off Windows 0, as only the pid is kept. */
 export async function createdAt(pids, { platform = process.platform, read = readWindows } = {}) {

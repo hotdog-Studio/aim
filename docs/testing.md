@@ -240,13 +240,13 @@ removes the Windows half of a guard removes the site from the scan, and the pin 
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
 | `fs-probe` | 1 | 1 | Windows | needs a case-sensitive destination, probed (default NTFS is not) |
 | `lane-platform-half` | 2 | 17 | Windows | the Windows half of the real-tool lane guards of Tasks 197 and 198 |
-| `windows-real-os` | 13 | 21 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
+| `windows-real-os` | 12 | 20 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 4 | 40 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 5 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **90** cases in 39 places (17 of them the lane halves). Skipped on Linux: **61** cases in 16 places.
+Skipped on Windows: **90** cases in 39 places (17 of them the lane halves). Skipped on Linux: **60** cases in 16 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,

@@ -941,6 +941,20 @@ describe('two runs at once (W3-fetch fix round 1)', () => {
   });
 });
 
+describe('a lock that cannot be taken stops the run with a message (fix round 3)', () => {
+  it('when the process identity cannot be read (the Windows directory is not established) nothing is fetched: exit 1, the message, no request, no tool', async () => {
+    const identityOf = async () => {
+      throw new Error('could not establish the Windows directory from the process loader: the fetch lock cannot tell a live run from a stale one, so nothing was fetched');
+    };
+    const { exitCode, lines, results } = await runFetch(serveGood(), {}, { deps: { identityOf } });
+    assert.equal(exitCode, 1);
+    assert.deepEqual(results, []);
+    assert.match(lines.join('\n'), /tools:fetch: could not establish the Windows directory/);
+    assert.deepEqual(server.requests, []);
+    assert.deepEqual(readdirSync(platformDir()).filter((n) => n !== '.fetch.lock'), []);
+  });
+});
+
 describe('certificate checking cannot be switched off (W3-fetch fix round 1)', () => {
   it('refuses to fetch when NODE_TLS_REJECT_UNAUTHORIZED is 0, with one clear message and no request; a dry run is unaffected', async () => {
     const env = { ...pythonOnPath(), NODE_TLS_REJECT_UNAUTHORIZED: '0' };

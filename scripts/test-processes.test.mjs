@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createdAt, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
+import { createdAt, isRunningPosix, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -53,6 +53,20 @@ describe('createdAt and stillOurs off Windows keep the pid alone', () => {
     const options = { platform: 'linux' };
     assert.deepEqual([...(await createdAt([process.pid, 2_147_483_000], options))], [[process.pid, 0]]);
     assert.deepEqual(await stillOurs(knownAlive([process.pid, 2_147_483_000]), options), [process.pid]);
+  });
+});
+
+describe('a process that has exited but is not yet reaped (a zombie, state Z) is not running (fix round 3)', () => {
+  const stat = (state) => `4242 (node) ${state} 1 4242 4242 0 -1 4194304`;
+  it('is judged by the state field of /proc/<pid>/stat, whatever the process is named', () => {
+    assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => stat('Z') }), false);
+    assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => stat('X') }), false);
+    assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => stat('S') }), true);
+    assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => '4242 (a b) Z) Z 1 2' }), false, 'a name with brackets and spaces');
+  });
+  it('is not running when the pid does not exist, and running when /proc cannot be read (no /proc: the pid alone)', () => {
+    assert.equal(isRunningPosix(4242, { kill: () => { throw new Error('ESRCH'); }, read: () => stat('S') }), false);
+    assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => { throw new Error('ENOENT'); } }), true);
   });
 });
 
