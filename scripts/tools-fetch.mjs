@@ -16,7 +16,9 @@
 // unpack bytes other than the ones it hashed (the archive is read once, into memory, and checked and unpacked from that buffer).
 //
 // Two programs it starts that are not under its control, said plainly: the system's Python runs pip for ascmhl (`--require-hashes
-// --only-binary=:all:` on the repo's hashed requirements, `--isolated --no-cache-dir`: no pip configuration is read and no cache is written);
+// --only-binary=:all:` on the repo's hashed requirements, `--isolated --no-cache-dir`, in an environment the command builds: every PIP_ variable removed and
+// PIP_CONFIG_FILE at Python's null device, which makes pip load no configuration file at all; whatever index it is pointed at, a file whose hash is not in the
+// requirements is refused);
 // and for Hugin, Windows' own installer (msiexec /a, its copy-the-files mode) runs the Hugin project's MSI. Hugin is the one tool that is not merely
 // unpacked: an installer can run steps of its own with the user's rights (the same trust as installing Hugin), and what the mode writes outside the
 // folder it is given (registry, installer logs) is not known. So it comes last, the command says what it is about to run just before it does, `--skip`
@@ -38,7 +40,7 @@ import { pathToFileURL, URL } from 'node:url';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { endTree } from './start.mjs';
-import { createdAt } from './test-processes.mjs';
+import { createdAt, readWindows } from './test-processes.mjs';
 import { runInstaller, systemDirectory } from './tools-run.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
@@ -218,7 +220,7 @@ async function topNames(dir) {
 /** Tells the user, in plain words and just before it happens, what is about to run. */
 function announceInstaller({ name, tool, msiexec, target, deps }) {
   deps.log(`About to unpack ${name} ${tool.version}: Windows' own installer (${msiexec}) will run on ${tool.file} (built by ${tool.builtBy.name}; its SHA-256 matched the manifest) in its copy-the-files mode (/a), into ${target}, a folder inside this checkout.`);
-  deps.log(`An installer can run steps of its own with your rights; that is the same trust as installing ${name} yourself. To leave it out: corepack pnpm tools:fetch --skip=${name}`);
+  deps.log(`An installer can run steps of its own with your rights; that is the same trust as installing ${name} yourself, and what the mode writes outside that folder is not known. The command ends it after ${MSIEXEC_TIMEOUT_MS / 60_000} minutes. To leave it out: corepack pnpm tools:fetch --skip=${name}`);
 }
 
 /** What a finished-or-failed installer run means: `undefined` when it worked, else the reason it did not unpack. */
@@ -378,6 +380,19 @@ async function recordNotUnpacked(ctx, name, tool, failure, platformDir) {
 
 // ── ascmhl: a private Python environment ─────────────────────────────────────────────────────────────────────────────
 
+/** Python's own name for the null device (`os.devnull`: `nul` on Windows, `/dev/null` elsewhere; pip compares PIP_CONFIG_FILE with exactly that, Node's `os.devNull` is another string on Windows). */
+export const pythonNullDevice = (platform) => (platform === 'win32' ? 'nul' : '/dev/null');
+
+/**
+ * The environment of every python child: the command's own with every `PIP_` variable removed (any case) and PIP_CONFIG_FILE at the null device, which makes pip load
+ * NO configuration file (checked with `pip config debug`: the machine-wide and a site-level pip.ini included). What is kept on purpose: PATH and the standard proxy and
+ * certificate variables (HTTPS_PROXY, SSL_CERT_FILE, REQUESTS_CA_BUNDLE), which are not pip settings and which a network behind a proxy needs. The caller's object is not changed.
+ */
+export function pythonEnv(env, platform) {
+  const kept = Object.fromEntries(Object.entries(env ?? {}).filter(([name]) => !name.toUpperCase().startsWith('PIP_')));
+  return { ...kept, PIP_CONFIG_FILE: pythonNullDevice(platform) };
+}
+
 /** The first `python.exe` (`python3`, `python` off Windows) on PATH that is a file, skipping the Microsoft Store's aliases (WindowsApps), which open the Store. */
 export function findPython(env, platform, exists = (f) => existsSync(f) && statSync(f).isFile()) {
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH');
@@ -407,7 +422,7 @@ function choosePython(ctx) {
     return { early: result(name, 'not-fetched', `${tool.version}: not fetched: no Python ${tool.pythonMinimum} or later on PATH (the Microsoft Store's stub is skipped); install Python and run this again, or pass --python=<python.exe>. ascmhl is only used by the tests`) };
   }
   const [major, minor] = tool.pythonMinimum.split('.');
-  const check = deps.run(python, ['-I', '-c', `import sys; sys.exit(0 if sys.version_info >= (${major}, ${minor}) else 1)`], { timeout: 30_000 });
+  const check = deps.run(python, ['-I', '-c', `import sys; sys.exit(0 if sys.version_info >= (${major}, ${minor}) else 1)`], { timeout: 30_000, env: pythonEnv(deps.env, platform) });
   if (check.error || check.status !== 0) return { early: result(name, 'not-fetched', `${tool.version}: not fetched: ${python} is not Python ${tool.pythonMinimum} or later (or did not answer)`) };
   return { python };
 }
@@ -424,7 +439,7 @@ function buildEnvironment(ctx, python, envDir, requirements) {
   ];
   for (const [file, args, what] of steps) {
     deps.progress(`  ${what} ...`);
-    const done = deps.run(file, args, { timeout: PIP_TIMEOUT_MS });
+    const done = deps.run(file, args, { timeout: PIP_TIMEOUT_MS, env: pythonEnv(deps.env, platform) });
     if (done.error || done.status !== 0) {
       const how = done.error ? done.error.message : `exit ${done.status}`;
       const detail = lastLines(done.stderr);
@@ -724,7 +739,11 @@ const targetOf = (options) => (options.for === undefined ? [process.platform, pr
 
 /** What identifies a process, for the lock: its creation time on Windows (where an ended pid is handed on), the bare pid elsewhere. */
 async function processIdentity(pid) {
-  const found = await createdAt([pid]);
+  // On Windows the creation time is read with PowerShell, located under the system directory the process loader reports (not from SystemRoot).
+  const directory = process.platform === 'win32' ? systemDirectory() : undefined;
+  if (process.platform === 'win32' && directory === undefined) throw new Error('could not establish the Windows directory from the process loader: the fetch lock cannot tell a live run from a stale one, so nothing was fetched');
+  const read = directory === undefined ? undefined : (pids) => readWindows(pids, path.win32.join(directory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+  const found = await createdAt([pid], read === undefined ? {} : { read });
   return found.has(pid) ? String(found.get(pid)) : undefined;
 }
 
@@ -757,7 +776,7 @@ export async function main(argv, io = {}) {
   const deps = {
     manifest: loadManifest(),
     download: downloadFile,
-    run: (file, args, { timeout }) => spawnSync(file, args, { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: process.env }),
+    run: (file, args, { timeout, env }) => spawnSync(file, args, { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: env ?? process.env }),
     ...installerDeps(),
     identityOf: processIdentity,
     now: () => Date.now(),

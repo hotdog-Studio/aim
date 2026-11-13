@@ -16,11 +16,11 @@ const run = promisify(execFile);
 const SYSTEM_ROOT = process.env.SystemRoot || String.raw`C:\Windows`;
 const POWERSHELL = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
-/** The pid and creation time (epoch ms) of each of these pids that exists, one "<pid> <ms>" line each. */
-export async function readWindows(pids) {
+/** The pid and creation time (epoch ms) of each of these pids that exists, one "<pid> <ms>" line each. `powershell` is the program to ask (default: from SystemRoot). */
+export async function readWindows(pids, powershell = POWERSHELL) {
   const filter = pids.map((pid) => `ProcessId=${Number(pid)}`).join(' OR ');
   const script = `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }`;
-  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
+  const { stdout } = await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true });
   return stdout;
 }
 

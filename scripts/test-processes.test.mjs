@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createdAt, knownAlive, knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
+import { createdAt, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -39,6 +39,12 @@ describe('createdAt and stillOurs with a Windows reader', () => {
     const options = { platform: 'win32', read: async () => assert.fail('the reader was asked') };
     assert.deepEqual([...(await createdAt([], options))], []);
     assert.deepEqual(await stillOurs(new Map(), options), []);
+  });
+});
+
+describe('readWindows asks the PowerShell it is given (the command locates it from the system directory the loader reports, not from SystemRoot)', () => {
+  it('starts that file: a path that is not there fails naming it', async () => {
+    await assert.rejects(readWindows([1], String.raw`C:\no-such-folder\powershell.exe`), /no-such-folder/);
   });
 });
 

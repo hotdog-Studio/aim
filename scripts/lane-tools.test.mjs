@@ -450,6 +450,14 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
 
     it('is exactly true about what it writes: pip is told to read no configuration and keep no cache, and a build folder also holds the bytes', () => {
       assert.match(text, /--isolated --no-cache-dir/);
+      assert.match(text, /PIP_CONFIG_FILE/);
+      assert.match(text, /null device/);
+      assert.match(text, /REQUESTS_CA_BUNDLE/);
+      assert.match(text, /Whatever index pip is pointed at, a file whose hash is not in/);
+      assert.doesNotMatch(text, /no pip configuration file or `PIP_` variable is read|read no configuration\b/);
+      assert.match(text, /scratch folders.*temp folder/s);
+      assert.match(text, /can still fail in its third stage/);
+      assert.match(text, /not a fetch failure/);
       assert.match(text, /dist\\aim\\tools/);
       assert.match(text, /links or copies/);
       assert.doesNotMatch(text, /nothing is changed anywhere else/);

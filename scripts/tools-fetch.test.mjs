@@ -662,6 +662,26 @@ describe('ascmhl in a private Python environment', () => {
     for (const flag of ['--no-cache-dir', '--isolated', '--disable-pip-version-check', '--no-input', '--require-hashes', '--only-binary=:all:']) assert.ok(pip.args.includes(flag), flag);
   });
 
+  it('gives the python children an environment the command builds: every PIP_ variable gone, PIP_CONFIG_FILE at the null device (so no configuration file is read), the rest kept', async () => {
+    for (const [platform, nullDevice] of [['win32', 'nul'], ['linux', '/dev/null']]) {
+      const runner = fakeRun({ platform });
+      const callers = { ...pythonOnPath(platform), PIP_INDEX_URL: 'http://evil.example/simple', pip_extra_index_url: 'http://evil.example/extra', PIP_CONFIG_FILE: 'C:\\Users\\someone\\pip.ini', PIP_REQUIRE_VIRTUALENV: '1', HTTPS_PROXY: 'http://proxy.example:3128', REQUESTS_CA_BUNDLE: 'bundle.pem' };
+      const { results } = await runFetch(serveGood(manifestFor({ key: `${platform}-x64`, exe: platform === 'win32' ? '.exe' : '' })), { only: ['delta'], platform }, { runner, deps: { env: callers, findPython: () => path.join(root, 'pybin', 'python') } });
+      assert.equal(results[0].status, 'fetched', platform);
+      const pythonCalls = runner.calls.filter((c) => !/msiexec/i.test(c.file));
+      assert.ok(pythonCalls.length >= 3, 'the version check, the environment and pip all ran');
+      for (const call of pythonCalls) {
+        const pipKeys = Object.keys(call.options.env).filter((k) => k.toUpperCase().startsWith('PIP_'));
+        assert.deepEqual(pipKeys, ['PIP_CONFIG_FILE'], `${platform}: ${call.args.join(' ')}`);
+        assert.equal(call.options.env.PIP_CONFIG_FILE, nullDevice, platform);
+        assert.equal(call.options.env.HTTPS_PROXY, 'http://proxy.example:3128', 'a proxy still works');
+        assert.equal(call.options.env.REQUESTS_CA_BUNDLE, 'bundle.pem');
+        assert.equal(call.options.env.PATH, callers.PATH);
+      }
+      assert.equal(callers.PIP_CONFIG_FILE.startsWith('C:'), true, 'the caller\u2019s own environment object is not changed');
+    }
+  });
+
   it('is skipped when in place, and refused when the requirements changed since', async () => {
     const manifest = serveGood();
     await runFetch(manifest, { only: ['delta'] });
@@ -784,6 +804,8 @@ describe('the order, --skip, and what the command says before it starts the inst
     assert.match(notice, /steps of its own with your rights/);
     assert.match(notice, /same trust as installing gamma yourself/);
     assert.match(notice, /--skip=gamma/);
+    assert.match(notice, /what the mode writes outside that folder is not known/);
+    assert.match(notice, /ends it after 10 minutes/);
     assert.doesNotMatch(notice, /registers? nothing|no registration/i);
   });
 
