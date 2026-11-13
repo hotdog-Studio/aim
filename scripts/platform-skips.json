@@ -427,6 +427,18 @@
       "cases": 3
     },
     {
+      "file": "scripts/tools-run.test.mjs",
+      "title": "on Windows the real report names a System32 that holds msiexec.exe and taskkill.exe, whatever SystemRoot says",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
+      "file": "scripts/tools-run.test.mjs",
+      "title": "with the real taskkill /T the tree of the spawned process ends by its pid",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
       "file": "scripts/start.test.mjs",
       "title": "forwards SIGTERM to both processes and exits 0 when both stop cleanly",
       "group": "posix-signals",
