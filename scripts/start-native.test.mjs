@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -56,11 +56,16 @@ setInterval(() => existsSync(cfg) || process.exit(0), 50);
 // code it stays until its folder is gone.
 const FAKE_WEB = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { dirname } from 'node:path';
 const [marker, watch = '', code = ''] = process.argv.slice(2);
 appendFileSync(marker + '.log', process.pid + '\\n');
 writeFileSync(marker + '.env', JSON.stringify({ HOSTNAME: process.env.HOSTNAME ?? null, AIM_HELPER_PATH: process.env.AIM_HELPER_PATH ?? null }));
-writeFileSync(marker + '.ready', String(process.pid));
+// A port only this process holds: the test asks it, not the pid, whether the web is gone (Windows hands a dead pid to the next process).
+const server = createServer().listen(0, '127.0.0.1', () => {
+  writeFileSync(marker + '.port', String(server.address().port));
+  writeFileSync(marker + '.ready', String(process.pid));
+});
 setInterval(() => {
   if (!existsSync(dirname(marker))) process.exit(0);
   if (code !== '' && watch !== '' && existsSync(watch)) process.exit(Number(code));
@@ -159,20 +164,29 @@ async function pidOf(name) {
   return Number(await readFile(join(dir, `${name}.ready`), 'utf8'));
 }
 
-function isRunning(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Whether something still listens on the stand-in's port: the worker's is the one `AIM_WORKER_URL` names, a web's is in `<name>.port`.
+ * Not `process.kill(pid, 0)`: on Windows a process that has ended gives its pid to the next one started, which a loaded box does all the
+ * time (9 of 600 new processes took an ended pid in a plain run), so a stand-in that was gone read as running.
+ */
+async function isUp(name) {
+  const at = name === 'w' ? port : Number(await readFile(join(dir, `${name}.port`), 'utf8'));
+  return new Promise((resolve) => {
+    const socket = connect(at, '127.0.0.1');
+    socket.on('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on('error', () => resolve(false));
+  });
 }
 
 describe('node start.mjs stop against a supervised worker', () => {
   it('asks the worker, waits for its lock to go, prints AIM stopped; the supervisor ends the web and exits 0 on Windows', { timeout: 30_000 }, async () => {
     const sup = startSupervisor([worker('w'), web('web')]);
-    const workerPid = await pidOf('w');
-    const webPid = await pidOf('web');
+    await pidOf('w');
+    await pidOf('web');
+    assert.deepEqual([await isUp('w'), await isUp('web')], [true, true], 'both stand-ins listen before the stop');
 
     const stopped = await runStop();
     assert.deepEqual(stopped, { code: 0, stdout: 'AIM stopped', stderr: '' });
@@ -182,8 +196,8 @@ describe('node start.mjs stop against a supervised worker', () => {
     // Off Windows the supervisor reads a worker that ends with 0 without a forwarded signal as a failure and restarts the container (today's behaviour).
     if (WINDOWS) assert.equal(result.code, 0, result.stderr);
     else assert.notEqual(result.code, 0);
-    assert.equal(isRunning(workerPid), false);
-    assert.equal(isRunning(webPid), false);
+    assert.equal(await isUp('w'), false);
+    assert.equal(await isUp('web'), false);
   });
 
   it('counts a web that exits 143 by itself on the stop as clean, and does not start it again', { timeout: 30_000 }, async () => {
@@ -195,35 +209,37 @@ describe('node start.mjs stop against a supervised worker', () => {
     const result = await sup.exited;
     if (WINDOWS) assert.equal(result.code, 0, result.stderr);
     assert.equal(startsOf('web'), 1, 'not started again');
-    assert.ok(!result.stderr.includes('restarting in'), result.stderr);
+    // Whether the supervisor logs "restarting in" for this web is not asserted: the web leaves within 20 ms of the worker's stop marker,
+    // so under load the supervisor may be told of its end before the worker's (8 of 30 loaded runs saw the line). The restart is
+    // cancelled by the worker's end either way, which is what startsOf pins; the order is pinned with fakes in start-supervisor.test.mjs.
   });
 
   it('passes a failed shutdown of the worker on as the supervisor exit code', { timeout: 30_000 }, async () => {
     const sup = startSupervisor([worker('w', DIED), web('web')]);
     await pidOf('w');
-    const webPid = await pidOf('web');
+    await pidOf('web');
 
     assert.equal((await runStop()).code, 0, 'the stop command only waits for the lock');
     const result = await sup.exited;
     assert.equal(result.code, DIED, result.stderr);
-    assert.equal(isRunning(webPid), false);
+    assert.equal(await isUp('web'), false);
   });
 
   it('ends a web that ignores everything once the worker is down, without waiting for the kill delay', { timeout: 30_000 }, async () => {
     const sup = startSupervisor([worker('w', DIED), web('web')], { AIM_START_KILL_AFTER_MS: '60000' });
     await pidOf('w');
-    const webPid = await pidOf('web');
+    await pidOf('web');
 
     await runStop();
     const result = await sup.exited;
     assert.equal(result.code, DIED);
     assert.ok(result.ms < 60_000, `took ${result.ms} ms`);
-    assert.equal(isRunning(webPid), false);
+    assert.equal(await isUp('web'), false);
   });
 
   it('does not start a web that is waiting out its restart delay when the stop comes', { timeout: 30_000 }, async () => {
     const sup = startSupervisor([worker('w'), web('web', undefined, undefined)], SLOW_BACKOFF);
-    const workerPid = await pidOf('w');
+    await pidOf('w');
     const webPid = await pidOf('web');
     // The first web dies on its own; the supervisor waits a minute before the next.
     process.kill(webPid, 'SIGKILL');
@@ -233,7 +249,7 @@ describe('node start.mjs stop against a supervised worker', () => {
     const result = await sup.exited;
     if (WINDOWS) assert.equal(result.code, 0, result.stderr);
     assert.equal(startsOf('web'), 1);
-    assert.equal(isRunning(workerPid), false);
+    assert.equal(await isUp('w'), false);
   });
 });
 

@@ -329,6 +329,17 @@ describe('createSupervisor on win32: a stop asks the worker, it never signals it
     assert.equal(w.delays().length, 0);
   });
 
+  it('a web that leaves on a stop before the worker\'s own end is seen waits out its delay, and the worker ending cancels it: one web start, exit 0', () => {
+    const w = windows();
+    // The real processes may be reported in either order: the web exits itself within a poll of the worker's stop marker.
+    w.lastWeb().emit('exit', 143, null);
+    assert.deepEqual(w.delays(), [BACKOFF]);
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.exits, [0]);
+    w.advance(100_000);
+    assert.equal(w.webs().length, 1);
+  });
+
   it('cancels a pending web restart when the stop comes', () => {
     const w = windows();
     w.webDiesAfter(0);
