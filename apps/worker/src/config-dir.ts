@@ -1,9 +1,10 @@
 // The config folder at start-up (design 5.2, 5.4): private on Windows, and one AIM per folder on every platform.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { open, mkdir as fsMkdir, readFile, rm, rmdir } from 'node:fs/promises';
+import { link, mkdir as fsMkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { defaultDirs } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
@@ -210,7 +211,7 @@ async function ensureImportRoot(env: NodeJS.ProcessEnv, mkdir: NonNullable<Confi
 export interface LockDeps {
   /** This process's id; default `process.pid`. */
   pid?: number;
-  /** Default the system clock. */
+  /** The clock: the lock's `started`, the age of an unreadable lock, the boot time. Default the system clock. */
   now?: () => Date;
   /** Whether a process with this id is running; default `process.kill(pid, 0)`, where EPERM (alive, not ours) counts as running. */
   isAlive?: (pid: number) => boolean;
@@ -220,6 +221,14 @@ export interface LockDeps {
    * another process has since taken over is told apart.
    */
   startTimeOf?: (pid: number) => string | undefined;
+  /** The system's boot id (Linux: `/proc/sys/kernel/random/boot_id`), undefined where there is none. Default that file. */
+  bootIdOf?: () => string | undefined;
+  /** Seconds since the system booted; default `os.uptime()`. */
+  uptimeS?: () => number;
+  /** Hard-links `existing` to `created`, failing with EEXIST when `created` is there. Default `fs.promises.link`. */
+  link?: (existing: string, created: string) => Promise<unknown>;
+  /** Waits `ms` before a lock that may be half written is read again. Default a timer. */
+  sleep?: (ms: number) => Promise<unknown>;
 }
 
 /**
@@ -242,6 +251,15 @@ export function processStartTime(pid: number): string | undefined {
   }
 }
 
+/** The kernel's boot id: it changes at every boot of the host, and a container sees the host's. Undefined where there is none. */
+export function processBootId(): string | undefined {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `process.kill(pid, 0)` sends nothing: it throws ESRCH for a process that is not there and EPERM for one we may not signal. */
 export function processIsAlive(pid: number): boolean {
   try {
@@ -252,72 +270,172 @@ export function processIsAlive(pid: number): boolean {
   }
 }
 
-/** The pid (and the start time, when the lock has one) in a lock file's text; undefined when the text is not `{ pid, started }`. */
-function holderOf(text: string): { pid: number; procStart?: string } | undefined {
+/**
+ * A lock whose `started` is earlier than the system's boot by more than this is no running AIM's, whatever its pid. Generous: a
+ * forward step of the clock after boot moves the computed boot time later by the same amount, and judging a live AIM's lock stale
+ * lets two run, which is worse than a refusal; a lock within the slack of the boot is kept to the pid rules.
+ */
+export const BOOT_SLACK_MS = 10 * 60_000;
+/** An unreadable lock younger than this may be being written by another start, and is waited for, not taken over. */
+export const YOUNG_LOCK_MS = 5000;
+const RETRY_MS = 200;
+/** Enough rounds to wait out a young unreadable lock (about 8 s) and a few takeovers. */
+const LOCK_ROUNDS = 40;
+/** The errors of `link()` on a file system without hard links (exFAT, some network shares): the exclusive create is used instead. */
+const LINK_UNSUPPORTED = new Set(['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'ENOSYS', 'EXDEV']);
+
+interface Holder {
+  pid: number;
+  started?: string;
+  procStart?: string;
+  bootId?: string;
+}
+
+/** What a lock file says; undefined when its text is not `{ pid, started, … }` with a positive integer pid. */
+function holderOf(text: string): Holder | undefined {
   try {
-    const { pid, procStart } = JSON.parse(text) as { pid?: unknown; procStart?: unknown };
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    const pid = raw.pid;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
-    return typeof procStart === 'string' ? { pid, procStart } : { pid };
+    const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
+    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId) };
   } catch {
     return undefined;
   }
 }
 
+interface Probes {
+  pid: number;
+  now: () => Date;
+  isAlive: (pid: number) => boolean;
+  startTimeOf: (pid: number) => string | undefined;
+  bootId: string | undefined;
+  uptimeS: () => number;
+}
+
+/** True when the lock says it started before this boot (beyond the slack): the process it names did not survive a reboot. */
+function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
+  const at = started === undefined ? Number.NaN : Date.parse(started);
+  return at < p.now().getTime() - p.uptimeS() * 1000 - BOOT_SLACK_MS;
+}
+
 /**
- * Takes the exclusive `aim.lock` of `dir` (`{ pid, started, procStart? }` as JSON, `procStart` being the process's start time where
- * the system gives one) and returns the function that releases it. A lock whose process is not running, is this very process, is
- * a process that started at another time than the lock says (the pid was reused, as a restarted container does) or is not a
- * valid lock is taken over; one held by a running process throws AlreadyRunning. Where no start time can be read, a live pid
- * counts as the holder, so a pid that a stranger reused reads as running there: delete `aim.lock` by hand. The release removes the
- * file only while it is still ours.
+ * Whether the lock's holder is a running AIM other than us: its pid is alive and is not ours, the lock is not from before this
+ * boot nor from another boot id, and wherever both start times are known they are equal.
+ */
+function heldBy(holder: Holder, p: Probes): boolean {
+  if (holder.pid === p.pid || !p.isAlive(holder.pid)) return false;
+  if (startedBeforeBoot(holder.started, p)) return false;
+  if (holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId) return false;
+  const now = p.startTimeOf(holder.pid);
+  return holder.procStart === undefined || now === undefined || now === holder.procStart;
+}
+
+/**
+ * Takes the exclusive `aim.lock` of `dir` and returns the function that releases it. The file is
+ * `{ pid, started, procStart?, bootId? }` as JSON, published whole: it is written under a name of its own and hard-linked to
+ * `aim.lock`, which fails if the lock is there, so no start ever sees it half written. A lock is taken over when its process is not
+ * running, is this very process, started before this boot or under another boot id, is a process that started at another time than the
+ * lock says (the pid was reused, as a restarted container does), or is unreadable and older than a few seconds (a younger one may be
+ * being written: it is waited for). One held by a running process throws AlreadyRunning. A takeover renames the stale file away
+ * first, so two starters cannot both take it over. Where no start time can be read and the lock is not from before the boot, a
+ * live pid counts as the holder, so a pid that a stranger reused reads as running there: delete `aim.lock` by hand. The release
+ * removes the file only while it is still ours.
  */
 export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Promise<() => Promise<void>> {
-  const pid = deps.pid ?? process.pid;
-  const isAlive = deps.isAlive ?? processIsAlive;
+  const probes: Probes = {
+    pid: deps.pid ?? process.pid,
+    now: deps.now ?? (() => new Date()),
+    isAlive: deps.isAlive ?? processIsAlive,
+    startTimeOf: deps.startTimeOf ?? processStartTime,
+    bootId: (deps.bootIdOf ?? processBootId)(),
+    uptimeS: deps.uptimeS ?? (() => os.uptime()),
+  };
+  const sleep = deps.sleep ?? ((ms: number) => delay(ms));
   const file = path.join(dir, LOCK_FILE);
-  const startTimeOf = deps.startTimeOf ?? processStartTime;
-  const procStart = startTimeOf(pid);
-  const mine = JSON.stringify({ pid, started: (deps.now?.() ?? new Date()).toISOString(), ...(procStart === undefined ? {} : { procStart }) });
-  // A few rounds: each takeover or release by a racing start may need one more try, and a stuck file must not loop for ever.
+  const procStart = probes.startTimeOf(probes.pid);
+  const mine = JSON.stringify({
+    pid: probes.pid,
+    started: probes.now().toISOString(),
+    ...(procStart === undefined ? {} : { procStart }),
+    ...(probes.bootId === undefined ? {} : { bootId: probes.bootId }),
+  });
+  // Rounds: each takeover, release or wait by a racing start may need one more try, and a stuck file must not loop for ever.
   for (let round = 0; round < LOCK_ROUNDS; round++) {
-    if (await createLock(file, mine)) return () => release(file, mine); // NOSONAR S9382: each round depends on the last
+    if (await publishLock(dir, file, mine, deps.link ?? link)) return () => release(file, mine); // NOSONAR S9382: each round depends on the last
     const text = await readLock(file); // NOSONAR S9382: each round depends on the last
     if (text === undefined) continue; // released between the create and the read: try again
     const holder = holderOf(text);
-    if (holder !== undefined && heldBy(holder, pid, isAlive, startTimeOf)) throw new AlreadyRunning(holder.pid);
-    // Taken over: removed only if it is still the text just judged stale, so a start that raced us keeps its fresh lock.
-    if ((await readLock(file)) === text) await rm(file, { force: true }); // NOSONAR S9382: each round depends on the last
+    if (holder !== undefined && heldBy(holder, probes)) throw new AlreadyRunning(holder.pid);
+    if (holder === undefined && (await isYoung(file, probes.now()))) { // NOSONAR S9382: each round depends on the last
+      await sleep(RETRY_MS); // NOSONAR S9382: each round depends on the last
+      continue;
+    }
+    await takeOver(dir, file, text); // NOSONAR S9382: each round depends on the last
   }
   throw new Error(`Could not take the lock ${file}: it keeps changing under us`);
 }
 
-const LOCK_ROUNDS = 5;
-
-/** Whether the lock's holder is a running AIM other than us: its pid is alive, and wherever both start times are known they are equal. */
-function heldBy(
-  holder: { pid: number; procStart?: string },
-  self: number,
-  isAlive: (pid: number) => boolean,
-  startTimeOf: (pid: number) => string | undefined,
-): boolean {
-  if (holder.pid === self || !isAlive(holder.pid)) return false;
-  const now = startTimeOf(holder.pid);
-  return holder.procStart === undefined || now === undefined || now === holder.procStart;
+/**
+ * Makes `file` appear with `text` already in it: written under a name of its own and hard-linked to `file`, which fails with EEXIST
+ * when the lock is there. false when it is. Where hard links are not supported, the exclusive create is used (the lock may then be
+ * seen empty for a moment, which the young-lock wait covers).
+ */
+async function publishLock(dir: string, file: string, text: string, linkFile: NonNullable<LockDeps['link']>): Promise<boolean> {
+  const temp = path.join(dir, `${LOCK_FILE}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temp, text, { flag: 'wx' });
+    try {
+      await linkFile(temp, file);
+      return true;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      if (code === 'EEXIST') return false;
+      if (!LINK_UNSUPPORTED.has(code)) throw e;
+      return await createExclusive(file, text);
+    }
+  } finally {
+    await rm(temp, { force: true });
+  }
 }
 
-/** Creates the lock file exclusively with `text`; false when it is already there. */
-async function createLock(file: string, text: string): Promise<boolean> {
+/** Creates `file` exclusively with `text`; false when it is already there. */
+async function createExclusive(file: string, text: string): Promise<boolean> {
   try {
-    const handle = await open(file, 'wx');
-    try {
-      await handle.writeFile(text);
-    } finally {
-      await handle.close();
-    }
+    await writeFile(file, text, { flag: 'wx' });
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
     throw e;
+  }
+}
+
+/** Whether `file` was changed less than a few seconds ago; false when it is not there. */
+async function isYoung(file: string, now: Date): Promise<boolean> {
+  try {
+    return now.getTime() - (await stat(file)).mtimeMs < YOUNG_LOCK_MS;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw e;
+  }
+}
+
+/**
+ * Removes the lock `judged` stale by renaming it to a name of its own, which only one starter can do to a given file. If what was
+ * moved is not the text that was judged (another start replaced it in between), it is put back when the name is still free.
+ */
+async function takeOver(dir: string, file: string, judged: string): Promise<void> {
+  const moved = path.join(dir, `${LOCK_FILE}.stale.${randomUUID()}`);
+  try {
+    await rename(file, moved);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; // another starter took it first
+    throw e;
+  }
+  try {
+    if ((await readFile(moved, 'utf8').catch(() => undefined)) !== judged) await link(moved, file).catch(() => undefined);
+  } finally {
+    await rm(moved, { force: true });
   }
 }
 

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { defaultDirs } from '@aim/core/platform';
@@ -19,6 +19,7 @@ import {
   icaclsPath,
   ownSidOf,
   prepareConfigDir,
+  processBootId,
   processIsAlive,
   processStartTime,
   startFailure,
@@ -351,7 +352,7 @@ describe('acquireInstanceLock', () => {
   const read = async () => JSON.parse(await readFile(lockFile(), 'utf8')) as { pid: number; started: string };
 
   it('writes { pid, started } and removes the file on release, and a second release is harmless', async () => {
-    const release = await acquireInstanceLock(base, { pid: 4242, now: () => new Date('2026-11-13T10:00:00.000Z') });
+    const release = await acquireInstanceLock(base, { pid: 4242, now: () => new Date('2026-11-13T10:00:00.000Z'), bootIdOf: () => undefined, startTimeOf: () => undefined });
     expect(await read()).toEqual({ pid: 4242, started: '2026-11-13T10:00:00.000Z' });
     await release();
     expect(existsSync(lockFile())).toBe(false);
@@ -385,6 +386,7 @@ describe('acquireInstanceLock', () => {
     expect((await read()).pid).toBe(100);
     for (const junk of ['', 'not json', '{"pid":"x"}', '{"pid":-3}', '[]']) {
       await writeFile(lockFile(), junk);
+      await utimes(lockFile(), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000)); // an old unreadable lock
       await acquireInstanceLock(base, { pid: 300, isAlive: () => true });
       expect((await read()).pid).toBe(300);
     }
@@ -405,15 +407,138 @@ describe('acquireInstanceLock', () => {
     expect(kill).toHaveBeenCalledWith(7, 0);
   });
 
+  describe('the lock appears whole, and several starters meet it one at a time', () => {
+    const NOW = new Date('2026-11-13T12:00:00.000Z');
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    const leftovers = async () => (await readdir(base)).filter((n) => n.startsWith(`${LOCK_FILE}.`));
+
+    it('lets exactly one of several simultaneous fresh starts win; the others get AlreadyRunning with the winner as the holder', async () => {
+      const starts = Array.from({ length: 8 }, (_, i) => acquireInstanceLock(base, { pid: 200 + i, isAlive: () => true, ...none }));
+      const results = await Promise.allSettled(starts);
+      const won = results.filter((r) => r.status === 'fulfilled');
+      const refused = results.flatMap((r) => (r.status === 'rejected' ? [r.reason as unknown] : []));
+      expect(won).toHaveLength(1);
+      expect(refused).toHaveLength(7);
+      expect(refused.every((e) => e instanceof AlreadyRunning)).toBe(true);
+      const holder = (await read()).pid;
+      expect(holder).toBeGreaterThanOrEqual(200);
+      expect(new Set(refused.map((e) => (e as AlreadyRunning).pid))).toEqual(new Set([holder]));
+      // No half-written name is left beside the lock.
+      expect(await leftovers()).toEqual([]);
+    }, 20_000);
+
+    it('lets exactly one of several starters that meet one stale lock take it over', async () => {
+      await writeFile(lockFile(), JSON.stringify({ pid: 9, started: '2026-11-13T11:59:00.000Z' }));
+      const alive = (p: number) => p !== 9;
+      const results = await Promise.allSettled(
+        Array.from({ length: 8 }, (_, i) => acquireInstanceLock(base, { pid: 300 + i, isAlive: alive, now: () => NOW, ...none })),
+      );
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect(results.filter((r) => r.status === 'rejected' && r.reason instanceof AlreadyRunning)).toHaveLength(7);
+      expect((await read()).pid).toBeGreaterThanOrEqual(300);
+      expect(await leftovers()).toEqual([]);
+    }, 20_000);
+
+    it('falls back to the exclusive create where hard links are not supported, and fails on any other link error', async () => {
+      const unsupported = () => Promise.reject(Object.assign(new Error('no links'), { code: 'ENOTSUP' }));
+      const release = await acquireInstanceLock(base, { pid: 100, link: unsupported, ...none });
+      expect((await read()).pid).toBe(100);
+      await release();
+      const broken = () => Promise.reject(Object.assign(new Error('disk'), { code: 'EIO' }));
+      await expect(acquireInstanceLock(base, { pid: 100, link: broken, ...none })).rejects.toThrow('disk');
+      expect(await leftovers()).toEqual([]); // the temp name is removed on a failure too
+    });
+
+    it('waits for an unreadable lock that is young (it may be being written), and takes over one that is old', async () => {
+      await writeFile(lockFile(), '');
+      const sleeps: number[] = [];
+      const sleep = async (ms: number) => {
+        sleeps.push(ms);
+        await rm(lockFile()); // the writer finishes, or the holder goes
+      };
+      const release = await acquireInstanceLock(base, { pid: 300, isAlive: () => true, sleep, ...none });
+      expect(sleeps).toHaveLength(1);
+      expect((await read()).pid).toBe(300);
+      await release();
+
+      await writeFile(lockFile(), 'junk');
+      await utimes(lockFile(), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+      const sleeps2: number[] = [];
+      await acquireInstanceLock(base, { pid: 301, isAlive: () => true, sleep: (ms) => Promise.resolve(void sleeps2.push(ms)), ...none });
+      expect(sleeps2).toEqual([]);
+      expect((await read()).pid).toBe(301);
+    });
+
+    it('gives up with an error when a young unreadable lock never goes away', async () => {
+      await writeFile(lockFile(), '');
+      await expect(acquireInstanceLock(base, { pid: 300, sleep: () => Promise.resolve(), ...none })).rejects.toThrow(/keeps changing under us/);
+    });
+  });
+
+  describe('a lock from before the machine started belongs to no running process', () => {
+    const NOW = new Date('2026-11-13T12:00:00.000Z');
+    const UPTIME_S = 3600; // booted at 11:00
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    const hold = (started: string) => writeFile(lockFile(), JSON.stringify({ pid: 100, started }));
+    const start = () => acquireInstanceLock(base, { pid: 7, isAlive: () => true, now: () => NOW, uptimeS: () => UPTIME_S, ...none });
+
+    it('takes over a lock that started hours before boot, whatever its pid does now (a reused pid after a crash or a power cut)', async () => {
+      await hold('2026-11-13T09:00:00.000Z');
+      await start();
+      expect((await read()).pid).toBe(7);
+    });
+
+    it('holds a lock that started after boot, and one within the slack before it (the clock may have been set forward)', async () => {
+      await hold('2026-11-13T11:30:00.000Z');
+      await expect(start()).rejects.toBeInstanceOf(AlreadyRunning);
+      await hold('2026-11-13T10:55:00.000Z');
+      await expect(start()).rejects.toBeInstanceOf(AlreadyRunning);
+      await hold('2026-11-13T10:49:00.000Z'); // more than the 10 minutes of slack before boot
+      await start();
+      expect((await read()).pid).toBe(7);
+    });
+
+    it('ignores a started that is not a date', async () => {
+      await hold('yesterday');
+      await expect(start()).rejects.toBeInstanceOf(AlreadyRunning);
+    });
+  });
+
+  describe('the boot id tells a lock from before a host reboot where the start time cannot (Linux)', () => {
+    const bootIds = (own: string | undefined) => ({ startTimeOf: () => '5000', bootIdOf: () => own });
+
+    it('stores the boot id, and takes over a lock written under another boot even when pid and start time agree', async () => {
+      await acquireInstanceLock(base, { pid: 100, ...bootIds('boot-A') });
+      expect(await read()).toMatchObject({ pid: 100, procStart: '5000', bootId: 'boot-A' });
+      const release = await acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...bootIds('boot-B') });
+      expect((await read()).pid).toBe(7);
+      await release();
+    });
+
+    it('holds a lock of the same boot, and keeps the pid rule where either boot id is unknown', async () => {
+      await acquireInstanceLock(base, { pid: 100, ...bootIds('boot-A') });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...bootIds('boot-A') })).rejects.toBeInstanceOf(AlreadyRunning);
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...bootIds(undefined) })).rejects.toBeInstanceOf(AlreadyRunning);
+      await rm(lockFile());
+      await acquireInstanceLock(base, { pid: 100, ...bootIds(undefined) });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...bootIds('boot-B') })).rejects.toBeInstanceOf(AlreadyRunning);
+    });
+
+    it('has a default reader that answers the kernel boot id or nothing, never throws', () => {
+      const id = processBootId();
+      expect(id === undefined || id.length > 0).toBe(true);
+    });
+  });
+
   describe('the holder is told by its start time where the system gives one', () => {
     /** A start time per pid, as /proc would give it; a pid missing from the table has none readable. */
     const times = (table: Record<number, string>) => (p: number): string | undefined => table[p];
 
     it('stores the start time of this process beside { pid, started }', async () => {
-      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }), bootIdOf: () => undefined });
       expect(await read()).toEqual({ pid: 100, started: expect.any(String), procStart: '5000' });
       await rm(lockFile());
-      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({}) });
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({}), bootIdOf: () => undefined });
       expect(Object.keys(await read()).toSorted()).toEqual(['pid', 'started']);
     });
 
