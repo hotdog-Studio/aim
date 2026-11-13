@@ -332,10 +332,11 @@ function makeWorld(platform, faults = {}) {
       if (sup && !procs.get(supervisorPid).alive) sup.result = { code: null, signal: 'SIGKILL' };
       return Promise.resolve();
     },
+    // As the real endTree does: on win32 one taskkill /T ends the pid and its whole tree; elsewhere one signal reaches one pid.
     endTree(pid) {
       world.ended.push(pid);
       end(pid);
-      for (const p of procs.values()) if (p.ppid === pid && p.alive) world.deps.endTree(p.pid);
+      if (platform === 'win32') for (const p of procs.values()) if (p.ppid === pid && p.alive) world.deps.endTree(p.pid);
       return Promise.resolve();
     },
     cleanupFolders() {

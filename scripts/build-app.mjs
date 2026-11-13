@@ -216,14 +216,17 @@ export function lockedPackages(lockText) {
 export function checkLockedVersions(workerDir, lockText) {
   const locked = lockedPackages(lockText);
   const unlocked = [];
+  const unreadable = [];
   const visit = (dir) => {
     let info;
     try {
       info = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
     } catch {
-      return; // not a package folder (a scope, or a folder of files)
+      info = undefined;
     }
-    if (typeof info.name === 'string' && typeof info.version === 'string' && info.name !== '@aim/core' && !locked.has(`${info.name}@${info.version}`)) {
+    if (typeof info?.name !== 'string' || typeof info.version !== 'string') {
+      unreadable.push(dir); // fail closed: a folder in node_modules whose package cannot be named is not one the lockfile vouches for
+    } else if (info.name !== '@aim/core' && !locked.has(`${info.name}@${info.version}`)) {
       unlocked.push(`${info.name}@${info.version}`);
     }
     walk(path.join(dir, 'node_modules'));
@@ -237,6 +240,9 @@ export function checkLockedVersions(workerDir, lockText) {
     }
   };
   walk(path.join(workerDir, 'node_modules'));
+  if (unreadable.length > 0) {
+    throw new Error(`the deployed worker has ${unreadable.length} folder(s) under node_modules without a readable package.json (name and version), for example ${unreadable.slice(0, 5).join(', ')}`);
+  }
   if (unlocked.length > 0) {
     throw new Error(`the deployed worker holds ${unlocked.length} package version(s) the root pnpm-lock.yaml does not list, for example ${unlocked.slice(0, 5).join(', ')}`);
   }
@@ -269,11 +275,6 @@ export async function buildApp({
 } = {}) {
   const version = versionOf(root);
   assertSafeOut(root, out);
-  // `next build` rewrites apps/web/.next, which a `next dev` of the same checkout is using (it holds .next/lock while it runs).
-  if (existsSync(path.join(root, 'apps', 'web', '.next', 'lock'))) {
-    throw new Error('apps/web/.next/lock exists: a next dev (or another build) is using this checkout\'s apps/web/.next, and the web build would overwrite its files. Stop it first (or delete the file if nothing runs)');
-  }
-  log('build-app: note: the web build rewrites apps/web/.next; do not run it beside a `next dev` of this same checkout (another checkout is fine)');
   const workerOut = path.join(out, 'worker');
   const deployTarget = path.relative(root, workerOut);
   if (platform === 'win32' && /[\s&|<>^"%!]/.test(deployTarget)) {

@@ -58,7 +58,7 @@ function makeStandalone(standalone) {
 /** A stand-in repo: what the web build and the start script leave for build-app to collect. */
 function makeRepo() {
   put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
-  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages: {}\n");
+  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n");
   put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
   makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
   put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
@@ -72,6 +72,7 @@ function fakeRun(calls, { afterDeploy } = {}) {
     if (argv.includes('deploy')) {
       const target = path.resolve(cwd, argv.at(-1));
       put(path.join(target, 'dist', 'main.mjs'), '// worker');
+      putPackage(path.join(target, 'node_modules', 'better-sqlite3'), 'better-sqlite3', '12.0.0');
       const build = path.join(target, 'node_modules', 'better-sqlite3', 'build');
       put(path.join(build, 'Release', 'better_sqlite3.node'), 'binary');
       put(path.join(build, 'Release', 'obj', 'sqlite3.o'), 'object');
@@ -230,7 +231,7 @@ describe('buildApp', () => {
 
   it('fails when the deploy leaves a link in the worker folder', async () => {
     const run = fakeRun([], {
-      afterDeploy: (target) => symlinkSync(path.join(target, 'dist'), path.join(target, 'node_modules', 'linked'), 'junction'),
+      afterDeploy: (target) => symlinkSync(path.join(target, 'node_modules', 'better-sqlite3'), path.join(target, 'node_modules', 'linked'), 'junction'),
     });
     await assert.rejects(buildApp({ root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined }), /holds 1 link\(s\).*linked/);
   });
@@ -249,11 +250,12 @@ describe('buildApp', () => {
     assert.ok(existsSync(path.join(spaced, 'VERSION')));
   });
 
-  it('refuses to build beside a running next dev of the same checkout, which holds .next/lock', async () => {
+  it('is not stopped by a .next/lock file that a killed build left behind (Next ignores it itself)', async () => {
     put(path.join(root, 'apps', 'web', '.next', 'lock'));
     const calls = [];
-    await assert.rejects(buildApp({ root, out, platform: 'linux', run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined }), /next dev/);
-    assert.deepEqual(calls, []);
+    await buildApp({ root, out, platform: 'linux', run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(calls.length, 3);
+    assert.ok(existsSync(path.join(out, 'VERSION')));
   });
 
   it('fails when the web build left no server', async () => {
@@ -348,11 +350,32 @@ describe('checkLockedVersions', () => {
     assert.throws(() => checkLockedVersions(worker, lock), /c@3\.1\.0/);
   });
 
+  it('fails closed on a package folder without a readable package.json, naming it, and on one without a name or version', () => {
+    const worker = path.join(dir, 'worker');
+    putPackage(path.join(worker, 'node_modules', 'a'), 'a', '1.0.0');
+    put(path.join(worker, 'node_modules', 'broken', 'package.json'), '{ not json');
+    assert.throws(() => checkLockedVersions(worker, lock), /broken/);
+    rmSync(path.join(worker, 'node_modules', 'broken'), { recursive: true });
+    mkdirSync(path.join(worker, 'node_modules', 'empty'), { recursive: true });
+    assert.throws(() => checkLockedVersions(worker, lock), /empty/);
+    rmSync(path.join(worker, 'node_modules', 'empty'), { recursive: true });
+    put(path.join(worker, 'node_modules', 'noname', 'package.json'), '{"main":"x.js"}');
+    assert.throws(() => checkLockedVersions(worker, lock), /noname/);
+  });
+
+  it('fails closed on a nested folder without a readable package.json too', () => {
+    const worker = path.join(dir, 'worker');
+    putPackage(path.join(worker, 'node_modules', 'a'), 'a', '1.0.0');
+    put(path.join(worker, 'node_modules', 'a', 'node_modules', 'deep', 'index.js'));
+    assert.throws(() => checkLockedVersions(worker, lock), /deep/);
+  });
+
   it('is part of the build, read from the root lockfile through an injected reader', async () => {
     const run = fakeRun([], { afterDeploy: (target) => putPackage(path.join(target, 'node_modules', 'zzz'), 'zzz', '2.0.0') });
     const base = { root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined };
-    await assert.rejects(buildApp({ ...base, readLock: () => "lockfileVersion: '9.0'\npackages:\n  'zzz@1.0.0': {}\n" }), /zzz@2\.0\.0/);
-    await buildApp({ ...base, readLock: () => "lockfileVersion: '9.0'\npackages:\n  'zzz@2.0.0': {}\n" });
+    const lockWith = (zzz) => `lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  'zzz@${zzz}': {}\n`;
+    await assert.rejects(buildApp({ ...base, readLock: () => lockWith('1.0.0') }), /zzz@2\.0\.0/);
+    await buildApp({ ...base, readLock: () => lockWith('2.0.0') });
     assert.ok(existsSync(path.join(out, 'VERSION')));
   });
 });
