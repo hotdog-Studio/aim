@@ -680,7 +680,7 @@ The rules:
   cards is ignored with one warning line in the job log, and its files stay. What that takes from an author is only the step and the hint that went with it: your
   exporters no longer receive `ctx.source` (`{ kind: 'drop', after_import, … }`) for your cards, so a Folder-like exporter does not link a card's original into place
   for them (an earlier release would have told such a source's exporters that, although no step ever ran for it). Nothing else changes for a source. The scan
-  also treats a `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` folder at the top of your source's root as hidden: where the scan lists it (a card read whole, because Only camera folders is off or the card has no camera folder), its files get an `ignored` / `hidden` row; they are never read, and on a card read for its camera folders they lie outside those folders and get no row.
+  also treats a `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` folder at the top of your source's root as hidden: where the scan lists it (a card or camera read whole, because Only camera folders is off or it has no camera folder), its files get an `ignored` / `hidden` row; they are never read, and on a card or camera read for its camera folders they lie outside those folders and get no row.
 - A source that has something to plug in (`mounts`, `camera` or `removable`) names the hardware in
   `vendor` and `model`, and Dashboard shows those. For any other source the Dashboard row shows the
   instance's name ("Studio NAS"), so `vendor` and `model` can stay empty.

@@ -1070,7 +1070,7 @@ The state and the reason of a file:
 | `ignored` | `file_type` | An extension that is not in the import list, or a file outside the camera folders. |
 | `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
 | `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
-| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all ([AIM never writes to a card](#aim-never-writes-to-a-card)). |
+| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all (a card or camera read whole, an upload, a drop folder not in continuous mode; [AIM never writes to a card](#aim-never-writes-to-a-card)). |
 | `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
 
@@ -1550,7 +1550,7 @@ only to lock it; no data goes through that handle, [above](#unmount-and-eject-on
   folder can move or delete its files after an import, so the files stay on the card`. Saving such a rule through the API is refused (`After import applies to
   drop folder cards only`). A plugin source gets no step even if its object has the step's methods ([plugins.md](plugins.md#sources)).
 - **Three folders are skipped.** `System Volume Information`, `$RECYCLE.BIN` and `RECYCLER` (in any letter case) at the top of a card are treated as hidden
-  files: on every platform and for every source, a card reader, a camera listing, an rclone remote or an upload alike, and never read. Where the scan lists them (a card read whole, because Only camera folders is off or the card has no camera folder; a drop folder; a camera listing; an upload) their files get a row, `ignored` / `hidden`, and are never read; on a card read for its camera folders they lie outside those folders and get no row at all. Only the first segment of a path counts: a folder of that name deeper down (`DCIM/RECYCLER`), or a longer name that starts with
+  files: on every platform and for every source, a card reader, a camera listing, an rclone remote or an upload alike, and never read. Where the scan lists them (a card or camera read whole, because Only camera folders is off or it has no camera folder; an upload; a drop folder that is not in continuous mode) their files get a row, `ignored` / `hidden`, and are never read; on a card or camera read for its camera folders, and in a drop folder in continuous mode, they get no row at all. (For a drop folder "the top" is the top of each card's folder; a top-level folder of the drop folder with such a name is a card of its own.) Only the first segment of a path counts: a folder of that name deeper down (`DCIM/RECYCLER`), or a longer name that starts with
   one (`RECYCLER copy`), is read. A file at the top level named `RECYCLER` is skipped too. Files already imported from such a folder stay in the history.
 - **What AIM cannot prevent.** Windows itself may write to a card it mounts (a `System Volume Information` folder, for instance), and any program can. The
   card's write-protect switch is the only guarantee in hardware.
