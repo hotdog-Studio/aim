@@ -4,7 +4,9 @@
 //   request  { "id": <n>, "cmd": "<name>", ...args }
 //   reply    { "id": <n>, "ok": true, ...result }  or  { "id": <n>, "ok": false, "code": "<CODE>", "message": "<text>" }
 // A line that is not a request is answered with "id": null and the code BAD_REQUEST; the helper stays alive. A command that
-// streams sends { "id": <n>, "event": "<name>", ... } lines before its final reply. Requests are answered in order.
+// streams sends { "id": <n>, "event": "<name>", ... } lines before its final reply. Requests are read and answered in order, except
+// the background commands (the wpd.* commands that talk to a device, Dispatcher.cs): they run beside the reader, so a wpd.cancel can be
+// read while a wpd.copy runs, and their replies and events may arrive between the replies of the commands that follow them.
 // stdout carries protocol lines only; diagnostics go to stderr. The helper exits when its stdin closes, and the job handle
 // closes with it.
 //
@@ -17,7 +19,7 @@ using System.Text;
 
 namespace AimHelper
 {
-    /// <summary>The codes a reply's "code" holds. Later waves add BUSY.</summary>
+    /// <summary>The codes a reply's "code" holds.</summary>
     internal static class ErrorCodes
     {
         public const string BadRequest = "BAD_REQUEST";
@@ -30,6 +32,12 @@ namespace AimHelper
         public const string Refused = "REFUSED";
         /// <summary>volume.eject: Windows would not open the volume for the eject (it needs rights this account lacks).</summary>
         public const string AccessDenied = "ACCESS_DENIED";
+        /// <summary>wpd.*: the device is locked, or in use by another program, or shows no storage. Nothing was read or changed.</summary>
+        public const string Busy = "BUSY";
+        /// <summary>wpd.copy, wpd.files: the request was cancelled (wpd.cancel, or the helper was ending).</summary>
+        public const string Cancelled = "CANCELLED";
+        /// <summary>wpd.copy, wpd.files: the device went away while the request ran.</summary>
+        public const string DeviceGone = "DEVICE_GONE";
     }
 
     /// <summary>A command that cannot be done: becomes { ok: false, code, message }.</summary>
@@ -49,6 +57,15 @@ namespace AimHelper
         public long Id;
         public string Cmd;
         public Dictionary<string, object> Args;
+        /// <summary>Set for a background command: how a wpd.cancel reaches it. Null for an inline command.</summary>
+        public CancelToken Cancel;
+        /// <summary>Writes one { id, event, ... } line for this request, before its reply.</summary>
+        public Action<string, Dictionary<string, object>> Emit;
+
+        public void Event(string name, Dictionary<string, object> fields)
+        {
+            Emit(name, fields);
+        }
 
         /// <summary>A required whole-number argument within 1..max.</summary>
         public long RequirePositive(string name, long max)
@@ -89,9 +106,7 @@ namespace AimHelper
             return controlType <= 2;
         }
 
-        private static readonly object WriteLock = new object();
-        private static TextWriter output;
-        private static Dictionary<string, Func<Request, Dictionary<string, object>>> commands;
+        private static Dispatcher dispatcher;
 
         private static int Main(string[] args)
         {
@@ -99,16 +114,16 @@ namespace AimHelper
             {
                 ctrlHandler = OnConsoleControl;
                 SetConsoleCtrlHandler(ctrlHandler, true);
-                commands = new Dictionary<string, Func<Request, Dictionary<string, object>>>();
-                commands["hello"] = Hello;
-                commands["job.adopt"] = JobAdopt;
-                commands["job.release"] = JobRelease;
-                commands["volume.info"] = Volumes.Info;
-                commands["volume.eject"] = Volumes.Eject;
 
                 UTF8Encoding utf8 = new UTF8Encoding(false);
                 StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8);
-                output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+                dispatcher = new Dispatcher(new StreamWriter(Console.OpenStandardOutput(), utf8));
+                dispatcher.Register("hello", Hello, false);
+                dispatcher.Register("job.adopt", JobAdopt, false);
+                dispatcher.Register("job.release", JobRelease, false);
+                dispatcher.Register("volume.info", Volumes.Info, false);
+                dispatcher.Register("volume.eject", Volumes.Eject, false);
+                Wpd.Register(dispatcher);
                 string line;
                 while ((line = input.ReadLine()) != null)
                 {
@@ -116,8 +131,10 @@ namespace AimHelper
                     {
                         continue;
                     }
-                    HandleLine(line);
+                    dispatcher.HandleLine(line);
                 }
+                // stdin closed: the worker is gone. What still runs is told to stop and given a few seconds to remove its half-written files.
+                dispatcher.Shutdown(5000);
                 return 0;
             }
             catch (IOException)
@@ -135,112 +152,11 @@ namespace AimHelper
             }
         }
 
-        private static void HandleLine(string line)
-        {
-            Dictionary<string, object> body;
-            try
-            {
-                body = Json.Parse(line) as Dictionary<string, object>;
-            }
-            catch (JsonFormatException e)
-            {
-                Send(ErrorReply(null, ErrorCodes.BadRequest, e.Message));
-                return;
-            }
-            if (body == null)
-            {
-                Send(ErrorReply(null, ErrorCodes.BadRequest, "a request is a JSON object"));
-                return;
-            }
-            object id;
-            if (!body.TryGetValue("id", out id) || !(id is long))
-            {
-                Send(ErrorReply(null, ErrorCodes.BadRequest, "a request has a whole-number id"));
-                return;
-            }
-            object cmd;
-            if (!body.TryGetValue("cmd", out cmd) || !(cmd is string))
-            {
-                Send(ErrorReply(id, ErrorCodes.BadRequest, "a request has a cmd"));
-                return;
-            }
-            Func<Request, Dictionary<string, object>> handler;
-            if (!commands.TryGetValue((string)cmd, out handler))
-            {
-                Send(ErrorReply(id, ErrorCodes.UnknownCommand, "unknown command: " + (string)cmd));
-                return;
-            }
-            Request request = new Request();
-            request.Id = (long)id;
-            request.Cmd = (string)cmd;
-            request.Args = body;
-            Dictionary<string, object> reply = new Dictionary<string, object>();
-            reply["id"] = id;
-            try
-            {
-                Dictionary<string, object> result = handler(request);
-                reply["ok"] = true;
-                foreach (KeyValuePair<string, object> pair in result)
-                {
-                    reply[pair.Key] = pair.Value;
-                }
-            }
-            catch (HelperException e)
-            {
-                reply = ErrorReply(id, e.Code, e.Message);
-            }
-            catch (Exception e)
-            {
-                Console.Error.WriteLine("aim-helper: " + request.Cmd + " threw " + e);
-                reply = ErrorReply(id, ErrorCodes.Failed, e.GetType().Name + ": " + e.Message);
-            }
-            Send(reply);
-        }
-
-        private static Dictionary<string, object> ErrorReply(object id, string code, string message)
-        {
-            Dictionary<string, object> reply = new Dictionary<string, object>();
-            reply["id"] = id;
-            reply["ok"] = false;
-            reply["code"] = code;
-            reply["message"] = message;
-            return reply;
-        }
-
-        /// <summary>
-        /// One line on stdout, whole: replies and (later) events from other threads never interleave. A message that cannot be
-        /// written as JSON (an unsupported type, NaN) is answered with a FAILED reply for the same id instead: no reply path ends
-        /// the helper. Only a broken pipe (IOException) does, and then the worker is gone.
-        /// </summary>
-        private static void Send(Dictionary<string, object> message)
-        {
-            string line;
-            try
-            {
-                line = Json.Write(message);
-            }
-            catch (InvalidOperationException e)
-            {
-                object id;
-                message.TryGetValue("id", out id);
-                Console.Error.WriteLine("aim-helper: a reply could not be written: " + e.Message);
-                line = Json.Write(ErrorReply(id, ErrorCodes.Failed, "the reply could not be written: " + e.Message));
-            }
-            lock (WriteLock)
-            {
-                output.Write(line);
-                output.Write('\n');
-                output.Flush();
-            }
-        }
-
         private static Dictionary<string, object> Hello(Request request)
         {
-            List<string> names = new List<string>(commands.Keys);
-            names.Sort(StringComparer.Ordinal);
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["version"] = Version;
-            result["commands"] = names;
+            result["commands"] = dispatcher.CommandNames;
             return result;
         }
 

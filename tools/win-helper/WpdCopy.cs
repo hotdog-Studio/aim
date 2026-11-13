@@ -1,0 +1,517 @@
+// The copy loop of wpd.copy (Task 204): what a device file becomes on the PC. C# 5, the compiler that ships with Windows.
+//
+// This file holds NO COM and touches the disk only through ILocalFiles (WpdLocalFiles.cs), so the helper's self-test can run all of it
+// against a fake device and a fake disk, and a source test (apps/worker/src/win-helper-wpd-source.test.ts) can assert that nothing
+// here calls File, Directory or FileStream. The rules, each with a self-test case in tools/win-helper/selftest/WpdSelfTest.cs:
+//   * A file's name comes from the DEVICE and is hostile. PathRule refuses a name that is empty, "." or "..", that holds a separator,
+//     a colon (a drive, an alternate data stream), one of < > " | ? * or a control character, that ends in a dot or a space, that is a
+//     reserved device name (CON, PRN, AUX, NUL, COM1-9, LPT1-9 and their superscript forms, CONIN$, CONOUT$, with or without an
+//     extension) or that is over 240 UTF-8 bytes (the worker's own cap, packages/core/src/layout/resolve.ts). A refused name is that
+//     file's error event; nothing is written for it. The target is the folder plus the names, and is checked to stay inside the folder.
+//   * Bytes go to "<target>.part", created with CreateNew (an existing file is never opened for writing), through a buffer of 1 MiB;
+//     the size written is compared with the size the device gave; only then is the .part closed and renamed to the target. A rename
+//     never replaces a file. Anything else (a short or long read, a cancel, a device error) deletes the .part this copy created.
+//   * Sizes are 64 bits end to end.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace AimHelper
+{
+    /// <summary>The device's bytes of one file, read in order. Read returns 0 at the end; a device that fails throws DeviceReadException.</summary>
+    internal interface IByteSource : IDisposable
+    {
+        int Read(byte[] buffer, int count);
+
+        /// <summary>The length the stream itself reports, or -1 when it does not say.</summary>
+        long Length { get; }
+    }
+
+    /// <summary>The device failed to give bytes (it was unplugged, it hung up, a cancel broke the read).</summary>
+    internal sealed class DeviceReadException : Exception
+    {
+        public readonly int Code;
+
+        public DeviceReadException(int code, string message) : base(message)
+        {
+            Code = code;
+        }
+    }
+
+    /// <summary>A name that cannot be a file on the PC.</summary>
+    internal sealed class UnsafePathException : Exception
+    {
+        public UnsafePathException(string message) : base(message)
+        {
+        }
+    }
+
+    /// <summary>The disk, as the copy sees it: only these five things, so a fake can stand in and a test can see every one.</summary>
+    internal interface ILocalFiles
+    {
+        bool Exists(string path);
+        /// <summary>Creates a new, empty ".part" file for writing; throws IOException when anything of that name exists.</summary>
+        Stream CreateNew(string path);
+        /// <summary>Renames a ".part" to its final name; throws IOException when the final name exists (never replaces).</summary>
+        void Rename(string from, string to);
+        /// <summary>Deletes a ".part" file (and only that).</summary>
+        void Delete(string path);
+        void EnsureDirectory(string path);
+    }
+
+    /// <summary>What a device says one object is: the names from the storage down, and its size (-1 when it did not say).</summary>
+    internal sealed class CopyItem
+    {
+        public readonly string[] Segments;
+        public readonly long Size;
+
+        public CopyItem(string[] segments, long size)
+        {
+            Segments = segments;
+            Size = size;
+        }
+    }
+
+    /// <summary>The device as the batch sees it.</summary>
+    internal interface ICopySession
+    {
+        /// <summary>The names and size of an object; throws HelperException (NOT_FOUND...) when it is no file.</summary>
+        CopyItem Describe(string handle);
+        /// <summary>Opens the object's bytes for reading only.</summary>
+        IByteSource Open(string handle);
+        /// <summary>Whether the device is still connected (asked after a read error, to tell one bad file from a device that is gone).</summary>
+        bool DevicePresent();
+    }
+
+    internal static class PathRule
+    {
+        public const int MaxNameBytes = 240;
+
+        private static readonly char[] Forbidden = new char[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' };
+        private static readonly string[] Reserved = new string[] { "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" };
+
+        /// <summary>null when every name may be a file or folder name on Windows, else why not.</summary>
+        public static string Reject(IList<string> segments)
+        {
+            if (segments == null || segments.Count == 0)
+            {
+                return "the object has no name";
+            }
+            foreach (string name in segments)
+            {
+                string reason = RejectName(name);
+                if (reason != null)
+                {
+                    return reason;
+                }
+            }
+            return null;
+        }
+
+        public static string RejectName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+            {
+                return "a name is empty";
+            }
+            if (name == "." || name == "..")
+            {
+                return "a name is '" + name + "'";
+            }
+            foreach (char c in name)
+            {
+                if (c < 0x20 || c == 0x7f)
+                {
+                    return "a name holds a control character";
+                }
+                if (Array.IndexOf(Forbidden, c) >= 0)
+                {
+                    return "a name holds the character '" + c + "'";
+                }
+            }
+            char last = name[name.Length - 1];
+            if (last == '.' || last == ' ')
+            {
+                return "a name ends in a dot or a space";
+            }
+            if (Encoding.UTF8.GetByteCount(name) > MaxNameBytes)
+            {
+                return "a name is over " + MaxNameBytes + " bytes";
+            }
+            if (IsReservedDeviceName(name))
+            {
+                return "a name is a reserved device name";
+            }
+            return null;
+        }
+
+        /// <summary>CON.txt, nul, COM1, lpt9.jpg, COM and LPT with a superscript digit, CONIN$ and CONOUT$: Windows opens a device, not a file.</summary>
+        private static bool IsReservedDeviceName(string name)
+        {
+            int dot = name.IndexOf('.');
+            string stem = (dot < 0 ? name : name.Substring(0, dot)).TrimEnd(' ').ToUpperInvariant();
+            if (Array.IndexOf(Reserved, stem) >= 0)
+            {
+                return true;
+            }
+            if (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")))
+            {
+                char digit = stem[3];
+                return (digit >= '1' && digit <= '9') || digit == '\u00b9' || digit == '\u00b2' || digit == '\u00b3';
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// The full path of a file whose names are given, under a folder from RequireDirectory. Throws UnsafePathException for a refused
+        /// name, and again if the joined path is not (after Windows normalises it) inside the folder: the second check is the belt for
+        /// the braces of the first.
+        /// </summary>
+        public static string TargetOf(string dir, IList<string> segments)
+        {
+            string reason = Reject(segments);
+            if (reason != null)
+            {
+                throw new UnsafePathException(reason);
+            }
+            string prefix = dir.EndsWith("\\") ? dir : dir + "\\";
+            string joined = prefix + string.Join("\\", new List<string>(segments).ToArray());
+            string full;
+            try
+            {
+                full = Path.GetFullPath(joined);
+            }
+            catch (Exception e)
+            {
+                throw new UnsafePathException("the path is not usable (" + e.Message + ")");
+            }
+            if (!string.Equals(full, joined, StringComparison.OrdinalIgnoreCase) || !full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new UnsafePathException("the path would leave the folder");
+            }
+            return joined;
+        }
+
+        /// <summary>The folder of a target, without a trailing separator.</summary>
+        public static string ParentOf(string target)
+        {
+            return target.Substring(0, target.LastIndexOf('\\'));
+        }
+
+        /// <summary>
+        /// The folder a copy writes under: an absolute path with a drive letter (C:\x) or a network share (\\server\share\x), with no
+        /// "." or ".." and no device prefix (\\?\ or \\.\), that exists. Returned without a trailing separator (a drive root keeps it).
+        /// BAD_REQUEST otherwise.
+        /// </summary>
+        public static string RequireDirectory(string dir, Func<string, bool> exists)
+        {
+            string prefix;
+            string rest;
+            bool share = false;
+            if (dir == null || dir.Length < 3)
+            {
+                throw Bad("dir must be an absolute folder such as C:\\work");
+            }
+            if (dir[0] < 0x80 && char.IsLetter(dir[0]) && dir[1] == ':' && dir[2] == '\\')
+            {
+                prefix = dir.Substring(0, 3);
+                rest = dir.Substring(3);
+            }
+            else if (dir.StartsWith("\\\\") && dir[2] != '?' && dir[2] != '.')
+            {
+                prefix = "\\\\";
+                rest = dir.Substring(2);
+                share = true;
+            }
+            else
+            {
+                throw Bad("dir must be an absolute folder such as C:\\work");
+            }
+            if (rest.EndsWith("\\"))
+            {
+                rest = rest.Substring(0, rest.Length - 1);
+            }
+            List<string> parts = new List<string>();
+            if (rest.Length > 0)
+            {
+                parts.AddRange(rest.Split('\\'));
+            }
+            if (share && parts.Count < 2)
+            {
+                throw Bad("dir must name a server and a share");
+            }
+            foreach (string part in parts)
+            {
+                if (part.Length == 0 || part == "." || part == "..")
+                {
+                    throw Bad("dir must not hold '.', '..' or an empty folder name");
+                }
+                if (HasForbidden(part))
+                {
+                    throw Bad("dir holds a character a folder name cannot hold");
+                }
+            }
+            string normalised = prefix + string.Join("\\", parts.ToArray());
+            if (!exists(normalised))
+            {
+                throw Bad("dir must be an existing folder");
+            }
+            return normalised;
+        }
+
+        private static bool HasForbidden(string text)
+        {
+            foreach (char c in text)
+            {
+                if (c < 0x20 || c == 0x7f || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' || c == '/')
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static HelperException Bad(string message)
+        {
+            return new HelperException(ErrorCodes.BadRequest, message);
+        }
+    }
+
+    internal static class CopyKinds
+    {
+        public const string Done = "done";
+        public const string Error = "error";
+        public const string Cancelled = "cancelled";
+        public const string Device = "device";
+    }
+
+    internal sealed class CopyResult
+    {
+        public readonly string Kind;
+        public readonly string Message;
+        public readonly long Size;
+
+        public CopyResult(string kind, string message, long size)
+        {
+            Kind = kind;
+            Message = message;
+            Size = size;
+        }
+    }
+
+    internal static class CopyEngine
+    {
+        public const int BufferSize = 1048576;
+        public const string PartSuffix = ".part";
+
+        /// <summary>
+        /// Copies one file's bytes to target through "target.part". expected is the size the device gave (-1: the stream's own length is
+        /// used, and failing that the bytes received are trusted). Never throws: the result says done, error (this file only), cancelled
+        /// or device (the device failed while giving bytes; the caller decides whether it is gone).
+        /// </summary>
+        public static CopyResult CopyOne(IByteSource source, long expected, string target, ILocalFiles files, CancelToken cancel, byte[] buffer)
+        {
+            if (cancel.IsCancelled)
+            {
+                return new CopyResult(CopyKinds.Cancelled, "cancelled", 0);
+            }
+            string part = target + PartSuffix;
+            if (files.Exists(target))
+            {
+                return new CopyResult(CopyKinds.Error, "a file of that name is already in the folder; it was not replaced", 0);
+            }
+            if (files.Exists(part))
+            {
+                return new CopyResult(CopyKinds.Error, "a partial file of that name is already in the folder; it was left as it is", 0);
+            }
+            Stream output = null;
+            bool created = false;
+            bool renamed = false;
+            CopyResult result;
+            try
+            {
+                output = files.CreateNew(part);
+                created = true;
+                result = Pump(source, expected, output, cancel, buffer);
+                if (result.Kind == CopyKinds.Done)
+                {
+                    output.Flush();
+                    output.Dispose();
+                    output = null;
+                    files.Rename(part, target);
+                    renamed = true;
+                }
+            }
+            catch (Exception e)
+            {
+                result = new CopyResult(CopyKinds.Error, "could not write the file (" + e.Message + ")", 0);
+            }
+            finally
+            {
+                if (output != null)
+                {
+                    output.Dispose();
+                }
+                if (created && !renamed)
+                {
+                    DeleteQuietly(files, part);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>The loop. Done with the size written when the whole file was written; else why it was not.</summary>
+        private static CopyResult Pump(IByteSource source, long expected, Stream output, CancelToken cancel, byte[] buffer)
+        {
+            long total = 0;
+            if (expected < 0)
+            {
+                expected = source.Length;
+            }
+            while (true)
+            {
+                if (cancel.IsCancelled)
+                {
+                    return new CopyResult(CopyKinds.Cancelled, "cancelled", total);
+                }
+                int n;
+                try
+                {
+                    n = source.Read(buffer, buffer.Length);
+                }
+                catch (DeviceReadException e)
+                {
+                    if (cancel.IsCancelled)
+                    {
+                        return new CopyResult(CopyKinds.Cancelled, "cancelled", total);
+                    }
+                    return new CopyResult(CopyKinds.Device, "the device stopped giving bytes after " + total + " (" + e.Message + ")", total);
+                }
+                if (n <= 0)
+                {
+                    break;
+                }
+                total += n;
+                if (expected >= 0 && total > expected)
+                {
+                    return new CopyResult(CopyKinds.Error, "the device gave more bytes than the " + expected + " it said the file has", total);
+                }
+                output.Write(buffer, 0, n);
+            }
+            if (expected >= 0 && total != expected)
+            {
+                return new CopyResult(CopyKinds.Error, "the device gave only " + total + " of the " + expected + " bytes it said the file has", total);
+            }
+            return new CopyResult(CopyKinds.Done, null, total);
+        }
+
+        private static void DeleteQuietly(ILocalFiles files, string part)
+        {
+            try
+            {
+                files.Delete(part);
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("aim-helper: could not remove " + part + ": " + e.Message);
+            }
+        }
+    }
+
+    internal sealed class BatchResult
+    {
+        public int Copied;
+        public int Failed;
+        public string Ended = CopyBatch.EndedDone;
+    }
+
+    internal static class CopyBatch
+    {
+        public const string EndedDone = "done";
+        public const string EndedCancelled = "cancelled";
+        public const string EndedGone = "gone";
+
+        /// <summary>
+        /// Copies the objects in order into dir, one event per file through emit ({ handle, path, size } or { handle, error }). A file
+        /// that fails (a hostile name, a short read, a name that exists) is its own error and the batch goes on. A cancel ends the batch
+        /// at once, with no event for the file it hit. A device that fails and is no longer connected ends it too.
+        /// </summary>
+        public static BatchResult Run(ICopySession session, IList<string> handles, string dir, ILocalFiles files, CancelToken cancel, Action<Dictionary<string, object>> emit)
+        {
+            BatchResult batch = new BatchResult();
+            byte[] buffer = new byte[CopyEngine.BufferSize];
+            foreach (string handle in handles)
+            {
+                if (cancel.IsCancelled)
+                {
+                    batch.Ended = EndedCancelled;
+                    break;
+                }
+                CopyResult result = CopyFile(session, handle, dir, files, cancel, buffer);
+                if (result.Kind == CopyKinds.Cancelled)
+                {
+                    batch.Ended = EndedCancelled;
+                    break;
+                }
+                Dictionary<string, object> ev = new Dictionary<string, object>();
+                ev["handle"] = handle;
+                if (result.Kind == CopyKinds.Done)
+                {
+                    ev["path"] = result.Message;
+                    ev["size"] = result.Size;
+                    batch.Copied++;
+                }
+                else
+                {
+                    ev["error"] = result.Message;
+                    batch.Failed++;
+                }
+                emit(ev);
+                if (result.Kind == CopyKinds.Device && !session.DevicePresent())
+                {
+                    batch.Ended = EndedGone;
+                    break;
+                }
+            }
+            return batch;
+        }
+
+        /// <summary>One object; a Done result carries the final path in Message.</summary>
+        private static CopyResult CopyFile(ICopySession session, string handle, string dir, ILocalFiles files, CancelToken cancel, byte[] buffer)
+        {
+            try
+            {
+                CopyItem item = session.Describe(handle);
+                string target = PathRule.TargetOf(dir, item.Segments);
+                if (files.Exists(target) || files.Exists(target + CopyEngine.PartSuffix))
+                {
+                    return new CopyResult(CopyKinds.Error, "a file of that name is already in the folder; it was not replaced", 0);
+                }
+                files.EnsureDirectory(PathRule.ParentOf(target));
+                CopyResult copied;
+                using (IByteSource source = session.Open(handle))
+                {
+                    copied = CopyEngine.CopyOne(source, item.Size, target, files, cancel, buffer);
+                }
+                return copied.Kind == CopyKinds.Done ? new CopyResult(CopyKinds.Done, target, copied.Size) : copied;
+            }
+            catch (UnsafePathException e)
+            {
+                return new CopyResult(CopyKinds.Error, "unsafe name: " + e.Message, 0);
+            }
+            catch (HelperException e)
+            {
+                return new CopyResult(CopyKinds.Error, e.Message, 0);
+            }
+            catch (DeviceReadException e)
+            {
+                return cancel.IsCancelled ? new CopyResult(CopyKinds.Cancelled, "cancelled", 0) : new CopyResult(CopyKinds.Device, e.Message, 0);
+            }
+            catch (Exception e)
+            {
+                return new CopyResult(CopyKinds.Device, e.GetType().Name + ": " + e.Message, 0);
+            }
+        }
+    }
+}

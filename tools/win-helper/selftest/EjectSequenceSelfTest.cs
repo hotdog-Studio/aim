@@ -185,6 +185,11 @@ namespace AimHelper
             // ---- the bus names ----
             Check("the bus types of a card reader have their names", VolumeHandle.BusName(7) == "usb" && VolumeHandle.BusName(12) == "sd" && VolumeHandle.BusName(13) == "mmc" && VolumeHandle.BusName(11) == "sata" && VolumeHandle.BusName(17) == "nvme" && VolumeHandle.BusName(0) == "unknown" && VolumeHandle.BusName(99) == "unknown", "a bus name is wrong");
 
+            // ---- the portable-device commands (Task 204) ----
+            int wpdCases;
+            failures += WpdSelfTest.Run(out wpdCases);
+            cases += wpdCases;
+
             Console.WriteLine(failures == 0 ? "self-test: all " + cases + " passed" : "self-test: " + failures + " of " + cases + " FAILED");
             return failures == 0 ? 0 : 1;
         }
