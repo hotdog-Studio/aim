@@ -162,7 +162,10 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     const files = await group(paths);
     const { merged, ctx } = await merge(files);
     expect(merged).toBeUndefined();
-    expect(ctx.logs.some((l) => l.includes('left as they are: align_image_stack exited with code'))).toBe(true);
+    // Linux's Hugin 2022 exits non-zero for a frame it cannot read; Windows' Hugin 2025 says "Could not read file", skips it and exits 0, so the
+    // product's own count check (two aligned pictures for three) is what leaves the bracket alone there. Either way the originals come back.
+    const reason = process.platform === 'win32' ? 'align_image_stack wrote 2 aligned pictures for 3' : 'align_image_stack exited with code';
+    expect(ctx.logs.some((l) => l.includes(`left as they are: ${reason}`))).toBe(true);
     // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
     const left = (await readdir(path.join(ctx.workDir, 'hdr-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);

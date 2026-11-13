@@ -370,6 +370,22 @@ describe('cards', () => {
     expect(ids(await settled(make({ cards: 'whole', path: 'a/photos/' })))).toEqual(['rclone-sftp-photos']);
   });
 
+  // Task 198: a `local` remote's path on Windows is a drive path (the real-tool case "takes the whole path as one card" runs it against rclone).
+  it.each([
+    ['win32', String.raw`D:\Photos\Trip`, 'Trip'],
+    ['win32', 'D:\\Photos\\Trip\\', 'Trip'],
+    ['win32', 'D:/Photos/Trip/', 'Trip'],
+    ['win32', String.raw`\\nas\share\Trip`, 'Trip'],
+    ['linux', 'a/photos/', 'photos'],
+    ['darwin', 'a/photos', 'photos'],
+  ] as const)('on %s names the whole card for the last folder of %s', async (platform, remotePath, name) => {
+    expect(ids(await settled(make({ cards: 'whole', path: remotePath }, { platform })))).toEqual([`rclone-sftp-${name}`]);
+  });
+
+  it('on Linux a backslash is a character of a folder name, not a separator', async () => {
+    expect(ids(await settled(make({ cards: 'whole', path: String.raw`a/odd\name` }, { platform: 'linux' })))).toEqual([String.raw`rclone-sftp-odd\name`]);
+  });
+
   it('names the whole card root when the path is the remote itself', async () => {
     expect(ids(await settled(make({ cards: 'whole' })))).toEqual(['rclone-sftp-root']);
   });

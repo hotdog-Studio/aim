@@ -3,6 +3,8 @@ import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceConfigProblem, SourceFile, SourceSession, SourceType } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { messageOf } from '../errors.ts';
 import { NO_RCD, NOT_INSTALLED, REMOTE_NAME, installedRcd, rcloneInstalled, unknownRemote } from '../exporters/rclone.ts';
 import type { RcClient } from '../rclone/flags.ts';
@@ -71,6 +73,8 @@ export interface RcloneSourceDeps {
   timer?: Timer;
   /** Files copied at once. */
   batch?: number;
+  /** The platform the worker runs on (default: this one): on Windows a `local` remote's path is a drive path with backslashes. */
+  platform?: Platform;
   /** Bounds on one rc call: `call` for every call, `list` for the recursive listing; `total` for a whole relisting. */
   timeouts?: { call?: number; list?: number; total?: number };
   /** How often the remote is listed, and how long a failed listing's error stands. */
@@ -342,9 +346,13 @@ export class RcloneSource implements Source {
     return { id: `rclone-${remoteInId(this.deps.config.remote)}-${cleaned(folder)}`, label: folder, prefix, files: [] };
   }
 
-  /** The whole mode's card is named for the path's last folder, or `root` when the path is the remote itself. */
+  /**
+   * The whole mode's card is named for the path's last folder, or `root` when the path is the remote itself. A path is split at `/`; on Windows
+   * also at `\`, since a `local` remote's path there is `D:\Photos\Trip` (rclone takes both) and a card must not be named for the whole of it.
+   */
   private wholeName(): string {
-    return this.deps.config.path.split('/').findLast((segment) => segment !== '') ?? 'root';
+    const separators = (this.deps.platform ?? currentPlatform()) === 'win32' ? /[\\/]/ : '/';
+    return this.deps.config.path.split(separators).findLast((segment) => segment !== '') ?? 'root';
   }
 }
 

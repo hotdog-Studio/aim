@@ -39,7 +39,11 @@ describe('the settings', () => {
 
 describe('the arguments', () => {
   it('aligns with -m (the magnification change of a focus step) to TIFFs, cropped to the common area, 16 control points per cell', () => {
-    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'])).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
+    for (const platform of ['linux', 'darwin'] as const) {
+      expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], platform)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
+    }
+    // Windows' Hugin 2025 cannot fit the magnification with its default control point error limit of 3 pixels (merge-common.ts, Task 198).
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], 'win32')).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg', '/c/b.jpg']);
   });
 
   it('blends by contrast alone, with hard masks and a 5 pixel window, into a JPEG at the instance quality', () => {
@@ -76,7 +80,7 @@ const ok: StreamResult = { code: 0, stderrTail: [] };
 async function fakeTools(call: Call): Promise<StreamResult> {
   if (call.cmd === 'align_image_stack') {
     const prefix = call.args[call.args.indexOf('-a') + 1]!;
-    const inputs = call.args.slice(call.args.indexOf('16') + 1);
+    const inputs = inputsOf(call);
     await Promise.all(inputs.map((_, i) => writeFile(`${prefix}${String(i).padStart(4, '0')}.tif`, `aligned ${i}`)));
   } else if (call.cmd === 'enfuse') {
     await writeFile(call.args[call.args.indexOf('-o') + 1]!, 'stacked');
@@ -85,7 +89,11 @@ async function fakeTools(call: Call): Promise<StreamResult> {
 }
 
 const tag = (i: number): string => String(i + 1).padStart(4, '0');
-const inputsOf = (call: Call): string[] => call.args.slice(call.args.indexOf('16') + 1);
+/** The pictures `align_image_stack` was given: after `-c 16` and, on Windows, `-t 5`. */
+const inputsOf = (call: Call): string[] => {
+  const at = call.args.indexOf('-c') + 2;
+  return call.args.slice(call.args[at] === '-t' ? at + 2 : at);
+};
 
 /** `n` JPEGs of one focus bracket in DCIM/100OLYMP, as the dates phase leaves them: one second, the maker's focus tags read. */
 async function bracket(n: number, patch: Partial<MediaFile> = {}, ext = 'JPG'): Promise<MediaFile[]> {

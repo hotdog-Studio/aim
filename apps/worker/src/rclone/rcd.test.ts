@@ -1057,7 +1057,8 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
         expect((err as Error).message).toContain(
           `; the port is held by another process (pid ${pid}): `,
         );
-        expect((err as Error).message).toContain('address already in use');
+        // rclone passes the operating system's own words for a bind that fails: Linux's errno text, Windows' WSAEADDRINUSE text.
+        expect((err as Error).message).toContain(process.platform === 'win32' ? 'Only one usage of each socket address' : 'address already in use');
       } finally {
         await intruder.stop();
       }

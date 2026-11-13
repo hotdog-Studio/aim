@@ -1,6 +1,8 @@
 import { access, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ExportContext, MediaBracket, MediaFile, Transformer } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { messageOf } from '../errors.ts';
 import { largestPreview, PREVIEW_TAGS } from '../previews.ts';
 import type { ExtractedPreview } from '../previews.ts';
@@ -40,8 +42,23 @@ export interface Labels {
  * `align_image_stack`'s arguments: aligned TIFFs `<prefix>0000.tif`..., cropped to the area every frame covers, 16 control points
  * per grid cell. `magnification` adds `-m` (optimise the field of view of every frame but the first: the change of magnification
  * a focus step causes), which only the focus stack wants.
+ *
+ * On Windows the `-m` fit also gets `-t 5`, the largest control point error kept (default 3 pixels; Task 198): Hugin 2025.0.1, the build `tools:fetch`
+ * unpacks, cannot fit the field of view with the default on the lane's breathing bracket (1.2 % growth per step: "An error occurred during
+ * optimization"; 0.6 %: "detection parameters or don't optimize HFOV"), and with 5 it fits it from 0.3 % to 5 % growth with the same 16 points per cell
+ * (more points per cell, the first thing tried, fitted it but made the plain bracket's stack less sharp). The Linux image's Hugin 2022 fits it
+ * with the default, so its arguments stay as they were.
  */
-export const alignArgs = (prefix: string, images: readonly string[], magnification = false): string[] => [...(magnification ? ['-m'] : []), '-a', prefix, '-C', '-c', '16', ...images];
+export const alignArgs = (prefix: string, images: readonly string[], magnification = false, platform: Platform = currentPlatform()): string[] => [
+  ...(magnification ? ['-m'] : []),
+  '-a',
+  prefix,
+  '-C',
+  '-c',
+  '16',
+  ...(magnification && platform === 'win32' ? ['-t', '5'] : []),
+  ...images,
+];
 
 /**
  * exiftool's arguments to give a merged picture the metadata of its source (the best source of the first shot, R687): everything but

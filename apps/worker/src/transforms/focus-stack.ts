@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { TransformerType } from '@aim/core/plugins';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { alignArgs as mergedAlignArgs, fusedTransformer, mergeDeps, refuseKind } from './merge-common.ts';
 import type { FuseJob, Labels, MergeDeps } from './merge-common.ts';
 
@@ -33,9 +35,10 @@ const LABELS: Labels = { label: 'Focus stack', noun: 'stack', unit: 'shots' };
 
 /**
  * `align_image_stack`'s arguments: aligned TIFFs `<prefix>0000.tif`..., `-m` to optimise the field of view of every frame but
- * the first (the magnification change between focus steps), cropped to the area every frame covers, 16 control points per cell.
+ * the first (the magnification change between focus steps), cropped to the area every frame covers, 16 control points per cell (and, on Windows,
+ * errors up to 5 pixels kept: see `merge-common.ts`).
  */
-export const alignArgs = (prefix: string, images: readonly string[]): string[] => mergedAlignArgs(prefix, images, true);
+export const alignArgs = (prefix: string, images: readonly string[], platform: Platform = currentPlatform()): string[] => mergedAlignArgs(prefix, images, true, platform);
 
 /**
  * `enfuse`'s arguments: only the contrast weight counts (the sharpest frame wins at each pixel), the window it judges contrast in
