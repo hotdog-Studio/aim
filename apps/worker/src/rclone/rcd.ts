@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { messageOf } from '../errors.ts';
-import { SysError } from '../sys.ts';
+import { endTree as endProcessTree, SysError, treePlatformOf } from '../sys.ts';
+import type { TreePlatform } from '../sys.ts';
 
 /** How AIM starts and reaches `rclone rcd`. */
 export interface RcdOptions {
@@ -22,6 +23,10 @@ export interface RcdOptions {
   spawn?: typeof spawn;
   /** Test seam: replaces the global fetch. */
   fetch?: typeof fetch;
+  /** Test seam: replaces sys.ts's tree killer, which ends a daemon that did not quit when asked. */
+  endTree?: typeof endProcessTree;
+  /** The platform the daemon is ended on; the host's when omitted. */
+  platform?: TreePlatform;
 }
 
 /** `operations/fsinfo`, as far as AIM reads it. */
@@ -88,8 +93,10 @@ const PROBE_TIMEOUT_MS = 1_000;
  * cannot be reached fails in rclone's words; a wedged rcd (a hung mount, say) fails here.
  */
 const CALL_TIMEOUT_MS = 120_000;
-/** How long the child has to exit after SIGTERM, and again after SIGKILL. */
+/** How long the child has to exit after it was asked to quit, and again after it was ended. */
 const STOP_GRACE_MS = 3_000;
+/** How long `core/quit` may take to be answered, so a hung daemon does not stall a shutdown. */
+const QUIT_TIMEOUT_MS = 1_000;
 /** The stderr kept for error messages. */
 const TAIL_CHARS = 4096;
 const JSON_HEADERS = { 'content-type': 'application/json' };
@@ -215,14 +222,6 @@ class RcdChild {
     return `rclone rcd ${how} before answering`;
   }
 
-  /** SIGTERM, then SIGKILL when the child outlives the grace period. */
-  async terminate(): Promise<void> {
-    if (this.ended) return;
-    this.child.kill('SIGTERM');
-    if (await settlesWithin(this.closed, STOP_GRACE_MS)) return;
-    this.child.kill('SIGKILL');
-    await settlesWithin(this.closed, STOP_GRACE_MS);
-  }
 }
 
 /** Starts `rclone rcd` on first use and drives it over the rc API (POST JSON to `http://<addr>/<path>`). */
@@ -236,6 +235,8 @@ export class Rcd {
   private readonly env: NodeJS.ProcessEnv | undefined;
   private readonly spawnFn: typeof spawn;
   private readonly fetchFn: typeof fetch;
+  private readonly endTreeFn: typeof endProcessTree;
+  private readonly platform: TreePlatform;
   private proc: RcdChild | null = null;
   private starting: Promise<void> | null = null;
   /** Settles once every stop() so far has seen its child exit and the start it cut short fail. */
@@ -252,6 +253,8 @@ export class Rcd {
     this.env = opts.env;
     this.spawnFn = opts.spawn ?? spawn;
     this.fetchFn = opts.fetch ?? fetch;
+    this.endTreeFn = opts.endTree ?? endProcessTree;
+    this.platform = opts.platform ?? treePlatformOf(process.platform);
   }
 
   /**
@@ -366,7 +369,7 @@ export class Rcd {
   }
 
   /**
-   * Stops the child (SIGTERM, then SIGKILL) and waits for it to exit, and for a start it cut
+   * Stops the child (asks it to quit, then ends its tree) and waits for it to exit, and for a start it cut
    * short to fail; a stop() while another is under way waits for that one too. Safe to repeat.
    */
   async stop(): Promise<void> {
@@ -374,10 +377,32 @@ export class Rcd {
     const proc = this.proc;
     this.proc = null;
     const starting = this.starting?.catch(() => undefined);
-    const stopping = Promise.all([this.stopped, proc?.terminate(), starting]).then(() => undefined);
+    const stopping = Promise.all([this.stopped, proc && this.terminate(proc), starting]).then(() => undefined);
     // A failed stop is this caller's to see; a later stop() still waits for it, then goes on.
     this.stopped = stopping.catch(() => undefined);
     await stopping;
+  }
+
+  /**
+   * Ends `proc`. A daemon that has answered `core/pid` with its own pid is first asked to quit through `core/quit` (on every
+   * platform) and given STOP_GRACE_MS to exit; one that never proved itself is not, since another rcd may hold the port (R101).
+   * What is still running then, or could not be asked, is ended with the tree killer, and waited for once more.
+   */
+  private async terminate(proc: RcdChild): Promise<void> {
+    if (proc.ended) return;
+    if (proc.ready && (await this.quit()) && (await settlesWithin(proc.closed, STOP_GRACE_MS))) return;
+    const pid = proc.child.pid;
+    if (pid !== undefined) await this.endTreeFn(pid, { platform: this.platform, grace: true });
+    await settlesWithin(proc.closed, STOP_GRACE_MS);
+  }
+
+  /** Posts `core/quit`; whether rcd accepted it. A daemon that cannot be reached, or does not answer in QUIT_TIMEOUT_MS, is ended instead. */
+  private async quit(): Promise<boolean> {
+    try {
+      return (await this.post('core/quit', {}, QUIT_TIMEOUT_MS)).ok;
+    } catch {
+      return false;
+    }
   }
 
   /** Gives the next child, and the calls after it, `addr`. */
@@ -420,7 +445,7 @@ export class Rcd {
     try {
       await this.waitReady(proc, Date.now() + READY_TIMEOUT_MS);
     } catch (err) {
-      await proc.terminate();
+      await this.terminate(proc);
       throw err;
     }
     proc.ready = true;

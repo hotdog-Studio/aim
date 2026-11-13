@@ -22,9 +22,10 @@
 // scripts/start-supervisor.test.mjs drives it with fake children and a fake monotonic clock. The
 // wiring to the real ones runs only when this file is the entry point (`import.meta.main`), and it
 // has to stay in this one file because the image copies start.mjs alone.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { constants } from 'node:os';
+import { win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -49,6 +50,61 @@ export function envMs(env, name, fallback, warn = () => undefined) {
     return MAX_TIMER_MS;
   }
   return value;
+}
+
+/** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
+const TASKKILL_NOT_FOUND = 128;
+
+/** Runs `taskkill.exe` from its fixed path with execFile (never a shell, never a PATH lookup); an exit code is an answer, not an error. Exported for the tests, which run it on a stand-in program. */
+export function runTaskkill(file, args) {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, timeout: 10_000 }, (error, _stdout, stderr) => {
+      if (!error) resolve({ code: 0, stderr });
+      else resolve({ code: typeof error.code === 'number' ? error.code : null, stderr: stderr || error.message });
+    });
+  });
+}
+
+/**
+ * The scripts' tree killer (Task 187, design 5.4): the contract of `endTree` in apps/worker/src/sys.ts, which these plain .mjs
+ * files cannot import. On win32 it is one `<SystemRoot>\System32\taskkill.exe /PID <pid> /T /F` (no grace; Windows has no SIGTERM for a
+ * console program), and a pid that is already gone is not an error; any other failure is logged once, never thrown. Elsewhere it
+ * sends one signal to the pid: `signal`, else SIGTERM with `grace` and SIGKILL without. The supervisor owns the wait between the
+ * two (its kill delay), unlike the worker's, which waits 2 s itself. `run`, `env`, `kill` and `warn` are test seams.
+ */
+export async function endTree(pid, { platform, grace, signal, run = runTaskkill, env = process.env, kill = process.kill, warn = console.error }) {
+  if (platform !== 'win32') {
+    try {
+      kill(pid, signal ?? (grace ? 'SIGTERM' : 'SIGKILL'));
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  const args = ['/PID', String(pid), '/T', '/F'];
+  const file = win32.join(env.SystemRoot ? env.SystemRoot : 'C:\\Windows', 'System32', 'taskkill.exe');
+  let failure;
+  try {
+    const { code, stderr } = await run(file, args);
+    if (code !== 0 && code !== TASKKILL_NOT_FOUND) failure = `exited with code ${code}: ${stderr.trim()}`;
+  } catch (err) {
+    failure = err.message;
+  }
+  if (failure !== undefined) warn(`${file} ${args.join(' ')} ${failure}`);
+}
+
+/**
+ * Ends a supervised child the way its platform ends a process: on win32 its whole tree at once (`node --watch` and the Next server
+ * run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
+ * (the worker's own handler then runs its 30 s grace). A child without a pid never started: the signal is a no-op on it.
+ */
+export function endChild(child, signal, platform, end = endTree) {
+  if (platform === 'win32' && child.pid !== undefined) {
+    // Not awaited: the supervisor learns of the end from the child's `exit`, and `end` never rejects.
+    end(child.pid, { platform, grace: false });
+    return;
+  }
+  child.kill(signal);
 }
 
 /**
@@ -170,7 +226,13 @@ if (import.meta.main) {
   const ms = (name, fallback) => envMs(process.env, name, fallback, (line) => console.warn(line));
   const backoffMs = ms('AIM_START_WEB_BACKOFF_MS', 1000);
   const supervisor = createSupervisor({
-    spawnChild: ([command, ...args]) => spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit' }),
+    spawnChild: ([command, ...args]) => {
+      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit' });
+      // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
+      const signalChild = child.kill.bind(child);
+      child.kill = (signal) => endChild({ pid: child.pid, kill: signalChild }, signal, process.platform);
+      return child;
+    },
     now: () => performance.now(),
     setTimer: setTimeout,
     clearTimer: clearTimeout,

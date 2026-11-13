@@ -15,7 +15,7 @@
 // plugged-in card) and AIM_ALLOWED_ROOTS (the folders the directory picker offers; put a Folder destination's root
 // there). AIM_DEV_CMDS (the commands, as a JSON list of `{argv, cwd?}`) and AIM_DEV_KILL_AFTER_MS (the SIGKILL delay)
 // exist for the script's own tests (scripts/dev.test.mjs).
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import console from 'node:console';
 import { EventEmitter } from 'node:events';
 import { mkdirSync } from 'node:fs';
@@ -25,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
-import { createSupervisor, envMs } from './start.mjs';
+import { createSupervisor, endChild, envMs } from './start.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 /** How long a stop waits before it kills what is left. Next dev and `node --watch` stop at once; this is a backstop. */
@@ -70,10 +70,10 @@ function commandsFrom(env, root) {
 
 /**
  * Starts `argv` in `cwd` and returns what the supervisor needs of it: `on` and `kill`. On Windows `kill` ends the whole
- * tree (`node --watch` runs the worker as a child, and a plain kill would leave it holding port 8001); elsewhere it
- * sends the signal, which `node --watch` and `next dev` pass on and exit for.
+ * tree (`node --watch` runs the worker as a child, and a plain kill would leave it holding port 8001) through the scripts' one
+ * tree killer (`endChild` in start.mjs); elsewhere it sends the signal, which `node --watch` and `next dev` pass on and exit for.
  */
-function launch({ argv: [command, ...args], cwd }, env) {
+function launch({ argv: [command, ...args], cwd }, env, platform) {
   const child = spawn(command, args, { cwd, env, stdio: 'inherit' });
   const handle = new EventEmitter();
   child.on('error', (err) => handle.emit('error', err));
@@ -81,13 +81,8 @@ function launch({ argv: [command, ...args], cwd }, env) {
   let stopping = false;
   child.on('exit', (code, signal) => handle.emit('exit', stopping ? 0 : code, signal));
   handle.kill = (signal) => {
-    if (process.platform === 'win32' && child.pid !== undefined) {
-      stopping = true;
-      // eslint-disable-next-line sonarjs/no-os-command-from-path -- taskkill from the system PATH; a development script, never run by the product
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }); // NOSONAR S4036: development script run by hand on a developer machine
-    } else {
-      child.kill(signal);
-    }
+    if (platform === 'win32') stopping = true;
+    endChild(child, signal, platform);
   };
   return handle;
 }
@@ -106,7 +101,7 @@ if (import.meta.main) {
   );
 
   const supervisor = createSupervisor({
-    spawnChild: (argv) => launch(byArgv.get(argv), env),
+    spawnChild: (argv) => launch(byArgv.get(argv), env, process.platform),
     now: () => performance.now(),
     setTimer: setTimeout,
     clearTimer: clearTimeout,

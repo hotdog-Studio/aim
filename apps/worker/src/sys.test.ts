@@ -3,7 +3,8 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { commandExists, descendantsOf, deviceHeld, realRun, run, setProcessTable, setRunner, setStreamRunner, stream, SysError } from './sys.ts';
+import type { EndTreeOptions } from './sys.ts';
+import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, stream, runTaskkill, SysError, treePlatformOf } from './sys.ts';
 
 const node = process.execPath;
 
@@ -11,6 +12,7 @@ afterEach(() => {
   setRunner(null);
   setStreamRunner(null);
   setProcessTable(null);
+  setTreeEnd(null);
 });
 
 describe('run', () => {
@@ -559,4 +561,354 @@ describe('setStreamRunner', () => {
     await stream(node, ['-e', 'console.log(1)'], { onStdoutLine: (l) => real.push(l) });
     expect(real).toEqual(['1']);
   });
+});
+
+describe('endTree (Task 187)', () => {
+  /** The calls a fake taskkill saw, and what it answers. */
+  const fakeTaskkill = (answer: { code: number | null; stderr: string } | Error = { code: 0, stderr: '' }) => {
+    const calls: Array<[string, string[]]> = [];
+    const taskkill: NonNullable<EndTreeOptions['taskkill']> = async (file, args) => {
+      calls.push([file, args]);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    return { calls, taskkill };
+  };
+
+  describe('on win32, through an injected taskkill', () => {
+    it.each([true, false])('runs <SystemRoot>\\System32\\taskkill.exe /PID <pid> /T /F once and nothing else (grace %s)', async (grace) => {
+      const { calls, taskkill } = fakeTaskkill();
+      const signals: Array<[number, string]> = [];
+      const wait = vi.fn(async () => {});
+      await endTree(4321, {
+        platform: 'win32',
+        grace,
+        taskkill,
+        env: { SystemRoot: 'D:\\Win' },
+        wait,
+        signalProcess: (pid, signal) => signals.push([pid, signal]),
+      });
+      expect(calls).toEqual([['D:\\Win\\System32\\taskkill.exe', ['/PID', '4321', '/T', '/F']]]);
+      expect(signals).toEqual([]);
+      expect(wait).not.toHaveBeenCalled();
+    });
+
+    it.each([{}, { SystemRoot: '' }])('falls back to C:\\Windows when SystemRoot is unset or empty (%j)', async (env) => {
+      const { calls, taskkill } = fakeTaskkill();
+      await endTree(7, { platform: 'win32', grace: true, taskkill, env });
+      expect(calls[0]?.[0]).toBe('C:\\Windows\\System32\\taskkill.exe');
+    });
+
+    it('takes a pid that is already gone (exit 128) as the tree having ended by itself: no warning', async () => {
+      const { taskkill } = fakeTaskkill({ code: 128, stderr: 'ERROR: The process "7" not found.' });
+      const warn = vi.fn();
+      await endTree(7, { platform: 'win32', grace: false, taskkill, warn });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("logs any other failure once and still resolves, so it never replaces the caller's own error", async () => {
+      const refused = fakeTaskkill({ code: 1, stderr: 'ERROR: Access is denied.' });
+      const warn = vi.fn();
+      await expect(endTree(7, { platform: 'win32', grace: false, taskkill: refused.taskkill, warn })).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('Access is denied');
+
+      const missing = fakeTaskkill(new Error('spawn ENOENT'));
+      const warnAgain = vi.fn();
+      await expect(endTree(7, { platform: 'win32', grace: false, taskkill: missing.taskkill, warn: warnAgain })).resolves.toBeUndefined();
+      expect(warnAgain).toHaveBeenCalledTimes(1);
+      expect(String(warnAgain.mock.calls[0]?.[0])).toContain('spawn ENOENT');
+    });
+  });
+
+  describe.each(['linux', 'darwin'] as const)('on %s (POSIX), through injected signals', (platform) => {
+    const tool = 5000;
+    const child = 5001;
+    const grandchild = 5002;
+    const harness = () => {
+      const sent: Array<[number, string]> = [];
+      const waits: number[] = [];
+      let reads = 0;
+      setProcessTable({
+        // The tool has one child; the second read (when SIGKILL is due) also sees a grandchild.
+        proc: () => {
+          reads += 1;
+          const table = new Map([[child, tool]]);
+          return reads === 1 ? table : table.set(grandchild, child);
+        },
+        ps: () => {
+          throw new Error('ps ran');
+        },
+      });
+      const opts: EndTreeOptions = {
+        platform,
+        grace: true,
+        signalProcess: (pid, signal) => sent.push([pid, signal]),
+        wait: async (ms) => {
+          waits.push(ms);
+        },
+      };
+      return { sent, waits, opts, reads: () => reads };
+    };
+
+    it('with grace: SIGTERM to the group and the descendants, 2 s, then SIGKILL again over a fresh snapshot', async () => {
+      const h = harness();
+      await endTree(tool, h.opts);
+      expect(h.waits).toEqual([2000]);
+      expect(h.reads()).toBe(2);
+      expect(h.sent).toEqual([
+        [-tool, 'SIGTERM'],
+        [child, 'SIGTERM'],
+        [-tool, 'SIGKILL'],
+        [child, 'SIGKILL'],
+        [grandchild, 'SIGKILL'],
+      ]);
+    });
+
+    it('without grace: one SIGKILL at once, no wait', async () => {
+      const h = harness();
+      await endTree(tool, { ...h.opts, grace: false });
+      expect(h.waits).toEqual([]);
+      expect(h.reads()).toBe(1);
+      expect(h.sent).toEqual([
+        [-tool, 'SIGKILL'],
+        [child, 'SIGKILL'],
+      ]);
+    });
+
+    it('sends no SIGKILL when the tool closed on its own during the grace (cancelled)', async () => {
+      const h = harness();
+      const cancel = new AbortController();
+      await endTree(tool, {
+        ...h.opts,
+        cancel: cancel.signal,
+        wait: async (ms) => {
+          h.waits.push(ms);
+          cancel.abort();
+        },
+      });
+      expect(h.sent).toEqual([
+        [-tool, 'SIGTERM'],
+        [child, 'SIGTERM'],
+      ]);
+    });
+
+    it('signals the pid itself when there is no such group, or hands it to the fallback', async () => {
+      const sent: Array<[number, string]> = [];
+      const noGroup = (pid: number, signal: string): void => {
+        sent.push([pid, signal]);
+        if (pid < 0) throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      };
+      setProcessTable({ proc: () => new Map(), ps: () => '' });
+      await endTree(tool, { platform, grace: false, signalProcess: noGroup });
+      expect(sent).toEqual([
+        [-tool, 'SIGKILL'],
+        [tool, 'SIGKILL'],
+      ]);
+
+      const viaFallback: string[] = [];
+      sent.length = 0;
+      await endTree(tool, { platform, grace: false, signalProcess: noGroup, fallback: (signal) => viaFallback.push(signal) });
+      expect(sent).toEqual([[-tool, 'SIGKILL']]);
+      expect(viaFallback).toEqual(['SIGKILL']);
+    });
+
+    it('does not throw for a process that is already gone', async () => {
+      setProcessTable({ proc: () => new Map([[child, tool]]), ps: () => '' });
+      const gone = (): void => {
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      };
+      await expect(endTree(tool, { platform, grace: false, signalProcess: gone })).resolves.toBeUndefined();
+    });
+  });
+
+  it('runTaskkill hands back the exit code and stderr of the program it ran, a failure to start as no code', async () => {
+    expect(await runTaskkill(node, ['-e', '0'])).toEqual({ code: 0, stderr: '' });
+    expect(await runTaskkill(node, ['-e', 'console.error("gone"); process.exit(128)'])).toMatchObject({ code: 128, stderr: expect.stringContaining('gone') });
+    const missing = await runTaskkill(path.join(tmpdir(), 'aim-no-such-taskkill.exe'), []);
+    expect(missing.code).toBeNull();
+    expect(missing.stderr).toContain('ENOENT');
+  }, 20_000);
+
+  it('treePlatformOf maps the host platform: win32 and darwin as they are, every other one is POSIX like linux', () => {
+    expect(treePlatformOf('win32')).toBe('win32');
+    expect(treePlatformOf('darwin')).toBe('darwin');
+    expect(treePlatformOf('linux')).toBe('linux');
+    expect(treePlatformOf('freebsd')).toBe('linux');
+  });
+});
+
+describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
+  it('arms endTree itself (grace, the host platform) and still reports a timeout with the old text and a null code', async () => {
+    const seen: Array<[number, EndTreeOptions]> = [];
+    setTreeEnd(async (pid, opts) => {
+      seen.push([pid, opts]);
+      // What taskkill /F does to the tool on Windows (exit code 1), and a signal does elsewhere.
+      process.kill(pid, 'SIGKILL');
+    });
+    const err = (await run(node, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.kind).toBe('timeout');
+    expect(err.code).toBeNull();
+    expect(err.message).toContain(`${node} -e setTimeout(()=>{},10000) timed out after 300ms`);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.[0]).toBeGreaterThan(0);
+    expect(seen[0]?.[1]).toMatchObject({ platform: treePlatformOf(process.platform), grace: true });
+  }, 20_000);
+
+  it('does not call endTree for a run that finishes in time', async () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    expect((await run(node, ['-e', 'console.log(1)'], { timeoutMs: 20_000 })).code).toBe(0);
+    expect(ended).not.toHaveBeenCalled();
+  });
+
+  it('stream and an aborted run call it the same way', async () => {
+    const platforms: string[] = [];
+    setTreeEnd(async (pid, opts) => {
+      platforms.push(`${opts.platform}:${opts.grace}`);
+      process.kill(pid, 'SIGKILL');
+    });
+    const controller = new AbortController();
+    const running = run(node, ['-e', 'setTimeout(()=>{},10000)'], { signal: controller.signal, timeoutMs: 60_000 });
+    controller.abort();
+    expect(((await running.catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
+    const streamed = (await stream(node, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
+    expect(streamed.kind).toBe('timeout');
+    const host = treePlatformOf(process.platform);
+    expect(platforms).toEqual([`${host}:true`, `${host}:true`]);
+  }, 20_000);
+});
+
+/**
+ * The Windows twins of the real process-tree cases above (R576): a Node parent that starts a Node grandchild; `taskkill /T /F` ends
+ * both. The POSIX cases run only off Windows and these only on it, so each machine runs one real set; the branch logic is covered on
+ * both by the injected-runner tests of `endTree`.
+ */
+describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Task 187)', () => {
+  const alive = (pid: number): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const goneWithin = async (pid: number, tries = 150): Promise<boolean> => {
+    if (!alive(pid)) return true;
+    if (tries === 0) return false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return goneWithin(pid, tries - 1);
+  };
+  const started: number[] = [];
+  afterEach(() => {
+    for (const pid of started.splice(0)) {
+      try {
+        process.kill(pid);
+      } catch {
+        // already gone, as it should be
+      }
+    }
+  });
+
+  /** A Node parent that starts a Node grandchild, prints the grandchild's pid and waits. */
+  const parent = [
+    '-e',
+    'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)',
+  ];
+
+  it('ends the grandchild of a streamed tool when the signal aborts', async () => {
+    const controller = new AbortController();
+    let grandchild = 0;
+    const err = (await stream(node, parent, {
+      signal: controller.signal,
+      onStdoutLine: (line) => {
+        grandchild = Number(line);
+        started.push(grandchild);
+        controller.abort();
+      },
+    }).catch((e: unknown) => e)) as SysError;
+    expect(err.kind).toBe('aborted');
+    expect(grandchild).toBeGreaterThan(1);
+    expect(await goneWithin(grandchild)).toBe(true);
+  }, 20_000);
+
+  it('ends the grandchild of a streamed tool when it times out', async () => {
+    let grandchild = 0;
+    const err = (await stream(node, parent, {
+      timeoutMs: 3_000,
+      onStdoutLine: (line) => {
+        grandchild = Number(line);
+        started.push(grandchild);
+      },
+    }).catch((e: unknown) => e)) as SysError;
+    expect(err.kind).toBe('timeout');
+    expect(err.message).toContain('timed out after 3000ms');
+    expect(grandchild).toBeGreaterThan(1);
+    expect(await goneWithin(grandchild)).toBe(true);
+  }, 20_000);
+
+  /** `run` hands the output back only at the end, so the grandchild's pid goes through a file the parent writes. */
+  const runWithPidFile = async (opts: Parameters<typeof run>[2], act: (pidFile: string, running: Promise<unknown>) => Promise<void>) => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-tree-'));
+    const pidFile = path.join(dir, 'pid');
+    try {
+      const script = `const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setTimeout(() => {}, 30000)`;
+      await act(pidFile, run(node, ['-e', script], opts));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('ends the grandchild of a `run` tool when its signal aborts', async () => {
+    const controller = new AbortController();
+    await runWithPidFile({ signal: controller.signal }, async (pidFile, running) => {
+      await vi.waitFor(() => expect(Number(readFileSync(pidFile, 'utf8'))).toBeGreaterThan(1), { timeout: 10_000 });
+      const grandchild = Number(readFileSync(pidFile, 'utf8'));
+      started.push(grandchild);
+      controller.abort();
+      expect(((await running.catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
+      expect(await goneWithin(grandchild)).toBe(true);
+    });
+  }, 20_000);
+
+  it('ends the grandchild of a `run` tool when the run times out, and reports a timeout', async () => {
+    await runWithPidFile({ timeoutMs: 3_000 }, async (pidFile, running) => {
+      const err = (await running.catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
+      expect(err.message).toContain('timed out after 3000ms');
+      const grandchild = Number(readFileSync(pidFile, 'utf8'));
+      started.push(grandchild);
+      expect(grandchild).toBeGreaterThan(1);
+      expect(await goneWithin(grandchild)).toBe(true);
+    });
+  }, 20_000);
+});
+
+describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (Task 187)', () => {
+  it('ends a child the tool of a `run` started when the run times out', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-timeout-tree-'));
+    const pidFile = path.join(dir, 'pid');
+    try {
+      const err = (await run('sh', ['-c', `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`], { timeoutMs: 3_000 }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
+      expect(err.message).toContain('timed out after 3000ms');
+      const grandchild = Number(readFileSync(pidFile, 'utf8'));
+      expect(grandchild).toBeGreaterThan(1);
+      await vi.waitFor(
+        () => {
+          let up = true;
+          try {
+            process.kill(grandchild, 0);
+          } catch {
+            up = false;
+          }
+          expect(up).toBe(false);
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

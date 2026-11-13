@@ -24,7 +24,7 @@ export interface RunOptions {
    */
   encoding?: 'utf8' | 'latin1';
   /**
-   * Aborting it ends the command as `StreamOptions.signal` does (the child and, on POSIX, everything it started, found by parent pid:
+   * Aborting it ends the command as `StreamOptions.signal` does (the child and everything it started: on POSIX found by parent pid,
    * SIGTERM, then SIGKILL after a short grace; restic starts rclone this way) and rejects with a SysError of kind `aborted`,
    * `allowNonZero` or not. A signal that is already aborted starts nothing. Unlike a streamed child, this one does not lead a process
    * group of its own (`execFile` does not take `detached`), so a descendant that left the tree before the signal is not reached.
@@ -71,24 +71,29 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
   if (signal?.aborted) return Promise.reject(aborted(''));
   return new Promise((resolve, reject) => {
     let cancelled = false;
+    let timedOut = false;
+    let timer: NodeJS.Timeout | undefined;
     let killer: TreeKiller | undefined;
     const onAbort = (): void => {
       cancelled = true;
       killer?.start();
     };
+    // execFile's own `timeout` ends only the direct child, once, with SIGTERM, and a taskkill-style end leaves an exit code, not a
+    // signal: the timeout is armed here instead and ends the whole tree (design 5.4).
+    const limit = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? opts.timeoutMs : undefined;
     const child = execFile(
       cmd,
       args,
       {
         cwd: opts.cwd,
         env: { ...process.env, ...opts.env },
-        timeout: opts.timeoutMs,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
         encoding: opts.encoding ?? 'utf8',
         windowsHide: true,
       },
       (error, stdout, stderr) => {
         signal?.removeEventListener('abort', onAbort);
+        clearTimeout(timer);
         killer?.stop();
         if (!error) {
           resolve({ stdout, stderr, code: 0 });
@@ -98,7 +103,8 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
           reject(aborted(stderr));
           return;
         }
-        const exitCode = typeof error.code === 'number' ? error.code : null;
+        // A tool that was ended for running out of time has no exit code of its own, whatever taskkill left it with.
+        const exitCode = typeof error.code === 'number' && !timedOut ? error.code : null;
         if (exitCode !== null && opts.allowNonZero) {
           resolve({ stdout, stderr, code: exitCode });
           return;
@@ -106,7 +112,7 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
         const text = stderr || (exitCode === null ? error.message : '');
         let reason: string | undefined;
         let kind: SysErrorKind = 'exit';
-        if (exitCode === null && error.killed && opts.timeoutMs !== undefined) {
+        if (timedOut) {
           reason = `${cmd} ${args.join(' ')} timed out after ${opts.timeoutMs}ms`;
           kind = 'timeout';
         } else if (exitCode === null) {
@@ -116,9 +122,13 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
         reject(new SysError(cmd, args, exitCode, text, reason, kind));
       },
     );
-    if (signal !== undefined) {
-      killer = treeKiller(child);
-      signal.addEventListener('abort', onAbort, { once: true });
+    if (signal !== undefined || limit !== undefined) killer = treeKiller(child);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (limit !== undefined) {
+      timer = setTimeout(() => {
+        timedOut = true;
+        killer?.start();
+      }, limit);
     }
   });
 }
@@ -137,7 +147,7 @@ export function setRunner(fn: Runner | null): void {
 }
 
 export interface StreamOptions {
-  /** Aborting it kills the child and, on POSIX, everything it started (SIGTERM, then SIGKILL after a short grace) and rejects with a SysError. */
+  /** Aborting it ends the child and everything it started (`endTree`: SIGTERM, then SIGKILL after a short grace; one `taskkill /T /F` on Windows) and rejects with a SysError. */
   signal?: AbortSignal;
   timeoutMs?: number;
   cwd?: string;
@@ -246,63 +256,178 @@ export function descendantsOf(root: number): number[] {
 const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...new Set([...a, ...b])];
 
 /**
- * Signals the tool and everything it started. A tool such as Hugin's `hugin_executor` runs `nona` and `enblend` below it, and
- * killing only the process we spawned leaves them running (for minutes, at several GB, writing into a folder that is being
- * removed). On POSIX the tool leads a group of its own (`detached` below) and the group is signalled; that is not enough alone,
- * because `hugin_executor` (wxWidgets) starts its tools through a shell in a group of its own, so the descendants found by parent
- * pid (`known`, taken before the tool is signalled, since its children are re-parented once it dies) are signalled too. On Windows
- * the child alone is.
- *
- * Two limits of signalling by pid (R582). A process started after a snapshot is missed by the signal sent on it: the SIGKILL timer
- * therefore takes the snapshot again when it fires (the tool is usually alive then; `close` waits for the stdio pipes, so a dead tool whose grandchild holds one still reaches the timer, where `descendantsOf` finds nothing and the first snapshot stays in the union) and
- * signals the union, which catches what a surviving descendant started during the grace; what is started after that second
- * snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not found.
- * And a pid in `known` whose process exits during the 2 s grace can be handed to an unrelated process before the SIGKILL reaches
- * it; the window is those two seconds, and the kernel only reuses a pid after the counter wraps, which one cancel does not do.
+ * The platforms the tree killer tells apart. `darwin` takes the POSIX path; only `win32` is different. Task 181's `Platform` in
+ * `@aim/core/platform` has the same three values and replaces this alias when both are merged.
  */
-function killTree(child: ChildProcess, signal: NodeJS.Signals, known: readonly number[]): void {
-  if (!GROUPS || child.pid === undefined) {
-    child.kill(signal);
-    return;
-  }
-  try {
-    process.kill(-child.pid, signal);
-  } catch {
-    child.kill(signal); // No such group any more.
-  }
-  for (const pid of known) {
-    try {
-      process.kill(pid, signal);
-    } catch {
-      // Already gone.
-    }
-  }
+export type TreePlatform = 'linux' | 'win32' | 'darwin';
+
+/** The `TreePlatform` of a Node platform name: every one but win32 and darwin signals like linux. */
+export function treePlatformOf(platform: NodeJS.Platform): TreePlatform {
+  if (platform === 'win32' || platform === 'darwin') return platform;
+  return 'linux';
 }
 
-/** Ends `child` and what it started on demand: `start()` signals SIGTERM now and SIGKILL after the grace; `stop()` cancels the SIGKILL. */
+/** How long a taskkill may take; it answers at once, so this only bounds a wedged one. */
+const TASKKILL_TIMEOUT_MS = 10_000;
+/** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
+const TASKKILL_NOT_FOUND = 128;
+
+export interface EndTreeOptions {
+  platform: TreePlatform;
+  /**
+   * POSIX: SIGTERM, then SIGKILL after 2 s when true; SIGKILL at once when false. Windows has no SIGTERM for a console program, so
+   * its one `taskkill /T /F` ignores it.
+   */
+  grace: boolean;
+  /** Aborting it cancels the pending SIGKILL: the tool closed during the grace by itself. */
+  cancel?: AbortSignal;
+  /** Used where there is no process group to signal (the pid itself is signalled otherwise); `ChildProcess.kill` for a child we hold. */
+  fallback?: (signal: NodeJS.Signals) => void;
+  /** Test seams: the signal call (default `process.kill`), the grace timer (default a real one), taskkill, its environment, the log. */
+  signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
+  wait?: (ms: number, cancel?: AbortSignal) => Promise<void>;
+  taskkill?: (file: string, args: string[]) => Promise<{ code: number | null; stderr: string }>;
+  env?: NodeJS.ProcessEnv;
+  warn?: (message: string) => void;
+}
+
+/** Resolves after `ms`, or as soon as `cancel` aborts. */
+function graceTimer(ms: number, cancel?: AbortSignal): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = setTimeout(resolve, ms);
+  cancel?.addEventListener(
+    'abort',
+    () => {
+      clearTimeout(timer);
+      resolve();
+    },
+    { once: true },
+  );
+  return promise;
+}
+
+/** Runs `taskkill.exe` from its fixed path with execFile (never a shell, never a PATH lookup); an exit code is an answer, not an error. Exported for the tests, which run it on a stand-in program. */
+export function runTaskkill(file: string, args: string[]): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS }, (error, _stdout, stderr) => {
+      if (!error) resolve({ code: 0, stderr });
+      else resolve({ code: typeof error.code === 'number' ? error.code : null, stderr: stderr || error.message });
+    });
+  });
+}
+
+/** `<SystemRoot>\System32\taskkill.exe`; `C:\Windows` when the environment has no SystemRoot. Built with win32 path rules on any host. */
+function taskkillPath(env: NodeJS.ProcessEnv): string {
+  const root = env.SystemRoot === undefined || env.SystemRoot === '' ? 'C:\\Windows' : env.SystemRoot;
+  return path.win32.join(root, 'System32', 'taskkill.exe');
+}
+
+async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> {
+  const args = ['/PID', String(pid), '/T', '/F'];
+  const file = taskkillPath(opts.env ?? process.env);
+  let failure: string | undefined;
+  try {
+    const { code, stderr } = await (opts.taskkill ?? runTaskkill)(file, args);
+    if (code !== 0 && code !== TASKKILL_NOT_FOUND) failure = `exited with code ${code}: ${stderr.trim()}`;
+  } catch (e) {
+    failure = (e as Error).message;
+  }
+  // Never thrown: the caller reports its own aborted or timeout error, and a tree that would not end is not worth replacing it.
+  if (failure !== undefined) (opts.warn ?? console.error)(`${file} ${args.join(' ')} ${failure}`);
+}
+
+/**
+ * Signals the tool and everything it started. A tool such as Hugin's `hugin_executor` runs `nona` and `enblend` below it, and
+ * killing only the process we spawned leaves them running (for minutes, at several GB, writing into a folder that is being
+ * removed). On POSIX the tool may lead a group of its own (a streamed one does, `detached` below) and the group is signalled; that
+ * is not enough alone, because `hugin_executor` (wxWidgets) starts its tools through a shell in a group of its own, so the
+ * descendants found by parent pid (`known`, taken before the tool is signalled, since its children are re-parented once it dies) are
+ * signalled too.
+ *
+ * Two limits of signalling by pid (R582). A process started after a snapshot is missed by the signal sent on it: the SIGKILL
+ * therefore takes the snapshot again when the grace is up (the tool is usually alive then; `close` waits for the stdio pipes, so a
+ * dead tool whose grandchild holds one still reaches that point, where `descendantsOf` finds nothing and the first snapshot stays in
+ * the union) and signals the union, which catches what a surviving descendant started during the grace; what is started after that
+ * second snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not
+ * found. And a pid in `known` whose process exits during the 2 s grace can be handed to an unrelated process before the SIGKILL
+ * reaches it; the window is those two seconds, and the kernel only reuses a pid after the counter wraps, which one cancel does not do.
+ */
+async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
+  const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => void process.kill(target, signal));
+  /** Whether the signal was delivered: false for a process or group that is already gone. */
+  const quietly = (target: number, signal: NodeJS.Signals): boolean => {
+    try {
+      send(target, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const signalTree = (signal: NodeJS.Signals, known: readonly number[]): void => {
+    if (!quietly(-pid, signal)) {
+      // No such group (a tool of a `run` leads none, and one already gone leaves none): the process itself.
+      if (opts.fallback) opts.fallback(signal);
+      else quietly(pid, signal);
+    }
+    for (const other of known) quietly(other, signal);
+  };
+  let known = descendantsOf(pid);
+  if (!opts.grace) {
+    signalTree('SIGKILL', known);
+    return;
+  }
+  signalTree('SIGTERM', known);
+  await (opts.wait ?? graceTimer)(KILL_GRACE_MS, opts.cancel);
+  if (opts.cancel?.aborted) return;
+  // What a surviving descendant started during the grace joins the first snapshot (R582).
+  known = unionOf(known, descendantsOf(pid));
+  signalTree('SIGKILL', known);
+}
+
+/**
+ * The one tree killer (design 5.4): ends the process `pid` and everything it started. Every place that ends a tool goes through it.
+ * On win32 that is one `taskkill /PID <pid> /T /F` at its fixed path, with no grace; elsewhere SIGTERM, 2 s, SIGKILL (see
+ * `endPosixTree`), or the SIGKILL alone without `grace`. Never rejects.
+ */
+export async function endTree(pid: number, opts: EndTreeOptions): Promise<void> {
+  if (opts.platform === 'win32') await endWindowsTree(pid, opts);
+  else await endPosixTree(pid, opts);
+}
+
+let treeEnd: typeof endTree = endTree;
+
+/** Test seam: replace the tree killer `run` and `stream` end their tool with; null restores `endTree`. */
+export function setTreeEnd(fn: typeof endTree | null): void {
+  treeEnd = fn ?? endTree;
+}
+
+/** Ends `child` and what it started on demand: `start()` ends it now (once); `stop()` cancels a SIGKILL still pending. */
 interface TreeKiller {
   start(): void;
   stop(): void;
 }
 
-/** See `killTree` for what is signalled and the limits of doing it by pid (R576, R582); `stream` and an abortable `run` both end their child this way. */
+/** `stream` and an abortable or time-limited `run` both end their child this way (R576, R582); see `endTree`. */
 function treeKiller(child: ChildProcess): TreeKiller {
-  let known: number[] = [];
-  let killTimer: NodeJS.Timeout | undefined;
-  const snapshot = (): void => {
-    known = unionOf(known, GROUPS && child.pid !== undefined ? descendantsOf(child.pid) : []);
-  };
+  const cancel = new AbortController();
+  let started = false;
   return {
     start: () => {
-      snapshot();
-      killTree(child, 'SIGTERM', known);
-      killTimer ??= setTimeout(() => {
-        // What a surviving descendant started during the grace joins the first snapshot (R582).
-        snapshot();
-        killTree(child, 'SIGKILL', known);
-      }, KILL_GRACE_MS);
+      if (started) return;
+      started = true;
+      const pid = child.pid;
+      if (pid === undefined) {
+        child.kill('SIGTERM');
+        return;
+      }
+      treeEnd(pid, {
+        platform: treePlatformOf(process.platform),
+        grace: true,
+        cancel: cancel.signal,
+        fallback: (signal) => child.kill(signal),
+      }).catch(() => undefined);
     },
-    stop: () => clearTimeout(killTimer),
+    stop: () => cancel.abort(),
   };
 }
 

@@ -8,7 +8,8 @@ import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { startRcd } from '../../test/helpers/rclone.ts';
-import { commandExists, SysError } from '../sys.ts';
+import { commandExists, SysError, treePlatformOf } from '../sys.ts';
+import type { EndTreeOptions } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { JobStatus, RcdOptions } from './rcd.ts';
 
@@ -26,7 +27,8 @@ class FakeChild extends EventEmitter {
   readonly pid: number | undefined;
   /** The signals this child dies of; it ignores any other. */
   diesOn = ['SIGTERM', 'SIGKILL'];
-  private dead = false;
+  /** Set once it has been told to exit, whether or not its pipes have drained yet. */
+  dead = false;
 
   /** `spawned` false: a child whose spawn failed, so it has no pid. */
   constructor(spawned = true) {
@@ -71,10 +73,15 @@ interface Harness {
   paths: () => string[];
   /** The JSON body of the last post to `path`. */
   lastBody: (path: string) => unknown;
+  /** Every `endTree` call so far, in order: the pid and the options Rcd gave. */
+  ends: Array<{ pid: number; opts: EndTreeOptions }>;
 }
 
-/** `core/pid` answers with the child's own pid; anything else with `{}`. */
-const ownPid: Route = (p, child) => Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
+/** `core/pid` answers with the child's own pid, `core/quit` with `{}` and the child's exit (a daemon that does as asked); anything else with `{}`. */
+const ownPid: Route = (p, child) => {
+  if (p === 'core/quit') child?.exit(0);
+  return Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
+};
 
 function harness(
   opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
@@ -89,9 +96,18 @@ function harness(
   const fetchMock = vi.fn<typeof fetch>(async (input, init) =>
     route(new URL(String(input)).pathname.slice(1), children.at(-1), init?.signal ?? undefined),
   );
+  const ends: Harness['ends'] = [];
+  // The tree killer is sys.ts's (tested there); this one records the call and ends the stand-in the way its ladder would: SIGTERM, then SIGKILL.
+  const endTree = async (pid: number, endOpts: EndTreeOptions): Promise<void> => {
+    ends.push({ pid, opts: endOpts });
+    const child = children.find((c) => c.pid === pid);
+    child?.kill('SIGTERM');
+    if (endOpts.grace && child && !child.dead) child.kill('SIGKILL');
+  };
   const rcd = new Rcd({
     configPath: CONFIG,
     addr: opts.addr ?? ADDR,
+    endTree,
     extraFlags: opts.extraFlags,
     env: opts.env,
     spawn: spawnMock as unknown as typeof spawn,
@@ -105,6 +121,7 @@ function harness(
     spawnMock,
     fetchMock,
     paths,
+    ends,
     lastBody: (p) => {
       const i = paths().lastIndexOf(p);
       return i === -1 ? undefined : JSON.parse(String(fetchMock.mock.calls[i][1]?.body));
@@ -568,8 +585,11 @@ describe('Rcd.ensure with an address function (R735)', () => {
   });
 });
 
+/** A daemon that answers `core/pid` and accepts `core/quit` but keeps running. */
+const ignoresQuit: Route = (p, child) => Response.json(p === 'core/pid' ? { pid: child?.pid } : {});
+
 describe('Rcd.stop', () => {
-  it('sends SIGTERM and waits for the exit; a second stop() does nothing', async () => {
+  it('asks rcd to quit and waits for the exit, killing nothing; a second stop() does nothing', async () => {
     const h = harness();
     await h.rcd.ensure();
     let closed = false;
@@ -578,30 +598,95 @@ describe('Rcd.stop', () => {
     });
     await h.rcd.stop();
     expect(closed).toBe(true);
-    expect(h.children[0].signals).toEqual(['SIGTERM']);
+    expect(h.paths().at(-1)).toBe('core/quit');
+    expect(h.lastBody('core/quit')).toEqual({});
+    expect(h.children[0].signals).toEqual([]);
+    expect(h.ends).toEqual([]);
     await h.rcd.stop();
-    expect(h.children[0].signals).toEqual(['SIGTERM']);
+    expect(h.paths().filter((p) => p === 'core/quit')).toHaveLength(1);
+    expect(h.ends).toEqual([]);
   });
 
-  it('sends SIGKILL when the child outlives the grace period', async () => {
-    const h = harness();
+  it('tries core/quit before any kill, and ends a daemon that ignores it once the 3 s are up', async () => {
+    const order: string[] = [];
+    const h: Harness = harness({
+      route: (p, child) => {
+        if (p === 'core/quit') order.push(`quit (ends so far: ${h.ends.length})`);
+        return ignoresQuit(p, child, undefined);
+      },
+    });
     await h.rcd.ensure();
-    h.children[0].diesOn = ['SIGKILL'];
     vi.useFakeTimers();
     let stopped = false;
     const done = h.rcd.stop().then(() => {
       stopped = true;
     });
     await vi.advanceTimersByTimeAsync(2_900);
-    expect(h.children[0].signals).toEqual(['SIGTERM']);
+    expect(order).toEqual(['quit (ends so far: 0)']);
+    expect(h.ends).toEqual([]);
+    expect(stopped).toBe(false);
     await vi.advanceTimersByTimeAsync(200);
     await done;
     expect(stopped).toBe(true);
+    expect(h.ends).toHaveLength(1);
+    expect(h.ends[0]?.pid).toBe(h.children[0].pid);
+    expect(h.ends[0]?.opts).toMatchObject({ platform: treePlatformOf(process.platform), grace: true });
+    expect(h.children[0].signals).toEqual(['SIGTERM']);
+  });
+
+  it('ends a daemon whose SIGTERM it ignores too, through the tree killer\'s own SIGKILL', async () => {
+    const h = harness({ route: ignoresQuit });
+    await h.rcd.ensure();
+    h.children[0].diesOn = ['SIGKILL'];
+    vi.useFakeTimers();
+    const done = h.rcd.stop();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await done;
     expect(h.children[0].signals).toEqual(['SIGTERM', 'SIGKILL']);
   });
 
+  it('does not wait out the 3 s when core/quit cannot be delivered: the daemon is ended at once', async () => {
+    const h = harness({
+      route: (p, child) => (p === 'core/quit' ? refused() : ignoresQuit(p, child, undefined)),
+    });
+    await h.rcd.ensure();
+    vi.useFakeTimers();
+    await h.rcd.stop();
+    expect(h.ends).toHaveLength(1);
+    expect(h.children[0].signals).toEqual(['SIGTERM']);
+  });
+
+  it('bounds core/quit to 1 s, so a hung daemon cannot stall a shutdown', async () => {
+    const h = harness({
+      route: (p, child, signal) =>
+        p === 'core/quit'
+          ? new Promise<Response>((_resolve, reject) => {
+              signal?.addEventListener('abort', () => reject(new TypeError('aborted')));
+            })
+          : ignoresQuit(p, child, undefined),
+    });
+    await h.rcd.ensure();
+    vi.useFakeTimers();
+    const done = h.rcd.stop();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(h.ends).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    await done;
+    expect(h.ends).toHaveLength(1);
+  });
+
+  it('never posts core/quit to a child that has not proved itself: another rcd may hold the port (R101)', async () => {
+    const h = harness({ route: () => Response.json({ pid: 999 }) });
+    vi.useFakeTimers();
+    const started = outcome(h.rcd.ensure());
+    await vi.advanceTimersByTimeAsync(10_500);
+    expect(await started).toBeInstanceOf(SysError);
+    expect(h.paths()).not.toContain('core/quit');
+    expect(h.ends).toHaveLength(1);
+  });
+
   it('makes a second concurrent stop() wait for the same exit', async () => {
-    const h = harness();
+    const h = harness({ route: ignoresQuit });
     await h.rcd.ensure();
     h.children[0].diesOn = ['SIGKILL'];
     vi.useFakeTimers();

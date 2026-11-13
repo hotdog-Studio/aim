@@ -139,6 +139,8 @@ function overFakeChildren() {
   const fetchMock = vi.fn<typeof fetch>(async (input) => {
     const rc = new URL(String(input)).pathname.slice(1);
     events.push(rc);
+    // A daemon that does as asked: `core/quit` ends the stand-in, so a stop() does not wait out its 3 s (Task 187).
+    if (rc === 'core/quit') children.at(-1)?.exit();
     return Response.json(answer(rc));
   });
   const shared = new SharedRcd({
@@ -146,7 +148,8 @@ function overFakeChildren() {
     addr: '127.0.0.1:5999',
     flags: () => ({ flags: [] }),
     log: () => {},
-    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
+    // The tree killer is never aimed at a stand-in's made-up pid: it ends the stand-in itself.
+    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async (pid) => void children.find((c) => c.pid === pid)?.kill() }),
   });
   return { shared, children, events };
 }
@@ -591,7 +594,7 @@ function refusedWith(stderr: string, instances: ExporterInstance[]) {
     addr: '127.0.0.1:5999',
     flags: () => rcloneFlags(instances),
     log: () => {},
-    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock }),
+    build: (opts) => new Rcd({ ...opts, spawn: spawnMock as unknown as typeof spawn, fetch: fetchMock, endTree: async () => {} }),
   });
 }
 
