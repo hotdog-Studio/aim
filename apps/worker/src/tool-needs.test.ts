@@ -402,7 +402,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
     expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual([]);
     expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
     expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.fetchable === true)).toBe(true);
-    expect((await missingToolWarnings(on, lookupOf({}), 'win32')).length).toBe(3);
+    expect(await missingToolWarnings(on, lookupOf({}), 'win32')).toHaveLength(3);
   });
 
   it('the installer did NOT unpack (the fetch recorded it): all eight are unavailable ("Not available on Windows"), not counted, no warning, and not offered for fetching', async () => {

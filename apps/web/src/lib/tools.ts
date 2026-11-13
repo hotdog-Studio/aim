@@ -71,10 +71,17 @@ export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);
   if (tool.unavailable === true) return by === '' ? UNAVAILABLE : `${UNAVAILABLE} — needed by ${by}`;
-  if (shimmed(tool)) {
-    const why = `${tool.name} was found at ${tool.path ?? ''}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
-    return by === '' ? why : `${why} Needed by ${by}`;
-  }
+  return shimmed(tool) ? shimLine(tool, by) : notInstalledLine(tool, by);
+}
+
+/** A `.cmd` shim AIM cannot run, and what needs the program. */
+function shimLine(tool: ToolView, by: string): string {
+  const why = `${tool.name} was found at ${tool.path ?? ''}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
+  return by === '' ? why : `${why} Needed by ${by}`;
+}
+
+/** A tool that is nowhere, what needs it, and (when `tools:fetch` fetches it here) the command that gets it. */
+function notInstalledLine(tool: ToolView, by: string): string {
   const how = tool.fetchable === true ? '. Run corepack pnpm tools:fetch to get it' : '';
   return (by === '' ? 'Not installed' : `Not installed — needed by ${by}`) + how;
 }
