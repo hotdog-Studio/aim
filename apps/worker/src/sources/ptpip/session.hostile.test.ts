@@ -20,7 +20,7 @@ import {
   WRITE_TIMEOUT_MS,
   netConnect,
 } from './session.ts';
-import type { ByteSink, Channel, Connect, SessionOptions } from './session.ts';
+import type { ByteSink, Channel, Connect, MakerSteps, SessionOptions } from './session.ts';
 
 /**
  * Task 202 fix round 1: what keeps a transaction alive (only its own progress), what a cancel does at every stage, the size checks that come
@@ -410,68 +410,118 @@ describe('what the channel does with the stream', () => {
   }, 20_000);
 });
 
-describe('a maker’s extra operations and the hook before OpenSession (the door Task 203 builds on)', () => {
+describe('a registry of maker modules, the door Task 203 builds on (round 2: one is picked after DeviceInfo, its codes frozen, then its hooks run)', () => {
   beforeEach(() => start());
 
-  it('refuses at open, before connecting, an extra list that names a code on the deny-list', async () => {
-    for (const code of [0x100b, 0x100f, 0x1019, 0x9804, 0x9806, 0x101f]) {
-      await expect(open({ extraOperations: [0x9801, code] })).rejects.toThrow('never allowed'); // NOSONAR S9382: each code is its own attempt
+  const maker = (over: Partial<MakerSteps> = {}): MakerSteps => ({ name: 'test', matches: () => true, extraOperations: [], ...over });
+  const opsSeen = (): number[] => responder.seen.filter((s) => s.op !== undefined).map((s) => s.op as number);
+
+  it('behaves exactly as before with no registry, and with an empty one', async () => {
+    for (const makers of [undefined, []]) {
+      const session = await open({ makers }); // NOSONAR S9382: each is its own session
+      expect(session.maker).toBeUndefined();
+      await expect(session.send(0x9801)).rejects.toThrow('read-only allow-list'); // NOSONAR S9382: one session at a time on one camera
+      await session.close(); // NOSONAR S9382: the camera holds one session
+    }
+    expect(opsSeen().filter((op) => op === OP.OpenSession)).toHaveLength(2);
+  });
+
+  it('refuses at open, before connecting, any module of the registry whose list names a denied code, a module that would never match included', async () => {
+    for (const code of [0x100b, 0x100f, 0x1019, 0x9804, 0x9806, 0x101f, 0x9808, 0x9811, 0x95c2, 0x95c5]) {
+      const makers = [maker({ name: 'good', extraOperations: [0x9801] }), maker({ name: 'bad', matches: () => false, extraOperations: [code] })];
+      await expect(open({ makers })).rejects.toThrow('never allowed'); // NOSONAR S9382: each code is its own attempt
     }
     expect(responder.connections).toBe(0);
   });
 
-  it('refuses an extra list that holds anything but a 16-bit operation code', async () => {
-    await expect(open({ extraOperations: [0x1_0000] })).rejects.toThrow('16-bit');
-    await expect(open({ extraOperations: [-1] })).rejects.toThrow('16-bit');
-    await expect(open({ extraOperations: [1.5] })).rejects.toThrow('16-bit');
+  it('refuses a list that holds anything but a 16-bit operation code, before connecting', async () => {
+    for (const bad of [0x1_0000, -1, 1.5]) await expect(open({ makers: [maker({ extraOperations: [bad] })] })).rejects.toThrow('16-bit'); // NOSONAR S9382: each is its own attempt
     expect(responder.connections).toBe(0);
   });
 
-  it('sends a code the maker declared, and refuses every other, through the one door', async () => {
-    const session = await open({ extraOperations: [0x9801] });
-    const answered = await session.send(0x9801, [1]);
+  it('picks the first module whose pure matches() is true, with the camera’s DeviceInfo, and freezes only its codes', async () => {
+    const asked: string[] = [];
+    const makers = [
+      maker({ name: 'canon', matches: (info) => (asked.push(`canon:${info.manufacturer}`), info.manufacturer === 'Canon'), extraOperations: [0x9802] }),
+      maker({ name: 'fixture', matches: (info) => (asked.push(`fixture:${info.model}`), info.model === 'Fixture One'), extraOperations: [0x9801] }),
+      maker({ name: 'later', matches: () => (asked.push('later'), true), extraOperations: [0x95c1] }),
+    ];
+    const session = await open({ makers });
 
-    expect(answered.code).toBe(CODE.OperationNotSupported);
-    expect(responder.seen.some((s) => s.op === 0x9801)).toBe(true);
+    expect(asked).toEqual(['canon:Fixture Corp', 'fixture:Fixture One']);
+    expect(session.maker?.name).toBe('fixture');
+    expect((await session.send(0x9801)).code).toBe(CODE.OperationNotSupported);
     await expect(session.send(0x9802)).rejects.toThrow('read-only allow-list');
-    await expect(session.send(0x100b)).rejects.toThrow('never allowed');
-    expect(responder.seen.some((s) => s.op === 0x9802 || s.op === 0x100b)).toBe(false);
+    await expect(session.send(0x95c1)).rejects.toThrow('read-only allow-list');
   });
 
-  it('freezes the list at open: changing the array afterwards widens nothing', async () => {
+  it('adds nothing when no module matches', async () => {
+    const session = await open({ makers: [maker({ matches: () => false, extraOperations: [0x9801] })] });
+    expect(session.maker).toBeUndefined();
+    await expect(session.send(0x9801)).rejects.toThrow('read-only allow-list');
+  });
+
+  it('ends the open, and closes both connections, when matches() throws', async () => {
+    await expect(
+      open({
+        makers: [
+          maker({
+            matches: () => {
+              throw new Error('matches is pure and this one was not');
+            },
+          }),
+        ],
+      }),
+    ).rejects.toThrow('matches is pure');
+    await vi.waitFor(() => expect(responder.open).toBe(0));
+  });
+
+  it('freezes the picked list: changing the array afterwards widens nothing', async () => {
     const extra = [0x9801];
-    const session = await open({ extraOperations: extra });
+    const session = await open({ makers: [maker({ extraOperations: extra })] });
     extra.push(0x95c1);
     await expect(session.send(0x95c1)).rejects.toThrow('read-only allow-list');
     expect(responder.seen.some((s) => s.op === 0x95c1)).toBe(false);
   });
 
-  it('runs the hook between DeviceInfo and OpenSession, with the camera’s DeviceInfo, and the hook may send an allowed operation', async () => {
-    let seenModel = '';
-    const session = await open({
-      extraOperations: [0x9801],
-      beforeOpen: async (s, info) => {
-        seenModel = info.model;
-        await s.send(0x9801);
-      },
-    });
-    expect(seenModel).toBe('Fixture One');
-    expect(responder.seen.filter((s) => s.op !== undefined).map((s) => s.op)).toEqual([OP.GetDeviceInfo, 0x9801, OP.OpenSession]);
+  it('runs beforeOpen between DeviceInfo and OpenSession, and afterInit after OpenSession, in that order, only for the picked module', async () => {
+    const calls: string[] = [];
+    const makers = [
+      maker({ name: 'other', matches: () => false, beforeOpen: () => (calls.push('other'), Promise.resolve()) }),
+      maker({
+        name: 'picked',
+        extraOperations: [0x9801],
+        beforeOpen: async (s, info) => {
+          calls.push(`beforeOpen:${info.model}`);
+          await s.send(0x9801);
+        },
+        afterInit: async (s) => {
+          calls.push('afterInit');
+          await s.send(0x9801);
+        },
+      }),
+    ];
+    const session = await open({ makers });
+
+    expect(calls).toEqual(['beforeOpen:Fixture One', 'afterInit']);
+    expect(opsSeen()).toEqual([OP.GetDeviceInfo, 0x9801, OP.OpenSession, 0x9801]);
+    // Before OpenSession a transaction is 0; after it they count from 1.
+    expect(responder.seen.filter((s) => s.op === 0x9801).map((s) => s.tx)).toEqual([0, 1]);
     expect(session.alive).toBe(true);
   });
 
-  it('ends the open, and closes both connections, when the hook fails', async () => {
-    await expect(
-      open({
-        beforeOpen: () => Promise.reject(new Error('the camera did not accept the maker’s handshake')),
-      }),
-    ).rejects.toThrow('maker’s handshake');
+  it('ends the open, and closes both connections, when a hook fails; OpenSession is never sent if it was beforeOpen', async () => {
+    await expect(open({ makers: [maker({ beforeOpen: () => Promise.reject(new Error('the camera did not accept the maker’s handshake')) })] })).rejects.toThrow('maker’s handshake');
     await vi.waitFor(() => expect(responder.open).toBe(0));
     expect(responder.seen.some((s) => s.op === OP.OpenSession)).toBe(false);
+
+    await expect(open({ makers: [maker({ afterInit: () => Promise.reject(new Error('after init failed')) })] })).rejects.toThrow('after init failed');
+    await vi.waitFor(() => expect(responder.open).toBe(0));
   });
 
-  it('refuses in the hook an operation that is not allowed, as everywhere', async () => {
-    await expect(open({ beforeOpen: (s) => s.send(0x100b).then(() => undefined) })).rejects.toThrow('never allowed');
-    expect(responder.seen.some((s) => s.op === 0x100b)).toBe(false);
+  it('refuses in a hook an operation that is not allowed, as everywhere', async () => {
+    await expect(open({ makers: [maker({ beforeOpen: (s) => s.send(0x100b).then(() => undefined) })] })).rejects.toThrow('never allowed');
+    await expect(open({ makers: [maker({ afterInit: (s) => s.send(0x9808).then(() => undefined) })] })).rejects.toThrow('never allowed');
+    expect(responder.seen.some((s) => s.op === 0x100b || s.op === 0x9808)).toBe(false);
   });
 });

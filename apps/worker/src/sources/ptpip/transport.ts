@@ -10,7 +10,7 @@ import { parseSummaryLabel, parseSummaryModel } from '../gphoto2-parse.ts';
 import { DEFAULT_PORT, FORMAT_ASSOCIATION, OBJECT_SIZE_UNKNOWN_32, RC, parsePtpDate } from './packets.ts';
 import type { DeviceInfo, ObjectInfo } from './packets.ts';
 import { CancelledError, ConnectionClosedError, PtpIpSession, PtpIpTimeoutError, PtpResponseError, newGuid, realTimers } from './session.ts';
-import type { ByteSink, Connect, Timers } from './session.ts';
+import type { ByteSink, Connect, MakerSteps, Timers } from './session.ts';
 
 /*
  * The PTP/IP transport of the camera core (design §8.2, Task 202): `CameraTransport` over `PtpIpSession`. It decides nothing the core
@@ -80,7 +80,11 @@ export const fileStore: LocalStore = {
           await rm(part, { force: true });
           return false;
         }
-        await renameRetry(part, target);
+        // The abort is asked again before every attempt, so a rename that was refused once (EPERM) is not retried after the cancel.
+        if (!(await renameRetry(part, target, { keep }))) {
+          await rm(part, { force: true });
+          return false;
+        }
         return true;
       },
       async abort() {
@@ -237,6 +241,8 @@ export interface PtpIpTransportDeps {
   connect?: Connect;
   timers?: Timers;
   store?: LocalStore;
+  /** The maker modules (Task 203) a session may pick one of after DeviceInfo; none exists yet. */
+  makers?: readonly MakerSteps[];
 }
 
 export class PtpIpTransport implements CameraTransport {
@@ -245,6 +251,7 @@ export class PtpIpTransport implements CameraTransport {
   private readonly connect: Connect | undefined;
   private readonly timers: Timers;
   private readonly store: LocalStore;
+  private readonly makers: readonly MakerSteps[];
   /** The GUID presented on each port, once chosen. */
   private readonly guidOf = new Map<string, string>();
   /** The ports whose GUID is saved with their card. */
@@ -256,6 +263,7 @@ export class PtpIpTransport implements CameraTransport {
     this.connect = deps.connect;
     this.timers = deps.timers ?? realTimers;
     this.store = deps.store ?? fileStore;
+    this.makers = deps.makers ?? [];
   }
 
   /** The camera behind a card's `port` key. */
@@ -287,7 +295,7 @@ export class PtpIpTransport implements CameraTransport {
 
   private async openSession(port: CameraPort, signal?: AbortSignal): Promise<PtpIpSession> {
     const { host, port: tcp } = parseAddress(port.address ?? port.key.slice(NETWORK_PORT_PREFIX.length));
-    const session = await PtpIpSession.open({ host, port: tcp, guid: this.guidFor(port.key), friendlyName: FRIENDLY_NAME, connect: this.connect, timers: this.timers, signal });
+    const session = await PtpIpSession.open({ host, port: tcp, guid: this.guidFor(port.key), friendlyName: FRIENDLY_NAME, connect: this.connect, timers: this.timers, signal, makers: this.makers });
     this.remember(port, session.deviceInfo);
     return session;
   }
@@ -307,17 +315,26 @@ export class PtpIpTransport implements CameraTransport {
     }
   }
 
-  async list(port: CameraPort): Promise<CameraListing> {
+  /**
+   * The camera's files. `signal` is the job's cancel: it ends the listing at once, wherever it is (connecting, the handshake, between two requests or
+   * waiting for one), closes the session and lists nothing. The listing's session is the signal's own, since nothing is copied through it.
+   */
+  async list(port: CameraPort, signal?: AbortSignal): Promise<CameraListing> {
     const deadline = new AbortController();
+    const cancel = (): void => deadline.abort(new CancelledError());
+    if (signal?.aborted === true) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
     const stop = this.timers.after(LISTING_TIMEOUT_MS, () => deadline.abort(new PtpIpTimeoutError('listing the camera')));
     let session: PtpIpSession | undefined;
     try {
       session = await this.openSession(port, deadline.signal);
+      await session.maker?.beforeList?.(session);
       return await this.listing(session);
     } catch (e) {
       throw failureOf(e, false);
     } finally {
       stop();
+      signal?.removeEventListener('abort', cancel);
       await session?.close();
     }
   }

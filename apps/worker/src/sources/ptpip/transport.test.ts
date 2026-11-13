@@ -215,7 +215,7 @@ describe('list', () => {
 
   it('refuses a handle list longer than a store may hold, before reading it all', async () => {
     await start({ script: (op, tx) => (op === OP.GetObjectHandles ? [...dataPhase(tx, Buffer.concat([u32(100_001), Buffer.alloc(4)])), response(CODE.OK, tx)] : undefined) });
-    await expect(listOf(transportOf())).rejects.toThrow(/claims 100001 elements/);
+    await expect(listOf(transportOf())).rejects.toThrow(/more than 100000 objects in one answer/);
   });
 
   it('reads a camera another initiator holds as busy at the handshake and when a store answers busy', async () => {

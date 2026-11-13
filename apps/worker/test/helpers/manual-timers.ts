@@ -11,6 +11,14 @@ export class ManualTimers implements Timers {
   private watchers: Array<{ ms: number; resolve: () => void }> = [];
   /** Every delay ever armed, in order. */
   readonly delays: number[] = [];
+  /** The injected clock's reading, which only `advance` moves (it measures what a test says has passed, e.g. time spent in a slow sink). */
+  private clock = 0;
+
+  now = (): number => this.clock;
+
+  advance(ms: number): void {
+    this.clock += ms;
+  }
 
   after(ms: number, fn: () => void): () => void {
     const id = this.nextId++;

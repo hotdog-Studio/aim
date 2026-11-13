@@ -78,12 +78,15 @@ export const ALLOWED_OPERATIONS: ReadonlySet<number> = new Set(Object.values(OP)
 
 /**
  * THE DENY-LIST. Operations that write to, delete from, format, move, reset or configure a camera: the standard range 0x100a-0x101f (DeleteObject,
- * SendObjectInfo, SendObject, FormatStore, ResetDevice, SetDevicePropValue, MoveObject, CopyObject and their neighbours) and 0x9804-0x9806 (the
- * property-setting operations of the object-property group). It is checked before anything else, so a maker module's own operation list (Task
+ * SendObjectInfo, SendObject, FormatStore, ResetDevice, SetDevicePropValue, MoveObject, CopyObject and their neighbours), 0x9804-0x9806 (the
+ * property-setting operations of the object-property group), 0x9808 (SendObjectPropList) and 0x9811 (SetObjectReferences) of the MTP extension, and
+ * 0x95c2-0x95c5 (SendPartialObject, TruncateObject, BeginEditObject, EndEditObject: Android's in-place editing operations). The meanings of the
+ * last six are those the public MTP operation tables give (the Android File Transfer operation-code header, Microsoft's MTP documentation, AOSP's
+ * MtpServer commit that added the edit operations); a code whose meaning cannot be confirmed is denied, so the list errs towards refusing. It is checked before anything else, so a maker module's own operation list (Task
  * 203) can never name one of these: the session refuses such a list at open, and `assertAllowed` refuses the code whatever list it is given.
  */
 export function isDeniedOperation(operation: number): boolean {
-  return (operation >= 0x100a && operation <= 0x101f) || (operation >= 0x9804 && operation <= 0x9806);
+  return (operation >= 0x100a && operation <= 0x101f) || (operation >= 0x9804 && operation <= 0x9806) || operation === 0x9808 || operation === 0x9811 || (operation >= 0x95c2 && operation <= 0x95c5);
 }
 
 const hexOf = (operation: number): string => `0x${operation.toString(16).padStart(4, '0')}`;

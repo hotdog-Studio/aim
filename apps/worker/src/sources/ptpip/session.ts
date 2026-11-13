@@ -6,6 +6,7 @@ import {
   HEADER_BYTES,
   INIT_FAIL_BUSY,
   MAX_DEVICE_INFO_BYTES,
+  MAX_HANDLES_PER_STORE,
   MAX_HANDLE_LIST_BYTES,
   MAX_OBJECT_BYTES,
   MAX_OBJECT_INFO_BYTES,
@@ -69,7 +70,8 @@ export const TRANSACTION_DEADLINE_MS = 60_000;
  */
 export const MIN_RATE_BYTES_PER_S = 32 * 1024;
 export const RATE_WINDOW_MS = 60_000;
-const MIN_BYTES_PER_WINDOW = MIN_RATE_BYTES_PER_S * (RATE_WINDOW_MS / 1000);
+/** A window in which the camera had less than this of the time (our own sink had the rest) is not judged. */
+const MIN_PEER_MS_TO_JUDGE = 10_000;
 /** A write that the peer does not take (it stopped reading) ends the session after this. */
 export const WRITE_TIMEOUT_MS = 10_000;
 /** After a Cancel packet the camera gets this long to end the transaction before the connection is closed on it. */
@@ -88,6 +90,11 @@ const SESSION_ID = 1;
 /** The injected clock: `after(ms, fn)` runs `fn` once after `ms` and returns the function that cancels it. */
 export interface Timers {
   after(ms: number, fn: () => void): () => void;
+  /**
+   * The clock's reading in milliseconds, for measuring the time spent in OUR OWN sink while a transfer waits (it is never charged to the
+   * camera). A `Timers` without it measures none, and a slow disk is then judged as it was before.
+   */
+  now?(): number;
 }
 
 export const realTimers: Timers = {
@@ -95,6 +102,7 @@ export const realTimers: Timers = {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);
   },
+  now: () => Date.now(),
 };
 
 // ---- errors ---------------------------------------------------------------------------------------------------------------
@@ -313,23 +321,37 @@ export interface SessionOptions {
   /** Ends the session's connections when it aborts (a deadline of the caller's). */
   signal?: AbortSignal;
   /**
-   * The operation codes a maker module (Task 203) needs beyond the nine, given ONCE here and frozen: a later change to the array widens nothing.
-   * A code on the deny-list (`isDeniedOperation`) or that is not a 16-bit code makes `open` throw before it connects, so a maker module can
-   * never add an operation that writes to a camera. They go through the same `send` and the same `encodeOperationRequest` as the nine.
+   * The registry of maker modules (Task 203's door). After DeviceInfo the session picks the FIRST module whose pure `matches` is true (at most
+   * one), freezes THAT module's `extraOperations` and only then runs its hooks. Every module's list is checked before any connection is made, so
+   * a list that names a denied code (or one that is not a 16-bit code) makes `open` throw at once, a module that would never match included.
+   * An empty or absent registry changes nothing.
    */
-  extraOperations?: readonly number[];
-  /**
-   * A maker's own opening exchange: called after the handshake and DeviceInfo and before OpenSession, with the session (whose `send` takes the
-   * nine operations and `extraOperations`, outside a session, transaction 0) and what the camera said of itself. A rejection ends the open and
-   * closes both connections.
-   */
-  beforeOpen?: (session: PtpIpSession, info: DeviceInfo) => Promise<void>;
+  makers?: readonly MakerSteps[];
+}
+
+/** What a camera says of itself (DeviceInfo), as a maker module sees it. */
+export type DeviceInfoDataset = DeviceInfo;
+
+/**
+ * What a maker's network connection needs beyond standard PTP/IP (Task 203 writes the modules; none exists yet). `matches` is PURE (no I/O: it is
+ * asked of each module in turn). `extraOperations` are read-only operation codes that join the allow-list for this module's session only; none may
+ * be on the deny-list. The hooks run in this order, each with the session (whose `send` takes the nine operations and these codes):
+ * `beforeOpen` after DeviceInfo and before OpenSession (outside a session, transaction 0); `afterInit` once OpenSession has succeeded;
+ * `beforeList`, which the transport calls after the open and before its first listing request. A rejection ends the open and closes both connections.
+ */
+export interface MakerSteps {
+  name: string;
+  matches(info: DeviceInfoDataset): boolean;
+  extraOperations: readonly number[];
+  beforeOpen?(session: PtpIpSession, info: DeviceInfoDataset): Promise<void>;
+  afterInit?(session: PtpIpSession): Promise<void>;
+  beforeList?(session: PtpIpSession): Promise<void>;
 }
 
 /** What a transaction may carry back. */
 type Mode =
   | { kind: 'none' }
-  | { kind: 'dataset'; max: number }
+  | { kind: 'dataset'; max: number; tooBig?: string }
   | { kind: 'object'; sink: ByteSink; expected?: number; signal?: AbortSignal };
 
 interface Outcome {
@@ -368,11 +390,18 @@ class Watchdog {
   private cancelDeadline: () => void = () => undefined;
   private windowBytes = 0;
   private windowing = false;
+  /** Time spent in OUR sink inside the current window, and since when it has been in it (undefined: not now). */
+  private sinkMs = 0;
+  private holdSince: number | undefined;
 
   constructor(timers: Timers, die: (error: Error) => void, object: boolean) {
     this.timers = timers;
     this.die = die;
     this.object = object;
+  }
+
+  private now(): number {
+    return this.timers.now?.() ?? 0;
   }
 
   start(): void {
@@ -391,6 +420,21 @@ class Watchdog {
     this.windowBytes += bytes;
   }
 
+  /**
+   * The transfer waits on OUR sink (a disk, a share): nothing is being waited for from the camera, so its stall wait does not run, and the time
+   * is taken out of the rate window. `release` ends it. What bounds a sink that never returns is the job's cancel, not the camera's clocks.
+   */
+  hold(): void {
+    this.cancelStall();
+    this.holdSince = this.now();
+  }
+
+  release(): void {
+    if (this.holdSince !== undefined) this.sinkMs += this.now() - this.holdSince;
+    this.holdSince = undefined;
+    this.arm();
+  }
+
   /** The object's data phase began: the first rate window opens. */
   dataStarted(): void {
     if (!this.object || this.windowing) return;
@@ -400,11 +444,17 @@ class Watchdog {
 
   private window(): void {
     this.cancelWindow = this.timers.after(RATE_WINDOW_MS, () => {
-      if (this.windowBytes < MIN_BYTES_PER_WINDOW) {
+      const now = this.now();
+      const inSink = this.sinkMs + (this.holdSince === undefined ? 0 : now - this.holdSince);
+      // The camera's share of the window: judged against the minimum rate, unless our own sink took nearly all of it.
+      const peerMs = RATE_WINDOW_MS - inSink;
+      if (peerMs >= MIN_PEER_MS_TO_JUDGE && this.windowBytes < (MIN_RATE_BYTES_PER_S * peerMs) / 1000) {
         this.die(new PtpIpTimeoutError(`the transfer is slower than ${MIN_RATE_BYTES_PER_S / 1024} KiB/s`));
         return;
       }
       this.windowBytes = 0;
+      this.sinkMs = 0;
+      if (this.holdSince !== undefined) this.holdSince = now;
       this.window();
     });
   }
@@ -434,6 +484,9 @@ function extraOperationsOf(codes: readonly number[] | undefined): ReadonlySet<nu
   return extra;
 }
 
+/** What a handle list longer than one answer may hold says: the limit, and why a walk by folder does not help. */
+export const TOO_MANY_HANDLES = `The camera lists more than ${MAX_HANDLES_PER_STORE} objects in one answer, more than AIM reads from a store at once; its folders cannot be walked one by one because the camera answers for the whole store`;
+
 export class PtpIpSession {
   private readonly options: SessionOptions;
   private readonly connectTo: Connect;
@@ -447,12 +500,12 @@ export class PtpIpSession {
   private nextTransaction = 0;
   private inFlight = false;
   private info: DeviceInfo | undefined;
-  /** The extra operations a maker declared at open: a private copy, so nothing outside can widen it. */
-  private readonly extra: ReadonlySet<number>;
+  /** The extra operations of the maker picked after DeviceInfo: a private copy made once, so nothing outside can widen it. */
+  private extra: ReadonlySet<number> = new Set();
+  private picked: MakerSteps | undefined;
 
-  private constructor(options: SessionOptions, extra: ReadonlySet<number>) {
+  private constructor(options: SessionOptions) {
     this.options = options;
-    this.extra = extra;
     this.connectTo = options.connect ?? netConnect;
     this.timers = options.timers ?? realTimers;
     const outer = options.signal;
@@ -462,14 +515,22 @@ export class PtpIpSession {
     }
   }
 
-  /** Connects, does the init handshake on both connections, reads DeviceInfo, runs a maker's hook and opens the session. */
+  /**
+   * Connects, does the init handshake on both connections, reads DeviceInfo, picks a maker module (if any matches), freezes its operations, runs
+   * its `beforeOpen`, opens the session and runs its `afterInit`.
+   */
   static async open(options: SessionOptions): Promise<PtpIpSession> {
-    const session = new PtpIpSession(options, extraOperationsOf(options.extraOperations));
+    // Every module's list is judged before anything is connected: a denied code anywhere in the registry refuses the open.
+    for (const maker of options.makers ?? []) extraOperationsOf(maker.extraOperations);
+    const session = new PtpIpSession(options);
     try {
       await session.handshake();
-      session.info = await session.getDeviceInfo();
-      await options.beforeOpen?.(session, session.info);
+      const info = await session.getDeviceInfo();
+      session.info = info;
+      session.pick(info);
+      await session.picked?.beforeOpen?.(session, info);
       await session.openSession();
+      await session.picked?.afterInit?.(session);
       return session;
     } catch (e) {
       session.die(asError(e));
@@ -479,6 +540,19 @@ export class PtpIpSession {
 
   get alive(): boolean {
     return this.failure === undefined;
+  }
+
+  /** The maker module picked for this session, if one matched (the transport runs its `beforeList`). */
+  get maker(): MakerSteps | undefined {
+    return this.picked;
+  }
+
+  /** The first module whose pure `matches` is true; its operations are frozen here, once, and the deny-list is checked again as they are. */
+  private pick(info: DeviceInfo): void {
+    const maker = (this.options.makers ?? []).find((m) => m.matches(info));
+    if (maker === undefined) return;
+    this.extra = extraOperationsOf(maker.extraOperations);
+    this.picked = maker;
   }
 
   /** What the camera said of itself when the session opened. */
@@ -505,7 +579,15 @@ export class PtpIpSession {
   /** `work` with a timeout on the injected clock: a camera that stalls ends the session, whichever read it stalls in. */
   private async within<T>(ms: number, what: string, work: Promise<T>): Promise<T> {
     const cancel = this.timers.after(ms, () => this.die(new PtpIpTimeoutError(what)));
-    // The session ending settles the wait whatever `work` does: a write the peer never takes does not settle on its own.
+    try {
+      return await this.untilEnded(work);
+    } finally {
+      cancel();
+    }
+  }
+
+  /** `work`, unless the session ends first: the session ending settles the wait whatever `work` does (a write nobody takes, a sink that never returns). */
+  private async untilEnded<T>(work: Promise<T>): Promise<T> {
     const { signal } = this.life;
     let ended: (() => void) | undefined;
     const stopped = new Promise<never>((_resolve, reject) => {
@@ -516,7 +598,6 @@ export class PtpIpSession {
     try {
       return await Promise.race([work, stopped]);
     } finally {
-      cancel();
       if (ended !== undefined) signal.removeEventListener('abort', ended);
     }
   }
@@ -690,7 +771,7 @@ export class PtpIpSession {
     const start = this.decode(decodeStartData, payload);
     if (start.transaction !== txn.transaction) throw this.die(new ProtocolError(`data for transaction ${start.transaction}, not ${txn.transaction}`));
     if (txn.mode.kind === 'dataset' && start.total !== null && start.total > txn.mode.max) {
-      throw this.die(new ProtocolError(`a dataset of ${start.total} bytes, more than the ${txn.mode.max} allowed`));
+      throw this.die(new ProtocolError(txn.mode.tooBig ?? `a dataset of ${start.total} bytes, more than the ${txn.mode.max} allowed`));
     }
     const { mode } = txn;
     // An announcement the listing cannot hold is refused before the first byte: the session is closed on it, nothing is written.
@@ -738,7 +819,7 @@ export class PtpIpSession {
   private checkRoom(mode: Mode, announced: number | null, received: number, size: number): void {
     const total = received + size;
     if (announced !== null && total > announced) throw this.die(new ProtocolError(`more data than the ${announced} bytes announced`));
-    if (mode.kind === 'dataset' && total > mode.max) throw this.die(new ProtocolError(`a dataset over ${mode.max} bytes`));
+    if (mode.kind === 'dataset' && total > mode.max) throw this.die(new ProtocolError(mode.tooBig ?? `a dataset over ${mode.max} bytes`));
     if (mode.kind === 'object') {
       if (total > MAX_OBJECT_BYTES) throw this.die(new ProtocolError('an object beyond any size'));
       if (announced === null && mode.expected !== undefined && total > mode.expected) throw this.die(new ProtocolError(`more data than the ${mode.expected} bytes listed`));
@@ -757,10 +838,20 @@ export class PtpIpSession {
       txn.watch.progress(chunk.length);
       if (mode.kind === 'dataset') txn.parts.push(chunk);
       else if (mode.kind === 'object' && !txn.isCancelled()) {
+        const sink = mode.sink;
+        const writing = (async (): Promise<void> => {
+          try {
+            await sink.write(chunk);
+          } catch (e) {
+            throw new SinkError(e);
+          }
+        })();
+        // Time in OUR sink is not the camera's: its clocks stand still meanwhile. A sink that never returns is ended by the session ending (the cancel).
+        txn.watch.hold();
         try {
-          await mode.sink.write(chunk); // NOSONAR S9382: the next chunk is read once this one is written
-        } catch (e) {
-          throw new SinkError(e);
+          await this.untilEnded(writing); // NOSONAR S9382: the next chunk is read once this one is written
+        } finally {
+          txn.watch.release();
         }
       }
     }
@@ -774,8 +865,8 @@ export class PtpIpSession {
     return outcome;
   }
 
-  private async dataset(operation: number, params: readonly number[], max: number): Promise<Buffer> {
-    const outcome = this.ok(await this.send(operation, params, { kind: 'dataset', max }), operation);
+  private async dataset(operation: number, params: readonly number[], max: number, tooBig?: string): Promise<Buffer> {
+    const outcome = this.ok(await this.send(operation, params, { kind: 'dataset', max, tooBig }), operation);
     if (outcome.data === undefined) throw this.die(new ProtocolError(`the camera answered ${OPERATION_NAMES.get(operation) ?? hex(operation)} with no data`));
     return outcome.data;
   }
@@ -808,7 +899,15 @@ export class PtpIpSession {
    * tree from each object's ParentObject and walks a folder by its handle when the answer for 0 came back short.
    */
   async objectHandles(storageId: number, parent = 0): Promise<number[]> {
-    return this.decode(decodeHandles, await this.dataset(OP.GetObjectHandles, [storageId, 0, parent], MAX_HANDLE_LIST_BYTES));
+    const data = await this.dataset(OP.GetObjectHandles, [storageId, 0, parent], MAX_HANDLE_LIST_BYTES, TOO_MANY_HANDLES);
+    return this.decode((bytes) => {
+      try {
+        return decodeHandles(bytes);
+      } catch (e) {
+        // A count above the cap is the same condition as an answer above it, and says so.
+        throw e instanceof ProtocolError && e.message.includes('claims') ? new ProtocolError(TOO_MANY_HANDLES, { cause: e }) : e;
+      }
+    }, data);
   }
 
   async objectInfo(handle: number): Promise<ObjectInfo> {

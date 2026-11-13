@@ -340,7 +340,7 @@ describe('the allow-list', () => {
 
 describe('the deny-list and a maker’s extra operations (Task 203’s door, shaped here)', () => {
   const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
-  const DENIED = [...range(0x100a, 0x101f), ...range(0x9804, 0x9806)];
+  const DENIED = [...range(0x100a, 0x101f), ...range(0x9804, 0x9806), 0x9808, 0x9811, ...range(0x95c2, 0x95c5)];
 
   it.each(DENIED)('denies operation 0x%s, with or without a maker naming it', (code) => {
     expect(isDeniedOperation(code)).toBe(true);
@@ -350,12 +350,12 @@ describe('the deny-list and a maker’s extra operations (Task 203’s door, sha
   });
 
   it('denies the codes the ruling names, wherever they lie', () => {
-    for (const code of [0x100b, 0x100c, 0x100d, 0x100f, 0x1010, 0x1016, 0x1019, 0x101a, 0x9804]) expect(isDeniedOperation(code)).toBe(true);
+    for (const code of [0x100b, 0x100c, 0x100d, 0x100f, 0x1010, 0x1016, 0x1019, 0x101a, 0x9804, 0x9808, 0x9811, 0x95c2, 0x95c3, 0x95c4, 0x95c5]) expect(isDeniedOperation(code)).toBe(true);
   });
 
   it('does not deny the nine read operations, or codes outside the ranges', () => {
     for (const code of ALLOWED_OPERATIONS) expect(isDeniedOperation(code)).toBe(false);
-    for (const code of [0x1006, 0x1020, 0x9800, 0x9801, 0x9802, 0x9807, 0x0000, 0xffff, 0x95c1]) expect(isDeniedOperation(code)).toBe(false);
+    for (const code of [0x1006, 0x1020, 0x9800, 0x9801, 0x9802, 0x9807, 0x9809, 0x9810, 0x9812, 0x0000, 0xffff, 0x95c1, 0x95c6]) expect(isDeniedOperation(code)).toBe(false);
   });
 
   it('allows a code a maker added, and only that one, and still refuses the rest', () => {
@@ -382,8 +382,8 @@ describe('the source of the PTP/IP client names no operation outside the allow-l
     [...text.matchAll(NUMBER)]
       .map((m) => Number(m[0].replaceAll('_', '')))
       .filter((n) => (n >= 0x1000 && n <= 0x1fff) || (n >= 0x9000 && n <= 0x9fff));
-  /** The deny-list's own bounds: 0x100a-0x101f and 0x9804-0x9806. */
-  const DENY_BOUNDS = [0x100a, 0x101f, 0x9804, 0x9806];
+  /** The deny-list's own bounds: 0x100a-0x101f, 0x9804-0x9806, 0x9808, 0x9811 and 0x95c2-0x95c5. */
+  const DENY_BOUNDS = [0x100a, 0x101f, 0x9804, 0x9806, 0x9808, 0x9811, 0x95c2, 0x95c5];
   const NAMES = /\b(?:DeleteObject|SendObject|SendObjectInfo|FormatStore|ResetDevice|SetDevicePropValue|ResetDevicePropValue|MoveObject|CopyObject|SetObjectPropValue|InitiateCapture|TerminateOpenCapture|PowerDown|SelfTest)\b/;
   const code = (file: string): string =>
     readFileSync(file, 'utf8')
