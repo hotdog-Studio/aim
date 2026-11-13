@@ -540,3 +540,54 @@ describe('<DeviceCard> an upload', () => {
     cy.contains('button', 'Go on without the rest').should('not.exist');
   });
 });
+
+/** A card reader the OS mounts and AIM only reads: its cards are ejected by a request, not unmounted by AIM (Task 192). */
+const EJECTING_READER = { mounts: false, camera: false, cameraFolders: true, removable: true };
+const IN_USE = 'Windows could not eject this card: another program is using it';
+
+describe('<DeviceCard> of a source that ejects (Task 192)', () => {
+  const reader = (o: Partial<DeviceView> = {}): DeviceView =>
+    device({ sourceKind: 'usb-reader', sourceName: 'Card reader', capabilities: EJECTING_READER, ejects: true, ...o });
+
+  it('reads "Ejected — safe to remove" in the ok tone, with no button: it starts no job, offers no Unmount and no Ignore', () => {
+    mountCard({ device: reader({ state: 'ejected' }) });
+    badgeShouldBe('Ejected — safe to remove', 'ok');
+    buttonsShouldBe([]);
+  });
+
+  it('words an ejected card from its state, whatever the source is called and whatever it can do', () => {
+    for (const sourceKind of ['volumes', 'block', 'something-else']) {
+      mountCard({ device: reader({ state: 'ejected', sourceKind }) });
+      badgeShouldBe('Ejected — safe to remove', 'ok');
+      buttonsShouldBe([]);
+    }
+  });
+
+  it('reads Imported, not Safe to remove, for a finished card that has not been ejected, and still offers Import ▾, Unmount and Ignore', () => {
+    mountCard({ device: reader({ state: 'done' }) });
+    badgeShouldBe('Imported', 'ok');
+    cy.contains('[data-tone]', 'Safe to remove').should('not.exist');
+    buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+  });
+
+  it('sends Unmount to the command and shows nothing else itself: the row changes by the live state', () => {
+    mountCard({ device: reader({ state: 'done' }) });
+    cy.contains('button', 'Unmount').click();
+    cy.get('@unmount').should('have.been.calledOnce');
+    badgeShouldBe('Imported', 'ok');
+  });
+
+  it('shows the refusal as the card\'s note, under the state it kept, and not marked safe', () => {
+    mountCard({ device: reader({ state: 'done', message: IN_USE }) });
+    badgeShouldBe('Imported', 'ok');
+    cy.contains('p', IN_USE).should('be.visible');
+    cy.contains('[data-tone]', 'Safe to remove').should('not.exist');
+    buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+  });
+
+  it('keeps "Safe to remove" for a finished card of a source that cannot eject (ejects absent)', () => {
+    mountCard({ device: device({ sourceKind: 'block', state: 'done', capabilities: REMOVABLE_CARD }) });
+    badgeShouldBe('Safe to remove', 'ok');
+    buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
+  });
+});

@@ -37,8 +37,10 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   waiting: { text: 'Waiting', tone: 'info' },
   importing: { text: 'Importing', tone: 'info' },
   done: { text: 'Safe to remove', tone: 'ok' },
+  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays until it is pulled, put back, or a day has passed.
+  ejected: { text: 'Ejected — safe to remove', tone: 'ok' },
 };
-/** `done` for a source with nothing to remove (a drop folder, an upload). */
+/** `done` for a source with nothing to remove (a drop folder, an upload), or whose cards are ejected before they are safe (`ejects`). */
 const IMPORTED: BadgeLook = { text: 'Imported', tone: 'ok' };
 /** An upload whose browser has sent nothing for a while (R248c). */
 const WAITING_FOR_BROWSER: BadgeLook = { text: 'Waiting for the browser', tone: 'warn' };
@@ -61,7 +63,7 @@ const focusLost = (): boolean => document.activeElement === null || document.act
 function badgeOf(device: DeviceView, waitingForBrowser: boolean): BadgeLook {
   if (device.state === 'error') return { text: device.message || 'Error', tone: 'fail' };
   if (waitingForBrowser) return WAITING_FOR_BROWSER;
-  if (device.state === 'done' && !device.capabilities.removable) return IMPORTED;
+  if (device.state === 'done' && (!device.capabilities.removable || device.ejects === true)) return IMPORTED;
   return BADGES[device.state];
 }
 
@@ -206,6 +208,8 @@ export function DeviceCard({
 
   const importing = device.state === 'importing';
   const notCamera = device.state === 'not_camera';
+  // An ejected card is out of its reader: no job to start, nothing to unmount, nothing to ignore.
+  const ejected = device.state === 'ejected';
   // The source says whether there is anything to unplug (its capabilities), not its kind's name (R470).
   const removable = device.capabilities.removable;
   // An upload queues its own job: Import ▾ on its row (waiting between the attach and the job's start,
@@ -256,12 +260,12 @@ export function DeviceCard({
               Set rules first
             </Link>
           )}
-          {!importing && removable && (
+          {!importing && !ejected && removable && (
             <Button size="sm" loading={busy === 'unmount'} onClick={() => void run('unmount', onUnmount)}>
               Unmount
             </Button>
           )}
-          {!importing && (
+          {!importing && !ejected && (
             <Button size="sm" loading={busy === 'ignore'} onClick={() => void run('ignore', onIgnore)}>
               Ignore
             </Button>
