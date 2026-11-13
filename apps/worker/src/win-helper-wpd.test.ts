@@ -118,10 +118,10 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(await reply).toEqual({ copied: 3, failed: 0 });
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2', 'o3']);
       expect(events.every((e) => e.event === 'file')).toBe(true);
-      expect(events[0]).toMatchObject({ path: path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG'), size: 11 });
+      expect(events[0]).toMatchObject({ path: path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'), size: 11 });
       expect(events[2]?.size).toBe(4_294_967_297);
-      expect(await readFile(path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('first image');
-      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0002.JPG', 'MVI_0003.MP4']);
+      expect(await readFile(path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('first image');
+      expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0002.JPG', 'MVI_0003.MP4']);
     });
 
     it('refuses a folder that is not absolute and existing, and handles that are not a list, before it looks at the device', async () => {
@@ -141,7 +141,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: [...files.map((f) => f.handle), 'o1'], dir: work });
       expect(await reply).toEqual({ copied: 1, failed: hostile.length });
       for (const event of events.slice(0, hostile.length)) expect(event.error, event.handle).toMatch(/^unsafe name/);
-      expect(events.at(-1)?.path).toBe(path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG'));
+      expect(events.at(-1)?.path).toBe(path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'));
       expect(existsSync(path.join(dir, 'escape.jpg'))).toBe(false);
       expect(existsSync(path.join(work, 'escape.jpg'))).toBe(false);
     });
@@ -152,7 +152,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1', 'ghost'], dir: work });
       expect(await reply).toEqual({ copied: 0, failed: 2 });
       expect(events.map((e) => e.error !== undefined)).toEqual([true, true]);
-      expect(await readFile(path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('first image');
+      expect(await readFile(path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('first image');
     });
 
     it('sends a scripted error as that file\'s event and goes on with the next file', async () => {
@@ -171,7 +171,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       await expect(reply).rejects.toMatchObject({ code: 'DEVICE_GONE', message: expect.stringContaining('1 copied') });
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2']);
       expect(events[1]?.error).toBeDefined();
-      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
+      expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
     it('is BUSY for a busy device, and for a second copy while one runs', async () => {
@@ -196,7 +196,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(await helper.request('wpd.cancel', { tag: 'batch-1' })).toEqual({ cancelled: true });
       expect(await settled).toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('1 copied') });
       expect(events.map((e) => e.handle)).toEqual(['o1']);
-      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
+      expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
     it('cancels by the request id, read while the copy runs (the line is written by hand: the client does not tell its ids)', async () => {
@@ -248,7 +248,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
 
     it('refuses a target whose .part already exists, and leaves that .part as it is', async () => {
       const helper = await startFake({ devices: [CAMERA] });
-      const target = path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG');
+      const target = path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG');
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(`${target}.part`, 'somebody else');
       const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1'], dir: work });
@@ -265,7 +265,7 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       await expect(reply).rejects.toMatchObject({ code: 'BUSY', message: expect.stringContaining('1 copied') });
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2']);
       expect(events[1]?.error).toBeDefined();
-      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
+      expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
     it('keeps a failure of ONE object that the device answers for (a file deleted on the camera, a protected file) as that file only: the copy goes on and ends ok', async () => {
@@ -276,7 +276,70 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(events.map((e) => e.handle)).toEqual(['o1', 'o2', 'o4', 'o5']);
       expect(events[1]?.error).toMatch(/only this file failed/);
       expect(events[2]?.error).toMatch(/only this file failed/);
-      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0005.JPG']);
+      expect(await readdir(path.join(work, 'store1', 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0005.JPG']);
+    });
+
+    describe('storages: a store token per file (two card slots with the same relpath)', () => {
+      const two = [
+        { handle: 'a1', relpath: 'DCIM/100X/IMG_0001.JPG', store: 'Card 1', size: 5, modified: '2024-03-15T14:30:12', content: 'one-1' },
+        { handle: 'b1', relpath: 'DCIM/100X/IMG_0001.JPG', store: 'Card 2', size: 9, modified: '2024-03-16T08:00:00', content: 'two-two-2' },
+      ];
+
+      it('lists both with different tokens and the identical store-less relpath, and counts both storages', async () => {
+        const helper = await startFake({ devices: [{ ...CAMERA, files: two }] });
+        const reply = await helper.request<{ files: { handle: string; relpath: string; store: string }[]; storages: number }>('wpd.files', { device: CAMERA_ID });
+        expect(reply.files.map((f) => [f.handle, f.relpath, f.store])).toEqual([
+          ['a1', 'DCIM/100X/IMG_0001.JPG', 'Card 1'],
+          ['b1', 'DCIM/100X/IMG_0001.JPG', 'Card 2'],
+        ]);
+        expect(reply.storages).toBe(2);
+      });
+
+      it('copies both: two files at two paths, <dir>/<store>/<relpath>, each with its own bytes, and the event path is that place', async () => {
+        const helper = await startFake({ devices: [{ ...CAMERA, files: two }] });
+        const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['a1', 'b1'], dir: work });
+        expect(await reply).toEqual({ copied: 2, failed: 0 });
+        const first = path.join(work, 'Card 1', 'DCIM', '100X', 'IMG_0001.JPG');
+        const second = path.join(work, 'Card 2', 'DCIM', '100X', 'IMG_0001.JPG');
+        expect(events.map((e) => e.path)).toEqual([first, second]);
+        expect(await readFile(first, 'utf8')).toBe('one-1');
+        expect(await readFile(second, 'utf8')).toBe('two-two-2');
+      });
+
+      it('gives a device with ONE storage a token too: store1 when the script names none, its name when it does', async () => {
+        const helper = await startFake({ devices: [CAMERA, { ...CAMERA, id: 'named', files: [{ ...FILES[0], store: 'Internal storage' }] }] });
+        const plain = await helper.request<{ files: { store: string }[] }>('wpd.files', { device: CAMERA_ID });
+        expect(new Set(plain.files.map((f) => f.store))).toEqual(new Set(['store1']));
+        const named = await helper.request<{ files: { store: string }[] }>('wpd.files', { device: 'named' });
+        expect(named.files.map((f) => f.store)).toEqual(['Internal storage']);
+      });
+
+      it('replaces an empty, hostile, over-long or duplicated storage name by its position, so no two storages share a token', async () => {
+        const stores = ['', '..', 'a/b', 'CON', 'x:y', 'trailing.', 'a'.repeat(65), 'Same', 'same', 'store3'];
+        const files = stores.map((store, i) => ({ handle: `h${i}`, relpath: `DCIM/f${i}.JPG`, store, size: 1, content: 'x' }));
+        const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+        const tokens = (await helper.request<{ files: { store: string }[] }>('wpd.files', { device: CAMERA_ID })).files.map((f) => f.store);
+        expect(tokens).toEqual(['store1', 'store2', 'store3', 'store4', 'store5', 'store6', 'store7', 'store8', 'store9', 'store10']);
+        expect(new Set(tokens.map((t) => t.toLowerCase())).size).toBe(stores.length);
+        const { reply } = await copy(helper, { device: CAMERA_ID, handles: files.map((f) => f.handle), dir: work });
+        expect(await reply).toEqual({ copied: stores.length, failed: 0 });
+        expect((await readdir(work)).toSorted((a, b) => a.localeCompare(b))).toEqual(tokens.toSorted((a, b) => a.localeCompare(b)));
+      });
+
+      it('keeps the token of a usable name that looks like another storage\'s position from clashing with it', async () => {
+        const files = [{ ...FILES[0], store: 'store2' }, { handle: 'z', relpath: 'DCIM/z.JPG', store: '', size: 1, content: 'z' }];
+        const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+        const tokens = (await helper.request<{ files: { store: string }[] }>('wpd.files', { device: CAMERA_ID })).files.map((f) => f.store);
+        expect(tokens).toEqual(['store1', 'store2']);
+      });
+
+      it('lists only the storages that have a DCIM, each with its own token', async () => {
+        const files = [{ ...two[0] }, { handle: 'm1', relpath: 'Music/song.mp3', store: 'Card 2', size: 3 }, { ...two[1], store: 'Card 3' }];
+        const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+        const reply = await helper.request<{ files: { handle: string; store: string }[]; storages: number }>('wpd.files', { device: CAMERA_ID });
+        expect(reply.files.map((f) => [f.handle, f.store])).toEqual([['a1', 'Card 1'], ['b1', 'Card 3']]);
+        expect(reply.storages).toBe(2);
+      });
     });
 
     it('can be cancelled BETWEEN files: a file with a delay waits, a cancel ends the wait, and the files before it keep their events', async () => {

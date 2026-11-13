@@ -1027,9 +1027,11 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// wpd.files { device }: every file under each storage that has a top-level DCIM folder (any case), as { handle, relpath, size,
-        /// modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
-        /// worker drops gphoto2's store_ prefix); size is 64 bits (null when the device did not say); modified is the device's own
+        /// wpd.files { device }: every file under each storage that has a top-level DCIM folder (any case), as { handle, relpath, store,
+        /// size, modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
+        /// worker drops gphoto2's store_ prefix); store is the token of the storage the file is on (StoreTokens: the same for every file of
+        /// a storage, different for two storages of one listing, also for a device with one storage), the place wpd.copy puts it under the
+        /// target folder: two card slots that hold the same relpath no longer collide; size is 64 bits (null when the device did not say); modified is the device's own
         /// clock as text (null when it gave none). Hidden and system folders are NOT filtered here. COST: one property read per
         /// object and one listing call per 32 objects of a folder, each a round trip to the device, so about ten thousand reads and
         /// five hundred listings for ten thousand objects, a few seconds to a few minutes with the device's speed: the bulk
@@ -1048,20 +1050,16 @@ namespace AimHelper
                 cancel.OnCancel(session.Abort);
                 try
                 {
-                    foreach (string childId in session.Children(DeviceObject))
+                    List<StoreInfo> stores = StoresOf(session);
+                    storages = stores.Count;
+                    foreach (StoreInfo store in stores)
                     {
-                        ObjectInfo candidate = ReadObject(session, childId);
-                        if (!candidate.IsStorage)
-                        {
-                            continue;
-                        }
-                        storages++;
-                        if (!HasDcim(session, childId))
+                        if (!HasDcim(session, store.Id))
                         {
                             continue;
                         }
                         withDcim++;
-                        Collect(session, cancel, childId, new List<string>(), 0, listing);
+                        Collect(session, cancel, store.Id, store.Token, new List<string>(), 0, listing);
                     }
                     if (storages == 0)
                     {
@@ -1088,6 +1086,42 @@ namespace AimHelper
             return result;
         }
 
+        /// <summary>A storage of the device with the token that tells it from the others (StoreTokens).</summary>
+        private sealed class StoreInfo
+        {
+            public string Id;
+            public string Token;
+        }
+
+        /// <summary>
+        /// Every storage of the device, in the device's order, each with its token. The token is derived from the storage object's own name as
+        /// the device gives it (StoreTokens: made safe by the file-name rule or replaced by its position, unique within this list). wpd.files and
+        /// wpd.copy both ask this, so a file is copied into the store folder its listing showed (the device is asked again: a caller never
+        /// names the folder). One read of the DEVICE object's children and one property read per storage.
+        /// </summary>
+        private static List<StoreInfo> StoresOf(DeviceSession session)
+        {
+            List<StoreInfo> stores = new List<StoreInfo>();
+            List<string> names = new List<string>();
+            foreach (string childId in session.Children(DeviceObject))
+            {
+                ObjectInfo candidate = ReadObject(session, childId);
+                if (candidate.IsStorage)
+                {
+                    StoreInfo store = new StoreInfo();
+                    store.Id = childId;
+                    stores.Add(store);
+                    names.Add(candidate.Name);
+                }
+            }
+            string[] tokens = StoreTokens.Assign(names);
+            for (int i = 0; i < stores.Count; i++)
+            {
+                stores[i].Token = tokens[i];
+            }
+            return stores;
+        }
+
         private static bool HasDcim(DeviceSession session, string storageId)
         {
             foreach (string childId in session.Children(storageId))
@@ -1101,7 +1135,7 @@ namespace AimHelper
             return false;
         }
 
-        private static void Collect(DeviceSession session, CancelToken cancel, string folderId, List<string> path, int depth, Listing listing)
+        private static void Collect(DeviceSession session, CancelToken cancel, string folderId, string store, List<string> path, int depth, Listing listing)
         {
             if (depth > MaxDepth)
             {
@@ -1127,7 +1161,7 @@ namespace AimHelper
                 {
                     List<string> inside = new List<string>(path);
                     inside.Add(name);
-                    Collect(session, cancel, childId, inside, depth + 1, listing);
+                    Collect(session, cancel, childId, store, inside, depth + 1, listing);
                 }
                 else if (info.IsFile)
                 {
@@ -1136,6 +1170,7 @@ namespace AimHelper
                     Dictionary<string, object> file = new Dictionary<string, object>();
                     file["handle"] = childId;
                     file["relpath"] = string.Join("/", parts.ToArray());
+                    file["store"] = store;
                     file["size"] = info.Size.HasValue ? (object)(long)Math.Min(info.Size.Value, (ulong)long.MaxValue) : null;
                     file["modified"] = info.Modified;
                     listing.Files.Add(file);
@@ -1192,6 +1227,7 @@ namespace AimHelper
         private sealed class DeviceCopySession : ICopySession
         {
             private readonly DeviceSession session;
+            private Dictionary<string, string> tokens;
 
             public DeviceCopySession(DeviceSession session)
             {
@@ -1208,6 +1244,7 @@ namespace AimHelper
                 List<string> names = new List<string>();
                 names.Add(info.Name ?? "");
                 HashSet<string> seen = new HashSet<string>();
+                string storageId = null;
                 string parent = info.ParentId;
                 while (!string.IsNullOrEmpty(parent) && parent != DeviceObject)
                 {
@@ -1218,13 +1255,37 @@ namespace AimHelper
                     ObjectInfo folder = ReadObject(session, parent);
                     if (folder.IsStorage)
                     {
-                        break; // the storage's own name is dropped
+                        storageId = parent; // the storage's own name is not in the relpath: its token is the first folder of the target
+                        break;
                     }
                     names.Insert(0, folder.Name ?? "");
                     parent = folder.ParentId;
                 }
                 long size = info.Size.HasValue && info.Size.Value != SizeSentinel && info.Size.Value <= long.MaxValue ? (long)info.Size.Value : -1;
-                return new CopyItem(names.ToArray(), size);
+                return new CopyItem(names.ToArray(), size, StoreOf(storageId));
+            }
+
+            /// <summary>The token of the storage a file is on, resolved from the device (asked once per copy), never from the request.</summary>
+            private string StoreOf(string storageId)
+            {
+                if (storageId == null)
+                {
+                    throw new HelperException(ErrorCodes.Failed, "that file is not on a storage of the device");
+                }
+                if (tokens == null)
+                {
+                    tokens = new Dictionary<string, string>();
+                    foreach (StoreInfo store in StoresOf(session))
+                    {
+                        tokens[store.Id] = store.Token;
+                    }
+                }
+                string token;
+                if (!tokens.TryGetValue(storageId, out token))
+                {
+                    throw new HelperException(ErrorCodes.Failed, "the storage of that file is not one the device lists");
+                }
+                return token;
             }
 
             public IByteSource Open(string handle)
@@ -1271,7 +1332,7 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// wpd.copy { device, handles, dir }: each object, in order, to "<dir>/<relpath>.part", renamed when whole (the path rule and the
+        /// wpd.copy { device, handles, dir }: each object, in order, to "<dir>/<store>/<relpath>.part" (store: the token of the storage the device says the file is on, never a caller's text), renamed when whole (the path rule and the
         /// copy loop are in WpdCopy.cs). dir must be an absolute, existing folder: that is checked FIRST, before any device is looked
         /// up, and so are the handles. One { id, event: "file", handle, path, size } or { handle, error } line per file goes out before
         /// the reply { copied, failed }. CANCELLED when wpd.cancel arrived (the files done so far have their events, the half file has

@@ -65,11 +65,98 @@ namespace AimHelper
     {
         public readonly string[] Segments;
         public readonly long Size;
+        /// <summary>
+        /// The token of the storage the file is on (see StoreTokens): the first folder under the target folder, so that two storages that hold
+        /// the same relpath (two card slots, each with DCIM/100X/IMG_0001.JPG) land in two places. The device always gives one; null (no
+        /// store folder) exists for the self-test's fake sessions only.
+        /// </summary>
+        public readonly string Store;
 
-        public CopyItem(string[] segments, long size)
+        public CopyItem(string[] segments, long size, string store = null)
         {
             Segments = segments;
             Size = size;
+            Store = store;
+        }
+
+        /// <summary>The names of the target below the folder: the store, then the relpath.</summary>
+        public string[] TargetSegments()
+        {
+            if (Store == null)
+            {
+                return Segments;
+            }
+            List<string> all = new List<string>();
+            all.Add(Store);
+            all.AddRange(Segments);
+            return all.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// The tokens that tell the storages of one listing apart, so a file can be put in a folder of its own storage. A storage's token is
+    /// its own name as the device gives it when that name is usable, else its position: "store1", "store2", ... in the device's order.
+    /// A name is usable when it is non-empty, at most MaxLength characters, passes the SAME rule as a file name (PathRule.RejectName: no
+    /// separator, colon, "..", reserved device name, control character, trailing dot or space) and no other storage has the same name
+    /// (compared without regard to case, as Windows compares). A name that fails is replaced by the positional token, never used raw and
+    /// never cut. Two storages can never get the same token: after the first pass, any token shared by two storages (a name that equals
+    /// another storage's positional token, say) is replaced by its positional token until none is, and positional tokens differ by
+    /// construction. A device with ONE storage gets a token too. The token need not be the same on the next plug: the history keys use the
+    /// store-less relpath.
+    /// </summary>
+    internal static class StoreTokens
+    {
+        public const int MaxLength = 64;
+
+        public static string[] Assign(IList<string> names)
+        {
+            int count = names.Count;
+            string[] tokens = new string[count];
+            for (int i = 0; i < count; i++)
+            {
+                tokens[i] = Usable(names[i]) && Occurrences(names, names[i]) == 1 ? names[i] : Positional(i);
+            }
+            // A token two storages share is not allowed to stay a name: positional tokens differ by construction, so this ends.
+            for (int pass = 0; pass <= count; pass++)
+            {
+                int clash = -1;
+                for (int i = 0; i < count && clash < 0; i++)
+                {
+                    if (tokens[i] != Positional(i) && Occurrences(tokens, tokens[i]) > 1)
+                    {
+                        clash = i;
+                    }
+                }
+                if (clash < 0)
+                {
+                    break;
+                }
+                tokens[clash] = Positional(clash);
+            }
+            return tokens;
+        }
+
+        public static string Positional(int index)
+        {
+            return "store" + (index + 1);
+        }
+
+        private static bool Usable(string name)
+        {
+            return !string.IsNullOrEmpty(name) && name.Length <= MaxLength && PathRule.RejectName(name) == null;
+        }
+
+        private static int Occurrences(IList<string> items, string wanted)
+        {
+            int found = 0;
+            foreach (string item in items)
+            {
+                if (string.Equals(item, wanted, StringComparison.OrdinalIgnoreCase))
+                {
+                    found++;
+                }
+            }
+            return found;
         }
     }
 
@@ -516,7 +603,7 @@ namespace AimHelper
             try
             {
                 CopyItem item = session.Describe(handle);
-                string target = PathRule.TargetOf(dir, item.Segments);
+                string target = PathRule.TargetOf(dir, item.TargetSegments());
                 if (files.Exists(target) || files.Exists(target + CopyEngine.PartSuffix))
                 {
                     return new CopyResult(CopyKinds.Error, "a file of that name is already in the folder; it was not replaced", 0);

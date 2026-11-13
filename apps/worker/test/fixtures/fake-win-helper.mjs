@@ -30,12 +30,17 @@
 // and is read again for EVERY request, so a test rewrites it between requests. A <file> is
 //   { "handle", "relpath", "size", "modified"?: "2024-03-15T14:30:12" | null,
 //     "content"?: "<utf8 text written to disk>", "error"?: "<text>", "delay"?: <ms>, "hold"?: true, "unplug"?: true, "busy"?: true,
-//     "stale"?: true, "denied"?: true }
+//     "stale"?: true, "denied"?: true, "store"?: "<the storage's name>" }
+// A file is on a storage: "store" names it (default: one storage with no name). The helper gives each storage a TOKEN, listed per file as
+// `store` beside the unchanged store-less `relpath`, and writes a file to <dir>/<token>/<relpath>; the event `path` is that place. The token
+// is the storage's name when usable (non-empty, at most 64 characters, passes the relpath-segment rule, not the name of another storage in any
+// case), else its position in the listing, "store1", "store2", ...: so a script with no `store` has one storage and every file is under
+// <dir>/store1/, and two scripted storages that hold the same relpath land in two folders. The token is the same for every file of a storage.
 // The shapes, codes and texts follow the real helper field by field (tools/win-helper/Wpd.cs):
 //   wpd.list                      { devices: [ { id, vendor, model, serial, name, protocol } ], unreadable }. Only protocols that start MTP or
 //                                 PTP are listed (MSC, WIA and the rest are left out, as the real helper does). "listHold": the list never
 //                                 answers (a camera hung in Open), so a test can pile up polls.
-//   wpd.files { device }          { files: [ { handle, relpath, size, modified } ], storages: <0 or 1> }: the storage counts, and its files
+//   wpd.files { device }          { files: [ { handle, relpath, store, size, modified } ], storages: <number of stores with a DCIM> }: the storage counts, and its files
 //                                 are listed, when a file is under a top-level DCIM/, else [] and 0 (the real helper walks only storages with a
 //                                 DCIM). NOT_FOUND for an id that is not a camera of the script; BUSY (or the entry's own code) for an id in
 //                                 "unreadable" (a locked phone the helper never identified) and for a "busy" or "noStorage" device;
@@ -222,8 +227,33 @@ async function wpdList(id) {
   send({ id, ok: true, devices, unreadable: script.unreadable ?? [] });
 }
 
-/** The storages the real helper walks are the ones with a top-level DCIM; the fake has one storage, which has it when a file is under DCIM/. */
-const hasDcim = (device) => (device.files ?? []).some((f) => String(f.relpath).split('/')[0]?.toUpperCase() === 'DCIM');
+/** The storage a scripted file is on, as the script names it ('' when it names none: the default, one storage). */
+const rawStoreOf = (file) => (typeof file.store === 'string' ? file.store : '');
+
+/**
+ * The token of each storage of a device, in the order the script first names them: the real helper's rule (StoreTokens in WpdCopy.cs). A name is
+ * the token when it is usable (non-empty, at most 64 characters, passes the same name rule as a relpath segment) and no other storage has it
+ * (case does not count); else the position, 'store1', 'store2', ... A name that clashes with another storage's token becomes its position too, so
+ * two storages never share a token. A device with one storage and no name has the token 'store1'.
+ * @returns {Map<string, string>} raw store name -> token
+ */
+function storeTokens(device) {
+  const raws = [];
+  for (const file of device.files ?? []) if (!raws.includes(rawStoreOf(file))) raws.push(rawStoreOf(file));
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const usable = (name) => name !== '' && name.length <= 64 && unsafeName(name) === undefined;
+  const positional = (index) => `store${index + 1}`;
+  const tokens = raws.map((name, i) => (usable(name) && raws.filter((other) => same(other, name)).length === 1 ? name : positional(i)));
+  for (let pass = 0; pass <= raws.length; pass += 1) {
+    const clash = tokens.findIndex((token, i) => token !== positional(i) && tokens.filter((other) => same(other, token)).length > 1);
+    if (clash < 0) break;
+    tokens[clash] = positional(clash);
+  }
+  return new Map(raws.map((name, i) => [name, tokens[i]]));
+}
+
+/** The storages the real helper walks are the ones with a top-level DCIM: the raw names of the stores that have a file directly under DCIM/. */
+const dcimStores = (device) => new Set((device.files ?? []).filter((f) => String(f.relpath).split('/')[0]?.toUpperCase() === 'DCIM').map(rawStoreOf));
 
 async function wpdFiles(id, request, state) {
   const device = wpdDeviceOf(id, request);
@@ -232,9 +262,12 @@ async function wpdFiles(id, request, state) {
     fail(id, 'CANCELLED', 'cancelled');
     return;
   }
-  const withDcim = hasDcim(device);
-  const files = withDcim ? (device.files ?? []).map((f) => ({ handle: f.handle, relpath: f.relpath, size: f.size ?? null, modified: f.modified ?? null })) : [];
-  send({ id, ok: true, files, storages: withDcim ? 1 : 0 });
+  const withDcim = dcimStores(device);
+  const tokens = storeTokens(device);
+  const files = (device.files ?? [])
+    .filter((f) => withDcim.has(rawStoreOf(f)))
+    .map((f) => ({ handle: f.handle, relpath: f.relpath, store: tokens.get(rawStoreOf(f)), size: f.size ?? null, modified: f.modified ?? null }));
+  send({ id, ok: true, files, storages: withDcim.size });
 }
 
 /** Validates a wpd.copy request before any device is looked up; returns the folder or undefined after a BAD_REQUEST reply. */
@@ -275,11 +308,12 @@ async function wpdCopy(id, request, state) {
   const total = request.handles.length;
   // The folder the events name: as sent, or (canonicalDir) as the file system spells it.
   const shown = readWpd().canonicalDir === true ? realpathSync.native(dir) : dir;
+  const tokens = storeTokens(device);
   const counts = { copied: 0, failed: 0 };
   const progress = () => `${counts.copied} copied and ${counts.failed} failed of ${total} files`;
   for (const handle of request.handles) {
     if (state.cancelled) break;
-    const outcome = await wpdCopyFile(id, { dir, shown }, device.files?.find((f) => f.handle === handle), handle, state);
+    const outcome = await wpdCopyFile(id, { dir, shown, tokens }, device.files?.find((f) => f.handle === handle), handle, state);
     if (DEVICE_LEVEL[outcome] !== undefined) {
       counts.failed += 1;
       fail(id, DEVICE_LEVEL[outcome].code, `${DEVICE_LEVEL[outcome].text}: ${progress()}`);
@@ -317,8 +351,9 @@ function wpdScriptedFailure(file) {
  * 'busy' (the device refused the file's stream: its error event is sent) or 'hold' (nothing is sent: the script held this file until a
  * wpd.cancel). A file with `delay` waits that many ms, ending early when a wpd.cancel arrives, so a cancel can be sent between files.
  */
-async function wpdCopyFile(id, { dir, shown }, file, handle, state) {
-  const target = file === undefined ? '' : path.join(dir, ...String(file.relpath).split('/'));
+async function wpdCopyFile(id, { dir, shown, tokens }, file, handle, state) {
+  const store = file === undefined ? '' : tokens.get(rawStoreOf(file));
+  const target = file === undefined ? '' : path.join(dir, store, ...String(file.relpath).split('/'));
   let error = wpdRefusal(file, target);
   if (error === undefined && (file.hold === true ? await waitCancelled(state) : await waitCancelled(state, file.delay ?? 0))) return 'hold';
   error ??= wpdScriptedFailure(file);
@@ -331,7 +366,7 @@ async function wpdCopyFile(id, { dir, shown }, file, handle, state) {
   const bytes = typeof file.content === 'string' ? Buffer.from(file.content) : Buffer.alloc(Math.min(file.size ?? 0, 65_536));
   writeFileSync(`${target}.part`, bytes);
   renameSync(`${target}.part`, target);
-  send({ id, event: 'file', handle, path: path.join(shown, ...String(file.relpath).split('/')), size: file.size ?? bytes.length });
+  send({ id, event: 'file', handle, path: path.join(shown, store, ...String(file.relpath).split('/')), size: file.size ?? bytes.length });
   return 'copied';
 }
 

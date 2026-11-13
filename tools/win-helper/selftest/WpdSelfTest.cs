@@ -197,6 +197,13 @@ namespace AimHelper
             Items[handle] = new CopyItem(segments, size);
             Sources[handle] = source;
         }
+
+        /// <summary>A file on a storage with the given token: the target is folder, then store, then relpath.</summary>
+        public void AddOn(string store, string handle, string[] segments, long size, FakeSource source)
+        {
+            Items[handle] = new CopyItem(segments, size, store);
+            Sources[handle] = source;
+        }
     }
 
     internal static class WpdSelfTest
@@ -244,6 +251,7 @@ namespace AimHelper
             Batches();
             DeviceLevelFailures();
             ObjectVersusDevice();
+            Stores();
             RealFiles();
             RealTargets();
             Dispatching();
@@ -595,6 +603,87 @@ namespace AimHelper
             Check("a read that fails on a device that is busy as a whole ends the copy as busy, with the .part removed", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c") && files.Existing.Count == 1, result.Ended + " " + result.Copied + " " + files.Joined());
         }
 
+        // ---- two storages, one relpath ----
+        private static string Tokens(params string[] names)
+        {
+            return string.Join("|", StoreTokens.Assign(names));
+        }
+
+        private static void Stores()
+        {
+            Check("storages named by the device keep their names as tokens", Tokens("Card 1", "Card 2") == "Card 1|Card 2" && Tokens("SD") == "SD", Tokens("Card 1", "Card 2"));
+            Check("a device with ONE storage gets a token too: its name, or store1 when it has none", Tokens("Internal storage") == "Internal storage" && Tokens("") == "store1" && Tokens((string)null) == "store1", Tokens("") + " " + Tokens("SD"));
+            Check("storages with no name get their position", Tokens("", "") == "store1|store2" && Tokens(null, "", "x") == "store1|store2|x", Tokens("", ""));
+            Check("a hostile name is replaced by the position, never used raw: separators, dots, a colon, a reserved name, a trailing dot or space, a control character", Tokens("..", "a/b") == "store1|store2" && Tokens("a\\b", "C:") == "store1|store2" && Tokens("CON", "x.") == "store1|store2" && Tokens("y ", "z\u0001") == "store1|store2" && Tokens(".", "NUL.txt") == "store1|store2", Tokens("..", "a/b"));
+            Check("a name over the length cap is replaced, one at the cap is kept", Tokens(new string('a', StoreTokens.MaxLength + 1)) == "store1" && Tokens(new string('a', StoreTokens.MaxLength)) == new string('a', StoreTokens.MaxLength), "cap");
+            Check("two storages with the same name (in any case) both get their position", Tokens("Card", "card") == "store1|store2" && Tokens("SD", "Other", "sd") == "store1|Other|store3", Tokens("Card", "card") + " " + Tokens("SD", "Other", "sd"));
+            Check("a name that looks like another storage's position cannot clash with it", Tokens("store2", "") == "store1|store2" && Tokens("store2", "store1") == "store2|store1", Tokens("store2", "") + " " + Tokens("store2", "store1"));
+            bool safe = true;
+            string why = "";
+            string[] pool = new string[] { "", "..", "a", "A", "store1", "store2", "store3", "CON", "x:y", "SD", "sd ", "Card" };
+            foreach (string a in pool)
+            {
+                foreach (string b in pool)
+                {
+                    foreach (string c in pool)
+                    {
+                        string[] tokens = StoreTokens.Assign(new string[] { a, b, c });
+                        for (int i = 0; i < 3; i++)
+                        {
+                            if (PathRule.RejectName(tokens[i]) != null)
+                            {
+                                safe = false;
+                                why = "unsafe token " + tokens[i] + " from " + a + "," + b + "," + c;
+                            }
+                            for (int j = i + 1; j < 3; j++)
+                            {
+                                if (string.Equals(tokens[i], tokens[j], StringComparison.OrdinalIgnoreCase))
+                                {
+                                    safe = false;
+                                    why = "same token " + tokens[i] + " from " + a + "," + b + "," + c;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Check("for every mix of usable, hostile, empty and look-alike names, two storages never share a token and every token passes the file-name rule", safe, why);
+
+            // two card slots, both with DCIM/100X/IMG_0001.JPG
+            FakeFiles files = new FakeFiles();
+            FakeSession session = new FakeSession();
+            session.AddOn("Card 1", "s1", P("DCIM", "100X", "IMG_0001.JPG"), 100, Src(100));
+            session.AddOn("Card 2", "s2", P("DCIM", "100X", "IMG_0001.JPG"), 250, Src(250));
+            List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
+            BatchResult result = CopyBatch.Run(session, new string[] { "s1", "s2" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            string first = Work + "\\Card 1\\DCIM\\100X\\IMG_0001.JPG";
+            string second = Work + "\\Card 2\\DCIM\\100X\\IMG_0001.JPG";
+            Check("two storages that hold the same relpath both land: two files at two paths, each with its own bytes", result.Copied == 2 && result.Failed == 0 && files.Written.ContainsKey(first) && files.Written.ContainsKey(second) && files.Written[first] == 100 && files.Written[second] == 250, result.Copied + "/" + result.Failed + " " + files.Joined());
+            Check("each event's path is that location, with the store folder in it", events.Count == 2 && (string)events[0]["path"] == first && (string)events[1]["path"] == second && (long)events[0]["size"] == 100 && (long)events[1]["size"] == 250, events.Count + " events");
+            Check("the store folder is made under the target folder only", files.Log.Contains("mkdir " + Work + "\\Card 1\\DCIM\\100X") && files.Log.Contains("mkdir " + Work + "\\Card 2\\DCIM\\100X"), files.Joined());
+
+            // one storage: one shape, a token like any other
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.AddOn("store1", "only", P("DCIM", "100X", "IMG_0001.JPG"), 10, Src(10));
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "only" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a device with one storage writes to <folder>\\<token>\\<relpath> too", result.Copied == 1 && (string)events[0]["path"] == Work + "\\store1\\DCIM\\100X\\IMG_0001.JPG", result.Copied + " " + (events.Count > 0 && events[0].ContainsKey("path") ? (string)events[0]["path"] : "no path"));
+
+            // a token that is hostile anyway (the second belt: TargetOf applies the file-name rule to the store like any segment)
+            foreach (string hostile in new string[] { "..", "CON", "a\\b", "C:", "x.", "", "a/b" })
+            {
+                files = new FakeFiles();
+                session = new FakeSession();
+                session.AddOn(hostile, "h", P("DCIM", "a.jpg"), 10, Src(10));
+                session.AddOn("Good", "g", P("DCIM", "a.jpg"), 10, Src(10));
+                events = new List<Dictionary<string, object>>();
+                result = CopyBatch.Run(session, new string[] { "h", "g" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+                string said = events.Count > 0 && events[0].ContainsKey("error") ? (string)events[0]["error"] : "no error";
+                Check("a store token '" + hostile + "' that got through is that file's error, nothing is written for it, and the next file is copied", result.Copied == 1 && said.StartsWith("unsafe name") && files.Existing.Count == 1 && !session.Opened.Contains("h"), result.Copied + " " + said + " " + files.Joined());
+            }
+        }
+
         // ---- the target through a REAL folder: 8.3 short names, long names, case ----
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
@@ -622,6 +711,13 @@ namespace AimHelper
                     Check("a REAL folder spelled " + spelling + " gives a target inside it", !target.StartsWith("ERROR") && target.EndsWith("\\DCIM\\100CANON\\IMG_0001.JPG") && target.StartsWith(Path.GetFullPath(spelling).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase), target);
                 }
                 Check("the same folder spelled in another case still gives a target inside it", !TargetOrError(made.ToUpperInvariant(), "a.jpg").StartsWith("ERROR") && !TargetOrError(made.ToLowerInvariant(), "a.jpg").StartsWith("ERROR"), TargetOrError(made.ToUpperInvariant(), "a.jpg"));
+                foreach (string spelling in spellings)
+                {
+                    string withStore = TargetOrError(spelling, "Card 1", "DCIM", "100X", "IMG_0001.JPG");
+                    bool inside = !withStore.StartsWith("ERROR") && withStore.EndsWith("\\Card 1\\DCIM\\100X\\IMG_0001.JPG") && withStore.StartsWith(Path.GetFullPath(spelling).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+                    bool hostileStores = TargetOrError(spelling, "..", "DCIM", "a.jpg").StartsWith("ERROR") && TargetOrError(spelling, "CON", "DCIM", "a.jpg").StartsWith("ERROR");
+                    Check("a store folder under the REAL folder spelled " + spelling + " (8.3, long, case) gives a target inside it, and a hostile store is still refused", inside && hostileStores, withStore);
+                }
                 foreach (string spelling in spellings)
                 {
                     bool refused = TargetOrError(spelling, "..", "evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "DCIM", "..\\..\\evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "C:\\Windows\\evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "a.jpg:stream").StartsWith("ERROR") && TargetOrError(spelling, "NUL").StartsWith("ERROR") && TargetOrError(spelling, "..\\" + Path.GetFileName(made) + "x\\evil.jpg").StartsWith("ERROR");
