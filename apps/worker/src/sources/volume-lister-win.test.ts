@@ -129,7 +129,8 @@ describe('the Windows lister without a device helper (R1115, amended by R1118)',
 describe('R1118 B: a stat that times out is not a card gone', () => {
   const hungPoll = async (lister: VolumeLister): Promise<VolumeInfo[]> => {
     const poll = lister.list();
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     return poll;
   };
@@ -200,7 +201,8 @@ describe('R1118: never listed after an eject, whatever the helper or the stat do
     helperUp = false;
     world.hang('E');
     const poll = lister.list();
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     expect(await poll).toEqual([]);
   });
@@ -391,7 +393,8 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     const lister = makeLister();
     const poll = lister.list();
     // Every root was asked at once; the one that hangs is given up on when the timer fires.
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     expect(mounts(await poll)).toEqual(['E:\\']);
     expect(log.some((l) => l.includes('Q:\\') && l.includes('did not answer'))).toBe(true);
@@ -402,7 +405,8 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     world.hang('Q');
     const lister = makeLister();
     const first = lister.list();
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     await first;
     const askedAbout = (): number => world.statted.filter((r) => r === 'Q:\\').length;
@@ -423,7 +427,8 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     world.hang('Q');
     const lister = makeLister();
     const first = lister.list();
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     await first;
     await lister.list();
@@ -591,7 +596,8 @@ describe('eject', () => {
     const { lister, card } = await listed();
     world.hang('E');
     const result = lister.eject?.('E:\\', card);
-    await Promise.resolve();
+    // Every letter that can answer has answered (its timer is cancelled); only the hung one is left to give up on.
+    await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     expect(await result).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE });
     expect(world.ejects()).toEqual([]);
@@ -667,25 +673,73 @@ describe('eject', () => {
     expect(await result).toMatchObject({ ejected: false, reason: 'in_use' });
   });
 
-  it('R1119 minor 3: a stat that throws synchronously is a refused stat, leaves nothing outstanding, and is tried again at the next poll', async () => {
-    world.put('E', CARD);
-    let calls = 0;
+  /** A lister whose stat of `E:\` throws at once while `throwing` is set (an injected stat; the real one never does), the others as the world answers. */
+  function throwingLister(state: { throwing: boolean; calls: number }): VolumeLister {
     const lister = listerFor('win32', {
       helper: () => world.helper,
       log: (l) => log.push(l),
       timer: timer.schedule,
+      now: () => clock,
       stat: (root) => {
-        if (root === 'E:\\') {
-          calls += 1;
+        if (root === 'E:\\' && state.throwing) {
+          state.calls += 1;
           throw new Error('sync boom');
         }
         return world.stat(root);
       },
     });
-    expect(await lister?.list()).toEqual([]);
-    expect(await lister?.list()).toEqual([]);
-    expect(calls).toBe(2);
+    if (lister === undefined) throw new Error('win32 has a lister');
+    return lister;
+  }
+
+  it('R1119 minor 3: a stat that throws synchronously leaves nothing outstanding and is tried again at the next poll', async () => {
+    world.put('E', CARD);
+    const state = { throwing: true, calls: 0 };
+    const lister = throwingLister(state);
+    expect(await lister.list()).toEqual([]);
+    expect(await lister.list()).toEqual([]);
+    expect(state.calls).toBe(2);
     expect(log.filter((l) => l.includes('did not answer'))).toEqual([]);
+    state.throwing = false;
+    expect(mounts(await lister.list())).toEqual(['E:\\']);
+  });
+
+  it('a stat that throws synchronously is UNKNOWN, never proof that the card is gone: an identified card is kept for that poll, a new one is not admitted', async () => {
+    world.put('E', CARD);
+    const state = { throwing: false, calls: 0 };
+    const lister = throwingLister(state);
+    const [card] = await lister.list();
+    state.throwing = true;
+    expect((await lister.list())[0]).toBe(card);
+    expect(log.filter((l) => l.includes('E:\\') && l.includes('boom'))).toHaveLength(1);
+    // a card in another letter whose stat is fine is still admitted; the throwing letter admits nothing new
+    const other = throwingLister({ throwing: true, calls: 0 });
+    world.put('F', SECOND);
+    expect(mounts(await other.list())).toEqual(['F:\\']);
+  });
+
+  it('a stat that throws synchronously when the eject confirms a NOT_FOUND is a refusal, never ejected: true', async () => {
+    world.put('E', CARD);
+    const state = { throwing: false, calls: 0 };
+    const lister = throwingLister(state);
+    const [card] = await lister.list();
+    world.ejectRefusals.set('E', {
+      code: 'NOT_FOUND',
+      effect: () => {
+        state.throwing = true;
+      },
+    });
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_STILL_THERE_MESSAGE });
+  });
+
+  it('a stat that throws synchronously at the eject\'s identity check refuses and sends nothing', async () => {
+    world.put('E', CARD);
+    const state = { throwing: false, calls: 0 };
+    const lister = throwingLister(state);
+    const [card] = await lister.list();
+    state.throwing = true;
+    expect(await lister.eject?.('E:\\', card)).toEqual({ ejected: false, reason: 'in_use', message: EJECT_NO_ANSWER_MESSAGE });
+    expect(world.ejects()).toEqual([]);
   });
 
   it('after an ok eject of a reader slot the next poll lists nothing at that letter, and a new card in it is listed', async () => {

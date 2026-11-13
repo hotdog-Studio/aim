@@ -35,7 +35,7 @@ export function isCardVolume(volume: VolumeInfo): boolean {
 }
 
 /** A serial written as Linux writes a filesystem UUID: `XXXX-XXXX` for 8 digits (FAT, exFAT), the 16 digits as they are (NTFS). */
-const linuxUuid = (serial: string | undefined): string | undefined => (serial === undefined || serial.length !== 8 ? serial : `${serial.slice(0, 4)}-${serial.slice(4)}`);
+const linuxUuid = (serial: string | undefined): string | undefined => (serial?.length !== 8 ? serial : `${serial.slice(0, 4)}-${serial.slice(4)}`);
 
 /**
  * The card's id, formed by the same function as the Linux `block` source's, so a card has one id and one history on both systems: its

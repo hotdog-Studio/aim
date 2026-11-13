@@ -45,7 +45,10 @@ const NEVER_CARDS = new Set(['network', 'ramdisk', 'cdrom', 'unknown']);
 const DRIVE_TYPES = new Set(['removable', 'fixed', ...NEVER_CARDS]);
 const SERIAL = /^(?:[0-9A-F]{8}|[0-9A-F]{16})$/;
 
-/** What a stat of a letter's root said. */
+/** What the tracked stat resolves with: the stat's answer, 'refused' (it rejected: no volume, no media), or 'threw' (it threw before returning a promise). */
+type StatAnswer = { dev: number } | 'refused' | 'threw';
+
+/** What a stat of a letter's root said. 'timeout' also stands for "could not tell" (the bound passed, or the stat threw): unknown is not gone. */
 type Probe = { kind: 'dev'; dev: number } | { kind: 'none' } | { kind: 'timeout' };
 
 /** The helper's `volume.info` reply read for the lister: a volume, "no media", "never a card", or unreadable. */
@@ -277,20 +280,23 @@ class WindowsLister implements VolumeLister {
   private async probe(letter: string, timeoutMs: number = this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS): Promise<Probe> {
     if (this.statting.has(letter)) return { kind: 'timeout' };
     const root = rootOfLetter(letter);
-    const tracked = (r: string): Promise<{ dev: number }> => {
-      let open: Promise<{ dev: number }>;
+    const tracked = (r: string): Promise<StatAnswer> => {
+      // Whatever the stat ends in, the letter stops being outstanding, and the rejection is handled here: what is returned never rejects.
+      const done = (answer: StatAnswer): StatAnswer => {
+        this.statting.delete(letter);
+        return answer;
+      };
+      let answer: Promise<StatAnswer>;
       try {
-        open = this.stat(r);
+        answer = this.stat(r).then(done, (): StatAnswer => done('refused'));
       } catch (e) {
-        // A stat that throws at once is a refused stat; the letter is not marked outstanding, so it is tried again at the next poll.
-        return Promise.reject(e instanceof Error ? e : new Error(String(e)));
+        // A stat that throws at once tells nothing about the volume (unknown, never "no volume"); the letter is not marked outstanding,
+        // so it is tried again at the next poll.
+        this.say(`${root}:threw`, `volumes: the stat of ${root} failed unexpectedly (${messageOf(e)}); nothing new is admitted there until it answers`);
+        return Promise.resolve('threw');
       }
       this.statting.add(letter);
-      const settled = (): void => {
-        this.statting.delete(letter);
-      };
-      void open.then(settled, settled);
-      return open;
+      return answer;
     };
     const outcome = await boundedStat(root, tracked, timeoutMs, this.deps.timer);
     if (outcome.kind === 'timeout') {
@@ -298,7 +304,10 @@ class WindowsLister implements VolumeLister {
       return { kind: 'timeout' };
     }
     this.said.delete(`${root}:timeout`);
-    return outcome.kind === 'answered' ? { kind: 'dev', dev: Number(outcome.value.dev) } : { kind: 'none' };
+    if (outcome.kind !== 'answered') return { kind: 'none' };
+    const answer = outcome.value;
+    if (answer === 'threw') return { kind: 'timeout' };
+    return answer === 'refused' ? { kind: 'none' } : { kind: 'dev', dev: Number(answer.dev) };
   }
 
   private say(key: string, line: string): void {
