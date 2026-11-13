@@ -81,6 +81,38 @@ describe('the accessibility commands', () => {
     cy.get(`#${PROBE}`).should('not.have.attr', 'alt');
   });
 
+  it('checkA11y waits for a title that comes back a moment after a client-side navigation took it away', () => {
+    visitSetup();
+    cy.title().should('not.equal', '');
+    // What Next's keyed head does for a moment on a navigation within a page: no <title> in the document, then the page's own again.
+    cy.window({ log: false }).then((win) => {
+      const titles = [...win.document.querySelectorAll('title')];
+      for (const title of titles) title.remove();
+      win.setTimeout(() => {
+        for (const title of titles) win.document.head.append(title);
+      }, 1000);
+    });
+    cy.document({ log: false }).its('title').should('equal', '');
+    cy.checkA11y();
+    cy.title().should('not.equal', '');
+  });
+
+  it('checkA11y still fails a page that never gets a title, saying so', { defaultCommandTimeout: 1000 }, () => {
+    visitSetup();
+    // Left alone, this page puts its title back within a moment (seen by the check below passing it), so each one that comes is taken out again.
+    cy.window({ log: false }).then((win) => {
+      const dropTitles = (): void => {
+        for (const title of win.document.querySelectorAll('title')) title.remove();
+      };
+      new win.MutationObserver(dropTitles).observe(win.document, { childList: true, subtree: true });
+      dropTitles();
+    });
+    cy.document({ log: false }).its('title').should('equal', '');
+    expectFailure(['Timed out retrying after 1000ms: the page has a <title> (WCAG 2.4.2, axe document-title)']);
+    cy.checkA11y();
+    failIfReached();
+  });
+
   it('emulateColorScheme turns the page dark and back to light', () => {
     visitSetup();
     cy.emulateColorScheme('dark');

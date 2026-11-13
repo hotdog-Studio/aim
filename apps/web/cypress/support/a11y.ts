@@ -112,9 +112,23 @@ function injectOnce(): void {
   });
 }
 
+/**
+ * Waits, as long as a command may, until the page has a title. The e2e lane once failed `document-title` on
+ * /notifications?show=all, a page that has one, in the screenshot with its content showing after a client-side navigation: the
+ * check ran while the document had no `<title>`. Not reproduced since; the likely gap is Next's head, which a navigation within
+ * a page re-keys (`Head` in next/dist/client/components/app-router.js) and renders again a pass after the page's content. A
+ * page that never gets a title still fails, here, saying so.
+ */
+function awaitTitle(): void {
+  cy.document({ log: false }).should((doc) => {
+    expect(doc.title, 'the page has a <title> (WCAG 2.4.2, axe document-title)').not.to.equal('');
+  });
+}
+
 Cypress.Commands.overwrite('checkA11y', (axeCheck, context, options) => {
   const rules = Object.fromEntries((options?.disabledRules ?? []).map((id) => [id, { enabled: false }]));
   let found: Result[] = [];
+  awaitTitle();
   injectOnce();
   // cypress-axe runs axe and logs each violation; its own failure would say only how many.
   axeCheck(
