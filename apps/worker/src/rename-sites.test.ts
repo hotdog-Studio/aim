@@ -8,8 +8,14 @@ import { appendGeneration } from './exporters/ascmhl.ts';
 import { manifestExporter } from './exporters/manifest.ts';
 import { hashingCopy } from './hash.ts';
 
+// `renameRetry` with its waits skipped (R501): the schedule itself is driven through the injected `wait` in fsutil.rename.test.ts.
+vi.mock('./fsutil.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./fsutil.ts')>();
+  return { ...actual, renameRetry: (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }) };
+});
+
 // Task 185: every site that renames a finished file into place goes through `renameRetry`. The spy makes the
-// first rename Windows-style refused (EPERM) and lets the next through, so a test waits one 20 ms retry at most; the exhausted schedule is driven through the injected `wait` in fsutil.rename.test.ts (R501).
+// first rename Windows-style refused (EPERM) and lets the next through; the retry's wait is instant (the mock above).
 
 const refused = (code = 'EPERM'): NodeJS.ErrnoException => Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
 
@@ -74,7 +80,7 @@ describe('hashingCopy places through renameRetry', () => {
 });
 
 describe('the exporters rename through renameRetry', () => {
-  it('ASC MHL writes its generation and chain after one refused rename each', async () => {
+  it('ASC MHL writes its generation and chain after its first rename is refused once', async () => {
     const spy = refuseFirst(1);
     const entry = { relpath: 'a.txt', size: 3, mtime: Date.UTC(2026, 9, 23), xxh128: '99aa06d3014798d86001c324468d497f' };
     await appendGeneration(dir, [entry], { tool: 'AIM', version: '1.18.0', host: 'ingest-01', jobId: 42 }, { now: () => new Date(Date.UTC(2026, 9, 23)) });
@@ -101,20 +107,43 @@ describe('the exporters rename through renameRetry', () => {
 });
 
 describe('no product code renames a finished file around renameRetry', () => {
-  it('only fsutil.ts calls fs rename; the rest call renameRetry', async () => {
-    const root = import.meta.dirname;
+  /** Product files that may call a rename themselves: the helper's own home. */
+  const ALLOWED = new Set(['apps/worker/src/fsutil.ts']);
+  /** A member call on any identifier (`fsp.rename(`, `fs.promises.renameSync(`) or a bare imported `rename(`. */
+  const RENAME_CALL = /(?:\.|(?<![\w$]))rename(?:Sync)?\(/;
+
+  it('only fsutil.ts calls rename in apps/*/src and packages/*/src; the rest call renameRetry', async () => {
+    const repo = path.resolve(import.meta.dirname, '..', '..', '..');
     const offenders: string[] = [];
+    let scanned = 0;
     const walk = async (d: string): Promise<void> => {
       for (const e of await readdir(d, { withFileTypes: true })) {
         const full = path.join(d, e.name);
         if (e.isDirectory()) await walk(full); // NOSONAR S9382: a small tree walked one folder at a time
-        else if (/\.ts$/.test(e.name) && !/\.test\.ts$/.test(e.name) && e.name !== 'fsutil.ts') {
+        else if (/\.tsx?$/.test(e.name) && !/\.(?:test|cy)\.tsx?$/.test(e.name)) {
+          scanned += 1;
+          const rel = path.relative(repo, full).split(path.sep).join('/');
           const text = await readFile(full, 'utf8'); // NOSONAR S9382: one file at a time
-          if (/(?:^|[^\w.])(?:fs\.)?(?:promises\.)?rename(?:Sync)?\(/m.test(text)) offenders.push(path.relative(root, full));
+          if (!ALLOWED.has(rel) && RENAME_CALL.test(text)) offenders.push(rel);
         }
       }
     };
-    await walk(root);
+    for (const group of ['apps', 'packages']) {
+      for (const pkg of await readdir(path.join(repo, group))) {
+        const src = path.join(repo, group, pkg, 'src');
+        if (fs.existsSync(src)) await walk(src); // NOSONAR S9382: one package at a time
+      }
+    }
+    expect(scanned).toBeGreaterThan(100);
     expect(offenders).toEqual([]);
+  });
+
+  it('the pattern catches a bare call, a member call on an alias and a sync call, and leaves renameRetry alone', () => {
+    expect(RENAME_CALL.test('  await rename(a, b);')).toBe(true);
+    expect(RENAME_CALL.test('  await fsp.rename(a, b);')).toBe(true);
+    expect(RENAME_CALL.test('  fs.promises.rename(a, b);')).toBe(true);
+    expect(RENAME_CALL.test('  fs.renameSync(a, b);')).toBe(true);
+    expect(RENAME_CALL.test('  await renameRetry(a, b);')).toBe(false);
+    expect(RENAME_CALL.test('  const move = deps.rename ?? fs.promises.rename;')).toBe(false);
   });
 });

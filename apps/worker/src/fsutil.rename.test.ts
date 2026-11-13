@@ -65,6 +65,31 @@ describe('renameRetry (Task 185, design 5.3)', () => {
   });
 });
 
+describe('renameRetry default wait', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('waits on a real timer when no wait is injected: 20 ms, then 40 ms (fake timers, no real sleeping)', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const rename = async (): Promise<void> => {
+      calls += 1;
+      if (calls <= 2) throw refused('EPERM');
+    };
+    const done = renameRetry('a', 'b', { rename });
+    await vi.advanceTimersByTimeAsync(19);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(39);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(calls).toBe(3);
+  });
+});
+
 describe('renameRetry with the real file system', () => {
   let dir: string;
 

@@ -65,7 +65,8 @@ export const isPartFile = (name: string): boolean => PART_NAME.test(name);
  * The fallback without hard links: an exclusive create reserves `dst` (EEXIST when the name is
  * taken) and the rename then replaces only that empty placeholder. That leaves a small window: a
  * writer that renames over `dst` between the two (another process, or an `overwrite` copy) loses
- * its file to this one, and a reader may see the empty placeholder.
+ * its file to this one, and a reader may see the empty placeholder: for as long as the rename takes,
+ * which is up to about a second when the system refuses it for a moment (`renameRetry`, design 5.3).
  */
 async function reserveAndRename(part: string, dst: string): Promise<void> {
   const handle = await fs.promises.open(dst, 'wx');

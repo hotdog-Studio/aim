@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -27,7 +28,7 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
     ...actual,
     renameRetry: vi.fn(async (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => {
       if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
-      return actual.renameRetry(src, dst, deps);
+      return actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
     }),
   };
 });
@@ -761,5 +762,45 @@ describe('sidecarsOfClips: the group of a clip in the folder (R883)', () => {
     expect((await sidecarsOfClips(drop, false, ['top.CR3'])).map((e) => e.relpath)).toEqual(['top.xmp']);
     expect(await sidecarsOfClips(path.join(drop, 'missing'), true, ['top.CR3'])).toEqual([]);
     expect(await sidecarsOfClips(drop, false, [])).toEqual([]);
+  });
+});
+
+describe('runAfterImport: a move the system refuses for a moment is retried (Task 185)', () => {
+  const refused = (code: string): NodeJS.ErrnoException => Object.assign(new Error(`${code}: operation not permitted, rename`), { code });
+
+  /** Refuses the first `failures` renames of the file system with `code`, then calls through. */
+  function refuseFirst(failures: number, code: string) {
+    const real = fs.promises.rename.bind(fs.promises);
+    let n = 0;
+    return vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      n += 1;
+      if (n <= failures) throw refused(code);
+      return real(from, to);
+    });
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([1, 3, 6])('moves the file once, nothing lost or duplicated, when the rename is refused %i times first', async (failures) => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const spy = refuseFirst(failures, 'EBUSY');
+    const out = await runAfterImport(plan({ entries: [clip] }));
+    expect(out).toMatchObject({ handled: 1, stayed: 0 });
+    expect(spy).toHaveBeenCalledTimes(failures + 1);
+    expect(await tree()).toEqual(['.aim-done/phone/A.CR3']);
+    expect(await readFile(path.join(drop, '.aim-done', 'phone', 'A.CR3'), 'utf8')).toBe('raw');
+  });
+
+  it('refused seven times: the original error surfaces and the source file is still in place', async () => {
+    const clip = await put('phone/A.CR3', 'raw');
+    const spy = refuseFirst(Infinity, 'EPERM');
+    const out = await runAfterImport(plan({ entries: [clip] }));
+    expect(spy).toHaveBeenCalledTimes(7);
+    expect(out).toMatchObject({ handled: 0, stayed: 1 });
+    expect(out.error).toContain('EPERM');
+    expect(await tree()).toEqual(['phone/A.CR3']);
+    expect(await readFile(path.join(drop, 'phone', 'A.CR3'), 'utf8')).toBe('raw');
   });
 });
