@@ -7,6 +7,7 @@ import {
   previewLayout,
   refineLayout,
   resolvePath,
+  cardPathFolders,
   cardRootFor,
   resolveSupportPath,
   sanitizeSegment,
@@ -71,12 +72,132 @@ test('resolvePath normalises the root as a POSIX path without node:path', () => 
   expect(resolvePath('/', layout({ folder_template: '' }), ctx, 'ARW')).toBe('/DSC04512.ARW');
 });
 
-test('resolvePath requires an absolute POSIX root', () => {
-  for (const root of ['', 'relative', 'import/photos', 'C:\\import']) {
-    expect(() => resolvePath(root, layout(), ctx, 'ARW')).toThrow(
-      expect.objectContaining({ name: 'LayoutError', code: 'bad_root' }),
+test('resolvePath requires an absolute root', () => {
+  for (const root of ['', 'relative', 'import/photos', 'C:import', 'C:', 'C', '\\import', '\\\\nas', '\\\\nas\\', '\\\\', '\\\\?\\C:\\x', '\\\\.\\pipe\\x', 'D:photos\\x']) {
+    expect(() => resolvePath(root, layout(), ctx, 'ARW'), root).toThrow(
+      expect.objectContaining({ name: 'LayoutError', code: 'bad_root', message: 'Root must be an absolute path' }),
     );
   }
+});
+
+describe('roots in a drive-letter or UNC notation (Task 183)', () => {
+  const flat = layout({ folder_template: '' });
+  const at = (root: string): string => resolvePath(root, flat, ctx, 'ARW');
+  const year = (root: string): string => resolvePath(root, layout(), ctx, 'ARW');
+
+  test.each([
+    ['D:\\Photos', 'D:\\Photos\\DSC04512.ARW'],
+    ['D:\\Photos\\', 'D:\\Photos\\DSC04512.ARW'],
+    ['d:\\Photos\\\\2026\\', 'd:\\Photos\\2026\\DSC04512.ARW'],
+    ['D:/Photos', 'D:/Photos/DSC04512.ARW'],
+    ['d:/Photos/', 'd:/Photos/DSC04512.ARW'],
+    ['D:\\Photos\\.\\old\\..\\new', 'D:\\Photos\\new\\DSC04512.ARW'],
+    ['D:\\Photos/2026', 'D:\\Photos\\2026\\DSC04512.ARW'],
+    ['D:\\', 'D:\\DSC04512.ARW'],
+    ['D:/', 'D:/DSC04512.ARW'],
+    ['D:\\..\\..', 'D:\\DSC04512.ARW'],
+    ['\\\\nas\\share\\photos', '\\\\nas\\share\\photos\\DSC04512.ARW'],
+    ['\\\\nas\\share\\photos\\', '\\\\nas\\share\\photos\\DSC04512.ARW'],
+    ['\\\\nas\\share', '\\\\nas\\share\\DSC04512.ARW'],
+    ['\\\\nas\\share\\', '\\\\nas\\share\\DSC04512.ARW'],
+    ['\\\\nas\\share\\a\\..\\..\\..\\b', '\\\\nas\\share\\b\\DSC04512.ARW'],
+    ['\\\\nas\\\\share\\photos', '\\\\nas\\share\\photos\\DSC04512.ARW'],
+    ['\\\\nas/share/photos', '\\\\nas\\share\\photos\\DSC04512.ARW'],
+  ])('%s resolves a file to %s', (root, expected) => {
+    expect(at(root)).toBe(expected);
+  });
+
+  test('the layout folders are joined with the root’s own separator', () => {
+    expect(year('D:\\Photos')).toBe('D:\\Photos\\2026\\2026-10-23\\DSC04512.ARW');
+    expect(year('d:/Photos/')).toBe('d:/Photos/2026/2026-10-23/DSC04512.ARW');
+    expect(year('\\\\nas\\share\\photos')).toBe('\\\\nas\\share\\photos\\2026\\2026-10-23\\DSC04512.ARW');
+    expect(year('/import/')).toBe('/import/2026/2026-10-23/DSC04512.ARW');
+  });
+
+  test('a support file and a card root join the same way', () => {
+    const mirror = layout({ preset: 'card_mirror', folder_template: '{card}/{card_path}' });
+    const on = { ...ctx, cardPath: 'DCIM/100' };
+    expect(cardRootFor('D:\\Photos', mirror, on)).toBe('D:\\Photos\\Card A');
+    expect(cardRootFor('\\\\nas\\share', mirror, on)).toBe('\\\\nas\\share\\Card A');
+    expect(resolveSupportPath('d:/Photos', mirror, { ...on, filename: 'LASTCLIP.TXT' })).toBe('d:/Photos/Card A/DCIM/100/LASTCLIP.TXT');
+    expect(cardRootFor('D:\\', layout(), ctx)).toBe('D:\\');
+    expect(cardRootFor('\\\\nas\\share\\', layout(), ctx)).toBe('\\\\nas\\share');
+  });
+
+  test('previewLayout answers paths and a tree under a drive or share root', () => {
+    for (const [root, first] of [
+      ['D:\\Photos', 'D:\\Photos\\2026\\2026-10-23\\DSC04512.ARW'],
+      ['D:\\', 'D:\\2026\\2026-10-23\\DSC04512.ARW'],
+      ['\\\\nas\\share\\photos', '\\\\nas\\share\\photos\\2026\\2026-10-23\\DSC04512.ARW'],
+      ['\\\\nas\\share', '\\\\nas\\share\\2026\\2026-10-23\\DSC04512.ARW'],
+      ['d:/Photos/', 'd:/Photos/2026/2026-10-23/DSC04512.ARW'],
+    ] as const) {
+      const { paths, tree } = previewLayout(layout(), [ctx], root);
+      expect(paths, root).toEqual([first]);
+      expect(tree.children, root).toEqual([{ name: '2026', count: 1, children: [{ name: '2026-10-23', count: 1, children: [{ name: 'DSC04512.ARW' }] }] }]);
+    }
+  });
+
+  test('a rendered value cannot take a path out of a drive or share root', () => {
+    const hostile = { ...ctx, camera: '..\\..\\x' };
+    const out = resolvePath('\\\\nas\\share', layout({ folder_template: '{camera}' }), hostile, 'ARW');
+    expect(out.startsWith('\\\\nas\\share\\')).toBe(true);
+    expect(out).toBe('\\\\nas\\share\\....x\\DSC04512.ARW');
+  });
+});
+
+describe('Windows reserved names (Task 183, design §5.3)', () => {
+  test.each([
+    'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$',
+    'COM0', 'COM1', 'COM5', 'COM9', 'LPT0', 'LPT1', 'LPT9',
+    'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³',
+  ])('%s gets an underscore in front, in any case, alone or with extensions', (name) => {
+    for (const form of [name, name.toLowerCase(), name[0] + name.slice(1).toLowerCase()]) {
+      expect(sanitizeSegment(form)).toBe(`_${form}`);
+      expect(sanitizeSegment(`${form}.jpg`)).toBe(`_${form}.jpg`);
+      expect(sanitizeSegment(`${form}.tar.gz`)).toBe(`_${form}.tar.gz`);
+    }
+  });
+
+  test('the examples of the design', () => {
+    expect(sanitizeSegment('nul.tar.gz')).toBe('_nul.tar.gz');
+    expect(sanitizeSegment('NUL.tar.gz')).toBe('_NUL.tar.gz');
+    expect(sanitizeSegment('AUX.JPG')).toBe('_AUX.JPG');
+    expect(sanitizeSegment('Con')).toBe('_Con');
+  });
+
+  test('a name that only looks like a reserved one is left alone', () => {
+    for (const name of ['CONSOLE', 'CON1', 'COM', 'COM10', 'COMA', 'LPT', 'LPT10', 'AUXILIARY', 'PRNT', 'NULL', 'XCON', 'CON-1', 'COM1x', 'COM⁴', '_CON', '.CON', 'a.CON', 'a.nul.jpg', 'IMG_CON.jpg', 'CONIN', 'CONOUT', 'CONIN$x']) {
+      expect(sanitizeSegment(name), name).toBe(name);
+    }
+  });
+
+  test('the check runs after the existing rules: a name that becomes reserved is prefixed', () => {
+    expect(sanitizeSegment('CON.')).toBe('_CON');
+    expect(sanitizeSegment('CON. . ')).toBe('_CON');
+    expect(sanitizeSegment('  nul  ')).toBe('_nul');
+    expect(sanitizeSegment('C:ON')).toBe('_CON');
+    expect(sanitizeSegment('AU<X>.jpg')).toBe('_AUX.jpg');
+    expect(sanitizeSegment('\u0001PRN')).toBe('_PRN');
+    expect(sanitizeSegment('CON .txt')).toBe('_CON .txt');
+    expect(sanitizeSegment('IMG. ')).toBe('IMG');
+  });
+
+  test('the prefix keeps a segment inside 240 UTF-8 bytes', () => {
+    const long = sanitizeSegment(`nul.${'x'.repeat(300)}`);
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(240);
+    expect(long.startsWith('_nul.xxx')).toBe(true);
+    expect(sanitizeSegment(`aux.${'x'.repeat(235)}`)).toBe(`_aux.${'x'.repeat(235)}`);
+  });
+
+  test('every rendered segment is checked: file name, card, camera, raw subfolder, unknown-date folder', () => {
+    expect(resolvePath('/import', layout({ folder_template: '{camera}/{card}' }), { ...ctx, camera: 'Com1', card: 'LPT³' }, 'ARW')).toBe('/import/_Com1/_LPT³/DSC04512.ARW');
+    expect(resolvePath('/import', layout({ folder_template: '', filename_template: '{filename}' }), { ...ctx, filename: 'AUX.JPG' }, 'JPG')).toBe('/import/_AUX.JPG');
+    expect(resolvePath('/import', layout({ folder_template: '', raw_subfolder: 'nul' }), ctx, 'ARW')).toBe('/import/_nul/DSC04512.ARW');
+    expect(resolvePath('/import', layout({ unknown_date_folder: 'CON' }), { ...ctx, taken: undefined, mtime: { ...taken, year: 1980 } }, 'ARW')).toBe('/import/_CON/DSC04512.ARW');
+    expect(resolvePath('/import', layout({ folder_template: '{card_path}' }), { ...ctx, cardPath: 'DCIM/AUX' }, 'ARW')).toBe('/import/DCIM/_AUX/DSC04512.ARW');
+    expect(cardPathFolders('PRN/100MSDCF')).toEqual(['_PRN', '100MSDCF']);
+  });
 });
 
 test('hostile camera name cannot escape the root', () => {

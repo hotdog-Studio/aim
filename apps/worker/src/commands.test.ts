@@ -503,6 +503,23 @@ describe('worker commands', { timeout: 20_000 }, () => {
 
       const under = await json<{ paths: string[] }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: '/photos' }));
       expect(under.paths[0]).toBe('/photos/2026/2026-10-23/DSC00001.JPG');
+
+      // Task 183: a drive-letter or share root answers in its own notation, whatever platform the worker runs on.
+      const drive = await json<{ paths: string[]; tree: TreeNode }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: 'D:\\Photos' }));
+      expect(drive.paths).toEqual(NAMES.map((n) => `D:\\Photos\\2026\\2026-10-23\\${n}`));
+      expect(drive.tree.children?.map((c) => c.name)).toEqual(['2026']);
+      const share = await json<{ paths: string[] }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: '\\\\nas\\share\\photos' }));
+      expect(share.paths).toEqual(NAMES.map((n) => `\\\\nas\\share\\photos\\2026\\2026-10-23\\${n}`));
+      const slashes = await json<{ paths: string[] }>(worker.post('/layout/preview', { layout: YEAR_DATE, root: 'd:/Photos/' }));
+      expect(slashes.paths[0]).toBe('d:/Photos/2026/2026-10-23/DSC00001.JPG');
+    });
+
+    it('answers 400 for a root that is not absolute: a drive-relative path, a bare backslash, a share without a name', async () => {
+      for (const root of ['D:photos', '\\photos', '\\\\nas', 'photos']) {
+        const res = await worker.post('/layout/preview', { layout: YEAR_DATE, root });
+        expect(res.status, root).toBe(400);
+        expect(await res.json()).toEqual({ errors: [{ path: 'layout', message: 'Root must be an absolute path' }] });
+      }
     });
 
     it('answers 400 { errors } for a bad layout', async () => {

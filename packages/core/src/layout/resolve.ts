@@ -39,26 +39,44 @@ function utf8Length(codePoint: number): number {
 
 const isTrailingJunk = (ch: string): boolean => ch === '.' || ch.trim() === '';
 
-/**
- * Make one rendered value safe as a single path segment: drop separators,
- * `<>"|?*` and control characters, cut to 240 UTF-8 bytes on a code-point
- * boundary, then trim and strip trailing dots and spaces. Nothing left
- * (which covers `.` and `..`) becomes `_`.
- */
-export function sanitizeSegment(s: string): string {
+/** The names Windows reserves as devices (design 5.3): CON, PRN, AUX, NUL, CONIN$, CONOUT$, COM0-COM9, LPT0-LPT9 and the superscript forms. */
+const RESERVED_NAME = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³])$/i;
+
+/** Whether Windows treats the segment as a device: the part before its first dot (less the spaces before that dot) is a reserved name, in any case. */
+function isReservedName(segment: string): boolean {
+  const dot = segment.indexOf('.');
+  return RESERVED_NAME.test((dot < 0 ? segment : segment.slice(0, dot)).trimEnd());
+}
+
+/** The segment rules of `sanitizeSegment` with the byte cap as a parameter: drop, cut, trim, strip trailing dots and spaces. */
+function cleanSegment(s: string, maxBytes: number): string {
   let kept = '';
   let bytes = 0;
   for (const ch of s) {
     const cp = ch.codePointAt(0)!;
     if (FORBIDDEN.has(ch) || cp <= 0x1f || cp === 0x7f) continue;
     const size = utf8Length(cp);
-    if (bytes + size > MAX_SEGMENT_BYTES) break;
+    if (bytes + size > maxBytes) break;
     bytes += size;
     kept += ch;
   }
   const chars = [...kept.trimStart()];
   while (chars.length > 0 && isTrailingJunk(chars.at(-1)!)) chars.pop();
   return chars.length === 0 ? '_' : chars.join('');
+}
+
+/**
+ * Make one rendered value safe as a single path segment: drop separators,
+ * `<>"|?*` and control characters, cut to 240 UTF-8 bytes on a code-point
+ * boundary, then trim and strip trailing dots and spaces. Nothing left
+ * (which covers `.` and `..`) becomes `_`. A segment Windows reserves (`CON`,
+ * `AUX.jpg`, `nul.tar.gz`; on every platform, since an SMB share is read by
+ * Windows) gets a `_` in front, checked after the rules above so `CON.` counts;
+ * the cap leaves room for the `_`.
+ */
+export function sanitizeSegment(s: string): string {
+  const cleaned = cleanSegment(s, MAX_SEGMENT_BYTES);
+  return isReservedName(cleaned) ? `_${cleanSegment(s, MAX_SEGMENT_BYTES - 1)}` : cleaned;
 }
 
 export function pickDate(layout: FolderLayout, ctx: TokenContext): WallClock | undefined {
@@ -74,28 +92,65 @@ function lowerExtension(filename: string): string {
   return i < 0 ? filename : filename.slice(0, i) + filename.slice(i).toLowerCase();
 }
 
-/**
- * Normalise an absolute POSIX root as a plain string, so this module stays free
- * of Node built-ins and ships to the browser: collapse repeated slashes, drop
- * `.`, resolve `..`, strip a trailing slash except for `/` itself.
- */
-function normaliseRoot(root: string): string {
-  if (!root.startsWith('/')) throw new LayoutError('bad_root', 'Root must be an absolute path');
+const BACKSLASH = '\\';
+const UNC_PREFIX = '\\\\';
+const ANY_SEPARATOR = /[\\/]/;
+
+/** `X:` followed by a separator. */
+const isDriveRoot = (root: string): boolean => /^[A-Za-z]:[\\/]/.test(root);
+
+/** The separator a normalised root is written with: a backslash for a share, the one after the colon for a drive, else `/`. */
+function separatorOf(base: string): string {
+  if (base.startsWith(UNC_PREFIX)) return BACKSLASH;
+  return isDriveRoot(base) ? base.charAt(2) : '/';
+}
+
+const notAbsolute = (): LayoutError => new LayoutError('bad_root', 'Root must be an absolute path');
+
+/** The folders left once `.` and empty parts are dropped and `..` has taken off the folder before it (and nothing above the first one). */
+function resolveSegments(parts: string[]): string[] {
   const segments: string[] = [];
-  for (const seg of root.split('/')) {
+  for (const seg of parts) {
     if (seg === '..') segments.pop();
     else if (seg !== '' && seg !== '.') segments.push(seg);
   }
-  return `/${segments.join('/')}`;
+  return segments;
 }
 
-/** Join sanitised segments under a normalised root; throws escapes_root if any could leave it. */
-function joinUnder(base: string, parts: string[]): string {
-  const out = `${base === '/' ? '' : base}/${parts.join('/')}`;
-  const structural = parts.every((p) => p !== '' && p !== '.' && p !== '..' && !p.includes('/'));
-  if (!structural || !(base === '/' || out.startsWith(`${base}/`))) {
-    throw new LayoutError('escapes_root', `${out} is outside ${base}`);
+/** `\\host\share\...`: the host and the share are required; `\\?\` and `\\.\` device paths are no share. */
+function normaliseShare(root: string): string {
+  const parts = root.slice(2).split(ANY_SEPARATOR).filter((part) => part !== '');
+  const [host, share, ...below] = parts;
+  if (host === undefined || share === undefined || host === '.' || host === '?') throw notAbsolute();
+  return `${UNC_PREFIX}${[host, share, ...resolveSegments(below)].join(BACKSLASH)}`;
+}
+
+/**
+ * Normalise an absolute root as a plain string, so this module stays free of Node built-ins and ships to the
+ * browser (Task 183, design 5.3). The root keeps its own notation, whatever platform this runs on: `/x` (POSIX),
+ * `X:\x` or `X:/x` (a drive, written with the separator that follows the colon) and `\\host\share\x` (a share).
+ * Either slash separates folders in a drive or share root; repeated separators collapse, `.` is dropped, `..` is
+ * resolved and never goes above the drive or the share. No trailing separator is left, except a bare drive
+ * (`X:\`). The user's case is kept: comparing roots is not done here. `X:x`, `X:`, `\x`, a relative path and a
+ * `\\host` with no share are not absolute.
+ */
+function normaliseRoot(root: string): string {
+  if (root.startsWith(UNC_PREFIX)) return normaliseShare(root);
+  if (isDriveRoot(root)) {
+    const sep = root.charAt(2);
+    return `${root.slice(0, 2)}${sep}${resolveSegments(root.slice(3).split(ANY_SEPARATOR)).join(sep)}`;
   }
+  if (!root.startsWith('/')) throw notAbsolute();
+  return `/${resolveSegments(root.split('/')).join('/')}`;
+}
+
+/** Join sanitised segments under a normalised root, with the root's separator; throws escapes_root if any could leave it. */
+function joinUnder(base: string, parts: string[]): string {
+  const sep = separatorOf(base);
+  const prefix = base.endsWith(sep) ? base : `${base}${sep}`;
+  const out = `${prefix}${parts.join(sep)}`;
+  const structural = parts.every((p) => p !== '' && p !== '.' && p !== '..' && !p.includes('/') && !p.includes(BACKSLASH));
+  if (!structural) throw new LayoutError('escapes_root', `${out} is outside ${base}`);
   return out;
 }
 
@@ -134,7 +189,7 @@ function folderOf(layout: FolderLayout, ctx: TokenContext, date: WallClock | und
 }
 
 /**
- * Absolute destination path (POSIX) for one file; throws if it would leave `root`.
+ * Absolute destination path (in the root's own notation) for one file; throws if it would leave `root`.
  * `ext` may carry a leading dot. A file with no usable date goes to
  * `unknown_date_folder` only when the folder template needs a date.
  */
@@ -158,7 +213,7 @@ export function resolvePath(root: string, layout: FolderLayout, ctx: TokenContex
 export const keepsCardTree = (layout: Pick<FolderLayout, 'folder_template'>): boolean => listTokens(layout.folder_template).includes('card_path');
 
 /**
- * Absolute destination path (POSIX) of a support file (a file under the camera folders that is neither media nor a sidecar,
+ * Absolute destination path (in the root's own notation) of a support file (a file under the camera folders that is neither media nor a sidecar,
  * Task 96): only a layout that holds `{card_path}` has a place for one (owner decision 2, 2026-11-08: under any other layout a support file is
  * not copied, and throws here); the folder template decides alone, as it does for media. The file keeps the card's own
  * name (`LASTCLIP.TXT` must stay `LASTCLIP.TXT`), so the filename template, `lowercase_ext`, `split_kind` and `raw_subfolder` do not apply.
@@ -171,7 +226,7 @@ export function resolveSupportPath(root: string, layout: FolderLayout, ctx: Toke
 }
 
 /**
- * Where one card's tree starts under `root` (POSIX): the folders of the folder template before the level that holds
+ * Where one card's tree starts under `root` (in the root's own notation): the folders of the folder template before the level that holds
  * `{card_path}`, so `<root>/<import_date> <card>` for the Card mirror preset. That folder is the card's own only when
  * every token above `{card_path}` is the same for every file of the card in the job (`CONSTANT_PER_CARD`: the card, its
  * label, the job and the import time). A layout that does not keep the card's tree, or has a token above `{card_path}`
@@ -261,11 +316,12 @@ function sortTree(branch: TreeNode): void {
 
 export function previewLayout(layout: FolderLayout, samples: TokenContext[], root = '/'): { paths: string[]; tree: TreeNode } {
   const base = normaliseRoot(root);
-  const prefix = base === '/' ? 1 : base.length + 1;
+  const sep = separatorOf(base);
+  const prefix = base.endsWith(sep) ? base.length : base.length + 1;
   const paths = samples.map((s) => resolvePath(base, layout, s, extensionOf(s.filename)));
   const tree: TreeNode = { name: root, children: [] };
   for (const p of paths) {
-    const segments = p.slice(prefix).split('/');
+    const segments = p.slice(prefix).split(sep);
     let node = tree;
     segments.forEach((name, i) => {
       if (i === segments.length - 1) {
