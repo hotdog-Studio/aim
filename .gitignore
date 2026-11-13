@@ -34,3 +34,6 @@ demo/reader/
 demo/remote/
 demo/camera/
 test/fixtures/demo-cards/
+
+# The Windows helper (Task 188): compiled by scripts/build-win-helper.mjs, never committed
+tools/win-helper/bin/

@@ -28,9 +28,11 @@ import { Bus } from './bus.ts';
 import type { SharedRcd, SharedRcdOptions } from './rclone/shared.ts';
 import { SettingsStore } from './settings-store.ts';
 import { setRunner } from './sys.ts';
+import { spawnHelper } from './win-helper.ts';
 import { declared } from '../test/helpers/entries.ts';
 
-const WORKER_MODULES = path.join(import.meta.dirname, '..', 'node_modules');
+const FAKE_HELPER = path.join(import.meta.dirname, '..', 'test', 'fixtures', 'fake-win-helper.mjs');
+const WORKER_MODULES =path.join(import.meta.dirname, '..', 'node_modules');
 
 // Records every database the worker opens, so a test can check a failed start closed it.
 const opened = vi.hoisted(() => [] as Db[]);
@@ -163,7 +165,16 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
       if (args[1] === '/save') await writeFile(args[2]!, Buffer.from(`dir\r\nD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${sid})(A;OICI;0x1200a9;;;BU)\r\n`, 'utf16le'));
       return { stdout: cmd.endsWith('whoami.exe') ? `"pc\\me","${sid}"\r\n` : '', stderr: '', code: 0 };
     };
-    const worker = await createWorker(options({ platform: 'win32', run, env: { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_ALLOWED_ROOTS: configDir } }));
+    // The fake helper stands in for aim-helper.exe, so the only system.error is the one about the folder.
+    const worker = await createWorker(
+      options({
+        platform: 'win32',
+        run,
+        helperPath: process.execPath,
+        helperSpawn: () => spawnHelper(process.execPath, [FAKE_HELPER]),
+        env: { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_ALLOWED_ROOTS: configDir },
+      }),
+    );
     try {
       expect(calls.map((c) => c.slice(0, 2))).toEqual([['whoami.exe', '/user'], ['icacls.exe', configDir]]);
       const errors = worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error');

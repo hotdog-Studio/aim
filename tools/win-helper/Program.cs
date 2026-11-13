@@ -1,0 +1,222 @@
+// aim-helper.exe: the small Windows program AIM's worker (and its supervisor) talk to over stdin and stdout.
+//
+// Protocol (docs/architecture.md, "The Windows helper"): UTF-8, one JSON object per line.
+//   request  { "id": <n>, "cmd": "<name>", ...args }
+//   reply    { "id": <n>, "ok": true, ...result }  or  { "id": <n>, "ok": false, "code": "<CODE>", "message": "<text>" }
+// A line that is not a request is answered with "id": null and the code BAD_REQUEST; the helper stays alive. A command that
+// streams sends { "id": <n>, "event": "<name>", ... } lines before its final reply. Requests are answered in order.
+// stdout carries protocol lines only; diagnostics go to stderr. The helper exits when its stdin closes, and the job handle
+// closes with it.
+//
+// Built by scripts/build-win-helper.mjs with the C# 5 compiler in the .NET Framework that ships with Windows: no string
+// interpolation, no ?., no expression-bodied members, no nameof, no out var.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace AimHelper
+{
+    /// <summary>The codes a reply's "code" holds. Later waves add IN_USE and BUSY.</summary>
+    internal static class ErrorCodes
+    {
+        public const string BadRequest = "BAD_REQUEST";
+        public const string UnknownCommand = "UNKNOWN_COMMAND";
+        public const string NotFound = "NOT_FOUND";
+        public const string Failed = "FAILED";
+    }
+
+    /// <summary>A command that cannot be done: becomes { ok: false, code, message }.</summary>
+    internal sealed class HelperException : Exception
+    {
+        public readonly string Code;
+
+        public HelperException(string code, string message) : base(message)
+        {
+            Code = code;
+        }
+    }
+
+    /// <summary>One parsed request line.</summary>
+    internal sealed class Request
+    {
+        public long Id;
+        public string Cmd;
+        public Dictionary<string, object> Args;
+
+        /// <summary>A required whole-number argument within 1..max.</summary>
+        public long RequirePositive(string name, long max)
+        {
+            object value;
+            if (!Args.TryGetValue(name, out value) || !(value is long))
+            {
+                throw new HelperException(ErrorCodes.BadRequest, name + " must be a whole number");
+            }
+            long n = (long)value;
+            if (n < 1 || n > max)
+            {
+                throw new HelperException(ErrorCodes.BadRequest, name + " must be between 1 and " + max);
+            }
+            return n;
+        }
+    }
+
+    internal static class Program
+    {
+        private const string Version = "1.0.0";
+
+        private static readonly object WriteLock = new object();
+        private static TextWriter output;
+        private static Dictionary<string, Func<Request, Dictionary<string, object>>> commands;
+
+        private static int Main(string[] args)
+        {
+            try
+            {
+                commands = new Dictionary<string, Func<Request, Dictionary<string, object>>>();
+                commands["hello"] = Hello;
+                commands["job.adopt"] = JobAdopt;
+                commands["job.release"] = JobRelease;
+
+                UTF8Encoding utf8 = new UTF8Encoding(false);
+                StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8);
+                output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+                string line;
+                while ((line = input.ReadLine()) != null)
+                {
+                    if (line.Trim().Length == 0)
+                    {
+                        continue;
+                    }
+                    HandleLine(line);
+                }
+                return 0;
+            }
+            catch (IOException)
+            {
+                return 0; // the pipe to the worker broke: it is gone, and the job goes with this process
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("aim-helper: " + e);
+                return 1;
+            }
+            finally
+            {
+                Job.Close();
+            }
+        }
+
+        private static void HandleLine(string line)
+        {
+            Dictionary<string, object> body;
+            try
+            {
+                body = Json.Parse(line) as Dictionary<string, object>;
+            }
+            catch (JsonFormatException e)
+            {
+                Send(ErrorReply(null, ErrorCodes.BadRequest, e.Message));
+                return;
+            }
+            if (body == null)
+            {
+                Send(ErrorReply(null, ErrorCodes.BadRequest, "a request is a JSON object"));
+                return;
+            }
+            object id;
+            if (!body.TryGetValue("id", out id) || !(id is long))
+            {
+                Send(ErrorReply(null, ErrorCodes.BadRequest, "a request has a whole-number id"));
+                return;
+            }
+            object cmd;
+            if (!body.TryGetValue("cmd", out cmd) || !(cmd is string))
+            {
+                Send(ErrorReply(id, ErrorCodes.BadRequest, "a request has a cmd"));
+                return;
+            }
+            Func<Request, Dictionary<string, object>> handler;
+            if (!commands.TryGetValue((string)cmd, out handler))
+            {
+                Send(ErrorReply(id, ErrorCodes.UnknownCommand, "unknown command: " + (string)cmd));
+                return;
+            }
+            Request request = new Request();
+            request.Id = (long)id;
+            request.Cmd = (string)cmd;
+            request.Args = body;
+            Dictionary<string, object> reply = new Dictionary<string, object>();
+            reply["id"] = id;
+            try
+            {
+                Dictionary<string, object> result = handler(request);
+                reply["ok"] = true;
+                foreach (KeyValuePair<string, object> pair in result)
+                {
+                    reply[pair.Key] = pair.Value;
+                }
+            }
+            catch (HelperException e)
+            {
+                reply = ErrorReply(id, e.Code, e.Message);
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine("aim-helper: " + request.Cmd + " threw " + e);
+                reply = ErrorReply(id, ErrorCodes.Failed, e.GetType().Name + ": " + e.Message);
+            }
+            Send(reply);
+        }
+
+        private static Dictionary<string, object> ErrorReply(object id, string code, string message)
+        {
+            Dictionary<string, object> reply = new Dictionary<string, object>();
+            reply["id"] = id;
+            reply["ok"] = false;
+            reply["code"] = code;
+            reply["message"] = message;
+            return reply;
+        }
+
+        /// <summary>One line on stdout, whole: replies and (later) events from other threads never interleave.</summary>
+        private static void Send(Dictionary<string, object> message)
+        {
+            string line = Json.Write(message);
+            lock (WriteLock)
+            {
+                output.Write(line);
+                output.Write('\n');
+                output.Flush();
+            }
+        }
+
+        private static Dictionary<string, object> Hello(Request request)
+        {
+            List<string> names = new List<string>(commands.Keys);
+            names.Sort(StringComparer.Ordinal);
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["version"] = Version;
+            result["commands"] = names;
+            return result;
+        }
+
+        /// <summary>job.adopt { pid }: the process, and everything it starts from now on, ends when this helper exits.</summary>
+        private static Dictionary<string, object> JobAdopt(Request request)
+        {
+            long pid = request.RequirePositive("pid", uint.MaxValue);
+            Job.Adopt((uint)pid);
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["pid"] = pid;
+            return result;
+        }
+
+        /// <summary>job.release: ends what the adopted processes left running in the job and lets the adopted ones outlive this helper.</summary>
+        private static Dictionary<string, object> JobRelease(Request request)
+        {
+            Dictionary<string, object> result = new Dictionary<string, object>();
+            result["ended"] = Job.Release();
+            return result;
+        }
+    }
+}

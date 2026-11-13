@@ -64,6 +64,8 @@ import { thumbsForJob } from './thumbs.ts';
 import { trueWithin } from './timing.ts';
 import { ensureWorkerToken } from './token.ts';
 import { UploadRegistry } from './uploads/registry.ts';
+import { helperPathOf, startOwnHelper } from './win-helper.ts';
+import type { HelperChild } from './win-helper.ts';
 
 export interface WorkerOptions {
   configDir: string;
@@ -103,6 +105,13 @@ export interface WorkerOptions {
   platform?: Platform;
   /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
   run?: SourceRunner;
+  /**
+   * Where aim-helper.exe is, for a `win32` worker (design 5.8). Default: `AIM_HELPER_PATH` when set, else `helper/aim-helper.exe` beside
+   * the folder this file is in (the build folder's `worker/`); a worker run from source has none, so it starts without the helper.
+   */
+  helperPath?: string;
+  /** Starts the helper process; default the real exe. Tests pass a stand-in. */
+  helperSpawn?: (file: string) => HelperChild;
 }
 
 /**
@@ -331,25 +340,42 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   // Problems found before the notifications exist: they go out as system errors once those start.
   const earlyProblems: string[] = [];
+  // Where a problem goes: the early list until the notifications exist, then them (set below).
+  let reportProblem = (message: string): void => {
+    earlyProblems.push(message);
+  };
   await prepareConfigDir(opts.configDir, opts.platform ?? 'linux', {
     run: opts.run ?? run,
     log,
-    report: (message) => earlyProblems.push(message),
+    report: (message) => reportProblem(message),
     env,
   });
   // One AIM per config folder, taken before the database is opened and before recovery empties the work folder (design 5.4).
   const releaseLock = await acquireInstanceLock(opts.configDir, { log });
+  // On Windows the worker joins the helper's kill-on-close job before it opens the database or starts any tool, so a hard end of
+  // the worker (a crash, a killed process) ends everything it started (design 5.4). Without the helper it goes on, with one system.error.
+  const helper =
+    opts.platform === 'win32'
+      ? await startOwnHelper({
+          file: opts.helperPath ?? helperPathOf(path.dirname(import.meta.dirname), env),
+          spawn: opts.helperSpawn,
+          log,
+          report: (message) => reportProblem(message),
+        })
+      : undefined;
   let db: Db;
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));
   } catch (e) {
+    await helper?.stop();
     await releaseLock();
     throw e;
   }
 
   // Each part pushes its undo as it starts; stop() runs them newest first, so a start-up that fails part way
-  // still releases what it got, above all the DB file, and the lock last of all.
-  const undo: Array<() => unknown> = [releaseLock, () => db.sqlite.close(), () => endExiftool()];
+  // still releases what it got, above all the DB file, and the lock last of all. The helper goes just before the lock: the job
+  // it holds ends whatever is left, so it is let go only when the daemon, the tools and the database are done.
+  const undo: Array<() => unknown> = [releaseLock, () => helper?.stop(), () => db.sqlite.close(), () => endExiftool()];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {
@@ -398,9 +424,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     await linkPluginModules(pluginsDir, workerModules, opts.log ?? ((line) => console.warn(line)));
     await loadDropIns(pluginsDir, plugins);
     // An instance that cannot be built is reported through the notifications, which start after recovery.
-    let reportSourceProblem = (message: string): void => {
-      earlyProblems.push(message);
-    };
+    const reportSourceProblem = (message: string): void => reportProblem(message);
     const sourceSet = new SourceSet({
       registry: plugins,
       settings: () => settings.get(),
@@ -438,8 +462,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     });
     reportLoadErrors(plugins, (ev) => notify.dispatch(ev));
     reportSettingsRepairs(settings.repairs(), notify);
-    reportSourceProblem = (message) => notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message });
-    for (const message of earlyProblems) reportSourceProblem(message);
+    reportProblem = (message) => notify.dispatch({ name: 'system.error', at: new Date().toISOString(), message });
+    for (const message of earlyProblems) reportProblem(message);
     reportInterrupted(db, interrupted, notify);
     // Settings saved before a drop folder was set never met the save-time check (review focus 5): the source set
     // left such a drop folder out and reported it (sources/instances.ts).
@@ -455,6 +479,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       schema: schemaVersion(db),
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
+      platform: opts.platform,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
       daily: () => {
@@ -579,6 +604,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         bus,
         configDir,
         env,
+        platform: opts.platform,
         tz: env.TZ,
         rcd: () => rcd,
         uploads,
