@@ -125,7 +125,7 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
         reject(new SysError(cmd, args, exitCode, text, reason, kind));
       },
     );
-    if (signal !== undefined || limit !== undefined) killer = treeKiller(child);
+    if (signal !== undefined || limit !== undefined) killer = treeKiller(child, false);
     signal?.addEventListener('abort', onAbort, { once: true });
     if (limit !== undefined) {
       timer = setTimeout(() => {
@@ -430,9 +430,12 @@ export interface TreeKiller {
   stop(): void;
 }
 
-/** `stream` and an abortable or time-limited `run` both end their child this way (R576, R582); see `endTree`. */
-/** Exported for the tests, which hand it stand-in children. */
-export function treeKiller(child: ChildProcess): TreeKiller {
+/**
+ * `stream` and an abortable or time-limited `run` both end their child this way (R576, R582); see `endTree`. `leadsGroup` is whether
+ * the child was spawned `detached` and so leads a process group of its own (a stream does on POSIX; a `run` never does). Exported for
+ * the tests, which hand it stand-in children.
+ */
+export function treeKiller(child: ChildProcess, leadsGroup: boolean): TreeKiller {
   const cancel = new AbortController();
   let started = false;
   return {
@@ -445,17 +448,20 @@ export function treeKiller(child: ChildProcess): TreeKiller {
         return false;
       }
       const platform = hostTreePlatform();
-      if (platform === 'win32' && hasExited(child)) {
-        // The tool is gone and Windows may have handed its pid to another process: taskkill /T would end that one's tree. The
-        // grandchild that still holds the pipes is not reached (the job object of Task 188 ends it with AIM); closing our end of the
-        // pipes lets the caller's close fire so it settles as aborted or timed out instead of waiting for it.
+      if (hasExited(child) && (platform === 'win32' || !leadsGroup)) {
+        // The tool is gone and its pid may have been handed to another process, which a signal or `taskkill /T` would then reach.
+        // Nothing is signalled: not on Windows (nothing finds the tree of a dead parent), and not for a POSIX `run` either, which leads
+        // no group of its own (`-pid` would be ESRCH), whose `child.kill` is a no-op now, and whose orphaned descendants were
+        // re-parented away from `pid`, so the parent-pid snapshot (taken by `endTree` when it is called, not earlier) finds none.
+        // A grandchild that still holds the pipes is left running (Windows: the job object of Task 188 ends it with AIM); closing
+        // our end of the pipes lets the caller's close fire so it settles as aborted or timed out instead of waiting for it.
         child.stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
         return true;
       }
-      // On POSIX the group id of a tool whose descendants live cannot be recycled, and `ChildProcess.kill` (the fallback) is a no-op on
-      // an exited tool, so a tool that has exited is still handed to the killer: that is what ends a grandchild holding the pipes.
+      // A streamed tool that has exited is still handed to the killer on POSIX: it led a group, and the group id cannot be recycled while
+      // a descendant holding the pipes lives, so the group kill ends that grandchild.
       treeEnd(pid, {
         platform,
         grace: true,
@@ -528,7 +534,7 @@ async function realStream(cmd: string, args: string[], opts: StreamOptions = {})
     child.stderr.setEncoding('utf8').on('data', (chunk: string) => err.push(chunk));
 
     let why: 'aborted' | 'timeout' | undefined;
-    const killer = treeKiller(child);
+    const killer = treeKiller(child, GROUPS);
     const kill = (reason: 'aborted' | 'timeout'): void => {
       why ??= reason;
       killer.start();

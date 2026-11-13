@@ -933,7 +933,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     setTreeEnd(ended);
     setTreePlatform('win32');
     const { child, destroyed, kills } = standIn(exit);
-    expect(treeKiller(child).start()).toBe(true);
+    expect(treeKiller(child, true).start()).toBe(true);
     expect(ended).not.toHaveBeenCalled();
     expect(kills).toEqual([]);
     expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
@@ -944,7 +944,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     setTreeEnd(ended);
     setTreePlatform('win32');
     const { child, destroyed } = standIn({ exitCode: null, signalCode: null });
-    const killer = treeKiller(child);
+    const killer = treeKiller(child, true);
     expect(killer.start()).toBe(false);
     expect(killer.start()).toBe(false);
     expect(ended).toHaveBeenCalledTimes(1);
@@ -952,14 +952,46 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     expect(destroyed).toEqual([]);
   });
 
-  it.each(['linux', 'darwin'] as const)('on %s a child that has exited is still handed to the killer (the group of a live descendant cannot be recycled)', (platform) => {
+  it.each(['linux', 'darwin'] as const)('on %s a child that has exited and leads a process group (a stream) is still handed to the killer: the group of a live descendant cannot be recycled', (platform) => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform(platform);
     const { child, destroyed } = standIn({ exitCode: 0, signalCode: null });
-    expect(treeKiller(child).start()).toBe(false);
+    expect(treeKiller(child, true).start()).toBe(false);
     expect(ended).toHaveBeenCalledTimes(1);
     expect(destroyed).toEqual([]);
+  });
+
+  it.each(['linux', 'darwin', 'win32'] as const)('on %s a child that has exited and leads no group (a run) is never signalled by its pid, on a timeout or an abort: its stdio is closed instead', (platform) => {
+    setTreePlatform(platform);
+    const signalled: unknown[][] = [];
+    // The real tree killer is in place: anything it did to the pid would reach process.kill or taskkill.
+    const spy = vi.spyOn(process, 'kill').mockImplementation((...args) => {
+      signalled.push(args);
+      return true;
+    });
+    try {
+      for (const exit of [{ exitCode: 0, signalCode: null }, { exitCode: null, signalCode: 'SIGTERM' as const }]) {
+        const { child, destroyed, kills } = standIn(exit);
+        const killer = treeKiller(child, false);
+        expect(killer.start()).toBe(true);
+        expect(killer.start()).toBe(false); // once only: a timeout after an abort does nothing more
+        expect(kills).toEqual([]);
+        expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
+      }
+    } finally {
+      spy.mockRestore();
+    }
+    expect(signalled).toEqual([]);
+  });
+
+  it.each(['linux', 'darwin'] as const)('on %s a child that leads no group and is still running is handed to the killer as before', (platform) => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform(platform);
+    const { child } = standIn({ exitCode: null, signalCode: null });
+    expect(treeKiller(child, false).start()).toBe(false);
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   /** A tool that starts a grandchild holding its stdout/stderr pipes, records the grandchild's pid in `pidFile` and exits at once. */
@@ -1025,7 +1057,19 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     });
   }, 20_000);
 
-  it.skipIf(process.platform === 'win32')('on POSIX a tool that exited is still handed to the killer: its group cannot be recycled while the grandchild lives', async () => {
+  it.skipIf(process.platform === 'win32')('on POSIX a run whose tool exited is released by closing its pipes, not by signalling its pid', async () => {
+    setTreePlatform('linux');
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    await withOrphan(async (pidFile) => {
+      const err = (await run(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
+      expect(err.code).toBeNull();
+      expect(ended).not.toHaveBeenCalled();
+    });
+  }, 20_000);
+
+  it.skipIf(process.platform === 'win32')('on POSIX a stream whose tool exited is still handed to the killer: its group cannot be recycled while the grandchild lives', async () => {
     setTreePlatform('linux');
     await withOrphan(async (pidFile) => {
       const ended = vi.fn(async () => {
@@ -1033,7 +1077,8 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
         process.kill(Number(readFileSync(pidFile, 'utf8')));
       });
       setTreeEnd(ended);
-      await run(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e);
+      const err = (await stream(node, ['-e', orphanMaker(pidFile)], { timeoutMs: 500 }).catch((e: unknown) => e)) as SysError;
+      expect(err.kind).toBe('timeout');
       expect(ended).toHaveBeenCalledTimes(1);
     });
   }, 20_000);
