@@ -857,7 +857,7 @@ describe('export', () => {
 
       // The card's `.XMP` and a `.xmp` that was at the destination before the import and holds the very same bytes: on a case-sensitive destination they are two
       // files, and the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file (D57).
-      it.skipIf(!caseSensitive)('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57)', async () => {
+      it.skipIf(!caseSensitive)('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57) (needs a case-sensitive destination, so it is skipped on default NTFS; the case-insensitive outcome is the case above)', async () => {
         const { result, logs, leftovers } = await exportCardAndTransformSidecar({
           collision: 'suffix',
           older: false,
@@ -1666,9 +1666,15 @@ describe('validate', () => {
     expect(await validate({ create_root: false, videos_root: videos })).toEqual([`Root does not exist: ${videos}`]);
   });
 
-  it.runIf(posix)('reports a root that is not a mountpoint', async () => {
+  // On Windows a mountpoint is a drive other than the system drive or a share (design 5.3), so the folder is made one of the system drive's.
+  it('reports a root that is not a mountpoint (on Windows: a root on the system drive)', async () => {
     await mkdir(root);
-    expect(await validate({ require_mountpoint: true })).toEqual([`Root is not a mountpoint: ${root}`]);
+    if (!posix) vi.stubEnv('SystemDrive', path.parse(root).root.slice(0, 2));
+    try {
+      expect(await validate({ require_mountpoint: true })).toEqual([`Root is not a mountpoint: ${root}`]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -1708,9 +1714,9 @@ describe('roots under the config folder (D12, C3-08)', () => {
     expect(await problems({ root, videos_root: path.join(dir, 'videos'), audio_root: path.join(dir, 'audio') })).toEqual([]);
   });
 
-  it.skipIf(!posix)('judges the real path: a link into the config folder is inside it', async () => {
+  it('judges the real path: a link into the config folder is inside it (a junction on Windows, which needs no privilege)', async () => {
     const link = path.join(dir, 'link');
-    await fs.promises.symlink(configDir, link);
+    await fs.promises.symlink(configDir, link, posix ? undefined : 'junction');
     expect(await problems({ root: path.join(link, 'x') })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
   });
 
@@ -1779,9 +1785,10 @@ describe('freeBytes and isMountpoint', () => {
     expect(await freeBytes(dir)).toBeGreaterThan(0);
   });
 
-  it.runIf(posix)('tells a mountpoint from a plain directory', async () => {
-    expect(await isMountpoint('/')).toBe(true);
-    expect(await isMountpoint(dir)).toBe(false);
+  // The device test of Linux and macOS runs on the real folders of either machine (platform injected); the drive rule has its own cases in fsutil.mountpoint.test.ts.
+  it.each(['linux', 'darwin'] as const)('tells a mountpoint from a plain directory, on %s', async (platform) => {
+    expect(await isMountpoint(path.parse(dir).root, platform)).toBe(true);
+    expect(await isMountpoint(dir, platform)).toBe(false);
   });
 });
 
@@ -1790,7 +1797,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
   const P2 = 'CONTENTS/VIDEO/0001AB.MXF';
   const P2_SIDECARS = ['CONTENTS/AUDIO/0001AB00.MXF', 'CONTENTS/CLIP/0001AB.XML', 'CONTENTS/ICON/0001AB.BMP', 'CONTENTS/PROXY/0001AB.MP4'];
   const byName = (a: string, b: string): number => a.localeCompare(b);
-  /** U+FFFF: legal in a POSIX file name, and a character XML 1.0 cannot carry. */
+  /** U+FFFF: legal in a POSIX file name and on NTFS, and a character XML 1.0 cannot carry. */
   const NOT_XML = String.fromCodePoint(0xffff);
 
   /** The exporter's results for `files`, as the importer collects them before it calls the end-of-job hook. */
@@ -2133,7 +2140,7 @@ describe('asc_mhl: one ASC MHL generation per job (Task 97b)', () => {
     ]);
   });
 
-  it.runIf(posix)('leaves out a file whose name XML cannot carry, says so, and records the rest', async () => {
+  it('leaves out a file whose name XML cannot carry, says so, and records the rest', async () => {
     const odd = await cardFile(`DCIM/100MSDCF/ODD${NOT_XML}.ARW`, 'odd');
     const fine = await cardFile('DCIM/100MSDCF/FINE.ARW', 'fine');
     const ctx = context();

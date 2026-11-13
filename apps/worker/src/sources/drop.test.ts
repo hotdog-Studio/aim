@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
+import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
 import type { AfterImportRow } from './after-import.ts';
 import { DropSource, fingerprintDir, listFiles } from './drop.ts';
 import type { DropDeviceInfo, DropSourceDeps } from './drop.ts';
@@ -204,21 +205,12 @@ describe('fingerprintDir', () => {
     expect({ fp, reported }).toEqual({ fp: { count: 0, bytes: 0, newest: 0 }, reported: ['. ENOTDIR'] });
   });
 
-  it('counts a symlink as an empty entry and never follows it', async (ctx) => {
+  it('counts a symlink as an empty entry and never follows it (a junction on Windows, which needs no privilege)', async () => {
     const outside = await mkdtemp(path.join(tmpdir(), 'aim-drop-out-'));
     try {
       await writeFile(path.join(outside, 'big.bin'), 'x'.repeat(1000));
       await put({ 'phone/A.JPG': 'abc' });
-      try {
-        await symlink(outside, path.join(dir, 'phone', 'link'), 'dir');
-      } catch (e) {
-        const code = (e as NodeJS.ErrnoException).code;
-        if (code === 'EPERM' || code === 'UNKNOWN') {
-          ctx.skip();
-          return;
-        }
-        throw e;
-      }
+      await symlink(outside, path.join(dir, 'phone', 'link'), process.platform === 'win32' ? 'junction' : 'dir');
       expect(await fingerprintDir(path.join(dir, 'phone'), {})).toMatchObject({ count: 2, bytes: 3 });
     } finally {
       await rm(outside, { recursive: true, force: true });
@@ -235,7 +227,7 @@ describe('fingerprintDir', () => {
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'counts a folder it cannot list, reports it and goes on',
+    'counts a folder it cannot list, reports it and goes on (POSIX only: mode 000 and not root; the Windows twin is an ACL deny)',
     async () => {
       await put({ 'phone/A.JPG': 'abc', 'phone/locked/B.JPG': 'defg' });
       const locked = path.join(dir, 'phone', 'locked');
@@ -248,6 +240,23 @@ describe('fingerprintDir', () => {
         await chmod(locked, 0o755);
       }
     },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'counts a folder it cannot list, reports it and goes on (Windows only: real icacls, the twin of mode 000)',
+    async () => {
+      await put({ 'phone/A.JPG': 'abc', 'phone/locked/B.JPG': 'defg' });
+      const locked = path.join(dir, 'phone', 'locked');
+      const restore = await denyOwnAccount(locked, 'RD');
+      try {
+        const reported: string[] = [];
+        const fp = await fingerprintDir(path.join(dir, 'phone'), { onUnreadable: (relpath, error) => reported.push(`${relpath} ${error}`) });
+        expect({ count: fp.count, bytes: fp.bytes, reported }).toEqual({ count: 2, bytes: 3, reported: ['locked EPERM'] });
+      } finally {
+        await restore();
+      }
+    },
+    20_000,
   );
 });
 

@@ -27,6 +27,7 @@ import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
+import { denyOwnAccount } from '../test/helpers/win-acl.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { makeCommands } from './commands.ts';
@@ -657,7 +658,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
     });
 
     // A mode-000 folder reads as readable to root and does not exist as such on Windows: the Linux lane runs it as the node user (110).
-    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers 403 "Cannot access <folder>" for a folder it may not read or pass through', async () => {
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('answers 403 "Cannot access <folder>" for a folder it may not read or pass through (POSIX only: mode 000 and not root; the Windows twin is an ACL deny)', async () => {
       const locked = path.join(roots, 'locked');
       await mkdir(path.join(locked, 'inner'), { recursive: true });
       await chmod(locked, 0o000);
@@ -671,6 +672,20 @@ describe('worker commands', { timeout: 20_000 }, () => {
         await chmod(locked, 0o755);
       }
     });
+
+    // Windows lets an account through a folder it may not list ("bypass traverse checking"), so only the denied folder itself answers 403.
+    it.skipIf(process.platform !== 'win32')('answers 403 "Cannot access <folder>" for a folder its account is denied (Windows only: real icacls, the twin of mode 000)', async () => {
+      const locked = path.join(roots, 'locked');
+      await mkdir(locked, { recursive: true });
+      const restore = await denyOwnAccount(locked, 'RD');
+      try {
+        const res = await worker.get(`/fs/dirs?path=${encodeURIComponent(locked)}`);
+        expect(res.status).toBe(403);
+        expect(await res.json()).toEqual({ error: `Cannot access ${path.resolve(locked)}` });
+      } finally {
+        await restore();
+      }
+    }, 20_000);
   });
 
   describe('other routes', () => {
@@ -1015,7 +1030,7 @@ describe('PATCH /volumes/:id: after_import on a drop card (R665)', () => {
   });
 
   // A permission bit means nothing to root or on Windows; the Linux lane runs these as the unprivileged user.
-  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('on a read-only drop folder', () => {
+  describe.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('on a read-only drop folder (POSIX only: the check reads mode bits, which Windows folders do not have, and root ignores them)', () => {
     beforeAll(async () => {
       await chmod(dropDir, 0o555);
     });

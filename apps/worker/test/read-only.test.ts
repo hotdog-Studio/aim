@@ -95,7 +95,11 @@ async function buildCard(card: string): Promise<void> {
   await chmod(path.join(card, 'SHOTS', '100TEST', 'IMG_0002.JPG'), 0o444);
 }
 
-/** Makes every folder of the tree read-only and every file not writable (Linux, not root), and gives the way back. */
+/**
+ * Makes every folder of the tree read-only and every file not writable, and gives the way back. On Linux (not root) that takes the
+ * write bit of folders and files; on Windows only a file has anything to take away (its read-only attribute: no write, no delete),
+ * so the folders stay as they are and the lock proves itself on a file.
+ */
 async function lock(root: string): Promise<() => Promise<void>> {
   const modes: Array<[string, number]> = [];
   async function visit(abs: string): Promise<void> {
@@ -106,17 +110,15 @@ async function lock(root: string): Promise<() => Promise<void>> {
   }
   await visit(root);
   await Promise.all(modes.map(([abs, mode]) => chmod(abs, mode & 0o555)));
+  const file = modes.find(([abs]) => abs.endsWith('IMG_0001.JPG'))?.[0];
+  if (file === undefined || ((await lstat(file)).mode & 0o222) !== 0) throw new Error('the lock did not take the write bit of a file');
   return async () => {
     await Promise.all(modes.map(([abs, mode]) => chmod(abs, mode)));
   };
 }
 
-function lockSkipReason(): string | undefined {
-  if (process.platform === 'win32') return 'a Windows folder has no write bit to take away';
-  return process.getuid?.() === 0 ? 'root writes to a read-only tree' : undefined;
-}
-
-const LOCK_SKIP = lockSkipReason();
+/** Root writes to a read-only tree, so the locked half cannot prove anything as root (the Linux lane runs as the node user). */
+const AS_ROOT = process.getuid?.() === 0;
 
 /** What a rig gives a test: a running worker with one card whose tree is `card`. */
 interface Rig {
@@ -299,15 +301,13 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
   const TIMEOUT = 60_000;
   const lines = (id: number): string[] => rig.worker.db.select().from(jobLog).where(eq(jobLog.job_id, id)).all().map((l) => l.line ?? '');
 
-  // The same four jobs, once with the tree writable and, where the platform has a write bit, once with every folder of it read-only:
-  // a write that was put back passes the first and fails the second.
+  // The same four jobs, once with the tree writable and once locked (folders and files read-only; on Windows the files only, which have the
+  // attribute): a write that was put back passes the first and fails the second.
   describe.each([
     ['writable', false],
     ['read-only', true],
   ] as const)('with the tree %s', (_name, locked) => {
-    const skip = locked ? LOCK_SKIP : undefined;
-
-    it.skipIf(skip !== undefined)('a good import changes nothing on the card, imports the photos and skips the system folders', { timeout: TIMEOUT }, async () => {
+    it.skipIf(locked && AS_ROOT)('a good import changes nothing on the card, imports the photos and skips the system folders', { timeout: TIMEOUT }, async () => {
       rig = await start();
       const run = await prepare(rig, 'plain');
       await withLock(rig.card, locked, async () => {
@@ -325,7 +325,7 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
       });
     });
 
-    it.skipIf(skip !== undefined)('an import whose destination breaks halfway changes nothing on the card', { timeout: TIMEOUT }, async () => {
+    it.skipIf(locked && AS_ROOT)('an import whose destination breaks halfway changes nothing on the card', { timeout: TIMEOUT }, async () => {
       rig = await start();
       const run = await prepare(rig, 'halfway');
       await withLock(rig.card, locked, async () => {
@@ -338,7 +338,7 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
       });
     });
 
-    it.skipIf(skip !== undefined)('a cancelled import changes nothing on the card', { timeout: TIMEOUT }, async () => {
+    it.skipIf(locked && AS_ROOT)('a cancelled import changes nothing on the card', { timeout: TIMEOUT }, async () => {
       rig = await start();
       const run = await prepare(rig, 'hold');
       await withLock(rig.card, locked, async () => {
@@ -352,7 +352,7 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
       });
     });
 
-    it.skipIf(skip !== undefined)('an Unmount after an import changes nothing on the card', { timeout: TIMEOUT }, async () => {
+    it.skipIf(locked && AS_ROOT)('an Unmount after an import changes nothing on the card', { timeout: TIMEOUT }, async () => {
       rig = await start();
       const run = await prepare(rig, 'plain');
       await withLock(rig.card, locked, async () => {
@@ -366,7 +366,7 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
       });
     });
 
-    it.skipIf(skip !== undefined)('a second plug whose files moved by whole quarter-hours is recognised by their bytes and writes nothing', { timeout: TIMEOUT }, async () => {
+    it.skipIf(locked && AS_ROOT)('a second plug whose files moved by whole quarter-hours is recognised by their bytes and writes nothing', { timeout: TIMEOUT }, async () => {
       rig = await start();
       const run = await prepare(rig, 'plain');
       await withLock(rig.card, locked, async () => {

@@ -398,7 +398,16 @@ describe('a script outside the scripts folder (R588)', () => {
     expect(existsSync(path.join(configDir, 'ran'))).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('is refused when it is a symlink in the folder that leads out of it', async () => {
+  it('is refused when a folder of the scripts folder is a link that leads out of it (a junction on Windows, which needs no privilege)', async () => {
+    const elsewhere = path.join(configDir, 'elsewhere');
+    await mkdir(elsewhere);
+    await writeFile(path.join(elsewhere, 'real.mjs'), '');
+    await symlink(elsewhere, path.join(scripts, 'team'), process.platform === 'win32' ? 'junction' : 'dir');
+    expect(outsideProblem('team/real.mjs')).toContain('resolves outside');
+    expect(await scriptExporter.validate?.({ script: 'team/real.mjs', timeout_s: 600 }, settings)).toEqual([expect.objectContaining({ path: 'script' })]);
+  });
+
+  it.skipIf(process.platform === 'win32')('is refused when it is a symlink in the folder that leads out of it (POSIX only: a file symlink needs a privilege on Windows; the junction case above runs on both)', async () => {
     await writeFile(path.join(configDir, 'real.mjs'), '');
     await symlink(path.join(configDir, 'real.mjs'), path.join(scripts, 'link.mjs'));
     expect(outsideProblem('link.mjs')).toContain('resolves outside');
@@ -455,7 +464,7 @@ describe('the script exporter: validate() and Test', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('a script that is not a Node file (POSIX)', () => {
+describe.skipIf(process.platform === 'win32')('a script that is not a Node file (POSIX only: a #!/bin/sh file run by its execute bit; Windows runs .mjs, .cjs and .js under Node and an .exe directly, below)', () => {
   it('runs directly when it is executable, with the manifest on stdin', async () => {
     await addScript('direct.sh', `#!/bin/sh\ncat > received.json\necho "{\\"relpath\\":\\"${first.relpath}\\",\\"status\\":\\"skipped\\",\\"location\\":\\"sh://1\\"}"\n`, 0o755);
     const results = await run('direct.sh');
@@ -474,6 +483,30 @@ describe.skipIf(process.platform === 'win32')('a script that is not a Node file 
   it('fails the files with the exit code and the stderr of a shell script', async () => {
     await addScript('bad.sh', '#!/bin/sh\necho oops >&2\nexit 5\n', 0o755);
     expect((await run('bad.sh')).map((r) => r.error)).toEqual(files.map(() => 'exit 5: oops'));
+  });
+});
+
+describe('a Node hook, the twin of the POSIX shell hooks (both machines)', () => {
+  it('is run with the manifest on stdin, and its result lines are read, whatever the execute bit (the .mjs twin of "runs directly when it is executable")', async () => {
+    await addScript(
+      'direct.mjs',
+      `${PRELUDE}out('received.json', manifest); console.log(JSON.stringify({ relpath: ${JSON.stringify(first.relpath)}, status: 'skipped', location: 'node://1' }));`,
+      0o644,
+    );
+    const results = await run('direct.mjs');
+    expect(summary(results)).toEqual([['skipped', 'node://1', undefined], ['done', 'script:direct.mjs', undefined], ['done', 'script:direct.mjs', undefined]]);
+    expect((JSON.parse(await readFile(path.join(scripts, 'received.json'), 'utf8')) as JobManifest).files).toHaveLength(3);
+  });
+
+  it('fails the files with the exit code and the stderr of the script (the .mjs twin of "fails the files with the exit code and the stderr of a shell script")', async () => {
+    await addScript('bad.mjs', "console.error('oops'); process.exit(5);", 0o644);
+    expect((await run('bad.mjs')).map((r) => r.error)).toEqual(files.map(() => 'exit 5: oops'));
+  });
+
+  it('needs no execute bit to be accepted by validate() and Test (the twin of "is refused when it is not executable")', async () => {
+    await addScript('plain.mjs', 'process.exit(0);', 0o644);
+    expect(await instance('plain.mjs').validate()).toEqual([]);
+    expect(await instance('plain.mjs').test?.()).toEqual({ ok: true, message: "Found plain.mjs, which runs under AIM's Node. Nothing was run." });
   });
 });
 

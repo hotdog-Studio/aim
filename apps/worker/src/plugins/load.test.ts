@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
 import { PluginRegistry } from './registry.ts';
 import { linkPluginModules, loadDropIns } from './load.ts';
 
@@ -66,7 +67,7 @@ describe('linkPluginModules', () => {
 
   // Root ignores directory permissions; the Linux preflight runs the suite as the node user.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'only warns when the link cannot be made',
+    'only warns when the link cannot be made (POSIX only: a read-only folder and not root; the Windows twin is an ACL deny)',
     async () => {
       await mkdir(plugins);
       await chmod(plugins, 0o555);
@@ -74,6 +75,22 @@ describe('linkPluginModules', () => {
       await expect(linkPluginModules(plugins, modules, warn)).resolves.toBeUndefined();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(path.join(plugins, 'node_modules')));
     },
+  );
+
+  it.skipIf(process.platform !== 'win32')(
+    'only warns when the link cannot be made (Windows only: real icacls, the twin of the read-only folder)',
+    async () => {
+      await mkdir(plugins);
+      const restore = await denyOwnAccount(plugins, 'WD,AD');
+      try {
+        const warn = vi.fn();
+        await expect(linkPluginModules(plugins, modules, warn)).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(path.join(plugins, 'node_modules')));
+      } finally {
+        await restore();
+      }
+    },
+    20_000,
   );
 });
 

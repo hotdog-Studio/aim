@@ -2,6 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SourceFile } from '@aim/core/plugins';
+import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
 import { isHiddenPath, walkDir } from './walk.ts';
 
 async function collect(it: AsyncIterable<SourceFile>): Promise<SourceFile[]> {
@@ -126,11 +127,18 @@ describe('walkDir', () => {
     expect([await atDepth(2), await atDepth(3)]).toEqual([[], ['DCIM/100X/._A.JPG', 'DCIM/100X/A.JPG']]);
   });
 
-  it('skips symlinks to files and directories', async (ctx) => {
+  it('skips a symlink to a directory (a junction on Windows, which needs no privilege)', async () => {
+    await writeFile(path.join(outside, 'secret.txt'), 'secret');
+    await symlink(outside, path.join(root, 'linkdir'), process.platform === 'win32' ? 'junction' : 'dir');
+    const files = await collect(walkDir(root, { skipHidden: false }));
+    expect(names(files).filter((n) => n.startsWith('link'))).toEqual([]);
+    expect(names(files)).toHaveLength(4);
+  });
+
+  it('skips a symlink to a file (skipped where the account may not make one: Windows without Developer Mode or administrator rights)', async (ctx) => {
     await writeFile(path.join(outside, 'secret.txt'), 'secret');
     try {
       await symlink(path.join(outside, 'secret.txt'), path.join(root, 'link.txt'), 'file');
-      await symlink(outside, path.join(root, 'linkdir'), 'dir');
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code === 'EPERM' || code === 'EISDIR' || code === 'UNKNOWN') {
@@ -145,7 +153,7 @@ describe('walkDir', () => {
   });
 
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'yields readError for an unreadable file and keeps walking',
+    'yields readError for an unreadable file and keeps walking (POSIX only: mode 000 and not root; the Windows twin is an unlistable folder)',
     async () => {
       const bad = path.join(root, 'MISC', 'locked.bin');
       await writeFile(bad, 'nope');
@@ -161,4 +169,22 @@ describe('walkDir', () => {
       }
     },
   );
+
+  // access() on Windows reads the read-only attribute, not the list, so a file the account is denied is not seen as unreadable until it is read;
+  // a folder it may not list is, and is reported at once.
+  it.skipIf(process.platform !== 'win32')('yields readError for a folder that cannot be listed and keeps walking (Windows only: real icacls, the twin of the unreadable file)', async () => {
+    const locked = path.join(root, 'MISC', 'locked');
+    await mkdir(locked);
+    await writeFile(path.join(locked, 'inside.bin'), 'nope');
+    const restore = await denyOwnAccount(locked, 'RD');
+    try {
+      const files = await collect(walkDir(root, { skipHidden: true }));
+      const found = files.find((f) => f.relpath === 'MISC/locked');
+      expect(found).toMatchObject({ size: 0, mtime: 0 });
+      expect(found?.readError).toMatch(/^(?:EPERM|EACCES)$/);
+      expect(names(files)).toContain('MISC/y.bin');
+    } finally {
+      await restore();
+    }
+  }, 20_000);
 });
