@@ -68,7 +68,7 @@
     "skip-reason-helper": {
       "skippedOn": "neither",
       "titleNote": false,
-      "reason": "Not a skip: the early return of realHelperSkipReason(), whose answer the windows-real-helper suites skip on. Listed so the reason cannot change unnoticed."
+      "reason": "Not a skip: the early return of realHelperSkipReason() and of aclsOnTemp(), whose answers the real-helper and access-list suites skip on. Listed so the reason cannot change unnoticed."
     }
   },
   "skips": [
@@ -86,7 +86,7 @@
     },
     {
       "file": "apps/worker/src/commands.test.ts",
-      "title": "answers 403 \"Cannot access <folder>\" for a folder its account is denied (Windows only: real icacls, the twin of mode 000)",
+      "title": "answers 403 \"Cannot access <folder>\" for a folder its account is denied (Windows only: real icacls, the twin of mode 000; skipped where the temp folder keeps no access lists)",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -164,7 +164,7 @@
     },
     {
       "file": "apps/worker/src/plugins/load.test.ts",
-      "title": "only warns when the link cannot be made (Windows only: real icacls, the twin of the read-only folder)",
+      "title": "only warns when the link cannot be made (Windows only: real icacls, the twin of the read-only folder; skipped where the temp folder keeps no access lists)",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -188,7 +188,7 @@
     },
     {
       "file": "apps/worker/src/sources/drop.test.ts",
-      "title": "counts a folder it cannot list, reports it and goes on (Windows only: real icacls, the twin of mode 000)",
+      "title": "counts a folder it cannot list, reports it and goes on (Windows only: real icacls, the twin of mode 000; skipped where the temp folder keeps no access lists)",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -218,7 +218,7 @@
     },
     {
       "file": "apps/worker/src/sources/walk.test.ts",
-      "title": "yields readError for a folder that cannot be listed and keeps walking (Windows only: real icacls, the twin of the unreadable file)",
+      "title": "yields readError for a folder that cannot be listed and keeps walking (Windows only: real icacls, the twin of the unreadable file; skipped where the temp folder keeps no access lists)",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -302,7 +302,7 @@
     },
     {
       "file": "apps/worker/src/token.test.ts",
-      "title": "the token file on Windows (Windows only: real icacls; the twin of the mode 0600 cases)",
+      "title": "the token file on Windows (Windows only: real icacls; the twin of the mode 0600 cases; skipped where the temp folder keeps no access lists)",
       "group": "windows-real-os",
       "cases": 2
     },
@@ -335,6 +335,12 @@
       "title": "throws for a file it cannot read, and still handles the others",
       "group": "fixture-gap",
       "cases": 1
+    },
+    {
+      "file": "apps/worker/test/helpers/win-acl.ts",
+      "title": "function aclsOnTemp",
+      "group": "skip-reason-helper",
+      "cases": 0
     },
     {
       "file": "apps/worker/test/helpers/win-helper-exe.ts",

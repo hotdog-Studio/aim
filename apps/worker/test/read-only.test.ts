@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
@@ -16,6 +16,7 @@ import type { Runner } from '../src/sys.ts';
 import { startWorker } from './harness.ts';
 import type { TestWorker } from './harness.ts';
 import { CARD, FakeVolumes } from './helpers/fake-volumes.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from './helpers/win-acl.ts';
 
 /**
  * AIM never writes to a card (D63, design 6.4). A card tree with the awkward cases in it (a read-only file, a zero-byte file, a nested
@@ -95,10 +96,24 @@ async function buildCard(card: string): Promise<void> {
   await chmod(path.join(card, 'SHOTS', '100TEST', 'IMG_0002.JPG'), 0o444);
 }
 
+/** Whether `attempt` is refused (any error) rather than done. */
+async function refused(attempt: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await attempt();
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Makes every folder of the tree read-only and every file not writable, and gives the way back. On Linux (not root) that takes the
- * write bit of folders and files; on Windows only a file has anything to take away (its read-only attribute: no write, no delete),
- * so the folders stay as they are and the lock proves itself on a file.
+ * Makes every folder of the tree read-only and every file not writable, and gives the way back. On Linux (not root) that takes the write bit
+ * of folders and files. On Windows the read-only attribute alone stops only a write-open of an existing file (measured on NTFS: a rename, a
+ * delete, a time change and a new file in the folder all still succeed), so where the temp folder keeps access lists the tree also gets an
+ * inherited deny of write, append, delete-child and delete for the account: that stops a write, a new file or folder, a rename and a delete,
+ * as chmod 555 does for the owner on Linux. Neither stops a time change by the owner (the "second plug" case sets the card's times itself,
+ * and the snapshot comparison is what catches a time change by the product). The deny is on a folder this test made and is taken off first
+ * on the way back. The lock proves itself before it returns, and a lock that did not take is undone before the error leaves.
  */
 async function lock(root: string): Promise<() => Promise<void>> {
   const modes: Array<[string, number]> = [];
@@ -109,12 +124,28 @@ async function lock(root: string): Promise<() => Promise<void>> {
     await Promise.all((await readdir(abs)).map((name) => visit(path.join(abs, name))));
   }
   await visit(root);
-  await Promise.all(modes.map(([abs, mode]) => chmod(abs, mode & 0o555)));
-  const file = modes.find(([abs]) => abs.endsWith('IMG_0001.JPG'))?.[0];
-  if (file === undefined || ((await lstat(file)).mode & 0o222) !== 0) throw new Error('the lock did not take the write bit of a file');
-  return async () => {
+  let denied: (() => Promise<void>) | undefined;
+  const unlock = async (): Promise<void> => {
+    await denied?.();
     await Promise.all(modes.map(([abs, mode]) => chmod(abs, mode)));
   };
+  try {
+    await Promise.all(modes.map(([abs, mode]) => chmod(abs, mode & 0o555)));
+    if (process.platform === 'win32' && ACLS_ON_TEMP) denied = await denyOwnAccount(root, 'WD,AD,DC,DE', { inherit: true });
+    const file = modes.find(([abs]) => abs.endsWith('IMG_0001.JPG'))?.[0];
+    if (file === undefined || !(await refused(() => appendFile(file, 'x')))) throw new Error('the lock did not stop a write to a card file');
+    if (process.platform !== 'win32' || denied !== undefined) {
+      const probe = path.join(root, 'lock-probe.tmp');
+      if (!(await refused(() => writeFile(probe, 'x')))) {
+        await rm(probe, { force: true });
+        throw new Error('the lock did not stop a new file in the card folder');
+      }
+    }
+  } catch (e) {
+    await unlock();
+    throw e;
+  }
+  return unlock;
 }
 
 /** Root writes to a read-only tree, so the locked half cannot prove anything as root (the Linux lane runs as the node user). */
@@ -297,12 +328,14 @@ describe.each(KINDS)('a %s card is read, never written', (kind, start) => {
   afterEach(async () => {
     await rig?.stop();
   });
+  // Defined after the stop, so it runs first: a deny left by a test that timed out would stop the card's folder from being removed.
+  afterEach(restoreAllDenies);
 
   const TIMEOUT = 60_000;
   const lines = (id: number): string[] => rig.worker.db.select().from(jobLog).where(eq(jobLog.job_id, id)).all().map((l) => l.line ?? '');
 
-  // The same four jobs, once with the tree writable and once locked (folders and files read-only; on Windows the files only, which have the
-  // attribute): a write that was put back passes the first and fails the second.
+  // The same four jobs, once with the tree writable and once locked (folders and files read-only; on Windows the files' attribute and, where the temp
+  // folder keeps access lists, an inherited deny): a write that was put back passes the first and fails the second.
   describe.each([
     ['writable', false],
     ['read-only', true],

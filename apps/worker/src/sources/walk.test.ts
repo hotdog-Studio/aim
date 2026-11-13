@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { SourceFile } from '@aim/core/plugins';
-import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 import { isHiddenPath, walkDir } from './walk.ts';
 
 async function collect(it: AsyncIterable<SourceFile>): Promise<SourceFile[]> {
@@ -64,6 +64,8 @@ describe('isHiddenPath', () => {
 });
 
 describe('walkDir', () => {
+  afterEach(restoreAllDenies);
+
   it('yields posix relpaths with size and integer ms mtime', async () => {
     const files = await collect(walkDir(root, { skipHidden: true }));
     expect(names(files)).toEqual(['DCIM/100X/A.JPG', 'MISC/y.bin']);
@@ -172,7 +174,7 @@ describe('walkDir', () => {
 
   // access() on Windows reads the read-only attribute, not the list, so a file the account is denied is not seen as unreadable until it is read;
   // a folder it may not list is, and is reported at once.
-  it.skipIf(process.platform !== 'win32')('yields readError for a folder that cannot be listed and keeps walking (Windows only: real icacls, the twin of the unreadable file)', async () => {
+  it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)('yields readError for a folder that cannot be listed and keeps walking (Windows only: real icacls, the twin of the unreadable file; skipped where the temp folder keeps no access lists)', async () => {
     const locked = path.join(root, 'MISC', 'locked');
     await mkdir(locked);
     await writeFile(path.join(locked, 'inside.bin'), 'nope');

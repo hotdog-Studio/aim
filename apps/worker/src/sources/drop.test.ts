@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DROP_ROOT_VOLUME_ID, DropStateSchema, revisionOf } from '@aim/core/drop';
 import type { DropFingerprint, DropState } from '@aim/core/drop';
 import type { DeviceInfo, SourceSession } from '@aim/core/plugins';
-import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 import type { AfterImportRow } from './after-import.ts';
 import { DropSource, fingerprintDir, listFiles } from './drop.ts';
 import type { DropDeviceInfo, DropSourceDeps } from './drop.ts';
@@ -144,6 +144,8 @@ async function peakLstats(walk: () => Promise<unknown>): Promise<number> {
 }
 
 describe('fingerprintDir', () => {
+  afterEach(restoreAllDenies);
+
   it('counts every entry under the folder, hidden ones and folders included, sums the file bytes and takes the newest mtime of any entry but a folder (R345)', async () => {
     await put({ 'phone/DCIM/A.JPG': 'abc' }, 30_000);
     await put({ 'phone/.syncthing.B.JPG.tmp': 'xy' }, 20_000);
@@ -242,8 +244,8 @@ describe('fingerprintDir', () => {
     },
   );
 
-  it.skipIf(process.platform !== 'win32')(
-    'counts a folder it cannot list, reports it and goes on (Windows only: real icacls, the twin of mode 000)',
+  it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)(
+    'counts a folder it cannot list, reports it and goes on (Windows only: real icacls, the twin of mode 000; skipped where the temp folder keeps no access lists)',
     async () => {
       await put({ 'phone/A.JPG': 'abc', 'phone/locked/B.JPG': 'defg' });
       const locked = path.join(dir, 'phone', 'locked');

@@ -27,7 +27,7 @@ import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
 import { writeTinyJpeg } from '../../../test/helpers/media.ts';
 import { startWorker } from '../test/harness.ts';
-import { denyOwnAccount } from '../test/helpers/win-acl.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../test/helpers/win-acl.ts';
 import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { makeCommands } from './commands.ts';
@@ -597,6 +597,8 @@ describe('worker commands', { timeout: 20_000 }, () => {
   });
 
   describe('GET /fs/dirs', () => {
+    afterEach(restoreAllDenies);
+
     it('answers a query the schema refuses with 400 and its field errors (the handler throws before it returns a promise)', async () => {
       const res = await worker.get('/fs/dirs?path=a&path=b');
       expect(res.status).toBe(400);
@@ -674,7 +676,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
     });
 
     // Windows lets an account through a folder it may not list ("bypass traverse checking"), so only the denied folder itself answers 403.
-    it.skipIf(process.platform !== 'win32')('answers 403 "Cannot access <folder>" for a folder its account is denied (Windows only: real icacls, the twin of mode 000)', async () => {
+    it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)('answers 403 "Cannot access <folder>" for a folder its account is denied (Windows only: real icacls, the twin of mode 000; skipped where the temp folder keeps no access lists)', async () => {
       const locked = path.join(roots, 'locked');
       await mkdir(locked, { recursive: true });
       const restore = await denyOwnAccount(locked, 'RD');

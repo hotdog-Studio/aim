@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { denyOwnAccount } from '../../test/helpers/win-acl.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 import { PluginRegistry } from './registry.ts';
 import { linkPluginModules, loadDropIns } from './load.ts';
 
@@ -28,6 +28,8 @@ afterEach(async () => {
 });
 
 describe('linkPluginModules', () => {
+  afterEach(restoreAllDenies);
+
   it('links node_modules in the plugins directory so a drop-in resolves bare imports', { timeout: 20_000 }, async () => {
     await mkdir(plugins);
     await writeFile(path.join(plugins, 'probe.mjs'), "export { probe } from 'aim-link-probe';\n");
@@ -77,8 +79,8 @@ describe('linkPluginModules', () => {
     },
   );
 
-  it.skipIf(process.platform !== 'win32')(
-    'only warns when the link cannot be made (Windows only: real icacls, the twin of the read-only folder)',
+  it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)(
+    'only warns when the link cannot be made (Windows only: real icacls, the twin of the read-only folder; skipped where the temp folder keeps no access lists)',
     async () => {
       await mkdir(plugins);
       const restore = await denyOwnAccount(plugins, 'WD,AD');

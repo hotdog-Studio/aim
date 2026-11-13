@@ -50,6 +50,18 @@ describe('the scanner reads every form of a skip', () => {
     assert.deepEqual(found("describe.skip('d', () => {});\nxit('old', () => {});"), ['d [static skip]', 'old [static skip]']);
   });
 
+  it('sees a node:test skip written without the space, this.skip(), and the platform named as linux, darwin or mac', () => {
+    assert.deepEqual(found("it('a', {skip: process.platform === 'win32'}, () => {});"), ['a [node:test skip]']);
+    assert.deepEqual(found("it('b', function () {\n  this.skip();\n});"), ['b [ctx.skip]']);
+    assert.deepEqual(found("describe.skipIf(isMac)('m', () => {});\nit.runIf(IS_LINUX)('l', () => {});\nit.skipIf(os.type() !== 'Darwin')('d', () => {});"), ['m [describe.skipIf]', 'l [it.runIf]', 'd [it.skipIf]']);
+    assert.deepEqual(found("it.skipIf(machineIsBusy)('not a platform', () => {});"), []);
+  });
+
+  it('reads the condition of an early return, not the comment after it', () => {
+    assert.deepEqual(found("it('x', () => {\n  if (parsed.error) return; // the Linux lane runs it\n});"), []);
+    assert.deepEqual(found("it('y', () => {\n  if (process.platform === 'linux') return; // Windows only\n});"), ['y [early return]']);
+  });
+
   it('leaves out a skip whose condition is not about the platform (a missing tool, a missing file)', () => {
     assert.deepEqual(found("describe.skipIf(!HAS_RCLONE)('r', () => {});\nit.skipIf(!existsSync(file))('f', () => {});"), []);
     assert.deepEqual(found("describe('c', { skip: !existsSync(csc) && 'no compiler' }, () => {});"), []);

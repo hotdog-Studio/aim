@@ -224,20 +224,24 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
 | `fs-probe` | 1 | 1 | Windows | needs a case-sensitive destination, probed (default NTFS is not) |
 | `lane-platform-half` | 3 | 21 | Windows | the Windows half of the real-tool lane guards of Tasks 197 and 198 |
-| `windows-real-os` | 11 | 19 | Linux | real icacls and access lists, PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
+| `windows-real-os` | 11 | 19 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 4 | 40 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
-| `skip-reason-helper` | 1 | 0 | neither | not a skip: `realHelperSkipReason()`, which the real-helper suites skip on |
+| `skip-reason-helper` | 2 | 0 | neither | not a skip: `realHelperSkipReason()` and `aclsOnTemp()`, which the real-helper and access-list suites skip on |
 
 Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
 
-What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition that reaches the platform through a second constant or a
-function of another module; a skip decided inside a test body other than the early return `if (…platform…) return` (`start.test.mjs` skips two
-assertions with `if (process.platform !== 'win32')` inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: they are
-conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines before its title; a vitest title built with a placeholder; and the number of
-cases an `it.each` expands to, which is why the list carries it. Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`, no C# compiler) and the loop suite are not platform skips and
-are not on it; the real-tool lane's allow-list (`scripts/lane-suites.mjs`) and `junit-skips.mjs` own them.
+What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
+call, the one-line early return `if (…platform…) return`, and a static `.skip(`/`xit(`, whose condition names the platform with one of `platform`, `win32`, `windows`, `linux`, `darwin`, `mac`,
+`macos`, `posix`, `getuid`, `os.type`, `isMac`/`IS_LINUX`/`isWin`-style names, or through one `const` of the same file.
+
+What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition
+that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (`process.env.OS`, a bare `isCI`); a skip decided
+inside a test body other than the one-line early return (a multi-line `if (…) {` then `return` is not seen; `start.test.mjs` skips two assertions with `if (process.platform !== 'win32')`
+inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines
+before its title; a vitest title built with a placeholder; the number of cases an `it.each` expands to, which is why the list carries it; and a new test file that git does not track yet. Tool-missing
+skips (`!HAS_RCLONE`, `!referenceTool`, no C# compiler) and the loop suite are not platform skips and are not on it; the real-tool lane's allow-list (`scripts/lane-suites.mjs`) and `junit-skips.mjs` own them.
 
 ### Tests of platform-specific code
 

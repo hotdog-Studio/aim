@@ -8,16 +8,17 @@
 //
 // The forms it sees, in vitest and in node:test:
 //   - `it.skipIf(cond)(`, `describe.skipIf(cond)(`, `test.skipIf(cond)(`, and the same with `runIf(cond)`;
-//   - a runtime `ctx.skip()` (also `context`, `task`, `t`);
-//   - a node:test `{ skip: <expression> }` on the line of its `it(`/`describe(`/`test(`;
+//   - a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`);
+//   - a node:test `{ skip: <expression> }` (also `{skip:`) on the line of its `it(`/`describe(`/`test(`;
 //   - an early `if (...platform...) return` and a static `it.skip(` / `describe.skip(` / `xit(`.
-// A skip is a PLATFORM skip when its condition names the platform (`platform`, `win32`, `getuid`, `posix`, `windows`) or one of the
+// A skip is a PLATFORM skip when its condition names the platform (`platform`, `win32`, `getuid`, `posix`, `windows`, `linux`, `darwin`, `mac`, `os.type`, `isMac`, `IS_LINUX`) or one of the
 // helpers that decide by it (`realHelperSkipReason`, `caseSensitive`), directly or through ONE `const NAME = ...` in the same file.
 //
 // What it cannot see (the limits are the point of a pin, so they are written down): a condition that reaches the platform through a
 // second constant or through a function in another module (`skip` read from an import); a skip decided inside a test body by anything
-// but the early-return form (`if (...) { expect(...) }` around an assertion, as `start.test.mjs` does for the signal case); a `{ skip: }`
-// whose call is split over lines before its title; a title built by a template with a placeholder (it is read as written); the number of
+// but the one-line early-return form (`if (...) { expect(...) }` around an assertion, as `start.test.mjs` does for the signal case, and a
+// multi-line `if (...) {` followed by `return` are not seen); a platform that is named by none of the words (`process.env.OS`, a bare
+// `isCI`); a `{ skip: }` whose call is split over lines before its title; a title built by a template with a placeholder (it is read as written); the number of
 // cases an `it.each` expands to (the list says it). Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`) and the loop suite are not platform
 // skips and are not listed; the real-tool lane owns them (scripts/lane-suites.mjs, junit-skips.mjs).
 import console from 'node:console';
@@ -25,15 +26,15 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { listFiles } from './list-files.mjs';
 
-const PLATFORM_WORDS = ['platform', 'win32', 'getuid', 'posix', 'windows', 'realhelperskipreason', 'casesensitive'];
+const PLATFORM_WORDS = ['platform', 'win32', 'getuid', 'posix', 'windows', 'linux', 'darwin', 'macos', 'os.type', 'is_win', 'iswin', 'ismac', 'is_mac', 'realhelperskipreason', 'casesensitive'];
 const CONDITION_FORMS = ['skipIf', 'runIf'];
-const RUNTIME_RECEIVERS = ['ctx', 'context', 'task', 't'];
+const RUNTIME_RECEIVERS = ['ctx', 'context', 'task', 't', 'this'];
 const TEST_CALLS = ['it', 'test', 'describe'];
 
 /** Whether `text` names the platform (any case). */
 export function namesPlatform(text) {
   const lower = text.toLowerCase();
-  return PLATFORM_WORDS.some((word) => lower.includes(word));
+  return PLATFORM_WORDS.some((word) => lower.includes(word)) || /\bmac\b/.test(lower);
 }
 
 /** The pin's own test: its made-up sources hold every form of a skip as text, so it is the one file never read. */
@@ -173,8 +174,8 @@ function nodeTestForms(file, source) {
   const found = [];
   const lines = source.split('\n');
   lines.forEach((text, i) => {
-    const at = text.indexOf('{ skip:');
-    if (at < 0) return;
+    const at = Math.min(...[text.indexOf('{ skip:'), text.indexOf('{skip:')].filter((index) => index >= 0));
+    if (!Number.isFinite(at)) return;
     const call = TEST_CALLS.map((name) => ({ name, at: text.indexOf(`${name}(`) })).find((c) => c.at >= 0 && c.at < at);
     if (call === undefined) return;
     const object = balanced(text, at);
@@ -200,7 +201,7 @@ function earlyForms(file, source) {
     const lineStart = offset;
     offset += text.length + 1;
     const trimmed = text.trim();
-    if (trimmed.startsWith('if (') && (trimmed.includes(') return') || trimmed.includes(') { return')) && namesPlatform(trimmed)) {
+    if (trimmed.startsWith('if (') && (trimmed.includes(') return') || trimmed.includes(') { return')) && namesPlatform(trimmed.split('//')[0])) {
       found.push({ file, line: i + 1, kind: 'early return', title: enclosingTitle(source, lineStart) ?? '(no title)', condition: trimmed, platform: true });
     }
     if (trimmed.startsWith('xit(') || TEST_CALLS.some((name) => trimmed.startsWith(`${name}.skip(`))) {

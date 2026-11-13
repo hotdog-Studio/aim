@@ -1,11 +1,11 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { realRun } from './sys.ts';
 import { ensureWorkerToken } from './token.ts';
 import { icaclsPath, prepareConfigDir } from './config-dir.ts';
-import { strangersOn, trusteesOn, ownSid } from '../test/helpers/win-acl.ts';
+import { ACLS_ON_TEMP, grantEveryoneRead, ownSid, restoreAllDenies, strangersOn, trusteesOn } from '../test/helpers/win-acl.ts';
 
 let dir: string;
 
@@ -80,10 +80,22 @@ describe('ensureWorkerToken', () => {
 
 // What stands in for mode 0600 on Windows: the token sits in the config folder AIM made private (its parent's entries removed, the account,
 // SYSTEM and Administrators only), and the file inherits that list. Real icacls, read back as an SDDL, so in any language of Windows.
-describe.skipIf(process.platform !== 'win32')('the token file on Windows (Windows only: real icacls; the twin of the mode 0600 cases)', () => {
-  /** A config folder AIM makes private, as the worker's start does, inside this test's temp folder. */
+// The temp folder already lists only those three, so the folder is made in a parent that hands Everyone read to what is made in it (an
+// inheritable grant, inside this test's own temp folder): without the product's own step (the parent's entries removed) the config folder
+// and its token would list Everyone, and these cases fail.
+describe.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)('the token file on Windows (Windows only: real icacls; the twin of the mode 0600 cases; skipped where the temp folder keeps no access lists)', () => {
+  afterEach(restoreAllDenies);
+
+  /** A config folder AIM makes private, as the worker's start does, in a parent that would give Everyone read on it. */
   async function privateFolder(): Promise<string> {
-    const folder = path.join(dir, 'config');
+    const parent = path.join(dir, 'parent');
+    await mkdir(parent);
+    await grantEveryoneRead(parent);
+    // The setup bites: a folder made in the parent without the product's step lists Everyone.
+    const plain = path.join(parent, 'plain');
+    await mkdir(plain);
+    expect(await strangersOn(plain)).toEqual(['Everyone']);
+    const folder = path.join(parent, 'config');
     const reports: string[] = [];
     await prepareConfigDir(folder, 'win32', { run: realRun, log: () => {}, report: (m) => reports.push(m), env: { ...process.env, AIM_ALLOWED_ROOTS: dir } });
     expect(reports).toEqual([]);
