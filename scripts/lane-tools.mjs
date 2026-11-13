@@ -117,9 +117,15 @@ export function toolSteps(ascmhlPin) {
  * What each tool must answer, for scripts/assert-lane-tools.mjs: `{ name, cmd, args, expect }`, `expect` a function over the
  * command's stdout and stderr together (or undefined: the command only has to start and exit 0 or 255). `pins` holds the Dockerfile's
  * `rclone`, `restic`, `dnglab` and `immich` versions and the `ascmhl` pin; an unset pin makes that tool's probe fail, saying so.
+ * `platform` (default `linux`, the lane image) matters for one thing: Hugin's own programs print a usage banner that starts with their name,
+ * and the Windows builds print it WITH `.exe` (`pto_gen.exe: generate project file from images`), so on `win32` the banner is accepted with
+ * or without `.exe`; the program's name and its description are still both required, so another program's answer is still refused.
  */
-export function probesFor(pins) {
+export function probesFor(pins, platform = 'linux') {
   const has = (text) => (out) => out.includes(text);
+  // `<program>: <description>`: on win32 also `<program>.exe: <description>`. Nothing else about the rule changes on any platform.
+  const banner = (program, description) => (out) =>
+    out.includes(`${program}: ${description}`) || (platform === 'win32' && out.includes(`${program}.exe: ${description}`));
   // A version is the pin and not a longer one (1.75.2 is not 1.75.20 or 1.75.2.1): what follows it is not part of a version number.
   const versionEnds = (out, at) => at >= out.length || !/[\w.]/.test(out[at]);
   const pinned = (pin, prefix) => (out) => pin !== undefined && out.startsWith(`${prefix}${pin}`) && versionEnds(out, prefix.length + pin.length);
@@ -139,14 +145,14 @@ export function probesFor(pins) {
     tool('ffprobe', 'ffprobe', ['-version'], has('ffprobe version')),
     tool('heif-convert', 'heif-convert', ['--list-decoders'], has('libde265')),
     tool('heif-enc', 'heif-enc', ['--list-encoders'], has('x265')),
-    tool('align_image_stack', 'align_image_stack', ['-h'], has('align_image_stack: align overlapping images')),
+    tool('align_image_stack', 'align_image_stack', ['-h'], banner('align_image_stack', 'align overlapping images')),
     tool('enfuse', 'enfuse', ['--version'], has('enfuse ')),
     tool('enblend', 'enblend', ['--version'], has('enblend ')),
-    tool('pto_gen', 'pto_gen', ['-h'], has('pto_gen: generate project file from images')),
+    tool('pto_gen', 'pto_gen', ['-h'], banner('pto_gen', 'generate project file from images')),
     tool('cpfind', 'cpfind', ['--version'], has('cpfind ')),
-    tool('cpclean', 'cpclean', ['-h'], has('cpclean: remove wrong control points')),
-    tool('autooptimiser', 'autooptimiser', ['-h'], has('autooptimiser: optimize image positions')),
-    tool('pano_modify', 'pano_modify', ['-h'], has('pano_modify: change output parameters')),
+    tool('cpclean', 'cpclean', ['-h'], banner('cpclean', 'remove wrong control points')),
+    tool('autooptimiser', 'autooptimiser', ['-h'], banner('autooptimiser', 'optimize image positions')),
+    tool('pano_modify', 'pano_modify', ['-h'], banner('pano_modify', 'change output parameters')),
     // hugin_executor exits 255 for its help (it wants a project): only that it starts is asked.
     tool('hugin_executor', 'hugin_executor', ['--help'], undefined),
     tool('ascmhl', 'ascmhl', ['--version'], (out) => pins.ascmhl !== undefined && mentions(pins.ascmhl)(out)),
@@ -163,7 +169,7 @@ export const BUILT_IN_OFF_LINUX = new Set(['heif-convert', 'heif-enc']);
 
 /** The probes for a machine of `platform` (`process.platform` of the script that asks): all of them on Linux, without the built-in ones elsewhere. */
 export function probesForHost(pins, platform) {
-  const probes = probesFor(pins);
+  const probes = probesFor(pins, platform);
   return platform === 'linux' ? probes : probes.filter((probe) => !BUILT_IN_OFF_LINUX.has(probe.name));
 }
 

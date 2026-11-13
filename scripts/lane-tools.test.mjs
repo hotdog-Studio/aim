@@ -539,3 +539,57 @@ describe('the probes a host is asked for: the libheif tools only where the trans
     for (const name of heif.tools.filter((tool) => all.includes(tool))) assert.ok(BUILT_IN_OFF_LINUX.has(name), `${name} is built in off Linux but still probed there`);
   });
 });
+
+describe("Hugin's usage banner on Windows: the builds print their own name with .exe, and the probe still pins the right program", () => {
+  const BANNERS = {
+    align_image_stack: 'align overlapping images for HDR creation',
+    pto_gen: 'generate project file from images',
+    cpclean: 'remove wrong control points by statistic method',
+    autooptimiser: 'optimize image positions',
+    pano_modify: 'change output parameters of project file',
+  };
+  /** The probes of `platform`, asked with `cmd` answering `out` and every other tool answering as a healthy Linux image does; the names that failed. */
+  const failing = (platform, cmd, out) => checkTools(probesFor(PINS, platform), (c) => (c === cmd ? answers(out) : healthy(c))).filter((r) => !r.ok).map((r) => r.name);
+
+  for (const [program, description] of Object.entries(BANNERS)) {
+    it(`${program}: accepts "${program}.exe: ${description}" on win32 only, and the plain name on both`, () => {
+      assert.deepEqual(failing('win32', program, `${program}.exe: ${description}\n`), []);
+      assert.deepEqual(failing('win32', program, `${program}: ${description}\n`), []);
+      assert.deepEqual(failing('linux', program, `${program}: ${description}\n`), []);
+      assert.deepEqual(failing('darwin', program, `${program}: ${description}\n`), []);
+      // The default (the lane image) is Linux: the .exe spelling is not an answer there.
+      assert.deepEqual(failing('linux', program, `${program}.exe: ${description}\n`), [program]);
+      assert.deepEqual(failing('darwin', program, `${program}.exe: ${description}\n`), [program]);
+      assert.deepEqual(checkTools(probesFor(PINS), (c) => (c === program ? answers(`${program}.exe: ${description}`) : healthy(c))).filter((r) => !r.ok).map((r) => r.name), [program]);
+    });
+
+    it(`${program}: another program's banner, or the right name with another description, still fails on both`, () => {
+      const other = Object.keys(BANNERS).find((name) => name !== program);
+      for (const platform of ['linux', 'win32']) {
+        assert.deepEqual(failing(platform, program, `${other}.exe: ${BANNERS[other]}\n`), [program], `${platform}: ${other}'s banner for ${program}`);
+        assert.deepEqual(failing(platform, program, `${other}: ${BANNERS[other]}\n`), [program]);
+        assert.deepEqual(failing(platform, program, `${program}.exe: something else entirely\n`), [program]);
+        assert.deepEqual(failing(platform, program, `${program}.exe ${description}\n`), [program], 'the colon is part of the banner');
+        assert.deepEqual(failing(platform, program, ''), [program]);
+      }
+    });
+  }
+
+  it('hands the platform from probesForHost to the probes, and leaves every other probe as it was', () => {
+    const hostFails = (platform, cmd, out) =>
+      checkTools(probesForHost(PINS, platform), (c) => (c === cmd ? answers(out) : healthy(c))).filter((r) => !r.ok).map((r) => r.name);
+    assert.deepEqual(hostFails('win32', 'pto_gen', `pto_gen.exe: ${BANNERS.pto_gen}`), []);
+    assert.deepEqual(hostFails('linux', 'pto_gen', `pto_gen.exe: ${BANNERS.pto_gen}`), ['pto_gen']);
+    // Tools whose probe is a version, not a banner: unchanged on win32 (an .exe in the name is not a version).
+    assert.deepEqual(hostFails('win32', 'rclone', `rclone.exe v${PINS.rclone}`), ['rclone']);
+    assert.deepEqual(probesFor(PINS, 'win32').map((p) => [p.name, p.cmd, p.args]), probesFor(PINS, 'linux').map((p) => [p.name, p.cmd, p.args]));
+  });
+
+  it("the product's own tool lookup never reads a program's banner: it asks the file system (found, runnable), so a Windows build's banner cannot make it call Hugin missing", async () => {
+    const { readFileSync } = await import('node:fs');
+    for (const file of ['tools.ts', 'tool-needs.ts']) {
+      const source = readFileSync(join(ROOT, 'apps', 'worker', 'src', file), 'utf8');
+      assert.doesNotMatch(source, /align overlapping|generate project file|\.stdout|execFile\(|spawnSync\(|runSync\(/, file);
+    }
+  });
+});
