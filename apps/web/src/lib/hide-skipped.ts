@@ -37,7 +37,24 @@ export function shownFiles<T>(files: readonly T[], hide: boolean, isSkipped: (fi
   return hide ? files.filter((file) => !isSkipped(file)) : files;
 }
 
-/** The line that tells nobody's files are missing. */
-export function hiddenCountLine(count: number): string {
-  return `${count} skipped ${count === 1 ? 'file' : 'files'} hidden`;
+/**
+ * The line that tells nobody's files are missing. `partial`: more files are still to be looked through, so
+ * the count is of what has been loaded.
+ */
+export function hiddenCountLine(count: number, partial = false): string {
+  return `${count} skipped ${count === 1 ? 'file' : 'files'} hidden${partial ? ' so far' : ''}`;
+}
+
+/** What the box says while the page is still looking through the job's files for ones that show. */
+export function lookingLine(looked: number, total: number): string {
+  return `Looking through ${looked} of ${total} files…`;
+}
+
+/**
+ * Whether the page asks for another page of files by itself: skipped files are hidden, pages remain, and fewer
+ * files show than `wanted` (one page's worth, raised by a page each time "Load more" is pressed). Nothing is asked
+ * for while skipped files are shown, so a job with none makes the requests it always made.
+ */
+export function needsMore({ hiding, more, visible, wanted }: { hiding: boolean; more: boolean; visible: number; wanted: number }): boolean {
+  return hiding && more && visible < wanted;
 }

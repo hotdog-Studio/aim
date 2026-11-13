@@ -1,15 +1,15 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, Ref } from 'react';
 import { api, errorMessages } from '../../lib/api.ts';
-import { shownFiles } from '../../lib/hide-skipped.ts';
+import { needsMore, shownFiles } from '../../lib/hide-skipped.ts';
 import { STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { FOCUS_RING } from '../ui/focusRing.ts';
 import { ERROR, MUTED } from '../ui/text.ts';
-import { useHidesSkipped } from './HideSkipped.tsx';
+import { useHidesSkipped, useLooksOn, useReportGrid } from './HideSkipped.tsx';
 
 /** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
 export const SHOW_FILE_EVENT = 'aim:show-file';
@@ -62,6 +62,8 @@ interface StripPage {
   total: number;
 }
 
+const isSkipped = (f: StripFile): boolean => f.skipped;
+
 /** `files` with `more` after them, a tile once however often the pages repeat it. */
 const appended = (files: readonly StripFile[], more: readonly StripFile[]): StripFile[] => {
   const held = new Set(files.map((f) => f.rowid));
@@ -72,13 +74,18 @@ const appended = (files: readonly StripFile[], more: readonly StripFile[]): Stri
  * The job's thumbnail strip, under the summary tiles. The page carries the first 60 tiles and the
  * job's `total` (R170); the rest come from `GET /api/jobs/<id>/strip`, 60 at a time, when the end
  * of the grid scrolls into view (an IntersectionObserver) or at "Load more (N more)", the keyboard's
- * way, which hands the focus to the first tile it adds. A failed load says so, stops the automatic
+ * way, which hands the focus to the first tile it adds that shows. A failed load says so, stops the automatic
  * loading and leaves "Load more" to try again; a page shorter than asked for is the end. A click on
  * a tile sets `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens
- * the page that holds the file's row and scrolls to it. Nothing for a job without files. While the page hides
- * skipped files (`useHidesSkipped`) their tiles are left out of the grid here, in the browser only: they are
- * still loaded and counted, and "Load more (N more)" counts them. A grid whose every loaded tile is hidden, with
- * nothing more to load, says so instead of showing nothing.
+ * the page that holds the file's row and scrolls to it. Nothing for a job without files.
+ *
+ * While the page hides skipped files (`useHidesSkipped`) their tiles are left out of the grid, in the browser only,
+ * and the strip keeps on looking for tiles that show: while fewer show than a page holds (60, a page more after
+ * each "Load more") and pages remain, it asks for the next one itself, one request at a time, through the same
+ * request "Load more" makes. That chain is aborted when the page is left, when skipped files stop being hidden and
+ * when the page's data is replaced; a failed page stops it and shows the usual error. The button reads "Load more
+ * (N left to look through)", for N counts files, not tiles that will show. A grid whose every loaded tile is hidden,
+ * with nothing more to load, says so instead of showing nothing.
  */
 export function ThumbStrip({
   jobId,
@@ -91,14 +98,22 @@ export function ThumbStrip({
   const [finished, setFinished] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  /** The tile to focus once it is drawn: the first one a "Load more" click added, or the last when it added none. */
+  /** How many tiles should show before the strip stops looking for more by itself: a page, a page more after each "Load more". */
+  const [wanted, setWanted] = useState(STRIP_PAGE_SIZE);
+  /** The index of the first tile a keyboard "Load more" will add: the focus goes to a tile that shows from there on, once the looking is done. */
+  const [focusFrom, setFocusFrom] = useState<number>();
+  /** The tile to focus once it is drawn. */
   const [focusRowid, setFocusRowid] = useState<number>();
   /** The button had the focus when a load began and is disabled until it ends: it takes the focus back. */
   const [refocusButton, setRefocusButton] = useState(false);
   /** Every tile a keyboard "Load more" added is hidden and the strip ended: the note takes the focus the button leaves. */
   const [focusNote, setFocusNote] = useState(false);
   const hide = useHidesSkipped();
+  const looksOn = useLooksOn();
   const busy = useRef(false);
+  const mounted = useRef(false);
+  /** The request in flight, and whether the strip sent it on its own (the chain) rather than at a person's ask. */
+  const inflight = useRef<{ controller: AbortController; chain: boolean }>(undefined);
   const end = useRef<HTMLDivElement>(null);
   const focusTile = useRef<HTMLAnchorElement>(null);
   const note = useRef<HTMLParagraphElement>(null);
@@ -117,43 +132,67 @@ export function ThumbStrip({
     setTotal(initialTotal);
     setFinished(false);
     setError(undefined);
+    setWanted(STRIP_PAGE_SIZE);
+    setFocusFrom(undefined);
   }
 
-  async function loadMore(keyboard: boolean): Promise<void> {
+  const shown = shownFiles(tiles, hide, isSkipped);
+  const more = !finished && tiles.length < total;
+  const wants = needsMore({ hiding: looksOn, more, visible: shown.length, wanted }) && error === undefined;
+  const skippedHeld = useMemo(() => tiles.filter((f) => f.skipped).length, [tiles]);
+
+  async function loadMore(keyboard: boolean, chain = false): Promise<void> {
     if (busy.current) return;
     busy.current = true;
+    const controller = new AbortController();
+    inflight.current = { controller, chain };
     setLoading(true);
     setError(undefined);
+    // A person's ask (or the end of the grid scrolling in) wants another screenful of tiles that show.
+    if (!chain) setWanted(shown.length + STRIP_PAGE_SIZE);
+    if (keyboard) setFocusFrom(tiles.length);
     try {
       const after = tiles.at(-1)?.rowid ?? 0;
-      const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${STRIP_PAGE_SIZE}`);
+      const page = await api<StripPage>(`/api/jobs/${jobId}/strip?after=${after}&limit=${STRIP_PAGE_SIZE}`, {
+        signal: controller.signal,
+        automatic: chain,
+      });
+      if (controller.signal.aborted) return; // left, or no longer wanted, or the page's data was replaced meanwhile
       const next = appended(tiles, page.items);
-      const ends = page.items.length < STRIP_PAGE_SIZE;
-      if (keyboard) {
-        // A hidden tile cannot take the focus: the first added one that shows, else (the strip ended) the last one
-        // held that shows or the note, else the button again.
-        const added = shownFiles(next.slice(tiles.length), hide, (f) => f.skipped).at(0);
-        const kept = shownFiles(tiles, hide, (f) => f.skipped).at(-1);
-        if (added !== undefined) setFocusRowid(added.rowid);
-        else if (!ends) setRefocusButton(true);
-        else if (kept !== undefined) setFocusRowid(kept.rowid); // the button goes with the end of the strip
-        else setFocusNote(true);
-      }
+      // A page shorter than asked for is the end; so is a chained page that added nothing, which must never loop.
+      const ends = page.items.length < STRIP_PAGE_SIZE || (chain && next.length === tiles.length);
       setTiles(next);
       setTotal(page.total);
       if (ends) setFinished(true);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(errorMessages(err)[0]);
-      if (keyboard) setRefocusButton(true);
     } finally {
       busy.current = false;
-      setLoading(false);
+      if (inflight.current?.controller === controller) inflight.current = undefined;
+      if (mounted.current) setLoading(false);
     }
   }
 
-  const more = !finished && tiles.length < total;
   const latest = useRef(loadMore);
   latest.current = loadMore;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      inflight.current?.controller.abort();
+    };
+  }, []);
+  useEffect(() => {
+    if (!hide && inflight.current?.chain) inflight.current.controller.abort();
+  }, [hide]);
+  useEffect(() => {
+    inflight.current?.controller.abort();
+  }, [signature]);
+  // The chain: one request at a time, the next only when the one before has been taken in.
+  useEffect(() => {
+    if (wants && !loading) void latest.current(false, true);
+  }, [wants, loading, tiles.length]);
   // Watched again after every page: an observer reports only a change, so one that already sees the
   // end in view would never ask for the next page.
   useEffect(() => {
@@ -165,6 +204,18 @@ export function ThumbStrip({
     observer.observe(node);
     return () => observer.disconnect();
   }, [more, error, tiles.length]);
+  // Once a keyboard "Load more" and the looking it started are done: the first tile it added that shows takes the
+  // focus; with none, the button again while pages remain, else the last tile held that shows, else the note.
+  useEffect(() => {
+    if (focusFrom === undefined || loading || wants) return;
+    setFocusFrom(undefined);
+    const added = shownFiles(tiles.slice(focusFrom), hide, isSkipped).at(0);
+    const kept = shownFiles(tiles.slice(0, focusFrom), hide, isSkipped).at(-1);
+    if (error === undefined && added !== undefined) setFocusRowid(added.rowid);
+    else if (error !== undefined || more) setRefocusButton(true);
+    else if (kept === undefined) setFocusNote(true);
+    else setFocusRowid(kept.rowid); // the button goes with the end of the strip
+  }, [focusFrom, loading, wants, tiles, error, more, hide]);
   useEffect(() => {
     if (refocusButton && !loading) {
       button.current?.focus();
@@ -183,10 +234,11 @@ export function ThumbStrip({
       setFocusRowid(undefined);
     }
   }, [focusRowid]);
+  useReportGrid({ hidden: skippedHeld, more, ...(wants ? { looking: { looked: tiles.length, total } } : {}) });
 
   if (tiles.length === 0) return null;
   const listId = `job-${jobId}-thumbs`;
-  const shown = shownFiles(tiles, hide, (f) => f.skipped);
+  const left = total - tiles.length;
   return (
     <section aria-label="Thumbnails" className="mb-4">
       {shown.length > 0 && (
@@ -211,7 +263,7 @@ export function ThumbStrip({
       )}
       {more && (
         <Button ref={button} className="mt-1" aria-controls={shown.length > 0 ? listId : undefined} loading={loading} onClick={() => void loadMore(true)}>
-          {`Load more (${total - tiles.length} more)`}
+          {hide ? `Load more (${left} left to look through)` : `Load more (${left} more)`}
         </Button>
       )}
     </section>

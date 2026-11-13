@@ -473,43 +473,413 @@ describe('Hide skipped on the job page', () => {
       cy.focused().should('have.attr', 'type', 'checkbox');
     });
 
-    it('"Load more" by keyboard, when every tile it adds is hidden and the strip ends, keeps the focus on the last tile that shows', () => {
-      // 70 files: 3 imported, the rest skipped; the first page holds 60 tiles, the next 10 are all hidden, then the end.
-      const files = filesOf(70, 3);
+    it('"Load more" by keyboard focuses the first added tile that shows, not a hidden one', () => {
+      // 60 imported tiles fill the first page, so nothing is looked for by itself; the next 10 hold two imported ones.
+      const files = filesOf(70, 60).map((f) => (f.id === 63 || f.id === 65 ? { ...f, status: 'imported', reason: null } : f));
       serve(files);
       silenceObserver();
       cy.mount(<JobView files={files} />);
-      cy.get(TILES).should('have.length', 3);
-      cy.contains('button', 'Load more (10 more)').focus();
+      cy.get(TILES).should('have.length', 60);
+      cy.contains('button', 'Load more (10 left to look through)').focus();
+      cy.pressKey('Enter');
+      cy.get(TILES).should('have.length', 62);
+      cy.focused().should('have.attr', 'href', '#file-63');
+    });
+
+    it('"Load more" by keyboard, when every tile it adds is hidden and the strip ends, keeps the focus on the last tile that shows', () => {
+      const files = filesOf(70, 60); // the last 10 are skipped
+      serve(files);
+      silenceObserver();
+      cy.mount(<JobView files={files} />);
+      cy.get(TILES).should('have.length', 60);
+      cy.contains('button', 'Load more (10 left to look through)').focus();
       cy.pressKey('Enter');
       cy.contains('button', 'Load more').should('not.exist');
-      cy.get(TILES).should('have.length', 3);
-      cy.focused().should('have.attr', 'href', '#file-3');
+      cy.get(TILES).should('have.length', 60);
+      cy.focused().should('have.attr', 'href', '#file-60');
     });
 
     it('"Load more" by keyboard, when no tile shows at all and the strip ends, hands the focus to the note that says so', () => {
+      // Every file is skipped. The page it looks through by itself fails once, so the button is there to press.
       const files = filesOf(70, 0);
       serve(files);
+      let failed = false;
+      cy.intercept(STRIP, (req) => {
+        if (!failed) {
+          failed = true;
+          req.reply({ statusCode: 502, body: { error: 'Import service restarting' } });
+          return;
+        }
+        req.reply({ items: stripOf(files).slice(60), total: 70 });
+      });
       silenceObserver();
       cy.mount(<JobView files={files} />);
-      cy.contains('button', 'Load more (10 more)').focus();
+      cy.get('[role=alert]').should('contain.text', 'Import service restarting');
       cy.contains('No thumbnails to show').should('not.exist'); // more is coming: not yet "every file"
+      cy.contains('button', 'Load more (10 left to look through)').focus();
       cy.pressKey('Enter');
       cy.contains('No thumbnails to show: every file was skipped.').should('be.visible');
       cy.focused().should('have.attr', 'data-strip-note');
     });
+  });
 
-    it('"Load more" by keyboard focuses the first added tile that shows', () => {
-      // 70 files: tiles 1-3 imported, and 63 and 65 imported too (rowids 63, 65): the added page shows two tiles.
-      const files = filesOf(70, 3).map((f) => (f.id === 63 || f.id === 65 ? { ...f, status: 'imported', reason: null } : f));
-      serve(files);
-      silenceObserver();
-      cy.mount(<JobView files={files} />);
-      cy.get(TILES).should('have.length', 3);
-      cy.contains('button', 'Load more (10 more)').focus();
-      cy.pressKey('Enter');
-      cy.get(TILES).should('have.length', 5);
-      cy.focused().should('have.attr', 'href', '#file-63');
+  describe('keeping on looking, in the browser, for files that show', () => {
+    /** `count` files from rowid 1, all skipped but the ids in `shown`, which are imported. */
+    const except = (count: number, shown: number[]): JobFileItem[] =>
+      filesOf(count, 0).map((f) => (shown.includes(f.id) ? { ...f, status: 'imported', reason: null } : f));
+    const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+    /** `name` in the query of each of the requests `calls` holds, in the order sent. */
+    const asked = (calls: unknown, name: string): Array<string | null> =>
+      (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).searchParams.get(name));
+    /** The `after` of each strip request made so far, in the order sent. */
+    const afters = () =>
+      cy.get('@strip.all').then((calls) => asked(calls, 'after'));
+    /** The `page` of each files request made so far (null for the first, which sends none). */
+    const pagesAsked = () =>
+      cy.get('@files.all').then((calls) => asked(calls, 'page'));
+
+    /** Spies on `fetch`, which carries the signal the page aborts a request with, and on the console's errors. */
+    function watchFetch(): void {
+      cy.window().then((win) => {
+        cy.spy(win, 'fetch').as('fetch');
+        cy.spy(win.console, 'error').as('consoleError');
+      });
+    }
+    /** Whether the page aborted the request whose path holds `part`. */
+    function aborted(part: string): Cypress.Chainable<unknown> {
+      return cy.get('@fetch').should((spy) => {
+        const call = (spy as unknown as sinon.SinonSpy).getCalls().find((c) => String(c.args[0]).includes(part));
+        expect((call?.args[1] as RequestInit | undefined)?.signal?.aborted).to.equal(true);
+      });
+    }
+    /** The console's errors but the dev server's own noise: none. */
+    function consoleIsQuiet(): Cypress.Chainable<unknown> {
+      return cy.get('@consoleError').should((spy) => {
+        const lines = (spy as unknown as sinon.SinonSpy)
+          .getCalls()
+          .map((c) => String(c.args[0]))
+          .filter((l) => !l.startsWith('[webpack-dev-server]'));
+        expect(lines).to.deep.equal([]);
+      });
+    }
+
+    describe('the thumbnail strip (60 a page)', () => {
+      // 150 files, three pages: the first (the page's own) and the second are all skipped; the third holds four imported.
+      const files = except(150, range(127, 130));
+
+      /** A strip route that answers the first request only when `release` is called and the rest at once. */
+      function holdFirstStrip(release: { run?: () => void }): void {
+        let calls = 0;
+        cy.intercept(STRIP, (req) => {
+          calls += 1;
+          const after = Number(new URL(req.url).searchParams.get('after'));
+          const answer = (): void => req.reply({ items: stripOf(files).slice(after, after + 60), total: 150 });
+          if (calls > 1) {
+            answer();
+            return;
+          }
+          return new Promise<void>((resolve) => {
+            release.run = () => {
+              answer();
+              resolve();
+            };
+          });
+        }).as('strip');
+      }
+
+      it('asks for the next pages itself until files show, no click: the four appear after exactly two requests, in order', () => {
+        serve(files);
+        silenceObserver();
+        cy.mount(<JobView files={files} />);
+        cy.get(TILES).should('have.length', 4);
+        afters().should('deep.equal', ['60', '120']);
+        cy.get('[data-strip-end]').should('not.exist');
+        cy.contains('146 skipped files hidden').should('be.visible');
+      });
+
+      it('says how far it has looked while it does, and the count line takes over when it is done', () => {
+        const hold: { run?: () => void } = {};
+        serve(files);
+        holdFirstStrip(hold);
+        silenceObserver();
+        cy.mount(<JobView files={files} />);
+        cy.contains('Looking through 60 of 150 files…').should('be.visible');
+        cy.contains('skipped files hidden').should('not.exist');
+        cy.then(() => hold.run?.());
+        cy.contains('146 skipped files hidden').should('be.visible');
+        cy.contains('Looking through').should('not.exist');
+      });
+
+      it('stops when the box is unchecked mid-way: the request in flight is aborted and no other is sent', () => {
+        const hold: { run?: () => void } = {};
+        serve(files);
+        holdFirstStrip(hold);
+        watchFetch();
+        silenceObserver();
+        cy.mount(<JobView files={files} />);
+        cy.contains('Looking through 60 of 150 files…').should('be.visible');
+        cy.get(BOX).uncheck();
+        aborted('/strip');
+        cy.get(TILES).should('have.length', 60);
+        cy.then(() => hold.run?.());
+        cy.get(TILES).should('have.length', 60);
+        afters().should('deep.equal', ['60']);
+        cy.contains('Looking through').should('not.exist');
+      });
+
+      it('stops when the page is left: the request is aborted, nothing is set after it, the console stays quiet', () => {
+        const hold: { run?: () => void } = {};
+        function Leavable(): ReactElement {
+          const [gone, setGone] = useState(false);
+          return (
+            <>
+              <button onClick={() => setGone(true)}>Leave the page</button>
+              {!gone && <JobView files={files} />}
+            </>
+          );
+        }
+        serve(files);
+        holdFirstStrip(hold);
+        watchFetch();
+        silenceObserver();
+        cy.mount(<Leavable />);
+        cy.contains('Looking through 60 of 150 files…').should('be.visible');
+        cy.contains('button', 'Leave the page').click();
+        aborted('/strip');
+        cy.then(() => hold.run?.());
+        cy.get('section[aria-label="Thumbnails"]').should('not.exist');
+        consoleIsQuiet();
+        afters().should('deep.equal', ['60']);
+      });
+
+      it('stops on a failed page and shows the strip\'s own "Could not load more", with "Load more" to try again, which goes on looking', () => {
+        serve(files);
+        let failed = false;
+        cy.intercept(STRIP, (req) => {
+          if (!failed) {
+            failed = true;
+            req.reply({ statusCode: 502, body: { error: 'Import service restarting' } });
+            return;
+          }
+          const after = Number(new URL(req.url).searchParams.get('after'));
+          req.reply({ items: stripOf(files).slice(after, after + 60), total: 150 });
+        }).as('strip');
+        silenceObserver();
+        cy.mount(<JobView files={files} />);
+        cy.get('[role=alert]').should('contain.text', 'Could not load more: Import service restarting');
+        afters().should('deep.equal', ['60']);
+        cy.get(TILES).should('not.exist');
+        cy.contains('Looking through').should('not.exist');
+        cy.contains('button', 'Load more (90 left to look through)').click();
+        cy.get(TILES).should('have.length', 4);
+        cy.get('[role=alert]').should('not.exist');
+        afters().should('deep.equal', ['60', '60', '120']);
+      });
+
+      it('"Load more" afterwards looks on for the next screenful: three pages, until 60 more files show', () => {
+        // 60 imported fill the first page (nothing is looked for by itself); then 120 skipped, 60 imported, 60 skipped.
+        const many = except(300, [...range(1, 60), ...range(181, 240)]);
+        serve(many);
+        silenceObserver();
+        cy.mount(<JobView files={many} />);
+        cy.get(TILES).should('have.length', 60);
+        cy.contains('button', 'Load more (240 left to look through)').click();
+        cy.get(TILES).should('have.length', 120);
+        afters().should('deep.equal', ['60', '120', '180']);
+        cy.contains('button', 'Load more (60 left to look through)').should('be.visible');
+      });
+
+      it('makes the requests it always made when no file is skipped: none by itself, one per "Load more"', () => {
+        const none = except(120, range(1, 120));
+        serve(none);
+        silenceObserver();
+        cy.mount(<JobView files={none} />);
+        cy.get(TILES).should('have.length', 60);
+        cy.get('@strip.all').should('have.length', 0);
+        cy.contains('button', 'Load more (60 left to look through)').click();
+        cy.get(TILES).should('have.length', 120);
+        afters().should('deep.equal', ['60']);
+      });
+
+      it('does not look by itself while the box is off, however many of what it holds are skipped', () => {
+        cy.window().then((win) => win.localStorage.setItem(HIDE_SKIPPED_KEY, '0'));
+        serve(files);
+        silenceObserver();
+        cy.mount(<JobView files={files} />);
+        cy.get(TILES).should('have.length', 60);
+        cy.get('@strip.all').should('have.length', 0);
+        cy.contains('Looking through').should('not.exist');
+      });
+    });
+
+    describe('the Files list (its own page size)', () => {
+      const PER_PAGE = 5;
+      /** Counts for a list of `total` rows. */
+      const counts = (total: number) => ({ ...COUNTS, all: total });
+
+      /** The list's pages of `rows`, `PER_PAGE` to a page, answered by the `page` asked for; the second request waits for `hold.run`. */
+      function serveList(rows: JobFileItem[], hold?: { run?: () => void }): void {
+        let calls = 0;
+        cy.intercept(FILES, (req) => {
+          calls += 1;
+          const n = Number(req.query.page ?? 1);
+          const answer = (): void =>
+            req.reply({ items: rows.slice((n - 1) * PER_PAGE, n * PER_PAGE), total: rows.length, counts: counts(rows.length), page: n, per_page: PER_PAGE });
+          if (hold === undefined || calls !== 2) {
+            answer();
+            return;
+          }
+          return new Promise<void>((resolve) => {
+            hold.run = () => {
+              answer();
+              resolve();
+            };
+          });
+        }).as('files');
+      }
+
+      function ListOnly({ rows }: Readonly<{ rows: JobFileItem[] }>): ReactElement {
+        return (
+          <HideSkippedProvider>
+            <HideSkippedHeader skipped={rows.filter((f) => f.status === 'skipped').length}>
+              <h1>Job #1</h1>
+            </HideSkippedHeader>
+            <FilesTab jobId={1} counts={counts(rows.length)} exporters={[]} />
+          </HideSkippedProvider>
+        );
+      }
+
+      // 15 rows, three pages of five: pages one and two are all skipped, page three holds four imported and one skipped.
+      const rows15 = except(15, range(11, 14));
+
+      it('asks for the next pages itself until rows show: the four appear after exactly three requests, in order, no click', () => {
+        serveList(rows15);
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.get(ROWS).should('have.length', 4);
+        pagesAsked().should('deep.equal', [null, '2', '3']);
+        cy.contains('Showing 1–15 of 15, 11 skipped hidden').should('be.visible');
+        cy.contains('button', 'Next').should('be.disabled');
+        cy.contains('11 skipped files hidden').should('be.visible');
+      });
+
+      it('says how far it has looked while it does', () => {
+        const hold: { run?: () => void } = {};
+        serveList(rows15, hold);
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.contains('Looking through 5 of 15 files…').should('be.visible');
+        cy.get(ROWS).should('not.exist');
+        cy.then(() => hold.run?.());
+        cy.contains('Looking through').should('not.exist');
+        cy.get(ROWS).should('have.length', 4);
+      });
+
+      it('stops at a screenful: a full page of rows that show leaves the rest to "Next", which goes on from the last page looked at', () => {
+        // Four pages: skipped, skipped, five imported (a screenful), skipped.
+        const rows20 = except(20, range(11, 15));
+        serveList(rows20);
+        cy.mount(<ListOnly rows={rows20} />);
+        cy.get(ROWS).should('have.length', 5);
+        pagesAsked().should('deep.equal', [null, '2', '3']);
+        cy.contains('Showing 1–15 of 20, 10 skipped hidden').should('be.visible');
+        cy.contains('button', 'Next').click();
+        cy.contains('No files to show: every file listed here was skipped.').should('be.visible');
+        pagesAsked().should('deep.equal', [null, '2', '3', '4']);
+        cy.contains('Showing 16–20 of 20, 5 skipped hidden').should('be.visible');
+      });
+
+      it('stops when the box is unchecked mid-way: the request in flight is aborted and the rows loaded stay', () => {
+        const hold: { run?: () => void } = {};
+        serveList(rows15, hold);
+        watchFetch();
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.contains('Looking through 5 of 15 files…').should('be.visible');
+        cy.get(BOX).uncheck();
+        aborted('page=2');
+        cy.get(ROWS).should('have.length', 5);
+        cy.then(() => hold.run?.());
+        cy.get(ROWS).should('have.length', 5);
+        pagesAsked().should('deep.equal', [null, '2']);
+      });
+
+      it('stops when the page is left: the request is aborted and the console stays quiet', () => {
+        const hold: { run?: () => void } = {};
+        function Leavable(): ReactElement {
+          const [gone, setGone] = useState(false);
+          return (
+            <>
+              <button onClick={() => setGone(true)}>Leave the page</button>
+              {!gone && <ListOnly rows={rows15} />}
+            </>
+          );
+        }
+        serveList(rows15, hold);
+        watchFetch();
+        cy.mount(<Leavable />);
+        cy.contains('Looking through 5 of 15 files…').should('be.visible');
+        cy.contains('button', 'Leave the page').click();
+        aborted('page=2');
+        cy.then(() => hold.run?.());
+        cy.get('h2').should('not.exist');
+        consoleIsQuiet();
+      });
+
+      it('stops on a failed page, says so with "Try again", and goes on looking from there', () => {
+        let failed = false;
+        cy.intercept(FILES, (req) => {
+          const n = Number(req.query.page ?? 1);
+          if (n === 2 && !failed) {
+            failed = true;
+            req.reply({ statusCode: 502, body: { error: 'Import service restarting' } });
+            return;
+          }
+          req.reply({ items: rows15.slice((n - 1) * PER_PAGE, n * PER_PAGE), total: 15, counts: counts(15), page: n, per_page: PER_PAGE });
+        }).as('files');
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.get('[role=alert]').should('contain.text', 'Could not load more files: Import service restarting');
+        pagesAsked().should('deep.equal', [null, '2']);
+        cy.contains('Looking through').should('not.exist');
+        cy.contains('button', 'Try again').click();
+        cy.get(ROWS).should('have.length', 4);
+        cy.get('[role=alert]').should('not.exist');
+        pagesAsked().should('deep.equal', [null, '2', '2', '3']);
+      });
+
+      it('makes the one request it always made when no file is skipped', () => {
+        const shown = except(3, [1, 2, 3]);
+        serveList(shown);
+        cy.mount(<ListOnly rows={shown} />);
+        cy.get(ROWS).should('have.length', 3);
+        cy.get('@files.all').should('have.length', 1);
+      });
+
+      it('does not look on while the box is off', () => {
+        cy.window().then((win) => win.localStorage.setItem(HIDE_SKIPPED_KEY, '0'));
+        serveList(rows15);
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.get(ROWS).should('have.length', 5);
+        cy.get('@files.all').should('have.length', 1);
+        cy.contains('Showing 1–5 of 15').should('be.visible');
+      });
+
+      it('says, while the tree is showing, that the box applies to the thumbnails and the list, not the tree', () => {
+        cy.intercept(FILES, (req) => {
+          if (req.query.view === 'tree') {
+            req.reply({ tree: { name: '/', count: 15, children: [{ name: 'DCIM', count: 15 }] } });
+            return;
+          }
+          req.reply({ items: rows15.slice(0, 5), total: 15, counts: counts(15), page: 1, per_page: PER_PAGE });
+        });
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.contains('button', /^Tree$/).click();
+        cy.contains('li', 'DCIM').should('be.visible');
+        cy.contains('Hide skipped applies to the thumbnails and the file list, not the tree.')
+          .should('be.visible')
+          .should('have.attr', 'id')
+          .then((id) => cy.get(BOX).invoke('attr', 'aria-describedby').should('contain', id));
+        cy.contains('button', /^List$/).click();
+        cy.contains('not the tree').should('not.exist');
+      });
     });
   });
 

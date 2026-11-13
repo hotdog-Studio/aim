@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { hiddenCountLine, hidesSkipped, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
+import { hiddenCountLine, hidesSkipped, lookingLine, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
 import { MUTED } from '../ui/text.ts';
 
 /**
@@ -15,19 +15,54 @@ const storage = {
   removeItem: (key: string) => window.localStorage.removeItem(key),
 };
 
-interface HideSkippedState {
+/** How far a part has looked through the job's files for ones that show (its pages loaded so far, of all). */
+export interface Looking {
+  looked: number;
+  total: number;
+}
+
+/** What the thumbnail grid tells the box: the skipped tiles it holds, whether pages remain, and whether it is still looking. */
+export interface GridReport {
+  hidden: number;
+  more: boolean;
+  looking?: Looking;
+}
+
+/** What the Files tab tells the box: Skipped is its selected state, its tree is showing, and whether it is still looking. */
+export interface FilesReport {
+  skippedSelected: boolean;
+  tree: boolean;
+  looking?: Looking;
+}
+
+interface Choice {
   /** The remembered choice of "Hide skipped". */
   stored: boolean;
   /** Skipped is the state selected in the Files list: that selection counts as the box off while it lasts. */
   skippedSelected: boolean;
   choose: (hide: boolean) => void;
-  setSkippedSelected: (selected: boolean) => void;
+  /** The remembered choice has been read: before that (the server's render, the first client render) `stored` is only the default. */
+  known: boolean;
+}
+
+interface Progress {
+  grid?: GridReport;
+  files?: FilesReport;
 }
 
 /** Outside a provider (a part mounted alone) nothing is hidden and nothing is stored. */
-const OUTSIDE: HideSkippedState = { stored: false, skippedSelected: false, choose: () => undefined, setSkippedSelected: () => undefined };
+const OUTSIDE_CHOICE: Choice = { stored: false, skippedSelected: false, choose: () => undefined, known: true };
+const NO_REPORTS: { setGrid: (report: GridReport | undefined) => void; setFiles: (report: FilesReport | undefined) => void } = {
+  setGrid: () => undefined,
+  setFiles: () => undefined,
+};
 
-const HideSkippedContext = createContext<HideSkippedState>(OUTSIDE);
+/** The choice: read by the box and by what it governs, which re-render when it changes. */
+const ChoiceContext = createContext<Choice>(OUTSIDE_CHOICE);
+/** The parts' reports to the box: setters only, never changing, so a part that reports does not re-render on another's report. */
+const ReportContext = createContext(NO_REPORTS);
+/** The reports themselves: read by the box alone. */
+const ProgressContext = createContext<Progress>({});
 
 /**
  * The job page's one "Hide skipped" choice, shared by the heading's box, the thumbnail grid and the Files list. The
@@ -36,46 +71,102 @@ const HideSkippedContext = createContext<HideSkippedState>(OUTSIDE);
  */
 export function HideSkippedProvider({ children }: Readonly<{ children: ReactNode }>): ReactElement {
   const [stored, setStored] = useState(true);
-  const [skippedSelected, setSkippedSelected] = useState(false);
+  const [known, setKnown] = useState(false);
+  const [grid, setGrid] = useState<GridReport>();
+  const [files, setFiles] = useState<FilesReport>();
   useLayoutEffect(() => {
     setStored(readHideSkipped(storage));
+    setKnown(true);
   }, []);
   const choose = useCallback((hide: boolean): void => {
     storeHideSkipped(storage, hide);
     setStored(hide);
   }, []);
-  const value = useMemo(() => ({ stored, skippedSelected, choose, setSkippedSelected }), [stored, skippedSelected, choose]);
-  return <HideSkippedContext value={value}>{children}</HideSkippedContext>;
+  const skippedSelected = files?.skippedSelected ?? false;
+  const choice = useMemo(() => ({ stored, skippedSelected, choose, known }), [stored, skippedSelected, choose, known]);
+  const reports = useMemo(() => ({ setGrid, setFiles }), []);
+  const progress = useMemo(() => ({ grid, files }), [grid, files]);
+  return (
+    <ChoiceContext value={choice}>
+      <ReportContext value={reports}>
+        <ProgressContext value={progress}>{children}</ProgressContext>
+      </ReportContext>
+    </ChoiceContext>
+  );
 }
 
 /** Whether skipped files are hidden now: the stored choice, unless Skipped is selected in the Files list. */
 export function useHidesSkipped(): boolean {
-  const { stored, skippedSelected } = useContext(HideSkippedContext);
+  const { stored, skippedSelected } = useContext(ChoiceContext);
   return hidesSkipped(stored, skippedSelected);
 }
 
-/** The Files list tells the page whether Skipped is among its selected states. */
-export function useSkippedSelected(selected: boolean): void {
-  const { setSkippedSelected } = useContext(HideSkippedContext);
+/**
+ * Whether skipped files are hidden AND the choice is the person's own, not yet the default: what asks the server for
+ * anything waits for this, so a stored off never sends a request for files it will show anyway.
+ */
+export function useLooksOn(): boolean {
+  const { stored, skippedSelected, known } = useContext(ChoiceContext);
+  return known && hidesSkipped(stored, skippedSelected);
+}
+
+/** The grid tells the box what it holds and how far it has looked; `undefined` when it holds nothing to tell. */
+export function useReportGrid(report: GridReport | undefined): void {
+  const { setGrid } = useContext(ReportContext);
+  const [hidden, more, looked, total] = [report?.hidden, report?.more, report?.looking?.looked, report?.looking?.total];
   useEffect(() => {
-    setSkippedSelected(selected);
-    return () => setSkippedSelected(false);
-  }, [selected, setSkippedSelected]);
+    if (hidden === undefined || more === undefined) return;
+    setGrid({ hidden, more, ...(looked !== undefined && total !== undefined ? { looking: { looked, total } } : {}) });
+  }, [hidden, more, looked, total, setGrid]);
+  useEffect(() => () => setGrid(undefined), [setGrid]);
+}
+
+/** The Files tab tells the box its selected state, its view and how far it has looked. */
+export function useReportFiles(report: FilesReport): void {
+  const { setFiles } = useContext(ReportContext);
+  const { skippedSelected, tree } = report;
+  const [looked, total] = [report.looking?.looked, report.looking?.total];
+  useEffect(() => {
+    setFiles({ skippedSelected, tree, ...(looked !== undefined && total !== undefined ? { looking: { looked, total } } : {}) });
+  }, [skippedSelected, tree, looked, total, setFiles]);
+  useEffect(() => () => setFiles(undefined), [setFiles]);
+}
+
+const REASON = 'Skipped files show while Skipped is selected in Files.';
+const TREE = 'Hide skipped applies to the thumbnails and the file list, not the tree.';
+
+/**
+ * The lines under the box, none when there is nothing to tell. While the page is still looking through files for
+ * ones that show: how far it has looked. Otherwise how many skipped files the grid has left out ("so far" while pages
+ * remain to be loaded; the page's own count of them before the grid has said). While the tree is showing, that the box
+ * does not apply to it.
+ */
+function notesOf(hiding: boolean, skippedSelected: boolean, skipped: number, { grid, files }: Progress): string[] {
+  if (skippedSelected) return [REASON];
+  if (!hiding) return [];
+  const notes: string[] = [];
+  const looking = grid?.looking ?? files?.looking;
+  if (looking !== undefined) notes.push(lookingLine(looking.looked, looking.total));
+  else if (grid === undefined && skipped > 0) notes.push(hiddenCountLine(skipped));
+  else if (grid !== undefined && grid.hidden > 0) notes.push(hiddenCountLine(grid.hidden, grid.more));
+  if (files?.tree) notes.push(TREE);
+  return notes;
 }
 
 /**
- * The checkbox, and under it the one line that tells nobody's files are missing: "154 skipped files hidden". While
- * Skipped is selected in the Files list the box reads off and disabled, with the reason in that line's place; the
- * remembered choice is not changed. The line describes the box (`aria-describedby`) and is not a live region: it
- * changes only when the person does something, and a screen reader says it when the box takes the focus.
+ * The checkbox, and under it the lines that tell nobody's files are missing: "154 skipped files hidden", or how far
+ * the page has looked while it still is. While Skipped is selected in the Files list the box reads off and disabled,
+ * with the reason in their place; the remembered choice is not changed. The lines describe the box
+ * (`aria-describedby`) and are not a live region: they change as the person acts or pages load, and a screen reader
+ * says them when the box takes the focus.
  */
 export function HideSkippedToggle({ skipped }: Readonly<{ skipped: number }>): ReactElement {
-  const { stored, skippedSelected, choose } = useContext(HideSkippedContext);
-  const noteId = useId();
+  const { stored, skippedSelected, choose } = useContext(ChoiceContext);
+  const progress = useContext(ProgressContext);
+  const id = useId();
   const hiding = hidesSkipped(stored, skippedSelected);
-  let note: string | undefined;
-  if (skippedSelected) note = 'Skipped files show while Skipped is selected in Files.';
-  else if (hiding && skipped > 0) note = hiddenCountLine(skipped);
+  const notes = notesOf(hiding, skippedSelected, skipped, progress);
+  const ids = notes.map((_, i) => `${id}-${i}`);
   return (
     <div>
       <label className={`flex items-center gap-1.5 ${skippedSelected ? MUTED : 'cursor-pointer'}`}>
@@ -83,16 +174,16 @@ export function HideSkippedToggle({ skipped }: Readonly<{ skipped: number }>): R
           type="checkbox"
           checked={hiding}
           disabled={skippedSelected}
-          aria-describedby={note === undefined ? undefined : noteId}
+          aria-describedby={ids.length === 0 ? undefined : ids.join(' ')}
           onChange={(e) => choose(e.target.checked)}
         />
         <span>Hide skipped</span>
       </label>
-      {note !== undefined && (
-        <p id={noteId} className={`text-xs ${MUTED}`}>
+      {notes.map((note, i) => (
+        <p key={ids[i]} id={ids[i]} className={`text-xs ${MUTED}`}>
           {note}
         </p>
-      )}
+      ))}
     </div>
   );
 }

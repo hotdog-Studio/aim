@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { HIDE_SKIPPED_KEY, hiddenCountLine, hidesSkipped, readHideSkipped, shownFiles, storeHideSkipped } from './hide-skipped.ts';
+import { HIDE_SKIPPED_KEY, hiddenCountLine, hidesSkipped, lookingLine, needsMore, readHideSkipped, shownFiles, storeHideSkipped } from './hide-skipped.ts';
 
 /** A localStorage over a Map, and the Map to look into. */
 function memoryStorage(entries: Record<string, string> = {}) {
@@ -104,5 +104,49 @@ describe('hiddenCountLine', () => {
     expect(hiddenCountLine(1)).toBe('1 skipped file hidden');
     expect(hiddenCountLine(2)).toBe('2 skipped files hidden');
     expect(hiddenCountLine(154)).toBe('154 skipped files hidden');
+  });
+
+  it('adds "so far" while more files are still to be looked through', () => {
+    expect(hiddenCountLine(1, true)).toBe('1 skipped file hidden so far');
+    expect(hiddenCountLine(40, true)).toBe('40 skipped files hidden so far');
+    expect(hiddenCountLine(40, false)).toBe('40 skipped files hidden');
+  });
+});
+
+describe('lookingLine', () => {
+  it('says how many of the files it has looked through', () => {
+    expect(lookingLine(600, 10_004)).toBe('Looking through 600 of 10004 files…');
+    expect(lookingLine(60, 150)).toBe('Looking through 60 of 150 files…');
+  });
+});
+
+describe('needsMore: do I ask for another page', () => {
+  const base = { hiding: true, more: true, visible: 4, wanted: 60 };
+
+  it('does while skipped files are hidden, pages remain and fewer files show than one page holds', () => {
+    expect(needsMore(base)).toBe(true);
+    expect(needsMore({ ...base, visible: 59 })).toBe(true);
+    expect(needsMore({ ...base, visible: 0 })).toBe(true);
+  });
+
+  it('does not once a full page shows, nor when more than the page wanted shows', () => {
+    expect(needsMore({ ...base, visible: 60 })).toBe(false);
+    expect(needsMore({ ...base, visible: 61 })).toBe(false);
+  });
+
+  it('does not at the last page, whatever shows', () => {
+    expect(needsMore({ ...base, more: false })).toBe(false);
+    expect(needsMore({ ...base, more: false, visible: 0 })).toBe(false);
+  });
+
+  it('does not while skipped files are shown: nothing is looked for', () => {
+    expect(needsMore({ ...base, hiding: false })).toBe(false);
+    expect(needsMore({ ...base, hiding: false, visible: 0 })).toBe(false);
+  });
+
+  it('follows a raised target: after "Load more" the next screenful is a page more than what shows', () => {
+    expect(needsMore({ ...base, visible: 60, wanted: 120 })).toBe(true);
+    expect(needsMore({ ...base, visible: 119, wanted: 120 })).toBe(true);
+    expect(needsMore({ ...base, visible: 120, wanted: 120 })).toBe(false);
   });
 });
