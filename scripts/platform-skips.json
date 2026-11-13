@@ -45,20 +45,10 @@
       "titleNote": false,
       "reason": "A runtime ctx.skip(): the account may not create the link (a file symlink needs Developer Mode or administrator rights on Windows). The junction cases next to it, which need no privilege, run on both machines; fsdirs links through a junction and skips only on a volume that cannot hold one, so it counts no case here."
     },
-    "fs-probe": {
-      "skippedOn": "windows",
-      "titleNote": false,
-      "reason": "The case needs a case-sensitive destination, which is probed, not read from the platform: skipped on default NTFS (and macOS). The case-insensitive outcome is asserted by the case above it."
-    },
     "root": {
       "skippedOn": "neither",
       "titleNote": false,
       "reason": "The locked half of read-only.test.ts cannot prove anything as root, which writes to a read-only tree; the Linux lane runs as the node user, so neither machine skips it. On Windows the lock is the files' read-only attribute and, where the temp folder keeps access lists, an inherited deny of write, append, delete-child and delete for the account on the card's root, which stops a write, a new file or folder, a rename and a delete."
-    },
-    "lane-platform-half": {
-      "skippedOn": "windows",
-      "titleNote": false,
-      "reason": "The Windows half of a real-tool lane guard (win32 or the tool is missing): Tasks 197 and 198 own these guards and the tool half; they are listed so the platform half cannot grow unnoticed."
     },
     "fixture-gap": {
       "skippedOn": "neither",
@@ -107,24 +97,6 @@
       "title": "takes the folder name from the root, whatever characters it has (POSIX only: a Windows folder cannot be named with : or ?)",
       "group": "posix-fs",
       "cases": 1
-    },
-    {
-      "file": "apps/worker/src/exporters/ascmhl.test.ts",
-      "title": "the reference ascmhl tool",
-      "group": "lane-platform-half",
-      "cases": 12
-    },
-    {
-      "file": "apps/worker/src/exporters/folder.test.ts",
-      "title": "never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57) (needs a case-sensitive destination, so it is skipped on default NTFS; the case-insensitive outcome is the case above)",
-      "group": "fs-probe",
-      "cases": 1
-    },
-    {
-      "file": "apps/worker/src/exporters/folder.test.ts",
-      "title": "verified by the reference ascmhl tool",
-      "group": "lane-platform-half",
-      "cases": 5
     },
     {
       "file": "apps/worker/src/exporters/restic.lane.test.ts",

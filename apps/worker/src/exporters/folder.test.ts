@@ -855,9 +855,12 @@ describe('export', () => {
         expect(existsSync(dated('DSC04512.XMP')) && (await text(dated('DSC04512.XMP'))) === '<camera/>').toBe(caseSensitive);
       });
 
-      // The card's `.XMP` and a `.xmp` that was at the destination before the import and holds the very same bytes: on a case-sensitive destination they are two
-      // files, and the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file (D57).
-      it.skipIf(!caseSensitive)('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57) (needs a case-sensitive destination, so it is skipped on default NTFS; the case-insensitive outcome is the case above)', async () => {
+      // The card's `.XMP` and a `.xmp` that was at the destination before the import and holds the very same bytes. The outcome depends on what the destination
+      // is, which is probed (`caseSensitive`), not read from the platform, and the case runs on both kinds (Task 198: it used to skip on default NTFS):
+      // - case-sensitive: two files; the transform's `.xmp` is not the card sidecar this import wrote, so it never replaces the older file (D57);
+      // - case-insensitive: one file, whose bytes are the card's own but which this import did not write, so the card's sidecar is not listed as placed (its name
+      //   is taken) and the transform's is refused. The older file is left as it is either way.
+      it('never replaces a file of another case that was at the destination before the import, even one with the card sidecar’s bytes (Owner D57), whatever the destination makes of the two names', async () => {
         const { result, logs, leftovers } = await exportCardAndTransformSidecar({
           collision: 'suffix',
           older: false,
@@ -871,9 +874,16 @@ describe('export', () => {
         // The older file is untouched and the transform's sidecar is refused (the name is taken)...
         expect(await text(dated('DSC04512.xmp'))).toBe('<camera/>');
         expect(logs.filter((l) => l.startsWith('warn') && l.includes('made by a transform not copied'))).toHaveLength(1);
-        // ...and the card's own file is at its own name with its own bytes, so it is listed: nothing overwrote it.
+        // ...and the card's own file is at its own name with its own bytes (the same file on a case-insensitive destination).
         expect(await text(dated('DSC04512.XMP'))).toBe('<camera/>');
-        expect(result?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.XMP']);
+        if (caseSensitive) {
+          // Listed: nothing overwrote it, it is the file this import placed.
+          expect(result?.sidecars).toEqual(['DCIM/100MSDCF/DSC04512.XMP']);
+        } else {
+          // Not listed: the name was already taken by a file this import did not place, and its own warning says so.
+          expect(result?.sidecars ?? []).toEqual([]);
+          expect(logs.filter((l) => l.startsWith('warn') && l.includes('DSC04512.XMP is already there; not overwritten'))).toHaveLength(1);
+        }
         expect(leftovers).toEqual([]);
       });
 
