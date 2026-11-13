@@ -244,11 +244,17 @@ export class HealthMonitor {
     try {
       const enabled = this.deps.settings().exporters.filter((e) => e.enabled);
       const ofType = (type: string): ExporterInstance[] => enabled.filter((e) => e.type === type);
+      // The tools report is file-system lookups only, so it is taken at once and is in `view()` as soon as it is ready, not after an
+      // Immich test that may take 15 s; the state frame still goes out once, when the check ends.
+      const tools = this.checkTools().then((report) => {
+        this.last = { ...this.last, tools: report };
+        return report;
+      });
       const [immich, roots] = await Promise.all([
         Promise.all(ofType(IMMICH).map(async (e) => [e.id, await this.checkImmich(e)] as const)),
         Promise.all(ofType(FOLDER).map(async (e) => [e.id, await this.checkRoot(e)] as const)),
       ]);
-      this.last = { immich: byId(immich), roots: byId(roots), tools: await this.checkTools() };
+      this.last = { immich: byId(immich), roots: byId(roots), tools: await tools };
       this.forgetAlerts();
     } catch {
       // Unreadable settings keep the last result.

@@ -139,7 +139,7 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
     RESTIC_REPOSITORY: repositoryArg(config.repository),
     RESTIC_PASSWORD: config.password,
     RESTIC_CACHE_DIR: path.join(configDirOf(env, platform), 'restic-cache'),
-    ...(config.repository.startsWith('rclone:') ? { RCLONE_CONFIG: rcloneConfigPath(env, platform) } : {}),
+    ...(usesRclone(config) ? { RCLONE_CONFIG: rcloneConfigPath(env, platform) } : {}),
     ...(config.rest_user ? { RESTIC_REST_USERNAME: config.rest_user } : {}),
     ...(config.rest_password ? { RESTIC_REST_PASSWORD: config.rest_password } : {}),
   };
@@ -159,6 +159,11 @@ export function quoteForRestic(file: string): string | undefined {
   if (double && file.includes("'")) return undefined;
   const mark = double ? "'" : '"';
   return `${mark}${file}${mark}`;
+}
+
+/** Whether restic starts rclone for this repository: an `rclone:` one. Also the tools report's test of whether a restic instance needs rclone. */
+export function usesRclone(config: { repository?: unknown }): boolean {
+  return typeof config.repository === 'string' && config.repository.startsWith('rclone:');
 }
 
 /**
@@ -182,7 +187,7 @@ export function rcloneProgramOption(file: string): string | undefined {
  * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell (design 5.4).
  */
 async function rcloneOptions(config: ResticConfig): Promise<string[]> {
-  if (!config.repository.startsWith('rclone:')) return [];
+  if (!usesRclone(config)) return [];
   const found = await resolveTool('rclone');
   if (found === undefined) return [];
   if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');

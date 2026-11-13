@@ -98,7 +98,16 @@ describe('<StatusStrip>', () => {
 
     it('counts the tools an enabled feature needs and cannot find, and links to the Tools section', () => {
       mountWith([tool('ffmpeg', true), tool('ffprobe', true), tool('dnglab', false), tool('cpfind', true, true)]);
-      cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings#tools');
+      cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Tools').should('have.attr', 'href', '/settings#tools');
+    });
+
+    it('gives each warning its own link, worded for where it goes, when both the repairs and the tools show', () => {
+      cy.mount(<StatusStrip health={health({ settings_repairs: ['exporters[0]: Invalid input; this one is not in use'], tools: [tool('ffmpeg', true)] })} serviceOk autoImport onToggleAutoImport={cy.stub()} />);
+      cy.contains('a', 'see Settings').should('have.attr', 'href', '/settings');
+      cy.contains('a', 'see Tools').should('have.attr', 'href', '/settings#tools');
+      cy.get('a')
+        .then((links) => [...links].map((a) => a.textContent))
+        .should('deep.equal', ['see Settings', 'see Tools']);
     });
 
     it('says "1 tool missing" for one', () => {

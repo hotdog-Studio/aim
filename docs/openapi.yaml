@@ -1493,6 +1493,7 @@ components:
               found: {type: boolean}
               path: {type: string, description: Where it was found (also for a shim).}
               problem: {type: string, enum: [cmd-shim], description: 'Found, but a `.cmd` or `.bat` shim, which AIM never runs.'}
+              runs: {type: string, description: 'With found: true, when path is a `.cmd` shim AIM does not run itself: the JavaScript entry it starts instead with its own Node (the Immich CLI npm installs).'}
               unavailable: {type: boolean, enum: [true], description: 'Present (true) when the worker''s system has no build of this tool for the features that need it (the Linux device tools on Windows): never counted as missing. Set by the worker.'}
               neededBy:
                 type: array

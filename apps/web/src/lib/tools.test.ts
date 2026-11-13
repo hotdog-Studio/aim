@@ -121,6 +121,12 @@ describe('toolLine (a row of the Tools section)', () => {
     expect(toolLine(tool, names)).toBe('Not installed — needed by core:thumbnails, transform:video, transform:timelapse (off)');
   });
 
+  it('says what a shim the exporter runs through its package starts', () => {
+    const tool: ToolView = { name: 'immich', found: true, path: 'C:\\npm\\immich.cmd', runs: 'C:\\npm\\node_modules\\@immich\\cli\\bin\\immich', neededBy: [need('exporter', 'immich-cli')] };
+    expect(toolLine(tool, names)).toBe('Found at C:\\npm\\immich.cmd, started through C:\\npm\\node_modules\\@immich\\cli\\bin\\immich');
+    expect(missingCount([tool])).toBe(0);
+  });
+
   it('puts a .cmd shim in the words the resolver uses', () => {
     expect(toolLine(shim('immich', need('exporter', 'immich-cli')), names)).toBe(
       'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder. Needed by exporter:immich-cli',

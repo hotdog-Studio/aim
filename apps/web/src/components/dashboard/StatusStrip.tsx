@@ -68,7 +68,7 @@ export function StatusStrip({
       )}
       {missing > 0 && (
         <span>
-          <Badge tone="warn">{`${missing} ${missing === 1 ? 'tool' : 'tools'} missing`}</Badge> <Link href={`/settings#${TOOLS_ANCHOR}`}>see Settings</Link>
+          <Badge tone="warn">{`${missing} ${missing === 1 ? 'tool' : 'tools'} missing`}</Badge> <Link href={`/settings#${TOOLS_ANCHOR}`}>see Tools</Link>
         </span>
       )}
       <label className="ml-auto flex items-center gap-1.5">

@@ -1,9 +1,11 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ToolView } from '@aim/core/events';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import { usesRclone } from './exporters/restic.ts';
 import { builtinRegistry } from './plugins/load.ts';
 import { TOOL_NEEDS, allNeeds, bareToolNames, isProductSource, missingToolWarnings, toolNames, toolsReport } from './tool-needs.ts';
 import type { ToolLookup } from './tool-needs.ts';
@@ -76,11 +78,106 @@ describe('TOOL_NEEDS', () => {
     }
   });
 
-  it('has no type twice within a kind', () => {
+  it('has no type twice within a kind with the same tools (restic has a second entry, for rclone)', () => {
     for (const needs of Object.values(TOOL_NEEDS)) {
-      const ids = needs.map((n) => n.typeId);
+      const ids = needs.map((n) => `${n.typeId}:${n.tools.join(',')}`);
       expect(new Set(ids).size).toBe(ids.length);
     }
+  });
+});
+
+describe('restic with an rclone: repository needs rclone (the exporter’s own test of the repository)', () => {
+  const restic = (repository: string, extra: Record<string, unknown> = {}) =>
+    instance('bk', 'restic', { config: { repository, password: 'secret-pass' }, ...extra });
+  const rcloneNeeds = async (parts: Record<string, unknown>, lookup: ToolLookup = lookupOf({})): Promise<ToolView['neededBy']> =>
+    (await toolsReport(doc(parts), lookup, 'linux')).find((t) => t.name === 'rclone')!.neededBy;
+
+  it('is decided by the same function the exporter uses', () => {
+    expect(usesRclone({ repository: 'rclone:remote:photos' })).toBe(true);
+    expect(usesRclone({ repository: '/srv/restic' })).toBe(false);
+    expect(usesRclone({ repository: 's3:host/bucket' })).toBe(false);
+    expect(usesRclone({})).toBe(false);
+    expect(usesRclone({ repository: 4 })).toBe(false);
+  });
+
+  it('counts the need only for an enabled restic instance whose repository is rclone:', async () => {
+    const on = { kind: 'exporter', typeId: 'restic', enabled: true };
+    const off = { ...on, enabled: false };
+    expect(await rcloneNeeds({ exporters: [restic('rclone:remote:photos')] })).toContainEqual(on);
+    expect(await rcloneNeeds({ exporters: [restic('/srv/restic')] })).toContainEqual(off);
+    expect(await rcloneNeeds({ exporters: [restic('rclone:remote:photos', { enabled: false })] })).toContainEqual(off);
+    expect(await rcloneNeeds({})).toContainEqual(off);
+  });
+
+  it('is one need of restic whether or not rclone is needed: restic still needs restic', async () => {
+    const report = await toolsReport(doc({ exporters: [restic('/srv/restic')] }), lookupOf({}), 'linux');
+    expect(report.find((t) => t.name === 'restic')!.neededBy).toEqual([{ kind: 'exporter', typeId: 'restic', enabled: true }]);
+  });
+
+  it('warns once, naming both tools, for an rclone: repository with neither installed; only restic for another repository', async () => {
+    expect(await missingToolWarnings(doc({ exporters: [restic('rclone:remote:photos')] }), lookupOf({}), 'linux')).toEqual([
+      'bk name is on but needs restic and rclone, which are not installed.',
+    ]);
+    expect(await missingToolWarnings(doc({ exporters: [restic('rclone:remote:photos')] }), lookupOf({ restic: '/x/restic' }), 'linux')).toEqual([
+      'bk name is on but needs rclone, which is not installed.',
+    ]);
+    expect(await missingToolWarnings(doc({ exporters: [restic('/srv/restic')] }), lookupOf({}), 'linux')).toEqual([
+      'bk name is on but needs restic, which is not installed.',
+    ]);
+  });
+});
+
+describe('the Immich CLI shim npm leaves on Windows (the exporter runs it through the package beside it)', () => {
+  let folder: string;
+  beforeEach(() => {
+    folder = mkdtempSync(path.join(tmpdir(), 'aim-immich-shim-'));
+  });
+  afterEach(() => {
+    rmSync(folder, { recursive: true, force: true });
+  });
+
+  /** `immich.cmd` in the folder, and (when `withPackage`) npm's package beside it with a `bin` entry that exists. */
+  function npmPrefix(withPackage: boolean): { shim: string; entry: string } {
+    const shim = path.join(folder, 'immich.cmd');
+    writeFileSync(shim, '');
+    const packageDir = path.join(folder, 'node_modules', '@immich', 'cli');
+    const entry = path.join(packageDir, 'bin', 'immich');
+    if (withPackage) {
+      mkdirSync(path.dirname(entry), { recursive: true });
+      writeFileSync(entry, '');
+      writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@immich/cli', bin: { immich: 'bin/immich' } }));
+    }
+    return { shim, entry };
+  }
+  const exporterDoc = () => doc({ exporters: [instance('im', 'immich-cli')] });
+
+  it.each(['win32', 'linux'] as const)('is found, with the entry it will run, when the package sits beside the shim (%s)', async (platform) => {
+    const { shim, entry } = npmPrefix(true);
+    const lookup = lookupOf({ immich: shim }, ['immich']);
+    const report = await toolsReport(exporterDoc(), lookup, platform);
+    expect(report.find((t) => t.name === 'immich')).toEqual({
+      name: 'immich',
+      found: true,
+      path: shim,
+      runs: entry,
+      neededBy: [{ kind: 'exporter', typeId: 'immich-cli', enabled: true }],
+    });
+    expect(await missingToolWarnings(exporterDoc(), lookup, platform)).toEqual([]);
+  });
+
+  it.each(['win32', 'linux'] as const)('stays a .cmd shim with no package beside it (%s)', async (platform) => {
+    const { shim } = npmPrefix(false);
+    const lookup = lookupOf({ immich: shim }, ['immich']);
+    const entry = (await toolsReport(exporterDoc(), lookup, platform)).find((t) => t.name === 'immich');
+    expect(entry).toMatchObject({ found: false, path: shim, problem: 'cmd-shim' });
+    expect(entry).not.toHaveProperty('runs');
+    expect(await missingToolWarnings(exporterDoc(), lookup, platform)).toEqual(['im name is on but immich is a .cmd shim AIM cannot run.']);
+  });
+
+  it('is the exporter’s decision, only for immich: another tool’s shim stays unusable with the package beside it', async () => {
+    const { shim } = npmPrefix(true);
+    const report = await toolsReport(doc({}), lookupOf({ ffmpeg: shim }, ['ffmpeg']), 'win32');
+    expect(report.find((t) => t.name === 'ffmpeg')).toMatchObject({ found: false, problem: 'cmd-shim' });
   });
 });
 
@@ -134,6 +231,7 @@ describe('toolsReport', () => {
     expect(by('dnglab')).toEqual([{ kind: 'transform', typeId: 'dng', enabled: false }]);
     expect(by('rclone')).toEqual([
       { kind: 'exporter', typeId: 'rclone', enabled: true },
+      { kind: 'exporter', typeId: 'restic', enabled: false },
       { kind: 'source', typeId: 'rclone', enabled: false },
     ]);
     expect(by('gphoto2')).toEqual([{ kind: 'source', typeId: 'ptp', enabled: false }]);
@@ -229,6 +327,21 @@ describe('missingToolWarnings', () => {
 
 describe('every tool the product source runs is in TOOL_NEEDS', () => {
   const WORKER_SRC = path.resolve(import.meta.dirname);
+  /** Files that start a tool and the names the scan must read from each: one per call shape the worker uses today. */
+  const MUST_YIELD: Record<string, string[]> = {
+    'thumbs.ts': ['ffmpeg'],
+    'transforms/dng.ts': ['dnglab'],
+    'transforms/heif.ts': ['heif-convert', 'heif-info'],
+    'transforms/panorama.ts': ['cpfind', 'hugin_executor'],
+    'transforms/video.ts': ['ffmpeg', 'ffprobe'],
+    'exporters/restic.ts': ['restic'],
+    'exporters/immich-cli.ts': ['immich'],
+    'exporters/rclone.ts': ['rclone'],
+    'rclone/rcd.ts': ['rclone'],
+    'sources/block.ts': ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'],
+    'sources/ptp.ts': ['gphoto2'],
+    'sources/index.ts': ['gphoto2'],
+  };
 
   it('picks product files only: no tests, no test seams, none of the resolver itself', () => {
     expect(isProductSource('exporters/restic.ts')).toBe(true);
@@ -254,26 +367,39 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
       "if (!(await commandExists" + "('gphoto2'))) return;",
       "await capture('ffprobe', ['-v']);",
       "await linesOf('heif-info', [file], ctx);",
+      "const RCLONE = 'rclone';",
+      "const found = await this.resolveFn(RCLONE);",
+      "return (lookup ?? commandExists)(RCLONE);",
+      'await run("blkid", args);',
       "db.update(jobs).run();",
       "await run(cmd, args);",
+      "path.join(DIR);",
       "// await run('commented-out', [])",
     ].join('\n');
-    expect(bareToolNames(source).toSorted()).toEqual(['cpfind', 'dnglab', 'ffmpeg', 'ffprobe', 'gphoto2', 'heif-info', 'lsblk', 'restic']);
+    expect(bareToolNames(source).toSorted()).toEqual(['blkid', 'cpfind', 'dnglab', 'ffmpeg', 'ffprobe', 'gphoto2', 'heif-info', 'lsblk', 'rclone', 'restic']);
   });
 
   it('finds every bare tool name in the worker source in the registry', () => {
     const files = readdirSync(WORKER_SRC, { recursive: true, encoding: 'utf8' }).filter(isProductSource);
-    expect(files.length).toBeGreaterThan(20);
+    // A floor, not a count to match: the worker has about a hundred product files, and the scan reaches into each folder.
+    expect(files.length).toBeGreaterThan(80);
     const known = new Set(toolNames());
     const unknown: string[] = [];
     const seen = new Set<string>();
+    const yielded = new Map<string, string[]>();
     for (const file of files) {
-      for (const name of bareToolNames(readFileSync(path.join(WORKER_SRC, file), 'utf8'))) {
+      const names = bareToolNames(readFileSync(path.join(WORKER_SRC, file), 'utf8'));
+      yielded.set(file.replaceAll('\\', '/'), names);
+      for (const name of names) {
         seen.add(name);
         if (!known.has(name)) unknown.push(`${file}: ${name}`);
       }
     }
     expect(unknown).toEqual([]);
+    // Each file that starts a tool must be read for it, by the call shape it uses (a literal, a constant, a resolver function).
+    for (const [file, tools] of Object.entries(MUST_YIELD)) {
+      expect(yielded.get(file), file).toEqual(expect.arrayContaining(tools));
+    }
     // The other way round: a name in the table that nothing runs is a dead entry (or the scan lost a call shape).
     expect(toolNames().filter((name) => !seen.has(name))).toEqual([]);
   }, 20_000);

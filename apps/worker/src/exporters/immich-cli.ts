@@ -11,6 +11,7 @@ import { hashingCopy, isSourceError } from '../hash.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
 import { nodeEntryOf, resolveTool, shimRefusal } from '../tools.ts';
+import type { ResolvedTool } from '../tools.ts';
 import { cliFailure, findJson, meaningful, rawLines } from './cli-output.ts';
 import { ImmichConfigSchema, instantOf, isRedirect, needsJobStartMtime, redirectMessage, validateImmich } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
@@ -99,13 +100,17 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
  * What starts the CLI: `immich` by its name (the system's run resolves it), or, where only npm's `.cmd` shim was found (Windows), AIM's own
  * Node on the JavaScript entry of the package beside it (design 5.4). A shim with no such package is refused with the shim message.
  */
-type CliCommand = { cmd: string; lead: string[] } | { problem: string };
+export type CliCommand = { cmd: string; lead: string[] } | { problem: string };
 
-async function cliCommand(): Promise<CliCommand> {
-  const found = await resolveTool(IMMICH);
+/** What starts the CLI given where `immich` was found; the one decision, which the tools report asks too so the two never disagree. */
+export function cliCommandFor(found: ResolvedTool | undefined): CliCommand {
   if (found === undefined || found.runnable) return { cmd: IMMICH, lead: [] };
   const entry = nodeEntryOf(found.path);
   return entry === undefined ? { problem: shimRefusal(found) } : { cmd: process.execPath, lead: [entry] };
+}
+
+async function cliCommand(): Promise<CliCommand> {
+  return cliCommandFor(await resolveTool(IMMICH));
 }
 
 type Ran = { ok: true; stdout: string } | { ok: false; error: string; aborted?: true };

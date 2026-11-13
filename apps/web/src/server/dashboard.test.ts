@@ -110,8 +110,13 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     const odd = [ffmpeg, 'x', null, { name: 'noFound', neededBy: [] }, { name: 'badNeeded', found: false, neededBy: 'x' }, { name: 'badEntry', found: false, neededBy: [{ kind: 'nope', typeId: 'a', enabled: true }] }, shim];
     const first = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: odd }) }) });
     expect(await settingsHealth()).toMatchObject({ tools: [ffmpeg, shim] });
-    const unavailable = { name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] };
+    const runs = { name: 'immich', found: true, path: 'C:\\npm\\immich.cmd', runs: 'C:\\npm\\node_modules\\@immich\\cli\\bin\\immich', neededBy: [] };
+    const bad = { ...runs, name: 'bad', runs: 4 };
     await first.close();
+    const through = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [runs, bad] }) }) });
+    expect((await settingsHealth()).tools).toEqual([runs]);
+    await through.close();
+    const unavailable = { name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] };
     const second = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [unavailable, { ...unavailable, name: 'x', unavailable: false }, { ...unavailable, name: 'y', unavailable: 'yes' }] }) }) });
     expect((await settingsHealth()).tools).toEqual([unavailable]);
     await second.close();

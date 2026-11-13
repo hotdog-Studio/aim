@@ -259,7 +259,9 @@ async function toolWarnings(doc: AppSettings): Promise<string[]> {
   try {
     const answer = await workerJson<{ warnings?: unknown }>('/settings/tool-warnings', { method: 'POST', body: JSON.stringify(doc) });
     return Array.isArray(answer.warnings) ? answer.warnings.filter((line): line is string => typeof line === 'string') : [];
-  } catch {
+  } catch (e) {
+    // The save stands, so no warnings is the answer; but only a worker that is down is expected here (as for the reload above).
+    if (!(e instanceof WorkerDownError)) console.error('Settings saved, but the worker could not say which tools are missing (tool warnings):', e);
     return [];
   }
 }

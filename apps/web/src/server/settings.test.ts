@@ -119,6 +119,7 @@ async function startStub(overrides: StubRoutes = {}): Promise<StubWorker> {
       body: { errors: marksRejection(body) ? [rejection] : [] },
     }),
     'POST /settings/reload': () => ({ status: 204 }),
+    'POST /settings/tool-warnings': () => ({ status: 200, body: { warnings: [] } }),
     ...overrides,
   });
   vi.stubEnv('AIM_WORKER_URL', stub.url);
@@ -568,6 +569,25 @@ describe('/api/settings', () => {
     const again = await call('PUT', { body: masked });
     expect(again.status).toBe(200);
     expect(await again.json()).toEqual({ ok: true, reloaded: true, revision: 2 });
+  });
+
+  it('lets an unexpected failure of the warnings call be seen in the log, the way a failed reload is; the save stands (Task 190)', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await startStub({ 'POST /settings/tool-warnings': () => ({ status: 500, body: { error: 'boom' } }) });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(String(logged.mock.calls[0]?.[0])).toContain('tool warnings');
+  });
+
+  it('logs nothing when the worker is simply down for the warnings call (Task 190)', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await startStub({ 'POST /settings/tool-warnings': hangUp });
+    writeRow(storedDoc());
+    const incoming = { ...storedDoc(), general: { ...defaultSettings().general, thumbnails: false } };
+    expect(await saveSettings(getDb(), incoming)).toEqual({ ok: true, reloaded: true, revision: 1 });
+    expect(logged).not.toHaveBeenCalled();
   });
 
   it('asks for no warnings when the reload missed, and ignores an answer that is not a list of lines (Task 190)', async () => {

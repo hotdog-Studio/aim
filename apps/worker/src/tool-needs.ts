@@ -6,6 +6,8 @@ import type { ToolView } from '@aim/core/events';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
+import { cliCommandFor } from './exporters/immich-cli.ts';
+import { usesRclone } from './exporters/restic.ts';
 import type { ResolvedTool } from './tools.ts';
 
 export type NeedKind = ToolView['neededBy'][number]['kind'];
@@ -18,11 +20,13 @@ export interface ToolNeed {
   tools: string[];
   /** `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. Absent: they do. */
   windows?: false;
+  /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
+  when?: (config: Record<string, unknown>) => boolean;
 }
 
 /**
- * Every program AIM starts, by the kind of feature that starts it. exiftool is not here: it comes inside the install. restic's
- * `rclone:` repositories also start rclone; that need depends on the repository, so it is not listed for restic.
+ * Every program AIM starts, by the kind of feature that starts it. exiftool is not here: it comes inside the install. restic also
+ * starts rclone, but only for an `rclone:` repository: that is its second entry, with `when`.
  */
 export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
   core: [{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }],
@@ -39,6 +43,7 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'exporter', typeId: 'immich-cli', tools: ['immich'] },
     { kind: 'exporter', typeId: 'rclone', tools: ['rclone'] },
     { kind: 'exporter', typeId: 'restic', tools: ['restic'] },
+    { kind: 'exporter', typeId: 'restic', tools: ['rclone'], when: usesRclone },
   ],
   source: [
     { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
@@ -61,10 +66,31 @@ const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources
 /** Whether `need` does not apply on `platform`: its tools have no build there. */
 const notOn = (need: ToolNeed, platform: Platform): boolean => platform === 'win32' && need.windows === false;
 
-/** Whether a feature is on: a `core` need always; else any instance of its type that is enabled. */
+/** Whether `instance` (of the type `need` names) needs the tools: it is on, and the need's `when` agrees with its config. */
+const needsOf = (need: ToolNeed, instance: { enabled: boolean; config: Record<string, unknown> }): boolean =>
+  instance.enabled && (need.when === undefined || need.when(instance.config));
+
+/** Whether a feature is on: a `core` need always; else any instance of its type that needs the tools. */
 function enabledIn(need: ToolNeed, doc: AppSettings): boolean {
   if (need.kind === 'core') return true;
-  return doc[LISTS[need.kind]].some((instance) => instance.type === need.typeId && instance.enabled);
+  return doc[LISTS[need.kind]].some((instance) => instance.type === need.typeId && needsOf(need, instance));
+}
+
+/** An answer of the lookup as the report and the warnings read it: `runs` is set for a shim the exporter starts through its package. */
+interface Settled {
+  found: ResolvedTool | undefined;
+  runs?: string;
+}
+
+/**
+ * The Immich CLI's `.cmd` shim is not unusable when the package sits beside it: the exporter starts AIM's own Node on the package's
+ * entry (`cliCommandFor`, the exporter's own decision, asked here too so the report can never disagree with it). Any other shim is unusable.
+ */
+function settle(found: ResolvedTool | undefined): Settled {
+  if (found === undefined || found.runnable || found.name !== 'immich') return { found };
+  const command = cliCommandFor(found);
+  if ('problem' in command) return { found };
+  return { found: { name: found.name, path: found.path, via: found.via, runnable: true }, runs: command.lead[0] };
 }
 
 /**
@@ -75,14 +101,14 @@ export function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Plat
   const needs = allNeeds();
   return Promise.all(
     toolNames().map(async (name): Promise<ToolView> => {
-      const found = await lookup(name);
+      const { found, runs } = settle(await lookup(name));
       const users = needs.filter((need) => need.tools.includes(name));
       // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
       const unavailable = users.every((need) => notOn(need, platform)) ? ({ unavailable: true } as const) : {};
       const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform)) }));
       if (found === undefined) return { name, found: false, ...unavailable, neededBy };
       if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, neededBy };
-      return { name, found: true, path: found.path, ...unavailable, neededBy };
+      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...unavailable, neededBy };
     }),
   );
 }
@@ -93,12 +119,12 @@ function listed(names: readonly string[]): string {
 }
 
 /** The warnings for one enabled instance named `name` that needs `tools`: those nowhere, then each that is a `.cmd` shim. */
-function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, ResolvedTool | undefined>): string[] {
+function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap<string, Settled>): string[] {
   const lines: string[] = [];
-  const missing = tools.filter((tool) => answers.get(tool) === undefined);
+  const missing = tools.filter((tool) => answers.get(tool)?.found === undefined);
   if (missing.length > 0) lines.push(`${name} is on but needs ${listed(missing)}, which ${missing.length === 1 ? 'is' : 'are'} not installed.`);
   for (const tool of tools) {
-    if (answers.get(tool)?.runnable === false) lines.push(`${name} is on but ${tool} is a .cmd shim AIM cannot run.`);
+    if (answers.get(tool)?.found?.runnable === false) lines.push(`${name} is on but ${tool} is a .cmd shim AIM cannot run.`);
   }
   return lines;
 }
@@ -108,14 +134,14 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
  */
 export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<string[]> {
-  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, await lookup(name)] as const)));
+  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, settle(await lookup(name))] as const)));
   const warnings: string[] = [];
   for (const kind of ['transform', 'exporter', 'source'] as const) {
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
-      const need = (TOOL_NEEDS[kind] ?? []).find((n) => n.typeId === instance.type);
-      if (need === undefined || notOn(need, platform)) continue;
-      warnings.push(...warningsOf(instance.name, need.tools, answers));
+      // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
+      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform) && needsOf(n, instance));
+      warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers));
     }
   }
   return warnings;
@@ -130,7 +156,9 @@ export function isProductSource(file: string): boolean {
   return posix.endsWith('.ts') && !posix.endsWith('.test.ts') && !posix.endsWith('.d.ts') && !NOT_PRODUCT.has(posix);
 }
 
-const CALL = /\b(?:run|stream|runTool|commandExists|resolveTool|capture|linesOf|tool|spawnFn)\(\s*(?:chain,\s*)?(?:'([^'\n]+)'|([A-Z][A-Z0-9_]*)\b)/g;
+// A runner or resolver called with a literal or a constant: by name, `tool(chain, …)`, or through a parenthesised expression
+// (`(lookup ?? commandExists)(RCLONE)`). A call shape not listed here is invisible to the scan: add it with a case in the test.
+const CALL = /(?:\b(?:run|stream|runTool|commandExists|resolveTool|resolveFn|capture|linesOf|tool|spawnFn)|\))\(\s*(?:chain,\s*)?(?:'([^'\n]+)'|"([^"\n]+)"|([A-Z][A-Z0-9_]*)\b)/g;
 const CONSTANT = /\bconst ([A-Z][A-Z0-9_]*) = '([^'\n]+)'/g;
 
 /** The bare tool names a file's source hands to the runners: a string literal first argument, or a constant of the file set to one. */
@@ -142,7 +170,7 @@ export function bareToolNames(source: string): string[] {
   const constants = new Map([...code.matchAll(CONSTANT)].map((m) => [m[1], m[2]] as const));
   const names = new Set<string>();
   for (const call of code.matchAll(CALL)) {
-    const name = call[1] ?? constants.get(call[2] ?? '');
+    const name = call[1] ?? call[2] ?? constants.get(call[3] ?? '');
     if (name !== undefined) names.add(name);
   }
   return [...names];

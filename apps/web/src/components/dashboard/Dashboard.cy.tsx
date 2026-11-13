@@ -672,7 +672,7 @@ describe('<Dashboard>', () => {
       { name: 'dnglab', found: false, neededBy: [{ kind: 'transform', typeId: 'dng', enabled: true }] },
     ];
     cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ health: { ...health, tools: needing(false) } }) }));
-    cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Settings').should('have.attr', 'href', '/settings#tools');
+    cy.contains('[data-tone="warn"]', '2 tools missing').parent().contains('a', 'see Tools').should('have.attr', 'href', '/settings#tools');
     cy.then(() => FakeEventSource.latest().emit({ type: 'state', state: state({ health: { ...health, tools: needing(true) } }) }));
     cy.contains('1 tool missing').should('be.visible');
   });

@@ -211,6 +211,21 @@ describe('HealthMonitor', () => {
       expect(new Set(asked).size).toBe(asked.length);
     });
 
+    it('does not wait for a slow Immich test: the tools are in the view while it is still running', async () => {
+      foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
+      const gate = Promise.withResolvers<TestResult>();
+      testImpl = () => gate.promise;
+      const m = monitorWith([immich()]);
+      const pending = m.check();
+      await vi.waitFor(() => expect(m.view().tools.length).toBeGreaterThan(0));
+      expect(m.view().tools.find((t) => t.name === 'ffmpeg')).toMatchObject({ found: true });
+      expect(m.view().immich).toEqual({});
+      gate.resolve({ ok: true, message: 'Immich 1.2.3 as Admin' });
+      await pending;
+      expect(m.view().immich.im1?.ok).toBe(true);
+      expect(m.view().tools.find((t) => t.name === 'ffmpeg')).toMatchObject({ found: true });
+    });
+
     it('keeps the last report when the lookup throws', async () => {
       foundTools = { ffmpeg: '/usr/bin/ffmpeg' };
       let broken = false;

@@ -75,7 +75,7 @@ describe('auth', () => {
       expect(res.status, route).toBe(401);
       expect(await res.json()).toEqual({ error: 'unauthorized' });
     }
-    for (const route of ['/settings/reload', '/settings/validate', '/notifications/read']) {
+    for (const route of ['/settings/reload', '/settings/validate', '/settings/tool-warnings', '/notifications/read']) {
       const res = await fetch(worker.url + route, { method: 'POST' });
       expect(res.status, route).toBe(401);
     }
