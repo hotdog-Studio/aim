@@ -158,6 +158,6 @@ describe('the tools manifest', () => {
 
   it('safeRelative: forward-slash relative paths only', () => {
     for (const ok of ['a', 'bin/ffmpeg.exe', 'a/b/c.dll']) assert.equal(safeRelative(ok), true, ok);
-    for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));
+    for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b', 'nul', 'NUL.dll', 'bin/COM1', 'a/lpt9.txt', 'aux', 'Con.exe', 'prn']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));
   });
 });

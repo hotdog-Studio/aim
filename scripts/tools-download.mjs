@@ -11,7 +11,7 @@
 // `verifyFile` is the SHA-256 check that runs BEFORE anything is unpacked: a mismatch deletes the file and says both hashes.
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { rm, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import https from 'node:https';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -24,7 +24,8 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 export const IDLE_MS = 30_000;
 export const TOTAL_MS = 15 * 60_000;
-const HEADERS = { 'user-agent': 'aim-tools-fetch/1', accept: '*/*' };
+// A generic client string: it names neither this project nor its owner.
+const HEADERS = { 'user-agent': 'Mozilla/5.0 (compatible; Node.js)', accept: '*/*' };
 
 /** An error that is already the message to show (not to be wrapped again). */
 const refused = (message) => Object.assign(new Error(message), { refused: true });
@@ -46,7 +47,8 @@ export function checkUrl(value, hosts) {
 /** One GET through `node:https`: resolves with `{ statusCode, headers, body }` once the response head is there. */
 export function defaultRequest(url, { signal, headers }) {
   return new Promise((resolve, reject) => {
-    const req = https.request(url, { method: 'GET', signal, headers }, (res) => resolve({ statusCode: res.statusCode, headers: res.headers, body: res }));
+    // rejectUnauthorized is explicit: an option wins over the environment variable that disables checking, so the environment cannot turn it off.
+    const req = https.request(url, { method: 'GET', signal, headers, rejectUnauthorized: true }, (res) => resolve({ statusCode: res.statusCode, headers: res.headers, body: res }));
     req.on('error', reject);
     req.end();
   });
@@ -108,7 +110,7 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
   let idle;
   const rearm = () => {
     timers.clear(idle);
-    idle = timers.set(() => controller.abort(refused(`no data for ${idleMs / 1000} s: the download was ended`)), idleMs);
+    idle = timers.set(() => controller.abort(refused(`no data for ${idleMs / 1000} s: the download was ended (on a network that blocks this, download the file by hand and give its folder with --from=<folder>; this command reads no proxy variable)`)), idleMs);
   };
   const total = timers.set(() => controller.abort(refused(`the download took longer than ${totalMs / 1000} s and was ended`)), totalMs);
   try {
@@ -140,6 +142,32 @@ export async function downloadFile({ url, dest, allowedHosts, redirectHosts, max
     timers.clear(idle);
     timers.clear(total);
   }
+}
+
+/**
+ * The file's bytes, read ONCE and checked: at most `maxBytes` (before it is read), `size` bytes when the manifest has one, hashing to `sha256`.
+ * The caller unpacks or writes THESE bytes, never the path again, so a file swapped on disk after the check cannot be what is used. A bad file
+ * is deleted (never a user's own, `keep`) and the error says both hashes. Resolves with `{ buffer, sha256, bytes }`.
+ */
+export async function loadVerified(file, { sha256, size }, { maxBytes, keep = false } = {}) {
+  const fate = keep ? 'it was left where it is' : 'it was deleted';
+  const drop = () => (keep ? Promise.resolve() : rm(file, { force: true }));
+  const { size: onDisk } = await stat(file);
+  if (maxBytes !== undefined && onDisk > maxBytes) {
+    await drop();
+    throw refused(`the file is ${onDisk} bytes, over the cap of ${maxBytes}: ${fate} and nothing was unpacked`);
+  }
+  const buffer = await readFile(file);
+  if (size !== null && size !== undefined && buffer.length !== size) {
+    await drop();
+    throw refused(`the file is ${buffer.length} bytes, expected ${size}: ${fate} and nothing was unpacked`);
+  }
+  const actual = createHash('sha256').update(buffer).digest('hex');
+  if (actual !== sha256.toLowerCase()) {
+    await drop();
+    throw refused(`SHA-256 mismatch: the manifest says ${sha256.toLowerCase()}, the file hashes to ${actual}: ${fate} and nothing was unpacked`);
+  }
+  return { buffer, sha256: actual, bytes: buffer.length };
 }
 
 /** The SHA-256 of a file, as lower-case hex, read as a stream. */

@@ -157,3 +157,51 @@ describe('what a good archive passes', () => {
     assert.doesNotThrow(() => checkEntries(entries, LIMITS));
   });
 });
+
+describe('the bytes that were verified are the bytes that are unpacked (W3-fetch fix round 1)', () => {
+  it('unpacks the buffer it was given, whatever the file holds afterwards (a swap between the hash and the unpacking changes nothing)', async () => {
+    const good = makeZip([{ name: 'pkg/tool.exe', data: 'GOOD' }]);
+    const file = path.join(dir, 'swap.zip');
+    writeFileSync(file, good);
+    const verified = readFileSync(file); // what a caller hashed
+    writeFileSync(file, makeZip([{ name: 'pkg/tool.exe', data: 'EVIL' }]));
+    const target = out();
+    await unzipFiles(verified, [{ from: 'pkg/tool.exe', to: 'tool.exe' }], target, LIMITS);
+    assert.equal(readFileSync(path.join(target, 'tool.exe'), 'utf8'), 'GOOD');
+    // the listing and the extraction both come from the one buffer: the same entries, from a buffer that is not on disk at all
+    assert.deepEqual(listZip(verified).entries.map((e) => e.name), ['pkg/tool.exe']);
+  });
+
+  it('reads a path once and uses that one read for the listing and for every entry', async () => {
+    const file = path.join(dir, 'once.zip');
+    writeFileSync(file, makeZip([{ name: 'a.txt', data: 'one' }, { name: 'b.txt', data: 'two' }]));
+    const target = out();
+    const done = await unzipFiles(file, [{ from: 'a.txt', to: 'a.txt' }, { from: 'b.txt', to: 'b.txt' }], target, LIMITS);
+    assert.equal(done.files.length, 2);
+  });
+});
+
+describe('what only the reader can refuse (W3-fetch fix round 1)', () => {
+  it('refuses every compression method other than stored and deflate, naming it', async () => {
+    for (const code of [1, 6, 9, 12, 14, 93, 95, 98, 99]) {
+      const { file, entries } = await open(makeZip([{ name: 'x.bin', data: 'abcdef', method: 'store', methodCode: code }]), LIMITS);
+      await assert.rejects(extractSelected(file, selectFiles(entries, [{ from: 'x.bin', to: 'x.bin' }]), out(), LIMITS), new RegExp(`compression method ${code}`), String(code));
+    }
+  });
+
+  it('refuses a Windows device name, a trailing dot or space and a colon as the landing name of a file beside the one taken', async () => {
+    for (const sibling of ['NUL', 'nul.dll', 'COM1', 'com9.txt', 'Aux.exe', 'LPT3', 'CON', 'PRN.log', 'name.', 'name ']) {
+      const { entries } = await open(makeZip([{ name: 'pkg/tool.exe', data: 'x' }, { name: `pkg/${sibling}`, data: 'y' }]), LIMITS);
+      assert.throws(() => selectFiles(entries, [{ find: 'tool.exe', to: 'tool.exe', beside: true }]), /not a safe relative path/, sibling);
+    }
+    const { entries } = await open(makeZip([{ name: 'pkg/tool.exe', data: 'x' }, { name: 'pkg/console.dll', data: 'y' }, { name: 'pkg/nullable.dll', data: 'z' }]), LIMITS);
+    assert.deepEqual(selectFiles(entries, [{ find: 'tool.exe', to: 'tool.exe', beside: true }]).map((p) => p.to).toSorted((a, b) => a.localeCompare(b)), ['console.dll', 'nullable.dll', 'tool.exe']);
+  });
+
+  it('refuses a zip64 locator that points past anything a file holds, with a message and not a Node range error', async () => {
+    const zip = makeZip([{ name: 'a', data: 'x' }], { zip64Eocd: true });
+    const locatorAt = zip.length - 22 - 20;
+    zip.writeBigUInt64LE(0xfffffffffffffff0n, locatorAt + 8);
+    await assert.rejects(open(zip, LIMITS), (e) => /ends before its zip64 end record/.test(e.message) && !/range/i.test(e.message));
+  });
+});

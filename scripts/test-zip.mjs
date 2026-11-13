@@ -33,7 +33,7 @@ function describeEntry(entry) {
     localName: Buffer.from(entry.localName ?? entry.name),
     crc: entry.crc ?? crc32(data),
     flags: entry.flags ?? 0,
-    method: stored ? 0 : 8,
+    method: entry.methodCode ?? (stored ? 0 : 8),
     host,
     external: ((entry.unixMode ?? 0) << 16) | (entry.dosAttrs ?? (entry.dir ? 0x10 : 0)),
     sizes: entry.zip64Entry ? [0xffffffff, 0xffffffff] : [body.length, size],
@@ -60,7 +60,7 @@ function endRecords({ count, directory, offset, zip64 }) {
 
 /**
  * One zip, as a Buffer. `entries`: `{ name, data?, method? ('store' | 'deflate', default deflate), dir?, unixMode?, dosAttrs?, host?,
- * declaredSize?, crc?, flags?, localName?, zip64Entry? }`. `declaredSize` and `crc` are what the headers SAY (a lie when they differ from
+ * declaredSize?, crc?, flags?, localName?, zip64Entry?, methodCode? }`. `methodCode` writes that compression method number whatever the data is. `declaredSize` and `crc` are what the headers SAY (a lie when they differ from
  * the data), `localName` is the name in the local header when it differs from the central one, `unixMode` sets the high 16 bits of the
  * external attributes with host 3 (Unix), `dosAttrs` the low 16 bits. `options.zip64Eocd` writes a zip64 end record (more than 65 535 entries).
  */

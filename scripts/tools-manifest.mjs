@@ -27,6 +27,8 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const FILE_NAME = /^\w[\w.-]*$/;
 const HOST = /^[a-z0-9]+(?:\.[a-z0-9]+)+$/;
+/** A Windows device name (`NUL`, `com1.txt`): a file by that name cannot be made or removed the ordinary way on older Windows. */
+const DEVICE_NAME = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?$/i;
 
 /** `<platform>-<arch>`, the key of a manifest and the name of a folder under `vendor/tools`. */
 export const platformKey = (platform, arch) => `${platform}-${arch}`;
@@ -44,13 +46,13 @@ export const vendorToolsDir = (root, key) => path.join(root, VENDOR_TOOLS, key);
 
 /**
  * Whether `p` is a relative path made of plain forward-slash segments: no empty, `.` or `..` segment, no drive or stream colon, no
- * backslash, no control character, no segment that ends in a dot or a space (Windows strips those).
+ * backslash, no control character, no segment that ends in a dot or a space (Windows strips those) or is a Windows device name.
  */
 export function safeRelative(p) {
   if (typeof p !== 'string' || p === '' || p.startsWith('/')) return false;
   // eslint-disable-next-line no-control-regex -- a control character in a path is exactly what is refused
   if (/[\\:\u0000-\u001f]/.test(p)) return false;
-  return p.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !/[. ]$/.test(segment));
+  return p.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !/[. ]$/.test(segment) && !DEVICE_NAME.test(segment));
 }
 
 /** Whether `hostname` is `suffix` or a subdomain of it. */

@@ -5,12 +5,16 @@
 // written to the paths the manifest gives, never to a path the archive spells, and each is unpacked by streaming with the byte count held
 // to the size its directory declares and its CRC-32 checked. Stored and deflated entries only; encryption and zip64 entries (4 GiB and
 // over) are refused. No dependency: node:zlib does the inflating.
+//
+// The archive is read into memory ONCE (a download is capped at its manifest's maxBytes) and every step, the SHA-256 the caller checked, the
+// directory and each entry's bytes, works on that one buffer: a file that is swapped on disk after the hash cannot be what is unpacked.
+// Everything takes a `source`: a Buffer, or a path (read once, here).
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, open, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream, readFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { Transform } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInflateRaw, crc32 } from 'node:zlib';
 import { safeRelative } from './tools-manifest.mjs';
@@ -30,18 +34,20 @@ const refuse = (message) => new Error(message);
 /** `name` with the separators Windows reads as one (a backslash is a slash there), for the checks and the matching. */
 const normalized = (name) => name.replaceAll('\\', '/');
 
-/** Reads `length` bytes at `position` from the open file; fails when the file ends first. */
-async function readAt(handle, position, length, what) {
-  const buffer = Buffer.alloc(length);
-  const { bytesRead } = await handle.read(buffer, 0, length, position);
-  if (bytesRead < length) throw refuse(`the archive ends before ${what} (a truncated file?)`);
-  return buffer;
+/** The archive's bytes: `source` itself when it is a Buffer, else the file at that path, read once. */
+const bytesOf = (source) => (Buffer.isBuffer(source) ? source : readFileSync(source));
+
+/** `length` bytes of `bytes` at `position`; fails when the archive ends first (also for a position or length no real archive has). */
+function slice(bytes, position, length, what) {
+  if (!Number.isSafeInteger(position) || !Number.isSafeInteger(length) || position < 0 || length < 0 || position + length > bytes.length) {
+    throw refuse(`the archive ends before ${what} (a truncated file, or a damaged one)`);
+  }
+  return bytes.subarray(position, position + length);
 }
 
 /** The directory's place from the end record (and the zip64 end record when the counts do not fit): `{ count, size, offset }`. */
-async function locateDirectory(handle, fileSize) {
-  const tailLength = Math.min(fileSize, 22 + 0xffff);
-  const tail = await readAt(handle, fileSize - tailLength, tailLength, 'its end record');
+function locateDirectory(bytes) {
+  const tail = bytes.subarray(Math.max(0, bytes.length - (22 + 0xffff)));
   let at = -1;
   for (let i = tail.length - 22; i >= 0; i -= 1) {
     if (tail.readUInt32LE(i) === EOCD && i + 22 + tail.readUInt16LE(i + 20) === tail.length) {
@@ -54,12 +60,11 @@ async function locateDirectory(handle, fileSize) {
   let size = tail.readUInt32LE(at + 12);
   let offset = tail.readUInt32LE(at + 16);
   if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) {
-    const eocdPosition = fileSize - tailLength + at;
+    const eocdPosition = bytes.length - tail.length + at;
     if (eocdPosition < 20) throw refuse('not a zip archive (a zip64 archive without its locator)');
-    const locator = await readAt(handle, eocdPosition - 20, 20, 'its zip64 locator');
+    const locator = slice(bytes, eocdPosition - 20, 20, 'its zip64 locator');
     if (locator.readUInt32LE(0) !== ZIP64_LOCATOR) throw refuse('not a zip archive (the zip64 locator is missing)');
-    const recordAt = Number(locator.readBigUInt64LE(8));
-    const record = await readAt(handle, recordAt, 56, 'its zip64 end record');
+    const record = slice(bytes, Number(locator.readBigUInt64LE(8)), 56, 'its zip64 end record');
     if (record.readUInt32LE(0) !== ZIP64_EOCD) throw refuse('not a zip archive (the zip64 end record is missing)');
     count = Number(record.readBigUInt64LE(32));
     size = Number(record.readBigUInt64LE(40));
@@ -98,27 +103,22 @@ function parseRecord(directory, at) {
 }
 
 /**
- * The entries of the zip at `file`, in directory order: `{ name, flags, method, crc, compressedSize, size, headerOffset, host, external,
- * directory }`. Refuses a file that is no zip, a directory over the entry cap (before it is read), a zip64 entry.
+ * The entries of the zip `source`, in directory order: `{ name, flags, method, crc, compressedSize, size, headerOffset, host, external,
+ * directory }`. Refuses what is no zip, a directory over the entry cap (before it is read), a zip64 entry.
  */
-export async function listZip(file, limits = DEFAULT_LIMITS) {
-  const handle = await open(file, 'r');
-  try {
-    const { size: fileSize } = await handle.stat();
-    const { count, size, offset } = await locateDirectory(handle, fileSize);
-    if (count > limits.maxEntries) throw refuse(`the archive holds ${count} entries, over the cap of ${limits.maxEntries}`);
-    if (size > MAX_DIRECTORY_BYTES || offset + size > fileSize || count * 46 > size) throw refuse('not a zip archive (the central directory does not fit the file)');
-    const directory = await readAt(handle, offset, size, 'its central directory');
-    const entries = [];
-    for (let at = 0, i = 0; i < count; i += 1) {
-      const parsed = parseRecord(directory, at);
-      entries.push(parsed.entry);
-      at = parsed.next;
-    }
-    return { entries, fileSize };
-  } finally {
-    await handle.close();
+export function listZip(source, limits = DEFAULT_LIMITS) {
+  const bytes = bytesOf(source);
+  const { count, size, offset } = locateDirectory(bytes);
+  if (count > limits.maxEntries) throw refuse(`the archive holds ${count} entries, over the cap of ${limits.maxEntries}`);
+  if (size > MAX_DIRECTORY_BYTES || offset + size > bytes.length || count * 46 > size) throw refuse('not a zip archive (the central directory does not fit the file)');
+  const directory = slice(bytes, offset, size, 'its central directory');
+  const entries = [];
+  for (let at = 0, i = 0; i < count; i += 1) {
+    const parsed = parseRecord(directory, at);
+    entries.push(parsed.entry);
+    at = parsed.next;
   }
+  return { entries, fileSize: bytes.length };
 }
 
 /** What is wrong with the name of one entry, or undefined. */
@@ -227,16 +227,15 @@ function counting(limit, name) {
   return { stream, state };
 }
 
-/** The first byte of an entry's data, from its local header (which must name the same file as the directory does). */
-async function dataStart(handle, entry, fileSize) {
-  const header = await readAt(handle, entry.headerOffset, 30, `the local header of ${JSON.stringify(entry.name)}`);
+/** The bytes of an entry's data, from its local header (which must name the same file as the directory does). */
+function dataOf(bytes, entry) {
+  const header = slice(bytes, entry.headerOffset, 30, `the local header of ${JSON.stringify(entry.name)}`);
   if (header.readUInt32LE(0) !== LOCAL) throw refuse(`the local header of ${JSON.stringify(entry.name)} is damaged`);
   const nameLength = header.readUInt16LE(26);
-  const local = (await readAt(handle, entry.headerOffset + 30, nameLength, 'a local header name')).toString((entry.flags & 0x800) === 0 ? 'latin1' : 'utf8');
+  const local = slice(bytes, entry.headerOffset + 30, nameLength, 'a local header name').toString((entry.flags & 0x800) === 0 ? 'latin1' : 'utf8');
   if (local !== entry.name) throw refuse(`the local header names ${JSON.stringify(local)} where the directory names ${JSON.stringify(entry.name)}: refused`);
   const start = entry.headerOffset + 30 + nameLength + header.readUInt16LE(28);
-  if (start + entry.compressedSize > fileSize) throw refuse(`the archive ends before the data of ${JSON.stringify(entry.name)} (a truncated file?)`);
-  return start;
+  return slice(bytes, start, entry.compressedSize, `the data of ${JSON.stringify(entry.name)}`);
 }
 
 /**
@@ -244,22 +243,17 @@ async function dataStart(handle, entry, fileSize) {
  * `[{ to, size, sha256 }]`. The files are created exclusively (an existing file is an error) and a file that fails is removed again.
  * The caller has run `checkEntries` (use `unzipFiles` to have it all).
  */
-export async function extractSelected(file, picked, destDir, limits = DEFAULT_LIMITS) {
-  const handle = await open(file, 'r');
-  try {
-    const { size: fileSize } = await handle.stat();
-    const files = [];
-    let bytes = 0;
-    for (const { entry, to } of picked) {
-      const done = await extractOne({ file, handle, fileSize, entry, to, destDir }); // NOSONAR S9382: one entry after the other, the cap on the total is checked in order
-      bytes += done.size;
-      if (bytes > limits.maxUnpackedBytes) throw refuse(`the files unpack to more than the cap of ${limits.maxUnpackedBytes} bytes`);
-      files.push(done);
-    }
-    return { bytes, files };
-  } finally {
-    await handle.close();
+export async function extractSelected(source, picked, destDir, limits = DEFAULT_LIMITS) {
+  const bytes = bytesOf(source);
+  const files = [];
+  let total = 0;
+  for (const { entry, to } of picked) {
+    const done = await extractOne({ bytes, entry, to, destDir }); // NOSONAR S9382: one entry after the other, the cap on the total is checked in order
+    total += done.size;
+    if (total > limits.maxUnpackedBytes) throw refuse(`the files unpack to more than the cap of ${limits.maxUnpackedBytes} bytes`);
+    files.push(done);
   }
+  return { bytes: total, files };
 }
 
 /** Why `entry` cannot be unpacked at all (encrypted, a method other than stored and deflate, stored with two sizes), or undefined. */
@@ -278,10 +272,10 @@ function destinationOf(destDir, to) {
 }
 
 /** One entry into its own file: `{ to, size, sha256 }`. A file that fails is removed again. */
-async function extractOne({ file, handle, fileSize, entry, to, destDir }) {
+async function extractOne({ bytes, entry, to, destDir }) {
   const problem = unpackProblem(entry);
   if (problem !== undefined) throw refuse(`entry ${JSON.stringify(entry.name)} ${problem}`);
-  const start = await dataStart(handle, entry, fileSize);
+  const data = dataOf(bytes, entry);
   const dest = destinationOf(destDir, to);
   await mkdir(path.dirname(dest), { recursive: true });
   const { stream, state } = counting(entry.size, entry.name);
@@ -289,7 +283,7 @@ async function extractOne({ file, handle, fileSize, entry, to, destDir }) {
     if (entry.compressedSize === 0) {
       await writeFile(dest, '', { flag: 'wx' });
     } else {
-      const source = createReadStream(file, { start, end: start + entry.compressedSize - 1 });
+      const source = Readable.from([data], { objectMode: false });
       const sink = createWriteStream(dest, { flags: 'wx' });
       await (entry.method === 8 ? pipeline(source, createInflateRaw(), stream, sink) : pipeline(source, stream, sink));
     }
@@ -308,10 +302,11 @@ async function extractOne({ file, handle, fileSize, entry, to, destDir }) {
  * The whole job: list the archive, check EVERY entry, choose the files the manifest names, unpack them into `destDir`. Nothing is
  * written until every entry has passed. Returns `{ entries, bytes, files }`.
  */
-export async function unzipFiles(file, files, destDir, limits = DEFAULT_LIMITS) {
-  const { entries } = await listZip(file, limits);
+export async function unzipFiles(source, files, destDir, limits = DEFAULT_LIMITS) {
+  const bytes = bytesOf(source); // read once: the listing and every entry come from this one buffer
+  const { entries } = listZip(bytes, limits);
   checkEntries(entries, limits);
   const picked = selectFiles(entries, files);
-  const done = await extractSelected(file, picked, destDir, limits);
+  const done = await extractSelected(bytes, picked, destDir, limits);
   return { entries: entries.length, ...done };
 }

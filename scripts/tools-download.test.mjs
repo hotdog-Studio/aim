@@ -11,7 +11,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { checkUrl, downloadFile, hashFile, verifyFile } from './tools-download.mjs';
+import { gzipSync } from 'node:zlib';
+import { checkUrl, downloadFile, hashFile, loadVerified, verifyFile } from './tools-download.mjs';
 
 let dir;
 let server;
@@ -193,12 +194,13 @@ describe('downloadFile', () => {
       });
     await downloadFile({ ...OPTIONS(), request: spy, url: url('/h'), dest: dest() });
     for (const name of ['authorization', 'cookie', 'proxy-authorization']) assert.equal(seen[name], undefined, name);
-    assert.match(seen['user-agent'], /^aim-tools-fetch/);
+    assert.match(seen['user-agent'], /^Mozilla\/5\.0 \(compatible; Node\.js\)$/, 'a generic client string: it names neither the project nor the owner');
   });
 
   it('never turns TLS checking off, and reads no proxy variable itself', () => {
     const source = readFileSync(path.join(import.meta.dirname, 'tools-download.mjs'), 'utf8');
-    assert.doesNotMatch(source, /rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED/);
+    assert.doesNotMatch(source, /rejectUnauthorized:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=/);
+    assert.match(source, /rejectUnauthorized: true/, 'an explicit option wins over the environment variable that turns checking off');
     assert.doesNotMatch(source, /HTTPS?_PROXY/i);
     assert.match(source, /from 'node:https'/);
   });
@@ -231,5 +233,56 @@ describe('hashFile and verifyFile', () => {
     writeFileSync(file, BODY);
     await assert.rejects(verifyFile(file, { sha256: sha(BODY), size: BODY.length + 1 }), /bytes.*expected/);
     assert.equal(existsSync(file), false);
+  });
+});
+
+describe('later hops, compressed transfers and the buffer a verified file becomes (W3-fetch fix round 1)', () => {
+  it('refuses a redirect to http on a LATER hop, and never connects to it', async () => {
+    handler = (req, res) => {
+      if (req.url === '/one') return res.writeHead(302, { location: '/two' }).end();
+      if (req.url === '/two') return res.writeHead(302, { location: url('/three') }).end();
+      return res.writeHead(302, { location: 'http://127.0.0.1:1/four' }).end();
+    };
+    await assert.rejects(downloadFile({ ...OPTIONS(), url: url('/one'), dest: dest() }), /refused a redirect to http:\/\/127\.0\.0\.1:1\/four.*not https/);
+    assert.deepEqual(hits, ['/one', '/two', '/three']);
+    assert.equal(existsSync(dest()), false);
+  });
+
+  it('counts the bytes on the wire against the cap when a server sends gzip anyway, and keeps them as sent (the hash is of what was sent)', async () => {
+    const raw = Buffer.alloc(500_000, 7);
+    const zipped = gzipSync(raw);
+    handler = (_req, res) => res.writeHead(200, { 'content-encoding': 'gzip', 'content-length': String(zipped.length) }).end(zipped);
+    const result = await downloadFile({ ...OPTIONS(), maxBytes: 100_000, url: url('/gz'), dest: dest() });
+    assert.equal(result.bytes, zipped.length);
+    assert.deepEqual(readFileSync(dest()), zipped, 'the file holds the gzip bytes, not the inflated ones');
+    assert.ok(zipped.length < raw.length / 100);
+    await assert.rejects(downloadFile({ ...OPTIONS(), maxBytes: 20, url: url('/gz'), dest: path.join(dir, 'other.bin') }), /cap of 20/);
+  });
+
+  it('a stall message points at the way out (--from) and the proxy note', async () => {
+    handler = (_req, res) => res.writeHead(200).write(Buffer.alloc(10));
+    const timers = fakeTimers();
+    const settled = assert.rejects(downloadFile({ ...OPTIONS(), url: url('/s'), dest: dest(), timers, idleMs: 30_000 }), /no data for 30 s.*--from.*proxy/s);
+    await bytesArrived(dest(), 10);
+    timers.fire(30_000);
+    await settled;
+  });
+
+  it('loadVerified reads the file ONCE, checks size and hash on those bytes and returns them: a swap afterwards changes nothing', async () => {
+    writeFileSync(dest(), BODY);
+    const loaded = await loadVerified(dest(), { sha256: sha(BODY), size: BODY.length }, { maxBytes: 100_000 });
+    writeFileSync(dest(), Buffer.from('EVIL'));
+    assert.deepEqual(loaded.buffer, BODY);
+    assert.equal(loaded.sha256, sha(BODY));
+  });
+
+  it('loadVerified refuses a file over maxBytes before reading it, and deletes a bad one unless it is the user\u2019s (keep)', async () => {
+    writeFileSync(dest(), BODY);
+    await assert.rejects(loadVerified(dest(), { sha256: sha(BODY), size: null }, { maxBytes: 100, keep: true }), /over the cap of 100/);
+    assert.equal(existsSync(dest()), true, 'a file of the user\u2019s (keep) is refused and left');
+    await assert.rejects(loadVerified(dest(), { sha256: 'f'.repeat(64), size: BODY.length }, { maxBytes: 100_000, keep: true }), /SHA-256 mismatch.*left where it is/s);
+    assert.equal(existsSync(dest()), true);
+    await assert.rejects(loadVerified(dest(), { sha256: 'f'.repeat(64), size: BODY.length }, { maxBytes: 100_000 }), /deleted/);
+    assert.equal(existsSync(dest()), false);
   });
 });
