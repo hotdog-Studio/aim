@@ -385,7 +385,7 @@ export type Materialized = { file: SourceFile; path: string } | { file: SourceFi
  * `kind`: set by the sources that are neither a mount nor a camera (they have no `cameraFolders`, so the scan
  * walks their whole volume), and the download phase is labelled `receiving` for an upload.
  */
-export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>; close(): Promise<void> }
+export interface SourceSession { volumeId: string; root?: string; kind?: 'drop' | 'upload'; hasCameraFolders(): Promise<boolean>; cameraRootsPresent?(): Promise<boolean>; list(signal?: AbortSignal): AsyncIterable<SourceFile>; materialize(f: SourceFile, workDir: string): Promise<string>; materializeMany?(files: SourceFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>; close(): Promise<void> }
 /** What a card shows when the OS refused to eject it because another program has it open (`Source.eject`'s `in_use`; also a thrown `eject`). */
 export const EJECT_IN_USE_MESSAGE = 'Windows could not eject this card: another program is using it';
 

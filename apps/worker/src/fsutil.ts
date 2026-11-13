@@ -166,6 +166,8 @@ const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 export interface RenameRetryDeps {
   rename?: (src: string, dst: string) => Promise<void>;
   wait?: (ms: number) => Promise<void>;
+  /** Asked before every attempt, the first included: false (the job was cancelled) means no rename is made or retried, and the answer is false. */
+  keep?: () => boolean;
 }
 
 const waitFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -175,13 +177,14 @@ const waitFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeo
  * about a second), on every platform; any other error surfaces at once, and after the sixth retry the original error does.
  * For a FINISHED file renamed into place only: an exclusive placement (`link`, whose EEXIST means "taken") never goes through it.
  */
-export async function renameRetry(src: string, dst: string, deps: RenameRetryDeps = {}): Promise<void> {
+export async function renameRetry(src: string, dst: string, deps: RenameRetryDeps = {}): Promise<boolean> {
   const move = deps.rename ?? fs.promises.rename;
   const wait = deps.wait ?? waitFor;
   for (let retry = 0; ; retry += 1) {
+    if (deps.keep?.() === false) return false;
     try {
       await move(src, dst); // NOSONAR S9382: each retry follows the refusal before it
-      return;
+      return true;
     } catch (err) {
       const pause = RENAME_RETRY_WAITS_MS[retry];
       const code = (err as NodeJS.ErrnoException).code;

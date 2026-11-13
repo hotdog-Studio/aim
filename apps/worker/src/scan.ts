@@ -554,7 +554,7 @@ export async function scanVolume(
   const files: ScannedFile[] = [];
   const aside: Aside = { outside: [], topLevel: [] };
   const shape: CardShape = { wholeTree: opts.wholeTree === true && !opts.requireDcim, nested: session.kind === 'drop' };
-  for await (const f of session.list()) {
+  for await (const f of session.list(opts.signal)) {
     if (isRootFailure(f)) throw new Error(`Cannot read the card: ${f.readError}`);
     if (opts.requireDcim && !inCameraRoots(f)) {
       keepAside(f, entryOpts, aside);

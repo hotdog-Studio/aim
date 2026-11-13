@@ -81,8 +81,12 @@ export interface CameraTransport {
   detect(): Promise<CameraPort[]>;
   /** Claims the camera and asks who it is; it answers within `timeoutMs` or throws. The core calls it once per plug-in, not on every poll. */
   identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity>;
-  /** Every file on the camera, folders included when the transport can name them (`CameraListing`). */
-  list(port: CameraPort): Promise<CameraFile[] | CameraListing>;
+  /**
+   * Every file on the camera, folders included when the transport can name them (`CameraListing`). `signal` is the job's cancel, optional and
+   * additive: a transport that honours it ends the listing at once and throws (nothing is listed); one that cannot (gphoto2 runs `--list-files` to the
+   * end or to its own 5-minute limit, as it always did) ignores it.
+   */
+  list(port: CameraPort, signal?: AbortSignal): Promise<CameraFile[] | CameraListing>;
   /**
    * Copies `files` — which the core has already judged path-safe, and which share one `folder` — to `cameraLocalPath(workDir, file)`, and
    * yields one `Materialized` per file: its `path`, or an `error` the user may read (a file that did not land; "Download failed: …").

@@ -69,6 +69,15 @@ const RESERVED_NAME = 'reserved name';
 /** The platforms whose file systems treat two names that differ only by case as one (NTFS and APFS as they are usually formatted). */
 const foldsCase = (platform: Platform): boolean => platform === 'win32' || platform === 'darwin';
 
+/**
+ * The fold two names are compared by on a case-folding platform: Unicode NFC (composed and decomposed accents are one name on APFS and HFS+), then
+ * upper case, then lower case (the round trip joins what a plain lower-casing leaves apart: final and medial sigma, long s, dotless i, and an
+ * expansion such as the sharp s, which is SS). NTFS compares by its own upcase table and APFS by its own normalisation, and neither is exactly any
+ * JavaScript fold, so this one is deliberately wide: when in doubt two names are treated as twins, because refusing one file is the safe side and
+ * overwriting another's copy is not. Used for the twin key and the staging suffix only; the name a file is written under is never changed.
+ */
+const foldName = (s: string): string => s.normalize('NFC').toUpperCase().toLowerCase();
+
 /** The text of a failure a transport threw: its own message (what the user may read), not `messageOf`'s code suffix. */
 const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messageOf(e));
 
@@ -616,16 +625,16 @@ export class CameraSession implements SourceSession {
   }
 
   /** The camera's files; a scan right after the camera-folders check takes that check's listing (once). */
-  async *list(): AsyncIterable<CameraFile> {
+  async *list(signal?: AbortSignal): AsyncIterable<CameraFile> {
     const checked = this.checked;
     this.checked = undefined;
-    yield* (checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.listing : await this.listFiles()).files;
+    yield* (checked !== undefined && this.now() - checked.at <= LISTING_REUSE_MS ? checked.listing : await this.listFiles(signal)).files;
   }
 
-  private async listFiles(): Promise<Listing> {
+  private async listFiles(signal?: AbortSignal): Promise<Listing> {
     let answer: CameraFile[] | CameraListing;
     try {
-      answer = await this.transport.list(this.port);
+      answer = await this.transport.list(this.port, signal);
     } catch (e) {
       // Listing claims the camera as `identify` does: another program holding it is the busy case.
       if (e instanceof BusyError) {
@@ -638,21 +647,27 @@ export class CameraSession implements SourceSession {
     const { files: listed, folders } = Array.isArray(answer) ? { files: answer, folders: [] } : answer;
     // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
     const files = this.markCollisions(listed.map((f) => (unsafePath(f, this.platform) ? { ...f, readError: UNSAFE_PATH } : f)));
-    this.listed = new Map(files.map((f) => [f.relpath, f]));
+    // Two files of one relpath: a hand-back by relpath resolves to the first that was accepted (else the first listed), never to a refused twin.
+    const byRelpath = new Map<string, CameraFile>();
+    for (const f of files) {
+      const held = byRelpath.get(f.relpath);
+      if (held === undefined || (held.readError !== undefined && f.readError === undefined)) byRelpath.set(f.relpath, f);
+    }
+    this.listed = byRelpath;
     return { files, roots: holdsCameraRoot(folders, files) };
   }
 
   /** The name a copy would have on disk, folded where the file system folds: two files with one key are one file. */
   private nameKey(f: { folder: string; name: string }): string {
     const key = [...folderSegments(f.folder), f.name].join('/');
-    return foldsCase(this.platform) ? key.toLowerCase() : key;
+    return foldsCase(this.platform) ? foldName(key) : key;
   }
 
   /** Whether `name` is a staging copy's: it ends with the staging suffix (in any case where the file system folds case). */
   private isStagingName(name: string): boolean {
     const suffix = this.stagingSuffix;
     if (suffix === undefined) return false;
-    return foldsCase(this.platform) ? name.toLowerCase().endsWith(suffix.toLowerCase()) : name.endsWith(suffix);
+    return foldsCase(this.platform) ? foldName(name).endsWith(foldName(suffix)) : name.endsWith(suffix);
   }
 
   /**

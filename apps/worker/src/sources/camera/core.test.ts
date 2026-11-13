@@ -42,6 +42,7 @@ class FakeTransport implements CameraTransport {
   readonly identified: string[] = [];
   readonly timeouts: number[] = [];
   readonly listed: string[] = [];
+  readonly signals: Array<AbortSignal | undefined> = [];
   readonly fetched: string[][] = [];
   released = 0;
   releasing: () => void = () => undefined;
@@ -56,8 +57,9 @@ class FakeTransport implements CameraTransport {
     return Promise.resolve().then(() => (this.identities.get(port.key) ?? (() => ({})))());
   }
 
-  list(port: CameraPort): Promise<CameraFile[] | CameraListing> {
+  list(port: CameraPort, signal?: AbortSignal): Promise<CameraFile[] | CameraListing> {
     this.listed.push(port.key);
+    this.signals.push(signal);
     return Promise.resolve().then(() => this.listing());
   }
 
@@ -729,5 +731,91 @@ describe('two camera files that would be one file on disk (Task 202 fix round 1)
     const results = await collect(session.materializeMany([a, b], WORK));
     expect(results.map((r) => ('error' in r ? r.error : 'copied')).toSorted()).toEqual(['copied', 'duplicate name']);
     expect(transport.fetched).toEqual([['A.JPG']]);
+  });
+});
+
+describe('the twin key folds names as far as a file system might (Task 202 fix round 2)', () => {
+  const sessionOf = (transport: FakeTransport, platform: Platform): CameraSession =>
+    new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform, stagingSuffix: '.part' });
+  const errorsOf = async (names: string[], platform: Platform): Promise<Array<string | undefined>> => {
+    const transport = new FakeTransport();
+    transport.listing = () => names.map((n) => file(DCIM, n));
+    return (await collect(sessionOf(transport, platform).list())).map((f) => f.readError);
+  };
+
+  // Pairs of names one file system may hold as one: composed and decomposed accents (APFS and HFS+ normalise), case mappings that a plain
+  // lower-casing misses (final and medial sigma, long s, dotless i), expansions (sharp s is SS), and plain ASCII.
+  const TWINS: Array<[string, string]> = [
+    ['é.jpg', 'é.jpg'],
+    ['ς.jpg', 'σ.jpg'],
+    ['ſ.jpg', 's.jpg'],
+    ['ı.jpg', 'I.jpg'],
+    ['straße.jpg', 'STRASSE.jpg'],
+    ['IMG_1.JPG', 'img_1.jpg'],
+    ['Å.jpg', 'Å.jpg'],
+  ];
+
+  it.each(TWINS)('treats %j and %j as one file on win32 and darwin, so the second is refused', async (a, b) => {
+    for (const platform of ['win32', 'darwin'] as const) {
+      expect(await errorsOf([a, b], platform)).toEqual([undefined, 'duplicate name']); // NOSONAR S9382: each platform is its own listing
+    }
+  });
+
+  it.each(TWINS)('keeps %j and %j as two files on linux, where names are exact', async (a, b) => {
+    expect(await errorsOf([a, b], 'linux')).toEqual([undefined, undefined]);
+  });
+
+  it('keeps names that no file system holds as one apart', async () => {
+    expect(await errorsOf(['a.jpg', 'b.jpg', 'é.jpg', 'e.jpg'], 'darwin')).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('matches the staging suffix after the same fold', async () => {
+    expect(await errorsOf(['A.JPG.PART', 'b.jpg.Part'], 'win32')).toEqual(['reserved name', 'reserved name']);
+  });
+});
+
+describe('a hand-back by relpath resolves to the file that was accepted (Task 202 fix round 2)', () => {
+  it('resolves two files of one relpath to the first listed, never to the refused twin, and refuses a hand-back with no accepted file', async () => {
+    const transport = new FakeTransport();
+    const first = file(DCIM, 'A.JPG', 1);
+    const twin = { ...file(DCIM, 'A.JPG', 2), handle: 'twin' };
+    transport.listing = () => [first, twin];
+    const session = new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform: 'linux', stagingSuffix: '.part' });
+    const listed = await collect(session.list());
+    const persisted: SourceFile = { relpath: first.relpath, size: 1, mtime: 0 };
+
+    const results = await collect(session.materializeMany([persisted], WORK));
+    expect(results).toEqual([{ file: persisted, path: cameraLocalPath(WORK, listed[0] as CameraFile) }]);
+    expect(transport.fetched).toEqual([['A.JPG']]);
+    expect(listed.map((f) => f.readError)).toEqual([undefined, 'duplicate name']);
+
+    // Both refused (the name is reserved): the hand-back is refused clearly.
+    transport.listing = () => [file(DCIM, 'X.part', 1), file(DCIM, 'X.part', 2)];
+    await collect(session.list());
+    const stray: SourceFile = { relpath: 'DCIM/100NIKON/X.part', size: 1, mtime: 0 };
+    expect(await collect(session.materializeMany([stray], WORK))).toEqual([{ file: stray, error: 'reserved name' }]);
+  });
+});
+
+describe('a cancel reaches a listing (Task 202 fix round 2)', () => {
+  it('hands the job’s signal to the transport’s list, and nothing when there is none', async () => {
+    const transport = new FakeTransport();
+    const session = new CameraSession({ volumeId: CAMERA.id, port: USB, transport });
+    const controller = new AbortController();
+
+    await collect(session.list(controller.signal));
+    await collect(session.list());
+    expect(transport.signals).toEqual([controller.signal, undefined]);
+  });
+
+  it('lists nothing, and keeps nothing as the listing, when the transport ends it for the cancel', async () => {
+    const transport = new FakeTransport();
+    const session = new CameraSession({ volumeId: CAMERA.id, port: USB, transport });
+    transport.listing = () => {
+      throw new Error('Cancelled');
+    };
+    await expect(collect(session.list(new AbortController().signal))).rejects.toThrow('Cannot list the camera: Cancelled');
+    transport.listing = () => [file(DCIM, 'A.JPG')];
+    expect((await collect(session.list())).map((f) => f.name)).toEqual(['A.JPG']);
   });
 });

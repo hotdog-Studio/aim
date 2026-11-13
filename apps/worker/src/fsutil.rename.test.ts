@@ -65,6 +65,34 @@ describe('renameRetry (Task 185, design 5.3)', () => {
   });
 });
 
+describe('renameRetry keeps nothing once it is told not to (Task 202 fix round 2)', () => {
+  it('does not rename at all when keep() is false from the start, and says so', async () => {
+    const { calls, deps } = flaky(0, 'EPERM');
+    expect(await renameRetry('a', 'b', { ...deps, keep: () => false })).toBe(false);
+    expect(calls).toEqual([]);
+  });
+
+  it('does not retry a refused rename after keep() turned false in between: no rename lands after the abort', async () => {
+    let kept = true;
+    const { calls, waits, deps } = flaky(1, 'EPERM');
+    const rename = async (src: string, dst: string): Promise<void> => {
+      try {
+        await deps.rename(src, dst);
+      } finally {
+        kept = false;
+      }
+    };
+    expect(await renameRetry('a', 'b', { rename, wait: deps.wait, keep: () => kept })).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(waits).toEqual([20]);
+  });
+
+  it('says true when it renamed, with or without a keep()', async () => {
+    expect(await renameRetry('a', 'b', { ...flaky(0, 'EPERM').deps, keep: () => true })).toBe(true);
+    expect(await renameRetry('a', 'b', flaky(1, 'EBUSY').deps)).toBe(true);
+  });
+});
+
 describe('renameRetry default wait', () => {
   afterEach(() => {
     vi.useRealTimers();

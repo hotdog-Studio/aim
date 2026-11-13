@@ -263,6 +263,22 @@ describe('classifyFile', () => {
 });
 
 describe('scanVolume', () => {
+  it('hands the job’s cancel to the session’s listing (Task 202 fix round 2), so a listing that can stop is stopped by it', async () => {
+    const seen: Array<AbortSignal | undefined> = [];
+    const session: SourceSession = {
+      ...stub([f('DCIM/100/A.JPG')]),
+      list: async function* (signal?: AbortSignal) {
+        seen.push(signal);
+        yield f('DCIM/100/A.JPG');
+      },
+    };
+    const controller = new AbortController();
+
+    await scanVolume(session, { ...base, signal: controller.signal });
+    await scanVolume(session, base);
+    expect(seen).toEqual([controller.signal, undefined]);
+  });
+
   it('requireDcim true scans only DCIM (case-insensitive)', async () => {
     const out = await scanVolume(
       stub([f('DCIM/100/A.JPG'), f('dcim/100/B.JPG'), f('REC001.MP4')]),
