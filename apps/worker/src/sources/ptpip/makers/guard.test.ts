@@ -71,24 +71,36 @@ const hexList = (codes: readonly number[]): string => codes.map((c) => '0x' + c.
 const specifiersOf = (text: string): string[] => [...codeOf(text).matchAll(SPECIFIER)].map((m) => m[2] as string);
 const allowedSpecifier = (specifier: string): boolean => ALLOWED_SPECIFIERS.has(specifier) || /^\.\/[\w-]+\.ts$/.test(specifier);
 
-/** Everything wrong with one maker file's source, given the codes it is pinned to (undefined: the file is not pinned at all). */
-function problemsOf(name: string, text: string, pinned: readonly number[] | undefined): string[] {
+/** What each pattern means when it matches a maker file's code. */
+const RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [NAMES, 'names an operation that writes, deletes, captures, switches a mode or sends a profile or a firmware'],
+  [BUILT_CODE, 'builds a number with an operator next to a hex, binary or octal literal: write each operation code whole'],
+  [RUNTIME_BUILT, 'builds something at run time (parseInt, eval, Function, fromCharCode): write each operation code as a literal'],
+  [COMPUTED_IMPORT, 'has an import or require whose module is not a literal'],
+  [SOCKETS, 'names the packet encoder or a socket: a maker module does its I/O only through session.send'],
+  [DATA_PHASE, 'builds a data phase: the session has no data-out path by design'],
+];
+
+/** What is wrong with the codes a file names against the codes it is pinned to (undefined: the file is not pinned at all). */
+function codeProblems(name: string, text: string, pinned: readonly number[] | undefined): string[] {
   const problems: string[] = [];
-  const code = codeOf(text);
   if (pinned === undefined) problems.push(`${name} is not pinned: add its row to PINNED with each code's name, meaning, source and "reads only"`);
   const found = [...new Set(operationLiterals(text))].toSorted((a, b) => a - b);
   const expected = [...new Set(pinned ?? [])].toSorted((a, b) => a - b);
   if (found.join() !== expected.join()) problems.push(`${name} names codes [${hexList(found)}] but is pinned to [${hexList(expected)}]`);
   for (const c of found) if (isDeniedOperation(c)) problems.push(`${name} names 0x${c.toString(16)}, which is on the deny-list`);
   for (const c of expected) if (isDeniedOperation(c) || ALLOWED_OPERATIONS.has(c)) problems.push(`${name} is pinned to 0x${c.toString(16)}, which is denied or already one of the nine`);
-  if (NAMES.test(code)) problems.push(`${name} names an operation that writes, deletes, captures, switches a mode or sends a profile or a firmware`);
-  if (BUILT_CODE.test(code)) problems.push(`${name} builds a number with an operator next to a hex, binary or octal literal: write each operation code whole`);
-  if (RUNTIME_BUILT.test(code)) problems.push(`${name} builds something at run time (parseInt, eval, Function, fromCharCode): write each operation code as a literal`);
-  for (const specifier of specifiersOf(text)) if (!allowedSpecifier(specifier)) problems.push(`${name} imports '${specifier}': a maker file imports only ../session.ts, ../packets.ts and its siblings in makers/`);
-  if (COMPUTED_IMPORT.test(code)) problems.push(`${name} has an import or require whose module is not a literal`);
-  if (SOCKETS.test(code)) problems.push(`${name} names the packet encoder or a socket: a maker module does its I/O only through session.send`);
-  if (DATA_PHASE.test(code)) problems.push(`${name} builds a data phase: the session has no data-out path by design`);
   return problems;
+}
+
+/** Everything wrong with one maker file's source, given the codes it is pinned to (undefined: the file is not pinned at all). */
+function problemsOf(name: string, text: string, pinned: readonly number[] | undefined): string[] {
+  const code = codeOf(text);
+  const imports = specifiersOf(text)
+    .filter((specifier) => !allowedSpecifier(specifier))
+    .map((specifier) => `${name} imports '${specifier}': a maker file imports only ../session.ts, ../packets.ts and its siblings in makers/`);
+  const rules = RULES.filter(([pattern]) => pattern.test(code)).map(([, message]) => `${name} ${message}`);
+  return [...codeProblems(name, text, pinned), ...imports, ...rules];
 }
 
 /** Every script file under `makers/` at any depth, except tests, relative to `makers/`. */
