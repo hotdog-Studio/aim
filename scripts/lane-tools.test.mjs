@@ -364,7 +364,7 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
   it('says "Not available on Windows" for every tool whose features have no Windows build, and no row claims one', () => {
     const unavailable = toolNames().filter((name) => allNeeds().filter((n) => n.tools.includes(name)).every((n) => n.windows === false));
     assert.ok(unavailable.length > 0);
-    const line = section.find((l) => l.includes('Not available on Windows'));
+    const line = section.find((l) => l.startsWith('**Not available on Windows:**'));
     assert.ok(line, 'the section never says "Not available on Windows"');
     for (const name of unavailable) assert.ok(line.includes(`\`${name}\``), `${name} is not in the "Not available on Windows" line`);
     for (const name of unavailable) assert.ok(!rows.some((r) => r.includes(`\`${name}\``)), `${name} has no Windows build but has a row`);
@@ -387,12 +387,52 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
       const row = rows.find((l) => l.startsWith(`| ${label} |`));
       assert.match(row, /third-party/, `the ${label} row does not say its build is third-party`);
     }
-    assert.match(rows.find((l) => l.startsWith('| ffmpeg, ffprobe |')), /BtbN/);
+    assert.match(rows.find((l) => l.startsWith('| ffmpeg, ffprobe |')), /essentials/);
   });
 
   it('installs ascmhl from wheels only, with the repo’s hashes', () => {
     const row = rows.find((l) => l.startsWith('| ascmhl |'));
     assert.ok(row.includes('--only-binary=:all:') && row.includes('--require-hashes'));
+  });
+
+  describe('the one command that fetches them (W3-fetch, D75)', () => {
+    const text = section.join('\n');
+    const manifest = JSON.parse(readFileSync(join(ROOT, 'scripts', 'tools-manifest.json'), 'utf8'));
+    const tools = Object.entries(manifest.platforms['win32-x64'].tools);
+
+    it('says the command, its options, what it checks before it unpacks, where the files go, how to remove them and how to check', () => {
+      for (const needle of ['corepack pnpm tools:fetch', '--only=', '--dry-run', '--from=', '--python=', 'SHA-256', 'before', 'vendor\\tools\\win32-x64', 'delete the folder `vendor\\tools`', 'node scripts\\assert-lane-tools.mjs --host', 'AIM_BUNDLED_TOOLS_DIR', 'build:app']) {
+        assert.ok(text.includes(needle), `the section does not say "${needle}"`);
+      }
+    });
+
+    it('says what it never does: no PATH or registry change, no administrator rights, nothing downloaded is run, no http, a different folder is never overwritten', () => {
+      for (const pattern of [/never changes `PATH` or the registry/, /never asks for administrator rights/, /never starts a program it downloaded/, /https only/, /never overwritten or deleted/, /HTTPS_PROXY/]) {
+        assert.match(text, pattern);
+      }
+    });
+
+    it('has a row per fetched tool in the "what it downloads" table, with the manifest\u2019s version, size, builder and licence', () => {
+      const table = section.filter((l) => /^\| `(?:ffmpeg|rclone|restic|dnglab|hugin|ascmhl)` \|/.test(l));
+      assert.equal(table.length, tools.length);
+      for (const [name, tool] of tools) {
+        const row = table.find((l) => l.startsWith(`| \`${name}\` |`));
+        assert.ok(row, name);
+        const cells = row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
+        assert.equal(cells[1], tool.version, name);
+        if (tool.size !== null && tool.size !== undefined) assert.equal(cells[2], `${(tool.size / 1e6).toFixed(1)} MB`, name);
+        assert.ok(cells[4].includes(tool.builtBy.name.replace(/^the /, '')), `${name}: built by ${cells[4]}`);
+        assert.ok(cells[5] === tool.licence, `${name}: licence ${cells[5]}`);
+      }
+      assert.match(table.find((l) => l.startsWith('| `ffmpeg` |')), /third party/);
+    });
+
+    it('says what only an owner\u2019s run settles about Hugin: whether msiexec /a works without administrator rights, and what then shows', () => {
+      assert.match(text, /msiexec \/a/);
+      assert.match(text, /not known until it is\s+run/);
+      assert.match(text, /Not available on Windows/);
+      assert.match(text, /hugin-msi\.log/);
+    });
   });
 
   it('names no repackager of programs (chocolatey, scoop, PortableApps)', () => {

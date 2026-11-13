@@ -393,37 +393,100 @@ and in each of their `bin` folders, and the first match wins. The details, the `
 
 ### Tools on Windows
 
-The table is the install list: for each program, the Windows build AIM is tested with, how its version compares with the release the repo's
-`Dockerfile` pins for the Linux image, the install line, and where the file has to end up for AIM to find it. All of them are 64-bit
-builds for Windows 10 or 11 on Intel or AMD. A feature whose program is missing stays off and says which program it wants (Settings,
-Tools); AIM runs without any of them. After installing, `node scripts\assert-lane-tools.mjs --host` asks the programs the real-tool tests
-use, one by one, in the way AIM looks for them, and prints the path where each was found; it ends a program that does not answer within 30 seconds and says so. On a development PC the gate that then
-runs the real-tool tests against these programs is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)); it stops at its first step, one message naming
-each program it did not find or did not like and the row of this table to follow, until every program answers.
+Some features start programs of other projects: ffmpeg (thumbnails, video, timelapse), rclone, restic, dnglab (DNG conversion) and Hugin (HDR merge, focus stack,
+panorama). On Windows **one command fetches them**, pinned and hash-checked, into AIM's own folder, and AIM finds them there: no checklist, no change to `PATH`, no
+administrator rights.
 
-| Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | Install | Where AIM finds it |
+```powershell
+corepack pnpm tools:fetch
+```
+
+Run it in the clone, once. The programs come with AIM in a later release (the packaging release); until then this is how a clone gets them. AIM runs without any of
+them: a feature whose program is missing stays off and says which one it wants (Settings, Tools), and the Tools section shows each program that is found and where.
+
+**What the command does**
+
+- It downloads each file over https only. A redirect to http, to a URL with credentials or to a host outside GitHub and SourceForge is refused, a file is cut off at
+  a size limit, and a transfer that stalls (30 seconds with no data) or runs past 15 minutes is ended. It reads no proxy variable: `HTTPS_PROXY` has no effect unless you set
+  Node's own `NODE_USE_ENV_PROXY=1`. Behind a proxy that does not work, download the files by hand (the URLs are in `scripts/tools-manifest.json` and in the table below) into a
+  folder and run `corepack pnpm tools:fetch --from=<that folder>`: the same hash check applies, and a file of yours is never deleted.
+- It checks the SHA-256 against `scripts/tools-manifest.json` **before** anything is unpacked. A file that does not match is deleted, nothing is unpacked, and the message
+  shows both hashes.
+- It unpacks only the files the manifest names, to the paths the manifest gives, after checking every entry of the archive: an entry with `..`, an absolute or drive-qualified
+  name, a symbolic link or junction, a device, a name twice, more entries or more bytes than the limits refuses the whole archive. The files are unpacked into a temporary
+  folder under `vendor\tools\win32-x64` that is renamed into place only when it is complete, so a run that is killed leaves nothing AIM would find (the next run reports the
+  leftover folder, and removes it once it is an hour old).
+- A second run skips what is already there (the folder carries a marker with the archive's hash). A folder that is there but is not what the manifest says (yours, another
+  version, a missing program) is refused with a message and is never overwritten or deleted.
+- It never starts a program it downloaded, never changes `PATH` or the registry, and never asks for administrator rights. The two other programs it starts are Windows' own
+  `msiexec` (Hugin, below) and your Python's `pip` (ascmhl, below), each by its full path.
+- It prints one line per tool and a summary, and exits 0 only when every requested tool is in place (1 when one is not, 2 for a bad command line).
+
+Options: `--only=ffmpeg,rclone` fetches just those; `--dry-run` says what it would fetch, from where and how large, and changes nothing; `--from=<folder>` uses files already
+downloaded; `--python=<python.exe>` names the Python for ascmhl.
+
+**What it downloads** (the manifest is the source of every value; each was read from the publisher's own page, release record or a winget-pkgs manifest on 2026-11-13)
+
+| Tool | Version | Download | From | Built by | Licence |
 | --- | --- | --- | --- | --- | --- |
-| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build**: ffmpeg.org publishes source only and links two Windows builders, gyan.dev (its "full" build, a zip, used here) and BtbN (`github.com/BtbN/FFmpeg-Builds`), neither among the sources the Dockerfile uses; the choice is yours | 9.0.2 (no pin: the image has Debian's 5.1; AIM's ffmpeg arguments have not been run against 9.0.2 yet) | `winget install --id Gyan.FFmpeg -e --version 9.0.2`, or unzip [ffmpeg-9.0.2-full_build.zip](https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-full_build.zip) into the tools folder | `tools\ffmpeg-9.0.2-full_build\bin\ffmpeg.exe` (the zip), or the winget link folder on `PATH` |
-| rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | rclone.org's official build, a zip | 1.75.2 (the pin) | `winget install --id Rclone.Rclone -e --version 1.75.2`, or unzip [rclone-v1.75.2-windows-amd64.zip](https://github.com/rclone/rclone/releases/download/v1.75.2/rclone-v1.75.2-windows-amd64.zip) into the tools folder | `tools\rclone-v1.75.2-windows-amd64\rclone.exe` (the zip), or the winget link folder on `PATH` |
-| restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | `winget install --id restic.restic -e --version 0.19.1`, or unzip [restic_0.19.1_windows_amd64.zip](https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_windows_amd64.zip) into `tools\restic` and rename the exe to `restic.exe` | `tools\restic\restic.exe`: the file must be called `restic.exe` |
-| dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | no winget package; unzip [dnglab-win-x64_v0.8.0.zip](https://github.com/dnglab/dnglab/releases/download/v0.8.0/dnglab-win-x64_v0.8.0.zip) into `tools\dnglab` | `tools\dnglab\dnglab.exe` |
-| Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | `winget install --id Hugin.Hugin -e --version 2025.0.1` (Windows asks for permission), then a link into the tools folder: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\hugin" -Target "$env:ProgramFiles\Hugin"` | `tools\hugin\bin\` (Hugin's `bin` folder, through the link) |
-| libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`; AIM accepts either), `heif-info`: the HEIC/HEIF transform; `heif-enc` only in the real-tool tests | **no build from the libheif project** (source only). The one packaged build found is a **third-party build**, MSYS2's `mingw-w64-x86_64-libheif`; MSYS2 is not among the sources the Dockerfile uses, so the choice is yours (without it the HEIC/HEIF transform is not available on Windows) | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | **not needed for now**: until the packaging release the HEIC/HEIF transform is not available on Windows (owner decision D74) and no step of the install list installs libheif; if you install it anyway: `winget install --id MSYS2.MSYS2 -e`, then in the "MSYS2 MINGW64" shell `pacman -Syu` and `pacman -S mingw-w64-x86_64-libheif`, then a link: `New-Item -ItemType Junction -Path "$env:ProgramData\AIM\tools\msys2-mingw64" -Target C:\msys64\mingw64` | `tools\msys2-mingw64\bin\heif-dec.exe` (through the link) |
-| ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | in a virtual environment: `python -m venv "$env:LOCALAPPDATA\AIM\ascmhl"`, then `pip install --only-binary=:all: --require-hashes -r scripts\ascmhl-requirements.txt` with that environment's pip (the file also holds `colorama`, which only Windows installs), then copy `ascmhl.exe` and `ascmhl-debug.exe` from its `Scripts` folder into the tools folder | `tools\ascmhl.exe`, `tools\ascmhl-debug.exe` (pip's launchers; they start the environment's Python by its full path) |
-| Immich CLI | `immich`: the Immich (CLI) exporter | the Immich project's npm package `@immich/cli`, **shipped inside AIM** as a dependency of the worker (AGPL-3.0; AIM starts it as a separate program with its own Node) | 3.3.5 (the pin: the `Dockerfile`'s `ARG IMMICH_CLI_VERSION` and the worker's `package.json` name one release; the CLI's major follows the Immich server's) | nothing to install. To use another release (a server of another major): `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@<release>`, which leaves a global CLI alone | `worker\node_modules\@immich\cli\bin\immich` in the AIM folder (`apps\worker\node_modules\@immich\cli\bin\immich` in a clone), used after the tools folder and before `PATH`; a copy in the tools folder (`tools\immich\immich.cmd` when put there with the npm line) is read first and wins: a shim AIM never runs itself, so the exporter starts AIM's own Node on the package's entry beside it |
-| exiftool | `exiftool`: capture dates and camera data | comes inside AIM (`exiftool-vendored.exe`) | 13.59.3 (the Linux image has the same release) | nothing to install | inside the install |
+| `ffmpeg` | 9.0.2 | 114.8 MB | GitHub (GyanD/codexffmpeg release, the "essentials" zip) | gyan.dev, a third party | GPL-3.0 |
+| `rclone` | 1.75.2 | 31.6 MB | GitHub (rclone/rclone release) | the rclone project | MIT |
+| `restic` | 0.19.1 | 11.2 MB | GitHub (restic/restic release) | the restic project | BSD-2-Clause |
+| `dnglab` | 0.8.0 | 4.4 MB | GitHub (dnglab/dnglab release) | the dnglab project | LGPL-2.1 |
+| `hugin` | 2025.0.1 | about 50 MB (the size is not published in bytes) | SourceForge (the Hugin project's MSI) | the Hugin project | GPL-2.0 |
+| `ascmhl` | 1.2 | pip, from PyPI | the Python Package Index (hashes in `scripts\ascmhl-requirements.txt`) | the ASC MHL project (PyPI) | MIT |
 
-**Not available on Windows:** `lsblk`, `blkid`, `mount`, `umount` and `blockdev` (the Block source: card readers are the Card reader source on Windows) and `gphoto2` (the PTP source: USB and network cameras on Windows come with a later release). Settings shows them as "Not available on Windows" and does not count them as missing.
+The downloads add up to about 212 MB. What they take unpacked is not measured (an ffmpeg executable alone is around 100 MB, Hugin's files a few hundred MB): plan on 1 GB, and
+on minutes rather than seconds on an ordinary connection. ffmpeg is a **third-party** GPL build (ffmpeg.org publishes source only); its smaller "essentials" variant is used because
+it holds everything AIM's argument lists use (libx264, the native AAC encoder, zscale, tonemap, lut3d, the PNG encoder). The licences and where each source is are in
+[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md); whether a release may carry these programs is settled in the packaging release.
 
-- **The tools folder** is `%ProgramData%\AIM\tools` (or `AIM_TOOLS_DIR`). The links above are folder junctions, which need no administrator rights: AIM looks inside a
-  folder directly in the tools folder and in its `bin` folder, and a junction is such a folder. Start AIM once before you make the folder, so AIM creates `%ProgramData%\AIM` as a private
-  folder, or set `AIM_TOOLS_DIR` to a folder of your own. Remove a link with `cmd /c rmdir "<the link>"`, which removes the link and never what it points to. If PowerShell says
-  "running scripts is disabled" for `npm`, use `npm.cmd` (and `immich.cmd`): the policy refuses the `.ps1` scripts npm installs, not the `.cmd` ones.
-- **winget's portable packages** (ffmpeg, rclone, restic) put their command in `%LOCALAPPDATA%\Microsoft\WinGet\Links` through a symbolic link, which Windows lets only an
-  administrator or a user with Developer Mode on make. If `winget` reports that it could not create the link, or the command is not found in a new console, use the zip instead;
-  a link that is there is found (AIM follows it, and never a `.cmd`).
+**Where the programs go.** `vendor\tools\win32-x64\<tool>\` in the clone (git and Docker ignore `vendor`). AIM's worker looks for a program in the tools folder first (your own
+builds: `%ProgramData%\AIM\tools`, or `AIM_TOOLS_DIR`), then in this bundled folder, then on `PATH`; it finds the folder from its own module location, never from the working folder.
+`corepack pnpm build:app` copies the tools a build ships into `tools\win32-x64\` of the build folder (a big file is a hard link where the volume allows, so nothing large is copied),
+and a built AIM finds them there the same way; the test-only ascmhl is never copied. `AIM_BUNDLED_TOOLS_DIR` names another bundled folder (set to nothing: none).
+
+**Hugin.** Its only Windows file is an installer (MSI). The command unpacks it with Windows' own administrative install, `msiexec /a`, which copies the files into a temporary
+folder and registers nothing, then keeps the folder that holds Hugin's nine programs. Whether Windows allows that without administrator rights for this MSI is not known until it is
+run. When it does not work (or the path of the clone holds a space, which msiexec's syntax cannot take), the command says why, keeps msiexec's log as `vendor\tools\win32-x64\hugin-msi.log`,
+goes on with the others, exits 1 and records the state: Settings then shows Hugin's three transforms (HDR, focus stack, panorama) as "Not available on Windows", and the native gate skips
+their four suites for that reason only. A Hugin of your own in the tools folder (`%ProgramData%\AIM\tools\hugin\bin`) is used instead.
+
+**ascmhl** is only used by the tests (AIM writes ASC MHL manifests itself). It needs Python 3.11 or later on `PATH` (the Microsoft Store's stub is skipped) or `--python=<python.exe>`;
+without one the command says so and reports ascmhl as not fetched. It makes a private environment in `vendor\tools\win32-x64\ascmhl-env` and installs from `scripts\ascmhl-requirements.txt`
+with `--require-hashes --only-binary=:all:`, so only hash-pinned wheels are installed and nothing is built; pip (which does honour proxy settings) downloads them from PyPI. The environment
+holds absolute paths, so it stays where it was made.
+
+**Remove everything it fetched:** delete the folder `vendor\tools` (nothing is changed anywhere else: no `PATH`, no registry, no other folder). A build folder is removed by deleting `dist\aim`.
+
+**Check the result:** `node scripts\assert-lane-tools.mjs --host` asks each program, the way AIM finds it, and prints where it was found; on a development PC the gate that runs the real-tool
+tests against them is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)). A tool that is missing is reported as `MISSING` with the one command
+that fetches it.
+
+The table is the list of programs: for each, the Windows build AIM is tested with, how its version compares with the release the repo's `Dockerfile` pins for the Linux image, what the command does
+for it, and where AIM finds the file. All of them are 64-bit builds for Windows 10 or 11 on Intel or AMD.
+
+| Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | What `tools:fetch` does | Where AIM finds it |
+| --- | --- | --- | --- | --- | --- |
+| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; AIM's ffmpeg arguments are run against 9.0.2 by the real-tool tests) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
+| rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | the rclone project's own build, a zip | 1.75.2 (the pin) | downloads the zip, takes `rclone.exe` | `vendor\tools\win32-x64\rclone\rclone.exe` |
+| restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | downloads the zip and stores its exe as `restic.exe` (AIM looks for that name) | `vendor\tools\win32-x64\restic\restic.exe` |
+| dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | downloads the zip, takes `dnglab.exe` and the files beside it | `vendor\tools\win32-x64\dnglab\dnglab.exe` |
+| Hugin | `align_image_stack`, `enfuse` (HDR merge, focus stack); `pto_gen`, `cpfind`, `cpclean`, `autooptimiser`, `pano_modify`, `hugin_executor` (panorama); `enblend` (panorama blend) | the Hugin project's Windows installer, an MSI (no zip exists) | 2025.0.1 (no pin: the image has Debian's `hugin-tools`, `enfuse` and `enblend`) | downloads the MSI and unpacks it with `msiexec /a`; when that does not work the transforms read "Not available on Windows" | `vendor\tools\win32-x64\hugin\bin\` |
+| libheif tools | `heif-convert` (libheif 1.23 calls it `heif-dec`; AIM accepts either), `heif-info`: the HEIC/HEIF transform; `heif-enc` only in the real-tool tests | **no build from the libheif project** (source only). The one packaged build found is a **third-party build**, MSYS2's `mingw-w64-x86_64-libheif`; MSYS2 is not among the sources the Dockerfile uses (without it the HEIC/HEIF transform is not available on Windows) | 1.23.7 (no pin: the image has Debian's `libheif-examples`, 1.15) | **nothing**: until the packaging release the HEIC/HEIF transform is not available on Windows (owner decision D74) | not installed |
+| ascmhl | `ascmhl`, `ascmhl-debug`: the real-tool tests of the ASC MHL manifest; AIM itself writes manifests without it | the PyPI package `ascmhl`, a pure-Python wheel (Python 3.11 or later) | 1.2 (the pin, with the hashes in `scripts\ascmhl-requirements.txt`) | makes a private environment and runs `pip install --only-binary=:all: --require-hashes -r scripts\ascmhl-requirements.txt` in it (the file also holds `colorama`, which only Windows installs), then copies pip's two launchers | `vendor\tools\win32-x64\ascmhl\bin\ascmhl.exe`, `ascmhl-debug.exe` (they start the environment's Python by its full path) |
+| Immich CLI | `immich`: the Immich (CLI) exporter | the Immich project's npm package `@immich/cli`, **shipped inside AIM** as a dependency of the worker (AGPL-3.0; AIM starts it as a separate program with its own Node) | 3.3.5 (the pin: the `Dockerfile`'s `ARG IMMICH_CLI_VERSION` and the worker's `package.json` name one release; the CLI's major follows the Immich server's) | nothing: it is already in the clone's `pnpm install`. To use another release (a server of another major): `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@<release>`, which leaves a global CLI alone | `worker\node_modules\@immich\cli\bin\immich` in the AIM folder (`apps\worker\node_modules\@immich\cli\bin\immich` in a clone), used after the tools folder and before `PATH`; a copy in the tools folder (`tools\immich\immich.cmd` when put there with the npm line) is read first and wins: a shim AIM never runs itself, so the exporter starts AIM's own Node on the package's entry beside it |
+| exiftool | `exiftool`: capture dates and camera data | comes inside AIM (`exiftool-vendored.exe`) | 13.59.3 (the Linux image has the same release) | nothing to fetch | inside the install |
+
+**Not available on Windows:** `lsblk`, `blkid`, `mount`, `umount` and `blockdev` (the Block source: card readers are the Card reader source on Windows) and `gphoto2` (the PTP source: USB and network cameras on Windows come with a later release). Settings shows them as "Not available on Windows" and does not count them as missing. Hugin's tools read the same way when Hugin did not unpack.
+
+- **The tools folder** is `%ProgramData%\AIM\tools` (or `AIM_TOOLS_DIR`) and stays for your own builds: a program in it is used before the fetched one. AIM looks inside a
+  folder directly in the tools folder and in its `bin` folder, so a folder junction (made with `New-Item -ItemType Junction`, which needs no administrator rights) to an install of
+  yours is read like a folder placed there. Start AIM once before you make the folder, so AIM creates `%ProgramData%\AIM` as a private folder, or set `AIM_TOOLS_DIR` to a folder of your
+  own. Remove a link with `cmd /c rmdir "<the link>"`, which removes the link and never what it points to. If PowerShell says "running scripts is disabled" for `npm`, use `npm.cmd`
+  (and `immich.cmd`): the policy refuses the `.ps1` scripts npm installs, not the `.cmd` ones.
 - **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says. When the option is on, the job log carries one warning line, `Hardware encoding (vaapi) is not available: /dev/dri/renderD128 is not there (map /dev/dri into the container); encoding in software` (`qsv` in place of `vaapi` when that is the option); the advice about the container is the Linux image's and does not apply here.
-- **Restic and rclone.** A restic repository `rclone:` is started with the rclone AIM found: when that one is in the tools folder AIM tells restic its path; when it is on `PATH`, restic finds it itself.
+- **Restic and rclone.** A restic repository `rclone:` is started with the rclone AIM found: when that one is in the tools folder or the bundled folder AIM tells restic its path; when it is on `PATH`, restic finds it itself.
 
 ### Start
 
