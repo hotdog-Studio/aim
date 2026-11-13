@@ -1,6 +1,8 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { HEIC_FIXTURE_DIR, makeWicHeics, WIC_SIZES } from '../../../../test/helpers/heic-fixtures.ts';
@@ -215,7 +217,33 @@ describe('the child process entry', () => {
 });
 
 describe('the fixtures', () => {
-  it('are small enough to commit (100 KB each)', async () => {
-    for (const name of ['scene-320.heic', 'scene-grid.heic', 'scene-two.heic']) expect((await stat(path.join(HEIC_FIXTURE_DIR, name))).size).toBeLessThan(100 * 1024);
+  it('are small enough to commit (100 KB each): all four files of the folder', async () => {
+    const committed = (await readdir(HEIC_FIXTURE_DIR)).filter((name) => name.endsWith('.heic')).toSorted();
+    expect(committed).toEqual(['scene-320-exif.heic', 'scene-320.heic', 'scene-grid.heic', 'scene-two.heic']);
+    for (const name of committed) expect((await stat(path.join(HEIC_FIXTURE_DIR, name))).size).toBeLessThan(100 * 1024);
+  });
+});
+
+describe('what the strict-decode offset and the 10-bit behaviour stand on', () => {
+  const here = (file: string): string => fileURLToPath(new URL(file, import.meta.url));
+
+  it('pins libheif-js to the exact version the offset was proven on, in package.json and in what is installed', async () => {
+    const manifest = JSON.parse(await readFile(here('../../package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    expect(manifest.dependencies['libheif-js']).toBe('1.23.5');
+    const installed = JSON.parse(await readFile(createRequire(import.meta.url).resolve('libheif-js/package.json'), 'utf8')) as { version: string };
+    // A version bump fails here first: STRICT_DECODING_OFFSET in heif-wasm.ts is libheif 1.23's struct layout, to be proven again by the cut-grid cases above.
+    expect(installed.version).toBe('1.23.5');
+  });
+
+  it('the 10-bit evidence: the Linux cross-check keeps its 10-bit case, running, unless the decoder refuses bit depths above 8', async () => {
+    const decoder = await readFile(here('./heif-wasm.ts'), 'utf8');
+    const code = decoder.split('\n').filter((line) => !line.trimStart().startsWith('*') && !line.trimStart().startsWith('//'));
+    const refuses = code.some((line) => line.includes('_heif_image_handle_get_luma_bits_per_pixel'));
+    if (refuses) return; // the decoder says no to 10-bit itself: nothing is left to prove by a comparison
+    const lane = await readFile(here('./heif.lane.test.ts'), 'utf8');
+    // The describe holding the case is gated on the libheif tools only, and the case itself is a plain `it` that compares the real 10-bit file.
+    expect(lane).toMatch(/describe\.skipIf\(!HAS_HEIF\)\('the built-in decoder against heif-convert, picture for picture'/);
+    expect(lane).toMatch(/^ {2}it\('makes the picture heif-convert makes of a 10-bit file[^\n]*\n {4}await compare\('tenBit', heics\.tenBit\);/m);
+    expect(lane).not.toMatch(/\b(?:it|describe)\.(?:skip|todo)\b|\bxit\(|\bxdescribe\(/);
   });
 });

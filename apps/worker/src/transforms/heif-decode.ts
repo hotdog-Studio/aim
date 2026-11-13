@@ -33,6 +33,15 @@ export interface HeifDecoder {
   toJpeg(file: MediaFile, out: string, ctx: ExportContext, notes: DecodeNotes): Promise<void>;
 }
 
+/** Calls `fire` after `ms` and gives back what cancels it: the clock the bound runs on, replaced by a test that advances it itself. */
+export type BoundTimer = (fire: () => void, ms: number) => () => void;
+
+const realTimer: BoundTimer = (fire, ms) => {
+  const timer = setTimeout(fire, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
 /** One decode may take three minutes (a 100-megapixel picture takes about 8 s on a desktop; the rest is margin for a slow disk or an antivirus scan). */
 export const DECODE_TIMEOUT_MS = 180_000;
 
@@ -50,6 +59,8 @@ export interface WasmDecoderOptions {
   execPath?: string;
   childPath?: string;
   timeoutMs?: number;
+  /** The clock the time bound runs on (a timer that fires after `timeoutMs`); a test gives one it advances. */
+  timer?: BoundTimer;
   maxPixels?: number;
   maxFileBytes?: number;
 }
@@ -76,10 +87,9 @@ const NAME = 'the built-in HEIC decoder';
 const lastLine = (text: string): string => text.split(/\r\n|\r|\n/).filter((line) => line.trim() !== '').at(-1)?.trim() ?? '';
 
 /** A failed run in words for the job log: the child's own reason, a timeout, or what a death with no word probably was. */
-function explain(error: unknown, timeoutMs: number): Error {
+function explain(error: unknown): Error {
   if (!(error instanceof ToolError)) return new Error(`${NAME} could not start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   const said = lastLine(error.stderr);
-  if (error.kind === 'timeout') return new Error(`${NAME} timed out after ${timeoutMs / 1000} s`, { cause: error });
   if (error.kind === 'exit') return new Error(said === '' ? `${NAME} stopped with code ${error.code} and no message (out of memory?)` : said, { cause: error });
   return new Error(said === '' ? `${NAME} was ended by the system (out of memory?)` : `${NAME} could not start: ${said}`, { cause: error });
 }
@@ -89,6 +99,7 @@ export function createWasmDecoder(opts: WasmDecoderOptions = {}): HeifDecoder {
   const execPath = opts.execPath ?? process.execPath;
   const childPath = opts.childPath ?? childEntryOf(import.meta.url);
   const timeoutMs = opts.timeoutMs ?? DECODE_TIMEOUT_MS;
+  const timer = opts.timer ?? realTimer;
   const maxPixels = opts.maxPixels ?? MAX_PIXELS;
   const maxFileBytes = opts.maxFileBytes ?? MAX_FILE_BYTES;
   return {
@@ -100,17 +111,27 @@ export function createWasmDecoder(opts: WasmDecoderOptions = {}): HeifDecoder {
       try {
         // `--no-warnings`: Node's notice that it runs TypeScript (development) must not be what a failure's last stderr line says.
         const args = ['--no-warnings', childPath, file.path, part, String(notes.quality), String(maxPixels), String(maxFileBytes)];
+        // The bound is this decoder's own, on `timer`: when it fires the child is ended through the same signal a cancel uses.
+        const bound = new AbortController();
+        let timedOut = false;
+        const stopTimer = timer(() => {
+          timedOut = true;
+          bound.abort();
+        }, timeoutMs);
+        const signal = ctx.signal === undefined ? bound.signal : AbortSignal.any([ctx.signal, bound.signal]);
         try {
           await runTool(execPath, args, {
-            ctx,
-            timeoutMs,
+            ctx: { cancelled: () => ctx.cancelled(), signal },
             onProgress: (line) => {
               const report = resultOf(line);
               if (report !== undefined) reports.push(report);
             },
           });
         } catch (e) {
-          throw ctx.cancelled() ? new Error(`${NAME} cancelled`, { cause: e }) : explain(e, timeoutMs);
+          if (ctx.cancelled()) throw new Error(`${NAME} cancelled`, { cause: e });
+          throw timedOut ? new Error(`${NAME} timed out after ${timeoutMs / 1000} s`, { cause: e }) : explain(e);
+        } finally {
+          stopTimer();
         }
         const result = reports.at(-1);
         if (result === undefined) throw new Error(`${NAME} finished without saying what it made`);

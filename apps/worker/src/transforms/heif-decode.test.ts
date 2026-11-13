@@ -1,8 +1,8 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
 import { makeWicHeics } from '../../../../test/helpers/heic-fixtures.ts';
 import type { WicHeicName } from '../../../../test/helpers/heic-fixtures.ts';
@@ -12,7 +12,7 @@ import { pictureOf, UPRIGHT_QUARTERS } from '../../test/helpers/heic-picture.ts'
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { childEntryOf, createWasmDecoder, DECODE_TIMEOUT_MS, decoderKindFor } from './heif-decode.ts';
-import type { DecodeNotes } from './heif-decode.ts';
+import type { BoundTimer, DecodeNotes } from './heif-decode.ts';
 import { MAX_FILE_BYTES, MAX_PIXELS, RESULT_PREFIX } from './heif-wasm.ts';
 
 /** Which decoder a platform gets, and how the built-in one runs: in a process of its own, bounded, cancellable, writing a `.part`. */
@@ -81,6 +81,21 @@ const makes =
   };
 const one = { width: 320, height: 240, images: 1, primary: 1 };
 
+/** A clock the test advances: it records each wait asked for and how often one was cancelled, and `fire()` makes the latest wait run out. */
+function fakeClock(): { timer: BoundTimer; waits: number[]; cancelled: () => number; fire: () => void } {
+  const waits: number[] = [];
+  const fires: Array<() => void> = [];
+  let cancelled = 0;
+  const timer: BoundTimer = (fire, ms) => {
+    waits.push(ms);
+    fires.push(fire);
+    return () => {
+      cancelled += 1;
+    };
+  };
+  return { timer, waits, cancelled: () => cancelled, fire: () => fires.at(-1)?.() };
+}
+
 const decoder = (extra: Parameters<typeof createWasmDecoder>[0] = {}): ReturnType<typeof createWasmDecoder> =>
   createWasmDecoder({ execPath: '/aim/node', childPath: '/aim/heif-wasm-child.mjs', timeoutMs: 5000, maxPixels: 1000, maxFileBytes: 2000, ...extra });
 
@@ -113,20 +128,28 @@ describe('the built-in decoder, in a process of its own', () => {
     expect(await gone(`${outOf()}.part`)).toBe(true);
   });
 
-  it('gives the child the job\'s cancel signal and the time limit', async () => {
-    install(makes(one));
+  it("gives the child a signal that the job's cancel ends, and starts the time bound on its own clock", async () => {
+    const clock = fakeClock();
+    install(async (call) => {
+      expect(call.opts.signal?.aborted).toBe(false);
+      ctx.cancel();
+      expect(call.opts.signal?.aborted).toBe(true);
+      return makes(one)(call);
+    });
     await mkdir(path.dirname(outOf()), { recursive: true });
-    await decoder().toJpeg(await source(), outOf(), ctx, notes());
-    expect(calls[0]!.opts.signal).toBe(ctx.signal);
-    expect(calls[0]!.opts.timeoutMs).toBe(5000);
+    await decoder({ timer: clock.timer }).toJpeg(await source(), outOf(), ctx, notes());
+    expect(clock.waits).toEqual([5000]);
+    expect(clock.cancelled()).toBe(1);
+    expect(calls[0]!.opts.timeoutMs).toBeUndefined();
   });
 
   it('uses the limits it states when none are given', async () => {
     install(makes(one));
     await mkdir(path.dirname(outOf()), { recursive: true });
-    await createWasmDecoder({ execPath: '/aim/node', childPath: '/aim/c.mjs' }).toJpeg(await source(), outOf(), ctx, notes());
+    const clock = fakeClock();
+    await createWasmDecoder({ execPath: '/aim/node', childPath: '/aim/c.mjs', timer: clock.timer }).toJpeg(await source(), outOf(), ctx, notes());
     expect(calls[0]!.args.slice(-2)).toEqual([String(MAX_PIXELS), String(MAX_FILE_BYTES)]);
-    expect(calls[0]!.opts.timeoutMs).toBe(DECODE_TIMEOUT_MS);
+    expect(clock.waits).toEqual([DECODE_TIMEOUT_MS]);
   });
 
   it('says once, with its key, that a file holds several images and which one it took', async () => {
@@ -176,13 +199,25 @@ describe('the built-in decoder: what goes wrong', () => {
     expect(await gone(outOf())).toBe(true);
   });
 
-  it('says it was out of time when the limit ends it, and removes the .part', async () => {
-    const e = await attempt(async (call) => {
-      await writeFile(call.args[3]!, 'half');
-      throw new SysError('/aim/node', call.args, null, '', 'timed out', 'timeout');
-    });
+  it('ends a child that outlives the bound when the clock reaches it, says so, and removes the .part (no real wait: the test advances the clock)', async () => {
+    const clock = fakeClock();
+    install((call) =>
+      new Promise((_resolve, reject) => {
+        void writeFile(call.args[3]!, 'half').then(() => clock.fire());
+        call.opts.signal?.addEventListener('abort', () => reject(new SysError('/aim/node', call.args, null, '', 'aborted', 'aborted')));
+      }),
+    );
+    await mkdir(path.dirname(outOf()), { recursive: true });
+    const e = await decoder({ timer: clock.timer })
+      .toJpeg(await source(), outOf(), ctx, notes())
+      .then(
+        () => new Error('it did not fail'),
+        (error: unknown) => error as Error,
+      );
     expect(e.message).toBe('the built-in HEIC decoder timed out after 5 s');
     expect(await gone(`${outOf()}.part`)).toBe(true);
+    expect(await gone(outOf())).toBe(true);
+    expect(clock.cancelled()).toBe(1);
   });
 
   it('says it could not start when the process cannot be made', async () => {
@@ -295,4 +330,32 @@ describe('the built-in decoder with its real child process', () => {
     expect(error).toBeUndefined();
     expect(said).toEqual([['images', expect.stringContaining('holds 2 images; converting the primary one (1)')]]);
   }, 30_000);
+
+  it('ends a real child that never returns when the bound runs out, with the file failed cleanly and the child gone by identity', async () => {
+    // A stand-in decode: it says it is running (its ready file holds its pid) and then never returns.
+    const hang = path.join(dir, 'hang-child.mjs');
+    await writeFile(hang, ["import { writeFileSync } from 'node:fs';", "writeFileSync(process.argv[3] + '.ready', String(process.pid));", 'setInterval(() => {}, 1000);', ''].join('\n'));
+    const processes = (await import(pathToFileURL(fileURLToPath(new URL('../../../../scripts/test-processes.mjs', import.meta.url))).href)) as {
+      knownAliveWhenWritten(pids: number[], file: string): Map<number, number>;
+      stillOurs(known: Map<number, number>): Promise<number[]>;
+    };
+    setStreamRunner(null);
+    const clock = fakeClock();
+    const out = path.join(dir, 'work', 'hang.jpg');
+    await mkdir(path.dirname(out), { recursive: true });
+    const file: MediaFile = { path: heics.plain, relpath: 'DCIM/hang.heic', size: 1, mtime: 0, kind: 'photo', fileRowId: 1 };
+    const attempt = createWasmDecoder({ childPath: hang, timer: clock.timer }).toJpeg(file, out, ctx, notes()).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+    const ready = `${out}.part.ready`;
+    await vi.waitFor(async () => stat(ready), { timeout: 20_000, interval: 50 });
+    const known = processes.knownAliveWhenWritten([Number(await readFile(ready, 'utf8'))], ready);
+    expect(await processes.stillOurs(known)).toHaveLength(1);
+    clock.fire();
+    expect((await attempt)?.message).toBe('the built-in HEIC decoder timed out after 180 s');
+    await vi.waitFor(async () => expect(await processes.stillOurs(known)).toEqual([]), { timeout: 20_000, interval: 100 });
+    expect(await gone(out)).toBe(true);
+    expect(await gone(`${out}.part`)).toBe(true);
+  }, 60_000);
 });

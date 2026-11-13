@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
-import { HEIC_FIXTURE_DIR, makeWicHeics } from '../../../../test/helpers/heic-fixtures.ts';
+import { HEIC_FIXTURE_DIR, makeWicHeic, makeWicHeics } from '../../../../test/helpers/heic-fixtures.ts';
 import type { WicHeicName } from '../../../../test/helpers/heic-fixtures.ts';
 import { imirProperty, nclxProperty, withProperty } from '../../../../test/helpers/heic-patch.ts';
 import { HLG_COLOUR, LANE_PLACE_SIGNED, makeHeics, PQ_COLOUR } from '../../../../test/helpers/transform-media.ts';
@@ -451,8 +451,14 @@ describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture f
     await compare(name, heics[name]);
   });
 
+  // THE ONLY PROOF that the built-in decoder's 10-bit pictures are right (no encoder on Windows makes one): do not skip, weaken or remove this
+  // case unless heif-wasm.ts refuses bit depths above 8 instead. heif-wasm.ts says why, and "the 10-bit evidence" in heif-wasm.test.ts fails if it goes.
   it('makes the picture heif-convert makes of a 10-bit file (the one a 10-bit decode is judged by)', async () => {
     await compare('tenBit', heics.tenBit);
+  });
+
+  it('makes the picture heif-convert makes of a grid of tiles (the committed 2048x1536 file, the shape of a phone photo)', async () => {
+    await compare('grid', await makeWicHeic(path.join(dir, 'card'), 'grid'));
   });
 
   it.each([

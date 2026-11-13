@@ -135,7 +135,16 @@ const sizeOf = (bytes: number): string => (bytes >= 1024 * 1024 ? `${(bytes / (1
  * Where `strict_decoding` is in libheif 1.23's `heif_decoding_options` on wasm32 (the `version` and `ignore_transformations` bytes,
  * three pointers from offset 4, `convert_hdr_to_8bit` at 20). Set, a tile or a slice that cannot be read is an error; unset, libheif
  * conceals it and a grid with its tail cut off decodes as a picture with a green fill where the missing tiles were: a wrong picture. The
- * pinned package version and the truncated-file cases in heif-wasm.test.ts are what keep this offset true.
+ * pinned package version (heif-wasm.test.ts asserts it) and the truncated-file cases there are what keep this offset true.
+ *
+ * What the decode asks for, so that a 10-bit file has one stated behaviour: 8-bit interleaved RGBA, `strict_decoding` set, and every other
+ * option (`ignore_transformations`, `convert_hdr_to_8bit` at byte 20) left at libheif's default of 0, which are the options `heif-convert`
+ * runs with. A 10-bit file is therefore DECODED, and libheif reduces its samples to the 8-bit target in its own colour conversion. WHY that
+ * comes out right with byte 20 at 0 was not read in libheif's source: the evidence is the Linux lane's case "makes the picture heif-convert
+ * makes of a 10-bit file" (heif.lane.test.ts), where this decoder and `heif-convert` made the same picture of the lane's real 10-bit file
+ * (mean difference under 2 of 255, each quarter within 8). No 10-bit file can be made on Windows, so that case is the only proof, and it
+ * must not be skipped or removed unless this decoder refuses bit depths above 8 instead (`_heif_image_handle_get_luma_bits_per_pixel` is
+ * exported by the module): "the 10-bit evidence" in heif-wasm.test.ts fails when the case is gone and no refusal is here.
  */
 const STRICT_DECODING_OFFSET = 21;
 const HEIF_ERROR_BYTES = 12;
