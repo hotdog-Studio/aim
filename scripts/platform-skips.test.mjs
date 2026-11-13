@@ -1,0 +1,151 @@
+// Tests for scripts/platform-skips.mjs and the list it is pinned to (Task 199, design §7): a test that does not run on one of the two
+// machines for a platform reason is on scripts/platform-skips.json with a group and a reason, and docs/testing.md counts them. A new,
+// unexplained platform skip fails here, on Windows and on Linux alike (this reads sources; it runs no suite).
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { balanced, initializerOf, isPlatformCondition, isTestSource, namesPlatform, platformSkips, scanSource, titleAfter } from './platform-skips.mjs';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const LIST = JSON.parse(readFileSync(path.join(ROOT, 'scripts', 'platform-skips.json'), 'utf8'));
+const DOCS = readFileSync(path.join(ROOT, 'docs', 'testing.md'), 'utf8');
+
+/** The platform skips of a made-up source, as `file :: title [kind]`. */
+const found = (source) => scanSource('x.test.ts', source).filter((s) => s.platform).map((s) => `${s.title} [${s.kind}]`);
+
+describe('the scanner reads every form of a skip', () => {
+  it('sees skipIf and runIf on it, test and describe, with the title on the next line too', () => {
+    assert.deepEqual(
+      found(`
+        it.skipIf(process.platform === 'win32')('a', () => {});
+        describe.runIf(process.platform === 'linux')('b', () => {});
+        test.skipIf(process.getuid?.() === 0)(
+          'c',
+          () => {},
+        );`),
+      ['a [it.skipIf]', 'b [describe.runIf]', 'c [test.skipIf]'],
+    );
+  });
+
+  it('sees a runtime ctx.skip() under the title of its test, and under its helper when it sits in one', () => {
+    assert.deepEqual(found("it('links', async (ctx) => {\n  if (bad) ctx.skip();\n});"), ['links [ctx.skip]']);
+    assert.deepEqual(found("it('x', () => {});\nasync function linkDir(a, ctx) {\n  ctx.skip();\n}"), ['function linkDir [ctx.skip]']);
+  });
+
+  it('does not take a mention of ctx.skip() in a string, or a method of another object, for a skip', () => {
+    assert.deepEqual(found("assert.deepEqual(found, [], 'a runtime ctx.skip() is invisible');"), []);
+    assert.deepEqual(found('this.ctx.skip(); progress.skip();'), []);
+  });
+
+  it('sees a node:test skip option on the line of its call, through the constant that holds it', () => {
+    const source = "const POSIX_ONLY = process.platform === 'win32' && 'x';\nit('stops', { skip: POSIX_ONLY, timeout: 5 }, () => {});";
+    assert.deepEqual(found(source), ['stops [node:test skip]']);
+    assert.deepEqual(found("describe('d', { skip: process.platform !== 'win32' && 'y' }, () => {});"), ['d [node:test skip]']);
+  });
+
+  it('sees an early return on the platform and a static skip', () => {
+    assert.deepEqual(found("it('a', () => {\n  if (process.platform === 'win32') return;\n});"), ['a [early return]']);
+    assert.deepEqual(found("it.skip('later', () => {});"), ['later [static skip]']);
+    assert.deepEqual(found("describe.skip('d', () => {});\nxit('old', () => {});"), ['d [static skip]', 'old [static skip]']);
+  });
+
+  it('leaves out a skip whose condition is not about the platform (a missing tool, a missing file)', () => {
+    assert.deepEqual(found("describe.skipIf(!HAS_RCLONE)('r', () => {});\nit.skipIf(!existsSync(file))('f', () => {});"), []);
+    assert.deepEqual(found("describe('c', { skip: !existsSync(csc) && 'no compiler' }, () => {});"), []);
+  });
+
+  it('follows ONE constant of the same file to the platform, and no further', () => {
+    assert.deepEqual(found("const skip = realHelperSkipReason();\ndescribe.skipIf(skip !== undefined)('h', () => {});"), ['h [describe.skipIf]']);
+    assert.deepEqual(found("const AS_ROOT = process.getuid?.() === 0;\nit.skipIf(locked && AS_ROOT)('r', () => {});"), ['r [it.skipIf]']);
+    assert.deepEqual(found("const a = process.platform;\nconst b = a;\nit.skipIf(b)('two hops', () => {});"), []);
+  });
+
+  it('reads a condition with brackets and quotes in it to its end', () => {
+    assert.equal(balanced("f(a === ')' && (b), c)", 1), "a === ')' && (b), c");
+    assert.equal(balanced('f(never closed', 1), undefined);
+    assert.equal(titleAfter("  ('it\\'s a title', x)", 0), "it's a title");
+    assert.equal(initializerOf('const A = 1 +\n  2;\nconst B = 3;', 'A'), 'const A = 1 +\n  2');
+    assert.equal(initializerOf('nothing', 'A'), undefined);
+  });
+
+  it('knows what names the platform, and which files are test sources', () => {
+    for (const text of ['process.platform', 'win32', 'process.getuid?.()', '!posix', 'realHelperSkipReason()', 'caseSensitive']) assert.ok(namesPlatform(text), text);
+    for (const text of ['!HAS_X', 'ok', 'referenceTool']) assert.ok(!namesPlatform(text), text);
+    assert.ok(isPlatformCondition('skip !== undefined', 'const skip = process.platform;'));
+    assert.ok(!isPlatformCondition('skip !== undefined', 'const skip = 3;'));
+    for (const file of ['apps/worker/src/a.test.ts', 'scripts/a.test.mjs', 'apps/worker/test/helpers/x.ts', 'apps/web/cypress/tasks.ts']) assert.ok(isTestSource(file), file);
+    for (const file of ['apps/worker/src/a.ts', 'scripts/a.mjs', 'docs/a.md']) assert.ok(!isTestSource(file), file);
+  });
+});
+
+/** `file :: title`, with a counter for a title a file uses twice. */
+function keysOf(entries) {
+  const seen = new Map();
+  return entries.map(({ file, title }) => {
+    const key = `${file} :: ${title}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+    return `${key} #${seen.get(key)}`;
+  });
+}
+
+describe('the recorded platform skips', () => {
+  const actual = platformSkips(ROOT);
+
+  it('hold every platform skip in the test sources: a new one is added to scripts/platform-skips.json with a group and a reason, and counted in docs/testing.md', () => {
+    const listed = new Set(keysOf(LIST.skips));
+    const unlisted = keysOf(actual).filter((key) => !listed.has(key));
+    assert.deepEqual(unlisted, [], 'platform skips that are not on scripts/platform-skips.json (each needs a group, a reason and a case count, and a line in docs/testing.md)');
+  });
+
+  it('hold nothing that is gone: a skip that was removed or renamed leaves the list too', () => {
+    const present = new Set(keysOf(actual));
+    assert.deepEqual(
+      keysOf(LIST.skips).filter((key) => !present.has(key)),
+      [],
+      'entries of scripts/platform-skips.json that no skip in the test sources matches (renamed title, removed skip)',
+    );
+  });
+
+  it('give every entry a known group and a case count', () => {
+    for (const entry of LIST.skips) {
+      assert.ok(entry.group in LIST.groups, `${entry.file} :: ${entry.title}: unknown group ${entry.group}`);
+      assert.ok(Number.isInteger(entry.cases) && entry.cases >= 0, `${entry.file} :: ${entry.title}: cases`);
+    }
+    for (const [name, group] of Object.entries(LIST.groups)) {
+      assert.ok(['windows', 'linux', 'either', 'neither'].includes(group.skippedOn), `${name}: skippedOn`);
+      assert.ok(typeof group.reason === 'string' && group.reason.length > 20, `${name}: a reason of its own`);
+    }
+  });
+
+  it('say the reason in the title of a vitest skip, for the groups that are about a platform (node:test prints its skip string)', () => {
+    const bySource = new Map(actual.map((skip) => [`${skip.file} :: ${skip.title}`, skip]));
+    for (const entry of LIST.skips) {
+      if (!LIST.groups[entry.group].titleNote) continue;
+      const skip = bySource.get(`${entry.file} :: ${entry.title}`);
+      if (skip === undefined || skip.kind === 'node:test skip') continue;
+      assert.match(entry.title, /\b(?:POSIX|Windows|Linux)\b/, `${entry.file} :: ${entry.title}`);
+      assert.match(entry.title, /\bonly\b/, `${entry.file} :: ${entry.title}`);
+    }
+  });
+
+  it('are counted in docs/testing.md as the list counts them, per group and per machine', () => {
+    const section = DOCS.split('### Platform skips, counted')[1]?.split(/\n#{2,3} /)[0] ?? '';
+    assert.ok(section !== '', 'docs/testing.md has no "Platform skips, counted" section');
+    const rows = new Map();
+    for (const line of section.split('\n').filter((l) => l.startsWith('| `'))) {
+      const [group, skips, cases] = line.split('|').slice(1).map((c) => c.trim().replaceAll('`', ''));
+      rows.set(group, { skips: Number(skips), cases: Number(cases) });
+    }
+    for (const [name, group] of Object.entries(LIST.groups)) {
+      const entries = LIST.skips.filter((e) => e.group === name);
+      assert.deepEqual(rows.get(name), { skips: entries.length, cases: entries.reduce((n, e) => n + e.cases, 0) }, `docs/testing.md row for ${name}`);
+      assert.ok(group.skippedOn.length > 0);
+    }
+    assert.equal(rows.size, Object.keys(LIST.groups).length, 'a row in docs/testing.md names a group that is not on the list');
+    for (const machine of ['windows', 'linux']) {
+      const cases = LIST.skips.filter((e) => ['either', machine].includes(LIST.groups[e.group].skippedOn)).reduce((n, e) => n + e.cases, 0);
+      assert.ok(section.includes(`Skipped on ${machine === 'windows' ? 'Windows' : 'Linux'}: **${cases}** cases`), `docs/testing.md: Skipped on ${machine}: **${cases}** cases`);
+    }
+  });
+});

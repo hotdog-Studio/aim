@@ -204,6 +204,41 @@ and hooks out of SonarQube's coverage.
 The real-tool lane ([below](#the-real-tool-lane-preflightlane)) runs the suites that skip for a missing tool, and fails instead of
 skipping when a tool is missing. `corepack pnpm preflight:linux` runs them as well, among everything else.
 
+### Platform skips, counted
+
+A test that does not run on one of the two machines for a platform reason is one of three things: a Windows twin that proves the same behaviour by
+the Windows means, a case run through an injected platform on both machines, or a skip that stays and says why in its title (vitest prints no
+skip reason; node:test prints its `skip` string, which says it the same way). The list is `scripts/platform-skips.json` (file, title, group, how many cases the skip covers); the groups
+and their reasons are in the same file. `scripts/platform-skips.test.mjs` (in `test:scripts`) reads the test sources, finds every platform skip and fails when one is
+not on the list ("a new, unexplained skip"), when a listed one is gone, when a title that must carry its reason does not, and when this table differs from the list. It reads
+sources only, so it gives the same answer on Windows and on Linux. `node scripts/platform-skips.mjs` prints what it finds.
+
+| group | skips | cases | skipped on | why |
+|---|---|---|---|---|
+| `posix-modes` | 13 | 15 | Windows | mode bits (chmod 000/555, the execute bit); an ACL deny or a real access list is the Windows twin where the product does the real operation |
+| `posix-processes` | 7 | 12 | Windows | sh, /proc, process groups, a grandchild holding its parent's pipes; the Windows twin kills a real tree with taskkill |
+| `posix-shell` | 3 | 33 | Windows | `#!/bin/sh` files: shell hooks (Node `.mjs` twins on both machines), the fake `gphoto2`, `with-loop-lock.sh` |
+| `posix-fs` | 3 | 3 | Windows | ENAMETOOLONG at ext4, a file symlink, a folder named with `:` or `?` |
+| `posix-signals` | 7 | 7 | Windows | SIGTERM and SIGINT to a supervisor; the Windows stops are tested in `start-stop`, `start-console`, `start-job` |
+| `posix-no-op` | 1 | 1 | Windows | a script that does nothing off Windows |
+| `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
+| `fs-probe` | 1 | 1 | Windows | needs a case-sensitive destination, probed (default NTFS is not) |
+| `lane-platform-half` | 3 | 21 | Windows | the Windows half of the real-tool lane guards of Tasks 197 and 198 |
+| `windows-real-os` | 11 | 19 | Linux | real icacls and access lists, PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
+| `windows-real-helper` | 4 | 40 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
+| `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
+| `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
+| `skip-reason-helper` | 1 | 0 | neither | not a skip: `realHelperSkipReason()`, which the real-helper suites skip on |
+
+Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
+
+What the list cannot see, so a new one of these is found by review and not by the test: a condition that reaches the platform through a second constant or a
+function of another module; a skip decided inside a test body other than the early return `if (…platform…) return` (`start.test.mjs` skips two
+assertions with `if (process.platform !== 'win32')` inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: they are
+conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines before its title; a vitest title built with a placeholder; and the number of
+cases an `it.each` expands to, which is why the list carries it. Tool-missing skips (`!HAS_RCLONE`, `!referenceTool`, no C# compiler) and the loop suite are not platform skips and
+are not on it; the real-tool lane's allow-list (`scripts/lane-suites.mjs`) and `junit-skips.mjs` own them.
+
 ### Tests of platform-specific code
 
 Sprint 18 made Windows a platform, and the rule behind its tests is that a branch which only one machine runs fails the other machine's gate
