@@ -61,6 +61,36 @@ describe('the bound on a maker hook (R501: the injected clock)', () => {
     await vi.waitFor(() => expect(responder.open).toBe(0));
   });
 
+  it('cannot be acted on by a hook that settles late: its send is refused by the closed session and no request reaches the camera', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let late: unknown;
+    const call = open({
+      makers: [
+        maker({
+          afterInit: async (s) => {
+            await gate;
+            late = await s.send(0x9801).catch((e: unknown) => e);
+          },
+        }),
+      ],
+    });
+    const outcome = expect(call).rejects.toThrow(PtpIpTimeoutError);
+    await timers.whenArmed(HOOK_TIMEOUT_MS);
+    timers.fire(HOOK_TIMEOUT_MS);
+    await outcome;
+    await vi.waitFor(() => expect(responder.open).toBe(0));
+    const before = responder.seen.length;
+
+    release();
+    await vi.waitFor(() => expect(late).toBeInstanceOf(Error));
+    expect((late as Error).message).toContain('did not answer in time');
+    expect(responder.seen).toHaveLength(before);
+    expect(responder.seen.some((s) => s.op === 0x9801)).toBe(false);
+  });
+
   it('is raced against the session’s abort: a cancel ends a hung hook at once, with no timer fired', async () => {
     const abort = new AbortController();
     const reason = new Error('the job was cancelled');

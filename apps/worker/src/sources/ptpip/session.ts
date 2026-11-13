@@ -78,6 +78,9 @@ export const WRITE_TIMEOUT_MS = 10_000;
  * A maker's hook (beforeOpen, afterInit, beforeList) must be over in this, in all, however many requests it sends and whatever else it waits for:
  * each request is bounded by its own clocks, but a loop of them, or a wait that is not a request at all, is not. Past it the session ends with a
  * timeout. It is its own number (a hook is a handful of requests; the longest single request is 60 s), and it is the injected clock's.
+ * Where it applies: a listing (whose own limit is 30 minutes) and a fetch session. It is moot for `identify`, whose whole open is cut at 10 s by the
+ * camera core whatever this number is. A wait for a person (a prompt on the camera) does not belong in a hook: it happens in the connection
+ * handshake, before any hook runs, and an `identify` would cut it at 10 s.
  */
 export const HOOK_TIMEOUT_MS = 90_000;
 /** After a Cancel packet the camera gets this long to end the transaction before the connection is closed on it. */
@@ -555,7 +558,7 @@ export class PtpIpSession {
     return this.failure === undefined;
   }
 
-  /** The maker module picked for this session, if one matched (the transport runs its `beforeList`). */
+  /** The maker module picked for this session, if one matched. Read by the tests (which prove the pick), not by product code: the transport goes through `beforeList()`. */
   get maker(): MakerSteps | undefined {
     return this.picked;
   }
