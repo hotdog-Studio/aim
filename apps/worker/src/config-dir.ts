@@ -1,4 +1,6 @@
 // The config folder at start-up (design 5.2, 5.4): private on Windows, and one AIM per folder on every platform.
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { open, mkdir as fsMkdir, readFile, rm, rmdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,12 +15,26 @@ export const LOCK_FILE = 'aim.lock';
 /** The exit code of a start that finds another AIM on the same config folder. */
 export const ALREADY_RUNNING_EXIT = 3;
 
-/** The two principals besides the account running AIM that the private folder keeps, by well-known SID (icacls takes `*SID`). */
+/** The grant: SYSTEM and Administrators by well-known SID (icacls takes `*SID`), whatever language Windows speaks. */
 const SYSTEM_SID = '*S-1-5-18';
 const ADMINISTRATORS_SID = '*S-1-5-32-544';
-/** What icacls prints for those two on an English Windows; another language prints localised names (design 5.2, Proposed rulings). */
-const SYSTEM_NAME = 'NT AUTHORITY\\SYSTEM';
-const ADMINISTRATORS_NAME = 'BUILTIN\\Administrators';
+/** The trustees of the private list besides the account running AIM, as they stand in an SDDL (alias or SID). */
+const KEPT_TRUSTEES = new Set(['SY', 'S-1-5-18', 'BA', 'S-1-5-32-544']);
+/** Names for the trustees a folder inherited from %ProgramData% most often has, for the alert only (the check compares SIDs); any other is shown as it is. */
+const TRUSTEE_NAMES: Record<string, string> = {
+  WD: 'Everyone',
+  'S-1-1-0': 'Everyone',
+  BU: 'BUILTIN\\Users',
+  'S-1-5-32-545': 'BUILTIN\\Users',
+  AU: 'NT AUTHORITY\\Authenticated Users',
+  'S-1-5-11': 'NT AUTHORITY\\Authenticated Users',
+  CO: 'CREATOR OWNER',
+  'S-1-3-0': 'CREATOR OWNER',
+  IU: 'NT AUTHORITY\\INTERACTIVE',
+  'S-1-5-4': 'NT AUTHORITY\\INTERACTIVE',
+  NU: 'NT AUTHORITY\\NETWORK',
+  'S-1-5-2': 'NT AUTHORITY\\NETWORK',
+};
 
 /** The Windows config folder could not be made private and is the default one: AIM does not start. */
 export class ConfigDirNotPrivate extends Error {
@@ -62,6 +78,12 @@ export interface ConfigDirDeps {
   mkdir?: (dir: string, options: { recursive: true }) => Promise<string | undefined>;
   /** Removes an empty folder (the one AIM created and could not make private). Default `fs.promises.rmdir`. */
   rmdir?: (dir: string) => Promise<unknown>;
+  /** Where `icacls /save` writes the list for the check (it is removed afterwards). Default a new name in the OS temp folder. */
+  tempFile?: () => string;
+  /** Reads that file. Default `fs.promises.readFile`. */
+  readFile?: (file: string) => Promise<Buffer>;
+  /** Removes it. Default `fs.promises.rm` with `force`. */
+  removeFile?: (file: string) => Promise<unknown>;
 }
 
 /** The account running AIM as `DOMAIN\name`; the environment first because `os.userInfo()` leaves the domain out, which the read-back needs. */
@@ -80,42 +102,40 @@ export function icaclsGrantArgs(dir: string, account: string): string[] {
   return [dir, '/inheritance:r', '/grant:r', `${account}:(OI)(CI)F`, `${SYSTEM_SID}:(OI)(CI)F`, `${ADMINISTRATORS_SID}:(OI)(CI)F`];
 }
 
-/**
- * The principals on `icacls <dir>` output, in order. Each entry line reads `<principal>:(<rights>)…`; the first also starts with
- * the folder's path, as given on the command line. The "Successfully processed" line and blank lines carry no entry.
- */
-export function principalsOf(output: string, dir: string): string[] {
-  const names: string[] = [];
-  const prefixes = [dir, path.win32.normalize(dir)];
-  for (const raw of output.split(/\r?\n/)) {
-    const end = raw.indexOf(':(');
-    if (end < 0) continue;
-    let head = raw.slice(0, end);
-    const prefix = prefixes.find((p) => head.toLowerCase().startsWith(p.toLowerCase()));
-    if (prefix !== undefined) head = head.slice(prefix.length);
-    names.push(head.trim());
-  }
-  return names.filter((n) => n !== '');
+/** `whoami.exe` at its fixed place under `%SystemRoot%\System32`. */
+export function whoamiPath(env: NodeJS.ProcessEnv): string {
+  return path.win32.join(env.SystemRoot || 'C:\\Windows', 'System32', 'whoami.exe');
 }
 
-/** The principals other than the account, SYSTEM and Administrators, each once. */
-export function strangersOf(principals: readonly string[], account: string): string[] {
-  const own = account.toLowerCase();
-  const bare = own.includes('\\') ? undefined : own;
-  const allowed = new Set([own, SYSTEM_NAME.toLowerCase(), ADMINISTRATORS_NAME.toLowerCase()]);
-  const stranger = (name: string): boolean => {
-    const lower = name.toLowerCase();
-    return !allowed.has(lower) && (bare === undefined || lower.slice(lower.lastIndexOf('\\') + 1) !== bare);
-  };
-  return [...new Set(principals.filter((name) => stranger(name)))];
+/** The account's SID in what `whoami /user /fo csv /nh` prints (`"domain\name","S-1-5-21-…"`): the SID is the same in every language. */
+export function ownSidOf(output: string): string | undefined {
+  return /S-1-\d+(?:-\d+)+/.exec(output)?.[0];
+}
+
+/**
+ * The trustees of the ALLOW entries in the SDDL `icacls <dir> /save <file>` writes (a first line with the folder's name, then
+ * `D:<flags>(<type>;<flags>;<rights>;;;<trustee>)…`), each as the alias (`SY`, `BA`, `WD`…) or the SID Windows wrote. No `D:` line, or
+ * none of its entries allowing anyone, gives an empty list.
+ */
+export function trusteesOf(sddl: string): string[] {
+  const dacl = sddl.split(/\r?\n/).find((line) => line.trim().startsWith('D:'));
+  if (dacl === undefined) return [];
+  return [...dacl.matchAll(/\((?:A|OA|XA|ZA);[^;)]*;[^;)]*;[^;)]*;[^;)]*;([^;)]+)/g)].map((m) => m[1]!);
+}
+
+/** The trustees other than SYSTEM, Administrators and the account (its SID), each once, with a name where the table has one. */
+export function strangersOf(trustees: readonly string[], ownSid: string): string[] {
+  const kept = new Set([...KEPT_TRUSTEES, ownSid.toUpperCase()]);
+  const others = trustees.filter((t) => !kept.has(t.toUpperCase()));
+  return [...new Set(others.map((t) => TRUSTEE_NAMES[t.toUpperCase()] ?? t))];
 }
 
 /**
  * Creates the config folder. On Windows, a folder AIM just created gets its access list set to the account running AIM, SYSTEM
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
  * worker token and the database); a refused `icacls` stops the start with a message when this is the default folder, and is
- * reported when the owner chose the folder. At every start the list is read back, and one `system.error` names any other
- * principal on it. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows the default
+ * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
+ * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows the default
  * import root is created when `AIM_ALLOWED_ROOTS` leaves it in use and it is missing, with no list change.
  */
 export async function prepareConfigDir(dir: string, platform: Platform, deps: ConfigDirDeps): Promise<void> {
@@ -126,7 +146,7 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
   const account = deps.account ?? accountOf(env);
   const icacls = icaclsPath(env);
   if (created) await makePrivate(dir, account, icacls, env, deps);
-  await checkPrivate(dir, account, icacls, deps);
+  await checkPrivate(dir, icacls, env, deps);
   if (!env.AIM_ALLOWED_ROOTS?.trim()) await ensureImportRoot(env, mkdir, deps.log);
 }
 
@@ -146,19 +166,36 @@ async function makePrivate(dir: string, account: string, icacls: string, env: No
   }
 }
 
-async function checkPrivate(dir: string, account: string, icacls: string, deps: ConfigDirDeps): Promise<void> {
-  let output: string;
+/**
+ * Reads the folder's list back in a way that does not depend on the language of Windows: `icacls <dir> /save <file>` writes the
+ * SDDL, whose trustees are SIDs or fixed aliases, and `whoami /user` gives the account's SID. Whatever cannot be read is one log
+ * line, not an alert: the check says nothing it cannot back.
+ */
+async function checkPrivate(dir: string, icacls: string, env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<void> {
   try {
-    output = (await deps.run(icacls, [dir], { timeoutMs: 15_000 })).stdout;
+    const ownSid = ownSidOf((await deps.run(whoamiPath(env), ['/user', '/fo', 'csv', '/nh'], { timeoutMs: 15_000 })).stdout);
+    if (ownSid === undefined) throw new Error('whoami did not print the account SID');
+    const trustees = trusteesOf(await savedList(dir, icacls, deps));
+    if (trustees.length === 0) throw new Error('the saved list has no entries to read');
+    const strangers = strangersOf(trustees, ownSid);
+    if (strangers.length === 0) return;
+    const problem = `The AIM config folder can be read by other accounts: ${strangers.join(', ')}`;
+    deps.log(problem);
+    deps.report?.(problem);
   } catch (e) {
     deps.log(`Could not check who can read the AIM config folder ${dir}: ${messageOf(e)}`);
-    return;
   }
-  const strangers = strangersOf(principalsOf(output, dir), account);
-  if (strangers.length === 0) return;
-  const problem = `The AIM config folder can be read by other accounts: ${strangers.join(', ')}`;
-  deps.log(problem);
-  deps.report?.(problem);
+}
+
+/** The SDDL text of `dir`, through a temp file that is removed again (UTF-16LE, with or without a byte order mark). */
+async function savedList(dir: string, icacls: string, deps: ConfigDirDeps): Promise<string> {
+  const file = (deps.tempFile ?? (() => path.join(os.tmpdir(), `aim-acl-${randomUUID()}.txt`)))();
+  try {
+    await deps.run(icacls, [dir, '/save', file], { timeoutMs: 15_000 });
+    return (await (deps.readFile ?? readFile)(file)).toString('utf16le').replace(/^\uFEFF/, '');
+  } finally {
+    await (deps.removeFile ?? ((f: string) => rm(f, { force: true })))(file).catch(() => undefined);
+  }
 }
 
 async function ensureImportRoot(env: NodeJS.ProcessEnv, mkdir: NonNullable<ConfigDirDeps['mkdir']>, log: (line: string) => void): Promise<void> {
@@ -177,6 +214,32 @@ export interface LockDeps {
   now?: () => Date;
   /** Whether a process with this id is running; default `process.kill(pid, 0)`, where EPERM (alive, not ours) counts as running. */
   isAlive?: (pid: number) => boolean;
+  /**
+   * When the process with this id started, as the system reports it (an opaque string, equal for the same process); undefined when
+   * the system gives none. Default: `/proc/<pid>/stat` on Linux. Compared between the lock and the holder now, so a pid that
+   * another process has since taken over is told apart.
+   */
+  startTimeOf?: (pid: number) => string | undefined;
+}
+
+/**
+ * Field 22 of `/proc/<pid>/stat` (`starttime`, in clock ticks since boot). The command name in field 2 may hold spaces and
+ * parentheses, so the fields are counted from after the LAST `)`, where field 3 comes first. Undefined when the text is not that.
+ */
+export function startTimeFromStat(stat: string): string | undefined {
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return undefined;
+  const value = stat.slice(close + 1).trim().split(/\s+/)[19];
+  return value !== undefined && /^\d+$/.test(value) ? value : undefined;
+}
+
+/** The start time of `pid` from `/proc`; undefined where there is no `/proc` (Windows, macOS) or no such process. */
+export function processStartTime(pid: number): string | undefined {
+  try {
+    return startTimeFromStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return undefined;
+  }
 }
 
 /** `process.kill(pid, 0)` sends nothing: it throws ESRCH for a process that is not there and EPERM for one we may not signal. */
@@ -189,34 +252,39 @@ export function processIsAlive(pid: number): boolean {
   }
 }
 
-/** The pid in a lock file's text; undefined when the text is not `{ pid, started }`. */
-function holderOf(text: string): number | undefined {
+/** The pid (and the start time, when the lock has one) in a lock file's text; undefined when the text is not `{ pid, started }`. */
+function holderOf(text: string): { pid: number; procStart?: string } | undefined {
   try {
-    const pid = (JSON.parse(text) as { pid?: unknown }).pid;
-    return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : undefined;
+    const { pid, procStart } = JSON.parse(text) as { pid?: unknown; procStart?: unknown };
+    if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
+    return typeof procStart === 'string' ? { pid, procStart } : { pid };
   } catch {
     return undefined;
   }
 }
 
 /**
- * Takes the exclusive `aim.lock` of `dir` (`{ pid, started }` as JSON) and returns the function that releases it. A lock whose
- * process is not running, is this very process (a lock left by an earlier run that had the same pid, as a restarted container
- * does) or is not a valid `{ pid, started }` is taken over; one held by a running process throws AlreadyRunning. The release
- * removes the file only while it is still ours. A pid that a stranger reused reads as running: delete `aim.lock` by hand.
+ * Takes the exclusive `aim.lock` of `dir` (`{ pid, started, procStart? }` as JSON, `procStart` being the process's start time where
+ * the system gives one) and returns the function that releases it. A lock whose process is not running, is this very process, is
+ * a process that started at another time than the lock says (the pid was reused, as a restarted container does) or is not a
+ * valid lock is taken over; one held by a running process throws AlreadyRunning. Where no start time can be read, a live pid
+ * counts as the holder, so a pid that a stranger reused reads as running there: delete `aim.lock` by hand. The release removes the
+ * file only while it is still ours.
  */
 export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Promise<() => Promise<void>> {
   const pid = deps.pid ?? process.pid;
   const isAlive = deps.isAlive ?? processIsAlive;
   const file = path.join(dir, LOCK_FILE);
-  const mine = JSON.stringify({ pid, started: (deps.now?.() ?? new Date()).toISOString() });
+  const startTimeOf = deps.startTimeOf ?? processStartTime;
+  const procStart = startTimeOf(pid);
+  const mine = JSON.stringify({ pid, started: (deps.now?.() ?? new Date()).toISOString(), ...(procStart === undefined ? {} : { procStart }) });
   // A few rounds: each takeover or release by a racing start may need one more try, and a stuck file must not loop for ever.
   for (let round = 0; round < LOCK_ROUNDS; round++) {
     if (await createLock(file, mine)) return () => release(file, mine); // NOSONAR S9382: each round depends on the last
     const text = await readLock(file); // NOSONAR S9382: each round depends on the last
     if (text === undefined) continue; // released between the create and the read: try again
     const holder = holderOf(text);
-    if (holder !== undefined && holder !== pid && isAlive(holder)) throw new AlreadyRunning(holder);
+    if (holder !== undefined && heldBy(holder, pid, isAlive, startTimeOf)) throw new AlreadyRunning(holder.pid);
     // Taken over: removed only if it is still the text just judged stale, so a start that raced us keeps its fresh lock.
     if ((await readLock(file)) === text) await rm(file, { force: true }); // NOSONAR S9382: each round depends on the last
   }
@@ -224,6 +292,18 @@ export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Pro
 }
 
 const LOCK_ROUNDS = 5;
+
+/** Whether the lock's holder is a running AIM other than us: its pid is alive, and wherever both start times are known they are equal. */
+function heldBy(
+  holder: { pid: number; procStart?: string },
+  self: number,
+  isAlive: (pid: number) => boolean,
+  startTimeOf: (pid: number) => string | undefined,
+): boolean {
+  if (holder.pid === self || !isAlive(holder.pid)) return false;
+  const now = startTimeOf(holder.pid);
+  return holder.procStart === undefined || now === undefined || now === holder.procStart;
+}
 
 /** Creates the lock file exclusively with `text`; false when it is already there. */
 async function createLock(file: string, text: string): Promise<boolean> {

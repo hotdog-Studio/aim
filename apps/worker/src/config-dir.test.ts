@@ -17,11 +17,15 @@ import {
   acquireInstanceLock,
   icaclsGrantArgs,
   icaclsPath,
+  ownSidOf,
   prepareConfigDir,
-  principalsOf,
   processIsAlive,
+  processStartTime,
   startFailure,
+  startTimeFromStat,
   strangersOf,
+  trusteesOf,
+  whoamiPath,
 } from './config-dir.ts';
 import { realRun } from './sys.ts';
 
@@ -37,69 +41,98 @@ afterEach(async () => {
 const WIN_ENV = { SystemRoot: 'D:\\Win', USERDOMAIN: 'TEST-PC', USERNAME: 'alice', ProgramData: 'C:\\ProgramData', SystemDrive: 'C:' };
 const ACCOUNT = 'TEST-PC\\alice';
 const ICACLS = 'D:\\Win\\System32\\icacls.exe';
+const WHOAMI = 'D:\\Win\\System32\\whoami.exe';
+const SAVE_FILE = 'C:\\Temp\\aim-acl-test.txt';
 
-// What `icacls <dir>` printed on the development PC (Windows 11, English) for a folder made private by the call below, with the
-// folder's path replaced by <DIR>; the first line starts with the path, the others are indented.
-const PRIVATE_LIST =
-  '<DIR> BUILTIN\\Administrators:(OI)(CI)(F)\n' +
-  '                                                   NT AUTHORITY\\SYSTEM:(OI)(CI)(F)\n' +
-  '                                                   TEST-PC\\alice:(OI)(CI)(F)\n' +
-  '\n' +
-  'Successfully processed 1 files; Failed processing 0 files\r\n';
-// A folder that inherited %ProgramData%'s list (the shape icacls prints for it; the Users and Everyone lines are what the check finds).
-const OPEN_LIST =
-  '<DIR> NT AUTHORITY\\SYSTEM:(I)(OI)(CI)(F)\n' +
-  '       BUILTIN\\Administrators:(I)(OI)(CI)(F)\n' +
-  '       BUILTIN\\Users:(I)(OI)(CI)(RX)\n' +
-  '       Everyone:(I)(OI)(CI)(RX)\n' +
-  '       BUILTIN\\Users:(I)(CI)(WD,AD,WEA,WA)\n' +
-  '\n' +
-  'Successfully processed 1 files; Failed processing 0 files\n';
+// What `whoami /user /fo csv /nh` printed on the development PC (Windows 11, English), and the account's SID in it.
+const WHOAMI_OUT = '"test-pc\\alice","S-1-5-21-1111111111-2222222222-3333333333-1001"\r\n';
+const OWN_SID = 'S-1-5-21-1111111111-2222222222-3333333333-1001';
+
+// What `icacls <dir> /save <file>` wrote on the development PC (the file is UTF-16LE without a byte order mark): the folder's name
+// on the first line and its DACL as SDDL on the second. The first is a folder AIM made private (the call of the grant test); the
+// second is the one before, inheriting from its parent (here with the three entries of a user's temp folder).
+const PRIVATE_SDDL = `aim sd 83DIZ6\r\nD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;FA;;;${OWN_SID})\r\n`;
+const INHERITED_SDDL = `aim sd 83DIZ6\r\nD:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIID;FA;;;${OWN_SID})\r\n`;
+// The shape %ProgramData% hands down (constructed from its documented defaults): Users and Creator Owner entries, and a deny that is not "can read".
+const OPEN_SDDL =
+  `aim sd 83DIZ6\r\nD:(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)(A;OICIIOID;GA;;;CO)(A;OICIID;0x1200a9;;;BU)(A;CIID;LC;;;BU)(A;CIID;DC;;;BU)(D;;FA;;;S-1-5-21-1-2-3-1500)` +
+  `(A;;FR;;;WD)(A;;FR;;;S-1-5-21-1-2-3-1600)\r\n`;
+const sddlBytes = (text: string): Buffer => Buffer.from(text, 'utf16le');
 
 interface Call {
   cmd: string;
   args: string[];
 }
 
-/** A runner that records its calls; an `icacls <dir>` read-back answers `list` (with <DIR> put back), a grant answers `grant`. */
-function fakeRun(list: string, grant: 'ok' | Error = 'ok') {
+/**
+ * A runner that records its calls: `whoami` answers `whoami`, `icacls … /save <file>` succeeds (the test's `readFile` hands the SDDL
+ * back), a grant answers `grant`.
+ */
+function fakeRun(grant: 'ok' | Error = 'ok', whoami: string | Error = WHOAMI_OUT) {
   const calls: Call[] = [];
+  const ok = { stdout: '', stderr: '', code: 0 };
   const run = (cmd: string, args: string[]): Promise<{ stdout: string; stderr: string; code: number }> => {
     calls.push({ cmd, args });
-    if (args.includes('/grant:r')) return grant === 'ok' ? Promise.resolve({ stdout: '', stderr: '', code: 0 }) : Promise.reject(grant);
-    return Promise.resolve({ stdout: list.replace('<DIR>', args[0]!), stderr: '', code: 0 });
+    if (cmd === WHOAMI) return typeof whoami === 'string' ? Promise.resolve({ ...ok, stdout: whoami }) : Promise.reject(whoami);
+    if (args.includes('/grant:r')) return grant === 'ok' ? Promise.resolve(ok) : Promise.reject(grant);
+    return Promise.resolve(ok);
   };
   return { run, calls };
 }
 
-describe('the sample of icacls output', () => {
-  it('reads as the three principals AIM grants, and as the extra ones on an inherited list', () => {
-    const dir = 'C:\\Users\\x\\AppData\\Local\\Temp\\aim ic abc';
-    expect(principalsOf(PRIVATE_LIST.replace('<DIR>', dir), dir)).toEqual(['BUILTIN\\Administrators', 'NT AUTHORITY\\SYSTEM', ACCOUNT]);
-    expect(strangersOf(principalsOf(PRIVATE_LIST.replace('<DIR>', dir), dir), ACCOUNT)).toEqual([]);
-    const open = principalsOf(OPEN_LIST.replace('<DIR>', dir), dir);
-    expect(strangersOf(open, ACCOUNT)).toEqual(['BUILTIN\\Users', 'Everyone']);
+/** The injected file handling of the read-back: a fixed temp path, the SDDL a test chose, and a record of what was removed. */
+function aclFiles(sddl: string | Error = PRIVATE_SDDL) {
+  const removed: string[] = [];
+  return {
+    removed,
+    deps: {
+      tempFile: () => SAVE_FILE,
+      readFile: (file: string): Promise<Buffer> => {
+        if (sddl instanceof Error) return Promise.reject(sddl);
+        return file === SAVE_FILE ? Promise.resolve(sddlBytes(sddl)) : Promise.reject(new Error('no such file'));
+      },
+      removeFile: (file: string): Promise<void> => {
+        removed.push(file);
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+describe('the recorded SDDL of the access list', () => {
+  it('reads as the three trustees AIM grants for a private folder, whichever form icacls writes them in', () => {
+    expect(trusteesOf(PRIVATE_SDDL)).toEqual(['BA', 'SY', OWN_SID]);
+    expect(trusteesOf(INHERITED_SDDL)).toEqual(['SY', 'BA', OWN_SID]);
+    expect(strangersOf(trusteesOf(PRIVATE_SDDL), OWN_SID)).toEqual([]);
+    expect(strangersOf(['S-1-5-18', 'S-1-5-32-544', 'sy', 'ba'], OWN_SID)).toEqual([]);
   });
 
-  it('strips the path however its case or form differs, and compares names without regard to case', () => {
-    expect(principalsOf('c:\\data\\aim nt authority\\system:(F)', 'C:\\Data\\AIM')).toEqual(['nt authority\\system']);
-    expect(principalsOf('C:/Data/AIM BUILTIN\\Administrators:(F)', 'C:/Data/AIM')).toEqual(['BUILTIN\\Administrators']);
-    expect(principalsOf('C:\\Data\\AIM BUILTIN\\Administrators:(F)', 'C:/Data/AIM')).toEqual(['BUILTIN\\Administrators']);
-    expect(strangersOf(['test-pc\\alice', 'nt authority\\system', 'builtin\\ADMINISTRATORS'], ACCOUNT)).toEqual([]);
+  it('names every other trustee that is allowed in, each once, and leaves out the ones that are only denied', () => {
+    expect(trusteesOf(OPEN_SDDL)).not.toContain('S-1-5-21-1-2-3-1500'); // the deny
+    expect(strangersOf(trusteesOf(OPEN_SDDL), OWN_SID)).toEqual(['CREATOR OWNER', 'BUILTIN\\Users', 'Everyone', 'S-1-5-21-1-2-3-1600']);
   });
 
-  it('takes a bare account name for any domain, and never a different name', () => {
-    expect(strangersOf(['TEST-PC\\alice', 'TEST-PC\\guest'], 'alice')).toEqual(['TEST-PC\\guest']);
+  it('knows no trustees in text that is not an SDDL', () => {
+    expect(trusteesOf('')).toEqual([]);
+    expect(trusteesOf('folder\r\nnothing here\r\n')).toEqual([]);
+    expect(trusteesOf('folder\r\nD:\r\n')).toEqual([]);
+  });
+
+  it('takes the account SID from the CSV whoami prints, whatever the language, and none from anything else', () => {
+    expect(ownSidOf(WHOAMI_OUT)).toBe(OWN_SID);
+    expect(ownSidOf('"BENUTZER\\ä","S-1-5-21-5-6-7-1001"')).toBe('S-1-5-21-5-6-7-1001');
+    expect(ownSidOf('ERROR: nope')).toBeUndefined();
   });
 });
 
-describe('who runs AIM, and where icacls is', () => {
-  it('names the account as DOMAIN\\name from the environment, else the OS user, and finds icacls under SystemRoot', () => {
+describe('who runs AIM, and where icacls and whoami are', () => {
+  it('names the account as DOMAIN\\name from the environment, else the OS user, and finds the tools under SystemRoot', () => {
     expect(accountOf({ USERDOMAIN: 'D', USERNAME: 'n' })).toBe('D\\n');
     expect(accountOf({ USERNAME: 'n' })).toBe('n');
     expect(accountOf({}, () => 'osuser')).toBe('osuser');
     expect(icaclsPath({ SystemRoot: 'D:\\Win' })).toBe(ICACLS);
     expect(icaclsPath({})).toBe('C:\\Windows\\System32\\icacls.exe');
+    expect(whoamiPath({ SystemRoot: 'D:\\Win' })).toBe(WHOAMI);
   });
 
   it('grants the account, SYSTEM and Administrators (by SID) full control and removes the inherited entries', () => {
@@ -117,32 +150,37 @@ describe('who runs AIM, and where icacls is', () => {
 describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigDir on %s', (platform) => {
   const win = platform === 'win32';
 
-  it('creates the folder; on Windows a folder it created gets the private list, then the list is read back', async () => {
+  it('creates the folder; on Windows a folder it created gets the private list, then the list is saved to a temp file, read and removed', async () => {
     const dir = path.join(base, 'new config');
-    const { run, calls } = fakeRun(PRIVATE_LIST);
+    const { run, calls } = fakeRun();
+    const files = aclFiles();
     const reports: string[] = [];
     await prepareConfigDir(dir, platform, {
       run,
       log: () => {},
       report: (m) => reports.push(m),
       env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos' },
+      ...files.deps,
     });
     expect((await stat(dir)).isDirectory()).toBe(true);
     expect(calls).toEqual(
       win
         ? [
             { cmd: ICACLS, args: icaclsGrantArgs(dir, ACCOUNT) },
-            { cmd: ICACLS, args: [dir] },
+            { cmd: WHOAMI, args: ['/user', '/fo', 'csv', '/nh'] },
+            { cmd: ICACLS, args: [dir, '/save', SAVE_FILE] },
           ]
         : [],
     );
+    expect(files.removed).toEqual(win ? [SAVE_FILE] : []);
     expect(reports).toEqual([]);
   });
 
-  it('never rewrites the list of a folder that was there; the read-back raises one system.error naming the other accounts', async () => {
+  it('never rewrites the list of a folder that was there; the check raises one system.error naming the other accounts', async () => {
     const dir = path.join(base, 'existing');
     await mkdir(dir);
-    const { run, calls } = fakeRun(OPEN_LIST);
+    const { run, calls } = fakeRun();
+    const files = aclFiles(OPEN_SDDL);
     const reports: string[] = [];
     const lines: string[] = [];
     await prepareConfigDir(dir, platform, {
@@ -150,10 +188,11 @@ describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigD
       log: (l) => lines.push(l),
       report: (m) => reports.push(m),
       env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos' },
+      ...files.deps,
     });
     expect(calls.filter((c) => c.args.includes('/grant:r'))).toEqual([]);
-    expect(calls).toEqual(win ? [{ cmd: ICACLS, args: [dir] }] : []);
-    const expected = win ? ['The AIM config folder can be read by other accounts: BUILTIN\\Users, Everyone'] : [];
+    expect(calls.map((c) => c.cmd)).toEqual(win ? [WHOAMI, ICACLS] : []);
+    const expected = win ? ['The AIM config folder can be read by other accounts: CREATOR OWNER, BUILTIN\\Users, Everyone, S-1-5-21-1-2-3-1600'] : [];
     expect(reports).toEqual(expected);
     expect(lines).toEqual(expected);
   });
@@ -164,15 +203,15 @@ describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigD
       made.push(d);
       return Promise.resolve(d);
     };
-    const { run, calls } = fakeRun(PRIVATE_LIST);
-    await prepareConfigDir('C:\\ProgramData\\AIM', platform, { run, log: () => {}, env: WIN_ENV, mkdir });
+    const { run, calls } = fakeRun();
+    await prepareConfigDir('C:\\ProgramData\\AIM', platform, { run, log: () => {}, env: WIN_ENV, mkdir, ...aclFiles().deps });
     expect(made).toEqual(win ? ['C:\\ProgramData\\AIM', 'C:\\AIM\\import'] : ['C:\\ProgramData\\AIM']);
-    // The only icacls calls are the config folder's own: a grant and the read-back.
-    expect(calls.map((c) => c.args[0])).toEqual(win ? ['C:\\ProgramData\\AIM', 'C:\\ProgramData\\AIM'] : []);
+    // The icacls calls are the config folder's own: the grant and the save.
+    expect(calls.filter((c) => c.cmd === ICACLS).map((c) => c.args[0])).toEqual(win ? ['C:\\ProgramData\\AIM', 'C:\\ProgramData\\AIM'] : []);
     expect(calls.flatMap((c) => c.args).filter((a) => a.includes('import'))).toEqual([]);
 
     made.length = 0;
-    await prepareConfigDir('C:\\ProgramData\\AIM', platform, { run, log: () => {}, env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'E:\\Pics' }, mkdir });
+    await prepareConfigDir('C:\\ProgramData\\AIM', platform, { run, log: () => {}, env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'E:\\Pics' }, mkdir, ...aclFiles().deps });
     expect(made).toEqual(['C:\\ProgramData\\AIM']);
   });
 });
@@ -183,7 +222,7 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
   it('stops the start on the default folder with the fallback text, and removes the folder it made so the next start tries again', async () => {
     const dir = defaultDirs('win32', WIN_ENV).configDir;
     const removed: string[] = [];
-    const { run } = fakeRun(PRIVATE_LIST, refused);
+    const { run } = fakeRun(refused);
     const result = prepareConfigDir(dir, 'win32', {
       run,
       log: () => {},
@@ -194,6 +233,7 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
         removed.push(d);
         return Promise.resolve();
       },
+      ...aclFiles().deps,
     });
     await expect(result).rejects.toBeInstanceOf(ConfigDirNotPrivate);
     await expect(result).rejects.toThrow(
@@ -205,15 +245,15 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
 
   it('still stops when the leftover folder cannot be removed', async () => {
     const dir = defaultDirs('win32', WIN_ENV).configDir;
-    const { run } = fakeRun(PRIVATE_LIST, refused);
+    const { run } = fakeRun(refused);
     await expect(
-      prepareConfigDir(dir, 'win32', { run, log: () => {}, env: WIN_ENV, mkdir: () => Promise.resolve(dir), rmdir: () => Promise.reject(new Error('busy')) }),
+      prepareConfigDir(dir, 'win32', { run, log: () => {}, env: WIN_ENV, mkdir: () => Promise.resolve(dir), rmdir: () => Promise.reject(new Error('busy')), ...aclFiles().deps }),
     ).rejects.toBeInstanceOf(ConfigDirNotPrivate);
   });
 
-  it('starts on a folder the owner chose and says so: one log line and one system.error, and the read-back still runs', async () => {
+  it('starts on a folder the owner chose and says so: one log line and one system.error, and the check still runs', async () => {
     const dir = 'D:\\Data\\AIM';
-    const { run, calls } = fakeRun(OPEN_LIST, refused);
+    const { run, calls } = fakeRun(refused);
     const reports: string[] = [];
     await prepareConfigDir(dir, 'win32', {
       run,
@@ -221,50 +261,86 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
       report: (m) => reports.push(m),
       env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos' },
       mkdir: () => Promise.resolve(dir),
+      ...aclFiles(OPEN_SDDL).deps,
     });
     expect(reports).toEqual([
       'The AIM config folder D:\\Data\\AIM could not be made private (icacls.exe exited with code 5: Access is denied.); other accounts on this PC may be able to read it',
-      'The AIM config folder can be read by other accounts: BUILTIN\\Users, Everyone',
+      'The AIM config folder can be read by other accounts: CREATOR OWNER, BUILTIN\\Users, Everyone, S-1-5-21-1-2-3-1600',
     ]);
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3);
   });
 
-  it('logs and goes on when the list cannot be read back, and when the import root cannot be made', async () => {
+  it('logs and goes on, without an alert, when the account or the list cannot be read, and when the import root cannot be made', async () => {
+    const mkdirImport = (d: string) => (d.endsWith('import') ? Promise.reject(new Error('denied')) : Promise.resolve(undefined));
+    const noWhoami = fakeRun('ok', new Error('no whoami'));
     const lines: string[] = [];
     const reports: string[] = [];
-    const run = () => Promise.reject(new Error('no icacls'));
     await prepareConfigDir('D:\\Data\\AIM', 'win32', {
-      run,
+      run: noWhoami.run,
       log: (l) => lines.push(l),
       report: (m) => reports.push(m),
       env: WIN_ENV,
-      mkdir: (d) => (d.endsWith('import') ? Promise.reject(new Error('denied')) : Promise.resolve(undefined)),
+      mkdir: mkdirImport,
+      ...aclFiles().deps,
     });
     expect(lines).toEqual([
-      'Could not check who can read the AIM config folder D:\\Data\\AIM: no icacls',
+      'Could not check who can read the AIM config folder D:\\Data\\AIM: no whoami',
       'Could not create the import folder C:\\AIM\\import: denied',
     ]);
+
+    const noSid = fakeRun('ok', 'ERROR: nothing');
+    await prepareConfigDir('D:\\Data\\AIM', 'win32', {
+      run: noSid.run,
+      log: (l) => lines.push(l),
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'x' },
+      mkdir: () => Promise.resolve(undefined),
+      ...aclFiles().deps,
+    });
+    expect(lines.at(-1)).toBe('Could not check who can read the AIM config folder D:\\Data\\AIM: whoami did not print the account SID');
+
+    const unreadable = aclFiles(new Error('EACCES'));
+    await prepareConfigDir('D:\\Data\\AIM', 'win32', {
+      run: fakeRun().run,
+      log: (l) => lines.push(l),
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'x' },
+      mkdir: () => Promise.resolve(undefined),
+      ...unreadable.deps,
+    });
+    expect(lines.at(-1)).toBe('Could not check who can read the AIM config folder D:\\Data\\AIM: EACCES');
+    expect(unreadable.removed).toEqual([SAVE_FILE]);
+
+    const notSddl = aclFiles('folder\r\nnot an sddl\r\n');
+    await prepareConfigDir('D:\\Data\\AIM', 'win32', {
+      run: fakeRun().run,
+      log: (l) => lines.push(l),
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'x' },
+      mkdir: () => Promise.resolve(undefined),
+      ...notSddl.deps,
+    });
+    expect(lines.at(-1)).toBe('Could not check who can read the AIM config folder D:\\Data\\AIM: the saved list has no entries to read');
     expect(reports).toEqual([]);
   });
 });
 
 describe('the real icacls', () => {
   it.skipIf(process.platform !== 'win32')(
-    'makes a folder it creates private: only the account, SYSTEM and Administrators are left on it, and the check finds nothing to say',
+    'makes a folder it creates private, and a later start finds nothing to say about it; an account added to it is named, in any language',
     async () => {
       const dir = path.join(base, 'private config');
       const reports: string[] = [];
-      await prepareConfigDir(dir, 'win32', {
-        run: realRun,
-        log: () => {},
-        report: (m) => reports.push(m),
-        env: { ...process.env, AIM_ALLOWED_ROOTS: base },
-      });
-      const listed = (await realRun(icaclsPath(process.env), [dir])).stdout;
-      expect(strangersOf(principalsOf(listed, dir), accountOf(process.env))).toEqual([]);
-      expect(principalsOf(listed, dir)).toHaveLength(3);
-      expect(listed).not.toMatch(/\(I\)/); // nothing inherited from the parent
+      const env = { ...process.env, AIM_ALLOWED_ROOTS: base };
+      const deps = { run: realRun, log: () => {}, report: (m: string) => reports.push(m), env };
+      await prepareConfigDir(dir, 'win32', deps);
       expect(reports).toEqual([]);
+      // The folder now exists, so this start only checks it.
+      await prepareConfigDir(dir, 'win32', deps);
+      expect(reports).toEqual([]);
+      await realRun(icaclsPath(process.env), [dir, '/grant', '*S-1-1-0:(OI)(CI)R']);
+      await prepareConfigDir(dir, 'win32', deps);
+      expect(reports).toEqual(['The AIM config folder can be read by other accounts: Everyone']);
     },
     20_000,
   );
@@ -327,6 +403,67 @@ describe('acquireInstanceLock', () => {
     kill.mockImplementationOnce(() => true);
     expect(processIsAlive(7)).toBe(true);
     expect(kill).toHaveBeenCalledWith(7, 0);
+  });
+
+  describe('the holder is told by its start time where the system gives one', () => {
+    /** A start time per pid, as /proc would give it; a pid missing from the table has none readable. */
+    const times = (table: Record<number, string>) => (p: number): string | undefined => table[p];
+
+    it('stores the start time of this process beside { pid, started }', async () => {
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      expect(await read()).toEqual({ pid: 100, started: expect.any(String), procStart: '5000' });
+      await rm(lockFile());
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({}) });
+      expect(Object.keys(await read()).toSorted()).toEqual(['pid', 'started']);
+    });
+
+    it('takes over a lock whose pid is alive but belongs to another process now: the start time differs', async () => {
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      // Pid 100 runs again, started later: it is the web server of the new container, not the AIM that died.
+      const release = await acquireInstanceLock(base, { pid: 7, isAlive: () => true, startTimeOf: times({ 100: '9000', 7: '9500' }) });
+      expect((await read()).pid).toBe(7);
+      await release();
+    });
+
+    it('refuses while the pid is alive and its start time is the stored one', async () => {
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, startTimeOf: times({ 100: '5000', 7: '9500' }) })).rejects.toThrow(
+        'AIM is already running on this config folder (process 100)',
+      );
+      expect((await read()).pid).toBe(100);
+    });
+
+    it('keeps the pid rule where no start time can be read: for the holder now, or in the lock', async () => {
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, startTimeOf: times({}) })).rejects.toBeInstanceOf(AlreadyRunning);
+      await rm(lockFile());
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({}) }); // a lock from a system with none (or from before this field)
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, startTimeOf: times({ 100: '5000' }) })).rejects.toBeInstanceOf(AlreadyRunning);
+    });
+
+    it('still takes over a dead pid whatever the times', async () => {
+      await acquireInstanceLock(base, { pid: 100, startTimeOf: times({ 100: '5000' }) });
+      await acquireInstanceLock(base, { pid: 7, isAlive: () => false, startTimeOf: times({ 100: '5000' }) });
+      expect((await read()).pid).toBe(7);
+    });
+
+    it('reads field 22 of /proc/<pid>/stat after the last ")" however the command is named', () => {
+      const tokens = Array.from({ length: 50 }, (_, i) => String(i + 3)); // fields 3 to 52
+      tokens[0] = 'S';
+      tokens[19] = '98765'; // field 22
+      const tail = tokens.join(' ');
+      expect(startTimeFromStat(`1234 (node) ${tail}\n`)).toBe('98765');
+      expect(startTimeFromStat(`1234 (we ird) na)me (x) ${tail}\n`)).toBe('98765');
+      expect(startTimeFromStat('1234 (node) S 1 2')).toBeUndefined();
+      expect(startTimeFromStat('no parenthesis at all')).toBeUndefined();
+      expect(startTimeFromStat('')).toBeUndefined();
+    });
+
+    it('has a default reader that answers a digit string or nothing, never throws', () => {
+      const own = processStartTime(process.pid);
+      expect(own === undefined || /^\d+$/.test(own)).toBe(true);
+      expect(processStartTime(2 ** 30)).toBeUndefined();
+    });
   });
 
   it('does not remove a lock that another start has since taken over', async () => {

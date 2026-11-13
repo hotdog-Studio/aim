@@ -149,18 +149,21 @@ describe('createWorker config folder and instance lock', { timeout: 20_000 }, ()
     expect(JSON.parse(await readFile(lockFile(), 'utf8')).pid).toBe(process.ppid);
   });
 
-  it('on Windows reads the list of the folder back and raises one system.error for an account that should not be on it', async () => {
+  it('on Windows saves the list of the folder, reads it back and raises one system.error for an account that should not be on it', async () => {
     const calls: string[][] = [];
-    const run = (_cmd: string, args: string[]) => {
-      calls.push(args);
-      const list = [`${args[0]} NT AUTHORITY\\SYSTEM:(F)`, '    BUILTIN\\Users:(RX)', ''].join('\n');
-      return Promise.resolve({ stdout: list, stderr: '', code: 0 });
+    const sid = 'S-1-5-21-1-2-3-1001';
+    // whoami prints the account; `icacls <dir> /save <file>` writes the SDDL into <file> as Windows does (UTF-16LE).
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([path.win32.basename(cmd), ...args]);
+      if (args[1] === '/save') await writeFile(args[2]!, Buffer.from(`dir\r\nD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;${sid})(A;OICI;0x1200a9;;;BU)\r\n`, 'utf16le'));
+      return { stdout: cmd.endsWith('whoami.exe') ? `"pc\\me","${sid}"\r\n` : '', stderr: '', code: 0 };
     };
     const worker = await createWorker(options({ platform: 'win32', run, env: { AIM_FAKE_DEVICES: path.join(configDir, 'fake'), AIM_ALLOWED_ROOTS: configDir } }));
     try {
-      expect(calls).toEqual([[configDir]]);
+      expect(calls.map((c) => c.slice(0, 2))).toEqual([['whoami.exe', '/user'], ['icacls.exe', configDir]]);
       const errors = worker.db.select().from(notificationsTable).all().filter((e) => e.event === 'system.error');
       expect(errors.map((e) => e.body)).toEqual(['The AIM config folder can be read by other accounts: BUILTIN\\Users']);
+      await expect(lstat(calls[1]![3]!)).rejects.toMatchObject({ code: 'ENOENT' }); // the temp file is gone
     } finally {
       await worker.stop();
     }
