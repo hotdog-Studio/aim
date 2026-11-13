@@ -191,8 +191,8 @@ export function parseLsblk(json: unknown, opts: ParseLsblkOptions = {}): BlockCa
   return out;
 }
 
-/** Filesystem UUID when there is one, else label plus size. */
-export function volumeIdFor(c: BlockCandidate): string {
+/** Filesystem UUID when there is one, else label plus size. The Windows card reader forms its ids through this too (Task 193), so a card has one id on both systems. */
+export function volumeIdFor(c: Pick<BlockCandidate, 'uuid' | 'label' | 'size'>): string {
   return c.uuid ?? `${c.label ?? 'nolabel'}-${c.size}`;
 }
 

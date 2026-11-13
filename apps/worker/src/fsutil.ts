@@ -43,18 +43,42 @@ export type RootStat = (root: string) => Promise<unknown>;
  */
 export const ROOT_STAT_TIMEOUT_MS = 5000;
 
-/** `root` answered `stat` within `timeoutMs`. A rejection (ENOENT for a letter that went away, UNKNOWN for an empty reader slot) is no. */
-async function rootAnswers(root: string, stat: RootStat, timeoutMs: number): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const silent = new Promise<boolean>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs, false);
-    timer.unref?.();
+/** What {@link boundedStat} ends in: the stat's answer, its refusal (ENOENT, UNKNOWN, ...), or no answer within the bound. */
+export type BoundedStat<T> = { kind: 'answered'; value: T } | { kind: 'refused' } | { kind: 'timeout' };
+
+/** A one-shot timer returning its cancel; tests fire these by hand. */
+export type StatTimer = (fn: () => void, ms: number) => () => void;
+
+const unrefTimer: StatTimer = (fn, ms) => {
+  const handle = setTimeout(fn, ms);
+  handle.unref?.();
+  return () => clearTimeout(handle);
+};
+
+/**
+ * `stat(root)` raced against `timeoutMs`: the one bounded stat (R1055). A refusal is an answer of its own, not a rejection. A stat of a mapped network drive that is down
+ * can hold a libuv thread for a minute or more; the bound frees the CALLER, not the thread, so a caller that asks again must not start a
+ * second stat of the same root while the first is still open (the card readers' lister keeps one per letter).
+ */
+export async function boundedStat<T>(root: string, stat: (root: string) => Promise<T>, timeoutMs: number, timer: StatTimer = unrefTimer): Promise<BoundedStat<T>> {
+  let cancel: (() => void) | undefined;
+  const silent = new Promise<BoundedStat<T>>((resolve) => {
+    cancel = timer(() => resolve({ kind: 'timeout' }), timeoutMs);
   });
   try {
-    return await Promise.race([stat(root).then(() => true, () => false), silent]);
+    const answer = stat(root).then(
+      (value): BoundedStat<T> => ({ kind: 'answered', value }),
+      (): BoundedStat<T> => ({ kind: 'refused' }),
+    );
+    return await Promise.race([answer, silent]);
   } finally {
-    clearTimeout(timer);
+    cancel?.();
   }
+}
+
+/** `root` answered `stat` within `timeoutMs`. A rejection (ENOENT for a letter that went away, UNKNOWN for an empty reader slot) is no. */
+async function rootAnswers(root: string, stat: RootStat, timeoutMs: number): Promise<boolean> {
+  return (await boundedStat(root, stat, timeoutMs)).kind === 'answered';
 }
 
 /**

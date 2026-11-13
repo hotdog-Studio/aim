@@ -1,0 +1,436 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { DeviceInfo, EjectResult } from '@aim/core/plugins';
+import { CARD, FakeVolumes } from '../../test/helpers/fake-volumes.ts';
+import { parseLsblk } from '../lsblk.ts';
+import { volumeIdFor } from '../lsblk.ts';
+import { listerFor } from './volume-lister.ts';
+import type { VolumeInfo, VolumeLister } from './volume-lister.ts';
+import { EJECT_UNKNOWN_CARD_MESSAGE, EJECT_UNSUPPORTED_MESSAGE } from './volume-lister-win.ts';
+import { VOLUMES_CAPABILITIES, VolumesSource, isCardVolume, volumeIdOf, volumesType, volumesTypeFor } from './volumes.ts';
+import type { OwnRoot } from './volumes.ts';
+
+/**
+ * The `volumes` source (Task 193, design 6.1) over a fake lister: what is a card, the id, the drives AIM keeps out, sessions that only
+ * read, and `eject`. Platform-neutral: the lister is a stand-in, and the roots are compared as Windows paths on every machine.
+ */
+
+let log: string[];
+let listed: VolumeInfo[];
+let roots: OwnRoot[];
+let ejectWith: ((mount: string, listed?: VolumeInfo) => Promise<EjectResult>) | undefined;
+let ejectCalls: Array<[string, VolumeInfo | undefined]>;
+let standing: 'same' | 'changed' | 'unknown';
+
+const volume = (extra: Partial<VolumeInfo> = {}): VolumeInfo => ({ mount: 'E:\\', serial: '1A2B3C4D', label: 'EOS_DIGITAL', fstype: 'exFAT', size: 64_000_000_000, removable: true, bus: 'usb', hasMedia: true, ...extra });
+
+function source(systemDrive = 'C:'): VolumesSource {
+  const lister: VolumeLister = {
+    list: async () => listed,
+    confirm: async () => standing,
+    ...(ejectWith === undefined
+      ? {}
+      : {
+          eject: (mount: string, was?: VolumeInfo) => {
+            ejectCalls.push([mount, was]);
+            return ejectWith!(mount, was);
+          },
+        }),
+  };
+  return new VolumesSource({ lister, instance: 'volumes', ownRoots: () => roots, systemDrive, log: (line) => log.push(line), platform: 'win32' });
+}
+
+beforeEach(() => {
+  log = [];
+  listed = [volume()];
+  roots = [];
+  ejectWith = undefined;
+  ejectCalls = [];
+  standing = 'same';
+});
+
+describe('what is a card', () => {
+  it.each([
+    ['a removable drive on USB', { removable: true, bus: 'usb' }, true],
+    ['a removable drive with no bus known', { removable: true, bus: undefined }, true],
+    ['a removable drive on an unusual bus', { removable: true, bus: 'sata' }, true],
+    ['a fixed disk on USB (a USB hard disk)', { removable: false, bus: 'usb' }, true],
+    ['a fixed disk on SD', { removable: false, bus: 'sd' }, true],
+    ['a fixed disk on MMC', { removable: false, bus: 'mmc' }, true],
+    ['a fixed disk on SATA', { removable: false, bus: 'sata' }, false],
+    ['a fixed disk on NVMe', { removable: false, bus: 'nvme' }, false],
+    ['a fixed disk whose bus is not known', { removable: false, bus: undefined }, false],
+    ['a fixed disk whose bus is unknown', { removable: false, bus: 'unknown' }, false],
+    ['a removable drive with no media', { removable: true, hasMedia: false }, false],
+    ['a USB disk with no media', { removable: false, bus: 'usb', hasMedia: false }, false],
+  ] as const)('%s: %s', (_name, extra, card) => {
+    expect(isCardVolume(volume(extra))).toBe(card);
+  });
+});
+
+describe('the card id (equal to the Linux block source\'s for the same card)', () => {
+  /** What Linux's lsblk reports for a partition with this filesystem UUID, label and size, through the block source's own code. */
+  function linuxId(uuid: string | null, label: string | null, size: number): string {
+    const json = { blockdevices: [{ name: 'sdb1', path: '/dev/sdb1', type: 'part', fstype: 'exfat', label, uuid, size, rm: true, hotplug: true, tran: 'usb' }] };
+    const [candidate] = parseLsblk(json);
+    if (candidate === undefined) throw new Error('lsblk gave no candidate');
+    return volumeIdFor(candidate);
+  }
+
+  it('a FAT32 or exFAT serial is XXXX-XXXX, upper-case, as Linux prints it', () => {
+    expect(volumeIdOf(volume({ serial: '1A2B3C4D' }))).toBe('1A2B-3C4D');
+    expect(volumeIdOf(volume({ serial: '1A2B3C4D' }))).toBe(linuxId('1A2B-3C4D', 'EOS_DIGITAL', 64_000_000_000));
+    expect(volumeIdOf(volume({ serial: '00AF0123' }))).toBe('00AF-0123');
+    expect(volumeIdOf(volume({ serial: '00AF0123' }))).toBe(linuxId('00AF-0123', null, 1));
+  });
+
+  it('a 16-digit NTFS serial is used as it is, as Linux prints an NTFS UUID', () => {
+    expect(volumeIdOf(volume({ serial: '4ECE2639CE261A2B', fstype: 'NTFS' }))).toBe('4ECE2639CE261A2B');
+    expect(volumeIdOf(volume({ serial: '4ECE2639CE261A2B', fstype: 'NTFS' }))).toBe(linuxId('4ECE2639CE261A2B', 'X', 5));
+  });
+
+  it('without a serial it is <label>-<size>, as Linux forms it', () => {
+    expect(volumeIdOf(volume({ serial: undefined, label: 'HOLIDAY', size: 32_000_000_000 }))).toBe('HOLIDAY-32000000000');
+    expect(volumeIdOf(volume({ serial: undefined, label: 'HOLIDAY', size: 32_000_000_000 }))).toBe(linuxId(null, 'HOLIDAY', 32_000_000_000));
+  });
+
+  it('without a serial or a label it is nolabel-<size>', () => {
+    expect(volumeIdOf(volume({ serial: undefined, label: undefined, size: 1234 }))).toBe('nolabel-1234');
+    expect(volumeIdOf(volume({ serial: undefined, label: undefined, size: 1234 }))).toBe(linuxId(null, null, 1234));
+  });
+
+  it('with neither a serial nor a size there is no id: not a card', () => {
+    expect(volumeIdOf(volume({ serial: undefined, size: undefined }))).toBeUndefined();
+  });
+
+  it('the serial wins over the label and size', () => {
+    expect(volumeIdOf(volume({ serial: '1A2B3C4D', label: 'ANY', size: 1 }))).toBe('1A2B-3C4D');
+  });
+});
+
+describe('poll', () => {
+  it('offers a card as a device keyed by its root, with its id, label, file system and size', async () => {
+    expect(await source().poll()).toEqual([
+      { id: '1A2B-3C4D', sourceKind: 'volumes', sourceInstance: 'volumes', devPath: 'E:\\', label: 'EOS_DIGITAL', model: 'USB drive', fstype: 'exFAT', size: 64_000_000_000 },
+    ]);
+  });
+
+  it('does not offer a fixed disk, an empty slot or a volume with neither serial nor size', async () => {
+    listed = [
+      volume({ mount: 'C:\\', removable: false, bus: 'nvme' }),
+      volume({ mount: 'D:\\', removable: false, bus: 'sata', serial: '4ECE2639CE261A2B' }),
+      volume({ mount: 'F:\\', hasMedia: false }),
+      volume({ mount: 'G:\\', serial: undefined, size: undefined }),
+      volume({ mount: 'H:\\', serial: '5E6F7A8B', label: 'HOLIDAY' }),
+    ];
+    const devices = await source().poll();
+    expect(devices.map((d) => d.devPath)).toEqual(['H:\\']);
+    expect(log.filter((l) => l.includes('G:\\'))).toHaveLength(1);
+  });
+
+  it('names the model by the bus', async () => {
+    listed = [
+      volume({ mount: 'E:\\', bus: 'sd', serial: '00000001' }),
+      volume({ mount: 'F:\\', bus: 'mmc', serial: '00000002' }),
+      volume({ mount: 'G:\\', bus: undefined, serial: '00000003' }),
+    ];
+    expect((await source().poll()).map((d) => d.model)).toEqual(['SD card', 'MMC card', 'Removable drive']);
+  });
+
+  it('offers two cards of one serial both, under one id and two keys: the device manager holds the second as a duplicate', async () => {
+    listed = [volume({ mount: 'E:\\' }), volume({ mount: 'F:\\' })];
+    const devices = await source().poll();
+    expect(devices.map((d) => [d.id, d.devPath])).toEqual([
+      ['1A2B-3C4D', 'E:\\'],
+      ['1A2B-3C4D', 'F:\\'],
+    ]);
+  });
+
+  it('review focus 2: a second card in the same letter is the same key with another id, which the manager reads as removal plus add', async () => {
+    const s = source();
+    const [first] = await s.poll();
+    listed = [volume({ serial: '5E6F7A8B', label: 'SECOND' })];
+    const [second] = await s.poll();
+    expect([first?.devPath, second?.devPath]).toEqual(['E:\\', 'E:\\']);
+    expect([first?.id, second?.id]).toEqual(['1A2B-3C4D', '5E6F-7A8B']);
+  });
+
+  it('lets a failing lister fail the poll: the device manager keeps its cards on a failed poll', async () => {
+    const s = new VolumesSource({
+      lister: { list: () => Promise.reject(new Error('helper gone')) },
+      instance: 'volumes',
+      ownRoots: () => [],
+      systemDrive: 'C:',
+      log: () => {},
+    });
+    await expect(s.poll()).rejects.toThrow('helper gone');
+  });
+});
+
+describe('the drives AIM keeps out', () => {
+  it('never offers the system drive, however it is spelled, and says so once', async () => {
+    listed = [volume({ mount: 'C:\\' })];
+    for (const drive of ['C:', 'c:', 'C:\\']) {
+      log = [];
+      expect(await source(drive).poll(), drive).toEqual([]);
+      expect(log, drive).toEqual(['volumes: C:\\ is not offered as a card: it holds the Windows system drive']);
+    }
+  });
+
+  it('never offers the drive of the config folder', async () => {
+    roots = [{ path: 'E:\\ProgramData\\AIM', why: "AIM's config folder" }];
+    expect(await source().poll()).toEqual([]);
+    expect(log).toEqual(["volumes: E:\\ is not offered as a card: it holds AIM's config folder"]);
+  });
+
+  it.each([
+    ['upper-case with a trailing separator', 'E:\\Photos\\'],
+    ['lower-case with forward slashes', 'e:/photos/'],
+    ['with doubled separators', 'E:\\\\Photos'],
+    ['the drive root itself', 'E:\\'],
+    ['a deep folder', 'e:/A/B/C'],
+  ])('never offers the drive of a root typed %s (the one root comparison)', async (_name, typed) => {
+    roots = [{ path: typed, why: 'an allowed folder' }];
+    expect(await source().poll()).toEqual([]);
+    expect(log).toHaveLength(1);
+  });
+
+  it('does not mistake another drive or a share for the card\'s drive', async () => {
+    roots = [
+      { path: 'D:\\Photos', why: 'an allowed folder' },
+      { path: '\\\\nas\\share\\E', why: 'a destination' },
+      { path: 'EE:\\x', why: 'nonsense' },
+      { path: 'E', why: 'a bare letter' },
+    ];
+    expect((await source().poll()).map((d) => d.devPath)).toEqual(['E:\\']);
+    expect(log).toEqual([]);
+  });
+
+  it('judges only the volumes that would be cards: a fixed disk holding the library is not mentioned', async () => {
+    roots = [{ path: 'D:\\Library', why: 'a destination' }];
+    listed = [volume({ mount: 'D:\\', removable: false, bus: 'sata' })];
+    expect(await source().poll()).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
+  it('says it once per card, not on every poll, and again for another card in the same letter', async () => {
+    roots = [{ path: 'E:\\Photos', why: 'a destination' }];
+    const s = source();
+    await s.poll();
+    await s.poll();
+    await s.poll();
+    expect(log).toHaveLength(1);
+    listed = [volume({ serial: '5E6F7A8B' })];
+    await s.poll();
+    expect(log).toHaveLength(2);
+  });
+
+  it('reads the folders again on every poll: a destination added later takes its drive out of the list', async () => {
+    const s = source();
+    expect(await s.poll()).toHaveLength(1);
+    roots = [{ path: 'E:\\Backup', why: 'a destination' }];
+    expect(await s.poll()).toEqual([]);
+    roots = [];
+    expect(await s.poll()).toHaveLength(1);
+  });
+
+  it('says which folder holds the drive', async () => {
+    roots = [{ path: 'e:/out', why: 'the destination of "Archive"' }];
+    await source().poll();
+    expect(log[0]).toBe('volumes: E:\\ is not offered as a card: it holds the destination of "Archive"');
+  });
+});
+
+describe('open', () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = await mkdtemp(path.join(tmpdir(), 'aim-volumes-'));
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  async function cardAt(root: string): Promise<{ s: VolumesSource; dev: DeviceInfo }> {
+    listed = [volume({ mount: root })];
+    const s = source();
+    const [dev] = await s.poll();
+    if (dev === undefined) throw new Error('no device');
+    return { s, dev };
+  }
+
+  it('is a plain read of the root: the session lists the files and hands out their own paths', async () => {
+    await mkdir(path.join(dir, 'DCIM', '100CANON'), { recursive: true });
+    await writeFile(path.join(dir, 'DCIM', '100CANON', 'IMG_0001.JPG'), 'jpeg');
+    const { s, dev } = await cardAt(dir);
+    const session = await s.open(dev);
+    expect(session.volumeId).toBe('1A2B-3C4D');
+    expect(session.root).toBe(dir);
+    expect(await session.hasCameraFolders()).toBe(true);
+    const files: string[] = [];
+    for await (const f of session.list()) files.push(f.relpath);
+    expect(files).toEqual(['DCIM/100CANON/IMG_0001.JPG']);
+    expect(await session.materialize({ relpath: 'DCIM/100CANON/IMG_0001.JPG', size: 4, mtime: 0 }, '')).toBe(path.join(dir, 'DCIM', '100CANON', 'IMG_0001.JPG'));
+  });
+
+  it('writes nothing under the root, opening, listing, reading and closing: its tree, bytes and times are unchanged', async () => {
+    await mkdir(path.join(dir, 'DCIM', '100CANON'), { recursive: true });
+    await writeFile(path.join(dir, 'DCIM', '100CANON', 'IMG_0001.JPG'), 'jpeg');
+    await writeFile(path.join(dir, 'notes.txt'), 'notes');
+    const snapshot = async (): Promise<string[]> => {
+      const out: string[] = [];
+      for (const name of (await readdir(dir, { recursive: true })).toSorted()) {
+        const s = await stat(path.join(dir, name));
+        out.push(`${name}|${s.size}|${s.mtimeMs}|${s.isFile() ? (await readFile(path.join(dir, name))).toString('hex') : ''}`);
+      }
+      return out;
+    };
+    const before = await snapshot();
+    const { s, dev } = await cardAt(dir);
+    const session = await s.open(dev);
+    for await (const f of session.list()) await session.materialize(f, '');
+    await session.close();
+    await s.poll();
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('refuses a card that is no longer listed, or listed under another id at that key', async () => {
+    const { s, dev } = await cardAt(dir);
+    await expect(s.open({ ...dev, id: '0000-0000' })).rejects.toThrow('no longer listed');
+    await expect(s.open({ ...dev, devPath: 'Q:\\' })).rejects.toThrow('no longer listed');
+    await expect(s.open({ ...dev, devPath: undefined })).rejects.toThrow('no longer listed');
+    listed = [];
+    await s.poll();
+    await expect(s.open(dev)).rejects.toThrow('no longer listed');
+  });
+
+  it('refuses a card swapped in the slot since the poll: its files would be recorded under the old card\'s id', async () => {
+    const { s, dev } = await cardAt(dir);
+    standing = 'changed';
+    await expect(s.open(dev)).rejects.toThrow('has changed');
+  });
+
+  it('opens when the lister could not tell in time (unknown): the next poll still decides', async () => {
+    const { s, dev } = await cardAt(dir);
+    standing = 'unknown';
+    await expect(s.open(dev)).resolves.toBeDefined();
+  });
+
+  it('a lister with no confirm opens', async () => {
+    listed = [volume({ mount: dir })];
+    const s = new VolumesSource({ lister: { list: async () => listed }, instance: 'volumes', ownRoots: () => [], systemDrive: 'C:', log: () => {}, platform: 'win32' });
+    const [dev] = await s.poll();
+    await expect(s.open(dev!)).resolves.toBeDefined();
+  });
+
+  it('the session close does nothing to the volume', async () => {
+    const { s, dev } = await cardAt(dir);
+    const session = await s.open(dev);
+    await session.close();
+    await session.close();
+    expect((await stat(dir)).isDirectory()).toBe(true);
+    expect(ejectCalls).toEqual([]);
+  });
+});
+
+describe('eject', () => {
+  it('asks the lister for the volume of the card by its root, with the volume it listed, and returns what it says', async () => {
+    ejectWith = async () => ({ ejected: true });
+    const s = source();
+    const [dev] = await s.poll();
+    expect(await s.eject(dev!.id)).toEqual({ ejected: true });
+    expect(ejectCalls).toEqual([['E:\\', listed[0]]]);
+  });
+
+  it('passes a refusal through unchanged', async () => {
+    const refusal: EjectResult = { ejected: false, reason: 'in_use', message: 'Held by Lightroom' };
+    ejectWith = async () => refusal;
+    const s = source();
+    await s.poll();
+    expect(await s.eject('1A2B-3C4D')).toBe(refusal);
+  });
+
+  it('refuses an id that maps to no listed volume, and asks the lister nothing', async () => {
+    ejectWith = async () => ({ ejected: true });
+    const s = source();
+    await s.poll();
+    expect(await s.eject('0000-0000')).toEqual({ ejected: false, reason: 'in_use', message: EJECT_UNKNOWN_CARD_MESSAGE });
+    expect(ejectCalls).toEqual([]);
+  });
+
+  it('refuses before any poll, and for a card that has gone from the listing', async () => {
+    ejectWith = async () => ({ ejected: true });
+    const s = source();
+    expect(await s.eject('1A2B-3C4D')).toMatchObject({ ejected: false, reason: 'in_use' });
+    await s.poll();
+    listed = [];
+    await s.poll();
+    expect(await s.eject('1A2B-3C4D')).toMatchObject({ ejected: false, reason: 'in_use' });
+    expect(ejectCalls).toEqual([]);
+  });
+
+  it('refuses an id two volumes share: which of them to eject cannot be told', async () => {
+    ejectWith = async () => ({ ejected: true });
+    listed = [volume({ mount: 'E:\\' }), volume({ mount: 'F:\\' })];
+    const s = source();
+    await s.poll();
+    expect(await s.eject('1A2B-3C4D')).toMatchObject({ ejected: false, reason: 'in_use' });
+    expect(ejectCalls).toEqual([]);
+  });
+
+  it('is unsupported when the lister cannot eject', async () => {
+    const s = source();
+    await s.poll();
+    expect(await s.eject('1A2B-3C4D')).toEqual({ ejected: false, reason: 'unsupported', message: EJECT_UNSUPPORTED_MESSAGE });
+  });
+
+  it('forgets an ejected volume: a second eject of the same id finds nothing to eject', async () => {
+    ejectWith = async () => ({ ejected: true });
+    const s = source();
+    await s.poll();
+    await s.eject('1A2B-3C4D');
+    expect(await s.eject('1A2B-3C4D')).toMatchObject({ ejected: false, reason: 'in_use' });
+    expect(ejectCalls).toHaveLength(1);
+  });
+
+  it('keeps a refused volume listed: pressing Unmount again asks again', async () => {
+    ejectWith = async () => ({ ejected: false, reason: 'in_use', message: 'busy' });
+    const s = source();
+    await s.poll();
+    await s.eject('1A2B-3C4D');
+    await s.eject('1A2B-3C4D');
+    expect(ejectCalls).toHaveLength(2);
+  });
+});
+
+describe('the type', () => {
+  it('is the Card reader: typeId volumes, capabilities that mount nothing, no camera, camera folders, removable', () => {
+    const type = volumesType({ lister: { list: async () => [] }, ownRoots: () => [], systemDrive: 'C:' });
+    expect([type.pluginKind, type.typeId, type.displayName]).toEqual(['source', 'volumes', 'Card reader']);
+    expect(type.capabilities).toEqual({ mounts: false, camera: false, cameraFolders: true, removable: true });
+    expect(VOLUMES_CAPABILITIES).toEqual(type.capabilities);
+    expect(type.config.safeParse({}).success).toBe(true);
+  });
+
+  it('creates a source named for its instance', async () => {
+    const type = volumesType({ lister: { list: async () => [volume()] }, ownRoots: () => [], systemDrive: 'C:' });
+    const created = type.create('card-reader-2', {}, { run: async () => ({ stdout: '', stderr: '', code: 0 }), log: () => {} });
+    expect((await created.poll())[0]?.sourceInstance).toBe('card-reader-2');
+    expect(created.kind).toBe('volumes');
+    expect(typeof created.eject).toBe('function');
+  });
+
+  it.each(['linux', 'darwin'] as const)('volumesTypeFor gives nothing on %s: nothing of this source is registered there', (platform) => {
+    expect(volumesTypeFor(platform, { helper: () => undefined, log: () => {}, ownRoots: () => [], systemDrive: 'C:' })).toBeUndefined();
+  });
+
+  it('volumesTypeFor gives the type on win32, over the Windows lister', async () => {
+    const world = new FakeVolumes();
+    world.put('E', CARD);
+    const type = volumesTypeFor('win32', { helper: () => world.helper, log: () => {}, stat: world.stat, ownRoots: () => [], systemDrive: 'C:' });
+    expect(type?.typeId).toBe('volumes');
+    const created = type!.create('volumes', {}, { run: async () => ({ stdout: '', stderr: '', code: 0 }), log: () => {} });
+    expect((await created.poll()).map((d) => d.id)).toEqual(['1A2B-3C4D']);
+    expect(listerFor('win32', { helper: () => undefined, log: () => {} })).toBeDefined();
+  });
+});

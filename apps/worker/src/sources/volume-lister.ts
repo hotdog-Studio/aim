@@ -1,0 +1,66 @@
+// What a platform can say about the volumes it has already mounted (Task 193, design 6.1). The `volumes` card source asks a lister
+// which volumes are there and turns the ones that are cards into devices; the lister knows nothing of settings, ids or sessions. Only
+// the Windows lister exists. A platform with none gets no `volumes` type at all (`listerFor` answers undefined), which is how a Linux
+// install keeps its `block` source and a Mac gets a lister of its own later.
+import type { Platform } from '@aim/core/platform';
+import type { EjectResult } from '@aim/core/plugins';
+import type { StatTimer } from '../fsutil.ts';
+import type { RequestOptions } from '../win-helper.ts';
+import { windowsLister } from './volume-lister-win.ts';
+
+/**
+ * One mounted volume that holds media, as its platform describes it. `mount` is its root (`E:\`) and the key the card keeps while its
+ * letter stays. `removable` is the platform's own "removable drive" answer; `bus` is the lower-case name of the bus it sits on (`usb`,
+ * `sd`, `mmc`, `sata`, ...) when the platform could say. A field the platform could not read is absent: the source treats an absent
+ * `removable` and `bus` as "not a card".
+ */
+export interface VolumeInfo {
+  mount: string;
+  /** Upper-case hex, no separator: 8 digits (a 32-bit serial) or 16 (a 64-bit NTFS serial). */
+  serial?: string;
+  label?: string;
+  fstype?: string;
+  /** Bytes of the file system. */
+  size?: number;
+  removable: boolean;
+  bus?: string;
+  hasMedia: boolean;
+}
+
+/** Whether the listed volume is still the one in its slot: `unknown` when the platform did not answer in time. */
+export type VolumeStanding = 'same' | 'changed' | 'unknown';
+
+export interface VolumeLister {
+  /** Every volume with media the lister can describe. Never writes to a volume and never opens a dialog. */
+  list(): Promise<VolumeInfo[]>;
+  /**
+   * Asks the platform to eject the volume at `mount`. `listed` is the answer `list` gave for it: the eject is refused unless the volume in
+   * the slot is still that one. Absent on a lister that cannot eject.
+   */
+  eject?(mount: string, listed?: VolumeInfo): Promise<EjectResult>;
+  /** Whether the volume at `mount` is still `listed`, asked before a session is opened on it. */
+  confirm?(mount: string, listed: VolumeInfo): Promise<VolumeStanding>;
+}
+
+/** The part of the device helper the lister uses (`WinHelper` is one; tests pass a stand-in). */
+export interface VolumeHelper {
+  has(cmd: string): boolean;
+  request<T>(cmd: string, args?: object, opts?: RequestOptions): Promise<T>;
+}
+
+export interface VolumeListerDeps {
+  /** The running device helper, or undefined while there is none (never started, restarting, down): the lister then lists nothing. */
+  helper: () => VolumeHelper | undefined;
+  log: (line: string) => void;
+  /** `fs.promises.stat` by default. A test passes one that never settles. */
+  stat?: (root: string) => Promise<{ dev: number }>;
+  /** Bounds each drive letter's stat; default `fsutil`'s `ROOT_STAT_TIMEOUT_MS`. */
+  statTimeoutMs?: number;
+  /** The bound's timer; tests fire it by hand. */
+  timer?: StatTimer;
+}
+
+/** The lister of `platform`, or undefined where there is none (Linux has the `block` source, macOS none yet). */
+export function listerFor(platform: Platform, deps: VolumeListerDeps): VolumeLister | undefined {
+  return platform === 'win32' ? windowsLister(deps) : undefined;
+}
