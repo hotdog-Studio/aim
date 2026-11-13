@@ -326,13 +326,62 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
     for (const name of unavailable) assert.ok(!rows.some((r) => r.includes(`\`${name}\``)), `${name} has no Windows build but has a row`);
   });
 
-  it('states the release of every pinned tool as the Dockerfile pins it, so the table moves when a pin does', () => {
-    const text = section.join('\n');
-    for (const [name, pin] of Object.entries(PINS)) assert.ok(text.includes(pin), `the Windows table does not show the ${name} pin ${pin}`);
+  it('states each pinned tool’s release as the Dockerfile pins it, in that tool’s own row (so a pin like 1.2 is not found inside 1.23.7)', () => {
+    const labelOf = { rclone: 'rclone', restic: 'restic', dnglab: 'dnglab', immich: 'Immich CLI', ascmhl: 'ascmhl' };
+    for (const [name, pin] of Object.entries(PINS)) {
+      const row = rows.find((l) => l.startsWith(`| ${labelOf[name]} |`));
+      assert.ok(row, `no row for ${name}`);
+      const cells = row.split(' | ');
+      const version = cells[3] ?? '';
+      assert.ok(version.startsWith(pin), `the ${name} row’s version cell is "${version}", not the pin ${pin}`);
+    }
   });
 
-  it('never sends the reader to a .cmd or .bat, or to a third-party mirror of a program', () => {
+  it('says plainly which builds are third-party (ffmpeg and libheif), so the reader can choose', () => {
+    for (const label of ['ffmpeg, ffprobe', 'libheif tools']) {
+      const row = rows.find((l) => l.startsWith(`| ${label} |`));
+      assert.match(row, /third-party/, `the ${label} row does not say its build is third-party`);
+    }
+    assert.match(rows.find((l) => l.startsWith('| ffmpeg, ffprobe |')), /BtbN/);
+  });
+
+  it('installs ascmhl from wheels only, with the repo’s hashes', () => {
+    const row = rows.find((l) => l.startsWith('| ascmhl |'));
+    assert.ok(row.includes('--only-binary=:all:') && row.includes('--require-hashes'));
+  });
+
+  it('names no repackager of programs (chocolatey, scoop, PortableApps)', () => {
     const text = section.join('\n');
-    assert.ok(!/\bportableapps\b|\bchocolatey\b|\bscoop\b/i.test(text), 'a repackager is named');
+    assert.ok(!/portableapps|chocolatey|scoop/i.test(text), 'a repackager is named');
+  });
+});
+
+describe('the ASC MHL requirements on Windows (Task 197 fix round)', () => {
+  const text = readFileSync(join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
+  /** Each pinned requirement: its first line (with any marker) and its hashes. */
+  const blocks = text.split(/\n(?=[A-Za-z0-9_.-]+==)/).filter((b) => /^[A-Za-z0-9_.-]+==/.test(b));
+  const firstLine = (block) => block.split('\n')[0];
+
+  it('holds colorama for Windows only (click needs it there), with the hashes of the two files PyPI lists for 0.4.6', () => {
+    const block = blocks.find((b) => b.startsWith('colorama=='));
+    assert.ok(block, 'click 8.1.8 needs colorama on Windows and pip refuses an unhashed dependency');
+    assert.ok(firstLine(block).startsWith('colorama==0.4.6 ; sys_platform == "win32"'));
+    assert.deepEqual(
+      [...block.matchAll(/--hash=sha256:([0-9a-f]{64})/g)].map((m) => m[1]).toSorted(),
+      ['08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44', '4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6'],
+    );
+  });
+
+  it('puts a marker on colorama and on nothing else, so the Linux install is the file as it was', () => {
+    const marked = blocks.filter((b) => firstLine(b).includes(' ; '));
+    assert.deepEqual(
+      marked.map((b) => b.split('==')[0]),
+      ['colorama'],
+    );
+  });
+
+  it('gives every requirement at least one hash, and still reads the ascmhl pin', () => {
+    for (const block of blocks) assert.ok(/--hash=sha256:[0-9a-f]{64}/.test(block), `${firstLine(block)} has no hash`);
+    assert.equal(ascmhlVersion(text), '1.2');
   });
 });

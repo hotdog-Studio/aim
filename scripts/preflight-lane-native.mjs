@@ -104,7 +104,7 @@ async function main() {
   await mkdir(path.join(ROOT, 'results'), { recursive: true });
   const dockerfile = await readFile(path.join(ROOT, 'Dockerfile'), 'utf8');
   const requirements = await readFile(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
-  const code = await runNativeLane({
+  return runNativeLane({
     platform: process.platform,
     deployText: await readFile(path.join(ROOT, 'docs', 'deploy.md'), 'utf8'),
     suites: LANE_SUITES,
@@ -116,7 +116,6 @@ async function main() {
     log: (line) => console.log(line),
     err: (line) => console.error(line),
   });
-  return code;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

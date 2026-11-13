@@ -11,7 +11,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { checkToolsOnHost, pinsOf } from './assert-lane-tools.mjs';
+import { checkTools, checkToolsOnHost, PROBE_TIMEOUT_MS, pinsOf, probeRunner } from './assert-lane-tools.mjs';
 import { probesFor, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
 import { LANE_SUITES } from './lane-suites.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
@@ -272,6 +272,25 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
         }
       });
 
+      it('prefers an Immich CLI installed under the tools folder (npm install -g --prefix <tools>\\immich) to the global one on PATH, and starts that one', async () => {
+        if (platform !== 'win32') return; // npm's Windows layout: the shim and node_modules side by side in the prefix
+        const tools = await toolsFolder('immich-prefix', ['immich']);
+        const own = path.join(tools, 'immich');
+        await npmImmich(own, platform);
+        const global = path.join(root, `${platform}-global-npm`);
+        await npmImmich(global, platform);
+        const asked = [];
+        const { results, where } = await checkToolsOnHost(probes, {
+          resolve: createToolResolver({ platform, env: { ...env, PATH: global }, toolsDir: tools }).resolve,
+          cliCommandFor,
+          runSync: fakeRun(asked),
+        });
+        assert.deepEqual(results.filter((r) => !r.ok), []);
+        assert.equal(where.get('immich'), path.join(own, 'immich.cmd'));
+        const immich = asked.find(({ file }) => file === process.execPath);
+        assert.equal(immich.args[0], path.join(own, 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+      });
+
       it('names each tool that is missing, and only those, with a problem that says it was not found', async () => {
         const tools = await toolsFolder('missing', ['ffprobe', 'cpfind', 'ascmhl-debug']);
         const { results } = await check(tools, []);
@@ -365,5 +384,24 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
     assert.equal(code, 1, stderr);
     for (const { name } of probesFor(PINS)) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
     assert.match(stdout, /MISSING {2}ffmpeg: not found in the tools folder or on PATH/);
+  });
+});
+
+describe('a tool that does not answer (Task 197 fix round: the probes are bounded)', () => {
+  it('asks every probe through a runner with a timeout, and the default is long enough for a tool\u2019s first start but not forever', () => {
+    assert.ok(PROBE_TIMEOUT_MS >= 10_000 && PROBE_TIMEOUT_MS <= 120_000);
+    const seen = [];
+    const run = probeRunner((file, args, options) => (seen.push({ file, args, options }), { status: 0, stdout: '', stderr: '' }));
+    run(process.execPath, ['-h']);
+    assert.deepEqual(seen[0].options.stdio, ['ignore', 'pipe', 'pipe']);
+    assert.equal(seen[0].options.timeout, PROBE_TIMEOUT_MS);
+  });
+
+  it('names a timeout for what it is, not as "not found or cannot start"', () => {
+    const timedOut = { error: Object.assign(new Error('spawnSync x ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, stdout: '', stderr: '' };
+    const [result] = checkTools([{ name: 'hugin_executor', cmd: 'hugin_executor', args: ['--help'], expect: undefined }], () => timedOut);
+    assert.equal(result.ok, false);
+    assert.match(result.problem, /did not answer in time and was ended/);
+    assert.ok(!result.problem.includes('cannot start'));
   });
 });

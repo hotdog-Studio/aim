@@ -21,6 +21,8 @@ import { runner } from './run.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 /** A tool that has to answer with its help or version exits 0; hugin_executor's help exits 255 (it wants a project). */
 const OK_EXITS = new Set([0, 255]);
+/** How long `--host` waits for one tool's answer before ending it: a first start can be slow (an antivirus scan), a hung tool must not hang the gate. */
+export const PROBE_TIMEOUT_MS = 30_000;
 
 /** The pins the probes compare against, from the repo's Dockerfile and scripts/ascmhl-requirements.txt. */
 export function pinsOf(dockerfile, requirements) {
@@ -41,6 +43,7 @@ export function checkTools(probes, runSync) {
   return probes.map(({ name, cmd, args, expect }) => {
     const res = runSync(cmd, args);
     if (res.error !== undefined && res.error !== null) {
+      if (res.error.code === 'ETIMEDOUT') return { name, ok: false, problem: `did not answer in time and was ended (${PROBE_TIMEOUT_MS / 1000} s)` };
       return { name, ok: false, problem: res.error.problem ?? `not found or cannot start (${res.error.code ?? res.error.message})` };
     }
     if (!OK_EXITS.has(res.status)) {
@@ -78,12 +81,15 @@ export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync
   return { results, where: new Map([...found].flatMap(([name, tool]) => (tool === undefined ? [] : [[name, tool.path]]))) };
 }
 
+/** `runSync` (scripts/run.mjs) as the probes use it: output piped, no input, ended after PROBE_TIMEOUT_MS. */
+export const probeRunner = (runSync) => (file, args) => runSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: PROBE_TIMEOUT_MS });
+
 /** The seams of `--host`, loaded when it is asked for only: the worker's resolver and the Immich exporter's command decision (type-stripped .ts). */
 export async function hostDeps(env = process.env) {
   const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
   const immich = await import(new URL('../apps/worker/src/exporters/immich-cli.ts', import.meta.url).href);
   const { runSync } = runner(ROOT, env);
-  return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: (file, args) => runSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'] }) };
+  return { resolve: tools.resolveTool, cliCommandFor: immich.cliCommandFor, runSync: probeRunner(runSync) };
 }
 
 /** Prints one line per tool: where it was found (`--host`), or what is wrong with it. */

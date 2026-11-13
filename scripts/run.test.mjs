@@ -55,3 +55,22 @@ describe('run.mjs run()', () => {
     assert.deepEqual(result, { code: 0, output: 'hello' });
   });
 });
+
+describe('run.mjs runSync() timeout (Task 197: a tool that never exits must not hang the native gate)', () => {
+  it('hands the timeout to spawnSync, and none when none is given', () => {
+    const seen = [];
+    const { runSync } = runner(dir, {}, { spawnSync: (command, args, options) => (seen.push(options), { status: 0, stdout: '', stderr: '' }) });
+    runSync('tool', ['--version'], { timeout: 1234 });
+    runSync('tool', ['--version']);
+    assert.equal(seen[0].timeout, 1234);
+    assert.equal(seen[1].timeout, undefined);
+  });
+
+  it('kills a command that is still running at the timeout and reports ETIMEDOUT (a real child that sleeps)', { timeout: 20_000 }, () => {
+    const { runSync } = runner(dir, process.env);
+    const started = Date.now();
+    const res = runSync(process.execPath, ['-e', 'setTimeout(() => undefined, 60000)'], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 300 });
+    assert.equal(res.error?.code, 'ETIMEDOUT');
+    assert.ok(Date.now() - started < 15_000, 'the call returned long after its timeout');
+  });
+});

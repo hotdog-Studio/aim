@@ -11,14 +11,15 @@ import { closeSync, openSync } from 'node:fs';
  * its stdout comes back as `output`, and with `toFile` both streams go to that file. `env` is laid
  * over `baseEnv`. `exitCode` resolves with the code alone. For a caller that pipes one command into
  * another or signals it, `start` hands back the child process itself; `runSync` waits for the command
- * and returns spawnSync's result, its output as text. Both take `stdio` as spawn does. The third argument
- * is for the tests: `{ spawn, log }` replace child_process.spawn and console.error.
+ * and returns spawnSync's result, its output as text; it also takes `timeout` (milliseconds; a command still running then is killed and the
+ * result's `error.code` is ETIMEDOUT). Both take `stdio` as spawn does. The third argument is for the tests: `{ spawn, spawnSync, log }`
+ * replace child_process.spawn, child_process.spawnSync and console.error.
  */
-export function runner(cwd, baseEnv, { spawn: spawnChild = spawn, log = console.error } = {}) {
+export function runner(cwd, baseEnv, { spawn: spawnChild = spawn, spawnSync: spawnSyncChild = spawnSync, log = console.error } = {}) {
   const start = (command, args, { env = {}, stdio } = {}) =>
     spawnChild(command, args, { cwd, env: { ...baseEnv, ...env }, stdio });
-  const runSync = (command, args, { env = {}, stdio } = {}) =>
-    spawnSync(command, args, { cwd, env: { ...baseEnv, ...env }, stdio, encoding: 'utf8' });
+  const runSync = (command, args, { env = {}, stdio, timeout } = {}) =>
+    spawnSyncChild(command, args, { cwd, env: { ...baseEnv, ...env }, stdio, encoding: 'utf8', timeout });
   function run(command, args, { env = {}, capture = false, toFile } = {}) {
     return new Promise((resolve) => {
       const fd = toFile === undefined ? undefined : openSync(toFile, 'w');
