@@ -75,7 +75,7 @@ describe('the scanner reads every form of a skip', () => {
     assert.ok(isPlatformCondition('skip !== undefined', 'const skip = process.platform;'));
     assert.ok(!isPlatformCondition('skip !== undefined', 'const skip = 3;'));
     for (const file of ['apps/worker/src/a.test.ts', 'scripts/a.test.mjs', 'apps/worker/test/helpers/x.ts', 'apps/web/cypress/tasks.ts']) assert.ok(isTestSource(file), file);
-    for (const file of ['apps/worker/src/a.ts', 'scripts/a.mjs', 'docs/a.md']) assert.ok(!isTestSource(file), file);
+    for (const file of ['apps/worker/src/a.ts', 'scripts/a.mjs', 'docs/a.md', 'scripts/platform-skips.test.mjs']) assert.ok(!isTestSource(file), file);
   });
 });
 

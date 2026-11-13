@@ -232,7 +232,7 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 
 Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
 
-What the list cannot see, so a new one of these is found by review and not by the test: a condition that reaches the platform through a second constant or a
+What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition that reaches the platform through a second constant or a
 function of another module; a skip decided inside a test body other than the early return `if (…platform…) return` (`start.test.mjs` skips two
 assertions with `if (process.platform !== 'win32')` inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: they are
 conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines before its title; a vitest title built with a placeholder; and the number of

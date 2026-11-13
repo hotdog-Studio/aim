@@ -36,10 +36,13 @@ export function namesPlatform(text) {
   return PLATFORM_WORDS.some((word) => lower.includes(word));
 }
 
+/** The pin's own test: its made-up sources hold every form of a skip as text, so it is the one file never read. */
+const OWN_TEST = 'scripts/platform-skips.test.mjs';
+
 /** The source files whose skips are read: tests, and what sits in a `test` folder (helpers, fixtures). */
 export function isTestSource(file) {
   const ext = path.extname(file);
-  if (!['.ts', '.tsx', '.mjs'].includes(ext)) return false;
+  if (!['.ts', '.tsx', '.mjs'].includes(ext) || file === OWN_TEST) return false;
   return /\.test\.[^/]+$/.test(file) || file.split('/').includes('test') || file.startsWith('apps/web/cypress/');
 }
 
