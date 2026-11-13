@@ -1070,7 +1070,7 @@ The state and the reason of a file:
 | `ignored` | `file_type` | An extension that is not in the import list, or a file outside the camera folders. |
 | `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
 | `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
-| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card ([AIM never writes to a card](#aim-never-writes-to-a-card)). |
+| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all ([AIM never writes to a card](#aim-never-writes-to-a-card)). |
 | `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
 
@@ -1537,7 +1537,7 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
 ### AIM never writes to a card
 
 AIM reads a card and never writes to it. For every source but a drop folder nothing is created, renamed, deleted, locked or touched under a card's
-root: no file or folder, no temp or lock file, no change of a time or an attribute, and nothing left behind, in an import that succeeds, one that fails
+root: no file or folder, no temp or lock file, no change of a modified or change time or of an attribute, and nothing left behind, in an import that succeeds, one that fails
 halfway, one that is cancelled, an Unmount, and the second plug that reads the files again after a clock change. The card's own files are read through
 `materialize` or in place, and AIM's work happens in its own work folder and the destinations. (On Windows the eject opens the volume with write access
 only to lock it; no data goes through that handle, [above](#unmount-and-eject-on-windows).)
@@ -1550,12 +1550,12 @@ only to lock it; no data goes through that handle, [above](#unmount-and-eject-on
   folder can move or delete its files after an import, so the files stay on the card`. Saving such a rule through the API is refused (`After import applies to
   drop folder cards only`). A plugin source gets no step even if its object has the step's methods ([plugins.md](plugins.md#sources)).
 - **Three folders are skipped.** `System Volume Information`, `$RECYCLE.BIN` and `RECYCLER` (in any letter case) at the top of a card are treated as hidden
-  files: their files get a row, `ignored` / `hidden`, and are never read, on every platform and for every source, a card reader, a camera listing, an rclone
-  remote or an upload alike. Only the first segment of a path counts: a folder of that name deeper down (`DCIM/RECYCLER`), or a longer name that starts with
+  files: on every platform and for every source, a card reader, a camera listing, an rclone remote or an upload alike, and never read. Where the scan lists them (a card read whole, because Only camera folders is off or the card has no camera folder; a drop folder; a camera listing; an upload) their files get a row, `ignored` / `hidden`, and are never read; on a card read for its camera folders they lie outside those folders and get no row at all. Only the first segment of a path counts: a folder of that name deeper down (`DCIM/RECYCLER`), or a longer name that starts with
   one (`RECYCLER copy`), is read. A file at the top level named `RECYCLER` is skipped too. Files already imported from such a folder stay in the history.
 - **What AIM cannot prevent.** Windows itself may write to a card it mounts (a `System Volume Information` folder, for instance), and any program can. The
   card's write-protect switch is the only guarantee in hardware.
-- **How it is tested.** A test hashes and timestamps a card's whole tree before and after each kind of job ([architecture.md](architecture.md#invariants)).
+- **Reading may touch an access time.** The promise and its test cover content, size, mode, modified time, change time and each folder's listing; a file system that records the time a file was last read may update that time when AIM reads the file, which AIM does not count as a write.
+- **How it is tested.** A test hashes and timestamps a card's whole tree before and after each kind of job, for three sources: the fake card, the Windows card reader (the real lister over a pretend drive and helper) and the Linux card reader (`block`, its mount commands stubbed) ([architecture.md](architecture.md#invariants)).
 
 ### The Cards page
 
