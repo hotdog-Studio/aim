@@ -8,9 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import process from 'node:process';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { endChild, endTree, runTaskkill } from './start.mjs';
-import { knownAlive, stillOurs } from './test-processes.mjs';
+import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
 function fakeTaskkill(answer = { code: 0, stderr: '' }) {
@@ -146,11 +145,7 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
       assert.deepEqual(await stillOurs(known), [grandchild], 'the grandchild is running before the tree is ended');
       await endTree(parent.pid, { platform: 'win32', grace: false });
       await gone;
-      const deadline = Date.now() + 20_000;
-      while ((await stillOurs(known)).length > 0) {
-        if (Date.now() > deadline) assert.fail('the grandchild is still running');
-        await sleep(20); // NOSONAR S9382: a poll
-      }
+      assert.deepEqual(await goneWithin(known, 20_000), [], 'the grandchild is not left running');
     } finally {
       if ((await stillOurs(known)).length > 0) process.kill(grandchild);
       parent.kill();

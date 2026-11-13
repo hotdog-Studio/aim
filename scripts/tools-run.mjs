@@ -9,7 +9,8 @@
 //   client it started; Windows Installer's client can have children, and so can pip. On the timeout the injected `endTree(pid)` is called once with the pid of
 //   the process this function spawned: the real one is the PRODUCT's tree killer (apps/worker/src/sys.ts `endTree`, `endProcessTree` below): on Windows
 //   `taskkill /PID <pid> /T /F` by that pid (never by image name), elsewhere the process GROUP (the program is started as the leader of one: `detached`) and its
-//   descendants by parent pid, SIGKILL at once. What it
+//   descendants by parent pid, SIGKILL at once; off Windows the run then settles only once the program is gone (bounded), and SIGINT, SIGTERM and SIGHUP
+//   end the tree too while it runs (the detached program no longer gets the terminal's Ctrl+C; fix round 4). What it
 //   does NOT end: the Windows Installer SERVICE (msiserver) that msiexec may have asked to do part of the work is a system service started by
 //   Windows, not a child of the client; it is never touched, and it may finish or time out by itself.
 import { spawn as spawnChild } from 'node:child_process';
@@ -63,22 +64,69 @@ const KEPT_BYTES = 1024 * 1024;
 const keep = (kept, chunk) => (kept + chunk).slice(-KEPT_BYTES);
 
 /**
- * Runs `file args` (no shell, no input, no window; `env` when given) and resolves with `{ status }` when it exits, `{ status: null, error }` when it cannot start,
- * and, after `timeoutMs`, `{ status: null, error: ETIMEDOUT, ended: true }` once `endTree(pid)` has returned. `capture` also keeps its output as `stdout` and
- * `stderr`. Off Windows the program is started `detached`, the leader of a process group of its own, so that the tree killer can signal the whole group (the way the
- * product starts a streamed tool); on Windows there are no such groups. `platform`, `spawn`, `timers` and `endTree` are the test seams.
+ * Off Windows, how long a timed-out run waits after the tree end for the program it spawned to be gone (its `exit`, or its `close` when the output is kept,
+ * which also waits for every process holding its output pipes) before it settles anyway (fix round 4).
  */
-export function runProgram(file, args, { timeoutMs, endTree, env, capture = false, platform = process.platform, spawn = spawnChild, timers = defaultTimers }) {
+export const SETTLE_AFTER_END_MS = 5000;
+
+/** What ends `tools:fetch` from outside off Windows: Ctrl+C in the terminal, a plain `kill`, the terminal closing. */
+const ENDING_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/** Calls `endTree(pid)` and resolves when it has returned or failed, also when it throws at once (the run settles either way). */
+async function endQuietly(endTree, pid) {
+  try {
+    await endTree(pid);
+  } catch {
+    // the tree killer reports its own failure; the caller settles all the same
+  }
+}
+
+/**
+ * Off Windows, until `whileRunning` is dropped: a signal in ENDING_SIGNALS ends the tree of `pid` and is then raised again, so the command ends the way it would
+ * have without the listener. Needed because the program is started `detached` there (see `runProgram`): it is not in the terminal's foreground group any more, so
+ * Ctrl+C no longer reaches it, and without this it would keep running after the command died (fix round 4, M-H). Returns the function that removes the listeners.
+ */
+function endOnSignals(pid, { endTree, signals, raise }) {
+  const listeners = [];
+  const drop = () => {
+    for (const [signal, listener] of listeners.splice(0)) signals.off(signal, listener);
+  };
+  for (const signal of ENDING_SIGNALS) {
+    const listener = () => {
+      drop();
+      void endQuietly(endTree, pid).then(() => raise(signal));
+    };
+    signals.on(signal, listener);
+    listeners.push([signal, listener]);
+  }
+  return drop;
+}
+
+/**
+ * Runs `file args` (no shell, no input, no window; `env` when given) and resolves with `{ status }` when it exits, `{ status: null, error }` when it cannot start,
+ * and, after `timeoutMs`, `{ status: null, error: ETIMEDOUT, ended: true }` once `endTree(pid)` has returned (on Windows: `taskkill /T /F` has finished) and, off
+ * Windows, once the program is gone too: there `endTree` only QUEUES a SIGKILL, so a caller that removes the program's folder next would race a process still
+ * being torn down; the wait is bounded by SETTLE_AFTER_END_MS. `capture` also keeps its output as `stdout` and `stderr`. Off Windows the program is started
+ * `detached`, the leader of a process group of its own, so that the tree killer can signal the whole group (the way the product starts a streamed tool); on
+ * Windows there are no such groups. Being detached also takes it out of the terminal's Ctrl+C, so off Windows SIGINT, SIGTERM and SIGHUP end the tree while it
+ * runs and are then raised again (`endOnSignals`); on Windows the program shares the console and gets Ctrl+C itself. `platform`, `spawn`, `timers`, `endTree`,
+ * `signals` (the emitter of the signals, default `process`) and `raise` (raises a signal on this process again) are the test seams.
+ */
+export function runProgram(file, args, { timeoutMs, endTree, env, capture = false, platform = process.platform, spawn = spawnChild, timers = defaultTimers, signals = process, raise = (signal) => process.kill(process.pid, signal) }) {
   return new Promise((resolve) => {
     let settled = false;
     let timedOut = false;
+    let endReturned = false;
+    let exited = false;
     let timer;
     let stdout = '';
     let stderr = '';
+    let dropSignals = () => undefined;
     const done = (result) => {
       if (settled) return;
       settled = true;
       timers.clear(timer);
+      dropSignals();
       resolve(capture ? { stdout, stderr, ...result } : result);
     };
     const failure = new Error(`the program did not finish within ${Math.round(timeoutMs / 1000)} s`);
@@ -93,13 +141,19 @@ export function runProgram(file, args, { timeoutMs, endTree, env, capture = fals
     child.stdout?.setEncoding?.('utf8').on('data', (chunk) => (stdout = keep(stdout, chunk)));
     child.stderr?.setEncoding?.('utf8').on('data', (chunk) => (stderr = keep(stderr, chunk)));
     child.on('error', (error) => done({ status: null, error }));
-    child.on(capture ? 'close' : 'exit', (code) => done(timedOut ? timeoutResult : { status: code }));
+    child.on(capture ? 'close' : 'exit', (code) => {
+      exited = true;
+      if (!timedOut) done({ status: code });
+      else if (endReturned) done(timeoutResult);
+    });
+    if (platform !== 'win32' && child.pid !== undefined) dropSignals = endOnSignals(child.pid, { endTree, signals, raise });
     timer = timers.set(() => {
       timedOut = true;
-      Promise.resolve(endTree(child.pid)).then(
-        () => done(timeoutResult),
-        () => done(timeoutResult),
-      );
+      void endQuietly(endTree, child.pid).then(() => {
+        endReturned = true;
+        if (platform === 'win32' || exited) done(timeoutResult);
+        else timer = timers.set(() => done(timeoutResult), SETTLE_AFTER_END_MS);
+      });
     }, timeoutMs);
   });
 }

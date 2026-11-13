@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
+import { setTimeout } from 'node:timers';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
@@ -75,4 +76,24 @@ export function knownAliveWhenWritten(pids, file) {
 export async function stillOurs(known, options) {
   const now = await createdAt([...known.keys()], options);
   return [...known].filter(([pid, at]) => now.has(pid) && now.get(pid) <= at).map(([pid]) => pid);
+}
+
+/** How long `goneWithin` waits by default, and how often it asks. */
+export const GONE_WITHIN_MS = 5000;
+const GONE_POLL_MS = 20;
+
+/**
+ * Resolves with `[]` once none of `known` is still the test's own process (`stillOurs`), asking every `every` ms; rejects naming the pids still running when
+ * `ms` have passed. A tree end does not always return with the processes gone: off Windows `process.kill(..., 'SIGKILL')` returns when the signal is QUEUED, and
+ * the kernel tears the process down a few ms later (fix round 4, N-1), so a test that asserts "gone" right after the end reads a process still running. The
+ * last answer is taken after the deadline, so a process that went in the final interval counts as gone. `still`, `wait` and `clock` are the test seams.
+ */
+export async function goneWithin(known, ms = GONE_WITHIN_MS, { every = GONE_POLL_MS, still = stillOurs, wait = (n) => new Promise((resolve) => setTimeout(resolve, n)), clock = Date.now } = {}) {
+  const deadline = clock() + ms;
+  for (;;) {
+    const left = await still(known); // NOSONAR S9382: a poll, one answer after the other
+    if (left.length === 0) return left;
+    if (clock() >= deadline) throw new Error(`still running ${ms} ms after the end: ${left.join(', ')}`);
+    await wait(every); // NOSONAR S9382: a poll
+  }
 }

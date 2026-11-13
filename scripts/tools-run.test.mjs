@@ -3,14 +3,15 @@
 // start real Node child processes that start a grandchild; the portable ones end them with an injected `endTree`, the Windows one with the
 // real `taskkill /PID <pid> /T /F` through scripts/start.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { setImmediate } from 'node:timers';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { knownAlive, stillOurs } from './test-processes.mjs';
-import { endProcessTree, runInstaller, runProgram, systemDirectory, systemDirectoryFrom } from './tools-run.mjs';
+import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
+import { endProcessTree, runInstaller, runProgram, SETTLE_AFTER_END_MS, systemDirectory, systemDirectoryFrom } from './tools-run.mjs';
 
 let dir;
 /** Every process a test started, as pid and the moment it was known alive: whatever is still running after the test (it failed half way) is ended here. */
@@ -43,8 +44,37 @@ function fakeTimers() {
     clear: (timer) => {
       if (timer) timer.live = false;
     },
-    fire: () => pending.filter((t) => t.live).forEach((t) => t.fn()),
+    fire: () =>
+      pending
+        .filter((t) => t.live)
+        .forEach((t) => {
+          t.live = false;
+          t.fn();
+        }),
   };
+}
+
+/** A spawned program the test ends by hand: `emit('exit', code)` (or 'close') when it should be gone. */
+function fakeChild(pid) {
+  return Object.assign(new EventEmitter(), { pid });
+}
+
+/** Lets every pending promise reaction run. */
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+/** Whether `promise` has settled by now. */
+async function settledYet(promise) {
+  let settled = false;
+  promise.then(() => (settled = true));
+  await flush();
+  return settled;
+}
+
+/** A promise the test resolves itself. */
+function deferred() {
+  let release;
+  const promise = new Promise((resolve) => (release = resolve));
+  return { promise, release };
 }
 
 /** Node code for a child that starts a grandchild sleeping a minute, writes both pids to `file` and waits itself. */
@@ -131,23 +161,112 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
         seen.push(options);
         return { pid: 4242, on: (event, fn) => event === 'exit' && setImmediate(() => fn(0)) };
       };
-      await runProgram('prog', ['a'], { timeoutMs: 1000, timers: fakeTimers(), endTree: never, platform, spawn });
+      await runProgram('prog', ['a'], { timeoutMs: 1000, timers: fakeTimers(), endTree: never, platform, spawn, signals: new EventEmitter() });
       assert.equal(seen[0].detached, detached, platform);
       assert.equal(seen[0].windowsHide, true);
       assert.ok(seen[0].shell === undefined || seen[0].shell === false);
     }
   });
 
-  it('on the timeout ends the tree of the process it spawned (once, by that pid), and resolves with ETIMEDOUT and ended: true', async () => {
+  /** A run of a fake program `pid` on `platform` whose tree end records the pid (and waits for `endGate` when given). */
+  const timedRun = (platform, pid, endGate) => {
     const calls = [];
     const timers = fakeTimers();
-    const spawn = () => ({ pid: 777, on: () => undefined });
-    const running = runProgram('prog', [], { timeoutMs: 600_000, timers, endTree: async (pid) => void calls.push(pid), platform: 'linux', spawn });
-    timers.fire();
-    const result = await running;
-    assert.equal(result.error.code, 'ETIMEDOUT');
-    assert.equal(result.ended, true);
-    assert.deepEqual(calls, [777]);
+    const child = fakeChild(pid);
+    const endTree = async (p) => {
+      calls.push(p);
+      await endGate;
+    };
+    const running = runProgram('prog', [], { timeoutMs: 600_000, timers, endTree, platform, spawn: () => child, signals: new EventEmitter() });
+    return { calls, timers, child, running };
+  };
+
+  it('on the timeout ends the tree of the process it spawned (once, by that pid), and resolves with ETIMEDOUT and ended: true', async () => {
+    for (const platform of ['linux', 'win32']) {
+      const t = timedRun(platform, 777);
+      t.timers.fire();
+      t.child.emit('exit', null, 'SIGKILL');
+      const result = await t.running;
+      assert.equal(result.error.code, 'ETIMEDOUT', platform);
+      assert.equal(result.ended, true);
+      assert.deepEqual(t.calls, [777]);
+    }
+  });
+
+  it('off Windows the timeout settles only once the program is gone after the tree end (a SIGKILL is only queued), or at the bound when it never goes (fix round 4)', async () => {
+    for (const platform of ['linux', 'darwin']) {
+      const exits = timedRun(platform, 777);
+      exits.timers.fire();
+      assert.equal(await settledYet(exits.running), false, `${platform}: not settled while the program is still there`);
+      assert.deepEqual(exits.timers.pending.filter((t) => t.live).map((t) => t.ms), [SETTLE_AFTER_END_MS], 'one bounded wait');
+      exits.child.emit('exit', null, 'SIGKILL');
+      assert.equal((await exits.running).error.code, 'ETIMEDOUT');
+      assert.ok(exits.timers.pending.every((t) => !t.live), 'the bound is cleared');
+
+      const stays = timedRun(platform, 778);
+      stays.timers.fire();
+      assert.equal(await settledYet(stays.running), false);
+      stays.timers.fire(); // the bound
+      const result = await stays.running;
+      assert.deepEqual([result.error.code, result.ended, stays.calls], ['ETIMEDOUT', true, [778]], 'the tree is ended once, and the run settles at the bound');
+    }
+  });
+
+  it('on Windows the timeout settles when taskkill /T has returned, without waiting for the program, and not before taskkill returns (fix round 4)', async () => {
+    const t = timedRun('win32', 779);
+    t.timers.fire();
+    const result = await t.running;
+    assert.deepEqual([result.error.code, t.timers.pending.length], ['ETIMEDOUT', 1], 'no second wait on Windows');
+
+    const gate = deferred();
+    const early = timedRun('win32', 780, gate.promise);
+    early.timers.fire();
+    early.child.emit('exit', 1); // taskkill ends the client first; its grandchildren may still be going
+    assert.equal(await settledYet(early.running), false, 'not settled before taskkill has returned');
+    gate.release();
+    assert.equal((await early.running).error.code, 'ETIMEDOUT');
+  });
+
+  it('off Windows Ctrl+C, a plain kill or the terminal closing ends the tree of the running program, then is raised again; nothing is listened for once it has finished (fix round 4, M-H)', async () => {
+    for (const platform of ['linux', 'darwin']) {
+      for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+        const signals = new EventEmitter();
+        const child = fakeChild(900);
+        const ended = [];
+        const raised = [];
+        const gate = deferred();
+        const endTree = async (pid) => {
+          ended.push(pid);
+          await gate.promise;
+        };
+        const running = runProgram('prog', [], { timeoutMs: 600_000, timers: fakeTimers(), endTree, platform, spawn: () => child, signals, raise: (s) => raised.push(s) });
+        assert.deepEqual(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => signals.listenerCount(s)), [1, 1, 1], `${platform}: listening while it runs`);
+        signals.emit(signal);
+        await flush();
+        assert.deepEqual([ended, raised], [[900], []], `${platform} ${signal}: the tree is ended first`);
+        gate.release();
+        await flush();
+        assert.deepEqual(raised, [signal], 'then the signal is raised again, so the command ends as it would have');
+        assert.deepEqual(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => signals.listenerCount(s)), [0, 0, 0], 'no listener is left to swallow it');
+        child.emit('exit', null, 'SIGKILL');
+        assert.equal((await running).status, null);
+      }
+    }
+    const signals = new EventEmitter();
+    const child = fakeChild(901);
+    const running = runProgram('prog', [], { timeoutMs: 600_000, timers: fakeTimers(), endTree: never, platform: 'linux', spawn: () => child, signals, raise: () => assert.fail('nothing is raised') });
+    child.emit('exit', 0);
+    assert.equal((await running).status, 0);
+    assert.equal(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM') + signals.listenerCount('SIGHUP'), 0, 'a finished run leaves no listener');
+  });
+
+  it('on Windows nothing is listened for: the program shares the console and gets Ctrl+C itself (fix round 4, M-H)', async () => {
+    const signals = new EventEmitter();
+    const child = fakeChild(902);
+    const running = runProgram('prog', [], { timeoutMs: 600_000, timers: fakeTimers(), endTree: never, platform: 'win32', spawn: () => child, signals, raise: () => assert.fail('nothing is raised') });
+    assert.equal(signals.listenerCount('SIGINT') + signals.listenerCount('SIGTERM') + signals.listenerCount('SIGHUP'), 0);
+    child.emit('exit', 0);
+    assert.equal((await running).status, 0);
   });
 
   it('endProcessTree hands the product\u2019s tree killer the platform: off Windows the group and its descendants with no grace and no Windows directory, on Windows taskkill from the loader\u2019s directory', async () => {
@@ -165,13 +284,15 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     const file = path.join(dir, 'pids-real.json');
     const timers = fakeTimers();
     const end = (pid) => endProcessTree(pid, { platform: process.platform, systemDirectory: systemDirectory() });
-    const running = runProgram(process.execPath, ['-e', parentCode(file)], { timeoutMs: 600_000, timers, endTree: end, platform: process.platform });
+    const running = runProgram(process.execPath, ['-e', parentCode(file)], { timeoutMs: 600_000, timers, endTree: end, platform: process.platform, signals: new EventEmitter() });
     const pids = await pidsWritten(file);
     const known = knownAlive([pids.child, pids.grandchild]);
     for (const [pid, at] of known) started.set(pid, at);
+    assert.deepEqual((await stillOurs(known)).toSorted((a, b) => a - b), [pids.child, pids.grandchild].toSorted((a, b) => a - b), 'both run before the end, so "gone" below is not an empty reading');
     timers.fire();
     const result = await running;
     assert.equal(result.error.code, 'ETIMEDOUT');
-    assert.deepEqual(await stillOurs(known), [], 'neither the child nor the grandchild is left');
+    // Off Windows the SIGKILL is only queued when the end returns; the kernel tears the processes down a few ms later (N-1), so "gone" is waited for, within a bound.
+    assert.deepEqual(await goneWithin(known), [], 'neither the child nor the grandchild is left');
   });
 });

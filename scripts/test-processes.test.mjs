@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createdAt, isRunningPosix, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
+import { createdAt, goneWithin, isRunningPosix, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -67,6 +67,60 @@ describe('a process that has exited but is not yet reaped (a zombie, state Z) is
   it('is not running when the pid does not exist, and running when /proc cannot be read (no /proc: the pid alone)', () => {
     assert.equal(isRunningPosix(4242, { kill: () => { throw new Error('ESRCH'); }, read: () => stat('S') }), false);
     assert.equal(isRunningPosix(4242, { kill: () => undefined, read: () => { throw new Error('ENOENT'); } }), true);
+  });
+});
+
+describe('goneWithin: "gone" after a tree end is waited for, within a bound, by identity (fix round 4, N-1)', () => {
+  /** A clock that moves only when the poll waits, and a reader that answers from a list (the last answer repeats). */
+  const scripted = (answers) => {
+    let now = 0;
+    const asked = [];
+    const waits = [];
+    return {
+      asked,
+      waits,
+      seams: {
+        every: 25,
+        still: async (known) => {
+          asked.push([...known.keys()]);
+          return answers[Math.min(asked.length - 1, answers.length - 1)];
+        },
+        wait: async (ms) => {
+          waits.push(ms);
+          now += ms;
+        },
+        clock: () => now,
+      },
+    };
+  };
+  const known = knownAlive([66, 88]);
+
+  it('answers [] at once when nothing is left, without waiting', async () => {
+    const s = scripted([[]]);
+    assert.deepEqual(await goneWithin(known, 5000, s.seams), []);
+    assert.deepEqual([s.asked.length, s.waits], [1, []]);
+    assert.deepEqual(s.asked[0], [66, 88], 'asks about the pids it was given');
+  });
+
+  it('answers [] once the processes have gone, a few polls later, waiting `every` ms between asks', async () => {
+    const s = scripted([[66, 88], [88], [88], []]);
+    assert.deepEqual(await goneWithin(known, 5000, s.seams), []);
+    assert.deepEqual([s.asked.length, s.waits], [4, [25, 25, 25]]);
+  });
+
+  it('fails at the deadline naming the pids still running, and not before it', async () => {
+    const s = scripted([[66, 88]]);
+    await assert.rejects(goneWithin(known, 100, s.seams), { message: 'still running 100 ms after the end: 66, 88' });
+    assert.deepEqual(s.waits, [25, 25, 25, 25], 'the last answer is the one read at the deadline');
+    assert.equal(s.asked.length, 5);
+  });
+
+  it('with a real clock, a process that has ended is gone at once', { timeout: 20_000 }, async () => {
+    const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore' });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    const mine = knownAlive([child.pid]);
+    await exited;
+    assert.deepEqual(await goneWithin(mine, 2000), []);
   });
 });
 
