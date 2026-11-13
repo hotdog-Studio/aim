@@ -56,6 +56,12 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
 
 - Tests mock only the edges: system commands (`apps/worker/src/sys.ts`), the clock and `fetch`.
   Everything else is real.
+- **An assertion on a string that holds a temp path asserts on a whole argument, a parsed field, an anchored prefix or the product's whole phrase, never on a
+  short substring.** A temp folder's name ends in six random characters, and a log line, a joined argument list or a cookie with a token can spell a short
+  word by chance (`-wm` in `aim-metadata-wm3rS4`), so a `not.toContain('-wm')` on `args.join(' ')`, a `toContain('info')` on a line that holds the destination's
+  path, or a `line.includes('nas')` beside a path under `.../nas/...` can pass or fail for no reason in the product. Assert on the argument list
+  (`expect(args).not.toContain('-wm')`, which compares whole elements), on the field after a flag, on `^info: `, or on the phrase the product writes
+  (`kept (not at every destination)`). The commit `ff3ddd5` (Sprint 18, wave 3) fixed seven groups of these and names each.
 - Database tests use a fresh SQLite file in a temp dir, or `:memory:`, with the real migrations.
 - `apps/worker/test/harness.ts` starts a whole worker in the test process, on a free port, with a
   temp config dir and fixture cards as fake devices, and drives it over HTTP. The rclone rc API gets a free loopback port too, given as a function
@@ -114,6 +120,8 @@ Three shapes stay out of lint, because the tree has too many of them: S9382 (an 
 promise rejected with something that may not be an `Error`; ESLint's core `prefer-promise-reject-errors` lets any variable through and
 `@typescript-eslint/prefer-promise-reject-errors` would flag 5 places, two of them in `exporters/http.ts` where a timeout's `reason` is
 rejected as it comes) means: reject with `new Error(…)`, or use `util.promisify` over a callback API and let it do the rejecting. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
+S6582 (an undefined check followed by a member of the same value) is not in lint either, because typescript-eslint's `prefer-optional-chain` is not turned on: `loaded === undefined || loaded.url !== url`
+passes `lint`, and Sonar flags it (the fix was `1184a92`). Write `loaded?.url !== url` when `url` cannot be `undefined`, so a missing `loaded` still takes the early return.
 `corepack pnpm lint` and `lint:report` start ESLint as `node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js` (R1111): the type-reading
 `@typescript-eslint/no-floating-promises` needs more than the 2 GB heap a Linux container's Node allows by default, and without the bound `eslint .` aborts with a V8
 out-of-memory (exit 134), as the release gate of wave 1 found in `preflight:linux`. The bound is a ceiling, not a reservation; a machine with under about 4 GB
@@ -160,8 +168,10 @@ and hooks out of SonarQube's coverage.
 
 ### Tests that skip on some machines
 
-- POSIX-only tests (file modes, symlinks, mountpoints, the supervisor's signal handling, the fake
-  `gphoto2`) skip on Windows. So do the cases in `sys.test.ts` that start real processes and kill their tree with signals
+- POSIX-only tests (file modes, the execute bit, file symlinks, the supervisor's signal handling, `sh`, the fake `gphoto2`, `with-loop-lock.sh`) skip on
+  Windows, each with its reason in its title (in its skip string, in a node:test file) and a Windows twin where one can exist; [Platform skips, counted](#platform-skips-counted) lists every skip.
+  The mountpoint cases and the folder-link cases run on both machines (a folder junction stands in for a link to a folder on Windows and needs no privilege; a link to a
+  file needs Developer Mode or administrator rights, so that case skips at run time where the account may not make one). The cases in `sys.test.ts` that start real processes and kill their tree with signals also skip on Windows
   (`endTree`'s ladder to the children and grandchildren, and a `run` whose tool already exited and left a grandchild holding its pipes); the cases that read the process table through its seam
   (`/proc`, the `ps` fallback, neither) and the Windows branch of `endTree` (through an injected `taskkill`) run on both machines.
 - Tests that wait on a real filesystem event, a rescan or a password hash (the drop-folder cases in
@@ -210,8 +220,14 @@ A test that does not run on one of the two machines for a platform reason is one
 the Windows means, a case run through an injected platform on both machines, or a skip that stays and says why in its title (vitest prints no
 skip reason; node:test prints its `skip` string, which says it the same way). The list is `scripts/platform-skips.json` (file, title, group, how many cases the skip covers); the groups
 and their reasons are in the same file. `scripts/platform-skips.test.mjs` (in `test:scripts`) reads the test sources, finds every platform skip and fails when one is
-not on the list ("a new, unexplained skip"), when a listed one is gone, when a title that must carry its reason does not, and when this table differs from the list. It reads
+not on the list, when a listed one is gone or renamed, when a vitest title that must carry its reason does not, and when this table differs from the list: each group's
+skips and cases and the two per-machine case totals below are compared, the "places" figures are not (they are kept by hand). It reads
 sources only, so it gives the same answer on Windows and on Linux. `node scripts/platform-skips.mjs` prints what it finds.
+
+**A list that is pinned is refreshed in the change that moves it.** A change that adds, removes or renames a platform skip edits `scripts/platform-skips.json` and this table in the same
+commit, and when two branches each change the list, the merge that joins them runs `test:scripts` again and refreshes it before it goes anywhere: a count that was right on each branch is wrong on
+the merged head. The three `lane-platform-half` entries are keyed by the titles of the real-tool lane's guards (the `win32` half of `ascmhl.test.ts`, `folder.test.ts` and `immich-cli.lane.test.ts`): a change that
+removes the Windows half of a guard removes the site from the scan, and the pin fails until those entries are updated, which is meant.
 
 | group | skips | cases | skipped on | why |
 |---|---|---|---|---|
@@ -234,11 +250,15 @@ Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skip
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,
-`isMac`/`IS_LINUX`/`onWindows`/`WINDOWS`-style names, or a name the file binds from the host: `const x = process.platform` (typed or not), `const { platform } = process` (renamed or not), `import { platform [as x] } from 'node:os' | 'os' | 'node:process' | 'process'`, a `for…of` over a list holding a host read.
+`isMac`/`IS_LINUX`/`onWindows`/`WINDOWS`-style names, or a name the file binds from the host: `const x = process.platform` or `let x = process.platform` (typed or not), `const { platform } = process` (renamed or not), `import { platform [as x] } from 'node:os' | 'os' | 'node:process' | 'process'`, a `for…of` over a list holding a host read.
+A runtime `ctx.skip()` and a static `.skip(` count whatever the reason (the two that are not about a platform are listed under `fixture-gap`).
 A branch on an INJECTED platform, a parameter, a loop variable over literals or a `describe.each` argument named `platform`, runs every value on every machine, skips nothing for the machine and is not a platform skip: such a case registers only the iterations that assert something. When one file has both a host binding and a parameter of the same name, the site is counted (the safe side) and the list's reason says so.
 
 What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition
-that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (a bare `isCI`, `navigator.platform`); a host read through a function or an alias of another module, or `const p = process; p.platform`; a skip decided
+that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (a bare `isCI`, `navigator.platform`); a host read through a function or an alias of another module, or `const p = process; p.platform`;
+a name assigned the host's platform after its declaration (`let platform; platform = process.platform;`: only the declaration's own initializer is read); a skip chosen by a ternary (`const t = process.platform === 'win32' ? it.skip : it;`
+or `(process.platform !== 'linux' ? describe.skip : describe)('…', …)`: a static skip is a line that starts with `it.skip(`, `describe.skip(` or `xit(`); an import of `os.type` under another name (`import { type as osType } from 'node:os'`;
+`os.type()` itself is seen); a branch on a parameter whose default is the host's platform (`function f(platform = process.platform)` is taken for an injected platform, which is right when a test passes one and wrong when it never does); a skip decided
 inside a test body other than the one-line early return (a multi-line `if (…) {` then `return` is not seen; `start.test.mjs` skips two assertions with `if (process.platform !== 'win32')`
 inside a running case, and `tools.test.ts` and `helpers/rclone.test.ts` do the same: conditional assertions, not skipped cases); a `{ skip: }` whose call is split over several lines
 before its title; a vitest title built with a placeholder; the number of cases an `it.each` expands to, which is why the list carries it; and a new test file that git does not track yet. Tool-missing
@@ -295,8 +315,35 @@ Sprint 18 made Windows a platform, and the rule behind its tests is that a branc
   sources by `apps/worker/test/helpers/win-helper-exe.ts` and never part of `aim-helper.exe`. The clock-shift rule (`scan-shift.test.ts`, `importer.clock-shift.test.ts`,
   `after-import.clock-shift.e2e.test.ts`) uses made-up times: a measurement on a PC whose zone is at UTC in winter would prove nothing.
 - **AIM never writes to a card** is proved in `apps/worker/test/read-only.test.ts` and guarded in `apps/worker/src/sources/read-only.guard.test.ts` (R1120; how they work and
-  what the guard cannot see is in [architecture.md](architecture.md#invariants)). The proof runs on both platforms over a temp tree standing for the card; its Linux-only second net (every
-  folder made read-only, as an unprivileged user) skips on Windows and as root, so `preflight:linux` is where it runs.
+  what the guard cannot see is in [architecture.md](architecture.md#invariants)). The proof runs on both platforms over a temp tree standing for the card, for three kinds of card (the fake,
+  the Windows card reader and the Linux block source), each job once with the tree writable and once with it locked. The locked half runs on Windows too. `lock()` takes the write bits off
+  every file and folder (on Windows that is the read-only attribute of the files, which alone stops only a write-open of an existing file: a rename, a delete and a new file all still
+  succeed) and, where the temp folder keeps access lists (NTFS; not FAT or exFAT), denies the running account write, append, delete-child and delete on the card's root, inherited by everything below it.
+  The deny stops a write, a new file or folder, a rename and a delete, as `chmod 555` does for the owner on Linux. It stops no time change by the owner: neither platform's lock does,
+  and the "second plug" case sets the card's times itself, so a time change by the product is caught only by the snapshot, which compares every path's type, size, mode, modified and
+  change time, SHA-256 and listing. The lock proves itself before the job starts (an append to a card file is refused, and so is a new file in the card folder, except on Windows where no deny
+  was made) and is undone before the error leaves if it did not take. The locked half skips only as root, which writes to a read-only tree; the Linux lane runs as the unprivileged
+  `node` user, so neither machine's normal run skips it (group `root`, 15 cases).
+- **Mode bits on Windows.** A case about an unreadable or unwritable folder has a Windows twin only where the product does the real operation (listing a folder, linking, walking,
+  making the token private). `apps/worker/test/helpers/win-acl.ts` denies the running account a right on a folder the test made with `icacls /deny` (or, for the token, grants `Everyone` read on
+  the parent so that the product's own step has something to take away) and takes it off in the test's `finally` and in an `afterEach` that runs before the folder is removed; the way back is
+  registered before the deny is made, so a test that times out is still undone. The twins skip, with the reason in their title, where the temp folder keeps no access lists
+  (`ACLS_ON_TEMP`). After-import's done-folder check (`doneFolderProblem`) and the drop folder's writability check (`dropFolderWritable`) ask `fs.access(W_OK)`, which on Windows says no only for a
+  file with the read-only attribute: for a folder it says yes, with the read-only attribute and with a deny of write alike, and for a file with a deny of write it says yes while a write to it
+  fails (all measured with Node 24.20 on Windows 11). Those cases stay POSIX only.
+- **If a test run is killed.** A process that is killed while a card tree is locked or a folder is denied (Ctrl+C of vitest, a Jenkins abort, a power cut) runs no hook, and leaves a
+  folder in the temp folder that its owner cannot delete: the `card` folder of an `aim-ro-volumes-*` or `aim-ro-block-*` folder, or of the `fake` folder in an `aim-worker-*` one (`read-only.test.ts`), or a
+  folder of the access-list twins (`aim-commands-*`, `aim-plugins-*`, `aim-drop-*`, `aim-walk-*`). The deny is the account's own, so the account can take it off, which is how the tests do it
+  (`icacls <folder> /remove:d *<the account's SID>`, SID from `whoami /user /fo csv /nh`); with `/T` it is removed from everything under the folder you name, so name the leftover folder itself:
+
+  ```powershell
+  $sid = (whoami /user /fo csv /nh | ConvertFrom-Csv -Header name,sid).sid
+  icacls "$env:TEMP\aim-ro-volumes-AbC123" /remove:d "*$sid" /T
+  Remove-Item -Recurse -Force "$env:TEMP\aim-ro-volumes-AbC123"
+  ```
+
+  A leftover with no deny (a test killed between making the folder and denying it) needs only the `Remove-Item`. Nothing else is left behind: the denies are on folders the tests made, never on
+  anything of yours.
 - **Renames that Windows refuses for a moment.** The retry waits only through an injected `wait` (R501): `fsutil.rename.test.ts` drives the
   schedule (20, 40, 80, 160, 320, 400 ms) and the one default `waitFor` with fake timers. A test of a site that needs instant waits mocks
   `../fsutil.ts`'s `renameRetry` with `wait: async () => undefined` and spreads the real module for the rest. `rename-sites.test.ts` also reads every
@@ -367,7 +414,7 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
   `GPHOTO2_STATE_FILE=/camera/.state`). It lists a camera only while `/camera` holds a `store_*` folder, and reads
   `/camera/.state` at each run (`KEY=VALUE` lines `BUSY`, `MODEL`, `MAKER`, `PORT`, `SERIAL`, `LISTED`, `DELAY`), so the Cypress
   camera tasks plug, unplug and make it busy without a restart. The container writes `/camera` as root, so the tasks run inside
-  the stack and no runner has to make the folder;
+  the stack and no runner has to make the folder, as Node scripts (`node -e`) that `apps/web/cypress/tasks.test.ts` also runs under the local Node on Windows and on Linux;
 - `./e2e/config`, `./e2e/fake` and `./e2e/import` bound to the container's `/config`, `/fake` and
   `/import`, and `./e2e/drop` bound read-write to `/drop`, the drop folder (`AIM_DROP_DIR=/drop`; production mounts it
   read-only by default, but the lane case for After import moves a folder), which the Cypress tasks write and,
@@ -560,11 +607,12 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 
 | Command | What it proves | Needs |
 | --- | --- | --- |
-| `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, `preflight:native`, the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
+| `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, `preflight:native`, `preflight:lane:native` (on Windows only; a one-line no-op elsewhere), the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
 | `corepack pnpm preflight:native` | The native smoke: AIM built as a folder (`dist/aim`) starts on this machine, imports a card and an upload, stops cleanly, and leaves nothing running when it is ended outright ([below](#the-native-smoke-preflightnative)). About a minute. It runs in `preflight` after `test:ci` and inside `preflight:linux`. | Node, corepack; network for the first build |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
 | `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). It installs the same tools as `preflight:lane` (`scripts/lane-tools.mjs`). | Docker |
 | `corepack pnpm preflight:lane` | The worker's real-tool suites (`scripts/lane-suites.mjs`) pass in the lane image `aim-lane-test:<hash>` as an unprivileged user, against real rclone, restic, dnglab, ffmpeg, libheif, Hugin, enfuse, enblend, `ascmhl-debug` and the real `immich` CLI, run against the fake Immich served on a loopback port. It fails, never skips, when a tool is missing. | Docker |
+| `corepack pnpm preflight:lane:native` | Windows only. The same real-tool suites as `preflight:lane` run on this PC, against the programs installed from [Tools on Windows](deploy.md#tools-on-windows): a missing or wrong program stops it with one message before any suite runs, and the only skips it allows are cases that cannot exist on Windows ([below](#the-native-real-tool-gate-preflightlanenative)). Off Windows it prints that it has nothing to do and exits 0. | Windows 10 or 11 and the programs of that table |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid -p`, `blockdev --setro`, `mount -o ro`) works on exFAT, FAT32, NTFS and HFS+ images attached as loop devices, including a card pulled mid-copy, and never writes to a dirty ext4 image. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 | `corepack pnpm showcase` | Not a preflight and in no gate: a screenshot of every state a stack can produce, to look at by hand ([the local showcase](#the-local-showcase)). | Docker and Google Chrome |
@@ -733,6 +781,39 @@ which the image and the lane read alike. Its suite, `immich-cli.lane.test.ts`, r
 `immich-cli` exporter against the fake Immich (`test/msw/immich.ts`) served on a loopback port by `test/msw/serve.ts`, and the fake
 answers the requests the CLI makes before it uploads (ping, `api-keys/me`, media types, statistics, `.well-known`). That suite skips
 on Windows, where the CLI is an npm `.cmd` shim that `execFile` cannot start.
+
+### The native real-tool gate (`preflight:lane:native`)
+
+The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs installed from
+[Tools on Windows](deploy.md#tools-on-windows). There is no Windows agent and no Windows stage in Jenkins, so this one is local: it is part of `preflight` right after `preflight:native`, and on any
+other system it prints `preflight:lane:native: not Windows, nothing to do` and exits 0 (a `package.json` script cannot branch on the platform, so `preflight` stays one command line everywhere).
+`scripts/preflight-lane-native.mjs` runs four steps (the first failure ends it, except that the skip check still runs after a failed vitest):
+
+1. **The tools.** It asks the 19 probes of `scripts/lane-tools.mjs` the way `node scripts\assert-lane-tools.mjs --host` does. Each program is looked up with the worker's own `resolveTool`
+   (the tools folder, each folder inside it and its `bin`, then `PATH`, with `PATHEXT`; a `.cmd` shim is never run, except npm's Immich shim, which is started the way the exporter starts it, with AIM's Node on the
+   package's entry), then run by the path it was found at, and its answer is held to the same pins and probes as the Linux lane (the `Dockerfile`'s rclone, restic, dnglab and Immich CLI releases, the ASC MHL pin;
+   the others by their usage text). A program that does not answer within 30 seconds (`PROBE_TIMEOUT_MS`) is ended and counts as not ready: "did not answer in time and was ended (30 s)". The ones that answer print
+   `ok <name>  <path>`. If any is missing or wrong, the stage prints **one** message and nothing else of the failure: `preflight:lane:native: N of 19 tools are not ready (<every name>).`, then for each the
+   problem and `install: docs/deploy.md:<line> (<group>)`, the line of that program's row in the table, then `No suite was run: the native gate never skips a missing tool, it fails.`, and it exits 1.
+   The check alone, with a line per program and the summary `assert-lane-tools: all 19 tools answer`, is `node scripts\assert-lane-tools.mjs --host`.
+2. **The old report is removed**, so a report left by an earlier run cannot pass for this one.
+3. **The suites.** `vitest run --project worker` over `LANE_SUITES` with `--passWithNoTests=false` and the JUnit reporter, into `results/vitest-lane-native/test-results.xml`; it is started from the repository's path
+   with an upper-case drive letter, because vitest names a project's files by the path it was started from.
+4. **The skip check.** `node scripts/junit-skips.mjs --lane --allow=windows <report>` runs even when vitest failed (the line says both exit codes), and no report is a failure. It fails a case that was skipped
+   and is on neither `LANE_ALLOWED_SKIPS` nor `WINDOWS_ALLOWED_SKIPS`, and a suite that ran no case, so a suite that skips itself on its own probe is red here as in the Linux lane. `--allow` without
+   `--lane`, or a list that does not exist, is exit 2, like a missing or empty report.
+
+`WINDOWS_ALLOWED_SKIPS` (`scripts/lane-suites.mjs`) is for what cannot exist on Windows, never for what is red: a red case is fixed. Each entry names its suite, a pattern for one case's title and a reason, and
+`scripts/lane-suites.test.mjs` fails an entry with no reason of its own (at least 20 characters, none copied from another entry), a suite that is not in `LANE_SUITES`, a title that is no longer in its suite's source
+and a pattern that would match a whole suite. The entries are matched against `<file> <case name>` with the suite compared as the JUnit report spells it (relative to the project or to the repository). Today it holds two: the ASC MHL
+writer's case whose root folder is named `My: Trip?` (Windows refuses a colon and a question mark in a name), and the Restic suite's case that makes a file unreadable with mode 000 (a Windows file has no such mode; an
+unreadable file there, from a deny entry or an exclusive lock, is another case that is not written yet). A case that is skipped for a Windows reason that is not on the list fails the gate until it has a twin or an entry.
+
+Three suites still decide to skip on Windows themselves, in their own guards: the ASC MHL reference-tool cases of `ascmhl.test.ts` and of `folder.test.ts`, and `immich-cli.lane.test.ts`. They are the `lane-platform-half` entries of the
+platform-skips list, and the skip check names them until the guards are replaced by a lookup of the tool the way the gate does it.
+
+The Linux lane does not use any of this: the in-container script still runs `node scripts/assert-lane-tools.mjs || exit 1` with no `--host` and no `--allow`, and `scripts/preflight-linux.mjs`, `scripts/lane-run.mjs`,
+`scripts/preflight-lane.mjs` and `scripts/lane-image.mjs` do not mention the native stage (`scripts/preflight-lane-native.test.mjs` pins both); the `Jenkinsfile` does not run it.
 
 ## What CI runs
 
