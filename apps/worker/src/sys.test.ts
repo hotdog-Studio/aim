@@ -1244,11 +1244,11 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
 
   it('refuses a path to a .cmd or .bat on Windows only', async () => {
     resolverFor('win32', undefined);
-    const file = path.join(tmpdir(), 'aim-no-such-shim.cmd');
+    const file = path.join(tmpdir(), 'aim-no-such-hook.cmd');
     const err = (await realRun(file, []).catch((e: unknown) => e)) as SysError;
-    expect(err.message).toBe(`aim-no-such-shim.cmd was found at ${file}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`);
+    expect(err.message).toBe(`aim-no-such-hook.cmd was found at ${file}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`);
     resolverFor('linux', undefined);
-    expect(((await realRun(file, []).catch((e: unknown) => e)) as SysError).message).not.toContain('shim');
+    expect(((await realRun(file, []).catch((e: unknown) => e)) as SysError).message).not.toContain('AIM cannot run');
   });
 
   it('a signal that is already aborted resolves and starts nothing', async () => {

@@ -21,6 +21,7 @@ import {
   backupArgs,
   locationProblem,
   quoteForRestic,
+  rcloneProgramOption,
   resticEnv,
   resticExporter,
   scrub,
@@ -572,6 +573,79 @@ function resticSplit(data: string): string[] {
   return fields;
 }
 
+/**
+ * How restic's `-o` flag (a pflag string-slice) reads its argument before anything else: one line of CSV, Go's encoding/csv with its
+ * defaults. A field is bare (no quote mark in it) or quoted, a quote mark inside a quoted field is doubled, a comma separates, nothing
+ * may follow the closing quote but a comma or the end. Throws where Go's reader does (`bare " in non-quoted-field`).
+ */
+function csvRecord(line: string): string[] {
+  const fields: string[] = [];
+  let at = 0;
+  for (;;) {
+    const [field, end] = line[at] === '"' ? csvQuotedField(line, at + 1) : csvBareField(line, at);
+    fields.push(field);
+    if (end >= line.length) return fields;
+    at = end + 1;
+  }
+}
+
+/** A field that opens with a quote mark at `at - 1`: its text and where it ends (a comma or the end of the line follows). */
+function csvQuotedField(line: string, at: number): [string, number] {
+  let field = '';
+  let from = at;
+  for (;;) {
+    const next = line.indexOf('"', from);
+    if (next === -1) throw new Error('extraneous or missing " in quoted-field');
+    field += line.slice(from, next);
+    if (line[next + 1] !== '"') {
+      if (next + 1 < line.length && line[next + 1] !== ',') throw new Error('extraneous or missing " in quoted-field');
+      return [field, next + 1];
+    }
+    field += '"';
+    from = next + 2;
+  }
+}
+
+/** A field with no quote marks in it, from `at` to the next comma or the end of the line. */
+function csvBareField(line: string, at: number): [string, number] {
+  const comma = line.indexOf(',', at);
+  const field = line.slice(at, comma === -1 ? undefined : comma);
+  if (field.includes('"')) throw new Error('bare " in non-quoted-field');
+  return [field, at + field.length];
+}
+
+describe('rcloneProgramOption: the argument after -o as restic reads it, both layers (Task 186)', () => {
+  const paths = [
+    '/usr/local/bin/rclone',
+    '/opt/my tools/rclone',
+    '/data/a,b c/rclone',
+    '/data/say "hi"/rclone',
+    "/data/it's/rclone",
+    'C:\\ProgramData\\AIM\\tools\\rclone.exe',
+    'C:\\Program Files\\AIM tools\\rclone.exe',
+  ];
+
+  it('is one CSV field holding rclone.program= and a value restic then splits back to exactly the path', () => {
+    for (const file of paths) {
+      const option = rcloneProgramOption(file);
+      expect(option, file).toBeDefined();
+      const fields = csvRecord(option!);
+      expect(fields, file).toHaveLength(1);
+      expect(fields[0]!.startsWith('rclone.program='), file).toBe(true);
+      expect(resticSplit(fields[0]!.slice('rclone.program='.length)), file).toEqual([file]);
+    }
+  });
+
+  it('is what the real restic refused as written before: the shell-quoted value alone is not a CSV field', () => {
+    expect(() => csvRecord(`rclone.program=${quoteForRestic('/opt/my tools/rclone')}`)).toThrow('bare " in non-quoted-field');
+  });
+
+  it('is undefined where quoteForRestic is', () => {
+    expect(rcloneProgramOption('/data/it\'s "x"/rclone')).toBeUndefined();
+    expect(rcloneProgramOption('/data/odd\\')).toBeUndefined();
+  });
+});
+
 describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () => {
   const samples = [
     '/usr/local/bin/rclone',
@@ -629,7 +703,7 @@ describe('the rclone that restic starts is the one AIM resolved (Task 186, desig
   };
   const inTools = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'tools' as const, runnable: true as const };
   const onPath = { name: 'rclone', path: '/usr/bin/rclone', via: 'path' as const, runnable: true as const };
-  const OPTION = ['-o', 'rclone.program="/opt/aim/tools/rclone"'];
+  const OPTION = ['-o', '"rclone.program=""/opt/aim/tools/rclone"""'];
 
   afterEach(() => {
     setToolResolver(null);
@@ -650,9 +724,11 @@ describe('the rclone that restic starts is the one AIM resolved (Task 186, desig
       resolveWith({ ...inTools, path: toolPath });
       const calls = scriptRuns([{ code: 0 }]);
       expect(await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate()).toEqual([]);
-      expect(calls[0]!.args.slice(0, 2)).toEqual(['-o', expect.stringMatching(/^rclone\.program=/)]);
-      const value = calls[0]!.args[1]!.slice('rclone.program='.length);
-      expect(resticSplit(value), toolPath).toEqual([toolPath]);
+      expect(calls[0]!.args[0]).toBe('-o');
+      // Read the way restic reads the flag: one CSV field, then the part after rclone.program= like a shell.
+      const [field] = csvRecord(calls[0]!.args[1]!);
+      expect(field!.startsWith('rclone.program='), toolPath).toBe(true);
+      expect(resticSplit(field!.slice('rclone.program='.length)), toolPath).toEqual([toolPath]);
     }
   });
 

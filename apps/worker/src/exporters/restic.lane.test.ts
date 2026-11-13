@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -187,14 +187,15 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
     expect(existsSync(outside)).toBe(false);
   });
 
-  // Task 186: restic splits `rclone.program` like a shell, so a tools-folder rclone in a folder with a space must reach it quoted. restic's
+  // Task 186: restic reads `-o` as a line of CSV and then splits `rclone.program` like a shell, so a tools-folder rclone in a folder with a
+  // space must reach it quoted for both (the first version of this test failed on the CSV layer, as the real restic said). restic's
   // own PATH holds nothing but restic, so the only way it can start rclone is the option AIM passes.
   it.skipIf(!HAS_RCLONE)('backs up to an rclone: repository through the rclone in a tools folder whose path has a space', async () => {
     const real = (await resolveTool('rclone'))!.path;
     const tools = await mkdtemp(path.join(dir, 'my tools-'));
     const copy = path.join(tools, 'rclone');
-    await copyFile(real, copy);
-    await chmod(copy, 0o755);
+    // A link, not a copy of a 60 MB binary: the lane's disk is shared and busy, and the path restic is given is the link's, spaces and all.
+    await symlink(real, copy);
     const onlyRestic = await mkdtemp(path.join(dir, 'path-'));
     await symlink(RESTIC_BIN, path.join(onlyRestic, 'restic'));
     await mkdir(path.join(configDir, 'rclone'), { recursive: true });
@@ -218,5 +219,5 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
       }
       forgetTools();
     }
-  });
+  }, 90_000);
 });

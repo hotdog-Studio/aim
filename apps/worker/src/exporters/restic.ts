@@ -162,8 +162,22 @@ export function quoteForRestic(file: string): string | undefined {
 }
 
 /**
+ * The argument after `-o` that makes restic start `file` as its rclone. Two readers see it, one after the other, which the real restic
+ * showed (`bare " in non-quoted-field`): `-o` is a list flag, so restic's flag library first reads the argument as one line of CSV
+ * (a comma separates values, a `"` must be doubled inside a quoted field), and only then is the part after `rclone.program=` split
+ * like a shell would (`quoteForRestic`). Both layers are always applied, so any path restic can be given comes back whole.
+ * Undefined when `quoteForRestic` has no form for it.
+ */
+export function rcloneProgramOption(file: string): string | undefined {
+  const quoted = quoteForRestic(file);
+  if (quoted === undefined) return undefined;
+  const setting = `rclone.program=${quoted}`;
+  return `"${setting.replaceAll('"', '""')}"`;
+}
+
+/**
  * The global options that make restic start the rclone AIM found in the tools folder for an `rclone:` repository:
- * `-o rclone.program=<quoted path>`, ahead of the subcommand. An rclone on PATH is left to restic, which finds it itself exactly as it
+ * `-o <rcloneProgramOption>`, ahead of the subcommand. An rclone on PATH is left to restic, which finds it itself exactly as it
  * always did, so nothing is added for it; nothing for any other repository, and nothing when rclone is nowhere (restic then reports its
  * own failure). A `.cmd` shim is refused wherever it was found: restic's own lookup would run it through a shell (design 5.4).
  */
@@ -173,12 +187,12 @@ async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   if (found === undefined) return [];
   if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');
   if (found.via !== 'tools') return [];
-  const quoted = quoteForRestic(found.path);
-  if (quoted === undefined) {
+  const option = rcloneProgramOption(found.path);
+  if (option === undefined) {
     const why = 'its path holds both kinds of quote mark or ends in a backslash';
     throw new SysError('rclone', [], null, '', `The rclone at ${found.path} cannot be given to restic: ${why}. Move it to a folder without them.`, 'failed');
   }
-  return ['-o', `rclone.program=${quoted}`];
+  return ['-o', option];
 }
 
 /** A password shorter than this is not replaced in a shown text: a 1-3 character one would mangle unrelated words. URL credentials are always masked. */
