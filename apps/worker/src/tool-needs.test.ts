@@ -496,7 +496,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
     'exporters/rclone.ts': ['rclone'],
     'rclone/rcd.ts': ['rclone'],
     'sources/block.ts': ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'],
-    'sources/ptp.ts': ['gphoto2'],
+    'sources/camera/gphoto2-transport.ts': ['gphoto2'],
     'sources/index.ts': ['gphoto2'],
   };
 

@@ -38,7 +38,7 @@ const ALLOWED: ReadonlyArray<{ file: string; call: string }> = [
   { file: 'block.ts', call: 'rmdir(mp)' },
   // The camera and rclone sources download INTO a work folder of AIM's own (`dir` there is the destination under the job's work folder, not
   // the camera's or the remote's root): the card side of these two sources is read through gphoto2 and rclone, which AIM runs read-only.
-  { file: 'ptp.ts', call: 'mkdir(dir, { recursive: true })' },
+  { file: 'camera/gphoto2-transport.ts', call: 'mkdir(dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'mkdir(wanted.dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false })' },
 ];

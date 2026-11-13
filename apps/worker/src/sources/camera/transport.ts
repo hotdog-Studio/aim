@@ -1,0 +1,105 @@
+import path from 'node:path';
+import { CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
+import type { Materialized, SourceFile } from '@aim/core/plugins';
+
+/*
+ * What a camera transport is (design §8.1). The camera core (`core.ts`) owns every rule — the probe cache, the busy and failed
+ * back-offs, the idle re-probe, batching, path safety, the `ptp-<serial>` ids — and asks a transport only five questions. A transport
+ * holds nothing but the means of reaching a camera (gphoto2, PTP/IP over TCP, Windows Portable Devices through the helper) and must
+ * not decide anything the core decides: it reports what the camera said, and throws what went wrong.
+ */
+
+/**
+ * One camera's address on a transport. `key` names it, is unique per transport and is what the card's `DeviceInfo.port` carries
+ * (`usb:001,004`, `ptpip:192.168.1.5`); a camera that reports no serial number is known by it (`ptp-<model>-<key>`). `network`: reached
+ * by an address (it can be off or asleep and is then unreachable, not gone), as against a cable (it leaves its port when unplugged).
+ *
+ * `model` and `address` are optional additions to the brief's `{ key, network }`: `model` is what the transport's own listing called
+ * the camera (gphoto2's `--auto-detect` names a USB camera before it is asked anything, and the core needs the name to list a camera
+ * that is busy); `address` is the host and port a network camera is reached by, which the core shows as the camera's name while it is
+ * busy or unreachable and puts in its log lines. Both are left out when the transport has nothing to say.
+ */
+export interface CameraPort {
+  key: string;
+  network: boolean;
+  model?: string;
+  address?: string;
+}
+
+/** What a camera says of itself; every field is left out when the camera does not say it. */
+export interface CameraIdentity {
+  serial?: string;
+  model?: string;
+  /** The name the card shows (`Sony ZV-E10`). */
+  label?: string;
+  vendor?: string;
+}
+
+/**
+ * A file on a camera, as `list` reports it. `relpath` is the camera's own path without any storage prefix (`DCIM/100NIKON/DSC_0001.JPG`)
+ * and keys dedupe and the destination; `folder` is the camera folder the file is in, storage included, `/`-separated (the local copy
+ * keeps it, so two stores holding one relpath never share a copy, R163); `name` is the file's own name. `folder` and `name` are
+ * what the core's path safety judges: they are hostile input. `handle` is whatever the transport needs to ask for the file again (it is
+ * opaque to the core). `size` is in bytes and `mtime` in epoch milliseconds, `0` when the transport does not know it.
+ */
+export interface CameraFile extends SourceFile {
+  handle: string;
+  folder: string;
+  name: string;
+}
+
+/**
+ * A camera's listing with the folders it names. `folders` are the camera's folders, storage prefix removed, an empty one included
+ * (a store whose `DCIM` is empty still marks the device as a camera, R676). A transport that cannot name folders returns the files as
+ * a plain array instead, and the core then decides from the files alone.
+ */
+export interface CameraListing {
+  files: CameraFile[];
+  folders: readonly string[];
+}
+
+/**
+ * A network camera that does not answer on its address (off, asleep, out of range). `message` is what the transport saw, for the log;
+ * a camera on a cable that does not answer throws a plain `Error` instead.
+ */
+export class UnreachableError extends Error {
+  constructor(message = CAMERA_UNREACHABLE_MESSAGE, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'UnreachableError';
+  }
+}
+
+/**
+ * The five operations of a camera transport. `identify`, `list` and `fetch` throw `BusyError` (`@aim/core/plugins`) when another
+ * program holds the camera and `UnreachableError` for a network camera that does not answer; any other failure is a plain `Error`
+ * whose message is what the user may read. The core never interprets anything else, so a transport that wants a message shown puts it
+ * in `message`. A transport is read-only: it never writes to, deletes from or configures a camera, and it writes files only under the
+ * `workDir` it is given.
+ */
+export interface CameraTransport {
+  /** The cameras on this transport right now: every camera that is plugged in, and every address that is configured. Does not claim any. */
+  detect(): Promise<CameraPort[]>;
+  /** Claims the camera and asks who it is; it answers within `timeoutMs` or throws. The core calls it once per plug-in, not on every poll. */
+  identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity>;
+  /** Every file on the camera, folders included when the transport can name them (`CameraListing`). */
+  list(port: CameraPort): Promise<CameraFile[] | CameraListing>;
+  /**
+   * Copies `files` — which the core has already judged path-safe, and which share one `folder` — to `cameraLocalPath(workDir, file)`, and
+   * yields one `Materialized` per file: its `path`, or an `error` the user may read (a file that did not land; "Download failed: …").
+   * `signal` is the job's cancel: it ends a running copy. Yielding fewer results than files, or throwing, is read by the core as
+   * "the rest did not arrive".
+   */
+  fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>;
+  /** The job is done with the camera: let it go. Called once, when a session closes; a transport that holds nothing between calls does nothing. */
+  release(port: CameraPort): Promise<void>;
+}
+
+/** The segments of a camera folder (`/store_00010001/DCIM` → `store_00010001`, `DCIM`). */
+export const folderSegments = (folder: string): string[] => folder.split('/').filter((s) => s !== '');
+
+/** The camera folder under the work dir, store included (R163). */
+export const cameraLocalDir = (workDir: string, folder: string): string => path.join(workDir, ...folderSegments(folder));
+
+/** Where `fetch` writes `file`: `<workDir>/<camera folder>/<name>`. The core refuses a file whose path leaves `workDir` before it asks. */
+export const cameraLocalPath = (workDir: string, file: { folder: string; name: string }): string =>
+  path.join(cameraLocalDir(workDir, file.folder), file.name);

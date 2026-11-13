@@ -1,0 +1,180 @@
+import { mkdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { BusyError } from '@aim/core/plugins';
+import type { Materialized } from '@aim/core/plugins';
+import { messageOf } from '../../errors.ts';
+import { SysError } from '../../sys.ts';
+import type { RunOptions, RunResult, Runner } from '../../sys.ts';
+import {
+  assertSafeArgs,
+  isBusyError,
+  parseAutoDetect,
+  parseListFiles,
+  parseListFolders,
+  parseSummaryLabel,
+  parseSummaryModel,
+  parseSummarySerial,
+  stripStore,
+} from '../gphoto2-parse.ts';
+import type { PtpFile } from '../gphoto2-parse.ts';
+import { UnreachableError, cameraLocalDir } from './transport.ts';
+import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
+
+/** `--auto-detect`: a camera that does not answer must not stall the device poll. */
+const DETECT_TIMEOUT_MS = 30_000;
+/** `--list-files` walks every folder of every store, and a phone can hold tens of thousands of files. */
+const LIST_TIMEOUT_MS = 5 * 60_000;
+/** A download call gets at least ten minutes (R151)… */
+const BATCH_TIMEOUT_MS = 10 * 60_000;
+/** …and longer when its files are too big to move in that time at this slowest working rate. */
+const SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
+
+/**
+ * Ports a camera answers on: USB, and PTP/IP for a network camera. gphoto2's disk port lists every
+ * mounted folder holding a DCIM, the block source's own cards among them, which must not come back
+ * as cameras.
+ */
+const CAMERA_PORT = /^(usb|ptpip):/;
+
+/** gphoto2's port for a camera reached by address: `ptpip:<host>[:<port>]`. */
+const NETWORK_PORT_PREFIX = 'ptpip:';
+
+const NOT_DOWNLOADED = 'gphoto2 did not download this file';
+
+/** Every gphoto2 call: the argument guard first, and English messages for the parsers (R157). */
+async function gphoto2(run: Runner, args: string[], opts: RunOptions): Promise<RunResult> {
+  assertSafeArgs(args);
+  return await run('gphoto2', args, { ...opts, env: { ...opts.env, LC_ALL: 'C' } });
+}
+
+/** gphoto2's own error line (`*** Error (-7: 'PTP I/O Error') ***` → `Error (-7: 'PTP I/O Error')`), else the message. */
+function gphoto2Error(e: unknown): string {
+  const stderr = e instanceof SysError ? e.stderr : '';
+  const line = stderr
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .findLast((l) => l.startsWith('*** Error'));
+  return line === undefined ? messageOf(e) : line.replace(/^\*{3} ?/, '').replace(/ ?\*{3}$/, '');
+}
+
+/**
+ * What a failed gphoto2 call is to the core: `BusyError` when another program holds the camera; a network camera that failed in any
+ * other way is `UnreachableError`, a USB one a plain `Error`; the message is gphoto2's own error line either way.
+ */
+function failureOf(port: CameraPort, e: unknown): Error {
+  if (e instanceof SysError && isBusyError(e.stderr)) return new BusyError();
+  const message = gphoto2Error(e);
+  return port.network ? new UnreachableError(message, { cause: e }) : new Error(message, { cause: e });
+}
+
+/** `%` starts a gphoto2 `--filename` pattern token; `%%` is a literal one. */
+const literal = (s: string): string => s.replaceAll('%', '%%');
+
+const isFile = (p: string): Promise<boolean> =>
+  stat(p).then(
+    (s) => s.isFile(),
+    () => false,
+  );
+
+/** At least ten minutes (R151), and longer for files too big to move in that time at the slowest rate. */
+function batchTimeout(files: CameraFile[]): number {
+  const bytes = files.reduce((sum, { size }) => sum + size, 0);
+  return Math.max(BATCH_TIMEOUT_MS, Math.ceil((bytes / SLOWEST_BYTES_PER_S) * 1000));
+}
+
+/** The 1-based position `--get-file` addresses: a listed file's own `index`, else its handle (which `list` made of it). */
+const indexOf = (file: CameraFile): string => String((file as Partial<PtpFile>).index ?? file.handle);
+
+/**
+ * Cameras in PTP/MTP mode, through the gphoto2 CLI. Nothing is held between calls: the camera is free once no gphoto2 process runs.
+ * `networkCameras` are the addresses (`host` or `host:port`, already parsed) of PTP/IP cameras, each reached on its `ptpip:` port.
+ */
+export class Gphoto2Transport implements CameraTransport {
+  private readonly run: Runner;
+  /** The `ptpip:` port of every configured network camera. */
+  private readonly networkPorts: string[];
+
+  constructor(deps: { run: Runner; networkCameras?: readonly string[] }) {
+    this.run = deps.run;
+    this.networkPorts = (deps.networkCameras ?? []).map((a) => NETWORK_PORT_PREFIX + a);
+  }
+
+  /** The camera on gphoto2's port `key`: a `ptpip:` port is a network camera, its address the rest. */
+  portOf(key: string): CameraPort {
+    return key.startsWith(NETWORK_PORT_PREFIX) ? { key, network: true, address: key.slice(NETWORK_PORT_PREFIX.length) } : { key, network: false };
+  }
+
+  async detect(): Promise<CameraPort[]> {
+    const { stdout } = await gphoto2(this.run, ['--auto-detect'], { timeoutMs: DETECT_TIMEOUT_MS });
+    // A configured address is asked on its own; a row `--auto-detect` printed for it would be a second camera.
+    const detected = parseAutoDetect(stdout)
+      .filter((c) => CAMERA_PORT.test(c.port) && !this.networkPorts.includes(c.port))
+      .map((c) => ({ ...this.portOf(c.port), model: c.model }));
+    return [...detected, ...this.networkPorts.map((key) => this.portOf(key))];
+  }
+
+  /** `--summary` claims the camera: its serial number, model and name. */
+  async identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity> {
+    let stdout: string;
+    try {
+      ({ stdout } = await gphoto2(this.run, ['--port', port.key, '--summary'], { timeoutMs }));
+    } catch (e) {
+      throw failureOf(port, e);
+    }
+    return { serial: parseSummarySerial(stdout), model: parseSummaryModel(stdout), label: parseSummaryLabel(stdout) };
+  }
+
+  async list(port: CameraPort): Promise<CameraListing> {
+    let stdout: string;
+    try {
+      ({ stdout } = await gphoto2(this.run, ['--port', port.key, '--list-files'], { timeoutMs: LIST_TIMEOUT_MS }));
+    } catch (e) {
+      // Listing claims the camera as --summary does: another program holding it is the busy case.
+      throw failureOf(port, e);
+    }
+    return { files: parseListFiles(stdout).map((f) => ({ ...f, handle: String(f.index) })), folders: parseListFolders(stdout).map((f) => stripStore(f)) };
+  }
+
+  /**
+   * One gphoto2 call for the batch (the core hands it one folder's files), in the argument order gphoto2 applies them (R148), then what
+   * landed: a failed call still returns the files that landed; the others come back as errors.
+   */
+  async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
+    const [first] = files;
+    if (first === undefined) return;
+    // The store stays in the local path (R163): two slots holding the same relpath never share a
+    // copy. The relpath, which keys dedupe and the destination, has it stripped.
+    const folder = first.folder;
+    const dir = cameraLocalDir(workDir, folder);
+    let failure: string | undefined;
+    try {
+      // gphoto2 does not create the directories of its --filename pattern.
+      await mkdir(dir, { recursive: true });
+      const args = [
+        '--port',
+        port.key,
+        '--folder',
+        folder,
+        '--filename',
+        path.join(literal(dir), '%f.%C'),
+        '--force-overwrite',
+        ...files.flatMap((file) => ['--get-file', indexOf(file)]),
+      ];
+      // The work dir is the cwd: gphoto2 downloads into a temporary file there, then renames it.
+      await gphoto2(this.run, args, { cwd: workDir, timeoutMs: batchTimeout(files), signal });
+    } catch (e) {
+      failure = `Download failed: ${e instanceof SysError && e.kind === 'aborted' ? 'Cancelled' : gphoto2Error(e)}`;
+    }
+    yield* await Promise.all(
+      files.map(async (file): Promise<Materialized> => {
+        const target = path.join(dir, file.name);
+        return (await isFile(target)) ? { file, path: target } : { file, error: failure ?? NOT_DOWNLOADED };
+      }),
+    );
+  }
+
+  release(): Promise<void> {
+    // No gphoto2 process outlives its call, so there is nothing to let go.
+    return Promise.resolve();
+  }
+}
