@@ -183,7 +183,7 @@ describe('the Immich CLI shim npm leaves on Windows (the exporter runs it throug
 
 describe('the Immich CLI that ships with AIM', () => {
   const ENTRY = path.join('app', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');
-  const bundled: ToolLookup = async (name) => (name === 'immich' ? { name, path: ENTRY, via: 'bundled', runnable: true } : undefined);
+  const bundled: ToolLookup = async (name) => (name === 'immich' ? { name, path: ENTRY, via: 'bundled', runnable: true, entry: true } : undefined);
   const exporterDoc = () => doc({ exporters: [instance('im', 'immich-cli')] });
 
   it.each(['win32', 'linux'] as const)('is found and marked as included with AIM, with no warning, whether or not the feature is on (%s)', async (platform) => {
@@ -294,9 +294,10 @@ describe('tools with no Windows build (windows: false)', () => {
     expect(flagged.flatMap((need) => need.tools).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
   });
 
-  it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
+  it('on win32 with the default settings and nothing installed: the six device tools and the eight Hugin tools are unavailable, only ffmpeg is counted', async () => {
     const report = await toolsReport(AppSettingsSchema.parse({}), none, 'win32');
-    expect(report.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
+    const hugin = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
+    expect(report.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual([...DEVICE_TOOLS, ...hugin].toSorted());
     expect(counted(report)).toEqual(['ffmpeg']);
     // They still say what needs them, as the settings have it.
     expect(report.find((t) => t.name === 'lsblk')).toEqual({ name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] });
@@ -361,6 +362,45 @@ describe('tools the built-in decoder replaces (builtIn)', () => {
     expect(await missingToolWarnings(heifOn, none, 'linux')).toEqual(['h1 name is on but needs heif-convert and heif-info, which are not installed.']);
     expect(await missingToolWarnings(heifOn, none, 'win32')).toEqual([]);
     expect(await missingToolWarnings(heifOn, none, 'darwin')).toEqual([]);
+
+describe("Hugin's tools on Windows: available when they are there (windows: 'when-found'; its installer may not unpack, D75)", () => {
+  const HUGIN = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
+  const hugin = (names: string[]): ToolLookup => lookupOf(Object.fromEntries(names.map((n) => [n, path.win32.join('C:\\', 'vendor', 'hugin', 'bin', `${n}.exe`)])));
+  const on = doc({ transforms: [instance('t1', 'hdr'), instance('t2', 'focus-stack'), instance('t3', 'panorama')] });
+  const unavailable = (tools: ToolView[]): string[] => tools.filter((t) => t.unavailable === true).map((t) => t.name).toSorted();
+  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+
+  it('marks the three Hugin transforms, and only them, with the conditional state (the device sources keep false)', () => {
+    const conditional = allNeeds().filter((need) => need.windows === 'when-found');
+    expect(conditional.map((need) => need.typeId)).toEqual(['hdr', 'focus-stack', 'panorama']);
+    expect(allNeeds().filter((need) => need.windows === false).map((need) => need.typeId)).toEqual(['block', 'ptp']);
+  });
+
+  it('on win32 with none of them found: all eight are unavailable ("Not available on Windows"), none counted as missing, the warnings are silent', async () => {
+    const report = await toolsReport(on, lookupOf({}), 'win32');
+    expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual(HUGIN.toSorted());
+    expect(counted(report)).toEqual(['ffmpeg']);
+    expect(await missingToolWarnings(on, lookupOf({}), 'win32')).toEqual([]);
+  });
+
+  it('on win32 with all of them found: found, not unavailable, counted nowhere (the state follows what was fetched)', async () => {
+    const report = await toolsReport(on, hugin(HUGIN), 'win32');
+    expect(report.filter((t) => HUGIN.includes(t.name)).every((t) => t.found && t.unavailable === undefined)).toBe(true);
+    expect(await missingToolWarnings(on, hugin(HUGIN), 'win32')).toEqual([]);
+  });
+
+  it('on win32 with the panorama chain incomplete: those tools are unavailable, the HDR pair (found) stays available', async () => {
+    const some = HUGIN.filter((n) => n !== 'cpfind');
+    const report = await toolsReport(on, hugin(some), 'win32');
+    expect(unavailable(report.filter((t) => HUGIN.includes(t.name)))).toEqual(['autooptimiser', 'cpclean', 'cpfind', 'hugin_executor', 'pano_modify', 'pto_gen']);
+    expect(report.filter((t) => ['align_image_stack', 'enfuse'].includes(t.name)).every((t) => t.found && t.unavailable === undefined)).toBe(true);
+  });
+
+  it('on linux nothing changes: missing Hugin tools are counted and warned about, none is unavailable', async () => {
+    const report = await toolsReport(on, lookupOf({}), 'linux');
+    expect(report.some((t) => t.unavailable === true)).toBe(false);
+    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HUGIN].toSorted());
+    expect(await missingToolWarnings(on, lookupOf({}), 'linux')).toHaveLength(3);
   });
 });
 
@@ -369,6 +409,7 @@ describe('missingToolWarnings', () => {
     const warnings = await missingToolWarnings(
       doc({ transforms: [instance('t1', 'panorama'), instance('t2', 'dng')], exporters: [instance('e1', 'restic')] }),
       lookupOf({ cpfind: '/x/cpfind', dnglab: '/x/dnglab' }),
+      'linux', // on win32 Hugin's tools are unavailable when not all are found, not missing
     );
     expect(warnings).toEqual([
       't1 name is on but needs pano_modify, pto_gen, cpclean, autooptimiser and hugin_executor, which are not installed.',

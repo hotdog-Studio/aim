@@ -8,6 +8,7 @@ import {
   TOOL_CACHE_MS,
   bundledImmichEntry,
   bundledRefusal,
+  bundledToolsDir,
   configureTools,
   createToolResolver,
   forgetTools,
@@ -365,7 +366,7 @@ describe('the module-level resolver', () => {
       vi.stubEnv('AIM_TOOLS_DIR', '');
       vi.resetModules();
       const fresh = await import('./tools.ts');
-      expect(await fresh.resolveTool('immich')).toEqual({ name: 'immich', path: fresh.bundledImmichEntry(), via: 'bundled', runnable: true });
+      expect(await fresh.resolveTool('immich')).toEqual({ name: 'immich', path: fresh.bundledImmichEntry(), via: 'bundled', runnable: true, entry: true });
       expect(await fresh.resolveTool('rclone')).toBeUndefined();
     });
 
@@ -552,7 +553,7 @@ describe.each<Platform>(['linux', 'win32'])('the bundled copy in the lookup orde
 
   it('finds the bundled copy when nothing else has one, as a runnable tool whose path is its JavaScript entry', async () => {
     const entry = touch('bundle/bin/immich');
-    expect(await withBundled(entry).resolver.resolve('immich')).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true });
+    expect(await withBundled(entry).resolver.resolve('immich')).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true, entry: true });
   });
 
   it('prefers the bundled copy to one on PATH (an older global install does not win)', async () => {
@@ -607,8 +608,8 @@ describe('the bundled copy in the worker\'s own resolver', () => {
     expect(entry).toBeDefined();
     for (const platform of ['linux', 'win32'] as const) {
       configureTools({ configDir: path.join(root, 'config'), env: { PATH: '' }, platform });
-      expect(await resolveTool('immich'), platform).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true });
-      expect(await resolveTool('ffmpeg'), platform).toBeUndefined();
+      expect(await resolveTool('immich'), platform).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true, entry: true });
+      expect(await resolveTool('a-tool-nothing-ships'), platform).toBeUndefined();
     }
   });
 
@@ -621,7 +622,110 @@ describe('the bundled copy in the worker\'s own resolver', () => {
 
   it('locateCommand refuses to start the bundled copy as a command: it is a Node program, started through its entry by cliCommandFor', async () => {
     const entry = touch('bundle/bin/immich');
-    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve({ name: 'immich', path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    setToolResolver({ platform: 'linux', resolve: () => Promise.resolve({ name: 'immich', path: entry, via: 'bundled', runnable: true, entry: true }), forget: () => undefined });
     expect(await locateCommand('immich')).toEqual({ refused: bundledRefusal('immich', entry) });
+  });
+});
+
+describe.each<Platform>(['linux', 'win32'])('the programs that ship with AIM (the bundled folder) in the lookup order on %s (D75)', (platform) => {
+  const file = (name: string): string => fileOf(platform, name);
+  /** A resolver over the temp tree whose bundled folder is the given one (or none), with an optional Immich package entry. */
+  const withBundledDir = (bundled: string | undefined, immich?: string, pathDirs: string[] = ['onpath']) => {
+    const env: NodeJS.ProcessEnv = { PATH: pathDirs.map((d) => path.join(root, d)).join(path.delimiter) };
+    return createToolResolver({ platform, env, toolsDir: path.join(root, 'tools'), now: () => 0, bundledDir: () => bundled, bundled: (name) => (name === 'immich' ? immich : undefined) });
+  };
+  const BUNDLED = (): string => path.join(root, 'vendor', 'tools', `${platform}-x64`);
+
+  it("finds a program in the bundled folder (itself, a subfolder, a subfolder's bin) as a program with no entry flag, via bundled", async () => {
+    const inBin = touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    const inSub = touch(`vendor/tools/${platform}-x64/rclone/${file('rclone')}`);
+    const own = touch(`vendor/tools/${platform}-x64/${file('restic')}`);
+    const resolver = withBundledDir(BUNDLED());
+    expect(await resolver.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: inBin, via: 'bundled', runnable: true });
+    expect(await resolver.resolve('rclone')).toEqual({ name: 'rclone', path: inSub, via: 'bundled', runnable: true });
+    expect(await resolver.resolve('restic')).toEqual({ name: 'restic', path: own, via: 'bundled', runnable: true });
+  });
+
+  it('puts the tools folder first, then the bundled folder, then PATH, for the same name', async () => {
+    const bundled = touch(`vendor/tools/${platform}-x64/ffmpeg/bin/${file('ffmpeg')}`);
+    const onPath = touch(`onpath/${file('ffmpeg')}`);
+    const resolver = withBundledDir(BUNDLED());
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: bundled, via: 'bundled' });
+    const own = touch(`tools/mine/${file('ffmpeg')}`);
+    resolver.forget();
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: own, via: 'tools' });
+    fs.rmSync(path.join(root, 'tools'), { recursive: true });
+    fs.rmSync(path.join(root, 'vendor'), { recursive: true });
+    resolver.forget();
+    expect(await resolver.resolve('ffmpeg')).toMatchObject({ path: onPath, via: 'path' });
+  });
+
+  it('keeps the Immich CLI package first among the bundled places, and a program of the folder never carries its entry flag', async () => {
+    const entry = touch('bundle/bin/immich');
+    touch(`vendor/tools/${platform}-x64/immich/${file('immich')}`);
+    expect(await withBundledDir(BUNDLED(), entry).resolve('immich')).toEqual({ name: 'immich', path: entry, via: 'bundled', runnable: true, entry: true });
+    touch(`vendor/tools/${platform}-x64/ffmpeg/${file('ffmpeg')}`);
+    expect(await withBundledDir(BUNDLED(), entry).resolve('ffmpeg')).not.toHaveProperty('entry');
+  });
+
+  it('is exactly the old lookup when there is no bundled folder (the Linux image, a machine that never fetched)', async () => {
+    const onPath = touch(`onpath/${file('ffmpeg')}`);
+    const without = createToolResolver({ platform, env: { PATH: path.join(root, 'onpath') }, toolsDir: path.join(root, 'tools'), now: () => 0 });
+    for (const resolver of [without, withBundledDir(undefined)]) {
+      expect(await resolver.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: onPath, via: 'path', runnable: true });
+      expect(await resolver.resolve('rclone')).toBeUndefined();
+    }
+  });
+
+  it('does not see a half-fetched tool: a temporary folder keeps its files one folder down', async () => {
+    touch(`vendor/tools/${platform}-x64/.tmp-ffmpeg-1a2b/.aim-fetch-temp`);
+    touch(`vendor/tools/${platform}-x64/.tmp-ffmpeg-1a2b/stage/bin/${file('ffmpeg')}`);
+    touch(`vendor/tools/${platform}-x64/.tmp-ffmpeg-1a2b/ffmpeg.zip`);
+    expect(await withBundledDir(BUNDLED()).resolve('ffmpeg')).toBeUndefined();
+  });
+
+  it('refuses a .cmd shim in the bundled folder like one in the tools folder, on Windows only', async () => {
+    touch(`vendor/tools/${platform}-x64/ffmpeg/ffmpeg.cmd`);
+    const found = await withBundledDir(BUNDLED()).resolve('ffmpeg');
+    if (platform === 'win32') expect(found).toMatchObject({ via: 'bundled', runnable: false, reason: 'cmd-shim' });
+    else expect(found).toBeUndefined();
+  });
+
+  it('locateCommand starts a bundled program by its path (only the Immich package is refused as a command)', async () => {
+    const program = touch(`vendor/tools/${platform}-x64/ffmpeg/${file('ffmpeg')}`);
+    setToolResolver(withBundledDir(BUNDLED()));
+    expect(await locateCommand('ffmpeg')).toEqual({ file: program });
+  });
+});
+
+describe('bundledToolsDir: where the worker finds the programs that ship with it, from its own module location', () => {
+  const folder = (relative: string): string => {
+    const dir = path.join(root, relative);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  };
+
+  it('finds vendor/tools/<platform>-<arch> above the worker in a checkout, and tools/<platform>-<arch> above it in a build folder', () => {
+    const checkout = folder('repo/vendor/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'win32', 'x64')).toBe(checkout);
+    const app = folder('app/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'app', 'worker', 'dist'), 'win32', 'x64')).toBe(app);
+  });
+
+  it('asks for this platform and architecture only, and says nothing when there is no folder (Linux, the image)', () => {
+    folder('repo/vendor/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'linux', 'x64')).toBeUndefined();
+    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'src'), 'win32', 'arm64')).toBeUndefined();
+    expect(bundledToolsDir(path.join(root, 'nowhere', 'dist'), 'win32', 'x64', () => false)).toBeUndefined();
+  });
+
+  it('takes the nearest folder first, and never reads the working folder', () => {
+    folder('repo/vendor/tools/win32-x64');
+    const near = folder('repo/apps/worker/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'repo', 'apps', 'worker', 'dist'), 'win32', 'x64')).toBe(near);
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.join(root, 'decoy'));
+    folder('decoy/vendor/tools/win32-x64');
+    expect(bundledToolsDir(path.join(root, 'elsewhere', 'dist'), 'win32', 'x64')).toBeUndefined();
+    cwd.mockRestore();
   });
 });

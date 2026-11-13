@@ -18,8 +18,12 @@ export interface ToolNeed {
   /** The plugin type id (`video`, `restic`, `ptp`); for a `core` need, the part of AIM (`thumbnails`). */
   typeId: string;
   tools: string[];
-  /** `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. Absent: they do. */
-  windows?: false;
+  /**
+   * `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. `'when-found'`:
+   * there is a build, but AIM may not be able to get it there (Hugin's only Windows file is an installer that may not unpack, D75): on a Windows
+   * worker the feature's tools are unavailable, never missing, unless every one of them was found. Absent: they have a build and are expected.
+   */
+  windows?: false | 'when-found';
   /** The platforms where AIM does this feature's work itself (the built-in HEIC decoder): the tools are not used there, never missing, listed as built in. */
   builtIn?: readonly Platform[];
   /** Given an instance's config: whether this instance needs these tools. Absent: every instance of the type does. */
@@ -37,9 +41,9 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'transform', typeId: 'heif', tools: ['heif-convert', 'heif-info'], builtIn: ['win32', 'darwin'] },
     { kind: 'transform', typeId: 'dng', tools: ['dnglab'] },
     { kind: 'transform', typeId: 'timelapse', tools: ['ffmpeg'] },
-    { kind: 'transform', typeId: 'hdr', tools: ['align_image_stack', 'enfuse'] },
-    { kind: 'transform', typeId: 'focus-stack', tools: ['align_image_stack', 'enfuse'] },
-    { kind: 'transform', typeId: 'panorama', tools: ['pano_modify', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'hugin_executor'] },
+    { kind: 'transform', typeId: 'hdr', tools: ['align_image_stack', 'enfuse'], windows: 'when-found' },
+    { kind: 'transform', typeId: 'focus-stack', tools: ['align_image_stack', 'enfuse'], windows: 'when-found' },
+    { kind: 'transform', typeId: 'panorama', tools: ['pano_modify', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'hugin_executor'], windows: 'when-found' },
   ],
   exporter: [
     { kind: 'exporter', typeId: 'immich-cli', tools: ['immich'] },
@@ -65,8 +69,9 @@ export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
 
 const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
 
-/** Whether `need` does not apply on `platform`: its tools have no build there. */
-const notOn = (need: ToolNeed, platform: Platform): boolean => platform === 'win32' && need.windows === false;
+/** Whether `need` does not apply on `platform`: its tools have no build there, or (`'when-found'`) are not all there to start. `usable` holds the names found and runnable. */
+const notOn = (need: ToolNeed, platform: Platform, usable: ReadonlySet<string>): boolean =>
+  platform === 'win32' && (need.windows === false || (need.windows === 'when-found' && !need.tools.every((tool) => usable.has(tool))));
 
 /** Whether AIM does `need`'s work itself on `platform`, with no outside program. */
 const builtInOn = (need: ToolNeed, platform: Platform): boolean => need.builtIn?.includes(platform) === true;
@@ -102,24 +107,28 @@ function settle(found: ResolvedTool | undefined): Settled {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<ToolView[]> {
+export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<ToolView[]> {
   const needs = allNeeds();
-  return Promise.all(
-    toolNames().map(async (name): Promise<ToolView> => {
-      const { found, runs } = settle(await lookup(name));
-      const users = needs.filter((need) => need.tools.includes(name));
-      // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
-      const unavailable = users.every((need) => notOn(need, platform)) ? ({ unavailable: true } as const) : {};
-      // Built in: every feature that asks for it does the work itself here (nothing to install, whatever is on disk).
-      const builtIn = users.every((need) => builtInOn(need, platform)) ? ({ builtIn: true } as const) : {};
-      const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform)) }));
-      if (found === undefined) return { name, found: false, ...unavailable, ...builtIn, neededBy };
-      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...builtIn, neededBy };
-      const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};
-      return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, ...builtIn, neededBy };
-    }),
-  );
+  const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, settle(await lookup(name))] as const)));
+  const usable = usableNames(answers);
+  return toolNames().map((name): ToolView => {
+    const { found, runs } = answers.get(name) ?? {};
+    const users = needs.filter((need) => need.tools.includes(name));
+    // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
+    const unavailable = users.every((need) => notOn(need, platform, usable)) ? ({ unavailable: true } as const) : {};
+    // Built in: every feature that asks for it does the work itself here (nothing to install, whatever is on disk).
+    const builtIn = users.every((need) => builtInOn(need, platform)) ? ({ builtIn: true } as const) : {};
+    const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable)) }));
+    if (found === undefined) return { name, found: false, ...unavailable, ...builtIn, neededBy };
+    if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...builtIn, neededBy };
+    // Shipped with AIM (the Immich CLI, a fetched program) or built in (AIM does the work itself): never both.
+    const bundled = found.via === 'bundled' && builtIn.builtIn !== true ? ({ bundled: true } as const) : {};
+    return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, ...builtIn, neededBy };
+  });
 }
+
+/** The names the lookup found and AIM can start. */
+const usableNames = (answers: ReadonlyMap<string, Settled>): Set<string> => new Set([...answers].filter(([, answer]) => answer.found?.runnable === true).map(([name]) => name));
 
 /** `a`, `a and b`, `a, b and c`. */
 function listed(names: readonly string[]): string {
@@ -143,12 +152,13 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  */
 export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<string[]> {
   const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, settle(await lookup(name))] as const)));
+  const usable = usableNames(answers);
   const warnings: string[] = [];
   for (const kind of ['transform', 'exporter', 'source'] as const) {
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
       // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
-      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform) && !builtInOn(n, platform) && needsOf(n, instance));
+      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable) && !builtInOn(n, platform) && needsOf(n, instance));
       warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers));
     }
   }

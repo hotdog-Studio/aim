@@ -75,7 +75,7 @@ export async function checkToolsOnHost(probes, { resolve, cliCommandFor, runSync
     const tool = found.get(cmd);
     if (tool === undefined) return failure('not found in the tools folder or on PATH', 'ENOENT');
     // The Immich CLI that ships with AIM is a package, not a program: its path is the JavaScript entry (the exporter starts AIM's Node on it).
-    if (tool.runnable && tool.via !== 'bundled') return runSync(tool.path, args);
+    if (tool.runnable && tool.entry !== true) return runSync(tool.path, args);
     const command = tool.name === 'immich' ? cliCommandFor(tool) : undefined;
     if (command === undefined) return failure(`${tool.path} is a .cmd shim AIM cannot run: install the program itself or put its .exe in the tools folder`, 'EACCES');
     if ('problem' in command) return failure(command.problem, 'EACCES');

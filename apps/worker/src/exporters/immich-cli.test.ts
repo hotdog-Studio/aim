@@ -896,7 +896,7 @@ describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => 
 
   it.each(['win32', 'linux'] as const)('the copy that ships with AIM is run with AIM\'s own Node on its entry, in front of the same arguments (%s)', async (platform) => {
     await npmPrefix();
-    setToolResolver({ platform, resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    setToolResolver({ platform, resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true, entry: true }), forget: () => undefined });
     const calls = stubCli();
 
     await exportAll(cardFiles(1));
@@ -911,7 +911,7 @@ describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => 
 
   it('validate accepts the copy that ships with AIM, and says what is wrong when this install has none', async () => {
     await npmPrefix();
-    setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true }), forget: () => undefined });
+    setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve({ name, path: entry, via: 'bundled', runnable: true, entry: true }), forget: () => undefined });
     setCommandExists(() => Promise.resolve(true));
     expect(await exporterWith().validate()).toEqual([]);
     setCommandExists(() => Promise.resolve(false));

@@ -106,7 +106,7 @@ export type CliCommand = { cmd: string; lead: string[] } | { problem: string };
 
 /** What starts the CLI given where `immich` was found; the one decision, which the tools report asks too so the two never disagree. */
 export function cliCommandFor(found: ResolvedTool | undefined): CliCommand {
-  if (found?.runnable && found.via === 'bundled') return { cmd: process.execPath, lead: [found.path] };
+  if (found?.runnable && found.entry === true) return { cmd: process.execPath, lead: [found.path] };
   if (found === undefined || found.runnable) return { cmd: IMMICH, lead: [] };
   const entry = nodeEntryOf(found.path);
   return entry === undefined ? { problem: shimRefusal(found) } : { cmd: process.execPath, lead: [entry] };
