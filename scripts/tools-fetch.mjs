@@ -1,21 +1,30 @@
 #!/usr/bin/env node
 // `corepack pnpm tools:fetch` (Task W3-fetch, owner decision D75): ONE command fetches the external programs AIM runs (ffmpeg and ffprobe, rclone,
-// restic, dnglab, Hugin where its installer unpacks, and the test-only ascmhl) into AIM's own folder, pinned and hash-checked, and AIM finds
-// them there: no manual checklist, no PATH change, no administrator rights.
+// restic, dnglab, ascmhl for the tests, and Hugin) into AIM's own folder, pinned and hash-checked, and AIM finds them there: no manual checklist, no
+// PATH change, no administrator rights.
 //
-//   corepack pnpm tools:fetch                         everything the manifest lists for this machine
+//   corepack pnpm tools:fetch                         everything the manifest lists for this machine: the zip tools, then ascmhl, then Hugin LAST
 //   corepack pnpm tools:fetch --only=ffmpeg,rclone    only those
+//   corepack pnpm tools:fetch --skip=hugin            all but those (Hugin is the one tool that is not merely unpacked: see below)
 //   corepack pnpm tools:fetch --from=<folder>         use archives already downloaded to <folder> (same hash check; for a machine behind a proxy)
 //   corepack pnpm tools:fetch --dry-run               say what it would fetch, from where and how large; touch nothing
 //   corepack pnpm tools:fetch --python=<python.exe>   the Python for ascmhl, when PATH has none
 //
 // Where: `vendor/tools/<platform>-<arch>/<tool>/...` in the checkout (git ignores it; apps/worker/src/tools.ts reads it as the bundled place and
-// scripts/build-app.mjs copies it into a build folder). What it will not do: edit PATH or the registry, ask for administrator rights, run
-// anything it downloaded, overwrite or delete a tool that is already there, follow a redirect to http, trust a file before its SHA-256 matched.
-// The one place it runs something that downloads is pip (the system's Python, `--require-hashes --only-binary=:all:` on the repo's hashed
-// requirements) for ascmhl. Exit code 0 only when every requested tool is in place; 1 when one is not; 2 for a bad command line.
+// scripts/build-app.mjs copies it into a build folder). What it will not do: edit PATH or the registry itself, ask for administrator rights, start a
+// program it downloaded, overwrite or delete a tool that is already there, follow a redirect to http, trust a file before its SHA-256 matched, or
+// unpack bytes other than the ones it hashed (the archive is read once, into memory, and checked and unpacked from that buffer).
 //
-// Everything that touches the system is injected (`deps`: the download, the process runner, the clock, the sleeper), so scripts/tools-fetch.test.mjs
+// Two programs it starts that are not under its control, said plainly: the system's Python runs pip for ascmhl (`--require-hashes
+// --only-binary=:all:` on the repo's hashed requirements, `--isolated --no-cache-dir`: no pip configuration is read and no cache is written);
+// and for Hugin, Windows' own installer (msiexec /a, its copy-the-files mode) runs the Hugin project's MSI. Hugin is the one tool that is not merely
+// unpacked: an installer can run steps of its own with the user's rights (the same trust as installing Hugin), and what the mode writes outside the
+// folder it is given (registry, installer logs) is not known. So it comes last, the command says what it is about to run just before it does, `--skip`
+// leaves it out, the timeout ends the whole process tree it started (not the Windows Installer service, a system service), and the size caps
+// are checked after msiexec has finished (they do not bound the disk during the run).
+// Exit code 0 only when every requested tool is in place; 1 when one is not (or a second run holds the lock); 2 for a bad command line.
+//
+// Everything that touches the system is injected (`deps`: the download, the process runners, the clock, the sleeper), so scripts/tools-fetch.test.mjs
 // drives it against stand-in archives served from 127.0.0.1 and a fake msiexec and pip. `main` wires the real ones.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -26,21 +35,28 @@ import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
-import { downloadFile, verifyFile } from './tools-download.mjs';
+import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
 import { loadManifest, manifestProblems, MARKER, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { endTree } from './start.mjs';
+import { createdAt } from './test-processes.mjs';
+import { runInstaller, systemDirectory } from './tools-run.mjs';
 import { unzipFiles } from './tools-zip.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 /** Marks a temporary folder as this command's own: only such a folder is ever removed as a leftover. */
 export const TEMP_SENTINEL = '.aim-fetch-temp';
-/** Marks an ascmhl environment folder as one this command was still building. */
-export const BUILDING_SENTINEL = '.aim-fetch-building';
+/**
+ * The file BESIDE an ascmhl environment folder that says this command was still building it. It cannot live inside the environment: `python -m venv
+ * --clear` empties that folder (verified with the system Python), and the environment cannot be built under a temporary name and renamed into place
+ * either, because pip's launchers (and pyvenv.cfg's scripts) embed the environment's own path.
+ */
+export const buildingMarker = (envDir) => `${envDir}.building`;
 const TEMP_PREFIX = '.tmp-';
 /** A leftover temporary folder older than this is removed (the run that made it was killed); a younger one may be another run's, and stays. */
 export const STALE_MS = 60 * 60_000;
 export const MSIEXEC_TIMEOUT_MS = 10 * 60_000;
 export const PIP_TIMEOUT_MS = 15 * 60_000;
-const RENAME_RETRIES = 5;
+const RENAME_RETRIES = 10;
 const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 /** msiexec's own wording for "this needs elevation" (ERROR_ELEVATION_REQUIRED, ERROR_INSTALL_PACKAGE_REJECTED... by code). */
 const NEEDS_ADMIN = new Map([[740, 'it needs administrator rights'], [1925, 'it needs administrator rights'], [1730, 'it needs administrator rights'], [1625, 'a policy of this machine forbids it']]);
@@ -55,16 +71,28 @@ export function missingPrograms(dir, provides, platform) {
   return provides.filter((name) => ![dir, path.join(dir, 'bin')].some((place) => existsSync(path.join(place, name + suffix))));
 }
 
-/** Renames `from` to `to` (which must not exist), trying again when Windows says the file is busy (an antivirus scan, an indexer). */
-export async function renameInto(from, to, sleep = sleepMs) {
+/**
+ * Renames `from` to `to` (which must not exist), trying again when Windows says the file is busy (an antivirus scan or an indexer holds a
+ * freshly written executable): up to 10 attempts with waits that grow from 0.3 s to 1.5 s, about 11 s in all. `renameFn` is the test seam.
+ */
+export async function renameInto(from, to, sleep = sleepMs, renameFn = rename) {
   if (existsSync(to)) throw new Error(`${to} appeared while the tool was being fetched: it is left alone and nothing was put in its place`);
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await rename(from, to); // NOSONAR S9382: the retry is sequential on purpose
+      return await renameFn(from, to); // NOSONAR S9382: the retry is sequential on purpose
     } catch (e) {
       if (attempt >= RENAME_RETRIES || !RETRY_CODES.has(e?.code)) throw e;
-      await sleep(200 * attempt); // NOSONAR S9382: backoff between attempts
+      await sleep(Math.min(300 * attempt, 1500)); // NOSONAR S9382: backoff between attempts
     }
+  }
+}
+
+/** Removes a folder the command made, trying again for busy files; a folder that will not go is said, never a failure of a tool that is in place. */
+async function removeQuietly(dir, deps) {
+  try {
+    await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 });
+  } catch (e) {
+    deps.progress(`could not remove ${dir} (${e instanceof Error ? e.message : String(e)}): delete it yourself`);
   }
 }
 
@@ -162,9 +190,6 @@ export async function cleanLeftovers(platformDir, now, remove = (dir) => rm(dir,
 /** Why `p` cannot be handed to msiexec as a property value (it parses `TARGETDIR=<value>` itself): a space, a quote or a semicolon, else undefined. */
 export const msiPathProblem = (p) => (/[\s";]/.test(p) ? `the path ${p} holds a space, quote or semicolon, which msiexec's property syntax cannot take` : undefined);
 
-/** `<SystemRoot>\System32\msiexec.exe`, built with Windows path rules (`C:\Windows` when the variable is not set). */
-export const msiexecPath = (env) => path.win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', 'msiexec.exe');
-
 /** The first folder under `base` (to `maxDepth` levels, no link followed) that holds `relative` as a file, or undefined; more than one is an error. */
 async function findRootContaining(base, relative, maxDepth = 6) {
   const hits = [];
@@ -190,33 +215,62 @@ async function topNames(dir) {
   return names.slice(0, 30).join(', ');
 }
 
+/** Tells the user, in plain words and just before it happens, what is about to run. */
+function announceInstaller({ name, tool, msiexec, target, deps }) {
+  deps.log(`About to unpack ${name} ${tool.version}: Windows' own installer (${msiexec}) will run on ${tool.file} (built by ${tool.builtBy.name}; its SHA-256 matched the manifest) in its copy-the-files mode (/a), into ${target}, a folder inside this checkout.`);
+  deps.log(`An installer can run steps of its own with your rights; that is the same trust as installing ${name} yourself. To leave it out: corepack pnpm tools:fetch --skip=${name}`);
+}
+
+/** What a finished-or-failed installer run means: `undefined` when it worked, else the reason it did not unpack. */
+async function installerFailure(outcome, target) {
+  if (outcome.error !== undefined && outcome.error !== null) {
+    if (outcome.error.code !== 'ETIMEDOUT') return `msiexec could not be started (${outcome.error.message})`;
+    let removed = 'the unpack folder was removed';
+    try {
+      await rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 });
+    } catch (e) {
+      removed = `the unpack folder could not be removed (${e instanceof Error ? e.message : String(e)}): delete it yourself`;
+    }
+    return `msiexec did not finish within ${MSIEXEC_TIMEOUT_MS / 60_000} minutes: the installer process the command started and its children were ended (the Windows Installer service, which msiexec may have asked to do part of the work, is a system service and was not touched); ${removed}`;
+  }
+  if (outcome.status === 0 || outcome.status === 3010) return undefined;
+  const why = NEEDS_ADMIN.get(outcome.status);
+  const note = why === undefined ? '' : ` (${why})`;
+  return `msiexec ended with code ${outcome.status}${note}`;
+}
+
 /**
- * Hugin's MSI through Windows' own administrative install (`msiexec /a`: copies the files into TARGETDIR and registers nothing). Returns
- * `{ ok: true, root }` (the folder to keep) or `{ ok: false, reason }`, never throws for what the MSI or msiexec does: that is "did not unpack".
+ * Hugin's MSI through Windows' own installer in its administrative mode (`msiexec /a`: its copy-the-files mode, into TARGETDIR). This is the one tool
+ * that is not merely unpacked: an installer can run steps of its own (custom actions of its admin sequence) with the user's rights, and what the mode writes
+ * outside TARGETDIR (registry, installer logs) is not known. So the command says what it is about to run (`announceInstaller`), starts msiexec by the path
+ * under the system directory the process loader reports, from `copy` (a file in the command's own temp folder, re-hashed right before it starts), ends the
+ * whole process tree on the timeout, and checks the size and count caps AFTER it has finished (they do not bound the disk during the run).
+ * Returns `{ ok: true, root }` (the folder to keep) or `{ ok: false, reason, log? }`; what the MSI or msiexec does is "did not unpack", never a throw.
+ * A copy that is not the verified file any more throws (a failed tool).
  */
-export async function unpackMsi({ msi, tmp, tool, run, env, platform }) {
+export async function unpackMsi({ copy, sha256, tmp, tool, name, deps, platform }) {
   if (platform !== 'win32') return { ok: false, reason: 'an MSI is the Windows Installer format and can only be unpacked on Windows' };
+  const systemDir = deps.systemDirectory?.();
+  if (systemDir === undefined) return { ok: false, reason: "could not establish the Windows directory from the process loader (no environment variable is trusted for it): the installer was not started" };
   const target = path.join(tmp, 'msi-stage');
-  const problem = msiPathProblem(target) ?? msiPathProblem(msi);
+  const problem = msiPathProblem(target) ?? msiPathProblem(copy);
   if (problem !== undefined) return { ok: false, reason: `${problem}; move the checkout to a path without one` };
+  const msiexec = path.win32.join(systemDir, 'msiexec.exe');
   await mkdir(target, { recursive: true });
   const log = path.join(tmp, 'msi.log');
-  const result = run(msiexecPath(env), ['/a', msi, '/qn', `TARGETDIR=${target}`, '/L*V', log], { timeout: MSIEXEC_TIMEOUT_MS });
-  if (result.error !== undefined && result.error !== null) {
-    return { ok: false, reason: result.error.code === 'ETIMEDOUT' ? `msiexec did not finish within ${MSIEXEC_TIMEOUT_MS / 60_000} minutes and was ended` : `msiexec could not be started (${result.error.message})` };
-  }
-  if (result.status !== 0 && result.status !== 3010) {
-    const why = NEEDS_ADMIN.get(result.status);
-    const note = why === undefined ? '' : ` (${why})`;
-    return { ok: false, reason: `msiexec ended with code ${result.status}${note}`, log };
-  }
+  announceInstaller({ name, tool, msiexec, target, deps });
+  await deps.hooks?.stage?.(name, 'installer-copied', { file: copy });
+  if ((await hashFile(copy)) !== sha256) throw new Error(`the installer file ${copy} changed after it was verified: the installer was not started`);
+  const outcome = await deps.runInstaller(msiexec, ['/a', copy, '/qn', `TARGETDIR=${target}`, '/L*V', log], { timeout: MSIEXEC_TIMEOUT_MS });
+  const failure = await installerFailure(outcome, target);
+  if (failure !== undefined) return { ok: false, reason: failure, log };
   try {
     await measureTree(target, tool.limits);
     const root = await findRootContaining(target, tool.root.containing);
     if (root === undefined) return { ok: false, reason: `msiexec finished but no folder holds ${tool.root.containing}; the installer holds: ${await topNames(target)}` };
     return { ok: true, root };
   } catch (e) {
-    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
+    return { ok: false, reason: `${e instanceof Error ? e.message : String(e)} (the caps are checked after msiexec has finished)` };
   }
 }
 
@@ -225,54 +279,72 @@ export async function unpackMsi({ msi, tmp, tool, run, env, platform }) {
 /** The result of one tool: `status` is fetched, skipped, refused, failed or not-unpacked. */
 const result = (name, status, message, extra = {}) => ({ name, status, message, ...extra });
 
-/** The archive for `tool`: the file `--from` points at, or a fresh download into `tmp`. Verified before it is returned. */
-async function obtainArchive({ tool, tmp, from, deps, manifest }) {
+/** Says that the installation reached `stage`, for a test that ends the process there or changes a file (never anything else). */
+const at = (deps, name, stage, info) => deps.hooks?.stage?.(name, stage, info);
+
+/**
+ * The archive for `tool`, as the verified BYTES: read once from the file `--from` points at (the user's file is never changed or deleted) or from a
+ * fresh download into `tmp`, size and SHA-256 checked on those bytes. Everything after this uses the buffer, never the path again.
+ */
+async function obtainArchive({ name, tool, tmp, from, deps, manifest }) {
   if (from !== undefined) {
     const file = path.join(from, tool.file);
     if (!existsSync(file)) throw new Error(`${tool.file} is not in ${from} (the manifest wants exactly that file name; it comes from ${tool.url})`);
-    const checked = await verifyFile(file, tool, { keep: true });
-    return { file, ...checked, source: 'a file given with --from' };
+    const loaded = await loadVerified(file, tool, { maxBytes: tool.maxBytes, keep: true });
+    await at(deps, name, 'verified', { file });
+    return { file, ...loaded, source: 'a file given with --from' };
   }
   const file = path.join(tmp, tool.file);
   const host = new URL(tool.url).hostname;
   const sizeNote = tool.size === null ? '' : ` (${megabytes(tool.size)})`;
   deps.progress(`  downloading ${tool.file}${sizeNote} from ${host} ...`);
   await deps.download({ url: tool.url, dest: file, allowedHosts: manifest.allowedHosts, redirectHosts: manifest.redirectHosts, maxBytes: tool.maxBytes, expectedSize: tool.size ?? undefined, request: deps.request, timers: deps.timers });
-  const checked = await verifyFile(file, tool);
-  return { file, ...checked, source: host };
+  await at(deps, name, 'downloaded', { file });
+  const loaded = await loadVerified(file, tool, { maxBytes: tool.maxBytes });
+  await at(deps, name, 'verified', { file });
+  return { file, ...loaded, source: host };
 }
 
 const markerOf = (name, tool, archive, files, at) => ({ schema: 1, tool: name, version: tool.version, kind: tool.kind, sha256: tool.sha256, sourceUrl: tool.url, archiveBytes: archive.bytes, fetchedAt: at, files });
+
+/** The programs the command checks after an unpack: what the tool provides, and what only has to be there (`alsoChecks`). */
+const programsOf = (tool) => [...tool.provides, ...(tool.alsoChecks ?? [])];
+
+/** Unpacks the verified bytes of `tool` into `stage`: a zip by its manifest, an MSI through Windows' installer. Returns `{ files }` or `{ failure }` for an MSI that did not unpack. */
+async function unpackInto(ctx, archive, tmp, stage) {
+  const { name, tool, deps, platform } = ctx;
+  if (tool.kind === 'zip') return { files: (await unzipFiles(archive.buffer, tool.files, stage, tool.limits)).files };
+  const copy = path.join(tmp, `verified-${tool.file}`);
+  await writeFile(copy, archive.buffer, { flag: 'wx' }); // the installer needs a path: a copy of the verified bytes in the command's own folder
+  const msi = await unpackMsi({ copy, sha256: archive.sha256, tmp, tool, name, deps, platform });
+  if (!msi.ok) return { failure: msi };
+  await renameInto(msi.root, stage, deps.sleep);
+  return { files: [{ to: '.', size: (await measureTree(stage, tool.limits)).bytes }] };
+}
 
 async function fetchArchive(ctx) {
   const { name, tool, platformDir, deps, platform } = ctx;
   const folder = path.join(platformDir, name);
   const tmp = await makeTemp(platformDir, name);
   try {
-    const archive = await obtainArchive({ tool, tmp, from: ctx.from, deps, manifest: ctx.manifest });
+    const archive = await obtainArchive({ name, tool, tmp, from: ctx.from, deps, manifest: ctx.manifest });
     const stage = path.join(tmp, 'stage');
-    let files;
-    if (tool.kind === 'zip') {
-      const unpacked = await unzipFiles(archive.file, tool.files, stage, tool.limits);
-      files = unpacked.files;
-    } else {
-      const msi = await unpackMsi({ msi: archive.file, tmp, tool, run: deps.run, env: deps.env, platform });
-      if (!msi.ok) return await recordNotUnpacked(ctx, name, tool, msi, platformDir);
-      await rename(msi.root, stage);
-      files = [{ to: '.', size: (await measureTree(stage, tool.limits)).bytes }];
-    }
-    const missing = missingPrograms(stage, tool.provides, platform);
+    const unpacked = await unpackInto(ctx, archive, tmp, stage);
+    if (unpacked.failure !== undefined) return await recordNotUnpacked(ctx, name, tool, unpacked.failure, platformDir);
+    await at(deps, name, 'unpacked', { stage });
+    const missing = missingPrograms(stage, programsOf(tool), platform);
     if (missing.length > 0) {
       if (tool.kind === 'msi-admin') return await recordNotUnpacked(ctx, name, tool, { reason: `the unpacked installer lacks ${missing.join(', ')}` }, platformDir);
       throw new Error(`the archive was unpacked but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not among the files; the manifest and the archive disagree`);
     }
-    await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, files, new Date(deps.now()).toISOString()));
-    await deps.hooks?.beforeRename?.(name);
+    await writeJson(path.join(stage, MARKER), markerOf(name, tool, archive, unpacked.files, new Date(deps.now()).toISOString()));
+    await at(deps, name, 'beforeRename', {});
     await renameInto(stage, folder, deps.sleep);
     await clearState(platformDir, name);
-    return result(name, 'fetched', `${tool.version}: fetched (${megabytes(archive.bytes)} from ${archive.source}, ${files.length} file${files.length === 1 ? '' : 's'}) -> ${folder}`);
+    const count = unpacked.files.length;
+    return result(name, 'fetched', `${tool.version}: fetched (${megabytes(archive.bytes)} from ${archive.source}, ${count} file${count === 1 ? '' : 's'}) -> ${folder}`);
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await removeQuietly(tmp, deps);
   }
 }
 
@@ -348,7 +420,7 @@ function buildEnvironment(ctx, python, envDir, requirements) {
   const { name, tool, deps, platform } = ctx;
   const steps = [
     [python, ['-I', '-m', 'venv', '--clear', envDir], 'creating the environment'],
-    [venvPython(envDir, platform), ['-I', '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', requirements], 'installing the hashed requirements (pip downloads from PyPI over https)'],
+    [venvPython(envDir, platform), ['-I', '-m', 'pip', 'install', '--isolated', '--no-cache-dir', '--disable-pip-version-check', '--no-input', '--only-binary=:all:', '--require-hashes', '-r', requirements], 'installing the hashed requirements (pip downloads from PyPI over https)'],
   ];
   for (const [file, args, what] of steps) {
     deps.progress(`  ${what} ...`);
@@ -357,7 +429,7 @@ function buildEnvironment(ctx, python, envDir, requirements) {
       const how = done.error ? done.error.message : `exit ${done.status}`;
       const detail = lastLines(done.stderr);
       const tail = detail === '' ? '' : ': ' + detail;
-      return result(name, 'failed', `${tool.version}: ${what} failed (${how})${tail}; the half-made ${envDir} is removed on the next run`);
+      return result(name, 'failed', `${tool.version}: ${what} failed (${how})${tail}; the half-made ${envDir} is removed on the next run (its marker, ${buildingMarker(envDir)}, says it is ours)`);
     }
   }
   return undefined;
@@ -376,7 +448,7 @@ async function publishLaunchers(ctx, { python, envDir, requirementsSha256 }) {
     await writeJson(path.join(stage, MARKER), { schema: 1, tool: name, version: tool.version, kind: tool.kind, requirementsSha256, environment: envDir, python, fetchedAt: new Date(deps.now()).toISOString() });
     await renameInto(stage, path.join(platformDir, name), deps.sleep);
   } finally {
-    await rm(tmp, { recursive: true, force: true });
+    await removeQuietly(tmp, deps);
   }
 }
 
@@ -384,14 +456,14 @@ async function fetchPipVenv(ctx) {
   const { name, tool, platformDir, platform } = ctx;
   const envDir = path.join(platformDir, `${name}-env`);
   const requirements = path.join(ctx.root, tool.requirements);
+  const marker = buildingMarker(envDir);
   const { python, early } = choosePython(ctx);
   if (early !== undefined) return early;
   if (existsSync(envDir)) {
-    if (!existsSync(path.join(envDir, BUILDING_SENTINEL))) return result(name, 'refused', `${tool.version}: ${refusedMessage(envDir, 'is not an environment this command was building')}`);
-    await rm(envDir, { recursive: true, force: true }); // an earlier run of this command that did not finish: its own half-built environment
+    if (!existsSync(marker)) return result(name, 'refused', `${tool.version}: ${refusedMessage(envDir, 'is not an environment this command was building')}`);
+    await rm(envDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }); // an earlier run of this command that did not finish: its own half-built environment
   }
-  await mkdir(envDir, { recursive: true });
-  await writeFile(path.join(envDir, BUILDING_SENTINEL), 'a virtual environment tools:fetch is building\n');
+  await writeFile(marker, 'a virtual environment tools:fetch is building beside this file; delete both when no run is going\n');
   const failure = buildEnvironment(ctx, python, envDir, requirements);
   if (failure !== undefined) return failure;
   const suffix = platform === 'win32' ? '.exe' : '';
@@ -399,7 +471,7 @@ async function fetchPipVenv(ctx) {
   const missing = tool.provides.filter((p) => !existsSync(path.join(scripts, p + suffix)));
   if (missing.length > 0) return result(name, 'failed', `${tool.version}: pip finished but made no ${missing.join(', ')} in ${scripts}`);
   await publishLaunchers(ctx, { python, envDir, requirementsSha256: hashText(readFileSync(requirements)) });
-  await rm(path.join(envDir, BUILDING_SENTINEL), { force: true });
+  await rm(marker, { force: true });
   const launchers = path.join(platformDir, name, 'bin');
   return result(name, 'fetched', `${tool.version}: fetched (a private environment in ${envDir}; its launchers in ${launchers}; never run by this command)`);
 }
@@ -428,6 +500,7 @@ async function fetchOne(ctx) {
     const here = await folderState(ctx, folder);
     if (here.state === 'in-place') {
       await clearState(platformDir, name);
+      if (tool.kind === 'pip-venv') await rm(buildingMarker(path.join(platformDir, `${name}-env`)), { force: true });
       return result(name, 'skipped', `${tool.version}: already in place (${folder})`);
     }
     return result(name, 'refused', `${tool.version}: ${refusedMessage(folder, here.why)}`);
@@ -449,10 +522,10 @@ async function planLine(name, tool, platformDir, platform, root) {
   }
   if (tool.kind === 'pip-venv') {
     const envDir = path.join(platformDir, `${name}-env`);
-    return `${name} ${tool.version}: pip (PyPI, ${tool.requirements}, --require-hashes --only-binary=:all:) into ${envDir}, launchers in ${folder}; ${here}`;
+    return `${name} ${tool.version}: pip (PyPI, ${tool.requirements}, --isolated --no-cache-dir --require-hashes --only-binary=:all:) into ${envDir}, launchers in ${folder}; ${here}`;
   }
   const size = tool.size === null ? `up to ${megabytes(tool.maxBytes)}` : megabytes(tool.size);
-  const how = tool.kind === 'msi-admin' ? 'msiexec /a (administrative install, no registration)' : 'unzip';
+  const how = tool.kind === 'msi-admin' ? 'msiexec /a (Windows\' installer in its copy-the-files mode; an installer can run its own steps with your rights)' : 'unzip';
   return `${name} ${tool.version}: ${tool.url} (${size}, ${how}, SHA-256 ${tool.sha256.slice(0, 12)}...) into ${folder}; ${here}`;
 }
 
@@ -464,18 +537,22 @@ function summaryOf(results) {
   return parts.join('; ');
 }
 
-const IN_PLACE = new Set(['fetched', 'skipped']);
-
 /** What the command does for `--dry-run`: says what it would fetch and writes nothing. */
 async function dryRun({ names, all, platformDir, platform, root, key }, deps) {
   deps.log(`tools:fetch --dry-run for ${key}: nothing is downloaded or written`);
-  for (const name of names) deps.log(await planLine(name, all[name], platformDir, platform, root)); // NOSONAR S9382: in manifest order
+  for (const name of names) deps.log(await planLine(name, all[name], platformDir, platform, root)); // NOSONAR S9382: in the order they would be fetched
   const total = names.reduce((sum, n) => sum + (all[n].size ?? all[n].maxBytes ?? 0), 0);
   deps.log(`total download: up to ${megabytes(total)}; the tools folder is ${platformDir}`);
   return { exitCode: 0, results: [] };
 }
 
-/** The tools the run is about, or the `{ exitCode, results }` that ends it at once (a broken manifest, no tools for the platform, an unknown --only name). */
+/** zip tools first, then ascmhl (pip), then the installer tool (Hugin) LAST: the one that is not merely unpacked comes after everything else is in place. */
+const KIND_ORDER = ['zip', 'pip-venv', 'msi-admin'];
+
+/** The names of `list` that are no tool of `all` (an own-property test: `constructor` and `__proto__` are no tools). */
+const unknownNames = (list, all) => (list ?? []).filter((n) => !Object.hasOwn(all, n));
+
+/** The tools the run is about, in fetch order, or the `{ exitCode, results }` that ends it at once (a broken manifest, no tools for the platform, an unknown name, nothing left). */
 function chooseTools(options, deps, key) {
   const problems = manifestProblems(deps.manifest);
   if (problems.length > 0) {
@@ -487,18 +564,95 @@ function chooseTools(options, deps, key) {
     deps.log(`tools:fetch: the manifest lists no tools for ${key} (it lists ${Object.keys(deps.manifest.platforms).join(', ')}); nothing was fetched`);
     return { end: { exitCode: 1, results: [] } };
   }
-  const unknown = (options.only ?? []).filter((n) => !(n in all));
-  if (unknown.length > 0) {
-    deps.log(`tools:fetch: --only names ${unknown.join(', ')}; the tools for ${key} are ${Object.keys(all).join(', ')}`);
+  for (const [flag, list] of [['--only', options.only], ['--skip', options.skip]]) {
+    const unknown = unknownNames(list, all);
+    if (unknown.length > 0) {
+      deps.log(`tools:fetch: ${flag} names ${unknown.join(', ')}; the tools for ${key} are ${Object.keys(all).join(', ')}`);
+      return { end: { exitCode: 2, results: [] } };
+    }
+  }
+  const wanted = Object.keys(all).filter((n) => (options.only === undefined || options.only.includes(n)) && !(options.skip ?? []).includes(n));
+  const names = wanted.toSorted((a, b) => KIND_ORDER.indexOf(all[a].kind) - KIND_ORDER.indexOf(all[b].kind));
+  if (names.length === 0) {
+    deps.log('tools:fetch: nothing is left to fetch (--only and --skip leave no tool)');
     return { end: { exitCode: 2, results: [] } };
   }
-  return { all, names: Object.keys(all).filter((n) => options.only === undefined || options.only.includes(n)) };
+  return { all, names };
+}
+
+/** The file in the platform folder that says a run is fetching; a second run stops at it. */
+export const LOCK_FILE = '.fetch.lock';
+
+/** Stand-in for the identity of a process when the caller gave none: whether the pid exists (the real one reads the creation time on Windows). */
+const pidOnly = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return Promise.resolve('alive');
+  } catch {
+    return Promise.resolve(undefined);
+  }
+};
+
+/**
+ * Takes the run's lock (a file made with `wx` in the platform folder) or says who holds it: `{ release }` or `{ held: <message> }`. A lock whose
+ * process is gone, or whose pid now belongs to a process with another identity (a pid is not proof on Windows, where an ended pid is handed on:
+ * the creation time is), is stale and is taken over.
+ */
+/** The lock file's holder (`{}` when it cannot be read: such a lock holds nothing). */
+async function holderOf(file) {
+  try {
+    return JSON.parse(await readFile(file, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+/** What a lock held by `holder` means now: the message when its process is still the one that took it, else undefined (stale). */
+async function liveHolder(holder, identityOf) {
+  const alive = Number.isInteger(holder.pid) ? await identityOf(holder.pid) : undefined;
+  if (alive === undefined || alive !== holder.started) return undefined;
+  const since = Number.isFinite(holder.at) ? new Date(holder.at).toISOString() : 'an unknown time';
+  return `another tools:fetch run (process ${holder.pid}) is fetching since ${since}; run this again when it has finished`;
+}
+
+export async function acquireLock(platformDir, deps) {
+  const identityOf = deps.identityOf ?? pidOnly;
+  const file = path.join(platformDir, LOCK_FILE);
+  const mine = JSON.stringify({ pid: process.pid, started: await identityOf(process.pid), at: deps.now() });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await writeFile(file, mine, { flag: 'wx' }); // NOSONAR S9382: at most twice: once, and again after a stale lock was removed
+      return { release: () => rm(file, { force: true }) };
+    } catch (e) {
+      if (e?.code !== 'EEXIST') throw e;
+    }
+    const held = await liveHolder(await holderOf(file), identityOf); // NOSONAR S9382: see above
+    if (held !== undefined) return { held };
+    await rm(file, { force: true }); // NOSONAR S9382: the stale lock of a run that was killed
+  }
+  return { held: 'could not take the fetch lock (another run keeps taking it); run this again' };
+}
+
+const IN_PLACE = new Set(['fetched', 'skipped']);
+
+/** Fetches `names` one after the other under the lock; returns the results. */
+async function fetchAll({ names, all, platformDir, platform, root, options }, deps) {
+  const results = [];
+  for (const name of names) {
+    const ctx = { name, tool: all[name], platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python };
+    const done = await fetchOne(ctx); // NOSONAR S9382: one tool after the other, so the output and the disk use stay readable
+    results.push(done);
+    deps.log(`${done.status.padEnd(12)} ${done.name}: ${done.message}`);
+  }
+  return results;
 }
 
 /**
- * The command. `options`: `{ root, platform, arch, only, from, dryRun, python }`. `deps`: `manifest`, `download`, `run(file, args, { timeout })`
- * (spawnSync's result shape), `now()` (ms), `sleep(ms)`, `env`, `log(line)` (the lines of the result, stdout), `progress(line)` (stderr),
- * and the test seams `request`, `timers`, `hooks`, `findPython`. Resolves with `{ exitCode, results }`.
+ * The command. `options`: `{ root, platform, arch, only, skip, from, dryRun, python }`. `deps`: `manifest`, `download`, `run(file, args, { timeout })`
+ * (spawnSync's result shape: the system Python), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
+ * tree), `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,
+ * `env`, `log(line)` (the lines of the result, stdout), `progress(line)` (stderr), and the test seams `request`, `timers`, `hooks`, `findPython`.
+ * Resolves with `{ exitCode, results }`.
  */
 export async function fetchTools(options, deps) {
   const { root, platform, arch } = options;
@@ -507,26 +661,40 @@ export async function fetchTools(options, deps) {
   if (end !== undefined) return end;
   const platformDir = vendorToolsDir(root, key);
   if (options.dryRun === true) return dryRun({ names, all, platformDir, platform, root, key }, deps);
-  await mkdir(platformDir, { recursive: true });
-  for (const line of await cleanLeftovers(platformDir, deps.now)) deps.progress(line);
-  const results = [];
-  for (const name of names) {
-    const ctx = { name, tool: all[name], platformDir, platform, root, deps, manifest: deps.manifest, from: options.from, python: options.python };
-    const done = await fetchOne(ctx); // NOSONAR S9382: one tool after the other, so the output and the disk use stay readable
-    results.push(done);
-    deps.log(`${done.status.padEnd(12)} ${done.name}: ${done.message}`);
+  if (deps.env?.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
+    deps.log('tools:fetch: NODE_TLS_REJECT_UNAUTHORIZED=0 turns certificate checking off for everything this command downloads; unset it and run again. Nothing was fetched.');
+    return { exitCode: 2, results: [] };
   }
-  const ok = results.every((r) => IN_PLACE.has(r.status));
-  deps.log(`tools:fetch ${ok ? 'done' : 'INCOMPLETE'}: ${summaryOf(results)}. Tools folder: ${platformDir}`);
-  return { exitCode: ok ? 0 : 1, results };
+  await mkdir(platformDir, { recursive: true });
+  const lock = await acquireLock(platformDir, deps);
+  if (lock.held !== undefined) {
+    deps.log(`tools:fetch: ${lock.held}`);
+    return { exitCode: 1, results: [] };
+  }
+  try {
+    for (const line of await cleanLeftovers(platformDir, deps.now)) deps.progress(line);
+    const results = await fetchAll({ names, all, platformDir, platform, root, options }, deps);
+    const ok = results.every((r) => IN_PLACE.has(r.status));
+    deps.log(`tools:fetch ${ok ? 'done' : 'INCOMPLETE'}: ${summaryOf(results)}. Tools folder: ${platformDir}`);
+    return { exitCode: ok ? 0 : 1, results };
+  } finally {
+    await lock.release();
+  }
 }
 
 // ── the command line ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--only=<tool>[,<tool>...]] [--from=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
+const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--only=<tool>[,<tool>...]] [--skip=<tool>[,<tool>...]] [--from=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
+
+/** A comma list as names, or undefined when it holds none (`--only=` and `--only=,` name nothing, which is an error and not "everything"). */
+const namesOf = (value) => {
+  const names = value.split(',').map((s) => s.trim()).filter(Boolean);
+  return names.length === 0 ? undefined : names;
+};
 
 const VALUED = {
-  '--only': (value) => ({ only: value.split(',').map((s) => s.trim()).filter(Boolean) }),
+  '--only': (value) => (namesOf(value) === undefined ? undefined : { only: namesOf(value) }),
+  '--skip': (value) => (namesOf(value) === undefined ? undefined : { skip: namesOf(value) }),
   '--from': (value) => ({ from: path.resolve(value) }),
   '--python': (value) => ({ python: path.resolve(value) }),
   '--for': (value) => (/^[a-z0-9]+-[a-z0-9]+$/.test(value) ? { for: value } : undefined),
@@ -554,6 +722,24 @@ const isFolder = (p) => existsSync(p) && statSync(p).isDirectory();
 /** The platform and architecture the run is for: this machine's, or (`--for`, a dry run only) the one named. */
 const targetOf = (options) => (options.for === undefined ? [process.platform, process.arch] : options.for.split('-'));
 
+/** What identifies a process, for the lock: its creation time on Windows (where an ended pid is handed on), the bare pid elsewhere. */
+async function processIdentity(pid) {
+  const found = await createdAt([pid]);
+  return found.has(pid) ? String(found.get(pid)) : undefined;
+}
+
+/**
+ * The real way to run Windows' installer: the system directory comes from the process loader (no environment variable is trusted for it), and the
+ * timeout ends the tree of the process that was started by `taskkill /PID <pid> /T /F` with that same directory.
+ */
+function installerDeps() {
+  return {
+    systemDirectory,
+    runInstaller: (file, args, { timeout }) =>
+      runInstaller(file, args, { timeoutMs: timeout, endTree: (pid) => endTree(pid, { platform: 'win32', env: { SystemRoot: path.win32.dirname(systemDirectory() ?? '') } }) }),
+  };
+}
+
 /** The real wiring; `argv` without the node and script names. Resolves with the exit code. */
 export async function main(argv, io = {}) {
   const log = io.log ?? ((line) => console.log(line));
@@ -572,6 +758,8 @@ export async function main(argv, io = {}) {
     manifest: loadManifest(),
     download: downloadFile,
     run: (file, args, { timeout }) => spawnSync(file, args, { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: process.env }),
+    ...installerDeps(),
+    identityOf: processIdentity,
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
     env: process.env,

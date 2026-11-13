@@ -6,20 +6,32 @@ import { loopbackRequest } from './test-loopback.mjs';
 import { downloadFile } from './tools-download.mjs';
 import { fetchTools } from './tools-fetch.mjs';
 
+import { fakeMsiexec, fakePython } from './test-fake-tools.mjs';
+
 const input = JSON.parse(process.env.AIM_TEST_FETCH ?? '{}');
+const killAt = input.killAt;
+const end = (stage) => {
+  if (stage === killAt) process.exit(137);
+};
 await fetchTools(
   { root: input.root, platform: input.platform, arch: input.arch, only: input.only },
   {
     manifest: input.manifest,
     download: downloadFile,
     request: loopbackRequest,
-    run: () => ({ status: 1 }),
+    run: (file, args) => fakePython({ hook: end }, file, args, input.platform),
+    runInstaller: (file, args) => {
+      end('installer-started');
+      return Promise.resolve(fakeMsiexec('ok', args, '.exe'));
+    },
+    systemDirectory: () => String.raw`C:\Windows\System32`,
+    identityOf: (pid) => Promise.resolve(pid === process.pid ? 'child' : undefined),
     now: () => Date.now(),
     sleep: () => Promise.resolve(),
-    env: process.env,
+    env: { PATH: input.pyDir ?? '' },
     log: () => undefined,
     progress: () => undefined,
-    hooks: { beforeRename: () => process.exit(137) },
+    hooks: { stage: (name, stage) => end(stage) },
   },
 );
 process.exit(0); // not reached when the hook fires

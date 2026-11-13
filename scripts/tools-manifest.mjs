@@ -113,6 +113,13 @@ function downloadProblems(label, tool, hosts) {
   return problems;
 }
 
+/** `alsoChecks`: programs the command verifies after an unpack although the gate has no probe for them (nona, which hugin_executor starts). */
+function alsoChecksProblems(label, tool) {
+  if (!Array.isArray(tool.alsoChecks) || !tool.alsoChecks.every((p) => PROGRAM.test(p))) return [`${label}.alsoChecks is a list of program names`];
+  const repeated = tool.alsoChecks.filter((p) => (tool.provides ?? []).includes(p));
+  return repeated.length === 0 ? [] : [`${label}.alsoChecks repeats ${repeated.join(', ')} from provides`];
+}
+
 /** The fields every tool has: what it is, who builds it, where its source is, when and from where the values were read. */
 function descriptionProblems(label, tool) {
   const problems = [];
@@ -125,6 +132,7 @@ function descriptionProblems(label, tool) {
   if (typeof tool.builtBy?.name !== 'string' || typeof tool.builtBy.thirdParty !== 'boolean') problems.push(`${label}.builtBy needs a name and thirdParty (true or false)`);
   else problems.push(...urlProblems(`${label}.builtBy.url`, tool.builtBy.url));
   if (!DATE.test(tool.readOn ?? '')) problems.push(`${label}.readOn is a date (YYYY-MM-DD)`);
+  if (tool.alsoChecks !== undefined) problems.push(...alsoChecksProblems(label, tool));
   return problems;
 }
 

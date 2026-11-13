@@ -156,6 +156,31 @@ describe('the tools manifest', () => {
     });
   });
 
+  it('pins the size of the Hugin MSI (50,442,240 bytes, the Content-Length of the mirrors read on 2026-11-13) and checks nona too, which hugin_executor starts', () => {
+    const hugin = toolsOf(manifest, 'win32-x64').hugin;
+    assert.equal(hugin.size, 50_442_240);
+    assert.ok(hugin.maxBytes >= hugin.size);
+    assert.deepEqual(hugin.alsoChecks, ['nona']);
+    assert.ok(!hugin.provides.includes('nona'), 'a program that is checked but not provided has no probe, no group and no row');
+  });
+
+  it('refuses an alsoChecks that is not a list of program names, or repeats a provided one', () => {
+    const bad = (value) => {
+      const x = win();
+      toolsOf(x, 'win32-x64').hugin.alsoChecks = value;
+      return manifestProblems(x).join('\n');
+    };
+    assert.match(bad('nona'), /alsoChecks/);
+    assert.match(bad(['../nona']), /alsoChecks/);
+    assert.match(bad(['enfuse']), /alsoChecks.*enfuse/);
+  });
+
+  it('says nothing in its notes that an installer registers nothing: what Windows Installer writes outside the folder is not known', () => {
+    const text = readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8');
+    assert.doesNotMatch(text, /registers nothing|no registration|registers? no/i);
+    assert.match(toolsOf(manifest, 'win32-x64').hugin.builtByNote, /steps of its own with the user's rights/);
+  });
+
   it('safeRelative: forward-slash relative paths only', () => {
     for (const ok of ['a', 'bin/ffmpeg.exe', 'a/b/c.dll']) assert.equal(safeRelative(ok), true, ok);
     for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b', 'nul', 'NUL.dll', 'bin/COM1', 'a/lpt9.txt', 'aux', 'Con.exe', 'prn']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));

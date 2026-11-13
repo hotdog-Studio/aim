@@ -24,8 +24,8 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
 export const IDLE_MS = 30_000;
 export const TOTAL_MS = 15 * 60_000;
-// A generic client string: it names neither this project nor its owner.
-const HEADERS = { 'user-agent': 'Mozilla/5.0 (compatible; Node.js)', accept: '*/*' };
+// A generic client string: it names neither this project nor its owner. (Not a browser-like one: SourceForge answers those with an HTML page, not the redirect; measured by HEAD requests on 2026-11-13.)
+const HEADERS = { 'user-agent': 'Node.js', accept: '*/*' };
 
 /** An error that is already the message to show (not to be wrapped again). */
 const refused = (message) => Object.assign(new Error(message), { refused: true });

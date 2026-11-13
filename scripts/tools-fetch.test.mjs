@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -19,7 +19,8 @@ import { promisify } from 'node:util';
 import { loopbackRequest, startLoopback } from './test-loopback.mjs';
 import { makeZip } from './test-zip.mjs';
 import { downloadFile } from './tools-download.mjs';
-import { BUILDING_SENTINEL, cleanLeftovers, fetchTools, findPython, main, parseArgs, STALE_MS, TEMP_SENTINEL } from './tools-fetch.mjs';
+import { buildingMarker, cleanLeftovers, fetchTools, findPython, main, measureTree, parseArgs, renameInto, STALE_MS, TEMP_SENTINEL } from './tools-fetch.mjs';
+import { fakeMsiexec, fakePython } from './test-fake-tools.mjs';
 import { MARKER, readFetchState, STATE_FILE, vendorToolsDir } from './tools-manifest.mjs';
 
 const HERE = import.meta.dirname;
@@ -84,7 +85,7 @@ function manifestFor({ key = 'win32-x64', exe = '.exe', alpha = ALPHA, beta = BE
         tools: {
           alpha: zip('alpha', alpha, [{ from: `alpha-1.0/alpha${exe}`, to: `alpha${exe}` }]),
           beta: zip('beta', beta, [{ find: `beta${exe}`, to: `bin/beta${exe}`, beside: true }]),
-          gamma: common(['gamma'], { kind: 'msi-admin', url: server.url('/gamma.msi'), file: 'gamma-1.0.msi', sha256: sha(msi), size: null, maxBytes: 1_000_000, root: { containing: 'bin/gamma' + exe }, limits: LIMITS }),
+          gamma: common(['gamma'], { kind: 'msi-admin', url: server.url('/gamma.msi'), file: 'gamma-1.0.msi', sha256: sha(msi), size: null, maxBytes: 1_000_000, root: { containing: 'bin/gamma' + exe }, alsoChecks: ['nona'], limits: LIMITS }),
           delta: common(['delta', 'delta-debug'], { kind: 'pip-venv', requirements: 'scripts/delta-requirements.txt', pythonMinimum: '3.11', ships: false }),
         },
       },
@@ -99,52 +100,22 @@ function serveGood(manifest = manifestFor()) {
   return manifest;
 }
 
-const MSI_STATUSES = { admin: 1925, policy: 1625, other: 1603, empty: 0 };
-
-/** The fake msiexec: writes `PFiles/Gamma/bin/gamma(.exe)` into TARGETDIR, or fails as `scenario` says. */
-function fakeMsiexec(scenario, args, exe) {
-  const target = args.find((a) => a.startsWith('TARGETDIR=')).slice('TARGETDIR='.length);
-  writeFileSync(args[args.indexOf('/L*V') + 1], 'msi log\n');
-  if (scenario === 'timeout') return { error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null };
-  if (scenario === 'cannot-start') return { error: Object.assign(new Error('spawn UNKNOWN'), { code: 'UNKNOWN' }), status: null };
-  if (scenario in MSI_STATUSES) return { status: MSI_STATUSES[scenario] };
-  mkdirSync(path.join(target, 'PFiles', 'Gamma', 'bin'), { recursive: true });
-  mkdirSync(path.join(target, 'PFiles', 'Gamma', 'share'), { recursive: true });
-  writeFileSync(path.join(target, 'PFiles', 'Gamma', 'bin', `gamma${exe}`), 'GAMMA');
-  writeFileSync(path.join(target, 'PFiles', 'Gamma', 'share', 'data.txt'), 'data');
-  writeFileSync(path.join(target, 'gamma-1.0.msi'), 'a copy of the installer, as an administrative image keeps');
-  return { status: scenario === 'reboot' ? 3010 : 0 };
-}
-
-/** The fake Python: the version check, `-m venv` (makes the environment's python) and `-m pip install` (makes the launchers). */
-function fakePython({ pip, python }, file, args, platform) {
-  const exe = platform === 'win32' ? '.exe' : '';
-  if (args.includes('-c')) return { status: python === 'old' ? 1 : 0 };
-  if (args.includes('venv')) {
-    const scripts = path.join(args.at(-1), platform === 'win32' ? 'Scripts' : 'bin');
-    mkdirSync(scripts, { recursive: true });
-    writeFileSync(path.join(scripts, `python${exe}`), 'python');
-    return { status: 0 };
-  }
-  if (!args.includes('pip')) return { status: 1 };
-  if (pip === 'fails') return { status: 1, stderr: 'line one\nERROR: hash mismatch\nTHESE PACKAGES DO NOT MATCH THE HASHES' };
-  writeFileSync(path.join(path.dirname(file), `delta${exe}`), 'launcher');
-  writeFileSync(path.join(path.dirname(file), `delta-debug${exe}`), 'launcher');
-  return { status: 0 };
-}
-
 /**
- * The fake of everything that starts a process: msiexec, the system Python (version check, `-m venv`, `-m pip install` that makes the
- * launchers). Records every call in `calls`.
+ * The fake of everything that starts a process: Windows' installer through `runInstaller` (async, as the real one), the system Python through
+ * `run` (version check, `-m venv --clear`, `-m pip install`). Records every call in `calls`.
  */
-function fakeRun({ platform = 'win32', msi = 'ok', pip = 'ok', python = 'ok' } = {}) {
+function fakeRun({ platform = 'win32', msi = 'ok', pip = 'ok', python = 'ok', hook } = {}) {
   const calls = [];
   const exe = platform === 'win32' ? '.exe' : '';
   const run = (file, args, options = {}) => {
     calls.push({ file, args, options });
-    return /msiexec\.exe$/i.test(file) ? fakeMsiexec(msi, args, exe) : fakePython({ pip, python }, file, args, platform);
+    return fakePython({ pip, python, hook }, file, args, platform);
   };
-  return { run, calls };
+  const runInstaller = async (file, args, options = {}) => {
+    calls.push({ file, args, options });
+    return fakeMsiexec(msi, args, exe);
+  };
+  return { run, runInstaller, calls };
 }
 
 /** A PATH holding a (stand-in) python in a folder of its own. */
@@ -155,6 +126,19 @@ function pythonOnPath(platform = 'win32') {
   return { PATH: dir, SystemRoot: String.raw`C:\Windows` };
 }
 
+/** What every run in these tests shares: the real downloader over the loopback seam, a clock, no waiting, the Windows directory and a process identity that knows only this process. */
+const harnessDeps = () => ({
+  download: downloadFile,
+  request: loopbackRequest,
+  now: () => clock,
+  sleep: () => Promise.resolve(),
+  systemDirectory: () => String.raw`C:\Windows\System32`,
+  identityOf: async (pid) => (pid === process.pid ? 'self' : undefined),
+});
+
+/** The result lines of a run (one per tool), without the summary and the notices. */
+const toolLines = (lines) => lines.filter((l) => /^(?:fetched|skipped|refused|failed|not-unpacked|not-fetched)\s/.test(l));
+
 /** Runs the command with the stand-in world; returns the exit code, the printed lines (stdout), the progress lines and what was run. */
 async function runFetch(manifest, options = {}, over = {}) {
   const platform = options.platform ?? 'win32';
@@ -163,9 +147,24 @@ async function runFetch(manifest, options = {}, over = {}) {
   const runner = over.runner ?? fakeRun({ platform });
   const { exitCode, results } = await fetchTools(
     { root, platform, arch: 'x64', ...options },
-    { manifest, download: downloadFile, request: loopbackRequest, run: runner.run, now: () => clock, sleep: () => Promise.resolve(), env: pythonOnPath(platform), log: (l) => lines.push(l), progress: (l) => progress.push(l), ...over.deps },
+    { ...harnessDeps(), manifest, run: runner.run, runInstaller: runner.runInstaller, env: pythonOnPath(platform), log: (l) => lines.push(l), progress: (l) => progress.push(l), ...over.deps },
   );
   return { exitCode, results, lines, progress, calls: runner.calls };
+}
+
+/** Runs the child that fetches `only` and ends ITSELF at the stage `killAt`; returns its exit code. */
+async function killedChild(manifest, killAt, only = ['alpha']) {
+  try {
+    // Asynchronous: this process serves the child's download, so its event loop must stay free.
+    await execFileAsync(process.execPath, [path.join(HERE, 'test-fetch-child.mjs')], {
+      env: { ...process.env, AIM_TEST_FETCH: JSON.stringify({ root, manifest, platform: 'win32', arch: 'x64', only, killAt, pyDir: pythonOnPath().PATH }) },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
+    return 0;
+  } catch (e) {
+    return e.code;
+  }
 }
 
 const platformDir = (key = 'win32-x64') => vendorToolsDir(root, key);
@@ -177,7 +176,8 @@ describe('a good fetch', () => {
     const { exitCode, lines, results, progress } = await runFetch(manifest);
     assert.equal(exitCode, 0, lines.join('\n'));
     assert.deepEqual(statuses(results), { alpha: 'fetched', beta: 'fetched', gamma: 'fetched', delta: 'fetched' });
-    assert.equal(lines.length, 5, lines.join('\n'));
+    assert.equal(toolLines(lines).length, 4, lines.join('\n'));
+    assert.equal(lines.at(-1).startsWith('tools:fetch done'), true);
     assert.match(lines.at(-1), /done: 4 fetched/);
     assert.ok(progress.some((l) => /downloading alpha-1\.0\.zip/.test(l)), 'progress goes to stderr, not into the result lines');
     const dir = platformDir();
@@ -238,7 +238,7 @@ describe('a good fetch', () => {
     const { exitCode, lines, results } = await runFetch(manifest, { platform: 'linux' }, { runner, deps: { findPython: () => '/opt/py/python3' } });
     assert.equal(exitCode, 1, 'gamma (an msi) cannot be unpacked off Windows: it is reported, the others are in place');
     assert.deepEqual(statuses(results), { alpha: 'fetched', beta: 'fetched', gamma: 'not-unpacked', delta: 'fetched' });
-    assert.match(lines.find((l) => l.includes('gamma')), /can only be unpacked on Windows/);
+    assert.match(toolLines(lines).find((l) => l.includes('gamma')), /can only be unpacked on Windows/);
     assert.ok(runner.calls.every((c) => !/msiexec/.test(c.file)), 'msiexec is never started off Windows');
     assert.ok(existsSync(path.join(platformDir('linux-x64'), 'alpha', 'alpha')), lines.join('\n'));
     assert.ok(existsSync(path.join(platformDir('linux-x64'), 'delta', 'bin', 'delta')));
@@ -355,26 +355,11 @@ describe('a hostile archive (its hash is right: the publisher, or someone in the
 });
 
 describe('a killed run, a second run, and a tool that is already there', () => {
-  /** Runs the child that fetches `alpha` and ends itself before the move into place; returns its exit code. */
-  async function killedChild(manifest) {
-    try {
-      // Asynchronous: this process serves the child's download, so its event loop must stay free.
-      await execFileAsync(process.execPath, [path.join(HERE, 'test-fetch-child.mjs')], {
-        env: { ...process.env, AIM_TEST_FETCH: JSON.stringify({ root, manifest, platform: 'win32', arch: 'x64', only: ['alpha'] }) },
-        encoding: 'utf8',
-        timeout: 60_000,
-      });
-      return 0;
-    } catch (e) {
-      return e.code;
-    }
-  }
-
   it('a killed run leaves a temporary folder that the lookup does not see and no tool; the next run completes, and the leftover goes when it is an hour old', async () => {
     const manifest = serveGood();
-    assert.equal(await killedChild(manifest), 137, 'the child ended itself before the rename');
+    assert.equal(await killedChild(manifest, 'beforeRename'), 137, 'the child ended itself before the rename');
     const dir = platformDir();
-    const left = readdirSync(dir);
+    const left = readdirSync(dir).filter((n) => n.startsWith('.tmp-'));
     assert.equal(left.length, 1, left.join(', '));
     assert.match(left[0], /^\.tmp-alpha-[0-9a-f]{8}$/);
     assert.ok(existsSync(path.join(dir, left[0], TEMP_SENTINEL)));
@@ -396,6 +381,11 @@ describe('a killed run, a second run, and a tool that is already there', () => {
 
   it('cleanLeftovers removes only a real folder with the sentinel and the age; a folder without it, a file and a link are left', async () => {
     const dir = platformDir();
+    mkdirSync(path.join(root, 'elsewhere'), { recursive: true });
+    writeFileSync(path.join(root, 'elsewhere', TEMP_SENTINEL), 's');
+    writeFileSync(path.join(root, 'elsewhere', 'precious.txt'), 'mine');
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(path.join(root, 'elsewhere'), path.join(dir, '.tmp-link-dddd0004'), 'junction'); // a real link entry, whose target carries the sentinel
     mkdirSync(path.join(dir, '.tmp-ours-aaaa0001'), { recursive: true });
     writeFileSync(path.join(dir, '.tmp-ours-aaaa0001', TEMP_SENTINEL), 's');
     mkdirSync(path.join(dir, '.tmp-notours-bbbb0002'), { recursive: true });
@@ -408,6 +398,8 @@ describe('a killed run, a second run, and a tool that is already there', () => {
     assert.deepEqual(removed, ['.tmp-ours-aaaa0001']);
     assert.equal(lines.length, 1);
     assert.ok(existsSync(path.join(dir, '.tmp-notours-bbbb0002', 'precious.txt')));
+    assert.ok(existsSync(path.join(root, 'elsewhere', 'precious.txt')), 'what a link points to is never removed');
+    assert.ok(existsSync(path.join(dir, '.tmp-link-dddd0004')), 'the link itself is left');
   });
 
   it('a second run skips every tool without a request and leaves the files and markers as they were', async () => {
@@ -467,6 +459,7 @@ describe('--from, --only and --dry-run', () => {
     assert.match(lines.find((l) => l.includes('beta')), /SHA-256 mismatch.*left where it is/s);
     assert.equal(existsSync(path.join(from, 'beta-1.0.zip')), true, 'a file given with --from is never deleted');
     assert.equal(existsSync(path.join(from, 'alpha-1.0.zip')), true);
+    assert.deepEqual(readFileSync(path.join(from, 'alpha-1.0.zip')), ALPHA, 'the user\u2019s bytes are as they were');
     assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'alpha.exe'), 'utf8'), 'ALPHA-EXE');
   });
 
@@ -505,6 +498,8 @@ describe('--from, --only and --dry-run', () => {
     assert.match(text, new RegExp(`alpha 1\\.0: ${server.url('/alpha.zip').replaceAll('.', '\\.')} \\(${(ALPHA.length / 1e6).toFixed(1)} MB, unzip.*already in place: would skip`));
     assert.match(text, /beta 1\.0: .*to fetch/);
     assert.match(text, /gamma 1\.0: .*up to 1\.0 MB, msiexec \/a/);
+    assert.doesNotMatch(text, /registers? nothing|no registration/i, 'what an installer writes is not known, and the plan does not say it is nothing');
+    assert.match(text, /its own steps with your rights/);
     assert.match(text, /delta 1\.0: pip \(PyPI/);
     assert.match(text, /total download: up to/);
   });
@@ -526,7 +521,8 @@ describe("Hugin's installer not unpacking is a supported state: the others are f
     ['admin', /code 1925 \(it needs administrator rights\)/],
     ['policy', /code 1625 \(a policy of this machine forbids it\)/],
     ['other', /code 1603/],
-    ['timeout', /did not finish within 10 minutes and was ended/],
+    ['timeout', /did not finish within 10 minutes: the installer process the command started and its children were ended.*Windows Installer service.*not touched.*unpack folder was removed/s],
+    ['no-nona', /lacks nona/],
     ['cannot-start', /could not be started/],
     ['empty', /no folder holds bin\/gamma\.exe; the installer holds: /],
   ];
@@ -536,7 +532,7 @@ describe("Hugin's installer not unpacking is a supported state: the others are f
       const { exitCode, results, lines } = await runFetch(manifest, {}, { runner: fakeRun({ msi: scenario }) });
       assert.equal(exitCode, 1);
       assert.deepEqual(statuses(results), { alpha: 'fetched', beta: 'fetched', gamma: 'not-unpacked', delta: 'fetched' });
-      const line = lines.find((l) => l.includes('gamma'));
+      const line = toolLines(lines).find((l) => l.includes('gamma'));
       assert.match(line, pattern);
       assert.match(line, /Not available on Windows/);
       assert.equal(existsSync(path.join(platformDir(), 'gamma')), false);
@@ -552,7 +548,7 @@ describe("Hugin's installer not unpacking is a supported state: the others are f
     const { lines } = await runFetch(serveGood(), { only: ['gamma'] }, { runner: fakeRun({ msi: 'admin' }) });
     const kept = path.join(platformDir(), 'gamma-msi.log');
     assert.equal(readFileSync(kept, 'utf8'), 'msi log\n');
-    assert.ok(lines[0].includes(kept));
+    assert.ok(toolLines(lines)[0].includes(kept));
   });
 
   it('treats a reboot-required exit code (3010) as success, and an MSI whose program is missing as not unpacked', async () => {
@@ -563,7 +559,7 @@ describe("Hugin's installer not unpacking is a supported state: the others are f
     rmSync(platformDir(), { recursive: true });
     const lacking = await runFetch(manifest, { only: ['gamma'] });
     assert.equal(statuses(lacking.results).gamma, 'not-unpacked');
-    assert.match(lacking.lines[0], /lacks gamma-two/);
+    assert.match(toolLines(lacking.lines)[0], /lacks gamma-two/);
   });
 
   it('does not run msiexec at all when the checkout path has a space (its property syntax cannot take one), and says so', async () => {
@@ -573,7 +569,7 @@ describe("Hugin's installer not unpacking is a supported state: the others are f
     const manifest = serveGood();
     const { results, lines } = await fetchTools(
       { root: spaced, platform: 'win32', arch: 'x64', only: ['gamma'] },
-      { manifest, download: downloadFile, request: loopbackRequest, run: runner.run, now: () => clock, sleep: () => Promise.resolve(), env: {}, log: () => undefined, progress: () => undefined },
+      { ...harnessDeps(), manifest, run: runner.run, runInstaller: runner.runInstaller, env: {}, log: () => undefined, progress: () => undefined },
     ).then((r) => ({ results: r.results, lines: r.results.map((x) => x.message) }));
     assert.equal(results[0].status, 'not-unpacked');
     assert.match(lines[0], /holds a space/);
@@ -622,17 +618,31 @@ describe('ascmhl in a private Python environment', () => {
     assert.equal(runner.calls[0].file, python);
   });
 
-  it('a pip failure says its last lines, leaves no launchers, and the half-built environment is removed on the next run (it carries our sentinel)', async () => {
+  it('a pip failure says its last lines, leaves no launchers, and the half-built environment is removed on the next run (the marker lives BESIDE it: venv --clear empties the folder)', async () => {
     const manifest = serveGood();
     const failed = await runFetch(manifest, { only: ['delta'] }, { runner: fakeRun({ pip: 'fails' }) });
     assert.equal(statuses(failed.results).delta, 'failed');
     assert.match(failed.lines[0], /installing the hashed requirements.*failed \(exit 1\).*hash mismatch.*DO NOT MATCH/s);
     const env = path.join(platformDir(), 'delta-env');
-    assert.ok(existsSync(path.join(env, BUILDING_SENTINEL)));
+    assert.ok(existsSync(env), 'the environment the failed run made is there');
+    assert.ok(existsSync(buildingMarker(env)), 'and the marker that says it is ours is beside it, not inside what venv --clear empties');
     assert.equal(existsSync(path.join(platformDir(), 'delta')), false, 'no launchers are visible to the tool lookup');
     const again = await runFetch(manifest, { only: ['delta'] });
-    assert.equal(again.exitCode, 0);
-    assert.equal(existsSync(path.join(env, BUILDING_SENTINEL)), false, 'a finished environment carries no building sentinel');
+    assert.equal(again.exitCode, 0, again.lines.join('\n'));
+    assert.equal(existsSync(buildingMarker(env)), false, 'a finished environment leaves no building marker');
+  });
+
+  it('recovers from a run killed right after the environment was made, and from one killed after pip (the marker survives, the next run starts clean)', async () => {
+    for (const killAt of ['venv-made', 'pip-done']) {
+      const manifest = serveGood();
+      assert.equal(await killedChild(manifest, killAt, ['delta']), 137, killAt);
+      const dir = platformDir();
+      assert.equal(existsSync(path.join(dir, 'delta')), false, `${killAt}: no tool is visible`);
+      assert.ok(existsSync(buildingMarker(path.join(dir, 'delta-env'))), killAt);
+      const next = await runFetch(manifest, { only: ['delta'] });
+      assert.equal(next.exitCode, 0, `${killAt}: ${next.lines.join('\n')}`);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('an environment folder that is not ours is refused and left alone', async () => {
@@ -643,6 +653,13 @@ describe('ascmhl in a private Python environment', () => {
     assert.equal(statuses(results).delta, 'refused');
     assert.match(lines[0], /not an environment this command was building/);
     assert.equal(readFileSync(path.join(env, 'mine.txt'), 'utf8'), 'mine');
+  });
+
+  it('runs pip with no cache, no user configuration, no version check, no prompt, and the hashes unconditional (nothing of its own outside vendor)', async () => {
+    const runner = fakeRun();
+    await runFetch(serveGood(), { only: ['delta'] }, { runner });
+    const pip = runner.calls.find((c) => c.args.includes('pip'));
+    for (const flag of ['--no-cache-dir', '--isolated', '--disable-pip-version-check', '--no-input', '--require-hashes', '--only-binary=:all:']) assert.ok(pip.args.includes(flag), flag);
   });
 
   it('is skipped when in place, and refused when the requirements changed since', async () => {
@@ -690,7 +707,7 @@ describe('what the command never does (a scan of its sources, and the process li
   });
 
   it('never turns TLS checking off and keeps the process list of its own run free of anything it fetched', () => {
-    for (const [file, text] of sources) assert.doesNotMatch(code(text), /rejectUnauthorized|NODE_TLS_REJECT_UNAUTHORIZED/, file);
+    for (const [file, text] of sources) assert.doesNotMatch(code(text), /rejectUnauthorized:\s*false|env\.NODE_TLS_REJECT_UNAUTHORIZED\s*=[^=]|\['NODE_TLS_REJECT_UNAUTHORIZED'\]\s*=[^=]/, file);
   });
 });
 
@@ -718,5 +735,239 @@ describe('the command line', () => {
   it('main refuses a --from that is not a folder and an unknown option with exit 2', async () => {
     assert.equal(await main([`--from=${path.join(root, 'nope')}`], { log: () => undefined }), 2);
     assert.equal(await main(['--wat'], { log: () => undefined }), 2);
+  });
+});
+
+describe('the order, --skip, and what the command says before it starts the installer (W3-fetch fix round 1)', () => {
+  it('fetches the zip tools first, then ascmhl, then Hugin LAST, whatever order the manifest lists them in', async () => {
+    const { results } = await runFetch(serveGood());
+    assert.deepEqual(results.map((r) => r.name), ['alpha', 'beta', 'delta', 'gamma']);
+  });
+
+  it('--skip leaves a tool out (no download, no notice, no installer), beside --only; unknown or empty names and an empty selection are a usage error (exit 2)', async () => {
+    const manifest = serveGood();
+    const runner = fakeRun();
+    const done = await runFetch(manifest, { skip: ['gamma'] }, { runner });
+    assert.deepEqual(done.results.map((r) => r.name), ['alpha', 'beta', 'delta']);
+    assert.ok(!server.requests.includes('/gamma.msi'));
+    assert.ok(runner.calls.every((c) => !/msiexec/i.test(c.file)));
+    assert.ok(!done.lines.some((l) => /About to run/.test(l)));
+    for (const [options, pattern] of [
+      [{ skip: ['nope'] }, /--skip names nope/],
+      [{ only: ['constructor'] }, /--only names constructor/],
+      [{ only: ['__proto__'] }, /--only names __proto__/],
+      [{ only: ['toString', 'alpha'] }, /--only names toString/],
+      [{ only: ['gamma'], skip: ['gamma'] }, /nothing is left to fetch/],
+    ]) {
+      const bad = await runFetch(manifest, options);
+      assert.equal(bad.exitCode, 2, JSON.stringify(options));
+      assert.match(bad.lines[0], pattern);
+    }
+    assert.ok(parseArgs(['--only=,']).error !== undefined && parseArgs(['--only=']).error !== undefined && parseArgs(['--skip=,']).error !== undefined);
+    assert.deepEqual(parseArgs(['--skip=hugin,ascmhl']).options.skip, ['hugin', 'ascmhl']);
+  });
+
+  it('says, in plain words and BEFORE it starts msiexec, what is about to run, that the hash matched, that an installer runs steps of its own with the user\u2019s rights, and how to skip it', async () => {
+    const seen = [];
+    let beforeCall;
+    const runInstaller = async (file, args) => {
+      beforeCall = [...seen];
+      return fakeMsiexec('ok', args, '.exe');
+    };
+    await runFetch(serveGood(), { only: ['gamma'] }, { deps: { log: (l) => seen.push(l), runInstaller } });
+    const notice = beforeCall.join('\n');
+    assert.match(notice, /About to unpack gamma 1\.0/);
+    assert.match(notice, /Windows' own installer \(C:\\Windows\\System32\\msiexec\.exe\)/);
+    assert.match(notice, /gamma-1\.0\.msi \(built by the project; its SHA-256 matched the manifest\)/);
+    assert.match(notice, /copy-the-files mode \(\/a\)/);
+    assert.match(notice, /a folder inside this checkout/);
+    assert.match(notice, /steps of its own with your rights/);
+    assert.match(notice, /same trust as installing gamma yourself/);
+    assert.match(notice, /--skip=gamma/);
+    assert.doesNotMatch(notice, /registers? nothing|no registration/i);
+  });
+
+  it('does not start the installer when the Windows directory cannot be established without trusting the environment, and says so', async () => {
+    const runner = fakeRun();
+    const { results } = await runFetch(serveGood(), { only: ['gamma'] }, { runner, deps: { systemDirectory: () => undefined } });
+    assert.equal(results[0].status, 'not-unpacked');
+    assert.match(results[0].message, /could not establish the Windows directory/);
+    assert.equal(runner.calls.length, 0);
+  });
+
+  it('hands msiexec a copy of the verified bytes that it re-hashes right before it starts it: a copy swapped in between is refused, and nothing runs', async () => {
+    const runner = fakeRun();
+    const hooks = {
+      stage: (name, stage, info) => {
+        if (stage === 'installer-copied') writeFileSync(info.file, 'SOMETHING ELSE');
+      },
+    };
+    const { results } = await runFetch(serveGood(), { only: ['gamma'] }, { runner, deps: { hooks } });
+    assert.equal(results[0].status, 'failed');
+    assert.match(results[0].message, /changed after it was verified/);
+    assert.equal(runner.calls.length, 0, 'msiexec was not started on a file that is no longer the verified one');
+  });
+});
+
+describe('the unpacked bytes are the verified bytes, however the file changes meanwhile (W3-fetch fix round 1)', () => {
+  const EVIL = makeZip([{ name: 'alpha-1.0/alpha.exe', data: 'EVIL-EXE' }]);
+
+  it('a downloaded zip swapped for another after it was verified: the verified bytes are unpacked', async () => {
+    const hooks = { stage: (name, stage, info) => stage === 'verified' && writeFileSync(info.file, EVIL) };
+    const { results } = await runFetch(serveGood(), { only: ['alpha'] }, { deps: { hooks } });
+    assert.equal(results[0].status, 'fetched');
+    assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'alpha.exe'), 'utf8'), 'ALPHA-EXE');
+  });
+
+  it('a --from zip swapped after it was verified: the verified bytes are unpacked, and the user\u2019s file is neither changed nor deleted by the command', async () => {
+    const from = path.join(root, 'downloads');
+    mkdirSync(from);
+    writeFileSync(path.join(from, 'alpha-1.0.zip'), ALPHA);
+    const hooks = { stage: (name, stage, info) => stage === 'verified' && writeFileSync(info.file, EVIL) };
+    const { results } = await runFetch(serveGood(), { only: ['alpha'], from }, { deps: { hooks } });
+    assert.equal(results[0].status, 'fetched');
+    assert.equal(readFileSync(path.join(platformDir(), 'alpha', 'alpha.exe'), 'utf8'), 'ALPHA-EXE');
+    assert.deepEqual(readFileSync(path.join(from, 'alpha-1.0.zip')), EVIL, 'what the swapper wrote is still there: the command touched nothing of the user\u2019s');
+  });
+
+  it('a --from MSI in a folder with a space is copied into the command\u2019s own temp folder, so the space is no problem (and the message is not "move the checkout")', async () => {
+    const from = path.join(root, 'my downloads');
+    mkdirSync(from);
+    writeFileSync(path.join(from, 'gamma-1.0.msi'), GAMMA_MSI);
+    const { results } = await runFetch(serveGood(), { only: ['gamma'], from });
+    assert.equal(results[0].status, 'fetched', results[0].message);
+  });
+});
+
+describe('a kill at every stage leaves nothing the lookup finds, and the next run completes (W3-fetch fix round 1)', () => {
+  for (const killAt of ['downloaded', 'verified', 'unpacked', 'beforeRename']) {
+    it(`killed at "${killAt}": a temporary folder and a stale lock are left, no tool is visible; the next run takes the lock over and fetches it whole`, async () => {
+      const manifest = serveGood();
+      assert.equal(await killedChild(manifest, killAt), 137, killAt);
+      const dir = platformDir();
+      assert.deepEqual(readdirSync(dir).filter((n) => n.startsWith('.tmp-')).length, 1, readdirSync(dir).join(', '));
+      assert.ok(existsSync(path.join(dir, '.fetch.lock')), 'the killed run left its lock');
+      const { createToolResolver } = await import(pathToFileURL(path.join(HERE, '..', 'apps', 'worker', 'src', 'tools.ts')).href);
+      const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => dir, now: () => 0 });
+      assert.equal(await resolver.resolve('alpha'), undefined, killAt);
+      const next = await runFetch(manifest, { only: ['alpha'] });
+      assert.equal(next.exitCode, 0, next.lines.join('\n'));
+      assert.equal(existsSync(path.join(dir, '.fetch.lock')), false, 'the finished run released the lock');
+    });
+  }
+
+  it('killed during the installer (msiexec started, the run ended): nothing is found, the next run starts clean', async () => {
+    const manifest = serveGood();
+    assert.equal(await killedChild(manifest, 'installer-started', ['gamma']), 137);
+    const dir = platformDir();
+    assert.equal(existsSync(path.join(dir, 'gamma')), false);
+    const next = await runFetch(manifest, { only: ['gamma'] });
+    assert.equal(next.exitCode, 0, next.lines.join('\n'));
+  });
+});
+
+describe('two runs at once (W3-fetch fix round 1)', () => {
+  it('the second run stops with a message while the first holds the lock; the first finishes unharmed and releases it', async () => {
+    const manifest = serveGood();
+    let release;
+    const gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    let entered;
+    const inside = new Promise((resolve) => {
+      entered = resolve;
+    });
+    const hooks = {
+      stage: async (name, stage) => {
+        if (stage === 'verified') {
+          entered();
+          await gate;
+        }
+      },
+    };
+    const first = runFetch(manifest, { only: ['alpha'] }, { deps: { hooks } });
+    await inside;
+    const second = await runFetch(manifest, { only: ['beta'] });
+    assert.equal(second.exitCode, 1);
+    assert.match(second.lines.join('\n'), /another tools:fetch run \(process \d+\) is fetching since .*; run this again when it has finished/);
+    assert.deepEqual(second.results, []);
+    assert.equal(server.requests.includes('/beta.zip'), false, 'the second run fetched nothing');
+    release();
+    const done = await first;
+    assert.equal(done.exitCode, 0, done.lines.join('\n'));
+    assert.equal(existsSync(path.join(platformDir(), '.fetch.lock')), false);
+  });
+
+  it('a lock whose process is gone, or whose pid now belongs to another process (the identity differs), is stale and is taken over', async () => {
+    const dir = platformDir();
+    mkdirSync(dir, { recursive: true });
+    for (const holder of [{ pid: 999_999, started: 'x' }, { pid: process.pid, started: 'an earlier process that had this pid' }]) {
+      writeFileSync(path.join(dir, '.fetch.lock'), JSON.stringify(holder));
+      const done = await runFetch(serveGood(), { only: ['alpha'] });
+      assert.equal(done.exitCode, 0, done.lines.join('\n'));
+      rmSync(path.join(dir, 'alpha'), { recursive: true, force: true });
+    }
+  });
+
+  it('--dry-run takes no lock and ignores one', async () => {
+    const dir = platformDir();
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, '.fetch.lock'), JSON.stringify({ pid: process.pid, started: 'self' }));
+    const { exitCode } = await runFetch(serveGood(), { dryRun: true });
+    assert.equal(exitCode, 0);
+    assert.equal(existsSync(path.join(dir, '.fetch.lock')), true, 'a dry run leaves the lock as it found it');
+  });
+});
+
+describe('certificate checking cannot be switched off (W3-fetch fix round 1)', () => {
+  it('refuses to fetch when NODE_TLS_REJECT_UNAUTHORIZED is 0, with one clear message and no request; a dry run is unaffected', async () => {
+    const env = { ...pythonOnPath(), NODE_TLS_REJECT_UNAUTHORIZED: '0' };
+    const refused = await runFetch(serveGood(), {}, { deps: { env } });
+    assert.equal(refused.exitCode, 2);
+    assert.match(refused.lines.join('\n'), /NODE_TLS_REJECT_UNAUTHORIZED=0 turns certificate checking off.*unset it/);
+    assert.deepEqual(server.requests, []);
+    assert.equal(existsSync(platformDir()), false);
+    assert.equal((await runFetch(serveGood(), { dryRun: true }, { deps: { env } })).exitCode, 0);
+  });
+});
+
+describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () => {
+  const busy = (code, times) => {
+    let calls = 0;
+    return {
+      calls: () => calls,
+      rename: async () => {
+        calls += 1;
+        if (calls <= times) throw Object.assign(new Error(code), { code });
+      },
+    };
+  };
+
+  it('renameInto tries again for a busy file (a scanner holds a freshly written executable) with a longer budget, and not for any other error', async () => {
+    const delays = [];
+    const sleep = async (ms) => delays.push(ms);
+    const eight = busy('EPERM', 8);
+    await renameInto(path.join(root, 'nothing-a'), path.join(root, 'nowhere-a'), sleep, eight.rename);
+    assert.equal(eight.calls(), 9);
+    assert.ok(delays.length === 8 && delays.at(-1) > delays[0], 'the wait grows');
+    assert.ok(delays.reduce((a, b) => a + b, 0) >= 5000, 'a budget of seconds, not a blink');
+    const never = busy('EBUSY', 99);
+    await assert.rejects(renameInto(path.join(root, 'nothing-b'), path.join(root, 'nowhere-b'), sleep, never.rename), /EBUSY/);
+    assert.ok(never.calls() <= 12);
+    const other = busy('ENOENT', 99);
+    await assert.rejects(renameInto(path.join(root, 'nothing-c'), path.join(root, 'nowhere-c'), sleep, other.rename), /ENOENT/);
+    assert.equal(other.calls(), 1);
+  });
+
+  it('measureTree refuses a link or junction inside what an installer unpacked, and a tree over either cap', async () => {
+    const tree = path.join(root, 'tree');
+    mkdirSync(path.join(tree, 'a'), { recursive: true });
+    writeFileSync(path.join(tree, 'a', 'x.bin'), Buffer.alloc(100));
+    assert.deepEqual(await measureTree(tree, { maxEntries: 10, maxUnpackedBytes: 1000 }), { entries: 2, bytes: 100 });
+    await assert.rejects(measureTree(tree, { maxEntries: 1, maxUnpackedBytes: 1000 }), /more than 1 entries/);
+    await assert.rejects(measureTree(tree, { maxEntries: 10, maxUnpackedBytes: 50 }), /more than 50 bytes/);
+    mkdirSync(path.join(root, 'outside'), { recursive: true });
+    symlinkSync(path.join(root, 'outside'), path.join(tree, 'a', 'junction'), 'junction');
+    await assert.rejects(measureTree(tree, { maxEntries: 10, maxUnpackedBytes: 1000 }), /is a link: refused/);
   });
 });

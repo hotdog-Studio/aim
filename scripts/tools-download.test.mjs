@@ -194,7 +194,7 @@ describe('downloadFile', () => {
       });
     await downloadFile({ ...OPTIONS(), request: spy, url: url('/h'), dest: dest() });
     for (const name of ['authorization', 'cookie', 'proxy-authorization']) assert.equal(seen[name], undefined, name);
-    assert.match(seen['user-agent'], /^Mozilla\/5\.0 \(compatible; Node\.js\)$/, 'a generic client string: it names neither the project nor the owner');
+    assert.match(seen['user-agent'], /^Node\.js$/, 'a generic client string: it names neither the project nor the owner, and is not a browser\'s (SourceForge answers those with an HTML page)');
   });
 
   it('never turns TLS checking off, and reads no proxy variable itself', () => {
