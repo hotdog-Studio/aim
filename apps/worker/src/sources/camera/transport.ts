@@ -87,7 +87,8 @@ export interface CameraTransport {
    * Copies `files` — which the core has already judged path-safe, and which share one `folder` — to `cameraLocalPath(workDir, file)`, and
    * yields one `Materialized` per file: its `path`, or an `error` the user may read (a file that did not land; "Download failed: …").
    * `signal` is the job's cancel: it ends a running copy. Yielding fewer results than files, or throwing, is read by the core as
-   * "the rest did not arrive".
+   * "the rest did not arrive". Each result's `file` must be the very object this call was given, not a copy of it (the core matches
+   * results to files by object identity; a result for a copy is no answer, and the file it stands for is reported as not handed over).
    */
   fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized>;
   /** The job is done with the camera: let it go. Called once, when a session closes; a transport that holds nothing between calls does nothing. */

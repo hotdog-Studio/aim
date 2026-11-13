@@ -12,6 +12,7 @@ import {
   resolveSupportPath,
   sanitizeSegment,
   validateLayout,
+  windowsCannotHold,
   pickDate,
 } from './index.ts';
 import type { FolderLayout, TokenContext } from './index.ts';
@@ -563,5 +564,18 @@ describe('resolveSupportPath', () => {
 
   it('can never leave the root', () => {
     expect(resolveSupportPath('/import', mirror, support('x', { cardPath: '../../etc', filename: '..' }))).toBe('/import/2026-10-25 Card A/_/_/etc/_');
+  });
+});
+
+describe('windowsCannotHold (Task 202): the names a caller refuses rather than rewrites', () => {
+  it.each(['', 'a:b.jpg', 'C:x', 'a/b', 'a<b', 'a>b', 'a"b', 'a|b', 'a?b', 'a*b', 'a' + String.fromCodePoint(7) + 'b', 'a' + String.fromCodePoint(0x7f) + 'b', 'x.', 'x ', '..', '.', '.. ', ' ..', ' . ', 'NUL', 'nul.txt', 'CON.jpg', 'Com1', 'LPT9.dat', 'conin$', 'COM' + String.fromCodePoint(0xb9)])(
+    'cannot hold %j',
+    (name) => {
+      expect(windowsCannotHold(name)).toBe(true);
+    },
+  );
+
+  it.each(['DSC_0001.JPG', '100CANON', 'store_00010001', 'a b.jpg', 'console.txt', 'COM10.txt', 'x.y', '.hidden', 'IMG 1 (2).JPG'])('holds %j', (name) => {
+    expect(windowsCannotHold(name)).toBe(false);
   });
 });

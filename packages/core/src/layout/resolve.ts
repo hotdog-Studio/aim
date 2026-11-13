@@ -48,6 +48,17 @@ function isReservedName(segment: string): boolean {
   return RESERVED_NAME.test((dot < 0 ? segment : segment.slice(0, dot)).trimEnd());
 }
 
+/**
+ * Whether Windows cannot hold `segment` as a name as it is: a character it forbids (`/ \ : < > " | ? *`, a control character), a trailing dot
+ * or space, a device's name, or a step (`.`, `..`) once its padding is gone. `sanitizeSegment` rewrites such a name; a caller that must
+ * refuse one instead (a name a camera sends) asks this. An empty segment is not a name either.
+ */
+export function windowsCannotHold(segment: string): boolean {
+  if (segment === '' || [...segment].some((ch) => FORBIDDEN.has(ch) || (ch.codePointAt(0) ?? 0) <= 0x1f || ch.codePointAt(0) === 0x7f)) return true;
+  const last = segment.at(-1) ?? '';
+  return isTrailingJunk(last) || segment.trim() === '.' || segment.trim() === '..' || isReservedName(segment);
+}
+
 /** The segment rules of `sanitizeSegment` with the byte cap as a parameter: drop, cut, trim, strip trailing dots and spaces. */
 function cleanSegment(s: string, maxBytes: number): string {
   let kept = '';

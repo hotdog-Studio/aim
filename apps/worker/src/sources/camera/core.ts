@@ -1,5 +1,8 @@
 import path from 'node:path';
+import { windowsCannotHold } from '@aim/core/layout';
 import { isCameraPath } from '@aim/core/media';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, Source, SourceCapabilities, SourceFile, SourceSession } from '@aim/core/plugins';
 import { messageOf } from '../../errors.ts';
@@ -122,6 +125,8 @@ export interface CameraSourceDeps {
   log?: (line: string) => void;
   /** `reprobe_s` in ms; default 300 s. */
   reprobeMs?: number;
+  /** The platform the copies land on (default: this machine's); the sessions judge a camera's file names by it. */
+  platform?: Platform;
   /**
    * Whether the transport's tool is installed; without it no camera is polled and nothing fails (the default camera instance of an
    * install that has no gphoto2). A change is logged once, naming `toolName`. Absent: always polled.
@@ -139,6 +144,8 @@ export interface CameraSessionDeps {
   transport: CameraTransport;
   batchSize?: number;
   now?: () => number;
+  /** The platform the copies land on, whose file-name rules judge what a camera sends (default: this machine's). */
+  platform?: Platform;
   /** Called before a busy listing throws BusyError, so the source backs off asking the camera (R149). */
   onBusyListing?: () => void;
   /** Called once a listing has worked, so that back-off starts over (R149). */
@@ -164,6 +171,7 @@ export class CameraSource implements Source, ManagerHooks {
   private readonly batchSize: number | undefined;
   private readonly now: () => number;
   private readonly portFor: ((key: string) => CameraPort) | undefined;
+  private readonly platform: Platform | undefined;
   /** The cameras the last poll found, by key. */
   private known = new Map<string, CameraPort>();
   /** By port. `identify` claims the camera, so it runs once per plug-in, not on every poll. */
@@ -194,6 +202,7 @@ export class CameraSource implements Source, ManagerHooks {
     this.batchSize = deps.batchSize;
     this.now = deps.now ?? Date.now;
     this.portFor = deps.portOf;
+    this.platform = deps.platform;
   }
 
   async poll(): Promise<DeviceInfo[]> {
@@ -385,7 +394,9 @@ export class CameraSource implements Source, ManagerHooks {
   private async summaryOnce(port: CameraPort): Promise<Summary> {
     try {
       const identity = await this.transport.identify(port, port.network ? NETWORK_PROBE_TIMEOUT_MS : PROBE_TIMEOUT_MS);
-      return { busy: false, serial: identity.serial ?? null, model: identity.model, label: identity.label };
+      // A serial that is empty or only blanks says nothing: such a camera is known by its model and port, never as `ptp-`.
+      const serial = identity.serial?.trim();
+      return { busy: false, serial: serial === undefined || serial === '' ? null : serial, model: identity.model, label: identity.label };
     } catch (e) {
       if (e instanceof BusyError) return { busy: true };
       throw e;
@@ -429,6 +440,7 @@ export class CameraSource implements Source, ManagerHooks {
       transport: this.transport,
       batchSize: this.batchSize,
       now: this.now,
+      platform: this.platform,
       onBusyListing: () => this.listedBusy(model, key),
       onListed: () => {
         this.busyListings.delete(key);
@@ -482,19 +494,22 @@ function isCameraFile(f: SourceFile): f is CameraFile {
 
 /**
  * PATH SAFETY, part 1 of 3 (the only place the three live; every transport passes through them, through `CameraSession`): a path step
- * (`.`, `..`), or a name holding a separator or a control character (NUL included).
+ * (`.`, `..`), or a name holding a separator or a control character (NUL included). On `win32` also whatever Windows cannot hold as a
+ * name (`windowsCannotHold`): a colon (`a:b.jpg` would be a stream of a file `a`, `C:x` a drive-relative path), a device's name
+ * (`NUL`, `CON.jpg`), a trailing dot or space, `<>"|?*`. On `linux` and `darwin` a name is judged exactly as it always was.
  */
-export function unsafeSegment(s: string): boolean {
+export function unsafeSegment(s: string, platform: Platform = currentPlatform()): boolean {
   if (s === '' || s === '.' || s === '..' || s.includes('/') || s.includes('\\')) return true;
-  return [...s].some((c) => {
+  const control = [...s].some((c) => {
     const code = c.codePointAt(0) ?? 0;
     return code < 0x20 || code === 0x7f;
   });
+  return control || (platform === 'win32' && windowsCannotHold(s));
 }
 
 /** PATH SAFETY, part 2 of 3 (R164): a listed file whose folder or name could lead its download anywhere but its own folder. */
-export function unsafePath(f: { folder: string; name: string }): boolean {
-  return folderSegments(f.folder).some((segment) => unsafeSegment(segment)) || unsafeSegment(f.name);
+export function unsafePath(f: { folder: string; name: string }, platform: Platform = currentPlatform()): boolean {
+  return folderSegments(f.folder).some((segment) => unsafeSegment(segment, platform)) || unsafeSegment(f.name, platform);
 }
 
 /** True when `target` resolves to a path below `root`. */
@@ -532,6 +547,7 @@ export class CameraSession implements SourceSession {
   protected readonly transport: CameraTransport;
   private readonly batchSize: number;
   private readonly now: () => number;
+  private readonly platform: Platform;
   /** The last listing by relpath, for a file handed back without its folder and name. */
   private listed = new Map<string, CameraFile>();
   /** The camera-folders check's listing, until the next `list()` takes it. */
@@ -546,6 +562,7 @@ export class CameraSession implements SourceSession {
     this.transport = deps.transport;
     this.batchSize = deps.batchSize ?? DEFAULT_BATCH_SIZE;
     this.now = deps.now ?? Date.now;
+    this.platform = deps.platform ?? currentPlatform();
     this.onBusyListing = deps.onBusyListing;
     this.onListed = deps.onListed;
     this.onClose = deps.onClose;
@@ -601,7 +618,7 @@ export class CameraSession implements SourceSession {
     this.onListed?.();
     const { files: listed, folders } = Array.isArray(answer) ? { files: answer, folders: [] } : answer;
     // R164: a file that could be written outside its folder is listed as unreadable, never downloaded.
-    const files = listed.map((f) => (unsafePath(f) ? { ...f, readError: UNSAFE_PATH } : f));
+    const files = listed.map((f) => (unsafePath(f, this.platform) ? { ...f, readError: UNSAFE_PATH } : f));
     this.listed = new Map(files.map((f) => [f.relpath, f]));
     return { files, roots: holdsCameraRoot(folders, files) };
   }
@@ -613,7 +630,7 @@ export class CameraSession implements SourceSession {
   private downloadable(f: SourceFile, workDir: string): CameraFile | string {
     const camera = isCameraFile(f) ? f : this.listed.get(f.relpath);
     if (camera === undefined) return NOT_LISTED;
-    return unsafePath(camera) || !within(workDir, cameraLocalPath(workDir, camera)) ? UNSAFE_PATH : camera;
+    return unsafePath(camera, this.platform) || !within(workDir, cameraLocalPath(workDir, camera)) ? UNSAFE_PATH : camera;
   }
 
   /**

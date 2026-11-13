@@ -1,8 +1,10 @@
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { DeviceInfo, Materialized, SourceFile } from '@aim/core/plugins';
-import { CameraSession, CameraSource } from './core.ts';
+import { CameraSession, CameraSource, unsafePath, unsafeSegment } from './core.ts';
 import type { CameraSourceDeps } from './core.ts';
 import { UnreachableError, cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
@@ -486,5 +488,152 @@ describe('CameraSession.materializeMany batching (R147, R151)', () => {
     transport.fetching = (files) => [{ file: files[0], error: 'Download failed: card removed' }];
 
     await expect(sessionOf(transport).materialize(one, WORK)).rejects.toThrow('Download failed: card removed');
+  });
+});
+
+describe('CameraSession path safety on Windows (Task 202): the names a camera sends are judged by the platform the copy lands on', () => {
+  const sessionOf = (transport: FakeTransport, platform: Platform): CameraSession => new CameraSession({ volumeId: CAMERA.id, port: USB, transport, platform });
+
+  /** A name each Windows rule refuses: a stream (`:`), a device (with and without an extension), a trailing dot or space, a forbidden character, a padded step. */
+  const WINDOWS_ONLY = ['a:b.jpg', 'C:foo', 'NUL', 'nul.txt', 'CON.jpg', 'Com1', 'LPT9.dat', 'x.', 'x ', 'a<b.jpg', 'a>b.jpg', 'a"b.jpg', 'a|b.jpg', 'a?b.jpg', 'a*b.jpg', '.. ', ' ..', ' . '];
+
+  it.each(['win32', 'linux', 'darwin'] as const)('judges a camera file name by the %s rules at list time and at download time', async (platform) => {
+    const transport = new FakeTransport();
+    const windows = platform === 'win32';
+    transport.listing = () => [...WINDOWS_ONLY.map((n) => file(DCIM, n)), file(DCIM, 'DSC_0001.JPG')];
+
+    // On Linux and macOS a colon, a device's name and a trailing dot are ordinary names, as they always were.
+    const listed = await collect(sessionOf(transport, platform).list());
+    expect(listed.map((f) => f.readError)).toEqual([...WINDOWS_ONLY.map(() => (windows ? 'unsafe path' : undefined)), undefined]);
+
+    const asked = WINDOWS_ONLY.map((n) => file(DCIM, n));
+    const results = await collect(sessionOf(transport, platform).materializeMany(asked, WORK));
+    expect(results.filter((r) => 'error' in r && r.error === 'unsafe path')).toHaveLength(windows ? asked.length : 0);
+    expect(transport.fetched.flat().toSorted()).toEqual(windows ? [] : WINDOWS_ONLY.toSorted());
+  });
+
+  it.each(['win32', 'linux', 'darwin'] as const)('judges a camera folder by the %s rules too: a stream or a device name in a folder is as bad as in a file', async (platform) => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file('/store_00010001/DCIM/NUL', 'A.JPG'), file('/store_00010001/DCIM/a:b', 'B.JPG'), file('/store_00010001/DCIM/100NIKON', 'C.JPG')];
+
+    const listed = await collect(sessionOf(transport, platform).list());
+    expect(listed.map((f) => f.readError)).toEqual(platform === 'win32' ? ['unsafe path', 'unsafe path', undefined] : [undefined, undefined, undefined]);
+  });
+
+  it('keeps the existing checks on every platform, and defaults to the platform it runs on', async () => {
+    const transport = new FakeTransport();
+    transport.listing = () => [file(DCIM, '..'), file(DCIM, 'A\\B.JPG'), file(DCIM, 'BEL\u0007.JPG')];
+    for (const platform of ['win32', 'linux', 'darwin'] as const) {
+      expect((await collect(sessionOf(transport, platform).list())).map((f) => f.readError)).toEqual(['unsafe path', 'unsafe path', 'unsafe path']);
+    }
+    transport.listing = () => [file(DCIM, 'a:b.jpg')];
+    const byDefault = new CameraSession({ volumeId: CAMERA.id, port: USB, transport });
+    expect((await collect(byDefault.list())).map((f) => f.readError)).toEqual([currentPlatform() === 'win32' ? 'unsafe path' : undefined]);
+  });
+
+  it('exports the segment rule with the platform as a parameter', () => {
+    expect(unsafeSegment('a:b.jpg', 'win32')).toBe(true);
+    expect(unsafeSegment('a:b.jpg', 'linux')).toBe(false);
+    expect(unsafeSegment('CON', 'win32')).toBe(true);
+    expect(unsafeSegment('CON', 'darwin')).toBe(false);
+    expect(unsafePath({ folder: '/store_1/a:b', name: 'x.jpg' }, 'win32')).toBe(true);
+    expect(unsafePath({ folder: '/store_1/a:b', name: 'x.jpg' }, 'linux')).toBe(false);
+  });
+});
+
+describe('what a transport’s errors mean to the core (pinned for the PTP/IP transport, Task 202)', () => {
+  const NETWORK_ID = 'ptp-net:192.168.1.5';
+  const asError = (e: unknown): Error => (e instanceof Error ? e : new Error(String(e)));
+  const netFailing = (failure: Error): FakeTransport => {
+    const transport = new FakeTransport();
+    transport.ports = [NET];
+    transport.identities.set(NET.key, () => {
+      throw failure;
+    });
+    return transport;
+  };
+
+  it('reads a plain Error on a network port as an unreachable camera, as an UnreachableError is', async () => {
+    for (const failure of [new Error('connect ECONNREFUSED 192.168.1.5:15740'), new UnreachableError('timed out')]) {
+      const { source } = sourceOf(netFailing(failure));
+      await source.poll();
+      const rejected = await source.open({ ...CAMERA, id: NETWORK_ID, port: NET.key }).then(
+        () => new Error('opened'),
+        (e: unknown) => asError(e),
+      );
+      expect(rejected.message).toBe(CAMERA_UNREACHABLE_MESSAGE);
+      expect(rejected.cause).toBe(failure);
+      // ...and the poll lists it as unreachable, not as busy.
+      expect((await source.poll())[0]?.unreachable).toBe(true);
+    }
+  });
+
+  it('reads a BusyError on a network port as busy, never as unreachable', async () => {
+    const { source } = sourceOf(netFailing(new BusyError()));
+    const [listed] = await source.poll();
+    expect(listed?.busy).toBe(true);
+    expect(listed?.unreachable).toBeUndefined();
+    await expect(source.open({ ...CAMERA, id: NETWORK_ID, port: NET.key })).rejects.toBeInstanceOf(BusyError);
+  });
+
+  it('reads a plain Error, and an UnreachableError, on a cable as a failure to open with the transport’s message, never as unreachable', async () => {
+    for (const failure of [new Error('No camera found'), new UnreachableError('No camera found')]) {
+      const transport = new FakeTransport();
+      transport.identities.set(USB.key, () => {
+        throw failure;
+      });
+      const rejected = await sourceOf(transport).source.open(CAMERA).then(
+        () => new Error('opened'),
+        (e: unknown) => asError(e),
+      );
+      expect(rejected.message).toBe('Cannot open the camera: No camera found');
+    }
+  });
+
+  it('words a listing failure with the transport’s message, and a busy listing as busy, on a network port as on a cable', async () => {
+    const transport = new FakeTransport();
+    const session = new CameraSession({ volumeId: NETWORK_ID, port: NET, transport });
+    transport.listing = () => {
+      throw new Error('connection reset');
+    };
+    await expect(collect(session.list())).rejects.toThrow('Cannot list the camera: connection reset');
+    transport.listing = () => {
+      throw new BusyError();
+    };
+    await expect(collect(session.list())).rejects.toBeInstanceOf(BusyError);
+  });
+});
+
+describe('CameraSession.materializeMany matches results to the files it was given by object identity (Task 202)', () => {
+  it('tells a file whose transport answered with a copy that the camera did not hand it over', async () => {
+    const transport = new FakeTransport();
+    const one = file(DCIM, '1.JPG');
+    transport.fetching = (files, workDir) => files.map((f) => ({ file: { ...f }, path: cameraLocalPath(workDir, f) }));
+
+    expect(await collect(new CameraSession({ volumeId: CAMERA.id, port: USB, transport }).materializeMany([one], WORK))).toEqual([
+      { file: one, error: 'The camera did not hand over this file' },
+    ]);
+  });
+});
+
+describe('a camera with no usable serial number (Task 202)', () => {
+  it.each([
+    ['empty', ''],
+    ['blank', '   '],
+    ['missing', undefined],
+  ])('gives a camera whose serial is %s the model-and-port id, never ptp-', async (_name, serial) => {
+    const transport = new FakeTransport();
+    transport.identities.set(USB.key, () => ({ serial }));
+    const [device] = await sourceOf(transport).source.poll();
+
+    expect(device?.id).toBe(`ptp-Nikon Z 6_2-${USB.key}`);
+  });
+
+  it('trims a serial it keeps', async () => {
+    const transport = new FakeTransport();
+    transport.identities.set(USB.key, () => ({ serial: ' 6012345 ' }));
+    const [device] = await sourceOf(transport).source.poll();
+
+    expect(device?.id).toBe('ptp-6012345');
   });
 });
