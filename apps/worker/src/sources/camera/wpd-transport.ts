@@ -38,13 +38,14 @@ export const WPD_FILES_TIMEOUT_MS = 30 * 60_000;
  */
 export const WPD_LIST_GIVE_UP_MS = 5 * 60_000;
 /**
- * A file of a copy that is not answered for (no event for it) within `stallWindowMs` stalls the copy: it is cancelled in the helper and what has not
- * landed fails with the no-answer message. The window is at least ten minutes, as gphoto2's batch bound (R151), and longer for a file too big to move in
- * that time at the slowest working rate; each file that arrives starts the next file's window (a copy that makes progress is never cut short).
+ * A copy is bounded by PROGRESS, not by a guess at its size. While a file of the batch is in flight a window of this length runs on the injected clock,
+ * armed when the copy is sent and again after each event; when it runs out the transport looks at the disk (the in-flight files' staging `.part`,
+ * and the finished file): if one grew or appeared since the last look the window is armed again, else the copy is stalled and is cancelled in the helper.
+ * A file of unknown size and a slow link therefore complete as long as bytes keep arriving, and there is no cap on the whole. The number: the helper
+ * writes to the `.part` through a 1 MiB buffer, so the file grows once per megabyte; two minutes lets a link as slow as about 10 KiB/s deliver one, and is
+ * short enough that a wedged driver is noticed, and its camera's line given back, within two minutes and the cancel wait.
  */
-export const WPD_STALL_FLOOR_MS = 10 * 60_000;
-/** The slowest working rate of a camera over USB, as the gphoto2 transport takes it. */
-export const WPD_SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
+export const WPD_STALL_WINDOW_MS = 120_000;
 /** How long a copy that was cancelled is given to answer, before the transport stops waiting and lets the next copy start. */
 export const WPD_CANCEL_WAIT_MS = 10_000;
 /** How long the helper is given to take a `wpd.cancel` (it answers at once; a helper that does not is dead or wedged). */
@@ -65,6 +66,11 @@ const NO_NAME = 'USB camera';
 export interface WpdHelper {
   has(cmd: string): boolean;
   request<T>(cmd: string, args?: object, opts?: RequestOptions): Promise<T>;
+  /**
+   * Asks for a restart of this helper, when it is a helper that may be restarted (the device helper, never the one that holds the worker's job) and no
+   * eject is in flight on it: resolves with whether it was restarted, once it is up again. Absent on a helper that cannot be.
+   */
+  restart?(): Promise<boolean>;
 }
 
 /** The injected clock: `after(ms, fn)` runs `fn` once after `ms` and returns the function that cancels it. */
@@ -167,15 +173,6 @@ export function mtimeOf(modified: unknown): number {
 }
 
 const sizeOf = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : SIZE_UNKNOWN);
-
-/**
- * How long one file of a copy may take to arrive: the floor, or the time its bytes need at the slowest rate when that is longer. A file of unknown
- * size (the stand-in `SIZE_UNKNOWN`) takes the floor.
- */
-export function stallWindowMs(size: number): number {
-  if (size === SIZE_UNKNOWN) return WPD_STALL_FLOOR_MS;
-  return Math.max(WPD_STALL_FLOOR_MS, Math.ceil((size / WPD_SLOWEST_BYTES_PER_S) * 1000));
-}
 
 /** A file of a `wpd.files` reply: the relpath is the device's object names joined by `/`, the last one the file's. */
 function fileOf(entry: unknown): CameraFile | undefined {
@@ -362,6 +359,9 @@ async function problemWith(target: string, size: unknown, stat: NonNullable<WpdT
   if (typeof size === 'number' && found.size !== size) return `its size on disk (${found.size} bytes) is not the size the helper wrote (${size} bytes)`;
   return undefined;
 }
+
+/** The staging file the helper writes a file to while it copies it, before it renames it. */
+const partOf = (workDir: string, file: CameraFile): string => `${cameraLocalPath(workDir, file)}${STAGING_SUFFIX}`;
 
 const cancelled = (file: CameraFile): Materialized => ({ file, error: `Download failed: ${CANCELLED_MESSAGE}` });
 
@@ -572,30 +572,55 @@ export class WpdTransport implements CameraTransport {
   }
 
   /**
-   * Sends the copy. Each file of the batch has a window to arrive in (`stallWindowMs` of its listed size), armed when the copy is sent and again
-   * after each event for the next file in order: when one runs out the copy is cancelled in the helper (the client's own timeout would not stop it)
-   * and ends as stalled; `cancel`'s bounded wait for the copy's reply is what frees the line if the helper never answers.
+   * Sends the copy and watches it: the stall window (`WPD_STALL_WINDOW_MS`) is armed when the copy is sent and again after each event; when it runs out
+   * `progressed` looks at the disk and the window is armed again if the copy moved, else the copy is cancelled in the helper (the client's own timeout
+   * would not stop it) and ends as stalled. After the LAST event the final reply gets the short cancel wait; past it the batch ends by its events.
+   * `cancel`'s bounded wait for the copy's reply is what gives the line back if the helper never answers, and then the device helper is asked to restart,
+   * so its next copy is not refused as busy for ever.
    */
-  private begin(helper: WpdHelper, args: { device: string; handles: string[]; dir: string }, windows: readonly number[]): Run {
+  private begin(helper: WpdHelper, args: { device: string; handles: string[]; dir: string }, files: readonly CameraFile[], workDir: string): Run {
     const pump = new Pump();
     const tag = this.makeTag();
+    const seen = new Map<string, number>();
+    const answered = new Set<string>();
     let asked = false;
     let stalled = false;
+    let overdue = false;
     let stopWindow = (): void => undefined;
-    let events = 0;
+    const giveUp = (): void => {
+      overdue = true;
+      pump.end({ gaveUp: true });
+    };
     const cancel = (): void => {
       if (asked || pump.ended) return;
       asked = true;
       void this.sendCancel(helper, tag);
-      pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, () => pump.end({ gaveUp: true })));
+      pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, giveUp));
     };
     const arm = (): void => {
       stopWindow();
-      const window = windows[events];
-      if (window === undefined || pump.ended) return;
-      stopWindow = this.timers.after(window, () => {
-        stalled = true;
-        cancel();
+      if (pump.ended) return;
+      const inFlight = files.filter((f) => !answered.has(f.handle));
+      if (inFlight.length === 0) {
+        // Every file has its event: only the final reply is waited for, for the short wait.
+        stopWindow = this.timers.after(WPD_CANCEL_WAIT_MS, () => {
+          if (asked || pump.ended) return;
+          asked = true;
+          void this.sendCancel(helper, tag);
+          giveUp();
+        });
+        return;
+      }
+      const events = answered.size;
+      stopWindow = this.timers.after(WPD_STALL_WINDOW_MS, () => {
+        void this.progressed(inFlight, workDir, seen).then((moved) => {
+          if (pump.ended || answered.size !== events) return;
+          if (moved) arm();
+          else {
+            stalled = true;
+            cancel();
+          }
+        });
       });
     };
     pump.onEnd(() => stopWindow());
@@ -606,7 +631,7 @@ export class WpdTransport implements CameraTransport {
         {
           onEvent: (event) => {
             pump.push(event);
-            events += 1;
+            if (typeof event.handle === 'string') answered.add(event.handle);
             arm();
           },
         },
@@ -623,13 +648,57 @@ export class WpdTransport implements CameraTransport {
       close: async () => {
         cancel();
         await pump.whenEnded();
+        if (overdue) await this.restartHelper(helper);
       },
     };
   }
 
+  /**
+   * Whether the copy moved since the last look: the next file's staging `.part` or its finished file grew or appeared, else (the helper may work in another
+   * order) any other in-flight file's. A read of paths under the work folder only (`cameraLocalPath` and the staging suffix); a path not there is no progress.
+   */
+  private async progressed(inFlight: readonly CameraFile[], workDir: string, seen: Map<string, number>): Promise<boolean> {
+    const [next, ...others] = inFlight;
+    const paths = [
+      ...(next === undefined ? [] : [partOf(workDir, next), cameraLocalPath(workDir, next)]),
+      ...others.map((f) => partOf(workDir, f)),
+      ...others.map((f) => cameraLocalPath(workDir, f)),
+    ];
+    let moved = false;
+    for (const target of paths) {
+      try {
+        const found = await this.stat(target); // NOSONAR S9382: the first path that moved is enough, so they are looked at one after the other
+        const before = seen.get(target) ?? -1;
+        seen.set(target, found.size);
+        if (found.isFile() && found.size > before) {
+          moved = true;
+          break;
+        }
+      } catch {
+        // Not there (yet): no progress on this path.
+      }
+    }
+    return moved;
+  }
+
+  /** Asks the device helper to restart (it holds no job and the card reader is not using it, which the helper itself checks); a refusal or a failure changes nothing. */
+  private async restartHelper(helper: WpdHelper): Promise<void> {
+    if (helper.restart === undefined) return;
+    try {
+      const done = await helper.restart();
+      this.say(
+        done
+          ? 'wpd: a copy did not answer its cancel; the Windows helper was restarted'
+          : 'wpd: a copy did not answer its cancel and the Windows helper was not restarted (it cannot be, or the card reader is busy with it)',
+      );
+    } catch (e) {
+      this.say(`wpd: a copy did not answer its cancel and the Windows helper could not be restarted: ${failureOf(e).message}`);
+    }
+  }
+
   private async *copy(helper: WpdHelper, device: string, files: CameraFile[], workDir: string, signal: AbortSignal | undefined): AsyncGenerator<Materialized> {
     const byHandle = new Map(files.map((f) => [f.handle, f]));
-    const run = this.begin(helper, { device, handles: [...byHandle.keys()], dir: workDir }, [...byHandle.values()].map((f) => stallWindowMs(f.size)));
+    const run = this.begin(helper, { device, handles: [...byHandle.keys()], dir: workDir }, [...byHandle.values()], workDir);
     const answered = new Set<string>();
     const onAbort = (): void => run.cancel();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -653,6 +722,8 @@ export class WpdTransport implements CameraTransport {
     // core marks it not handed over.
     if ('ok' in end) return;
     const left = files.filter((f) => !answered.has(f.handle));
+    // Every file has its event and only the final reply is missing: the batch ends by its events, nothing fails.
+    if ('gaveUp' in end && left.length === 0) return;
     const stopped = 'gaveUp' in end || (end.error instanceof HelperError && end.error.code === 'CANCELLED');
     if (stopped && signal?.aborted === true) {
       yield* left.map((f) => cancelled(f));

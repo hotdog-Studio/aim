@@ -49,6 +49,12 @@ describe('the USB camera source asks the helper for reading only (source guard)'
     expect(requestCalls('helper\n.request<Json>(\n"wpd.copy", {})')).toEqual({ all: 1, literal: 1 });
   });
 
+  it('the helper a camera can ask to restart is the DEVICE helper only: the type is given `() => deviceHelper`, and the camera code names no job helper', () => {
+    const app = readFileSync(path.join(import.meta.dirname, '..', 'app.ts'), 'utf8');
+    expect(app).toMatch(/wpdTypeFor\(platform, \{ helper: \(\) => deviceHelper, log \}\)/);
+    for (const file of FILES) expect(code(file)).not.toMatch(/startOwnHelper|job\.adopt|jobHelper|\bownHelper\b/);
+  });
+
   it.each(FILES)('%s never ejects, formats, deletes or writes a camera: no eject, delete, format, move or write word at all', (file) => {
     const found = code(file).match(/\b(eject|Eject|volume\.eject|delete|format|Format|formatStore|move|writeObject|CreateObject|SetValues|capture|configure|set-config)\b/g);
     expect(found ?? []).toEqual([]);

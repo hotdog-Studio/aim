@@ -22,6 +22,9 @@ import { within } from './camera/core.ts';
 import { listerFor } from './volume-lister.ts';
 import { VolumesSource } from './volumes.ts';
 import { WpdSource } from './wpd.ts';
+import { ManualTimers } from '../../test/helpers/manual-timers.ts';
+import { WPD_CANCEL_WAIT_MS, WPD_STALL_WINDOW_MS } from './camera/wpd-transport.ts';
+import type { WpdHelper } from './camera/wpd-transport.ts';
 
 /**
  * The USB camera source over the REAL client (`WinHelper`) and the fake helper's wire protocol (Task 204's `--wpd=<file>`), on every platform:
@@ -441,6 +444,41 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     await write([camera([photo(1)])]);
     now = 31_000;
     expect((await source.poll())[0]).not.toHaveProperty('busy');
+  });
+
+  it('a copy that never answers, not even its cancel: the stall is noticed, the cancel wait ends the batch, the device helper is restarted, and the next copy works (nothing is listed gone)', async () => {
+    // The camera hangs in the copy; the cancel never reaches the helper (a wedged one reads nothing), so only a restart frees it.
+    await write([camera([photo(1, { hold: true })])]);
+    const real = await startHelper();
+    const timers = new ManualTimers();
+    const proxy: WpdHelper = {
+      has: (cmd) => real.has(cmd),
+      request: (cmd, args, opts) => (cmd === 'wpd.cancel' ? Promise.resolve({ cancelled: true } as never) : real.request(cmd, args, opts)),
+      restart: () => real.restart(),
+    };
+    const source = sourceOf({ helper: () => proxy, timers });
+    const { session, files } = await open(source);
+    const work = path.join(dir, 'work');
+    await mkdir(work);
+    const running = collect(session.materializeMany(files, work));
+    await vi.waitFor(async () => expect((await requests()).filter((r) => r.cmd === 'wpd.copy')).toHaveLength(1));
+    await timers.whenArmed(WPD_STALL_WINDOW_MS);
+    timers.fire(WPD_STALL_WINDOW_MS);
+    await timers.whenArmed(WPD_CANCEL_WAIT_MS);
+    expect(children).toHaveLength(1);
+    timers.fire(WPD_CANCEL_WAIT_MS);
+    const results = await running;
+    expect(results.map((r) => ('path' in r ? 'landed' : r.error))).toEqual(['Download failed: The camera did not answer in time']);
+    // The wedged helper was ended and a new one started; the camera that was listed is still listed.
+    expect(children).toHaveLength(2);
+    expect(children[0]!.exitCode !== null || children[0]!.signalCode !== null).toBe(true);
+    expect((await source.poll()).map((d) => d.id)).toEqual(['ptp-000A1B2C3D4E']);
+    // The next copy (the fixed camera, a fresh work folder) is not refused as busy.
+    await write([camera([photo(1)])]);
+    const next = path.join(dir, 'work2');
+    await mkdir(next);
+    const retried = await collect(session.materializeMany(files, next));
+    expect(retried.map((r) => ('path' in r ? 'landed' : r.error))).toEqual(['landed']);
   });
 
   it('a helper that dies mid-copy and comes back: the batch fails as a helper failure, and the retry of the rest goes through', async () => {

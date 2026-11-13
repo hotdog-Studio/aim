@@ -1,23 +1,16 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import type { Materialized } from '@aim/core/plugins';
 import { ManualTimers } from '../../../test/helpers/manual-timers.ts';
 import { ScriptedWpd, deviceOf, listOf } from '../../../test/helpers/scripted-wpd.ts';
 import type { OpenCopy } from '../../../test/helpers/scripted-wpd.ts';
 import { cameraLocalPath } from './transport.ts';
 import type { CameraFile, CameraListing, CameraPort } from './transport.ts';
 import {
-  NO_ANSWER_MESSAGE,
-  SIZE_UNKNOWN,
-  WPD_CANCEL_WAIT_MS,
   WPD_LIST_GIVE_UP_MS,
   WPD_LIST_TIMEOUT_MS,
-  WPD_SLOWEST_BYTES_PER_S,
-  WPD_STALL_FLOOR_MS,
   WpdTransport,
   portKeyOf,
-  stallWindowMs,
 } from './wpd-transport.ts';
 import type { WpdHelper } from './wpd-transport.ts';
 
@@ -29,8 +22,6 @@ import type { WpdHelper } from './wpd-transport.ts';
 const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
 const OTHER = String.raw`\\?\usb#vid_054c&pid_0c03#cafe#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
 const CAMERA = deviceOf(ID);
-const GIB4 = 4_294_967_297;
-const HALF = 2 * 1024 * 1024;
 
 let helper: ScriptedWpd;
 let timers: ManualTimers;
@@ -141,102 +132,6 @@ describe('two card slots (the store token)', () => {
     const port = await camera();
     helper.files = () => Promise.resolve({ files: [{ handle: 'o', relpath: 'DCIM/A.JPG', size: 1, modified: null }], storages: 1 });
     expect(((await transport.list(port)) as CameraListing).files[0]?.folder).toBe('/DCIM');
-  });
-});
-
-describe('the bound on a copy that never answers (R1124: a timeout is a case for wpd.cancel)', () => {
-  /** A copy of these files, what was yielded before it ended, and the error it ended in. */
-  async function started(files: CameraFile[], signal?: AbortSignal): Promise<{ done: Promise<{ got: Materialized[]; error?: Error }> }> {
-    const port = await camera();
-    const got: Materialized[] = [];
-    const done = (async (): Promise<{ got: Materialized[]; error?: Error }> => {
-      try {
-        for await (const r of transport.fetch(port, files, work, signal)) got.push(r);
-      } catch (e) {
-        return { got, error: e as Error };
-      }
-      return { got };
-    })();
-    await helper.whenCopies(helper.copies.length + 1);
-    return { done };
-  }
-
-  it('is at least the floor, and more for a file too big to move in that time at the slowest rate; a file of unknown size takes the floor', () => {
-    expect(WPD_STALL_FLOOR_MS).toBe(10 * 60_000);
-    expect(WPD_SLOWEST_BYTES_PER_S).toBe(HALF);
-    expect(stallWindowMs(0)).toBe(WPD_STALL_FLOOR_MS);
-    expect(stallWindowMs(100 * 1024 * 1024)).toBe(WPD_STALL_FLOOR_MS);
-    expect(stallWindowMs(GIB4)).toBe(Math.ceil((GIB4 / HALF) * 1000));
-    expect(stallWindowMs(GIB4)).toBeGreaterThan(WPD_STALL_FLOOR_MS);
-    expect(stallWindowMs(SIZE_UNKNOWN)).toBe(WPD_STALL_FLOOR_MS);
-  });
-
-  it('cancels the copy in the helper when its file does not arrive in time, waits for the copy’s own reply, and fails what did not land with the no-answer message', async () => {
-    const { done } = await started([file('DCIM/A.JPG'), file('DCIM/B.JPG')]);
-    await timers.whenArmed(WPD_STALL_FLOOR_MS);
-    timers.fire(WPD_STALL_FLOOR_MS);
-    const { got, error } = await done;
-    expect(helper.sent.at(-1)).toEqual({ cmd: 'wpd.cancel', args: { tag: 'tag-1' } });
-    expect(error?.message).toBe(NO_ANSWER_MESSAGE);
-    expect(got).toEqual([]);
-  });
-
-  it('is re-armed by each file that arrives: the next file gets its own window, and the files done before the stall stay valid', async () => {
-    const [a, b] = [file('DCIM/A.JPG'), file('DCIM/B.JPG')];
-    const { done } = await started([a, b]);
-    await timers.whenArmed(WPD_STALL_FLOOR_MS);
-    await land(helper.copies[0]!, a);
-    await vi.waitFor(() => expect(timers.delays.filter((d) => d === WPD_STALL_FLOOR_MS)).toHaveLength(2));
-    timers.fire(WPD_STALL_FLOOR_MS);
-    const { got, error } = await done;
-    expect(got).toEqual([{ file: a, path: cameraLocalPath(work, a) }]);
-    expect(error?.message).toBe(NO_ANSWER_MESSAGE);
-  });
-
-  it('gives a file of 4 GiB the window its size needs at the slowest rate, and one of unknown size the floor', async () => {
-    const { done } = await started([file('DCIM/BIG.MP4', { size: GIB4 })]);
-    expect(timers.pending).toEqual([Math.ceil((GIB4 / HALF) * 1000)]);
-    helper.copies[0]!.done(0);
-    await done;
-    const second = await started([file('DCIM/U.MP4', { size: SIZE_UNKNOWN })]);
-    expect(timers.pending).toEqual([WPD_STALL_FLOOR_MS]);
-    helper.copies[1]!.done(0);
-    await second.done;
-  });
-
-  it('leaves no timer armed when the copy ends by itself', async () => {
-    const a = file('DCIM/A.JPG');
-    const { done } = await started([a]);
-    await land(helper.copies[0]!, a);
-    helper.copies[0]!.done(1);
-    await done;
-    expect(timers.pending).toEqual([]);
-  });
-
-  it('frees the line for the next camera’s copy even when the helper never replies to the cancel: after the cancel wait the batch ends and the next copy starts', async () => {
-    helper.cancelsAnswerAtOnce = false;
-    const { done } = await started([file('DCIM/A.JPG')]);
-    const port = await camera();
-    const waiting = collect(transport.fetch(port, [file('DCIM/N.JPG')], work));
-    await timers.whenArmed(WPD_STALL_FLOOR_MS);
-    timers.fire(WPD_STALL_FLOOR_MS);
-    await timers.whenArmed(WPD_CANCEL_WAIT_MS);
-    expect(helper.copies).toHaveLength(1);
-    timers.fire(WPD_CANCEL_WAIT_MS);
-    expect((await done).error?.message).toBe(NO_ANSWER_MESSAGE);
-    await helper.whenCopies(2);
-    helper.copies[1]!.done(0);
-    expect(await waiting).toEqual([]);
-  });
-
-  it('a stall is not a cancel by the job: the job’s own cancel still marks the files cancelled', async () => {
-    const abort = new AbortController();
-    const a = file('DCIM/A.JPG');
-    const { done } = await started([a], abort.signal);
-    abort.abort();
-    const { got, error } = await done;
-    expect(error).toBeUndefined();
-    expect(got).toEqual([{ file: a, error: 'Download failed: Cancelled' }]);
   });
 });
 
