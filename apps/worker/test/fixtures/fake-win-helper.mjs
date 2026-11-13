@@ -21,14 +21,38 @@
 // (+ serialBits: 32). An `eject` without `code` is an ok. After an ok eject the letter answers `afterEject` (typically an
 // empty slot, hasMedia false), or is gone (NOT_FOUND, a USB stick) when there is none; the effect lasts until the file changes.
 // A letter is one letter A-Z with an optional colon, in either case; anything else is BAD_REQUEST, as in the real helper.
-import { appendFileSync, readFileSync } from 'node:fs';
+//
+// Portable-device commands (Task 204), answered only when started with `--wpd=<file>` (and then listed in `hello`: wpd.cancel, wpd.copy,
+// wpd.files, wpd.list). The device id is sent as `device`, because `id` is the request's own number. The file holds JSON
+//   { "devices": [ { "id", "vendor", "model", "serial", "name", "protocol"?: "MTP: 1.00", "busy"?: true, "files"?: [ <file> ] } ],
+//     "unreadable"?: [ { "id", "name", "code" } ] }
+// and is read again for EVERY request, so a test rewrites it between requests. A <file> is
+//   { "handle", "relpath", "size", "modified"?: "2024-03-15T14:30:12" | null,
+//     "content"?: "<utf8 text written to disk>", "error"?: "<text>", "hold"?: true, "unplug"?: true }
+//   wpd.list                      { devices: [ { id, vendor, model, serial, name, protocol } ], unreadable }; MSC devices are left out, as the
+//                                 real helper does
+//   wpd.files { device }          { files: [ { handle, relpath, size, modified } ], storages: 1 }; NOT_FOUND for an unknown device; BUSY when "busy"
+//   wpd.copy { device, handles, dir, tag? }   for each handle in order, writes <dir>/<relpath>.part and renames it, sends one event
+//                                 { id, event: 'file', handle, path, size } or { id, event: 'file', handle, error } and ends with
+//                                 { copied, failed }. BAD_REQUEST for a dir that is not absolute and existing, or bad handles (checked
+//                                 before the device, as in the real helper); a relpath that is unsafe (the real helper's rule) is that file's
+//                                 error event and nothing is written. The bytes on disk are "content", else min(size, 65536) zero bytes, but the
+//                                 event's size is the script's `size` (so 4294967297 is sendable without writing 4 GiB). A file with "error" is
+//                                 that error event; one with "unplug" is its error event and then the reply DEVICE_GONE; one with "hold" waits
+//                                 until a wpd.cancel and then the reply is CANCELLED (no event for it, no .part). A second copy while one runs is BUSY.
+//   wpd.cancel { request } | { tag }   { cancelled: true } for a running wpd.copy, else { cancelled: false }; BAD_REQUEST otherwise
+import { Buffer } from 'node:buffer';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import process from 'node:process';
 import { createInterface } from 'node:readline';
+import { setTimeout } from 'node:timers';
 
 const args = process.argv.slice(2);
 if (args.includes('--exit-on-start')) process.exit(3);
 const logFile = args.find((a) => a.startsWith('--log='))?.slice('--log='.length);
 const volumesFile = args.find((a) => a.startsWith('--volumes='))?.slice('--volumes='.length);
+const wpdFile = args.find((a) => a.startsWith('--wpd='))?.slice('--wpd='.length);
 const commands = [
   'echo',
   'events',
@@ -39,6 +63,7 @@ const commands = [
   'unpark',
   ...(args.includes('--no-release') ? [] : ['job.release']),
   ...(volumesFile === undefined ? [] : ['volume.eject', 'volume.info']),
+  ...(wpdFile === undefined ? [] : ['wpd.cancel', 'wpd.copy', 'wpd.files', 'wpd.list']),
 ].toSorted((a, b) => a.localeCompare(b));
 
 /** The letters ejected under the current content of the volumes file (reset when the file changes). */
@@ -79,6 +104,160 @@ function volumeCommand(id, request) {
   }
   ejected.letters.add(letter);
   send({ id, ok: true });
+}
+
+// ---- portable devices (--wpd) ----
+
+const RESERVED = new Set(['CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$']);
+
+/** The real helper's rule for a name that comes from a device, in short: why this name is refused, or undefined. */
+function unsafeName(name) {
+  if (typeof name !== 'string' || name === '' || name === '.' || name === '..') return 'a name is empty, "." or ".."';
+  if ([...name].some((ch) => '\\/:*?"<>|'.includes(ch) || ch.codePointAt(0) < 0x20 || ch.codePointAt(0) === 0x7f)) return 'a name holds a separator, a colon, a forbidden or a control character';
+  if (name.endsWith('.') || name.endsWith(' ')) return 'a name ends in a dot or a space';
+  if (Buffer.byteLength(name) > 240) return 'a name is over 240 bytes';
+  const stem = (name.split('.')[0] ?? '').trimEnd().toUpperCase();
+  if (RESERVED.has(stem) || /^(?:COM|LPT)[1-9¹²³]$/.test(stem)) return 'a name is a reserved device name';
+  return undefined;
+}
+
+/** @returns {{ devices: any[], unreadable?: any[] }} */
+function readWpd() {
+  return JSON.parse(readFileSync(wpdFile, 'utf8'));
+}
+
+/** @type {Map<number, { tag: string | undefined, cancelled: boolean }>} */
+const copies = new Map();
+
+/** The scripted device the request names, or undefined after the reply (NOT_FOUND, BUSY or BAD_REQUEST) was sent. */
+function wpdDeviceOf(id, request) {
+  const wanted = request.device;
+  if (typeof wanted !== 'string' || wanted === '') {
+    fail(id, 'BAD_REQUEST', 'device must be the id of a device from wpd.list');
+    return undefined;
+  }
+  const device = readWpd().devices.find((d) => d.id.toLowerCase() === wanted.toLowerCase() && !/^msc/i.test(d.protocol ?? 'MTP'));
+  if (device === undefined) {
+    fail(id, 'NOT_FOUND', 'no portable device has that id');
+    return undefined;
+  }
+  if (device.busy === true) {
+    fail(id, 'BUSY', 'The device is locked or in use by another program (the fake helper was scripted busy)');
+    return undefined;
+  }
+  return device;
+}
+
+function wpdList(id) {
+  const script = readWpd();
+  const devices = script.devices
+    .filter((d) => !/^msc/i.test(d.protocol ?? 'MTP'))
+    .map((d) => ({ id: d.id, vendor: d.vendor ?? null, model: d.model ?? null, serial: d.serial ?? null, name: d.name ?? null, protocol: d.protocol ?? 'MTP: 1.00' }));
+  send({ id, ok: true, devices, unreadable: script.unreadable ?? [] });
+}
+
+function wpdFiles(id, request) {
+  const device = wpdDeviceOf(id, request);
+  if (device === undefined) return;
+  const files = (device.files ?? []).map((f) => ({ handle: f.handle, relpath: f.relpath, size: f.size ?? null, modified: f.modified ?? null }));
+  send({ id, ok: true, files, storages: 1 });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Validates a wpd.copy request before any device is looked up; returns the folder or undefined after a BAD_REQUEST reply. */
+function wpdCopyArguments(id, request) {
+  const { handles, dir } = request;
+  if (!Array.isArray(handles) || handles.length === 0 || handles.some((h) => typeof h !== 'string' || h === '')) {
+    fail(id, 'BAD_REQUEST', 'handles must be a list of object handles from wpd.files');
+    return undefined;
+  }
+  if (typeof dir !== 'string' || !path.isAbsolute(dir) || !existsSync(dir) || !statSync(dir).isDirectory()) {
+    fail(id, 'BAD_REQUEST', 'dir must be an absolute, existing folder');
+    return undefined;
+  }
+  return dir;
+}
+
+async function wpdCopy(id, request) {
+  const dir = wpdCopyArguments(id, request);
+  if (dir === undefined) return;
+  const device = wpdDeviceOf(id, request);
+  if (device === undefined) return;
+  if (copies.size > 0) {
+    fail(id, 'BUSY', 'another wpd.copy is still running');
+    return;
+  }
+  const state = { tag: typeof request.tag === 'string' ? request.tag : undefined, cancelled: false };
+  copies.set(id, state);
+  const total = request.handles.length;
+  const counts = { copied: 0, failed: 0 };
+  const progress = () => `${counts.copied} copied and ${counts.failed} failed of ${total} files`;
+  try {
+    for (const handle of request.handles) {
+      if (state.cancelled) break;
+      const outcome = await wpdCopyFile(id, dir, device.files?.find((f) => f.handle === handle), handle, state);
+      if (outcome === 'gone') {
+        counts.failed += 1;
+        fail(id, 'DEVICE_GONE', `the device was disconnected: ${progress()}`);
+        return;
+      }
+      if (outcome !== 'hold') counts[outcome] += 1;
+    }
+    if (state.cancelled) fail(id, 'CANCELLED', `cancelled: ${progress()}`);
+    else send({ id, ok: true, ...counts });
+  } finally {
+    copies.delete(id);
+  }
+}
+
+/**
+ * One file of a wpd.copy, with its event sent: 'copied', 'failed', 'gone' (the device was unplugged: the file's error event is sent) or
+ * 'hold' (nothing is sent: the script holds this file until a wpd.cancel).
+ */
+async function wpdCopyFile(id, dir, file, handle, state) {
+  const reason = file === undefined ? 'no such object on the device' : String(file.relpath).split('/').map(unsafeName).find((r) => r !== undefined);
+  const target = file === undefined ? '' : path.join(dir, ...String(file.relpath).split('/'));
+  let error = file !== undefined && reason !== undefined ? `unsafe name: ${reason}` : reason;
+  if (error === undefined && existsSync(target)) error = 'a file of that name is already in the folder; it was not replaced';
+  if (error === undefined && file.hold === true) {
+    while (!state.cancelled) await sleep(5); // NOSONAR the fake waits for a wpd.cancel
+    return 'hold';
+  }
+  error ??= file.unplug === true ? 'the device was disconnected' : file.error;
+  if (typeof error === 'string') {
+    send({ id, event: 'file', handle, error });
+    return file?.unplug === true ? 'gone' : 'failed';
+  }
+  mkdirSync(path.dirname(target), { recursive: true });
+  const bytes = typeof file.content === 'string' ? Buffer.from(file.content) : Buffer.alloc(Math.min(file.size ?? 0, 65_536));
+  writeFileSync(`${target}.part`, bytes);
+  renameSync(`${target}.part`, target);
+  send({ id, event: 'file', handle, path: target, size: file.size ?? bytes.length });
+  return 'copied';
+}
+
+function wpdCancel(id, request) {
+  const byId = Number.isInteger(request.request);
+  const byTag = typeof request.tag === 'string' && request.request === undefined;
+  if (!byId && !byTag) {
+    fail(id, 'BAD_REQUEST', 'request must be a whole number, or tag a string');
+    return;
+  }
+  const target = [...copies.entries()].find(([copyId, state]) => (byId ? copyId === request.request : state.tag === request.tag));
+  if (target !== undefined) target[1].cancelled = true;
+  send({ id, ok: true, cancelled: target !== undefined });
+}
+
+function wpdCommand(id, request) {
+  const handlers = {
+    'wpd.list': () => wpdList(id),
+    'wpd.files': () => wpdFiles(id, request),
+    'wpd.cancel': () => wpdCancel(id, request),
+    'wpd.copy': () => void wpdCopy(id, request).catch((e) => fail(id, 'FAILED', String(e))),
+  };
+  if (wpdFile === undefined) fail(id, 'UNKNOWN_COMMAND', `unknown command: ${request.cmd}`);
+  else handlers[request.cmd]();
 }
 
 /** @type {Map<string, { id: number }>} */
@@ -134,6 +313,12 @@ function handle(request) {
     case 'volume.eject':
       if (volumesFile === undefined) fail(id, 'UNKNOWN_COMMAND', `unknown command: ${cmd}`);
       else volumeCommand(id, request);
+      return;
+    case 'wpd.list':
+    case 'wpd.files':
+    case 'wpd.copy':
+    case 'wpd.cancel':
+      wpdCommand(id, request);
       return;
     default:
       fail(id, 'UNKNOWN_COMMAND', `unknown command: ${String(cmd)}`);
