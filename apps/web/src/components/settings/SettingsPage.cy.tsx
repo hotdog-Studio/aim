@@ -776,6 +776,16 @@ describe('<SettingsPage>', () => {
       cy.get(section('Pipeline')).find('li[aria-label="NAS"]').should('not.contain.text', 'Needs');
     });
 
+    it('says "Not available on Windows" for a tool with no build there, in the Tools section and on the header, never "Needs"', () => {
+      const windows: ToolView[] = [
+        { name: 'lsblk', found: false, unavailable: true, neededBy: [need('source', 'block')] },
+        { name: 'ffprobe', found: true, path: 'C:\\tools\\ffprobe.exe', neededBy: [need('transform', 'video')] },
+      ];
+      mountWithTools(windows);
+      cy.get('section#tools li:contains("lsblk")').should('contain.text', 'Not available on Windows — needed by Card reader').and('not.contain.text', 'Not installed');
+      cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Not available on Windows').and('not.contain.text', 'Needs');
+    });
+
     it('shows no "Needs" line when nothing is missing', () => {
       mountWithTools(tools.map((t) => ({ name: t.name, found: true, path: `/usr/bin/${t.name}`, neededBy: t.neededBy })));
       cy.get(section('Sources')).should('not.contain.text', 'Needs');

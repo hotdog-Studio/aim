@@ -9,9 +9,12 @@ type Need = ToolView['neededBy'][number];
 /** A tool found on disk that is a `.cmd` or `.bat` shim. */
 const shimmed = (tool: ToolView): boolean => tool.problem === 'cmd-shim';
 
-/** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts). Tools, not features. */
+/** The words for a tool the worker's system has no build of. */
+const UNAVAILABLE = 'Not available on Windows';
+
+/** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts; one with no build for this system does not). Tools, not features. */
 export function missingCount(tools: readonly ToolView[]): number {
-  return tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.enabled)).length;
+  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.neededBy.some((need) => need.enabled)).length;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -26,9 +29,10 @@ function listed(names: readonly string[]): string {
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
   const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
   const notes: string[] = [];
-  const absent = needed.filter((tool) => !shimmed(tool)).map((tool) => tool.name);
+  const absent = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true).map((tool) => tool.name);
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed`);
   for (const tool of needed.filter((t) => shimmed(t))) notes.push(`Needs ${tool.name}, which is a .cmd shim AIM cannot run`);
+  if (needed.some((tool) => tool.unavailable === true)) notes.push(UNAVAILABLE);
   return notes;
 }
 
@@ -53,6 +57,7 @@ function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
 export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
   if (tool.found) return `Found at ${tool.path ?? ''}`;
   const by = neededByText(tool, nameOf);
+  if (tool.unavailable === true) return by === '' ? UNAVAILABLE : `${UNAVAILABLE} — needed by ${by}`;
   if (shimmed(tool)) {
     const why = `${tool.name} was found at ${tool.path ?? ''}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
     return by === '' ? why : `${why} Needed by ${by}`;

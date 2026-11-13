@@ -68,6 +68,30 @@ describe('needsNotes (the line on a feature that needs a tool that is not usable
   });
 });
 
+describe('a tool with no Windows build (unavailable)', () => {
+  const lsblk: ToolView = { name: 'lsblk', found: false, unavailable: true, neededBy: [need('source', 'block')] };
+  const blkid: ToolView = { name: 'blkid', found: false, unavailable: true, neededBy: [need('source', 'block')] };
+
+  it('is never counted as missing', () => {
+    expect(missingCount([lsblk, blkid])).toBe(0);
+    expect(missingCount([lsblk, missing('ffmpeg', need('core', 'thumbnails'))])).toBe(1);
+  });
+
+  it('puts "Not available on Windows" on the feature that needs it, once, instead of "Needs … not installed"', () => {
+    expect(needsNotes([lsblk, blkid], 'source', 'block')).toEqual(['Not available on Windows']);
+    expect(needsNotes([lsblk, missing('ffmpeg', need('source', 'block'))], 'source', 'block')).toEqual([
+      'Needs ffmpeg, which is not installed',
+      'Not available on Windows',
+    ]);
+    expect(needsNotes([lsblk], 'source', 'ptp')).toEqual([]);
+  });
+
+  it('is a row of the Tools section that says so and what needs it', () => {
+    const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
+    expect(toolLine(lsblk, names)).toBe('Not available on Windows — needed by source:block');
+  });
+});
+
 describe('featureName', () => {
   const plugins = [
     { kind: 'transformer' as const, typeId: 'video', displayName: 'Video proxy / compatible MP4' },

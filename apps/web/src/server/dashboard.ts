@@ -35,6 +35,7 @@ const isTool = (v: unknown): v is ToolView =>
   typeof v['found'] === 'boolean' &&
   (v['path'] === undefined || typeof v['path'] === 'string') &&
   (v['problem'] === undefined || v['problem'] === 'cmd-shim') &&
+  (v['unavailable'] === undefined || v['unavailable'] === true) &&
   Array.isArray(v['neededBy']) &&
   v['neededBy'].every((need) => isNeed(need));
 

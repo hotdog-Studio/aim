@@ -31,7 +31,7 @@ export function ToolsSection({ tools, plugins }: Readonly<ToolsSectionProps>): R
           {tools.map((tool) => (
             <li key={tool.name} className="flex flex-wrap gap-x-2">
               <span className="font-mono">{tool.name}</span>
-              <span className={tool.found ? MUTED : WARNING}>{toolLine(tool, (need) => featureName(plugins, need))}</span>
+              <span className={tool.found || tool.unavailable === true ? MUTED : WARNING}>{toolLine(tool, (need) => featureName(plugins, need))}</span>
             </li>
           ))}
         </ul>

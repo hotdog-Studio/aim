@@ -154,6 +154,48 @@ describe('toolsReport', () => {
   });
 });
 
+describe('tools with no Windows build (windows: false)', () => {
+  const none = lookupOf({});
+  const DEVICE_TOOLS = ['lsblk', 'blkid', 'mount', 'umount', 'blockdev', 'gphoto2'];
+  /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
+  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+
+  it('marks the Linux device sources and nothing else', () => {
+    const flagged = allNeeds().filter((need) => need.windows === false);
+    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['source:block', 'source:ptp']);
+    expect(flagged.flatMap((need) => need.tools).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
+  });
+
+  it('on win32 with the default settings and nothing installed: the six device tools are unavailable, only ffmpeg is counted', async () => {
+    const report = await toolsReport(AppSettingsSchema.parse({}), none, 'win32');
+    expect(report.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual(DEVICE_TOOLS.toSorted());
+    expect(counted(report)).toEqual(['ffmpeg']);
+    // They still say what needs them, as the settings have it.
+    expect(report.find((t) => t.name === 'lsblk')).toEqual({ name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] });
+  });
+
+  it('on linux the same settings count as before: ffmpeg and the six device tools, none unavailable', async () => {
+    const report = await toolsReport(AppSettingsSchema.parse({}), none, 'linux');
+    expect(report.some((t) => 'unavailable' in t)).toBe(false);
+    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...DEVICE_TOOLS].toSorted());
+  });
+
+  it('is the platform given that decides, not the machine running the test (darwin counts as linux)', async () => {
+    expect((await toolsReport(AppSettingsSchema.parse({}), none, 'darwin')).some((t) => t.unavailable === true)).toBe(false);
+  });
+
+  it('keeps a found device tool found on win32, still flagged unavailable for the features that need it', async () => {
+    const report = await toolsReport(AppSettingsSchema.parse({}), lookupOf({ gphoto2: 'C:\\tools\\gphoto2.exe' }), 'win32');
+    expect(report.find((t) => t.name === 'gphoto2')).toMatchObject({ found: true, path: 'C:\\tools\\gphoto2.exe', unavailable: true });
+  });
+
+  it('warns about a missing device tool on linux and not on win32', async () => {
+    const dflt = AppSettingsSchema.parse({});
+    expect(await missingToolWarnings(dflt, none, 'win32')).toEqual([]);
+    expect((await missingToolWarnings(dflt, none, 'linux')).map((w) => w.split(' ')[0])).toEqual(['Card', 'Camera']);
+  });
+});
+
 describe('missingToolWarnings', () => {
   it('names an enabled instance whose tool is missing, once per instance, in list order', async () => {
     const warnings = await missingToolWarnings(
@@ -180,7 +222,7 @@ describe('missingToolWarnings', () => {
   });
 
   it('reads the source and exporter lists too', async () => {
-    const warnings = await missingToolWarnings(doc({ sources: [instance('c', 'ptp')], exporters: [instance('r', 'rclone')] }), lookupOf({}));
+    const warnings = await missingToolWarnings(doc({ sources: [instance('c', 'ptp')], exporters: [instance('r', 'rclone')] }), lookupOf({}), 'linux');
     expect(warnings).toEqual(['r name is on but needs rclone, which is not installed.', 'c name is on but needs gphoto2, which is not installed.']);
   });
 });

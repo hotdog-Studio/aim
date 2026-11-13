@@ -269,7 +269,7 @@ export class HealthMonitor {
   /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool);
+      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform);
     } catch {
       return this.last.tools;
     }

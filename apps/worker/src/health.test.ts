@@ -222,6 +222,16 @@ describe('HealthMonitor', () => {
       expect(m.view().tools).toEqual(before);
     });
 
+    it.each([
+      { platform: 'win32' as const, unavailable: ['blkid', 'blockdev', 'gphoto2', 'lsblk', 'mount', 'umount'] },
+      { platform: 'linux' as const, unavailable: [] },
+    ])('marks the tools only the Linux device sources use unavailable on $platform, from the monitor’s platform', async ({ platform, unavailable }) => {
+      const m = monitorWith([], { platform });
+      settings = AppSettingsSchema.parse({});
+      await m.check();
+      expect(m.view().tools.filter((t) => t.unavailable === true).map((t) => t.name).toSorted()).toEqual(unavailable);
+    });
+
     it('uses the worker’s own resolver when none is injected (nothing is started: no throw, one entry per tool)', async () => {
       const m = monitorWith([], { resolveTool: undefined });
       await m.check();

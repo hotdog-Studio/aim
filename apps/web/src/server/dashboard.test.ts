@@ -108,10 +108,13 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     const ffmpeg = { name: 'ffmpeg', found: true, path: '/usr/bin/ffmpeg', neededBy: [{ kind: 'core', typeId: 'thumbnails', enabled: true }] };
     const shim = { name: 'immich', found: false, path: 'C:\\npm\\immich.cmd', problem: 'cmd-shim', neededBy: [] };
     const odd = [ffmpeg, 'x', null, { name: 'noFound', neededBy: [] }, { name: 'badNeeded', found: false, neededBy: 'x' }, { name: 'badEntry', found: false, neededBy: [{ kind: 'nope', typeId: 'a', enabled: true }] }, shim];
-    await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: odd }) }) });
+    const first = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: odd }) }) });
     expect(await settingsHealth()).toMatchObject({ tools: [ffmpeg, shim] });
-    await stub?.close();
-    stub = undefined;
+    const unavailable = { name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] };
+    await first.close();
+    const second = await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [unavailable, { ...unavailable, name: 'x', unavailable: false }, { ...unavailable, name: 'y', unavailable: 'yes' }] }) }) });
+    expect((await settingsHealth()).tools).toEqual([unavailable]);
+    await second.close();
     await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: 'ffmpeg' }) }) });
     expect((await settingsHealth()).tools).toEqual([]);
   });

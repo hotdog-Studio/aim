@@ -3,6 +3,8 @@
 // and how that is worded; it does not change what a missing tool does: a feature whose tool is missing still fails on its own, with
 // the wording it has always had.
 import type { ToolView } from '@aim/core/events';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
 import type { ResolvedTool } from './tools.ts';
 
@@ -14,6 +16,8 @@ export interface ToolNeed {
   /** The plugin type id (`video`, `restic`, `ptp`); for a `core` need, the part of AIM (`thumbnails`). */
   typeId: string;
   tools: string[];
+  /** `false`: the tools have no build for Windows, so on a Windows worker this feature's tools are unavailable, never missing. Absent: they do. */
+  windows?: false;
 }
 
 /**
@@ -37,8 +41,8 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
     { kind: 'exporter', typeId: 'restic', tools: ['restic'] },
   ],
   source: [
-    { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'] },
-    { kind: 'source', typeId: 'ptp', tools: ['gphoto2'] },
+    { kind: 'source', typeId: 'block', tools: ['lsblk', 'blkid', 'mount', 'umount', 'blockdev'], windows: false },
+    { kind: 'source', typeId: 'ptp', tools: ['gphoto2'], windows: false },
     { kind: 'source', typeId: 'rclone', tools: ['rclone'] },
   ],
 };
@@ -54,6 +58,9 @@ export type ToolLookup = (name: string) => Promise<ResolvedTool | undefined>;
 
 const LISTS = { transform: 'transforms', exporter: 'exporters', source: 'sources' } as const;
 
+/** Whether `need` does not apply on `platform`: its tools have no build there. */
+const notOn = (need: ToolNeed, platform: Platform): boolean => platform === 'win32' && need.windows === false;
+
 /** Whether a feature is on: a `core` need always; else any instance of its type that is enabled. */
 function enabledIn(need: ToolNeed, doc: AppSettings): boolean {
   if (need.kind === 'core') return true;
@@ -64,15 +71,18 @@ function enabledIn(need: ToolNeed, doc: AppSettings): boolean {
  * Every tool in the table with whether AIM can start it (a `.cmd` shim is found on disk but cannot be started: `problem`),
  * where it is, and the features that need it with whether one of their instances is on in `doc`.
  */
-export function toolsReport(doc: AppSettings, lookup: ToolLookup): Promise<ToolView[]> {
+export function toolsReport(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<ToolView[]> {
   const needs = allNeeds();
   return Promise.all(
     toolNames().map(async (name): Promise<ToolView> => {
       const found = await lookup(name);
-      const neededBy = needs.filter((need) => need.tools.includes(name)).map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) }));
-      if (found === undefined) return { name, found: false, neededBy };
-      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, neededBy };
-      return { name, found: true, path: found.path, neededBy };
+      const users = needs.filter((need) => need.tools.includes(name));
+      // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
+      const unavailable = users.every((need) => notOn(need, platform)) ? ({ unavailable: true } as const) : {};
+      const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform)) }));
+      if (found === undefined) return { name, found: false, ...unavailable, neededBy };
+      if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, neededBy };
+      return { name, found: true, path: found.path, ...unavailable, neededBy };
     }),
   );
 }
@@ -97,14 +107,15 @@ function warningsOf(name: string, tools: readonly string[], answers: ReadonlyMap
  * What saving `doc` should warn about: each enabled transform, exporter and source instance (in list order) whose type needs a tool
  * that is not installed, or is a `.cmd` shim. A warning, not an error: the instance is saved and fails alone when it runs.
  */
-export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup): Promise<string[]> {
+export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, platform: Platform = currentPlatform()): Promise<string[]> {
   const answers = new Map(await Promise.all(toolNames().map(async (name) => [name, await lookup(name)] as const)));
   const warnings: string[] = [];
   for (const kind of ['transform', 'exporter', 'source'] as const) {
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
-      const tools = (TOOL_NEEDS[kind] ?? []).find((need) => need.typeId === instance.type)?.tools ?? [];
-      warnings.push(...warningsOf(instance.name, tools, answers));
+      const need = (TOOL_NEEDS[kind] ?? []).find((n) => n.typeId === instance.type);
+      if (need === undefined || notOn(need, platform)) continue;
+      warnings.push(...warningsOf(instance.name, need.tools, answers));
     }
   }
   return warnings;

@@ -117,6 +117,18 @@ describe('<StatusStrip>', () => {
       cy.contains('missing').should('not.exist');
     });
 
+    it('does not count a tool that has no build for the worker’s system (unavailable)', () => {
+      const lsblk: HealthView['tools'][number] = { name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] };
+      mountWith([lsblk, tool('ffmpeg', true)]);
+      cy.contains('[data-tone="warn"]', '1 tool missing').should('be.visible');
+    });
+
+    it('shows nothing when only unavailable tools are not found', () => {
+      mountWith([{ name: 'lsblk', found: false, unavailable: true, neededBy: [{ kind: 'source', typeId: 'block', enabled: true }] }]);
+      cy.contains('Service').should('be.visible');
+      cy.contains('missing').should('not.exist');
+    });
+
     it('reads a frame without tools (a worker older than the web) as none missing', () => {
       const older: Partial<HealthView> = health();
       delete older.tools;
