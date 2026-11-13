@@ -175,7 +175,7 @@ Commands for a detected card, camera or folder.
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `POST /api/devices/{id}/import` | session + CSRF | Import a device now |
-| `POST /api/devices/{id}/unmount` | session + CSRF | Unmount a card |
+| `POST /api/devices/{id}/unmount` | session + CSRF | Unmount a card; a Windows card reader's card is ejected |
 
 ### Jobs
 

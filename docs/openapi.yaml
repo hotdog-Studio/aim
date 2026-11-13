@@ -273,7 +273,7 @@ paths:
       description: |
         Queues an import of the card, camera or folder. The body is optional; `exporters` limits the
         job to those exporter instance ids. 409 while the card is still being detected, is ignored,
-        is busy, or already importing.
+        is busy, or already importing, `This card was ejected` for an ejected card and `Unmount in progress` while its eject runs.
       security: [{session: [], csrf: []}]
       requestBody:
         required: false
@@ -304,10 +304,14 @@ paths:
       operationId: unmountDevice
       tags: [Devices]
       summary: Unmount a card
-      description: Only a source that mounts cards can be unmounted; 409 for a folder or an upload, and while a job runs. May take up to 30 seconds.
+      description: |
+        Only a source with a card to remove can be unmounted; 409 `Nothing to unmount` for a folder or an upload, `Import in
+        progress` while a job runs, and for a source that can eject (the Windows card reader) `Unmount in progress` while an
+        earlier Unmount or the eject after a job is under way, `This card was ejected` for a card that already was, and `Card is
+        still being detected`. For such a source Unmount asks the operating system to eject the one volume. May take up to 30 seconds.
       security: [{session: [], csrf: []}]
       responses:
-        '204': {description: Unmounted.}
+        '204': {description: 'Unmounted, or ejected (the card is `ejected`). Also the answer when the eject was refused: the card keeps its state and its `message` says why.'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -408,7 +412,7 @@ paths:
       description: |
         Queues a new job for the files this one did not finish. 409 for an upload's job (`Upload the
         files again`), `Retried as #N` when a later job already retried this one, `Card not connected`,
-        `Card is ignored` and `Nothing to retry`.
+        `Card is ignored`, `Nothing to retry` and, for a card whose eject is under way, `Unmount in progress`; an ejected card is `Card not connected`.
       security: [{session: [], csrf: []}]
       responses:
         '202':
@@ -633,7 +637,7 @@ paths:
       security: [{session: [], csrf: []}]
       responses:
         '200':
-          description: How many history rows went.
+          description: How many files the card's index held (a file recognised by its content under two times counts once).
           content:
             application/json:
               schema:
@@ -662,7 +666,7 @@ paths:
       security: [{session: [], csrf: []}]
       responses:
         '200':
-          description: How many index rows were removed.
+          description: How many files the card's index held (a file recognised by its content under two times counts once).
           content:
             application/json:
               schema:
@@ -1376,7 +1380,7 @@ components:
         - system.error
     DeviceState:
       type: string
-      enum: [detected, not_camera, ignored, waiting, importing, done, error]
+      enum: [detected, not_camera, ignored, waiting, importing, done, ejected, error]
     SourceCapabilities:
       type: object
       required: [mounts, camera, cameraFolders, removable]
@@ -1406,6 +1410,7 @@ components:
         hasRules: {type: boolean}
         jobId: {type: integer}
         busy: {type: boolean}
+        ejects: {type: boolean, description: The source can eject a card (the Windows card reader); its finished card reads Imported until it is ejected. Absent for a source that cannot.}
     ExporterProgress:
       type: object
       required: [id, name, status, files_done, files_total, bytes_done]

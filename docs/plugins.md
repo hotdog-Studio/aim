@@ -612,8 +612,9 @@ binary is missing.
 
 A source type finds the cards AIM imports from. Settings has a Sources section: one instance per
 card reader, camera, folder or remote, each with its own name ("Card reader", "Studio NAS"), an
-enable toggle and the form of its type's `config`. A new install has a `block` and a `ptp` instance,
-both on.
+enable toggle and the form of its type's `config`. A new install has a `block` and a `ptp` instance
+on Linux, a `volumes` card reader on Windows, and none on macOS; all on. An existing install's stored sources are never changed by
+the platform.
 
 What AIM does with a source's cards is declared once, as four capabilities. AIM reads these and
 never the source's name:
@@ -628,7 +629,8 @@ never the source's name:
   scanned. `hasCameraFolders()` is asked only of a source with this capability. Without it the
   whole card is scanned.
 - `removable`: a finished card reads "Safe to remove", offers Unmount and sends `card.removable`.
-  Without it a finished card reads "Imported", and Unmount is refused.
+  Without it a finished card reads "Imported", and Unmount is refused. A source that also has `eject` (below)
+  reads "Imported" until the card is ejected, whatever it declares.
 
 The rules:
 
@@ -651,13 +653,24 @@ The rules:
   `{ ejected: true }` once the volume is ejected (its drive letter is gone, or the letter is still
   there with no media in it) and the card reads "Ejected — safe to remove". Its row then stays,
   although the volume has left the poll, until the same key reports media again (a new plug) or 24
-  hours have passed; it starts no job and offers no Unmount, and a restart of the worker forgets
+  hours have passed, or a listing has the same card id under another key; it starts no job and offers no Unmount, and a restart of the worker forgets
   it. Answer `{ ejected: false, reason: 'in_use', message }` when the system refused because
   another program has the volume open: the card keeps its state and shows `message`, and is not
   marked safe. `reason: 'unsupported'` says the volume cannot be ejected, and AIM then treats the
   card like one of a source without `eject`: the session is closed and the card reads "Unmounted".
-  A throw counts as `in_use`. Ask for the one volume only, never for the device behind it. A
-  source without `eject` behaves as before.
+  A throw counts as `in_use`, with the message `Windows could not eject this card: another program is using it` (`EJECT_IN_USE_MESSAGE`
+  in `@aim/core/plugins`), and so does an `eject` that has not answered in 15 seconds: its late answer is ignored. Ask for the one volume only, never for the device behind it.
+  A source without `eject` behaves as before. While an `eject` runs the card is busy: a second Unmount, an Import and a Retry of its jobs
+  answer 409 `Unmount in progress`, so `eject` is not called twice for one card.
+  - **Answer `unsupported` only for a card that can never be ejected.** An eject you could not confirm now (your helper is down, no
+    answer in time, the slot changed) is `in_use`, with a message that says what to do; `unsupported` makes AIM call the card "Unmounted"
+    and announce it safe to remove. The built-in Windows card reader never answers `unsupported`: a volume stays mounted until Windows ejects it.
+  - **Do not list the volume again until it has media again.** After you answer `{ ejected: true }`, the next `poll()` must not list that
+    volume (its letter is gone, or the slot has no media). A listing at the card's key, or of its id under another key, is a new plug and
+    brings the card back as a waiting card: with Auto-import on that is a new job, and with "Unmount when done" on an eject, a relist and
+    a job again, round and round. AIM keys a card by its `devPath`, else its `port`, else the instance and the id; keep the key the same for one plug (the built-in reader
+    sets `devPath` to the drive root), so that a different card in the same slot is a new plug. A listing that AIM began before your `eject` answered is ignored; one it
+    began after is not.
 - Files are read in place when the session has a `root`, or through `materialize`, which returns a
   local path (copy the file into `workDir` first when it is not local). AIM never writes to a card,
   and a source must not either.

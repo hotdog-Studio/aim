@@ -219,7 +219,7 @@ paths:
       operationId: importDevice
       tags: [Commands]
       summary: Queue an import
-      description: 409 while the card is being detected, is ignored, busy, unreachable or importing.
+      description: 409 while the card is being detected, is ignored, busy, unreachable or importing, ejected (`This card was ejected`) or being ejected (`Unmount in progress`).
       requestBody:
         required: false
         content:
@@ -246,9 +246,11 @@ paths:
       operationId: unmountDevice
       tags: [Commands]
       summary: Unmount a card
-      description: 409 for a source that does not mount and while a job runs.
+      description: |
+        409 `Nothing to unmount` for a source with nothing to remove and `Import in progress` while a job runs; for a source that can eject
+        also `Unmount in progress`, `This card was ejected` and `Card is still being detected`. Such a source is asked to eject the one volume.
       responses:
-        '204': { description: Unmounted. }
+        '204': { description: 'Unmounted, or ejected (state `ejected`); also a refused eject, whose reason is the card''s message.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
@@ -313,7 +315,7 @@ paths:
       summary: Delete a card's record and history
       responses:
         '200':
-          description: How many history rows went.
+          description: How many files the card's index held (a file recognised by its content under two times counts once).
           content:
             application/json:
               schema:
@@ -337,7 +339,7 @@ paths:
       summary: Forget a card's import history
       responses:
         '200':
-          description: How many index rows were removed.
+          description: How many files the card's index held (a file recognised by its content under two times counts once).
           content:
             application/json:
               schema:
