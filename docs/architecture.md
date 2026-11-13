@@ -5,7 +5,8 @@ How AIM is built, for someone who is about to change it. For what each setting d
 
 ## The parts
 
-AIM is one Docker image that runs two Node processes under a small supervisor, and shares one SQLite file between them.
+AIM is one Docker image that runs two Node processes under a small supervisor, and shares one SQLite file between them. On Windows the same two
+processes run natively under `scripts/start.mjs`, with no Docker (see "The Windows helper" below).
 
 ```mermaid
 flowchart LR
@@ -35,6 +36,12 @@ flowchart LR
 started again with a back-off, and the worker is untouched, so a running import survives a web crash. The worker dying stops the web and ends
 the container, so Docker's restart policy brings both back. On SIGTERM the supervisor forwards the signal; the worker gives running jobs 30
 seconds to reach a file boundary.
+
+On Windows `start.mjs` runs from the build folder, with the Node that started it. A signal sent to a process there ends it outright, so a stop
+(Ctrl+C, Ctrl+Break, the console closing) asks the worker through its token-protected `POST /shutdown` instead and waits for it; the web server
+exits on the interrupt by itself, because it shares the console, and is ended once the worker is down. `node start.mjs stop` does the same for a
+running AIM found through `aim.lock`. A worker that ends with exit code 0 by itself counts as a stop on Windows (the stop command asked it), any
+other code as a crash, and the supervisor exits with the worker's code. The web server listens on `127.0.0.1` unless `HOSTNAME` says otherwise.
 
 ### Who writes what
 
@@ -69,15 +76,84 @@ The wiring order is the way to read it:
 | Bus and API | `bus.ts`, `api.ts`, `commands.ts` | An in-process event bus, and the Fastify API with a bearer-token check on every request |
 | Health | `health.ts` | Every minute: Immich reachable, folder roots mounted and with free space; also the daily job-log prune |
 | Thumbnails | `thumbs.ts`, `previews.ts` | 160 px WebP thumbnails, made after the files are exported |
-| System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing |
+| System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing (`endTree`) |
+| Tools | `tools.ts`, `tool-needs.ts` | The one resolver that finds each outside program (the tools folder, then `PATH`) and refuses `.cmd` shims; the table of which feature needs which tool, behind the health report |
+| Config folder | `config-dir.ts` | Makes the config folder private on Windows and holds `aim.lock`, so one AIM runs per folder |
+| Windows helper | `win-helper.ts` | The client of `aim-helper.exe`, and the worker's own start of it (Windows only) |
 
 ### The worker API
 
 Every route needs `Authorization: Bearer <token>`. The token is 32 random bytes in hex, written at start to `<config>/worker.token` with mode 0600, which
 is how the web process learns it. The routes are few: `GET /health`, `/state` and `/events`; commands (`POST /devices/:id/import`, `/devices/:id/unmount`,
-`/jobs/:id/cancel`, `/jobs/:id/retry`, `PATCH /volumes/:id`, `DELETE /volumes/:id` and `/volumes/:id/history`, `POST /notifications/read`, `POST /layout/preview`); `POST /settings/reload` and `/settings/validate`; `GET /plugins`;
+`/jobs/:id/cancel`, `/jobs/:id/retry`, `PATCH /volumes/:id`, `DELETE /volumes/:id` and `/volumes/:id/history`, `POST /notifications/read`, `POST /layout/preview`); `POST /shutdown` (the same stop as SIGTERM, answered 202 before the listener closes; the image does not use it); `POST /settings/reload`, `/settings/validate` and `/settings/tool-warnings`; `GET /plugins`;
 `POST /plugins/test`; `GET /fs/dirs`; `GET /rclone/remotes`; the upload routes; `POST /thumbs/clear`; and the test routes (`/test/plug`, `/test/unplug`, `/test/reset`)
-that exist only with `AIM_TEST_HOOKS=1`. [api.md](api.md) lists the web app's side of the same operations.
+that exist only with `AIM_TEST_HOOKS=1` (and `/test/interrupt`, which delivers SIGINT or SIGBREAK to the worker's own handlers). [api.md](api.md) lists the web app's side of the same operations.
+
+### Processes and how they end
+
+Every outside program the worker starts goes through `sys.ts`, and one function there, `endTree(pid, { platform, grace })`, ends it and everything
+it started: when a job is cancelled, when a tool passes its time-out (a `run` that times out now ends the whole tree, on both platforms), and when
+AIM shuts down.
+
+- On Linux and macOS it sends SIGTERM to the tool's process group and to every process below it, waits two seconds, takes a fresh snapshot of the
+  process table and sends SIGKILL to the union. `grace: false` sends the SIGKILL at once.
+- On Windows it runs `taskkill /PID <pid> /T /F` from `%SystemRoot%\System32` once: a console program has no SIGTERM there, so there is no grace
+  step. Exit 0 and exit 128 (the process is already gone) are silent; any other failure is logged once and never thrown.
+- It never rejects. On Windows a child that has already exited is not handed to `taskkill` (its process id may be reused at once), and a `run` child that
+  has already exited is not signalled by its pid on Linux either; its pipes are closed instead.
+- The rclone daemon is asked to quit first: `core/quit` on its remote-control port (one second to be accepted), then up to three seconds for it to
+  exit, and only a daemon that is still running, or could not be asked, goes to `endTree`. `core/quit` is posted only to a daemon that has
+  answered `core/pid` with its own pid, never to a process that merely holds the port.
+- The supervisor scripts (`scripts/start.mjs`, `scripts/dev.mjs`) have the same function for their children, because they are plain `.mjs`
+  files that cannot import the worker and the image copies `start.mjs` alone. On Linux theirs sends one signal, since the supervisor owns the
+  wait (its kill timer); on Windows it is the same `taskkill`.
+
+A tool is started by its absolute path, resolved by `tools.ts`: the tools folder first, then `PATH` (see [operations.md](operations.md#the-tools-folder)).
+No `.cmd` or `.bat` file is ever run, and no shell string is built: a program that resolves only to a shim is reported and refused, and the
+Immich CLI is started as `node <its JavaScript entry>` when the shim is npm's.
+
+### Where the platform matters
+
+Behaviour that differs by operating system takes a `Platform` (`'linux' | 'win32' | 'darwin'`, `@aim/core/platform`) as a parameter, or an
+injected value that defaults to the real one, and its tests run every value on every machine. `process.platform` is read directly only in
+`main.ts` and the scripts' entry points. `packages/core/src/platform.ts` is the one place for the default folders (Linux `/config` and
+`/import`; Windows `%ProgramData%\AIM` and `%SystemDrive%\AIM\import`; none on macOS, which refuses to start until `AIM_CONFIG_DIR` and
+`AIM_ALLOWED_ROOTS` are set) and for the delimiter of `AIM_ALLOWED_ROOTS`; a test fails when a quoted `'/config'` or `'/import'` appears in
+product source anywhere else. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
+as `\`, no trailing separator). Anything that touches the real operating system (`icacls`, `taskkill`, the helper) sits behind an injected
+runner with a fake in the tests and one small real test that skips on the other platform.
+
+### The Windows helper
+
+`aim-helper.exe` is one console program in C# (`tools/win-helper`), compiled by `scripts/build-win-helper.mjs` with the C# compiler of the .NET
+Framework that ships with Windows, so it needs no SDK and no NuGet. The worker and the supervisor each talk to a copy of it over its
+standard streams: one JSON object per line, UTF-8, ASCII on the wire (every other character leaves as `\uXXXX`).
+
+- A request is `{ id, cmd, ...args }`; the reply is `{ id, ok: true, ...result }` or `{ id, ok: false, code, message }`. A command that
+  streams sends `{ id, event, ... }` lines before its final reply. A line that is not a request is answered with `id: null` and
+  `BAD_REQUEST`, and the helper goes on. The codes are `BAD_REQUEST`, `UNKNOWN_COMMAND`, `NOT_FOUND` and `FAILED` (its message holds
+  `Win32 error N`); the client adds `HELPER_DIED`, `HELPER_UNAVAILABLE`, `TIMEOUT` and `ABORTED`.
+- Commands: `hello`, `job.adopt { pid }` and `job.release`. `hello` answers its version and the sorted list of commands. `job.adopt` creates a
+  job object once per helper, with kill-on-close set, and assigns the named process to it; the helper is not in the job. `job.release` only
+  clears the kill-on-close flag: it ends no process and takes no pid.
+- The supervisor starts its helper first, `hello`, then `job.adopt` with its own pid, and only then spawns the worker and the web server, which
+  join the same job as children. The worker starts a helper of its own right after it takes the instance lock and before it opens the
+  database or starts any tool, and adopts itself. A crash, a process killed in Task Manager or a closed console therefore ends the worker,
+  the web server and every tool they started, within seconds, and the next start recovers as after any crash.
+- A helper that dies is, by design, a hard end of AIM: the job it holds kills the adopted process. The job-holding helper is never
+  restarted; the supervisor restarts the worker if it is the worker that died, and the next start recovers. The helper ends when its standard
+  input closes. It is started with all three streams piped, which gives it a console of its own, and it ignores Ctrl+C, Ctrl+Break and the
+  console close, so a keypress in AIM's console does not end its own job.
+- An orderly stop ends the tools first, as on Linux, then the worker releases its lock, sends `job.release` and closes the helper's standard
+  input. The supervisor does the same after both its children have stopped, and waits up to five seconds for the helper to exit. A process
+  the job kills exits with code 0, so the supervisor logs `start: stopped, exit <code>` on that path only: the line shows the release worked.
+- A build without the helper still starts. The supervisor logs one line and the worker raises one `system.error` ("The Windows helper is
+  missing: tools may be left running after a crash, and card readers and USB cameras are not listed"); a helper that is present but fails
+  to start raises "The Windows helper could not be started (<reason>): …", and a relative `AIM_HELPER_PATH` is refused. `AIM_HELPER_PATH`
+  names the exe (an absolute path); by default it is `helper\aim-helper.exe` in the build folder, found beside `start.mjs` by the
+  supervisor (who passes it to the worker) or beside `worker\` by the worker.
+- Device commands (volumes and portable devices, in later waves) will run in a second instance of the same program that holds no job and is
+  restarted once a minute, so a crash in device code cannot take AIM down. Nothing in this release uses it.
 
 ### The event stream
 
@@ -228,6 +304,7 @@ running job keeps the settings it started with.
 | Add a page or an API route | `apps/web/src/app/`; read through `server/queries.ts`, write only users, sessions and settings from the web, and ask the worker for the rest |
 | Change how a file is placed | The layout engine in `packages/core/src/layout` and the Folder exporter in `apps/worker/src/exporters/folder.ts` |
 | Add a worker command | `commands.ts` and a route in `api.ts`, then a forwarding route in the web app |
+| Behave differently on Windows (or another system) | Take a `Platform` from `@aim/core/platform` as a parameter and test every value on every machine ("Where the platform matters"); the default folders are in `packages/core/src/platform.ts` and nowhere else |
 | Support a new camera or card layout | The scan's folder and sidecar rules in `apps/worker/src/scan.ts` and `scan-pairing.ts`, and a fixture card in `test/fixtures/cards.ts` |
 
 Run the tests that sit beside the code you change, then the whole set in [CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request).
@@ -244,7 +321,7 @@ The following hold everywhere, and the code is arranged around them.
    or one an Import ▾ left out, still gets the earlier files: the next job for that card (a card plugged in again, or a manual Import) finds a known file and runs it for the instances
    with no record of it only (`only` in the scan). The dedupe index is written from the run's results and read by the next scan. The after-import step
    asks for more than the index does, and reads per-file records of what landed where; its rule is in [operations.md](operations.md#after-import-move-or-delete).
-3. **Commands run through `sys.ts`.** `execFile`, an argument array, a time-out, and no shell.
+3. **Commands run through `sys.ts`.** `execFile`, an argument array, a time-out, and no shell. A program is started by a computed absolute path, never a bare name, and never a `.cmd` or `.bat`.
 4. **One writer per table.** The worker for the import tables, the web for users, sessions and settings.
 5. **Secrets are masked** at every boundary that leaves the worker, and never leave for a host the owner did not name.
-6. **Paths are made safe** before they are used: each rendered segment loses separators and control characters and is cut to a bound, and the result must stay under the root.
+6. **Paths are made safe** before they are used: each rendered segment loses separators and control characters, is cut to a bound, and gets a leading `_` when Windows reserves its name (`CON`, `NUL`, `COM1`, …), and the result must stay under the root.

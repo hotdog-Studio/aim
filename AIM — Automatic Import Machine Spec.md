@@ -4,7 +4,7 @@ Oct 23, 2026 · @Thomas
 
 ## Overview
 
-AIM is a single Docker container that imports photos and videos from any camera or card plugged in over USB, with no clicks needed. It works like A.R.M. (Automatic Ripping Machine), but for camera storage: plug in, it mounts read-only, finds new files, and either copies them to a folder, uploads them to Immich, or both. It also imports from a folder that other tools fill (Syncthing, an SMB share, a script) and from photos sent through the web UI by a phone or laptop away from home; both run through the same pipeline.
+AIM is a single Docker container that imports photos and videos from any camera or card plugged in over USB, with no clicks needed. (Since Sprint 18 it also runs natively on Windows, without Docker, for the sources that need no device: see Deployment.) It works like A.R.M. (Automatic Ripping Machine), but for camera storage: plug in, it mounts read-only, finds new files, and either copies them to a folder, uploads them to Immich, or both. It also imports from a folder that other tools fill (Syncthing, an SMB share, a script) and from photos sent through the web UI by a phone or laptop away from home; both run through the same pipeline.
 
 **Goals**
 
@@ -77,7 +77,9 @@ scripts/start.mjs            # container entrypoint: runs both, restarts a dead 
   | `POST /layout/preview` | Render a layout against sample files |
   | `GET /fs/dirs` | Directory picker |
   | `GET /rclone/remotes` | Remote list |
-  | `POST /settings/reload` | Pick up saved settings |
+  | `POST /settings/reload` | Pick up saved settings (and look for the outside programs again) |
+  | `POST /settings/tool-warnings` | Given a settings document: the enabled instances that need a program that is not installed, as sentences; `[]` for a document the schema refuses |
+  | `POST /shutdown` | Stop: the same as SIGTERM, answered 202 `{ "stopping": true }` before the listener closes; the image does not use it |
   | `POST /notifications/read` | Mark kept notifications read: `{ids}` or `{up_to}`; answers `{unread}` |
   | `POST /uploads/check` | Classify a manifest against a card's history without creating anything |
   | `POST /uploads` | Create an upload job from a manifest; answers the files to send |
@@ -93,7 +95,11 @@ scripts/start.mjs            # container entrypoint: runs both, restarts a dead 
 - **Web runtime:** a normal Next app, with no `instrumentation.ts` background work. Route handlers use the nodejs runtime. `serverExternalPackages`: `better-sqlite3`, `@node-rs/argon2`. Set `transpilePackages: ['@aim/core']`.
 - **Hardware:** only the worker calls the system, always via `sys.ts` (`execFile`, never a shell string).
 - **Dev:** `pnpm dev` (`scripts/dev.mjs`) runs `node --watch` for the worker and `next dev` for the web app, with fake devices and a throwaway config folder under `.aim/dev/` unless the environment names them; Ctrl-C stops both. Editing UI code never interrupts an import.
+- **One AIM per config folder:** the worker takes an exclusive lock, `aim.lock` (`{ pid, started, token }` and, where the system tells, the process start time and the boot id), before it opens the database or starts any tool. A second AIM on the same folder prints "AIM is already running on this config folder (process N)" and exits 3. A lock a dead process left, or one written before the machine last booted, is taken over.
+- **Default folders** come from one function, `@aim/core/platform`: Linux `/config` and `/import`; Windows `%ProgramData%\AIM` and `%SystemDrive%\AIM\import`; macOS none (AIM refuses to start until `AIM_CONFIG_DIR` and `AIM_ALLOWED_ROOTS` are set). `AIM_CONFIG_DIR` and `AIM_ALLOWED_ROOTS` override them on every platform; platform-specific code takes a `Platform` as an input and is tested for every value on every machine.
+- **Tools:** every outside program is found by one resolver: `AIM_TOOLS_DIR` (default `<config>/tools`) and its subfolders and their `bin` folders first, then `PATH`. A `.cmd` or `.bat` file is never run; a tool and everything it started are ended by one function (`endTree`: SIGTERM, two seconds, SIGKILL; `taskkill /T /F` on Windows). The worker's health report lists the tools, which features need them and whether each is found.
 - **Container supervision:** `tini` runs `scripts/start.mjs`, which spawns both processes and forwards signals. A web process that dies is restarted with a back-off (1 s doubling to 30 s) without stopping the worker or a running import; if the worker dies it stops the web and exits non-zero so Docker's restart policy recovers. On SIGTERM the worker gets 30 s to finish the current file; anything still running is marked `failed (interrupted)`.
+- **Native supervision (Windows):** `node start.mjs` in the build folder starts the worker and the web server with the Node that runs it; the web server listens on `127.0.0.1` unless `HOSTNAME` says otherwise (the image sets `0.0.0.0`). Before it starts anything the supervisor joins a job object with kill-on-close set, through `aim-helper.exe`, and the worker does the same, so however AIM ends nothing it started stays running. A stop (Ctrl+C, Ctrl+Break, `node start.mjs stop`) is a `POST /shutdown` to the worker, which gives running imports 30 seconds; closing the console window or a PC shutdown is a hard end that the next start recovers from as after a crash. The config folder is made private (only the account, SYSTEM and Administrators) when AIM creates it.
 
 ## Device detection and mounting
 
@@ -585,7 +591,7 @@ Each folder exporter has a root directory plus a layout, which is a folder templ
 
 **Validation and preview**
 
-- The full path must end in a filename token. Each segment is sanitised (`/`, `\`, `:`, control characters removed, trimmed, cut at 240 UTF-8 bytes on a code-point boundary), and the resolved path must stay under the root.
+- The full path must end in a filename token. Each segment is sanitised (`/`, `\`, `:`, control characters removed, trimmed, cut at 240 UTF-8 bytes on a code-point boundary), a segment that Windows reserves (`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM0`-`COM9`, `LPT0`-`LPT9` and `COM¹`-`COM³`, `LPT¹`-`LPT³`, in any case, alone or before an extension) gets a leading `_` on every platform (a trailing dot or space is dropped first), and the resolved path must stay under the root. A root is a POSIX path, a drive-letter path (`D:\Photos`) or a UNC path (`\\nas\share\photos`); roots compare without case on Windows.
 - Live preview in Settings (`POST /api/layout/preview`) renders the layout against files from the last job, or built-in samples. It shows a small folder tree, not just one path.
 
 ## Checksum verification
@@ -910,7 +916,7 @@ Show everything inline by default. "See details…" is used only on really long 
 
 **Dashboard** (`/`): live status
 
-- Status strip: service healthy, Immich reachable (checked every 60 s), free space on `dest_root`, and auto-import on/off (a toggle).
+- Status strip: service healthy, Immich reachable (checked every 60 s), free space on `dest_root`, and auto-import on/off (a toggle). It also shows "N tools missing", linking to the Settings Tools section, while a feature that is switched on needs a program that is not installed (`GET /state` `health.tools`: every outside program AIM can start, with `found`, `path`, `problem` (`cmd-shim`), `unavailable` (no build for this system, such as the Linux card tools on Windows), `runs` (the file a shim starts through) and `neededBy` (`kind`, `typeId`, `enabled`); refreshed with the health check and on `POST /settings/reload`).
 - Device cards, one per connected volume:
   - One bordered row per volume: nickname or label, model, size and a state badge, with actions on the right (Import ▾, Unmount, Ignore).
   - While importing, the row gains a thin progress bar and one line: `copying · 118/340 · 84 MB/s · ETA 51 s` plus Cancel. Below that: the current file, and one progress line per exporter.
@@ -946,7 +952,8 @@ Show everything inline by default. "See details…" is used only on really long 
   3. **Exporters**: an ordered list of instances (drag to reorder) with enable toggles and Add exporter (choose a type). Each instance shows its full form directly (enable toggle, name, fields, last test result), generated from its JSON Schema, with a Test button where supported. First run starts with no exporters enabled; until one is, auto-import never starts and the dashboard shows the paused banner.
   4. **Folder layout** (inside a folder instance): a root picker with free space, a preset dropdown, folder and filename template fields with a clickable token palette, split and date options, verify mode, and a live tree preview.
   5. **Notifications**: an "AIM" row above the instances with the five event checkboxes for what the Notifications page keeps (`inbox_events`, "Kept on the Notifications page"), then the notifier instances, their event checkboxes, title and body templates, and a Send test button.
-  6. **Account**: change password, log out everywhere.
+  6. **Tools** (read-only, `/settings#tools`): every program as "Found at <path>" or "Not installed — needed by <features>", the Linux device tools as "Not available on Windows" on a Windows worker, and a `.cmd` shim as such. Each source, transform and exporter header that needs a missing program says "Needs <tool>, which is not installed"; saving with such an instance enabled still saves, and `PUT /api/settings` answers `warnings` naming it.
+  7. **Account**: change password, log out everywhere.
 - Changes apply to the next job, not to a running one.
 
 **Notifications** (`/notifications`)
@@ -992,7 +999,7 @@ All settings are editable in the UI. An env var of the same name in caps (e.g. `
 | `notifiers` | list | empty | Instances `{id, type, name, enabled, events, title, body, config}` |
 | `inbox_events` | list | `job.finished`, `job.problem`, `system.error` | The events the Notifications page keeps (see Notifications). An empty list keeps nothing. As `AIM_INBOX_EVENTS`: comma-separated; an unknown name rejects the whole value |
 
-Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `AIM_DROP_DIR` (the drop folder; unset turns that source off), `TZ`.
+Env-only settings: `AIM_USERNAME`, `AIM_PASSWORD`, `AIM_AUTH` (`on`/`off`), `AIM_CONFIG_DIR` (default `/config`; `%ProgramData%\AIM` on Windows; none on macOS), `AIM_TOOLS_DIR` (default `<config>/tools`), `AIM_HELPER_PATH` (Windows: the absolute path of `aim-helper.exe`), `AIM_WORKER_URL` (default `http://127.0.0.1:8001`; the worker listens on its port), `PORT` and `HOSTNAME` (the web server's; `127.0.0.1` in a native run, `0.0.0.0` in the image), `AIM_FAKE_DEVICES` (dev mode: a directory whose subfolders are treated as volumes, skipping mount), AIM\_ALLOWED\_ROOTS (colon-separated, semicolon-separated on Windows; default `/import`, `%SystemDrive%\AIM\import` on Windows, for the directory picker), AIM\_PUBLIC\_URL (for links in notifications), `AIM_DROP_DIR` (the drop folder; unset turns that source off), `TZ`.
 
 ## Deployment
 
@@ -1083,6 +1090,7 @@ services:
 
 - The worker is bundled for production because Node won't strip types from files inside `node_modules`, which is where `pnpm deploy` puts `@aim/core`. In dev, workspace symlinks resolve outside `node_modules`, so `.ts` runs as-is.
 - Only port 8000 (web) is exposed. The worker's 8001 stays on loopback inside the container.
+- **Native Windows (Sprint 18, wave 1):** Windows 10 or 11 on x64 with Node 24, running a build folder (`start.mjs`, `worker/`, `web/`, `helper/`) with `node start.mjs`; no service, installer, container image or CI agent. Sources and destinations that need no device work; card readers and cameras do not yet, and the tools are installed by the user and reported by Settings. Video transforms encode in software on Windows. WSL2 with usbipd, Windows on Arm and macOS are not supported. The image on Docker Desktop stays a second option for network sources. `docs/deploy.md` has the folders and their privacy, the tools folder, start, stop, the firewall command and Task Scheduler.
 - If Immich runs on the same host, put both on a shared Docker network and use `http://immich-server:2283` as the URL.
 - Put it behind your reverse proxy for HTTPS. The session cookie is marked `Secure` automatically. On nginx, turn off buffering for `/api/events`.
 - Behind nginx, allow 20 MB bodies on `/api/uploads` (`client_max_body_size 20m;`), since each upload chunk is up to 16 MiB; no trailing slash, or nginx answers the create's `POST /api/uploads` with a 301. Cloudflare's 100 MB request cap needs nothing.
@@ -1187,4 +1195,4 @@ There are four layers. Vitest (one workspace config across core, worker and web)
 
 - Relaying an upload to Immich as it arrives, so the server never holds the bytes.
 - The Candidate plugins table under Exporters.
-- Windows: see the readiness map (docs/superpowers/specs/2026-11-10-windows-readiness-map.md).
+- Windows: wave 1 of Sprint 18 delivered the native start, stop and import (docs/superpowers/specs/2026-11-12-windows-compat-design.md); card readers, real tools proven on Windows and cameras follow in its later waves.

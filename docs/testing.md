@@ -20,7 +20,13 @@ The container's supervisor, `scripts/start.mjs`, has its own `node:test` suite,
 `scripts/start.test.mjs`. It covers the web restarting with back-off while the worker keeps running; the back-off bounds come in
 by env, so no case waits out a real delay (the SIGTERM cases run on Linux only). `scripts/start-supervisor.test.mjs` drives the
 supervisor's logic with fake children and a fake clock; `scripts/start.test.mjs` runs the real file with real processes and
-signals.
+signals. The Windows stop is covered by four more suites, all in `test:scripts`: `scripts/start-stop.test.mjs` (the stop command with every
+outcome and a fake clock, the helper handshake against the fake helper, the child environment, the config folder copy pinned to
+`packages/core/src/platform.ts` by a table of platform and environment rows), `scripts/start-native.test.mjs` (a stand-in worker that serves
+`/shutdown`, driven through the stop command on both platforms: the Windows twins of the POSIX-only signal cases),
+`scripts/start-stop-loop.test.mjs` (the real worker under the real supervisor, 20 rounds of `POST /shutdown` together with an interrupt, each
+asserting supervisor exit 0, no `.dirty-shutdown`, the lock released and nothing left running; about 30 seconds) and, on Windows only,
+`scripts/start-job.test.mjs` and `scripts/start-console.test.mjs` (below).
 
 ## Setting up
 
@@ -137,9 +143,9 @@ and hooks out of SonarQube's coverage.
 ### Tests that skip on some machines
 
 - POSIX-only tests (file modes, symlinks, mountpoints, the supervisor's signal handling, the fake
-  `gphoto2`) skip on Windows. So do the cases in `sys.test.ts` that start real processes and kill their tree
-  (`killTree`'s signals to the children and grandchildren); the cases that read the process table through its seam
-  (`/proc`, the `ps` fallback, neither) run on Windows too.
+  `gphoto2`) skip on Windows. So do the cases in `sys.test.ts` that start real processes and kill their tree with signals
+  (`endTree`'s ladder to the children and grandchildren, and a `run` whose tool already exited and left a grandchild holding its pipes); the cases that read the process table through its seam
+  (`/proc`, the `ps` fallback, neither) and the Windows branch of `endTree` (through an injected `taskkill`) run on both machines.
 - Tests that wait on a real filesystem event, a rescan or a password hash (the drop-folder cases in
   `importer.e2e.test.ts`, `test-hooks.test.ts` and `shutdown.test.ts`, the argon2 cases in the web app's auth tests)
   carry a 20 s test timeout as the test's own bound, never a longer poll, because a loaded machine runs them slowly.
@@ -179,6 +185,48 @@ and hooks out of SonarQube's coverage.
 
 The real-tool lane ([below](#the-real-tool-lane-preflightlane)) runs the suites that skip for a missing tool, and fails instead of
 skipping when a tool is missing. `corepack pnpm preflight:linux` runs them as well, among everything else.
+
+### Tests of platform-specific code
+
+Sprint 18 made Windows a platform, and the rule behind its tests is that a branch which only one machine runs fails the other machine's gate
+(Jenkins measures new-code coverage on Linux, the owner's preflight on Windows).
+
+- **The platform is an input.** Code that differs by system takes a `Platform` (a parameter, or an injected value that defaults to the real one),
+  and its tests pass `'linux'`, `'win32'` and `'darwin'` on every machine. `process.platform` is read directly only in `main.ts` and a script's entry point. A new
+  `if (platform === 'win32')` branch whose test is `skipIf(process.platform !== 'win32')` is a defect: test it through the parameter, and add at most one small
+  real test that skips on the other system.
+- **Paths for the other system** are built with `path.win32` or `path.posix` explicitly, never the host's default. The default folders have a test
+  of their own that fails when a quoted `'/config'` or `'/import'` appears in product source anywhere but `packages/core/src/platform.ts`.
+- **What touches the real operating system** (`icacls`, `whoami`, `taskkill`, the helper) goes through an injected runner. `config-dir.test.ts`
+  asserts the argument arrays and feeds recorded `icacls /save` output for the access-list check; one real Windows-only case makes a folder
+  private with the real `icacls`, checks it, grants `Everyone` read and checks that the next start reports it. `sys.test.ts` runs the Windows branch of
+  `endTree` against an injected `taskkill` and has real Windows twins that end a Node parent with a Node grandchild.
+- **The fake helper** `apps/worker/test/fixtures/fake-win-helper.mjs` (started with `process.execPath`; its header lists its commands and flags: `echo`,
+  `fail`, `park`/`unpark`, `events`, `die`, `--exit-on-start`, `--log=`, `--no-release`) speaks the helper's protocol in Node, so `win-helper.test.ts` and the
+  scripted child in `app.helper.test.ts` run on every machine.
+- **The real helper.** `win-helper.windows.test.ts` builds `aim-helper.exe` once per file into a temp folder through `scripts/build-win-helper.mjs`
+  (about half a second) and skips without Windows or the C# compiler, printing why. It holds the protocol cases against the real exe and the job
+  tests: a control (without the helper, killing the worker leaves its grandchild running), an adopted worker killed with `taskkill /F` (no `/T`) that
+  leaves nothing running, nested adoption, an orderly stop with `job.release`, and two helpers at once. The grandchild is started by `cmd.exe`
+  (`cmd /c start /b`), because Node ends its own children itself when its process is killed. `scripts/start-job.test.mjs` does the same for the
+  supervisor with a copy of `start.mjs` and the real exe beside it. A process the job kills reports exit code 0, so these tests assert the
+  supervisor's last log line, `start: stopped, exit 0`, which is printed only when `job.release` worked.
+- **Console events.** `scripts/start-console.test.mjs` (Windows with the C# compiler) compiles a small launcher with the in-box `csc`: it owns a hidden
+  console, re-enables Ctrl+C on it (a Ctrl+C-ignored state is inherited, and without this the event never arrives), starts a production-shaped tree
+  on that console (a copy of `start.mjs`, the real helper, the real worker, a stand-in web server) and calls `GenerateConsoleCtrlEvent`
+  for `CTRL_C_EVENT` and `CTRL_BREAK_EVENT`. It asserts the worker's own handler ran, the supervisor exited 0 and said `start: stopped, exit 0`,
+  the lock is gone, no `.dirty-shutdown` was written and nothing is left running. It cannot type Ctrl+C into a visible window or press the close button;
+  those are the owner's ([below](#checks-only-the-owner-can-make)).
+- **Renames that Windows refuses for a moment.** The retry waits only through an injected `wait` (R501): `fsutil.rename.test.ts` drives the
+  schedule (20, 40, 80, 160, 320, 400 ms) and the one default `waitFor` with fake timers. A test of a site that needs instant waits mocks
+  `../fsutil.ts`'s `renameRetry` with `wait: async () => undefined` and spreads the real module for the rest. `rename-sites.test.ts` also reads every
+  non-test source file and fails when one calls `rename(` outside `fsutil.ts` (and `config-dir.ts`, whose lock takeover is deliberately a single
+  rename): a new rename into place uses the helper.
+- **A parallel exporter's results** come back in the order the files finish, so a test that asserts one file's data finds its result by `r.file`, never
+  by position.
+- **The tools report.** `tool-needs.test.ts` scans every non-test source file for a bare tool name passed to `run`, `stream`, `runTool`,
+  `commandExists`, `resolveTool` and the like, and fails when the name is not in `TOOL_NEEDS`, or the table holds a name no source uses; a new program
+  therefore has to be added to the table, and so to the Tools section.
 
 ## Fixture cards
 
@@ -247,7 +295,7 @@ The end-to-end tests run against the image itself, started by `docker-compose.e2
 - the web published on `127.0.0.1:8000`, or on the port `AIM_E2E_PORT` names.
 
 The test hooks are `POST /api/test/plug`, `/api/test/unplug`, `/api/test/reset` and `/api/test/seed` (the worker has the same four
-at `/test/<hook>`; the web ones are in [the API reference](api.md), the worker's in [`openapi-worker.yaml`](openapi-worker.yaml)). They need a session and the CSRF header like any other command, and they
+at `/test/<hook>`, and a fifth, `POST /test/interrupt`, which delivers SIGINT or SIGBREAK to the worker's own handlers so a test can make it stop as Ctrl+C would; the web ones are in [the API reference](api.md), the worker's in [`openapi-worker.yaml`](openapi-worker.yaml)). They need a session and the CSRF header like any other command, and they
 answer 404 unless `AIM_TEST_HOOKS=1`. `plug` copies a fixture card into the fake devices folder, `unplug` removes it, and `reset`
 takes the stack back to its first start: no user, no jobs, no cards, default settings. `plug` and `unplug` need
 `AIM_FAKE_DEVICES` (and `plug` `AIM_TEST_CARDS`) and answer 409 without it. `reset` works without `AIM_FAKE_DEVICES`: it empties the fake
@@ -447,6 +495,20 @@ A preflight is a local run of what Jenkins will run, from the same commands.
   `results/eslint/eslint-report.json`.
 - `preflight:nightly immich` or `preflight:nightly loop` runs one lane. Their first run pulls about
   3.6 GB of Immich images.
+
+### Checks only the owner can make
+
+A Windows run is proved without hardware by the suites above. These Windows checks need a person at the machine, and the sprint does not wait
+for them; anything they find is a follow-up. Later waves add the card reader, eject and camera checks to this list.
+
+1. **Ctrl+C in a visible console.** Start AIM from the build folder with `node start.mjs`, press Ctrl+C in its window and see the prompt return with
+   no `node.exe` left in Task Manager, then start it again (it must not report a lock). Do the same while an import is running: it should finish the
+   file it is copying, or be marked `failed (interrupted)` after 30 seconds. Try Ctrl+Break too.
+2. **Closing the console window.** Close the window of a running AIM and check in Task Manager that no `node.exe`, `aim-helper.exe` or tool is left
+   after a few seconds, then start again and see the next start recover (the log says how many interrupted jobs it marked failed).
+3. **A start at logon through Task Scheduler.** Create the task as [deploy.md](deploy.md#start-at-logon-with-task-scheduler) describes, with the
+   72-hour limit and the battery conditions off, log off and on, and check AIM answers; then run the second, on-demand task (`node start.mjs stop`) and
+   check AIM stops.
 
 ### Loop devices (`preflight:loop`)
 
