@@ -22,6 +22,7 @@ const sonarRules = {
   'unicorn/prefer-at': 'error', // S7755 (arr[arr.length - 1])
   'unicorn/prefer-code-point': 'error', // S7758 (String.fromCharCode)
   'sonarjs/single-char-in-character-classes': 'error', // S6397 (`[\w]`)
+  'sonarjs/no-try-promise': 'error', // S4822 (a promise inside a `try` that is neither awaited nor given a `.catch`; `.then(a, b)` does not count)
 };
 
 // S2871: a `.sort()` / `.toSorted()` with no compare function sorts by UTF-16 code unit, not alphabetically. Sonar fires it in product code and scripts, so

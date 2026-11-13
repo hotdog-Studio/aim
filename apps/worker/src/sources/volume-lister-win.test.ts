@@ -718,6 +718,49 @@ describe('eject', () => {
     expect(mounts(await other.list())).toEqual(['F:\\']);
   });
 
+  it('the once-only line of a throw is said again when the letter has recovered in between', async () => {
+    world.put('E', CARD);
+    const state = { throwing: true, calls: 0 };
+    const lister = throwingLister(state);
+    const said = (): number => log.filter((l) => l.includes('failed unexpectedly')).length;
+    await lister.list();
+    await lister.list();
+    expect(said()).toBe(1);
+    state.throwing = false;
+    await lister.list();
+    state.throwing = true;
+    await lister.list();
+    expect(said()).toBe(2);
+  });
+
+  it('the once-only lines of a timeout and of a throw clear each other and clear when the letter answers', async () => {
+    world.put('E', CARD);
+    const state = { throwing: false, calls: 0 };
+    const lister = throwingLister(state);
+    await lister.list();
+    const count = (what: string): number => log.filter((l) => l.includes('E:\\') && l.includes(what)).length;
+    const hungPoll = async (): Promise<void> => {
+      world.hang('E');
+      const poll = lister.list();
+      await vi.waitFor(() => expect(timer.size).toBe(1));
+      timer.fire();
+      await poll;
+      world.release('E');
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    await hungPoll();
+    expect([count('did not answer'), count('failed unexpectedly')]).toEqual([1, 0]);
+    state.throwing = true;
+    await lister.list();
+    expect([count('did not answer'), count('failed unexpectedly')]).toEqual([1, 1]);
+    state.throwing = false;
+    await hungPoll();
+    expect([count('did not answer'), count('failed unexpectedly')]).toEqual([2, 1]);
+    state.throwing = true;
+    await lister.list();
+    expect([count('did not answer'), count('failed unexpectedly')]).toEqual([2, 2]);
+  });
+
   it('a stat that throws synchronously when the eject confirms a NOT_FOUND is a refusal, never ejected: true', async () => {
     world.put('E', CARD);
     const state = { throwing: false, calls: 0 };

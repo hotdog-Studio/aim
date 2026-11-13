@@ -45,8 +45,19 @@ const NEVER_CARDS = new Set(['network', 'ramdisk', 'cdrom', 'unknown']);
 const DRIVE_TYPES = new Set(['removable', 'fixed', ...NEVER_CARDS]);
 const SERIAL = /^(?:[0-9A-F]{8}|[0-9A-F]{16})$/;
 
-/** What the tracked stat resolves with: the stat's answer, 'refused' (it rejected: no volume, no media), or 'threw' (it threw before returning a promise). */
-type StatAnswer = { dev: number } | 'refused' | 'threw';
+/** What the tracked stat resolves with: the stat's answer, or 'threw' (it threw before returning a promise). A rejection (no volume, no media) stays a rejection. */
+type StatAnswer = { dev: number } | 'threw';
+
+/** A call's result or what it threw: the one place a `try` holds a synchronous call whose value may be a promise (Sonar S4822 wants none inside a `try`). */
+type Attempt<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function attempt<T>(fn: () => T): Attempt<T> {
+  try {
+    return { ok: true, value: fn() };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
 
 /** What a stat of a letter's root said. 'timeout' also stands for "could not tell" (the bound passed, or the stat threw): unknown is not gone. */
 type Probe = { kind: 'dev'; dev: number } | { kind: 'none' } | { kind: 'timeout' };
@@ -281,33 +292,52 @@ class WindowsLister implements VolumeLister {
     if (this.statting.has(letter)) return { kind: 'timeout' };
     const root = rootOfLetter(letter);
     const tracked = (r: string): Promise<StatAnswer> => {
-      // Whatever the stat ends in, the letter stops being outstanding, and the rejection is handled here: what is returned never rejects.
-      const done = (answer: StatAnswer): StatAnswer => {
-        this.statting.delete(letter);
-        return answer;
-      };
-      let answer: Promise<StatAnswer>;
-      try {
-        answer = this.stat(r).then(done, (): StatAnswer => done('refused'));
-      } catch (e) {
+      const started = attempt(() => this.stat(r));
+      if (!started.ok) {
         // A stat that throws at once tells nothing about the volume (unknown, never "no volume"); the letter is not marked outstanding,
         // so it is tried again at the next poll.
-        this.say(`${root}:threw`, `volumes: the stat of ${root} failed unexpectedly (${messageOf(e)}); nothing new is admitted there until it answers`);
+        this.say(`${root}:threw`, `volumes: the stat of ${root} failed unexpectedly (${messageOf(started.error)}); nothing new is admitted there until it answers`);
         return Promise.resolve('threw');
       }
       this.statting.add(letter);
-      return answer;
+      // Whatever the stat ends in, the letter stops being outstanding; a rejection goes on to the caller, which reads it as "no volume".
+      const release = (): void => {
+        this.statting.delete(letter);
+      };
+      return started.value.then(
+        (answer): StatAnswer => {
+          release();
+          return answer;
+        },
+        (error: unknown) => {
+          release();
+          throw error;
+        },
+      );
     };
     const outcome = await boundedStat(root, tracked, timeoutMs, this.deps.timer);
     if (outcome.kind === 'timeout') {
       this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);
+      this.said.delete(`${root}:threw`);
       return { kind: 'timeout' };
     }
+    if (outcome.kind === 'refused') {
+      this.forgetSaid(root);
+      return { kind: 'none' };
+    }
+    if (outcome.value === 'threw') {
+      // The once-only line of a throw was said by `tracked`; the timeout's is cleared, as the letter is not silent now.
+      this.said.delete(`${root}:timeout`);
+      return { kind: 'timeout' };
+    }
+    this.forgetSaid(root);
+    return { kind: 'dev', dev: Number(outcome.value.dev) };
+  }
+
+  /** The letter's stat answered or refused: what was said about it not answering is said again if that happens again. */
+  private forgetSaid(root: string): void {
     this.said.delete(`${root}:timeout`);
-    if (outcome.kind !== 'answered') return { kind: 'none' };
-    const answer = outcome.value;
-    if (answer === 'threw') return { kind: 'timeout' };
-    return answer === 'refused' ? { kind: 'none' } : { kind: 'dev', dev: Number(answer.dev) };
+    this.said.delete(`${root}:threw`);
   }
 
   private say(key: string, line: string): void {

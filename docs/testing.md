@@ -87,7 +87,7 @@ twice: `tsconfig.json` for the code and `tsconfig.test.json` for the tests (whic
 `corepack pnpm lint` carries the Sonar rules that have failed quality gates as errors, so an implementer meets them in their own
 run and not at the end of a gate: cognitive complexity above 15 (S3776), a nested conditional expression (S3358), a nested
 template literal (S4624), a mutating `.sort()` or `.reverse()` on a value used again (S4043), a bare command name passed to a
-process call (S4036), a shell string (S4721), a redundant `| undefined` on an optional property (S4782), regular expressions
+process call (S4036), a shell string (S4721), a redundant `| undefined` on an optional property (S4782), a promise inside a `try` that is neither awaited nor `.catch`ed (S4822: keep the `try` for one synchronous call, or `await` inside it; `.then(a, b)` does not count), regular expressions
 that backtrack badly (S5852, S8786), a `for…of` over a copy of a Set or array (S7747), `arr[arr.length - 1]` (S7755), `String.fromCharCode` and `charCodeAt` (S7758; unicorn's `prefer-code-point`), a one-character class such as `[\w]` (S6397), a `.sort()` or
 `.toSorted()` of names with no compare function (S2871: write `(a, b) => a.localeCompare(b, 'en')`, so an output file lists in one order on every machine; typed code has
 sonarjs's rule, the untyped scripts and `demo/` a syntax check; the test files may sort without one), an `async` function with no `await` (S7503; ESLint's
