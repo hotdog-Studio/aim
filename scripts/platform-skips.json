@@ -53,7 +53,7 @@
     "root": {
       "skippedOn": "neither",
       "titleNote": false,
-      "reason": "The locked half of read-only.test.ts cannot prove anything as root, which writes to a read-only tree; the Linux lane runs as the node user, so neither machine skips it. On Windows the lock is the read-only attribute of files (folders have none to take away)."
+      "reason": "The locked half of read-only.test.ts cannot prove anything as root, which writes to a read-only tree; the Linux lane runs as the node user, so neither machine skips it. On Windows the lock is the files' read-only attribute and, where the temp folder keeps access lists, an inherited deny of write, append, delete-child and delete for the account on the card's root, which stops a write, a new file or folder, a rename and a delete."
     },
     "lane-platform-half": {
       "skippedOn": "windows",

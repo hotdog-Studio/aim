@@ -54,10 +54,13 @@ Windows CI agent, no macOS or Windows on Arm, and video transforms encode in sof
   3.3.5 under the tools folder). The programs of the Linux card and camera sources are still "Not available on Windows". The list is not a claim that each program works with AIM on Windows.
 - (`v1.18.2`) `corepack pnpm preflight:lane:native`, in `preflight` on Windows and a one-line no-op elsewhere: it asks each of the 19 programs of the real-tool lane for its version the way AIM finds it (the worker's resolver, a
   30 second bound each), stops with one message naming every program that is missing or wrong and the row of the list to follow, and only then runs the 20 real-tool suites and checks their skips; the only skips it allows are
-  `WINDOWS_ALLOWED_SKIPS` (what cannot exist on Windows, each with its reason). `node scripts\assert-lane-tools.mjs --host` is the program check alone. Three suites still skip on Windows in their own guards, which the gate reports.
+  the lane's own (cases that need the owner's camera files) and `WINDOWS_ALLOWED_SKIPS` (what cannot exist on Windows, each with its reason). `node scripts\assert-lane-tools.mjs --host` is the program check alone. Three suites still skip on
+  Windows in their own guards and one case skips on a case-insensitive folder; the gate fails on them, so it does not yet end green.
 - (`v1.18.2`) The platform-only test skips are counted and pinned: `scripts/platform-skips.json` lists each one with its group and reason, a test in `test:scripts` fails on a skip that is not listed, and `docs/testing.md` holds the counts. There
   are Windows twins for what can be proved there (the token's privacy, listing, linking and walking a folder under a real access-list deny, shell hooks as `.mjs`, the e2e camera task scripts as Node), and the "AIM never writes to a card"
   test's locked half now runs on Windows.
+- (`v1.18.2`) For people who run the gates on Linux: `scripts/ascmhl-requirements.txt` gains a `colorama` line with its hashes, marked for Windows only, so a Linux install of it is the same set as before; the file is part of the lane
+  image's tag, so the cached image is rebuilt once. The e2e stack's camera tasks run as `node -e` scripts inside the container instead of `sh`.
 
 ### Changed
 
@@ -85,8 +88,6 @@ These are the changes to how a Linux install (the image) behaves. Of the Added i
   a plugin source gets no step even if it defines `afterImport` and `afterImportFor`, and its exporters no longer receive `ctx.source` (so a Folder destination does not link its originals into place). No built-in
   source other than the drop folder ever ran the step; a test now proves that AIM never writes to a card (a card tree hashed and timestamped before and after, for the fake card, the Windows card reader and the Linux
   block source), and a source guard fails on a write call under a card's root.
-- (`v1.18.2`) For people who run the gates on Linux: `scripts/ascmhl-requirements.txt` gains a `colorama` line with its hashes, marked for Windows only (R1122), so a Linux install of it is the same set as before; the file is part of the lane
-  image's tag, so the cached image is rebuilt once. The e2e stack's camera tasks run as `node -e` scripts inside the container instead of `sh`.
 - The tools report reaches the image: Settings has a Tools section, and the Dashboard's strip shows "N tools missing" when a feature that is switched on needs a program that is not installed (the image carries them, so
   it shows nothing unless one is missing). Additive API: `GET /state` carries `health.tools`, `PUT /api/settings` can answer `warnings`, `GET /fs/dirs` carries `platform`, and the worker has `POST /settings/tool-warnings`.
 
