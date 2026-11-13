@@ -12,6 +12,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "corepack pnpm --filter @aim/web build && corepack pnpm --filter @aim/worker build",
     "build:app": "node scripts/build-app.mjs",
+    "tools:fetch": "node scripts/tools-fetch.mjs",
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",

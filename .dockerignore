@@ -25,3 +25,5 @@ demo
 test/fixtures/demo-cards
 scripts/demo
 docker-compose.demo*.yml
+# The tools:fetch download folder (Windows builds, hundreds of MB): never part of the image build
+vendor

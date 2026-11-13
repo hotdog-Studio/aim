@@ -40,3 +40,6 @@ tools/win-helper/bin/
 
 # The runnable build folder (Task 191): scripts/build-app.mjs assembles it, scripts/preflight-native.mjs starts it
 dist/aim/
+
+# The programs `corepack pnpm tools:fetch` downloads (Task W3-fetch): hundreds of MB of other people's binaries, never committed, never in the image
+/vendor/

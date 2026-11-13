@@ -1,0 +1,141 @@
+{
+  "schema": 1,
+  "note": "Data only: scripts/tools-manifest.mjs validates it and scripts/tools-fetch.mjs (corepack pnpm tools:fetch) reads it. Every value was read from the publisher's own page, release record or a winget-pkgs manifest on the date in `readOn`, never from a download made here. A bump edits this file and the Dockerfile pin together (scripts/tools-manifest.test.mjs fails on a difference).",
+  "allowedHosts": ["github.com", "sourceforge.net"],
+  "redirectHosts": ["github.com", "githubusercontent.com", "sourceforge.net"],
+  "platforms": {
+    "win32-x64": {
+      "tools": {
+        "ffmpeg": {
+          "provides": ["ffmpeg", "ffprobe"],
+          "version": "9.0.2",
+          "variant": "essentials",
+          "kind": "zip",
+          "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
+          "file": "ffmpeg-9.0.2-essentials_build.zip",
+          "sha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+          "size": 114768076,
+          "maxBytes": 134217728,
+          "files": [
+            { "find": "ffmpeg.exe", "to": "bin/ffmpeg.exe" },
+            { "find": "ffprobe.exe", "to": "bin/ffprobe.exe" }
+          ],
+          "limits": { "maxEntries": 5000, "maxUnpackedBytes": 1073741824 },
+          "ships": true,
+          "licence": "GPL-3.0",
+          "sourceUrl": "https://github.com/FFmpeg/FFmpeg/commit/946fcce07b",
+          "builtBy": { "name": "gyan.dev", "thirdParty": true, "url": "https://www.gyan.dev/ffmpeg/builds/" },
+          "builtByNote": "A third-party GPL build: ffmpeg.org publishes source only. gyan.dev states 'All builds are 64-bit, static and licensed as GPLv3'. The 'essentials' variant (zip, 109 MB on gyan.dev, 114,768,076 bytes on the GitHub mirror) lists libx264, libx265, libzimg (zscale), libwebp and libvpx; AIM's argument lists use libx264, the native aac encoder, zscale/tonemap/colorspace/lut3d/scale/format filters and the png encoder, none of which is among the libraries the 'full' variant (258 MB) adds. The hash is the GitHub release record's digest and the same value in gyan.dev's own ffmpeg-release-essentials.zip.sha256.",
+          "readOn": "2026-11-13",
+          "sources": [
+            "https://www.gyan.dev/ffmpeg/builds/",
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+            "https://api.github.com/repos/GyanD/codexffmpeg/releases/tags/9.0.2"
+          ]
+        },
+        "rclone": {
+          "provides": ["rclone"],
+          "version": "1.75.2",
+          "kind": "zip",
+          "url": "https://github.com/rclone/rclone/releases/download/v1.75.2/rclone-v1.75.2-windows-amd64.zip",
+          "file": "rclone-v1.75.2-windows-amd64.zip",
+          "sha256": "8a9db2bad1dc79a65b3348fd857069598e2aab7cf4d118b77b1df23055aff818",
+          "size": 31634900,
+          "maxBytes": 50331648,
+          "files": [{ "from": "rclone-v1.75.2-windows-amd64/rclone.exe", "to": "rclone.exe" }],
+          "limits": { "maxEntries": 200, "maxUnpackedBytes": 268435456 },
+          "ships": true,
+          "licence": "MIT",
+          "sourceUrl": "https://github.com/rclone/rclone/tree/v1.75.2",
+          "builtBy": { "name": "the rclone project", "thirdParty": false, "url": "https://github.com/rclone/rclone/releases/tag/v1.75.2" },
+          "builtByNote": "The hash is the GitHub release record's digest and the same value in rclone.org's PGP-signed https://downloads.rclone.org/v1.75.2/SHA256SUMS and in winget's Rclone.Rclone manifest (nested file rclone-v1.75.2-windows-amd64/rclone.exe).",
+          "readOn": "2026-11-13",
+          "sources": [
+            "https://api.github.com/repos/rclone/rclone/releases/tags/v1.75.2",
+            "https://downloads.rclone.org/v1.75.2/SHA256SUMS",
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/r/Rclone/Rclone/1.75.2/Rclone.Rclone.installer.yaml"
+          ]
+        },
+        "restic": {
+          "provides": ["restic"],
+          "version": "0.19.1",
+          "kind": "zip",
+          "url": "https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_windows_amd64.zip",
+          "file": "restic_0.19.1_windows_amd64.zip",
+          "sha256": "da948ad707ed690426473aaba2046cd61f8f90f6f0e7dab6be0d5796531de67d",
+          "size": 11237567,
+          "maxBytes": 16777216,
+          "files": [{ "from": "restic_0.19.1_windows_amd64.exe", "to": "restic.exe" }],
+          "limits": { "maxEntries": 50, "maxUnpackedBytes": 134217728 },
+          "ships": true,
+          "licence": "BSD-2-Clause",
+          "sourceUrl": "https://github.com/restic/restic/tree/v0.19.1",
+          "builtBy": { "name": "the restic project", "thirdParty": false, "url": "https://github.com/restic/restic/releases/tag/v0.19.1" },
+          "builtByNote": "The zip holds restic_0.19.1_windows_amd64.exe, which is stored as restic.exe (AIM looks for that name). The hash is the GitHub release record's digest and the same value in winget's restic.restic manifest.",
+          "readOn": "2026-11-13",
+          "sources": [
+            "https://api.github.com/repos/restic/restic/releases/tags/v0.19.1",
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/r/restic/restic/0.19.1/restic.restic.installer.yaml"
+          ]
+        },
+        "dnglab": {
+          "provides": ["dnglab"],
+          "version": "0.8.0",
+          "kind": "zip",
+          "url": "https://github.com/dnglab/dnglab/releases/download/v0.8.0/dnglab-win-x64_v0.8.0.zip",
+          "file": "dnglab-win-x64_v0.8.0.zip",
+          "sha256": "d3add6b71568bf5f7938468b0b40a0ee1eaec01e0057fe78dcc453188010be9a",
+          "size": 4418483,
+          "maxBytes": 8388608,
+          "files": [{ "find": "dnglab.exe", "to": "dnglab.exe", "beside": true }],
+          "limits": { "maxEntries": 200, "maxUnpackedBytes": 134217728 },
+          "ships": true,
+          "licence": "LGPL-2.1",
+          "sourceUrl": "https://github.com/dnglab/dnglab/tree/v0.8.0",
+          "builtBy": { "name": "the dnglab project", "thirdParty": false, "url": "https://github.com/dnglab/dnglab/releases/tag/v0.8.0" },
+          "builtByNote": "The layout of the zip is not visible without downloading it: the exe is found by its name at any depth (exactly one match is required) and the files beside it come with it. The hash is the GitHub release record's digest only; the project publishes no separate checksum list and winget has no dnglab package.",
+          "readOn": "2026-11-13",
+          "sources": ["https://api.github.com/repos/dnglab/dnglab/releases/tags/v0.8.0"]
+        },
+        "hugin": {
+          "provides": ["align_image_stack", "enfuse", "enblend", "pto_gen", "cpfind", "cpclean", "autooptimiser", "pano_modify", "hugin_executor"],
+          "version": "2025.0.1",
+          "kind": "msi-admin",
+          "url": "https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/Hugin-2025.0.1-win64.msi/download",
+          "file": "Hugin-2025.0.1-win64.msi",
+          "sha256": "ba40159130200568c09b8fbe329b631b9afaff7e5fbeae3dd2812333c46e9fca",
+          "size": null,
+          "maxBytes": 67108864,
+          "root": { "containing": "bin/hugin_executor.exe" },
+          "limits": { "maxEntries": 20000, "maxUnpackedBytes": 2147483648 },
+          "ships": true,
+          "licence": "GPL-2.0",
+          "sourceUrl": "https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download",
+          "builtBy": { "name": "the Hugin project", "thirdParty": false, "url": "https://hugin.sourceforge.io/download/" },
+          "builtByNote": "The project's only Windows file for this release is the MSI (50.4 MB on SourceForge, no zip or portable archive; the download page and the 2025.0 folder list were read). The size is not published in bytes and the project publishes no checksum: the hash is the one in winget's Hugin.Hugin manifest (winget verifies the installer against it). The MSI is unpacked with Windows' own 'msiexec /a' (an administrative install: it copies the files and registers nothing); whether that works without administrator rights for this MSI is not known until it is run, and when it does not the command says so and goes on without Hugin. SourceForge lists the licence as GPLv2; the MSI also carries enblend and enfuse, their own licences.",
+          "readOn": "2026-11-13",
+          "sources": [
+            "https://hugin.sourceforge.io/download/",
+            "https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/",
+            "https://sourceforge.net/projects/hugin/",
+            "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/manifests/h/Hugin/Hugin/2025.0.1/Hugin.Hugin.installer.yaml"
+          ]
+        },
+        "ascmhl": {
+          "provides": ["ascmhl", "ascmhl-debug"],
+          "version": "1.2",
+          "kind": "pip-venv",
+          "requirements": "scripts/ascmhl-requirements.txt",
+          "pythonMinimum": "3.11",
+          "ships": false,
+          "licence": "MIT",
+          "sourceUrl": "https://github.com/ascmitc/mhl",
+          "builtBy": { "name": "the ASC MHL project (PyPI)", "thirdParty": false, "url": "https://pypi.org/project/ascmhl/1.2/" },
+          "builtByNote": "Test-only: AIM writes ASC MHL manifests itself, and this reference tool only checks them in the real-tool tests, so a build folder never carries it. It is installed by the system Python's pip into a private environment from the repo's hash-pinned requirements file (pip is told --require-hashes --only-binary=:all:); pip downloads from PyPI over https. The licence is the PyPI classifier 'MIT License' (the package's license field is empty).",
+          "readOn": "2026-11-13",
+          "sources": ["https://pypi.org/pypi/ascmhl/1.2/json"]
+        }
+      }
+    }
+  }
+}

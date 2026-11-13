@@ -1,0 +1,164 @@
+// Tests for scripts/tools-manifest.json and scripts/tools-manifest.mjs (Task W3-fetch, D75): every entry says everything the fetch and the
+// notices need, the versions agree with the Dockerfile's pins where it has one, no URL is plain http, every host is on a short allow-list.
+// Each rule has a mutation in the "refuses" test, so a rule that stopped biting would fail here. Run with `corepack pnpm test:scripts`.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { URL } from 'node:url';
+import { git } from './git.mjs';
+import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
+import { loadManifest, manifestProblems, pinProblems, platformKey, safeRelative, toolsOf } from './tools-manifest.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const manifest = loadManifest();
+const dockerfile = readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8');
+const requirements = readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8');
+const { structuredClone } = globalThis;
+const win = () => structuredClone(manifest);
+
+describe('the tools manifest', () => {
+  it('is valid, and says win32-x64 now', () => {
+    assert.deepEqual(manifestProblems(manifest), []);
+    assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64']);
+    assert.deepEqual(Object.keys(toolsOf(manifest, 'win32-x64')), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'ascmhl']);
+    assert.equal(platformKey('win32', 'x64'), 'win32-x64');
+  });
+
+  it('gives every entry every field the fetch and the notices need', () => {
+    const common = ['provides', 'version', 'kind', 'ships', 'licence', 'sourceUrl', 'builtBy', 'builtByNote', 'readOn', 'sources'];
+    for (const [name, tool] of Object.entries(toolsOf(manifest, 'win32-x64'))) {
+      for (const field of common) assert.ok(tool[field] !== undefined && tool[field] !== '', `${name} has no ${field}`);
+      assert.ok(['zip', 'msi-admin', 'pip-venv'].includes(tool.kind), `${name}: kind ${tool.kind}`);
+      assert.equal(typeof tool.builtBy.thirdParty, 'boolean', `${name}: builtBy.thirdParty`);
+      assert.ok(tool.builtBy.name && tool.builtBy.url, `${name}: builtBy`);
+      assert.match(tool.readOn, /^\d{4}-\d{2}-\d{2}$/);
+      if (tool.kind !== 'pip-venv') {
+        for (const field of ['url', 'file', 'sha256', 'maxBytes', 'limits']) assert.ok(tool[field] !== undefined, `${name} has no ${field}`);
+        assert.match(tool.sha256, /^[0-9a-f]{64}$/);
+        assert.ok('size' in tool, `${name}: size must be there (a number, or null when the publisher gives none)`);
+      }
+    }
+  });
+
+  it('says in the notes which build is third-party and which is a GPL build (ffmpeg is both, and says so)', () => {
+    const tools = toolsOf(manifest, 'win32-x64');
+    assert.equal(tools.ffmpeg.builtBy.thirdParty, true);
+    assert.match(tools.ffmpeg.builtByNote, /third-party/i);
+    assert.match(tools.ffmpeg.builtByNote, /GPL/);
+    assert.match(tools.ffmpeg.licence, /GPL/);
+    assert.equal(tools.ffmpeg.variant, 'essentials');
+    for (const name of ['rclone', 'restic', 'dnglab', 'hugin', 'ascmhl']) assert.equal(tools[name].builtBy.thirdParty, false, name);
+  });
+
+  it('pins the versions the Dockerfile pins (rclone, restic, dnglab) and the ASC MHL requirements pin, from one source of truth each', () => {
+    assert.deepEqual(pinProblems(manifest, dockerfile, requirements), []);
+    const tools = toolsOf(manifest, 'win32-x64');
+    assert.equal(tools.rclone.version, dockerfilePin(dockerfile, 'RCLONE_VERSION'));
+    assert.equal(tools.restic.version, dockerfilePin(dockerfile, 'RESTIC_VERSION'));
+    assert.equal(tools.dnglab.version, dockerfilePin(dockerfile, 'DNGLAB_VERSION'));
+    assert.equal(tools.ascmhl.version, ascmhlVersion(requirements));
+  });
+
+  it('names the release in the URL and the file of every download', () => {
+    for (const [name, tool] of Object.entries(toolsOf(manifest, 'win32-x64'))) {
+      if (tool.kind === 'pip-venv') continue;
+      assert.ok(tool.url.includes(tool.version) && tool.file.includes(tool.version), `${name}: url and file must carry ${tool.version}`);
+    }
+  });
+
+  it('has no http URL anywhere, and every download host is on the short allow-list', () => {
+    const text = readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8');
+    assert.doesNotMatch(text, /http:\/\//);
+    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net']);
+    for (const tool of Object.values(toolsOf(manifest, 'win32-x64'))) {
+      if (tool.url === undefined) continue;
+      const { protocol, hostname } = new URL(tool.url);
+      assert.equal(protocol, 'https:');
+      assert.ok(manifest.allowedHosts.some((h) => hostname === h || hostname.endsWith(`.${h}`)), hostname);
+    }
+    assert.ok(manifest.redirectHosts.length <= 4, 'the redirect allow-list is meant to be short');
+  });
+
+  it('lands every tool in a folder of its own and every file at a safe relative path', () => {
+    for (const [name, tool] of Object.entries(toolsOf(manifest, 'win32-x64'))) {
+      assert.match(name, /^[a-z][a-z0-9-]*$/);
+      for (const file of tool.files ?? []) assert.ok(safeRelative(file.to), `${name}: ${file.to}`);
+      if (tool.root !== undefined) assert.ok(safeRelative(tool.root.containing));
+    }
+  });
+
+  it('takes the programs AIM and the lane gate ask for: every probe of the Windows list is provided by exactly one tool', async () => {
+    const { probesFor, WINDOWS_TOOL_GROUPS } = await import('./lane-tools.mjs');
+    const provided = Object.values(toolsOf(manifest, 'win32-x64')).flatMap((t) => t.provides);
+    assert.equal(new Set(provided).size, provided.length, 'a program is provided twice');
+    const heif = new Set(['heif-convert', 'heif-enc']);
+    const probes = probesFor({}).map((p) => p.cmd).filter((cmd) => cmd !== 'immich' && !heif.has(cmd));
+    for (const cmd of probes) assert.ok(provided.includes(cmd), `${cmd} is provided by no tool`);
+    for (const name of provided) assert.ok(WINDOWS_TOOL_GROUPS.some((g) => g.names.includes(name)), `${name} is in no install group`);
+  });
+
+  describe('refuses a manifest that breaks a rule (each rule has its mutation)', () => {
+    const mutate = (change) => {
+      const m = win();
+      change(m, toolsOf(m, 'win32-x64'));
+      return manifestProblems(m).join('\n');
+    };
+    it('http URL, host off the list, missing field, bad hash, size above the cap, unsafe path, two tools providing one program', () => {
+      assert.match(mutate((_, t) => (t.rclone.url = t.rclone.url.replace('https:', 'http:'))), /https/);
+      assert.match(mutate((_, t) => (t.rclone.url = 'https://example.org/rclone.zip')), /host example\.org/);
+      assert.match(mutate((_, t) => (t.rclone.url = 'https://evilgithub.com/x.zip')), /host evilgithub\.com/);
+      assert.match(mutate((_, t) => (t.rclone.url = 'https://user:pw@github.com/x.zip')), /credentials/);
+      assert.match(mutate((_, t) => delete t.restic.licence), /licence/);
+      assert.match(mutate((_, t) => delete t.restic.builtBy), /builtBy/);
+      assert.match(mutate((_, t) => (t.restic.sha256 = 'ABC')), /sha256/);
+      assert.match(mutate((_, t) => (t.restic.size = t.restic.maxBytes + 1)), /maxBytes/);
+      assert.match(mutate((_, t) => (t.restic.files[0].to = '../restic.exe')), /safe relative path/);
+      assert.match(mutate((_, t) => (t.restic.files[0].to = 'C:/restic.exe')), /safe relative path/);
+      assert.match(mutate((_, t) => (t.restic.files[0].from = 'a\\b.exe')), /safe relative path/);
+      assert.match(mutate((_, t) => (t.dnglab.files[0].from = 'x/dnglab.exe')), /exactly one of from and find/);
+      assert.match(mutate((_, t) => (t.restic.provides = ['rclone'])), /provided by both/);
+      assert.match(mutate((m) => (m.platforms['plan9-mips'] = {})), /platform key/);
+      assert.match(mutate((_, t) => (t['../evil'] = t.restic)), /tool name/);
+      assert.match(mutate((_, t) => (t.restic.kind = 'tar')), /kind/);
+      assert.match(mutate((m) => (m.redirectHosts = ['http://x'])), /redirectHosts/);
+    });
+
+    it('a pin that differs from the Dockerfile, in any of the four places', () => {
+      const bump = (name) => {
+        const m = win();
+        toolsOf(m, 'win32-x64')[name].version = '0.0.1';
+        return pinProblems(m, dockerfile, requirements).join('\n');
+      };
+      for (const name of ['rclone', 'restic', 'dnglab', 'ascmhl']) assert.match(bump(name), new RegExp(`${name}.*0\\.0\\.1`));
+      assert.match(pinProblems(win(), dockerfile.replace(/ARG RCLONE_VERSION=.*/, 'ARG RCLONE_VERSION=9.9.9'), requirements).join('\n'), /rclone/);
+      assert.match(pinProblems(win(), dockerfile, 'nothing').join('\n'), /ascmhl/);
+    });
+  });
+
+  describe('where the tools land: a folder git and Docker both ignore, started by one command', () => {
+    it('is vendor/tools/<platform>-<arch> in the checkout, which git ignores: nothing under it can be committed', () => {
+      for (const file of ['vendor/tools/win32-x64/ffmpeg/bin/ffmpeg.exe', 'vendor/tools/win32-x64/hugin/bin/enfuse.exe', 'vendor/tools/win32-x64/ascmhl-env/Scripts/python.exe', 'vendor/tools/win32-x64/.aim-tool.json']) {
+        assert.equal(git(ROOT, ['check-ignore', '-q', file], { okCodes: [0, 1] }), '', file);
+        assert.equal(git(ROOT, ['check-ignore', file], { okCodes: [0, 1] }).trim(), file, `git does not ignore ${file}`);
+      }
+      assert.equal(git(ROOT, ['ls-files', 'vendor']).trim(), '', 'a file under vendor is tracked');
+    });
+
+    it('stays out of the Docker build context (a Windows build is no use in a Linux layer, and is hundreds of MB)', () => {
+      const ignore = readFileSync(path.join(ROOT, '.dockerignore'), 'utf8').split('\n').map((l) => l.trim());
+      assert.ok(ignore.includes('vendor'), '.dockerignore has no vendor line');
+    });
+
+    it('is fetched by corepack pnpm tools:fetch, which is the script and not part of preflight, build or test', () => {
+      const scripts = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).scripts;
+      assert.equal(scripts['tools:fetch'], 'node scripts/tools-fetch.mjs');
+      for (const [name, line] of Object.entries(scripts)) assert.ok(name === 'tools:fetch' || !line.includes('tools-fetch') && !line.includes('tools:fetch'), `${name} runs the fetch`);
+    });
+  });
+
+  it('safeRelative: forward-slash relative paths only', () => {
+    for (const ok of ['a', 'bin/ffmpeg.exe', 'a/b/c.dll']) assert.equal(safeRelative(ok), true, ok);
+    for (const bad of ['', '/a', '../a', 'a/../b', 'a/./b', 'a//b', 'a\\b', 'C:/a', 'C:a', 'a/b/', 'a\u0000b', 'a/b ', 'a/b.', 'a:b']) assert.equal(safeRelative(bad), false, JSON.stringify(bad));
+  });
+});

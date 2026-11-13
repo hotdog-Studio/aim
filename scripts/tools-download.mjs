@@ -1,0 +1,171 @@
+// The downloader of `corepack pnpm tools:fetch` (Task W3-fetch, D75). One URL to one file, under rules that hold whatever the server does:
+//   - https only: the first URL and every redirect hop (a redirect to http, to a URL with credentials, or to a host that is not on the
+//     redirect list is refused before anything connects there), at most 5 redirects;
+//   - TLS is Node's own, never loosened; no credentials, no cookie and no authorization header are sent (a URL carrying credentials is refused);
+//   - proxies: this module reads no proxy variable. `node:https` uses the default agent, so the usual proxy variable has no effect unless the user turns
+//     on Node's own switch (NODE_USE_ENV_PROXY=1 in Node 24); a download that has to go through a proxy is fetched by hand and given to
+//     the command with --from=<folder>. Either way the hash check below decides, not the route;
+//   - a size cap (the declared length is checked before the body is read, the running count while it is) and a manifest size that must match;
+//   - a stall limit (no data for `idleMs`) and a total limit (`totalMs`), both on an injectable clock;
+//   - the file is created exclusively and removed again on any failure, so a broken download is never left to be mistaken for a good one.
+// `verifyFile` is the SHA-256 check that runs BEFORE anything is unpacked: a mismatch deletes the file and says both hashes.
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { rm, stat } from 'node:fs/promises';
+import https from 'node:https';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { clearTimeout, setTimeout } from 'node:timers';
+import { URL } from 'node:url';
+import { hostMatches } from './tools-manifest.mjs';
+
+const { AbortController } = globalThis;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECTS = 5;
+export const IDLE_MS = 30_000;
+export const TOTAL_MS = 15 * 60_000;
+const HEADERS = { 'user-agent': 'aim-tools-fetch/1', accept: '*/*' };
+
+/** An error that is already the message to show (not to be wrapped again). */
+const refused = (message) => Object.assign(new Error(message), { refused: true });
+
+/** Whether `value` is an https URL without credentials on a host of `hosts` (or a subdomain of one); returns the URL, or throws saying why not. */
+export function checkUrl(value, hosts) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw refused(`${String(value)} is not a URL`);
+  }
+  if (url.protocol !== 'https:') throw refused(`${value} is not https`);
+  if (url.username !== '' || url.password !== '') throw refused(`${url.origin}${url.pathname} carries credentials`);
+  if (!hosts.some((suffix) => hostMatches(url.hostname, suffix))) throw refused(`host ${url.hostname} is not on the list (${hosts.join(', ')})`);
+  return url;
+}
+
+/** One GET through `node:https`: resolves with `{ statusCode, headers, body }` once the response head is there. */
+export function defaultRequest(url, { signal, headers }) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'GET', signal, headers }, (res) => resolve({ statusCode: res.statusCode, headers: res.headers, body: res }));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+const defaultTimers = { set: (fn, ms) => setTimeout(fn, ms), clear: (timer) => clearTimeout(timer) };
+
+/** A pass-through that fails past `limit` bytes and counts what went through. */
+function capped(limit) {
+  const state = { bytes: 0 };
+  const stream = new Transform({
+    transform(chunk, _encoding, done) {
+      state.bytes += chunk.length;
+      return state.bytes > limit ? done(refused(`the download is more than the cap of ${limit} bytes: refused`)) : done(null, chunk);
+    },
+  });
+  return { stream, state };
+}
+
+/** The next hop of a redirect from `response` at `current`, checked against `redirectHosts`. */
+function nextHop(response, current, redirectHosts) {
+  response.body.resume();
+  const location = response.headers.location;
+  if (location === undefined) throw refused(`HTTP ${response.statusCode} from ${current.host} without a Location`);
+  try {
+    return checkUrl(new URL(location, current).href, redirectHosts);
+  } catch (e) {
+    const hint = / not on the list /.test(e.message) ? ` (fetch it by hand and give the folder to the command with --from=<folder>)` : '';
+    throw refused(`refused a redirect to ${location}: ${e.message}${hint}`);
+  }
+}
+
+/** Streams the 200 response body of `response` into a new file `dest`, within `maxBytes` and (when given) exactly `expectedSize`. */
+async function saveBody(response, { dest, maxBytes, expectedSize, signal, onData }) {
+  const declared = Number(response.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    response.body.resume();
+    throw refused(`the server declares ${declared} bytes, over the cap of ${maxBytes}: refused`);
+  }
+  const { stream, state } = capped(maxBytes);
+  response.body.on('data', onData);
+  try {
+    await pipeline(response.body, stream, createWriteStream(dest, { flags: 'wx' }), { signal });
+  } catch (e) {
+    if (e?.refused === true || signal.aborted) throw e;
+    throw refused(`the download ended early after ${state.bytes} bytes (${e instanceof Error ? e.message : String(e)})`);
+  }
+  if (expectedSize !== undefined && state.bytes !== expectedSize) throw refused(`received ${state.bytes} bytes, expected ${expectedSize}: refused`);
+  return state.bytes;
+}
+
+/**
+ * Downloads `url` to the new file `dest`. `allowedHosts` and `redirectHosts` are host suffixes; `maxBytes` the size cap, `expectedSize` the
+ * manifest's size when it has one. `request(url, { signal, headers })` and `timers` are the test seams. Resolves with `{ bytes, finalUrl }`;
+ * on any failure the file is removed and the error says what happened.
+ */
+export async function downloadFile({ url, dest, allowedHosts, redirectHosts, maxBytes, expectedSize, request = defaultRequest, timers = defaultTimers, idleMs = IDLE_MS, totalMs = TOTAL_MS }) {
+  const controller = new AbortController();
+  let idle;
+  const rearm = () => {
+    timers.clear(idle);
+    idle = timers.set(() => controller.abort(refused(`no data for ${idleMs / 1000} s: the download was ended`)), idleMs);
+  };
+  const total = timers.set(() => controller.abort(refused(`the download took longer than ${totalMs / 1000} s and was ended`)), totalMs);
+  try {
+    rearm();
+    let current = checkUrl(url, allowedHosts);
+    for (let hops = 0; ; hops += 1) {
+      const response = await request(current, { signal: controller.signal, headers: HEADERS }); // NOSONAR S9382: each hop depends on the last
+      if (REDIRECTS.has(response.statusCode)) {
+        if (hops >= MAX_REDIRECTS) {
+          response.body.resume();
+          throw refused(`more than ${MAX_REDIRECTS} redirects from ${url}`);
+        }
+        current = nextHop(response, current, redirectHosts);
+        rearm();
+        continue;
+      }
+      if (response.statusCode !== 200) {
+        response.body.resume();
+        throw refused(`HTTP ${response.statusCode} from ${current.host}${current.pathname}`);
+      }
+      const bytes = await saveBody(response, { dest, maxBytes, expectedSize, signal: controller.signal, onData: rearm }); // NOSONAR S9382: the last hop
+      return { bytes, finalUrl: current.href };
+    }
+  } catch (e) {
+    await rm(dest, { force: true });
+    if (controller.signal.aborted && controller.signal.reason instanceof Error) throw controller.signal.reason;
+    throw e;
+  } finally {
+    timers.clear(idle);
+    timers.clear(total);
+  }
+}
+
+/** The SHA-256 of a file, as lower-case hex, read as a stream. */
+export async function hashFile(file) {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(file), hash);
+  return hash.digest('hex');
+}
+
+/**
+ * The check that runs before anything is unpacked: the file must be `size` bytes (when the manifest has one) and hash to `sha256`. On a
+ * mismatch the file is DELETED (unless `keep`: a file the user gave with --from is never deleted) and the error says both hashes. Resolves with `{ sha256, bytes }`.
+ */
+export async function verifyFile(file, { sha256, size }, { keep = false } = {}) {
+  const { size: bytes } = await stat(file);
+  const fate = keep ? 'it was left where it is' : 'it was deleted';
+  const drop = () => (keep ? Promise.resolve() : rm(file, { force: true }));
+  if (size !== null && size !== undefined && bytes !== size) {
+    await drop();
+    throw refused(`the file is ${bytes} bytes, expected ${size}: ${fate} and nothing was unpacked`);
+  }
+  const actual = await hashFile(file);
+  if (actual !== sha256.toLowerCase()) {
+    await drop();
+    throw refused(`SHA-256 mismatch: the manifest says ${sha256.toLowerCase()}, the file hashes to ${actual}: ${fate} and nothing was unpacked`);
+  }
+  return { sha256: actual, bytes };
+}
+
