@@ -328,9 +328,7 @@ type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.
 - **`--out`** must be a missing or empty folder, or an earlier build folder (one holding `VERSION` and `start.mjs`); the build refuses a drive root,
   the clone, a folder that holds it and any other folder with files in it, before it deletes anything.
 - The build never copies `.env` files, `.env.*` files or `*.log` files into the folder, checks the version of every deployed package against the
-  lockfile and fails if one differs, and fails if a link is left anywhere under the folder.
-- **Do not run it beside `corepack pnpm dev`** (`next dev`) of the same clone: the web build rewrites `apps/web/.next`, and the build refuses when
-  `.next/lock` exists. Stop the dev stack first, or build in another clone.
+  lockfile and fails if one differs (or if a package folder has a missing or unreadable `package.json`), and fails if a link is left anywhere under the folder.
 
 ### Folders and their privacy
 

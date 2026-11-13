@@ -519,8 +519,8 @@ once per shape, and requires that nothing stays running within 10 seconds and th
 The process tree is read through PowerShell's `Get-CimInstance Win32_Process` on Windows (an absolute path, an argument array, constant text, 30 seconds; `tasklist`
 has no parent process id) and through `/proc` on Linux (the gate image has no `ps`); a survivor is matched by process id and start time, and a Linux zombie is not one. The
 hard ends run on an idle AIM, not in the middle of an import. Whatever happens it ends every AIM it started (the stop command, then `endTree`) and removes the temporary
-folders, and a run interrupted with Ctrl+C does the same. Do not run it beside `corepack pnpm dev` of the same clone (the build refuses; see
-[deploy.md](deploy.md#build-the-folder-from-a-clone)).
+folders, and a run interrupted with Ctrl+C does the same. The build it starts with is described in
+[deploy.md](deploy.md#build-the-folder-from-a-clone).
 
 ### Checks only the owner can make
 
