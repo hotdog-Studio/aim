@@ -4,6 +4,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate, sanitizeSegment, splitTemplate } from '@aim/core/layout';
 import type { TokenContext } from '@aim/core/layout';
+import { defaultImportRoot } from '@aim/core/platform';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
@@ -34,7 +35,7 @@ export const ManifestConfigSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .default('/import')
+    .default(() => defaultImportRoot(process.env))
     .meta({ widget: 'dir', title: 'Folder', description: 'Where the manifests are written; it must exist, under AIM_ALLOWED_ROOTS' }),
   format: z.enum(['json', 'csv', 'both']).default('json').meta({ title: 'Format', description: 'JSON, CSV, or both files side by side' }),
   name_template: z

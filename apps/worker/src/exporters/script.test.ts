@@ -3,6 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } fro
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { EarlierResult, FileResult, MediaFile } from '@aim/core/plugins';
+import { configDirOf } from '@aim/core/platform';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
@@ -125,7 +126,8 @@ describe('the script exporter: what the script is given', () => {
       AIM_IDEMPOTENCY_KEY: 'key',
       AIM_JOB_ID: '9',
     });
-    expect(scriptEnv({}, 'k', 1).AIM_CONFIG_DIR).toBe('/config');
+    expect(scriptEnv({}, 'k', 1, 'linux').AIM_CONFIG_DIR).toBe('/config');
+    expect(scriptEnv({ ProgramData: 'D:\\PD' }, 'k', 1, 'win32').AIM_CONFIG_DIR).toBe('D:\\PD\\AIM');
   });
 
   it('keeps the user, the proxy, the CA and the public-URL variables (any case), and still unsets the secrets and NODE_OPTIONS', () => {
@@ -445,9 +447,11 @@ describe('the script exporter: validate() and Test', () => {
     expect(scriptExporter.config.safeParse({ script: '  ' }).success).toBe(false);
   });
 
-  it('reads the scripts folder from AIM_CONFIG_DIR, and /config/scripts without it', () => {
+  it("reads the scripts folder from AIM_CONFIG_DIR, and the platform's config folder without it", () => {
     expect(scriptsDir({ AIM_CONFIG_DIR: '/data' })).toBe(path.join('/data', 'scripts'));
-    expect(scriptsDir({})).toBe(path.join('/config', 'scripts'));
+    expect(scriptsDir({}, 'linux')).toBe(path.join('/config', 'scripts'));
+    expect(scriptsDir({ ProgramData: 'D:\\PD' }, 'win32')).toBe(path.join('D:\\PD\\AIM', 'scripts'));
+    expect(scriptsDir({})).toBe(path.join(configDirOf({}), 'scripts'));
   });
 });
 

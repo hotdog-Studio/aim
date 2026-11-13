@@ -701,12 +701,14 @@ describe('worker commands', { timeout: 20_000 }, () => {
 });
 
 describe('fsdirs', () => {
-  it('allowedRoots splits AIM_ALLOWED_ROOTS on the path delimiter, /import by default', () => {
-    expect(allowedRoots({})).toEqual(['/import']);
-    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' ' })).toEqual(['/import']);
+  it('allowedRoots splits AIM_ALLOWED_ROOTS on the platform delimiter, the import root by default', () => {
+    expect(allowedRoots({}, 'linux')).toEqual(['/import']);
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' ' }, 'linux')).toEqual(['/import']);
+    expect(allowedRoots({}, 'win32')).toEqual(['C:\\AIM\\import']);
     const roots = ['/import', '/backup'];
-    const listed = roots.join(path.delimiter + ' ');
-    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ` ${listed}${path.delimiter}` })).toEqual(roots);
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' /import : /backup:' }, 'linux')).toEqual(roots);
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: ' D:\\Photos ; E:\\Backup;' }, 'win32')).toEqual(['D:\\Photos', 'E:\\Backup']);
+    expect(allowedRoots({ AIM_ALLOWED_ROOTS: roots.join(path.delimiter) })).toEqual(roots);
   });
 
   it('listDirs refuses a path that climbs out of a root or only shares its prefix', async () => {

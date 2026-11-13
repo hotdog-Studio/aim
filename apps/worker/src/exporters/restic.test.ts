@@ -238,6 +238,15 @@ describe('restic environment and arguments', () => {
     expect(env.RCLONE_CONFIG).toBe(path.join('/cfg', 'rclone', 'rclone.conf'));
   });
 
+  it("keeps the cache and the rclone.conf in the platform's config folder when AIM_CONFIG_DIR is not set", () => {
+    const linux = resticEnv(configOf({ repository: 'rclone:nas:photos' }), {}, 'linux');
+    expect(linux.RESTIC_CACHE_DIR).toBe(path.join('/config', 'restic-cache'));
+    expect(linux.RCLONE_CONFIG).toBe(path.join('/config', 'rclone', 'rclone.conf'));
+    const windows = resticEnv(configOf({ repository: 'rclone:nas:photos' }), { ProgramData: 'D:\\PD' }, 'win32');
+    expect(windows.RESTIC_CACHE_DIR).toBe(path.join('D:\\PD\\AIM', 'restic-cache'));
+    expect(windows.RCLONE_CONFIG).toBe(path.join('D:\\PD\\AIM', 'rclone', 'rclone.conf'));
+  });
+
   it('groups a card\'s snapshots by host, ignores inodes and lists the files on stdin', () => {
     expect(backupArgs('CARD-1', ['a', 'b'])).toEqual([
       'backup', '--json', '--verbose=2', '--host', 'CARD-1', '--group-by', 'host', '--ignore-inode', '--tag', 'a', '--tag', 'b', '--files-from-raw', '-',

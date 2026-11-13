@@ -19,7 +19,8 @@
     "./upload": "./src/upload.ts",
     "./util": "./src/util.ts",
     "./drop": "./src/drop.ts",
-    "./retry": "./src/retry.ts"
+    "./retry": "./src/retry.ts",
+    "./platform": "./src/platform.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePath, resolveSupportPath, validateLayout } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
+import { defaultImportRoot } from '@aim/core/platform';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarBesideRequest, SidecarPlacement, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
@@ -22,7 +23,7 @@ import { SIDECAR_SUFFIXES, collisionSuffix, firstPresent, sidecarName, sidecarSo
 
 // The templates' syntax is checked here, so Settings and a card's override refuse one that cannot render.
 export const FolderConfigSchema = FolderLayoutSchema.extend({
-  root: z.string().default('/import').meta({ widget: 'dir' }),
+  root: z.string().default(() => defaultImportRoot(process.env)).meta({ widget: 'dir' }),
   videos_root: z.string().optional().meta({ widget: 'dir' }),
   audio_root: z.string().optional().meta({ widget: 'dir' }),
   create_root: z.boolean().default(true),

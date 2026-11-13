@@ -2,6 +2,8 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import pLimit from 'p-limit';
 import { z } from 'zod';
+import { configDirOf, currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate } from '@aim/core/layout';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
@@ -116,7 +118,7 @@ type ResticEnv = Record<string, string | undefined>;
 const repositoryArg = (repository: string): string => (path.isAbsolute(repository) ? path.resolve(repository) : repository);
 
 /** `<AIM_CONFIG_DIR>/rclone/rclone.conf`, the config the worker's own rclone uses (app.ts). */
-const rcloneConfigPath = (env: NodeJS.ProcessEnv): string => path.join(env.AIM_CONFIG_DIR ?? '/config', 'rclone', 'rclone.conf');
+const rcloneConfigPath = (env: NodeJS.ProcessEnv, platform: Platform): string => path.join(configDirOf(env, platform), 'rclone', 'rclone.conf');
 
 /**
  * Every restic call's environment. Each inherited `RESTIC_*` and `RCLONE_*` setting is unset (the ones an encrypted rclone.conf needs
@@ -125,7 +127,7 @@ const rcloneConfigPath = (env: NodeJS.ProcessEnv): string => path.join(env.AIM_C
  * config volume (the worker's HOME may not be writable); and for `rclone:` the config the worker's rclone uses. `AWS_*`, `B2_*` and
  * the like stay inherited: they are how `s3:` and `b2:` repositories get their credentials.
  */
-export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process.env): ResticEnv {
+export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process.env, platform: Platform = currentPlatform()): ResticEnv {
   const out: ResticEnv = {};
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -135,8 +137,8 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
     ...out,
     RESTIC_REPOSITORY: repositoryArg(config.repository),
     RESTIC_PASSWORD: config.password,
-    RESTIC_CACHE_DIR: path.join(env.AIM_CONFIG_DIR ?? '/config', 'restic-cache'),
-    ...(config.repository.startsWith('rclone:') ? { RCLONE_CONFIG: rcloneConfigPath(env) } : {}),
+    RESTIC_CACHE_DIR: path.join(configDirOf(env, platform), 'restic-cache'),
+    ...(config.repository.startsWith('rclone:') ? { RCLONE_CONFIG: rcloneConfigPath(env, platform) } : {}),
     ...(config.rest_user ? { RESTIC_REST_USERNAME: config.rest_user } : {}),
     ...(config.rest_password ? { RESTIC_REST_PASSWORD: config.rest_password } : {}),
   };

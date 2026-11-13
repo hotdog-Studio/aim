@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { EarlierResult, FileResult, MediaFile } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
+import { defaultImportRoot } from '@aim/core/platform';
 import { PluginRegistry } from '../plugins/registry.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
@@ -67,8 +68,8 @@ describe('the manifest exporter: its type', () => {
     expect(manifestExporter.hint).toBe("Put this instance last in the order so it can list every earlier destination's results");
   });
 
-  it('defaults to JSON, a name from the date, the card and the job, and /import', () => {
-    expect(manifestExporter.config.parse({})).toEqual({ root: '/import', format: 'json', name_template: '{YYYY}-{MM}-{DD} {card} job-{job}' });
+  it('defaults to JSON, a name from the date, the card and the job, and the import root', () => {
+    expect(manifestExporter.config.parse({})).toEqual({ root: defaultImportRoot(process.env), format: 'json', name_template: '{YYYY}-{MM}-{DD} {card} job-{job}' });
   });
 
   it.each([

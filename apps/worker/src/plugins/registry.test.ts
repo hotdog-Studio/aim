@@ -4,6 +4,7 @@ import type { NotifyEvent } from '@aim/core/notifications';
 import type { ExporterType, NotifierType, SourceType, TransformerType } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { fileURLToPath } from 'node:url';
+import { defaultImportRoot } from '@aim/core/platform';
 import { BUILTIN_TRANSFORMERS } from '../transforms/index.ts';
 import { PluginRegistry } from './registry.ts';
 import { builtinRegistry, loadDropIns, reportLoadErrors } from './load.ts';
@@ -463,7 +464,7 @@ describe('builtinRegistry', () => {
       supportsTest: true,
     });
     const properties = folder!.schema.properties as Record<string, unknown>;
-    expect(properties.root).toMatchObject({ type: 'string', default: '/import', widget: 'dir' });
+    expect(properties.root).toMatchObject({ type: 'string', default: defaultImportRoot(process.env), widget: 'dir' });
     expect(properties.videos_root).toMatchObject({ type: 'string', widget: 'dir' });
     expect(reg.errors).toEqual([]);
   });

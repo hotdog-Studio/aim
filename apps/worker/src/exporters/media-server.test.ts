@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { takesOf } from '@aim/core/plugins';
 import type { Exporter, FileResult, MediaFile } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
+import { defaultImportRoot } from '@aim/core/platform';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { fakeEmbyFamily, fakePlex } from '../../test/msw/media-server.ts';
@@ -153,7 +154,7 @@ describe('the folder check helpers', () => {
 describe('the config', () => {
   it('needs a server, a url and a key; photos are off and the library unchosen by default', () => {
     const parsed = MediaServerConfigSchema.parse({ server: 'plex', url: 'http://plex.lan:32400', api_key: 'k' });
-    expect([parsed.photos, parsed.library, parsed.root, parsed.verify]).toEqual([false, '', '/import', 'stream']);
+    expect([parsed.photos, parsed.library, parsed.root, parsed.verify]).toEqual([false, '', defaultImportRoot(process.env), 'stream']);
     expect(MediaServerConfigSchema.safeParse({ url: 'http://x.lan', api_key: 'k' }).success).toBe(false);
     expect(MediaServerConfigSchema.safeParse({ server: 'plex', api_key: 'k' }).success).toBe(false);
     expect(MediaServerConfigSchema.safeParse({ server: 'plex', url: 'http://x.lan' }).success).toBe(false);

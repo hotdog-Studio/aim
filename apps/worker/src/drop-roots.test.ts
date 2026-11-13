@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { migrateDb, notificationLog, notifications, openDb, settings } from '@aim/core/db';
+import { defaultImportRoot } from '@aim/core/platform';
 import { createWorker } from './app.ts';
 import type { WorkerHandle } from './app.ts';
 import { dropRootMessage, dropRootProblems } from './drop-roots.ts';
@@ -48,9 +49,10 @@ describe('dropRootProblems (review focus 5)', () => {
     ]);
   });
 
-  it('counts a folder instance that names no root as rooted at /import', () => {
-    expect(dropRootProblems({ exporters: [folder('Default', {})] }, path.resolve('/import'))).toEqual([
-      { path: 'exporters.0.config.root', message: 'Inside the drop folder', name: 'Default', root: '/import' },
+  it('counts a folder instance that names no root as rooted at the default import root', () => {
+    const root = defaultImportRoot(process.env);
+    expect(dropRootProblems({ exporters: [folder('Default', {})] }, path.resolve(root))).toEqual([
+      { path: 'exporters.0.config.root', message: 'Inside the drop folder', name: 'Default', root },
     ]);
   });
 

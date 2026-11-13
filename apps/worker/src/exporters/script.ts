@@ -3,6 +3,8 @@ import path from 'node:path';
 import { z } from 'zod';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { publicBase } from '@aim/core/notifications';
+import { configDirOf, currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { messageOf } from '../errors.ts';
 import { underAllowedRoots } from '../fsdirs.ts';
 import { stream, SysError } from '../sys.ts';
@@ -16,8 +18,8 @@ const STDERR_LINES = 10;
 const NODE_SCRIPT = /\.(?:mjs|cjs|js)$/i;
 
 /** The folder scripts live in: `scripts/` beside `aim.db` on the config volume, read when a job runs, so a script can be dropped in while AIM is up. */
-export function scriptsDir(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(env.AIM_CONFIG_DIR ?? '/config', 'scripts');
+export function scriptsDir(env: NodeJS.ProcessEnv = process.env, platform: Platform = currentPlatform()): string {
+  return path.join(configDirOf(env, platform), 'scripts');
 }
 
 export const ScriptConfigSchema = z.object({
@@ -96,7 +98,7 @@ const KEPT_ENV = new Set([
  * variable is unset (`undefined`, as `cliEnv` does): a hook never sees `AIM_PASSWORD`, `AIM_USERNAME` or anything else the
  * worker was started with.
  */
-export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId: number): Record<string, string | undefined> {
+export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId: number, platform: Platform = currentPlatform()): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
@@ -107,7 +109,7 @@ export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId:
       if (base !== env[key]) out[key] = base; // an already-clean value stays inherited
     } else if (!KEPT_ENV.has(name) && !name.startsWith('LC_')) out[key] = undefined;
   }
-  return { ...out, AIM_CONFIG_DIR: env.AIM_CONFIG_DIR ?? '/config', AIM_IDEMPOTENCY_KEY: idempotencyKey, AIM_JOB_ID: String(jobId) };
+  return { ...out, AIM_CONFIG_DIR: configDirOf(env, platform), AIM_IDEMPOTENCY_KEY: idempotencyKey, AIM_JOB_ID: String(jobId) };
 }
 
 /** The command and arguments that run `file`: a `.mjs`, `.cjs` or `.js` under this Node, anything else directly (never a shell). */

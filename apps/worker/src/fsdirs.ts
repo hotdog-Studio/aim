@@ -2,6 +2,8 @@ import { readdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import path from 'node:path';
+import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { ForbiddenError, NotFoundError } from './errors.ts';
 import { freeBytes, isMountpoint } from './fsutil.ts';
 
@@ -16,15 +18,9 @@ export interface DirListing {
   roots: string[];
 }
 
-const DEFAULT_ROOTS = ['/import'];
-
-/** `AIM_ALLOWED_ROOTS` split on the path delimiter (`:` on Linux, `;` on Windows); `/import` when empty. */
-export function allowedRoots(env: NodeJS.ProcessEnv): string[] {
-  const roots = (env.AIM_ALLOWED_ROOTS ?? '')
-    .split(path.delimiter)
-    .map((r) => r.trim())
-    .filter((r) => r !== '');
-  return roots.length > 0 ? roots : [...DEFAULT_ROOTS];
+/** `AIM_ALLOWED_ROOTS` split on the platform's delimiter (`:` on Linux, `;` on Windows); the platform's import root when empty (`@aim/core/platform`). */
+export function allowedRoots(env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()): string[] {
+  return allowedRootsOf(env, platform);
 }
 
 /** Whether the absolute path `abs` is `base` itself or lies below it. */
@@ -80,12 +76,12 @@ export function underAllowedRoots(abs: string, roots: string[]): boolean {
 }
 
 /**
- * Whether the absolute path `abs` is the config folder (`AIM_CONFIG_DIR`, `/config` when unset) or lies below it, on real paths like
+ * Whether the absolute path `abs` is the config folder (`AIM_CONFIG_DIR`, the platform's config folder when unset) or lies below it, on real paths like
  * `underAllowedRoots`. A path that cannot be resolved is not reported as inside: the roots policy is not this check's to enforce (D12).
  */
-export function underConfigDir(abs: string, env: NodeJS.ProcessEnv): boolean {
+export function underConfigDir(abs: string, env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()): boolean {
   const real = realPathOf(abs);
-  const base = realPathOf(env.AIM_CONFIG_DIR ?? '/config');
+  const base = realPathOf(configDirOf(env, platform));
   return real !== undefined && base !== undefined && isWithin(real, base);
 }
 

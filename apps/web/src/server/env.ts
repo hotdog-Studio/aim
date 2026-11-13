@@ -1,7 +1,8 @@
 import { parsePublicUrl } from '@aim/core/notifications';
+import { configDirOf } from '@aim/core/platform';
 
 // Env-only process configuration, read on every call so tests can stub it.
-export const configDir = (): string => process.env.AIM_CONFIG_DIR ?? '/config';
+export const configDir = (): string => configDirOf(process.env);
 /** Without trailing slashes: callers append a path that starts with `/`. */
 export const workerUrl = (): string => withoutTrailingSlashes(process.env.AIM_WORKER_URL ?? 'http://127.0.0.1:8001');
 /** No login: `AIM_AUTH=off`, or `AIM_USERNAME` set to an empty string (unset still means /setup). */

@@ -15,6 +15,7 @@ import { appendGeneration, c4Of } from './ascmhl.ts';
 import { claimedCount, holdClaimsUntilJobEnds, releaseJobClaims } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
 import { AppSettingsSchema } from '@aim/core/settings';
+import { configDirOf, defaultImportRoot } from '@aim/core/platform';
 import { CONFIG_DIR_REFUSED, FolderConfigSchema, SKIP_COLLISION_ERROR, cardRootOf, folderExporter, folderRoots, withSuffix } from './folder.ts';
 
 // Pass-through spies: the serialisation test holds one generation write, and learns when a second job has hashed its file.
@@ -155,7 +156,7 @@ describe('folderExporter', () => {
       supportsTest: true,
     });
     expect(FolderConfigSchema.parse({})).toMatchObject({
-      root: '/import',
+      root: defaultImportRoot(process.env),
       preset: 'year_date',
       create_root: true,
       require_mountpoint: false,
@@ -1708,9 +1709,9 @@ describe('roots under the config folder (D12, C3-08)', () => {
     expect(await problems({ root: path.join(link, 'x') })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
   });
 
-  it('defaults the config folder to /config when AIM_CONFIG_DIR is not set', async () => {
+  it("defaults the config folder to the platform's when AIM_CONFIG_DIR is not set", async () => {
     vi.stubEnv('AIM_CONFIG_DIR', undefined);
-    expect(await problems({ root: '/config/scripts' })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+    expect(await problems({ root: path.join(configDirOf(process.env), 'scripts') })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
   });
 
   it('is checked again at job start and by Test, which neither create the folder nor write into it', async () => {

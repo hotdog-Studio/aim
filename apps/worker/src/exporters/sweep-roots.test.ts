@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { defaultImportRoot } from '@aim/core/platform';
 import { sweepPartFiles } from '../lifecycle.ts';
 import { partPathFor } from '../hash.ts';
 import { folderRoots } from './folder.ts';
@@ -26,7 +27,7 @@ describe('partSweepRoots (C3-04)', () => {
   });
 
   it('lists the root of an enabled Manifest instance, with its default when none is stored', () => {
-    expect(manifestRoots([instance('manifest', { root: '/manifests' }), instance('manifest', {}), instance('manifest', { root: '/off' }, false)])).toEqual(['/manifests', '/import']);
+    expect(manifestRoots([instance('manifest', { root: '/manifests' }), instance('manifest', {}), instance('manifest', { root: '/off' }, false)])).toEqual(['/manifests', defaultImportRoot(process.env)]);
   });
 
   it('is the Folder, Media server and Manifest roots, each once, and leaves out a disabled instance, another type and a config that does not parse', () => {

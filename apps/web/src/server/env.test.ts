@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parsePublicUrl } from '@aim/core/notifications';
+import { configDirOf, currentPlatform, defaultDirs } from '@aim/core/platform';
 import { authDisabled, configDir, ignoredPublicUrl, publicOrigin, timeZone, workerUrl } from './env.ts';
 
 afterEach(() => {
@@ -7,11 +8,18 @@ afterEach(() => {
 });
 
 describe('env', () => {
-  it('falls back to the container defaults', () => {
+  it('configDir is the config folder of @aim/core/platform: AIM_CONFIG_DIR, else the default', () => {
+    vi.stubEnv('AIM_CONFIG_DIR', undefined);
+    expect(configDir()).toBe(configDirOf(process.env));
+    vi.stubEnv('AIM_CONFIG_DIR', '/elsewhere');
+    expect(configDir()).toBe('/elsewhere');
+  });
+
+  it("falls back to the platform's defaults", () => {
     for (const name of ['AIM_CONFIG_DIR', 'AIM_WORKER_URL', 'AIM_AUTH', 'AIM_PUBLIC_URL']) {
       vi.stubEnv(name, undefined);
     }
-    expect(configDir()).toBe('/config');
+    expect(configDir()).toBe(defaultDirs(currentPlatform(), process.env).configDir);
     expect(workerUrl()).toBe('http://127.0.0.1:8001');
     expect(authDisabled()).toBe(false);
     expect(publicOrigin()).toBeUndefined();
