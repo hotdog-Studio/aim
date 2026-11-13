@@ -36,14 +36,17 @@ let timers: ManualTimers;
 let work: string;
 let transport: WpdTransport;
 let tags: number;
+/** What the transport said in its log: nothing reaches the console in these tests. */
+let said: string[];
 
 beforeEach(async () => {
   helper = new ScriptedWpd();
   timers = new ManualTimers();
   tags = 0;
+  said = [];
   work = await mkdtemp(path.join(tmpdir(), 'aim-wpd-transport-'));
   helper.list = () => Promise.resolve(listOf([CAMERA]));
-  transport = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}` });
+  transport = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line) });
 });
 
 afterEach(async () => {
@@ -233,12 +236,10 @@ describe('list', () => {
   });
 
   it('skips an entry with no handle or relpath and says so in the log', async () => {
-    const lines: string[] = [];
-    transport = new WpdTransport({ helper: () => helper, timers, log: (l) => lines.push(l) });
     const port = await camera();
     answer([null, { relpath: 'DCIM/A.JPG' }, { handle: 'h' }, { handle: 'ok', relpath: 'DCIM/B.JPG', size: 1 }]);
     expect(((await transport.list(port)) as CameraListing).files.map((f) => f.handle)).toEqual(['ok']);
-    expect(lines.join('\n')).toContain('3 entries');
+    expect(said.join('\n')).toContain('3 entries');
   });
 
   it('is BusyError when the helper says the device is locked or in use, and a plain message for a camera that went away', async () => {

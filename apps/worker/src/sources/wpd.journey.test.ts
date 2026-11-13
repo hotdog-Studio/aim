@@ -367,14 +367,14 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     await startHelper();
     const { session, files } = await open(sourceOf());
     expect(files.map((f) => [f.folder, f.name])).toEqual([
-      ['/DCIM/100CANON/SUB', 'IMG_0001.JPG'],
-      ['/', 'IMG_TOP.JPG'],
+      ['/store1/DCIM/100CANON/SUB', 'IMG_0001.JPG'],
+      ['/store1', 'IMG_TOP.JPG'],
     ]);
     const work = path.join(dir, 'work');
     await mkdir(work);
     const results = await collect(session.materializeMany(files, work));
-    expect(results.map((r) => ('path' in r ? path.relative(work, r.path).split(path.sep).join('/') : r.error))).toEqual(['DCIM/100CANON/SUB/IMG_0001.JPG', 'IMG_TOP.JPG']);
-    expect(await readFile(path.join(work, 'DCIM', '100CANON', 'SUB', 'IMG_0001.JPG'), 'utf8')).toBe('bytes of 1.');
+    expect(results.map((r) => ('path' in r ? path.relative(work, r.path).split(path.sep).join('/') : r.error))).toEqual(['store1/DCIM/100CANON/SUB/IMG_0001.JPG', 'store1/IMG_TOP.JPG']);
+    expect(await readFile(path.join(work, 'store1', 'DCIM', '100CANON', 'SUB', 'IMG_0001.JPG'), 'utf8')).toBe('bytes of 1.');
   });
 
   describe('where a copy lands when the helper spells the work folder another way', () => {
@@ -395,8 +395,8 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
       expect(await realpath(alias)).not.toBe(alias);
       const { results, inside } = await copiedThrough(alias);
       expect(inside).toEqual([true, true]);
-      expect(results[0]).toBe(path.join(alias, 'DCIM', '100CANON', 'IMG_0001.JPG'));
-      expect(await readFile(path.join(real, 'DCIM', '100CANON', 'IMG_0002.JPG'), 'utf8')).toBe('bytes of 2.');
+      expect(results[0]).toBe(path.join(alias, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'));
+      expect(await readFile(path.join(real, 'store1', 'DCIM', '100CANON', 'IMG_0002.JPG'), 'utf8')).toBe('bytes of 2.');
     });
 
     it('a work folder spelled with long names: the same', async () => {
@@ -404,17 +404,18 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
       await mkdir(work);
       const { results, inside } = await copiedThrough(work);
       expect(inside).toEqual([true, true]);
-      expect(results[1]).toBe(path.join(work, 'DCIM', '100CANON', 'IMG_0002.JPG'));
+      expect(results[1]).toBe(path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0002.JPG'));
     });
 
-    it.skipIf(process.platform !== 'win32')('a work folder spelled in 8.3 form (Windows only, as %TEMP% is on a PC whose user name is long): the same', async () => {
+    it('a work folder spelled in 8.3 form (Windows only, where the volume gives short names: skipped with that reason where it does not, as %TEMP% is 8.3 on a PC whose user name is long): the same', async (ctx) => {
       const long = path.join(dir, 'a work folder with a long name');
       await mkdir(long);
-      const short = await shortNameOf(long);
+      const short = process.platform === 'win32' ? await shortNameOf(long) : long;
+      // A vacuous pass is a skip: off Windows, or on a volume that made no short name for this folder, the folder has only one spelling.
+      if (process.platform !== 'win32' || short.toLowerCase() === long.toLowerCase()) ctx.skip();
       const { results, inside } = await copiedThrough(short);
       expect(inside).toEqual([true, true]);
-      // On a volume with 8.3 names the folder differs in spelling; on one without they are the same and the case is the long-name one.
-      expect(results[0]).toBe(path.join(short, 'DCIM', '100CANON', 'IMG_0001.JPG'));
+      expect(results[0]).toBe(path.join(short, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'));
     });
   });
 
@@ -452,7 +453,7 @@ describe('a camera through the source and the real client', { timeout: 30_000 },
     const running = collect(session.materializeMany(files, work));
     await vi.waitFor(async () => expect((await requests()).filter((r) => r.cmd === 'wpd.copy')).toHaveLength(1));
     // The first file is done (its event is out) when the helper is killed with the second held.
-    await vi.waitFor(async () => expect(await readFile(path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('bytes of 1.'));
+    await vi.waitFor(async () => expect(await readFile(path.join(work, 'store1', 'DCIM', '100CANON', 'IMG_0001.JPG'), 'utf8')).toBe('bytes of 1.'));
     children[0]!.kill();
     const results = await running;
     expect(results.map((r) => ('path' in r ? 'landed' : r.error.split(' (')[0]))).toEqual(['landed', 'Download failed: The Windows helper stopped']);

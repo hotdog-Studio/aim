@@ -32,6 +32,19 @@ import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTrans
 export const WPD_LIST_TIMEOUT_MS = 20_000;
 /** The longest a listing of a camera's files is waited for (a card of tens of thousands of files is read an object at a time). */
 export const WPD_FILES_TIMEOUT_MS = 30 * 60_000;
+/**
+ * The longest a `wpd.list` may stay outstanding before it is given up on and a new one is asked. A list cannot be cancelled in the helper (a camera
+ * hung in `Open` pins its thread), so each list given up on costs a thread, at most one per this time; a late reply of a list given up on is not believed.
+ */
+export const WPD_LIST_GIVE_UP_MS = 5 * 60_000;
+/**
+ * A file of a copy that is not answered for (no event for it) within `stallWindowMs` stalls the copy: it is cancelled in the helper and what has not
+ * landed fails with the no-answer message. The window is at least ten minutes, as gphoto2's batch bound (R151), and longer for a file too big to move in
+ * that time at the slowest working rate; each file that arrives starts the next file's window (a copy that makes progress is never cut short).
+ */
+export const WPD_STALL_FLOOR_MS = 10 * 60_000;
+/** The slowest working rate of a camera over USB, as the gphoto2 transport takes it. */
+export const WPD_SLOWEST_BYTES_PER_S = 2 * 1024 * 1024;
 /** How long a copy that was cancelled is given to answer, before the transport stops waiting and lets the next copy start. */
 export const WPD_CANCEL_WAIT_MS = 10_000;
 /** How long the helper is given to take a `wpd.cancel` (it answers at once; a helper that does not is dead or wedged). */
@@ -44,7 +57,7 @@ export const SIZE_UNKNOWN = OBJECT_SIZE_UNKNOWN_32;
 export const HELPER_DOWN_MESSAGE = 'The Windows helper is not running, so AIM cannot read USB cameras right now';
 export const NOT_LISTED_MESSAGE = 'This camera is no longer connected';
 export const CAMERA_GONE_MESSAGE = 'The camera was disconnected';
-const NO_ANSWER_MESSAGE = 'The camera did not answer in time';
+export const NO_ANSWER_MESSAGE = 'The camera did not answer in time';
 const CANCELLED_MESSAGE = 'Cancelled';
 const NO_NAME = 'USB camera';
 
@@ -155,6 +168,15 @@ export function mtimeOf(modified: unknown): number {
 
 const sizeOf = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : SIZE_UNKNOWN);
 
+/**
+ * How long one file of a copy may take to arrive: the floor, or the time its bytes need at the slowest rate when that is longer. A file of unknown
+ * size (the stand-in `SIZE_UNKNOWN`) takes the floor.
+ */
+export function stallWindowMs(size: number): number {
+  if (size === SIZE_UNKNOWN) return WPD_STALL_FLOOR_MS;
+  return Math.max(WPD_STALL_FLOOR_MS, Math.ceil((size / WPD_SLOWEST_BYTES_PER_S) * 1000));
+}
+
 /** A file of a `wpd.files` reply: the relpath is the device's object names joined by `/`, the last one the file's. */
 function fileOf(entry: unknown): CameraFile | undefined {
   if (!isRecord(entry)) return undefined;
@@ -163,7 +185,11 @@ function fileOf(entry: unknown): CameraFile | undefined {
   if (handle === undefined || relpath === undefined) return undefined;
   const parents = relpath.split('/');
   const name = parents.pop() ?? '';
-  return { relpath, size: sizeOf(entry.size), mtime: mtimeOf(entry.modified), handle, folder: `/${parents.join('/')}`, name };
+  // The card slot the file is on, as the helper names it: it writes the file to <dir>/<store>/<relpath>, so the store is part of the folder, as
+  // the PTP/IP transport's is (R163), while relpath stays store-less (history keys match across transports). No store (an older helper): none.
+  const store = text(entry.store);
+  const folder = store === undefined ? parents : [store, ...parents];
+  return { relpath, size: sizeOf(entry.size), mtime: mtimeOf(entry.modified), handle, folder: `/${folder.join('/')}`, name };
 }
 
 /** Every folder of the files (each ancestor of each one), and `DCIM` when the helper counted a storage that has one. */
@@ -275,6 +301,8 @@ class Pump {
 /** A copy that was started: its events, and the ways to stop it and to wait for its end. */
 interface Run {
   pump: Pump;
+  /** Whether the copy was cancelled by its own bound (a file did not arrive in its window), not by the job. */
+  stalled(): boolean;
   /** Asks the helper to cancel the copy and stops waiting for its answer after `WPD_CANCEL_WAIT_MS`; once. */
   cancel(): void;
   /** Leaves nothing running: cancels a copy that is still going and waits for its own reply (bounded). */
@@ -283,6 +311,18 @@ interface Run {
 
 /** The turns at the helper's one copy: one `wpd.copy` at a time, in the order asked, whichever camera it is for. */
 class Turns {
+  /** The line of each helper object: two transports (two Camera (USB) instances) over one helper share its one copy at a time. */
+  private static readonly byHelper = new WeakMap<object, Turns>();
+
+  static of(helper: object): Turns {
+    let turns = Turns.byHelper.get(helper);
+    if (turns === undefined) {
+      turns = new Turns();
+      Turns.byHelper.set(helper, turns);
+    }
+    return turns;
+  }
+
   private tail: Promise<void> = Promise.resolve();
 
   /** Waits for the turn; the way to give it back, or undefined when `signal` aborted first (the place in the line is given up at once). */
@@ -331,7 +371,8 @@ export class WpdTransport implements CameraTransport {
   private readonly log: (line: string) => void;
   private readonly makeTag: () => string;
   private readonly stat: NonNullable<WpdTransportDeps['stat']>;
-  private readonly turns = new Turns();
+  /** The helper's generation of the outstanding list: only the newest list's reply is believed. */
+  private generation = 0;
   /** The cameras the last list that worked described, by port key. */
   private known = new Map<string, Known>();
   /** The one `wpd.list` that is outstanding, if any. */
@@ -402,16 +443,31 @@ export class WpdTransport implements CameraTransport {
   }
 
   private refresh(helper: WpdHelper): Promise<void> {
-    this.listing ??= helper
+    if (this.listing !== undefined) return this.listing;
+    const generation = ++this.generation;
+    let stop = (): void => undefined;
+    const mine: Promise<void> = helper
       .request<unknown>('wpd.list', {})
       .then(
-        (reply) => this.accept(reply),
-        (e: unknown) => this.say(`wpd: the camera list failed: ${failureOf(e).message}; the last list stands`),
+        (reply) => {
+          if (generation === this.generation) this.accept(reply);
+        },
+        (e: unknown) => {
+          if (generation === this.generation) this.say(`wpd: the camera list failed: ${failureOf(e).message}; the last list stands`);
+        },
       )
       .finally(() => {
-        this.listing = undefined;
+        stop();
+        if (this.listing === mine) this.listing = undefined;
       });
-    return this.listing;
+    // A list that never answers is given up on, so a camera plugged in meanwhile is noticed: a new one may be asked, and this one's late reply is dropped.
+    stop = this.timers.after(WPD_LIST_GIVE_UP_MS, () => {
+      if (this.listing !== mine) return;
+      this.listing = undefined;
+      this.say('wpd: a camera list has not answered for five minutes and is given up on; asking again');
+    });
+    this.listing = mine;
+    return mine;
   }
 
   private accept(reply: unknown): void {
@@ -493,8 +549,8 @@ export class WpdTransport implements CameraTransport {
 
   /**
    * Copies `files` (one folder's, which the core judged path-safe) with ONE `wpd.copy` into `workDir`, where the helper writes
-   * `<relpath>` under it: the relpath is the device's own names joined by `/`, which is `folder` + `name` of the file, so that is
-   * `cameraLocalPath(workDir, file)`. Each file is yielded when its event arrives. A copy is one at a time through the helper, in the order
+   * `<store>/<relpath>` under it: the store is the token of the card slot the file is on and the relpath is the device's own names joined
+   * by `/`, which is `folder` (store first, as the PTP/IP transport's) + `name` of the file, so that is `cameraLocalPath(workDir, file)`. Each file is yielded when its event arrives. A copy is one at a time through the helper, in the order
    * asked. A cancel (the job's, or the consumer that stops reading) sends `wpd.cancel` by the copy's tag and waits for the copy's own reply
    * (bounded by `WPD_CANCEL_WAIT_MS`) before the next copy starts, because the next one would be refused as busy.
    */
@@ -502,8 +558,7 @@ export class WpdTransport implements CameraTransport {
     if (files.length === 0) return;
     const device = this.lookup(port.key);
     if (device instanceof Error) throw device;
-    this.usable('wpd.copy');
-    const turn = await this.turns.acquire(signal);
+    const turn = await Turns.of(this.usable('wpd.copy')).acquire(signal);
     if (turn === undefined) {
       yield* files.map((f) => cancelled(f));
       return;
@@ -516,24 +571,54 @@ export class WpdTransport implements CameraTransport {
     }
   }
 
-  private begin(helper: WpdHelper, args: { device: string; handles: string[]; dir: string }): Run {
+  /**
+   * Sends the copy. Each file of the batch has a window to arrive in (`stallWindowMs` of its listed size), armed when the copy is sent and again
+   * after each event for the next file in order: when one runs out the copy is cancelled in the helper (the client's own timeout would not stop it)
+   * and ends as stalled; `cancel`'s bounded wait for the copy's reply is what frees the line if the helper never answers.
+   */
+  private begin(helper: WpdHelper, args: { device: string; handles: string[]; dir: string }, windows: readonly number[]): Run {
     const pump = new Pump();
     const tag = this.makeTag();
-    helper
-      .request<Json>('wpd.copy', { ...args, tag }, { onEvent: (event) => pump.push(event) })
-      .then(
-        (ok) => pump.end({ ok }),
-        (error: unknown) => pump.end({ error }),
-      );
     let asked = false;
+    let stalled = false;
+    let stopWindow = (): void => undefined;
+    let events = 0;
     const cancel = (): void => {
       if (asked || pump.ended) return;
       asked = true;
       void this.sendCancel(helper, tag);
       pump.onEnd(this.timers.after(WPD_CANCEL_WAIT_MS, () => pump.end({ gaveUp: true })));
     };
+    const arm = (): void => {
+      stopWindow();
+      const window = windows[events];
+      if (window === undefined || pump.ended) return;
+      stopWindow = this.timers.after(window, () => {
+        stalled = true;
+        cancel();
+      });
+    };
+    pump.onEnd(() => stopWindow());
+    helper
+      .request<Json>(
+        'wpd.copy',
+        { ...args, tag },
+        {
+          onEvent: (event) => {
+            pump.push(event);
+            events += 1;
+            arm();
+          },
+        },
+      )
+      .then(
+        (ok) => pump.end({ ok }),
+        (error: unknown) => pump.end({ error }),
+      );
+    arm();
     return {
       pump,
+      stalled: () => stalled,
       cancel,
       close: async () => {
         cancel();
@@ -544,7 +629,7 @@ export class WpdTransport implements CameraTransport {
 
   private async *copy(helper: WpdHelper, device: string, files: CameraFile[], workDir: string, signal: AbortSignal | undefined): AsyncGenerator<Materialized> {
     const byHandle = new Map(files.map((f) => [f.handle, f]));
-    const run = this.begin(helper, { device, handles: [...byHandle.keys()], dir: workDir });
+    const run = this.begin(helper, { device, handles: [...byHandle.keys()], dir: workDir }, [...byHandle.values()].map((f) => stallWindowMs(f.size)));
     const answered = new Set<string>();
     const onAbort = (): void => run.cancel();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -573,7 +658,9 @@ export class WpdTransport implements CameraTransport {
       yield* left.map((f) => cancelled(f));
       return;
     }
-    throw 'error' in end ? failureOf(end.error) : new Error(NO_ANSWER_MESSAGE);
+    // A copy cancelled by its own bound, or one that was given up on, did not answer in time: what has not landed fails, retryable.
+    if (run.stalled() || 'gaveUp' in end) throw new Error(NO_ANSWER_MESSAGE);
+    throw failureOf(end.error);
   }
 
   /** The result of one event of the copy: undefined for an event that names no file of the batch or one already answered. */

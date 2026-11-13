@@ -190,7 +190,7 @@
     },
     {
       "file": "apps/worker/src/sources/wpd.journey.test.ts",
-      "title": "a work folder spelled in 8.3 form (Windows only, as %TEMP% is on a PC whose user name is long): the same",
+      "title": "a work folder spelled in 8.3 form (Windows only, where the volume gives short names: skipped with that reason where it does not, as %TEMP% is 8.3 on a PC whose user name is long): the same",
       "group": "windows-real-os",
       "cases": 1
     },
@@ -301,6 +301,12 @@
       "title": "beforeAll",
       "group": "skip-reason-helper",
       "cases": 0
+    },
+    {
+      "file": "apps/worker/src/win-helper-wpd.windows.test.ts",
+      "title": "the real aim-helper.exe portable-device commands (Windows only, with the in-box C# compiler; no device needed)",
+      "group": "windows-real-helper",
+      "cases": 15
     },
     {
       "file": "apps/worker/src/win-helper.windows.test.ts",

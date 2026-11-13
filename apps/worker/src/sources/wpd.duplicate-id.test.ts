@@ -17,6 +17,8 @@ import { WpdSource } from './wpd.ts';
 /**
  * One camera reachable over USB (`wpd`) and over the network (`ptpip`) at once has ONE id, `ptp-<serial>` (R1123), whichever transport reached
  * it: the existing duplicate-id hold is the net, so the device manager presents one card, holds the other as a duplicate, and opens one session.
+ * (A camera's card that is also in a card reader is NOT held: the reader's card has a volume id and the camera `ptp-<serial>`, so two cards are offered
+ * and the destination's own duplicate check stops the second copy of the same pictures; only `wpd` and `ptpip` share an id.)
  */
 const SERIAL = 'SN0001';
 const ID = String.raw`\\?\usb#vid_04a9&pid_32b4#0000a1b2c3d4#{6ac27878-a6fa-4155-ba85-f98f491d4f33}`;
