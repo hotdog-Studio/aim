@@ -185,7 +185,7 @@ describe('appendGeneration: escaping and odd names', () => {
     expect(pathsIn(xml)).toEqual(['Café/日本.txt']);
   });
 
-  it.runIf(process.platform !== 'win32')('takes the folder name from the root, whatever characters it has', async () => {
+  it.runIf(process.platform !== 'win32')('takes the folder name from the root, whatever characters it has (POSIX only: a Windows folder cannot be named with : or ?)', async () => {
     const odd = path.join(dir, 'My: Trip?');
     await mkdir(odd);
     const made = await appendGeneration(odd, [entry('a.txt')], CREATOR, { now: () => T1 });

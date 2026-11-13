@@ -20,7 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
-const POSIX_ONLY = process.platform === 'win32' && 'Windows has no catchable SIGTERM';
+const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no catchable SIGTERM (its stops are tested in start-stop, start-console and start-job)';
 const AUTH_OFF_WARNING = 'Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME)';
 // The code the process that dies exits with. Node uses 1 to 14 for its own failures (1 for an
 // uncaught exception, which is also the supervisor's fallback), a signal gives 128 + its number

@@ -1686,7 +1686,7 @@ async function filesByName(root: string): Promise<Map<string, string>> {
   return new Map(entries.filter((e) => e.isFile()).map((e) => [e.name, path.join(e.parentPath, e.name)]));
 }
 
-describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX)', () => {
+describe.skipIf(process.platform === 'win32')('the fake gphoto2 on PATH (POSIX only: the fake is a sh script and gphoto2 is the Linux transport; Windows cameras come with their own transport)', () => {
   const OCT_23 = new Date('2026-10-23T10:00:00Z');
   let tmp: string;
   let restoreEnv: () => void;

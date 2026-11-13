@@ -19,7 +19,7 @@ import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
-const POSIX_ONLY = process.platform === 'win32' && 'Windows has no catchable SIGINT';
+const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no catchable SIGINT or SIGTERM (a stop is tested through the tree killer)';
 
 // Writes `<marker>.ready` with its environment once its handlers are in place, then waits. On SIGINT or SIGTERM it
 // writes `<marker>` with the signal and exits 0. It also exits once its test's directory is gone, so a failing test

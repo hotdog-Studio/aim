@@ -228,14 +228,14 @@ describe('commandExists', () => {
       expect(await commandExists('a-directory')).toBe(false);
       expect(await commandExists(path.join(dir, 'a-directory'))).toBe(false);
     });
-    it.skipIf(process.platform !== 'win32')('on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04)', async () => {
+    it.skipIf(process.platform !== 'win32')('on Windows PATHEXT decides: an extensionless file is no command, a .cmd is, bare or named (SW-A-04) (Windows only: PATHEXT, the twin of the exec-bit case)', async () => {
       await writeFile(path.join(dir, 'shim'), 'x');
       await writeFile(path.join(dir, 'tool.cmd'), 'x');
       expect(await commandExists('shim')).toBe(false);
       expect(await commandExists('tool')).toBe(true);
       expect(await commandExists('tool.cmd')).toBe(true);
     });
-    it.skipIf(process.platform === 'win32')('is false for a file without the execute bit, true with it', async () => {
+    it.skipIf(process.platform === 'win32')('is false for a file without the execute bit, true with it (POSIX only: exec bits; PATHEXT is the Windows twin)', async () => {
       expect(await commandExists('not-executable')).toBe(false);
       expect(await commandExists('runnable')).toBe(true);
     });
@@ -303,7 +303,7 @@ describe('stream', () => {
     expect(err.kind).toBe('aborted');
   });
 
-  describe.skipIf(process.platform === 'win32')('and what the tool started (R576)', () => {
+  describe.skipIf(process.platform === 'win32')('and what the tool started (R576) (POSIX only: sh, /proc and process groups; the Windows twin is "on Windows (Task 187)")', () => {
     /** Whether a process is running: it exists and is not a zombie waiting for a reaper (a container's PID 1 may not reap). */
     const alive = (pid: number): boolean => {
       try {
@@ -787,7 +787,7 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
  * both. The POSIX cases run only off Windows and these only on it, so each machine runs one real set; the branch logic is covered on
  * both by the injected-runner tests of `endTree`.
  */
-describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Task 187)', () => {
+describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)', () => {
   const alive = (pid: number): boolean => {
     try {
       process.kill(pid, 0);
@@ -887,7 +887,7 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
   }, 20_000);
 });
 
-describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (Task 187)', () => {
+describe.skipIf(process.platform === 'win32')('a timed-out run ends what the tool started, on POSIX (Task 187) (POSIX only: sh and process groups)', () => {
   it('ends a child the tool of a `run` started when the run times out', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'aim-run-timeout-tree-'));
     const pidFile = path.join(dir, 'pid');
@@ -1015,7 +1015,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
   };
 
   // A Node grandchild holds its parent's pipes open only off Windows (libuv does not hand them down there), so these real cases run there.
-  it.skipIf(process.platform === 'win32')('on win32 a run whose tool exited (a grandchild holds the pipe) times out without taskkill, and is released', async () => {
+  it.skipIf(process.platform === 'win32')('on win32 a run whose tool exited (a grandchild holds the pipe) times out without taskkill, and is released (POSIX only: Windows hands a grandchild no pipes)', async () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform('win32');
@@ -1029,7 +1029,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     });
   }, 20_000);
 
-  it.skipIf(process.platform === 'win32')('on win32 an aborted run whose tool exited is released as aborted, again without taskkill', async () => {
+  it.skipIf(process.platform === 'win32')('on win32 an aborted run whose tool exited is released as aborted, again without taskkill (POSIX only: Windows hands a grandchild no pipes)', async () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform('win32');
@@ -1046,7 +1046,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     });
   }, 20_000);
 
-  it.skipIf(process.platform === 'win32')('on win32 a stream whose tool exited times out released, without taskkill', async () => {
+  it.skipIf(process.platform === 'win32')('on win32 a stream whose tool exited times out released, without taskkill (POSIX only: Windows hands a grandchild no pipes)', async () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
     setTreePlatform('win32');
@@ -1057,7 +1057,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     });
   }, 20_000);
 
-  it.skipIf(process.platform === 'win32')('on POSIX a run whose tool exited is released by closing its pipes, not by signalling its pid', async () => {
+  it.skipIf(process.platform === 'win32')('on POSIX a run whose tool exited is released by closing its pipes, not by signalling its pid (POSIX only: the pipe-holding grandchild)', async () => {
     setTreePlatform('linux');
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
@@ -1069,7 +1069,7 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     });
   }, 20_000);
 
-  it.skipIf(process.platform === 'win32')('on POSIX a stream whose tool exited is still handed to the killer: its group cannot be recycled while the grandchild lives', async () => {
+  it.skipIf(process.platform === 'win32')('on POSIX a stream whose tool exited is still handed to the killer: its group cannot be recycled while the grandchild lives (POSIX only: process groups)', async () => {
     setTreePlatform('linux');
     await withOrphan(async (pidFile) => {
       const ended = vi.fn(async () => {

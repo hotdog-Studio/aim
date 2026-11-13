@@ -133,7 +133,7 @@ describe('endChild', () => {
   });
 });
 
-describe('endTree for real', { skip: process.platform !== 'win32' && 'taskkill is Windows only' }, () => {
+describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows only: taskkill' }, () => {
   it('ends a Node parent and the Node grandchild it started', { timeout: 30_000 }, async () => {
     const script = 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)';
     const parent = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });

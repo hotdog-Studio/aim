@@ -23,7 +23,7 @@ const START = join(import.meta.dirname, 'start.mjs');
 const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
 const TASKKILL = join(SYSTEM_ROOT, 'System32', 'taskkill.exe');
 const CSC = join(process.env.WINDIR || SYSTEM_ROOT, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-const SKIP = process.platform !== 'win32' ? 'the job is Windows only' : !existsSync(CSC) && `no C# compiler at ${CSC}`;
+const SKIP = process.platform !== 'win32' ? 'Windows only: the kill-on-close job is a Windows object' : !existsSync(CSC) && `no C# compiler at ${CSC}`;
 
 // The worker stand-in: starts a grandchild through cmd.exe (`start /b`), the way a tool that is not Node starts its helpers, and Node
 // does not end it when this process dies (libuv ends only direct children), so only the job can. Writes `{ pid, grandchild }` to

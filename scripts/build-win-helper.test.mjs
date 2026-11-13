@@ -122,7 +122,7 @@ describe('the command line', () => {
     assert.equal(path.relative(path.join(import.meta.dirname, '..'), DEFAULT_OUT), path.join('tools', 'win-helper', 'bin', 'aim-helper.exe'));
   });
 
-  it('off Windows prints one line and exits 0', { skip: process.platform === 'win32' && 'the no-op is for other systems' }, () => {
+  it('off Windows prints one line and exits 0', { skip: process.platform === 'win32' && 'POSIX only: the no-op is for systems that are not Windows' }, () => {
     const result = spawnSync(process.execPath, [SCRIPT, `--out=${path.join(dir, 'h.exe')}`], { encoding: 'utf8' });
     assert.equal(result.status, 0);
     assert.equal(result.stdout.trim().split('\n').length, 1);
@@ -130,7 +130,7 @@ describe('the command line', () => {
   });
 });
 
-describe('a real compile', { skip: process.platform !== 'win32' && 'needs the C# compiler of Windows' }, () => {
+describe('a real compile', { skip: process.platform !== 'win32' && 'Windows only: needs the C# compiler of Windows' }, () => {
   const csc = cscPathOf(process.env);
 
   it('builds aim-helper.exe with --out and the exe answers hello', { skip: !existsSync(csc) && `no compiler at ${csc}`, timeout: 60_000 }, () => {

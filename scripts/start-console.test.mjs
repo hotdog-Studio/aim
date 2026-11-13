@@ -31,7 +31,7 @@ const WORKER_MAIN = join(import.meta.dirname, '..', 'apps', 'worker', 'src', 'ma
 const SYSTEM_ROOT = process.env.SystemRoot || 'C:\\Windows';
 const POWERSHELL = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const CSC = join(process.env.WINDIR || SYSTEM_ROOT, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-const SKIP = process.platform !== 'win32' ? 'consoles are Windows only' : !existsSync(CSC) && `no C# compiler at ${CSC}`;
+const SKIP = process.platform !== 'win32' ? 'Windows only: a console event needs a Windows console' : !existsSync(CSC) && `no C# compiler at ${CSC}`;
 
 // attach to the console of <pid>, send CTRL_C_EVENT (0) or CTRL_BREAK_EVENT (1) to everything on it, and stay out of its way.
 //

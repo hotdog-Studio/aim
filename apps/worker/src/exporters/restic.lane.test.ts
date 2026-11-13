@@ -148,7 +148,7 @@ describe.skipIf(!HAS_RESTIC)('the Restic exporter against the real restic', { ti
 
   // The real exit-3 path: stat succeeds on a mode-000 file, so the pre-check lets it through and restic itself reports it (an
   // `error` message with the item, then a summary). root reads it anyway, so the case needs the lane's unprivileged user.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('fails a file restic cannot read with its message and still makes the snapshot of the rest', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('fails a file restic cannot read with its message and still makes the snapshot of the rest (POSIX only: mode 000 and not root)', async () => {
     const config = configOf(newRepository(), { init_if_missing: true });
     const files = await makeFiles();
     await chmod(files[1]!.path, 0o000);

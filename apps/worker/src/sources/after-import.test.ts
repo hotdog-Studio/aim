@@ -687,7 +687,7 @@ describe('runAfterImport: the whole group is judged before its first member move
   });
 
   // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps the group when the done folder of a member is not writable', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps the group when the done folder of a member is not writable (POSIX only: access() reads mode bits; on Windows it cannot see an ACL, so the move itself would refuse)', async () => {
     const entries = await pair();
     const sub = path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB');
     await mkdir(sub, { recursive: true });
@@ -735,7 +735,7 @@ describe('dropFolderWritable', () => {
   });
 
   // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('is false for a read-only folder', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('is false for a read-only folder (POSIX only: access() reads mode bits; a Windows folder has none)', async () => {
     const ro = path.join(drop, 'ro');
     await mkdir(ro);
     await chmod(ro, 0o555);

@@ -478,7 +478,7 @@ describe('UploadRegistry', () => {
   });
 });
 
-describe.runIf(process.platform === 'linux')('UploadRegistry on Linux', () => {
+describe.runIf(process.platform === 'linux')('UploadRegistry on Linux (Linux only: ENAMETOOLONG at ext4 and PATH_MAX; Windows has its own limit)', () => {
   it('marks a file whose path is too long for the filesystem as that error (ENAMETOOLONG)', async () => {
     // SW-B-11 (a): no segment can pass 255 bytes now (the cap is 240), so it is the whole path: 17 segments of 239 characters make a
     // relpath of 4085 (inside the manifest's 4096), and the work dir in front of it passes PATH_MAX (4096).

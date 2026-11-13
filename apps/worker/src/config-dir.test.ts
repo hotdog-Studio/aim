@@ -346,9 +346,9 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
   });
 });
 
-describe('the real icacls', () => {
+describe('the real icacls (Windows only)', () => {
   it.skipIf(process.platform !== 'win32')(
-    'makes a folder it creates private, and a later start finds nothing to say about it; an account added to it is named, in any language',
+    'makes a folder it creates private, and a later start finds nothing to say about it; an account added to it is named, in any language (Windows only: real icacls)',
     async () => {
       const dir = path.join(base, 'private config');
       const reports: string[] = [];

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const SCRIPT = join(import.meta.dirname, 'with-loop-lock.sh');
-const SKIP = process.platform === 'win32' && 'needs a POSIX sh and flock';
+const SKIP = process.platform === 'win32' && 'POSIX only: needs /bin/sh and flock (the loop host lock of the Linux preflights)';
 // The script's own exit codes.
 const WAIT_OVER = 213;
 const NO_FLOCK = 214;
