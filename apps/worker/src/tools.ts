@@ -1,0 +1,274 @@
+// One resolver for every external tool name (design 5.5, D66): the tools folder first, then PATH, always to an absolute path.
+// `sys.ts` runs everything through it, so a bare name is never handed to `execFile` or `spawn` (Sonar S4036), and a `.cmd` or `.bat`
+// shim, which Node cannot start without a shell, is reported instead of run (design 5.4).
+import { constants, readFileSync, statSync } from 'node:fs';
+import { access, readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { configDirOf, currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
+
+/** A tool that was found and can be started. */
+export interface RunnableTool {
+  name: string;
+  /** Absolute. */
+  path: string;
+  /** Where it was found: the tools folder (itself, a subfolder or a subfolder's `bin`) or PATH. */
+  via: 'tools' | 'path';
+  runnable: true;
+}
+
+/** A tool that was found but is a `.cmd` or `.bat` shim, which AIM never runs. */
+export interface ShimTool {
+  name: string;
+  path: string;
+  via: 'tools' | 'path';
+  runnable: false;
+  reason: 'cmd-shim';
+}
+
+export type ResolvedTool = RunnableTool | ShimTool;
+
+/** The names a tool answers to, in the order they are tried in each folder. Newer libheif renames `heif-convert` to `heif-dec`. */
+export const TOOL_ALIASES: Readonly<Record<string, readonly string[]>> = { 'heif-convert': ['heif-convert', 'heif-dec'] };
+
+/** How long a lookup (found or missing) is remembered unless `forgetTools()` drops it first. */
+export const TOOL_CACHE_MS = 30_000;
+
+/** The tools folder: `AIM_TOOLS_DIR` when set, else `tools` in the config folder. */
+export function toolsDir(configDir: string, env: NodeJS.ProcessEnv): string {
+  const set = env.AIM_TOOLS_DIR;
+  return set !== undefined && set !== '' ? set : path.join(configDir, 'tools');
+}
+
+/** What a shim is reported as when something tries to run it. */
+export function shimRefusal(tool: Pick<ResolvedTool, 'name' | 'path'>): string {
+  return `${tool.name} was found at ${tool.path}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
+}
+
+const SHIM = /\.(?:cmd|bat)$/i;
+const PROGRAM_EXTENSIONS = ['.exe', '.com', '.cmd', '.bat'];
+const DEFAULT_PATHEXT = '.EXE;.CMD;.BAT;.COM';
+
+/** Whether `file` names a `.cmd` or `.bat` shim. */
+export const isShimName = (file: string): boolean => SHIM.test(file);
+
+/** The value of the variable `name`; on Windows the name matches in any case, as the system reads it. */
+function envValue(env: NodeJS.ProcessEnv, name: string, platform: Platform): string | undefined {
+  if (platform !== 'win32') return env[name];
+  const key = Object.keys(env).find((k) => k.toUpperCase() === name);
+  return key === undefined ? undefined : env[key];
+}
+
+/** PATHEXT reduced to what AIM can tell: the extensions of programs and shims, in the system's order. */
+function programExtensions(env: NodeJS.ProcessEnv, platform: Platform): string[] {
+  const listed = (envValue(env, 'PATHEXT', platform) || DEFAULT_PATHEXT)
+    .split(';')
+    .map((ext) => ext.trim().toLowerCase())
+    .filter((ext) => PROGRAM_EXTENSIONS.includes(ext));
+  return listed.length > 0 ? listed : DEFAULT_PATHEXT.toLowerCase().split(';');
+}
+
+/** The extensions tried after `name`: none off Windows; there each PATHEXT one, and the name as written first when it already ends in one. */
+function extensionsFor(name: string, env: NodeJS.ProcessEnv, platform: Platform): string[] {
+  if (platform !== 'win32') return [''];
+  const exts = programExtensions(env, platform);
+  const lower = name.toLowerCase();
+  return exts.some((ext) => lower.endsWith(ext)) ? ['', ...exts] : exts;
+}
+
+/** A regular file; off Windows (where PATHEXT decides) one the process may also execute, as `commandExists` has always required. */
+async function runnableFile(file: string, platform: Platform): Promise<boolean> {
+  try {
+    if (!(await stat(file)).isFile()) return false;
+    if (platform !== 'win32') await access(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const byName = (a: string, b: string): number => a.localeCompare(b, 'en');
+
+/** The folders directly inside the tools folder, by name; a link to a folder counts. */
+async function subfolders(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
+      .map((entry) => path.join(dir, entry.name))
+      .toSorted(byName);
+  } catch {
+    return [];
+  }
+}
+
+interface Place {
+  dir: string;
+  via: 'tools' | 'path';
+}
+
+/** PATH split by the machine's delimiter; Windows lets an entry be quoted. */
+function pathEntries(env: NodeJS.ProcessEnv, platform: Platform): string[] {
+  return (envValue(env, 'PATH', platform) ?? '')
+    .split(path.delimiter)
+    .map((entry) => (platform === 'win32' ? entry.trim().replaceAll('"', '') : entry))
+    .filter((entry) => entry !== '');
+}
+
+/** What `createToolResolver` needs. */
+export interface ToolResolverOptions {
+  platform: Platform;
+  /** Read at each lookup, so a change to PATH is seen (and part of what a cached answer is remembered for). */
+  env: NodeJS.ProcessEnv;
+  /** The tools folder, or undefined for none; a function is asked at each lookup. */
+  toolsDir: string | undefined | (() => string | undefined);
+  /** Test seam: the clock the cache ages by (default `Date.now`). */
+  now?: () => number;
+}
+
+export interface ToolResolver {
+  readonly platform: Platform;
+  resolve(name: string): Promise<ResolvedTool | undefined>;
+  /** Drops every remembered answer. */
+  forget(): void;
+}
+
+/**
+ * A resolver for `platform`. A name is looked up in the tools folder, then in each direct subfolder of it, then in each subfolder's
+ * `bin`, then on PATH; the first file found wins. On Windows each folder is tried with the extensions of PATHEXT (`.exe`, `.com`,
+ * `.cmd`, `.bat`) in the system's order, and a `.cmd` or `.bat` that is what the name resolves to comes back as not runnable. Off
+ * Windows the name is tried as written and must be executable. Answers, missing ones too, are kept for 30 s.
+ */
+export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
+  const { platform, env } = opts;
+  const now = opts.now ?? Date.now;
+  const cache = new Map<string, { at: number; answer: Promise<ResolvedTool | undefined> }>();
+
+  const placesOf = async (folder: string | undefined): Promise<Place[]> => {
+    const places: Place[] = [];
+    if (folder !== undefined && folder !== '') {
+      const subs = await subfolders(folder);
+      for (const dir of [folder, ...subs, ...subs.map((sub) => path.join(sub, 'bin'))]) places.push({ dir, via: 'tools' });
+    }
+    for (const dir of pathEntries(env, platform)) places.push({ dir, via: 'path' });
+    return places;
+  };
+
+  const search = async (name: string, folder: string | undefined): Promise<ResolvedTool | undefined> => {
+    const names = TOOL_ALIASES[name] ?? [name];
+    for (const place of await placesOf(folder)) {
+      for (const alias of names) {
+        for (const ext of extensionsFor(alias, env, platform)) {
+          const file = path.resolve(place.dir, alias + ext);
+          if (!(await runnableFile(file, platform))) continue; // NOSONAR S9382: the first hit in the lookup order wins, so the probes are one after the other
+          if (platform === 'win32' && isShimName(file)) return { name, path: file, via: place.via, runnable: false, reason: 'cmd-shim' };
+          return { name, path: file, via: place.via, runnable: true };
+        }
+      }
+    }
+    return undefined;
+  };
+
+  return {
+    platform,
+    resolve: (name) => {
+      // A path is no tool name: the callers that have one skip the resolver.
+      if (/[\\/]/.test(name) || name === '') return Promise.resolve(undefined);
+      const folder = typeof opts.toolsDir === 'function' ? opts.toolsDir() : opts.toolsDir;
+      const key = [name, folder ?? '', envValue(env, 'PATH', platform) ?? '', envValue(env, 'PATHEXT', platform) ?? ''].join('\0');
+      const at = now();
+      const kept = cache.get(key);
+      if (kept !== undefined && at - kept.at < TOOL_CACHE_MS) return kept.answer;
+      const answer = search(name, folder);
+      cache.set(key, { at, answer });
+      return answer;
+    },
+    forget: () => cache.clear(),
+  };
+}
+
+let configured: ToolResolver | undefined;
+let override: ToolResolver | null = null;
+
+/** The resolver for this machine's platform, process environment and `AIM_TOOLS_DIR`, until `configureTools` says where the config folder is. */
+function defaultResolver(): ToolResolver {
+  const platform = currentPlatform();
+  return createToolResolver({
+    platform,
+    env: process.env,
+    toolsDir: () => {
+      try {
+        return toolsDir(configDirOf(process.env, platform), process.env);
+      } catch {
+        // A system with no default config folder (macOS) and none set has no tools folder yet.
+        return process.env.AIM_TOOLS_DIR || undefined;
+      }
+    },
+  });
+}
+
+const current = (): ToolResolver => override ?? (configured ??= defaultResolver());
+
+/** Points the module-level resolver at the worker's config folder and platform (called once from `main.ts`). */
+export function configureTools(opts: { configDir: string; env: NodeJS.ProcessEnv; platform: Platform }): void {
+  configured = createToolResolver({ platform: opts.platform, env: opts.env, toolsDir: toolsDir(opts.configDir, opts.env) });
+}
+
+/** Test seam: replace the module-level resolver; null restores the configured one. */
+export function setToolResolver(resolver: ToolResolver | null): void {
+  override = resolver;
+}
+
+/** The absolute path of the tool `name` (tools folder first, then PATH), whether AIM can run it, or undefined when it is nowhere. */
+export function resolveTool(name: string): Promise<ResolvedTool | undefined> {
+  return current().resolve(name);
+}
+
+/** Drops the remembered answers (the settings reloaded, or a tool was just installed). */
+export function forgetTools(): void {
+  current().forget();
+}
+
+/** The platform the module-level resolver resolves for. */
+export const toolsPlatform = (): Platform => current().platform;
+
+/**
+ * Where the command `cmd` runs from: a name is resolved; a path is taken as written, except a `.cmd` or `.bat` on Windows, which is
+ * refused. `missing` when a name is nowhere (the caller then reports what the system says, as it always has).
+ */
+export type Located = { file: string } | { refused: string } | { missing: true };
+
+export async function locateCommand(cmd: string): Promise<Located> {
+  if (/[\\/]/.test(cmd)) {
+    return toolsPlatform() === 'win32' && isShimName(cmd) ? { refused: shimRefusal({ name: path.basename(cmd), path: cmd }) } : { file: cmd };
+  }
+  const found = await resolveTool(cmd);
+  if (found === undefined) return { missing: true };
+  return found.runnable ? { file: found.path } : { refused: shimRefusal(found) };
+}
+
+/**
+ * The JavaScript entry of the Immich CLI that npm installed beside its shim (`<npm prefix>\immich.cmd` and
+ * `<npm prefix>\node_modules\@immich\cli`), from the package's own `bin` field, never from the shim's text. Undefined when the
+ * package is not there, names no entry, or the entry is outside the package or missing.
+ */
+export function nodeEntryOf(shimPath: string): string | undefined {
+  const packageDir = path.join(path.dirname(shimPath), 'node_modules', '@immich', 'cli');
+  let bin: unknown;
+  try {
+    bin = (JSON.parse(readFileSync(path.join(packageDir, 'package.json'), 'utf8')) as { bin?: unknown }).bin;
+  } catch {
+    return undefined;
+  }
+  const entries = typeof bin === 'object' && bin !== null ? (bin as Record<string, unknown>) : {};
+  const named = typeof bin === 'string' ? bin : (entries.immich ?? Object.values(entries)[0]);
+  if (typeof named !== 'string' || named === '') return undefined;
+  const entry = path.resolve(packageDir, named);
+  const inside = path.relative(packageDir, entry);
+  if (inside === '' || inside.startsWith('..') || path.isAbsolute(inside)) return undefined;
+  try {
+    return statSync(entry).isFile() ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+}

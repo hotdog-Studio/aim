@@ -4,6 +4,9 @@ import type { Readable, Writable } from 'node:stream';
 import { constants, readdirSync, readFileSync } from 'node:fs';
 import { access, open, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
+import { locateCommand, resolveTool } from './tools.ts';
 
 export interface RunResult {
   stdout: string;
@@ -64,11 +67,25 @@ export class SysError extends Error {
   }
 }
 
+/**
+ * The program a command starts: the tool's absolute path for a name (tools folder first, then PATH), a path as written. A `.cmd` or
+ * `.bat` shim is refused (design 5.4); a name that is nowhere is passed on as it is, and the system's own failure to start it is the
+ * error, as it always was.
+ */
+async function programOf(cmd: string, args: string[]): Promise<string> {
+  const located = await locateCommand(cmd);
+  if ('refused' in located) throw new SysError(cmd, args, null, '', located.refused, 'failed');
+  return 'file' in located ? located.file : cmd;
+}
+
 /** Runs a command with execFile (never a shell). Throws SysError on non-zero unless allowNonZero. */
-export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
+export async function realRun(cmd: string, args: string[], opts: RunOptions = {}): Promise<RunResult> {
   const { signal } = opts;
   const aborted = (stderr: string): SysError => new SysError(cmd, args, null, stderr, `${cmd} ${args.join(' ')} aborted`, 'aborted');
-  if (signal?.aborted) return Promise.reject(aborted(''));
+  if (signal?.aborted) throw aborted('');
+  const program = await programOf(cmd, args);
+  // The signal may have aborted while the lookup ran; a listener added now would never hear it.
+  if (signal?.aborted) throw aborted('');
   return new Promise((resolve, reject) => {
     let cancelled = false;
     let timedOut = false;
@@ -84,7 +101,7 @@ export function realRun(cmd: string, args: string[], opts: RunOptions = {}): Pro
     // signal: the timeout is armed here instead and ends the whole tree (design 5.4).
     const limit = opts.timeoutMs !== undefined && opts.timeoutMs > 0 ? opts.timeoutMs : undefined;
     const child = execFile(
-      cmd,
+      program,
       args,
       {
         cwd: opts.cwd,
@@ -258,25 +275,13 @@ export function descendantsOf(root: number): number[] {
 /** The pids of both lists, each once. */
 const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...new Set([...a, ...b])];
 
-/**
- * The platforms the tree killer tells apart. `darwin` takes the POSIX path; only `win32` is different. Task 181's `Platform` in
- * `@aim/core/platform` has the same three values and replaces this alias when both are merged.
- */
-export type TreePlatform = 'linux' | 'win32' | 'darwin';
-
-/** The `TreePlatform` of a Node platform name: every one but win32 and darwin signals like linux. */
-export function treePlatformOf(platform: NodeJS.Platform): TreePlatform {
-  if (platform === 'win32' || platform === 'darwin') return platform;
-  return 'linux';
-}
-
 /** How long a taskkill may take; it answers at once, so this only bounds a wedged one. */
 const TASKKILL_TIMEOUT_MS = 10_000;
 /** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
 const TASKKILL_NOT_FOUND = 128;
 
 export interface EndTreeOptions {
-  platform: TreePlatform;
+  platform: Platform;
   /**
    * POSIX: SIGTERM, then SIGKILL after 2 s when true; SIGKILL at once when false. Windows has no SIGTERM for a console program, so
    * its one `taskkill /T /F` ignores it.
@@ -406,16 +411,16 @@ export function setTreeEnd(fn: typeof endTree | null): void {
   treeEnd = fn ?? endTree;
 }
 
-let platformOverride: TreePlatform | null = null;
+let platformOverride: Platform | null = null;
 
 /** Test seam: the platform `run` and `stream` end their tool for, so both branches run on both machines; null restores the host's. */
-export function setTreePlatform(platform: TreePlatform | null): void {
+export function setTreePlatform(platform: Platform | null): void {
   platformOverride = platform;
 }
 
 /** The platform `run` and `stream` end their tool for: the host's, unless a test said otherwise. */
-function hostTreePlatform(): TreePlatform {
-  return platformOverride ?? treePlatformOf(process.platform);
+function hostTreePlatform(): Platform {
+  return platformOverride ?? currentPlatform();
 }
 
 /** Whether the process has ended (its `close` may still wait for stdio that a grandchild holds). */
@@ -504,13 +509,16 @@ class LineSplitter {
 async function realStream(cmd: string, args: string[], opts: StreamOptions = {}): Promise<StreamResult> {
   const base = `${cmd} ${args.join(' ')}`;
   if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`, 'aborted');
-  if (!(await commandExists(cmd))) throw new Error(`${cmd} not found`);
+  const located = await locateCommand(cmd);
+  if ('refused' in located) throw new SysError(cmd, args, null, '', located.refused, 'failed');
+  // A name that is nowhere, and a path that is no executable file, are not started (and keep the plain "not found").
+  if (!('file' in located) || (located.file === cmd && !(await isFile(cmd)))) throw new Error(`${cmd} not found`);
   // The signal may have aborted while the lookup ran; a listener added now would never hear it.
   if (opts.signal?.aborted) throw new SysError(cmd, args, null, '', `${base} aborted`, 'aborted');
   return new Promise((resolve, reject) => {
     const tail: string[] = [];
     const keep = opts.stderrTailLines ?? DEFAULT_STDERR_TAIL;
-    const child: ChildProcessByStdio<Writable | null, Readable, Readable> = spawn(cmd, args, {
+    const child: ChildProcessByStdio<Writable | null, Readable, Readable> = spawn(located.file, args, {
       cwd: opts.cwd,
       env: { ...process.env, ...opts.env },
       stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -609,25 +617,11 @@ export async function deviceHeld(
   }
 }
 
-function extensionsFor(cmd: string, isPath: boolean): string[] {
-  if (process.platform !== 'win32') return [''];
-  const pathext = (process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean);
-  const named = pathext.some((ext) => cmd.toLowerCase().endsWith(ext.toLowerCase()));
-  return named || isPath ? ['', ...pathext] : pathext;
-}
-
 /**
- * True if `cmd` resolves to an executable regular file, directly or via PATH. On Windows PATHEXT decides: a bare name is tried with each
- * extension, and as written only when it already ends in one or is a path (an extensionless file such as npm's shell shim is no command).
+ * True if `cmd` is an executable regular file: a path as written, a name through the tool resolver (the tools folder, then PATH, with
+ * PATHEXT on Windows). A `.cmd` shim on Windows is found, and refused when it is run.
  */
 export async function commandExists(cmd: string): Promise<boolean> {
-  const isPath = /[\\/]/.test(cmd);
-  const exts = extensionsFor(cmd, isPath);
-  const dirs = isPath ? [''] : (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
-  for (const dir of dirs) {
-    for (const ext of exts) {
-      if (await isFile(dir ? path.join(dir, cmd + ext) : cmd + ext)) return true;
-    }
-  }
-  return false;
+  if (/[\\/]/.test(cmd)) return isFile(cmd);
+  return (await resolveTool(cmd)) !== undefined;
 }

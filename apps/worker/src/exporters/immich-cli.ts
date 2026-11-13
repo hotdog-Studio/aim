@@ -10,6 +10,7 @@ import { freeBytes, WORK_RESERVE_BYTES } from '../fsutil.ts';
 import { hashingCopy, isSourceError } from '../hash.ts';
 import { commandExists, run, SysError } from '../sys.ts';
 import type { RunResult } from '../sys.ts';
+import { nodeEntryOf, resolveTool, shimRefusal } from '../tools.ts';
 import { cliFailure, findJson, meaningful, rawLines } from './cli-output.ts';
 import { ImmichConfigSchema, instantOf, isRedirect, needsJobStartMtime, redirectMessage, validateImmich } from './immich.ts';
 import type { ImmichConfig } from './immich.ts';
@@ -94,6 +95,19 @@ function thrownFailure(sub: string, err: unknown, timeoutMs: number): string {
   return timedOut ? `${IMMICH} ${sub} timed out after ${timeoutMs}ms` : `${IMMICH} ${sub} failed`;
 }
 
+/**
+ * What starts the CLI: `immich` by its name (the system's run resolves it), or, where only npm's `.cmd` shim was found (Windows), AIM's own
+ * Node on the JavaScript entry of the package beside it (design 5.4). A shim with no such package is refused with the shim message.
+ */
+type CliCommand = { cmd: string; lead: string[] } | { problem: string };
+
+async function cliCommand(): Promise<CliCommand> {
+  const found = await resolveTool(IMMICH);
+  if (found === undefined || found.runnable) return { cmd: IMMICH, lead: [] };
+  const entry = nodeEntryOf(found.path);
+  return entry === undefined ? { problem: shimRefusal(found) } : { cmd: process.execPath, lead: [entry] };
+}
+
 type Ran = { ok: true; stdout: string } | { ok: false; error: string; aborted?: true };
 
 /**
@@ -102,9 +116,11 @@ type Ran = { ok: true; stdout: string } | { ok: false; error: string; aborted?: 
  */
 async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: AbortSignal): Promise<Ran> {
   const sub = args[0];
+  const command = await cliCommand();
+  if ('problem' in command) return { ok: false, error: command.problem };
   let r: RunResult;
   try {
-    r = await run(IMMICH, args, { env, timeoutMs, allowNonZero: true, signal });
+    r = await run(command.cmd, [...command.lead, ...args], { env, timeoutMs, allowNonZero: true, signal });
   } catch (err) {
     return { ok: false, error: thrownFailure(sub, err, timeoutMs), ...(err instanceof SysError && err.kind === 'aborted' ? { aborted: true as const } : {}) };
   }
@@ -114,7 +130,12 @@ async function runCli(args: string[], env: CliEnv, timeoutMs: number, signal?: A
 
 async function validateCli(cfg: ImmichConfig): Promise<string[]> {
   const problems = await validateImmich(cfg);
-  if (!(await (lookup ?? commandExists)(IMMICH))) problems.push('immich CLI not found on PATH');
+  if (!(await (lookup ?? commandExists)(IMMICH))) {
+    problems.push('immich CLI not found on PATH');
+  } else {
+    const command = await cliCommand();
+    if ('problem' in command) problems.push(command.problem);
+  }
   return problems;
 }
 

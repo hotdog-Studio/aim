@@ -9,8 +9,34 @@ const WINDOWS_ENV = { ProgramData: 'D:\\ProgramData', SystemDrive: 'E:' };
 const REFUSAL = 'Set AIM_CONFIG_DIR and AIM_ALLOWED_ROOTS: AIM has no default folders on this system';
 
 describe('currentPlatform', () => {
+  const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  /** `currentPlatform` takes no argument, so the machine's name is set for one call and put back whatever happens. */
+  const readAs = (name: string): Platform => {
+    Object.defineProperty(process, 'platform', { value: name, configurable: true });
+    try {
+      return currentPlatform();
+    } finally {
+      Object.defineProperty(process, 'platform', real);
+    }
+  };
+
   it('reads this machine as one of the three names', () => {
     expect(['linux', 'win32', 'darwin']).toContain(currentPlatform());
+  });
+
+  it('win32 and darwin are read as they are', () => {
+    expect(readAs('win32')).toBe('win32');
+    expect(readAs('darwin')).toBe('darwin');
+    expect(readAs('linux')).toBe('linux');
+  });
+
+  it('anything else reads as linux', () => {
+    for (const other of ['freebsd', 'openbsd', 'sunos', 'aix', 'android', 'cygwin', 'netbsd']) expect(readAs(other), other).toBe('linux');
+  });
+
+  it('leaves the real platform in place', () => {
+    readAs('win32');
+    expect(process.platform).toBe(real.value);
   });
 });
 

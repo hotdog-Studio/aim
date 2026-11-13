@@ -10,6 +10,7 @@ import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
+import { resolveTool, shimRefusal } from '../tools.ts';
 import { REMOTE_NAME } from './rclone.ts';
 
 const RESTIC = 'restic';
@@ -144,6 +145,19 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
   };
 }
 
+/**
+ * The global options that make restic start the rclone AIM resolved (the tools folder first, then PATH) for an `rclone:` repository:
+ * `-o rclone.program=<path>`, ahead of the subcommand. Nothing for any other repository, and nothing when rclone is nowhere (restic then
+ * reports its own failure). A `.cmd` shim is refused here: restic's own lookup would run it through a shell (design 5.4).
+ */
+async function rcloneOptions(config: ResticConfig): Promise<string[]> {
+  if (!config.repository.startsWith('rclone:')) return [];
+  const found = await resolveTool('rclone');
+  if (found === undefined) return [];
+  if (!found.runnable) throw new SysError('rclone', [], null, '', shimRefusal(found), 'failed');
+  return ['-o', `rclone.program=${found.path}`];
+}
+
 /** A password shorter than this is not replaced in a shown text: a 1-3 character one would mangle unrelated words. URL credentials are always masked. */
 const MIN_SCRUBBED = 4;
 
@@ -186,7 +200,7 @@ interface Answer {
  */
 async function resticCall(config: ResticConfig, args: string[], timeoutMs: number, signal?: AbortSignal): Promise<Answer> {
   try {
-    const { stdout, stderr, code } = await run(RESTIC, args, { env: resticEnv(config), timeoutMs, allowNonZero: true, signal });
+    const { stdout, stderr, code } = await run(RESTIC, [...(await rcloneOptions(config)), ...args], { env: resticEnv(config), timeoutMs, allowNonZero: true, signal });
     return { code, text: `${stderr}\n${stdout}`.trim() };
   } catch (e) {
     if (e instanceof SysError && e.kind === 'timeout') return { code: null, text: `timed out after ${timeoutMs / 1000} s` };
@@ -393,7 +407,7 @@ export function unreadableFiles(files: readonly MediaFile[], statOf: typeof stat
 /** Runs `restic backup` over `files`; the log holds what it said, the ending how it stopped. */
 async function backupRun(config: ResticConfig, files: readonly MediaFile[], ctx: ExportContext, log: BackupLog): Promise<Ending> {
   try {
-    const { code, stderrTail } = await stream(RESTIC, backupArgs(ctx.volume.id, tagsOf(config, files, ctx)), {
+    const { code, stderrTail } = await stream(RESTIC, [...(await rcloneOptions(config)), ...backupArgs(ctx.volume.id, tagsOf(config, files, ctx))], {
       env: resticEnv(config),
       stdin: files.map((file) => `${file.path}\0`).join(''),
       signal: ctx.signal,

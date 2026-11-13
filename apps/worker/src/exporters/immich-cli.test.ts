@@ -14,6 +14,7 @@ import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { builtinRegistry } from '../plugins/load.ts';
 import { setRunner, SysError } from '../sys.ts';
+import { setToolResolver } from '../tools.ts';
 import type { RunOptions, RunResult } from '../sys.ts';
 import { WORK_RESERVE_BYTES } from '../fsutil.ts';
 import { cliArgs, immichCliExporter, setCommandExists, setFreeBytes } from './immich-cli.ts';
@@ -112,10 +113,13 @@ let ctx: TestExportContext;
 
 beforeEach(() => {
   ctx = makeTestContext();
+  // No tool is installed as far as these tests go: `immich` is run by its name, whatever this machine has (the dev PC has an npm shim).
+  setToolResolver({ platform: 'linux', resolve: () => Promise.resolve(undefined), forget: () => undefined });
 });
 
 afterEach(async () => {
   setRunner(null);
+  setToolResolver(null);
   setCommandExists(null);
   setFreeBytes(null);
   vi.unstubAllEnvs();
@@ -823,6 +827,79 @@ describe('validate', () => {
     expect(problems[0]).toBe('The Immich URL does not parse');
     expect(problems[1]).toContain('API key');
     expect(problems[2]).toBe('immich CLI not found on PATH');
+  });
+});
+
+describe('the Immich CLI behind an npm .cmd shim (Task 186, design 5.4)', () => {
+  let prefix: string;
+  let shim: string;
+  let entry: string;
+
+  /** An npm prefix: the shim, and (unless `withPackage` is false) the package below it with its entry file. */
+  async function npmPrefix(withPackage = true): Promise<void> {
+    prefix = await mkdtemp(path.join(tmpdir(), 'aim-immich-npm-'));
+    shim = path.join(prefix, 'immich.cmd');
+    entry = path.join(prefix, 'node_modules', '@immich', 'cli', 'bin', 'immich');
+    await writeFile(shim, '');
+    if (!withPackage) return;
+    await mkdir(path.dirname(entry), { recursive: true });
+    await writeFile(path.join(prefix, 'node_modules', '@immich', 'cli', 'package.json'), '{"name":"@immich/cli","bin":{"immich":"./bin/immich"}}');
+    await writeFile(entry, '');
+  }
+  const resolveShim = (): void =>
+    setToolResolver({
+      platform: 'win32',
+      resolve: (name) => Promise.resolve({ name, path: shim, via: 'path', runnable: false, reason: 'cmd-shim' }),
+      forget: () => undefined,
+    });
+  const REFUSED = (): string => `immich was found at ${shim}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`;
+
+  afterEach(async () => {
+    await rm(prefix, { recursive: true, force: true });
+  });
+
+  it('runs the package\'s JavaScript entry with AIM\'s own Node, in front of the same arguments', async () => {
+    await npmPrefix();
+    resolveShim();
+    const calls = stubCli();
+
+    await exportAll(cardFiles(1));
+    expect(await exporterWith().test!()).toEqual({ ok: true, message: 'immich CLI reachable' });
+
+    expect(calls.map((c) => [c.cmd, c.args[0], c.args[1]])).toEqual([
+      [process.execPath, entry, 'upload'],
+      [process.execPath, entry, 'server-info'],
+    ]);
+    expect(calls[0].opts).toEqual({ env: CLI_ENV, timeoutMs: 0, allowNonZero: true, signal: ctx.signal });
+  });
+
+  it('a shim with no package beside it fails the files with the shim message and runs nothing', async () => {
+    await npmPrefix(false);
+    resolveShim();
+    const calls = stubCli();
+
+    const results = await exportAll(cardFiles(2));
+
+    expect(results.map((r) => [r.status, r.error])).toEqual([['failed', REFUSED()], ['failed', REFUSED()]]);
+    expect(calls).toEqual([]);
+    expect(await exporterWith().test!()).toEqual({ ok: false, message: REFUSED() });
+  });
+
+  it('validate accepts a shim that has its entry, and reports one that has not', async () => {
+    setCommandExists(() => Promise.resolve(true));
+    await npmPrefix();
+    resolveShim();
+    expect(await exporterWith().validate()).toEqual([]);
+    await rm(entry);
+    expect(await exporterWith().validate()).toEqual([REFUSED()]);
+  });
+
+  it('an executable immich is run as it is named, on any platform', async () => {
+    await npmPrefix();
+    setToolResolver({ platform: 'linux', resolve: (name) => Promise.resolve({ name, path: '/usr/local/bin/immich', via: 'path', runnable: true }), forget: () => undefined });
+    const calls = stubCli();
+    await exporterWith().test!();
+    expect(calls.map((c) => [c.cmd, c.args])).toEqual([['immich', ['server-info']]]);
   });
 });
 

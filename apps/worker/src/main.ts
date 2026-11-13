@@ -3,15 +3,20 @@ import type { WorkerHandle } from './app.ts';
 import { startFailure } from './config-dir.ts';
 import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform';
 import { installSignalHandlers } from './lifecycle.ts';
+import { configureTools } from './tools.ts';
 
 const platform = currentPlatform();
 // A system with no default folders (macOS) refuses to start until both variables are set (design 5.1).
 allowedRootsOf(process.env, platform);
 
+const configDir = configDirOf(process.env, platform);
+// Every tool name resolves through the tools folder (`AIM_TOOLS_DIR`, else `<config folder>/tools`) before PATH (design 5.5).
+configureTools({ configDir, env: process.env, platform });
+
 let worker: WorkerHandle;
 try {
   worker = await createWorker({
-    configDir: configDirOf(process.env, platform),
+    configDir,
     env: process.env,
     platform,
   });

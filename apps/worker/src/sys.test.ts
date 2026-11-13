@@ -1,11 +1,13 @@
 import type { ChildProcess } from 'node:child_process';
-import { constants, readFileSync } from 'node:fs';
+import { constants, existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
-import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError, treePlatformOf } from './sys.ts';
+import { setToolResolver, resolveTool } from './tools.ts';
+import { commandExists, descendantsOf, deviceHeld, endTree, realRun, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
+import { currentPlatform } from '@aim/core/platform';
 
 const node = process.execPath;
 
@@ -731,13 +733,6 @@ describe('endTree (Task 187)', () => {
     expect(missing.code).toBeNull();
     expect(missing.stderr).toContain('ENOENT');
   }, 20_000);
-
-  it('treePlatformOf maps the host platform: win32 and darwin as they are, every other one is POSIX like linux', () => {
-    expect(treePlatformOf('win32')).toBe('win32');
-    expect(treePlatformOf('darwin')).toBe('darwin');
-    expect(treePlatformOf('linux')).toBe('linux');
-    expect(treePlatformOf('freebsd')).toBe('linux');
-  });
 });
 
 describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
@@ -755,7 +750,7 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
     expect(err.message).toContain(`${node} -e setTimeout(()=>{},10000) timed out after 300ms`);
     expect(seen).toHaveLength(1);
     expect(seen[0]?.[0]).toBeGreaterThan(0);
-    expect(seen[0]?.[1]).toMatchObject({ platform: treePlatformOf(process.platform), grace: true });
+    expect(seen[0]?.[1]).toMatchObject({ platform: currentPlatform(), grace: true });
   }, 20_000);
 
   it('does not call endTree for a run that finishes in time', async () => {
@@ -771,13 +766,18 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
       platforms.push(`${opts.platform}:${opts.grace}`);
       process.kill(pid, 'SIGKILL');
     });
+    const dir = await mkdtemp(path.join(tmpdir(), 'aim-abort-'));
+    const started = path.join(dir, 'started');
     const controller = new AbortController();
-    const running = run(node, ['-e', 'setTimeout(()=>{},10000)'], { signal: controller.signal, timeoutMs: 60_000 });
+    const running = run(node, ['-e', `require('fs').writeFileSync(${JSON.stringify(started)}, '1'); setTimeout(()=>{},10000)`], { signal: controller.signal, timeoutMs: 60_000 });
+    // Aborted before the tool started, nothing is started and nothing needs ending: wait for the tool to be there.
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 10_000 });
     controller.abort();
     expect(((await running.catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
+    await rm(dir, { recursive: true, force: true });
     const streamed = (await stream(node, ['-e', 'setTimeout(()=>{},10000)'], { timeoutMs: 300 }).catch((e: unknown) => e)) as SysError;
     expect(streamed.kind).toBe('timeout');
-    const host = treePlatformOf(process.platform);
+    const host = currentPlatform();
     expect(platforms).toEqual([`${host}:true`, `${host}:true`]);
   }, 20_000);
 });
@@ -1129,4 +1129,118 @@ describe('a timed-out run with allowNonZero keeps the exit code of a tool that a
       expect(err.code).toBeNull();
     });
   }, 20_000);
+});
+
+describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', () => {
+  const resolverFor = (platform: 'linux' | 'win32', answer: Awaited<ReturnType<typeof resolveTool>>) => {
+    const asked: string[] = [];
+    setToolResolver({
+      platform,
+      resolve: (name) => {
+        asked.push(name);
+        return Promise.resolve(answer);
+      },
+      forget: () => undefined,
+    });
+    return asked;
+  };
+  const fakeNode = { name: 'faketool', path: node, via: 'tools' as const, runnable: true as const };
+  const shim = { name: 'immich', path: 'C:\\npm\\immich.cmd', via: 'path' as const, runnable: false as const, reason: 'cmd-shim' as const };
+  const REFUSAL =
+    'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.';
+
+  afterEach(() => {
+    setToolResolver(null);
+  });
+
+  it.each(['linux', 'win32'] as const)('%s: run starts the resolved absolute path, and an error still names the tool as it was asked for', async (platform) => {
+    const asked = resolverFor(platform, fakeNode);
+    expect((await realRun('faketool', ['-e', 'console.log(7)'])).stdout).toBe('7\n');
+    expect(asked).toEqual(['faketool']);
+    const err = (await realRun('faketool', ['-e', 'process.exit(4)']).catch((e: unknown) => e)) as SysError;
+    expect(err).toMatchObject({ cmd: 'faketool', code: 4, kind: 'exit' });
+  });
+
+  it('hands the tool the caller\'s argv untouched, whichever way it was found (an empty tools folder changes nothing but the program\'s spelling)', async () => {
+    const args = ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', 'a b', '--flag=1', ''];
+    resolverFor('linux', fakeNode);
+    const viaResolver = JSON.parse((await realRun('faketool', args)).stdout) as string[];
+    const direct = JSON.parse((await realRun(node, args)).stdout) as string[];
+    expect(viaResolver).toEqual(['a b', '--flag=1', '']);
+    expect(viaResolver).toEqual(direct);
+  });
+
+  it.each(['linux', 'win32'] as const)('%s: stream starts the resolved absolute path', async (platform) => {
+    resolverFor(platform, fakeNode);
+    const out: string[] = [];
+    await stream('faketool', ['-e', 'console.log("streamed")'], { onStdoutLine: (l) => out.push(l) });
+    expect(out).toEqual(['streamed']);
+  });
+
+  it('does not resolve a command given as a path', async () => {
+    const asked = resolverFor('linux', undefined);
+    expect((await realRun(node, ['-e', 'console.log(1)'])).code).toBe(0);
+    await stream(node, ['-e', '0']);
+    expect(asked).toEqual([]);
+  });
+
+  it('a tool that is nowhere keeps the old errors: a failed start for run, "<cmd> not found" for stream', async () => {
+    resolverFor('linux', undefined);
+    const ran = (await realRun('definitely-not-here', ['a']).catch((e: unknown) => e)) as SysError;
+    expect(ran).toBeInstanceOf(SysError);
+    expect(ran).toMatchObject({ cmd: 'definitely-not-here', kind: 'failed', code: null });
+    expect(ran.message).toContain('definitely-not-here a failed');
+    const streamed = (await stream('definitely-not-here', []).catch((e: unknown) => e)) as Error;
+    expect(streamed).not.toBeInstanceOf(SysError);
+    expect(streamed.message).toBe('definitely-not-here not found');
+  });
+
+  it('refuses a .cmd shim in run and stream, with the one message, and starts nothing', async () => {
+    resolverFor('win32', shim);
+    const ran = (await realRun('immich', ['upload']).catch((e: unknown) => e)) as SysError;
+    expect(ran).toBeInstanceOf(SysError);
+    expect(ran).toMatchObject({ cmd: 'immich', args: ['upload'], code: null, kind: 'failed' });
+    expect(ran.message).toBe(REFUSAL);
+    const streamed = (await stream('immich', ['upload']).catch((e: unknown) => e)) as SysError;
+    expect(streamed).toBeInstanceOf(SysError);
+    expect(streamed.message).toBe(REFUSAL);
+  });
+
+  it('refuses a path to a .cmd or .bat on Windows only', async () => {
+    resolverFor('win32', undefined);
+    const file = path.join(tmpdir(), 'aim-no-such-shim.cmd');
+    const err = (await realRun(file, []).catch((e: unknown) => e)) as SysError;
+    expect(err.message).toBe(`aim-no-such-shim.cmd was found at ${file}, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.`);
+    resolverFor('linux', undefined);
+    expect(((await realRun(file, []).catch((e: unknown) => e)) as SysError).message).not.toContain('shim');
+  });
+
+  it('a signal that is already aborted resolves and starts nothing', async () => {
+    const asked = resolverFor('linux', fakeNode);
+    const err = (await realRun('faketool', [], { signal: AbortSignal.abort() }).catch((e: unknown) => e)) as SysError;
+    expect(err.kind).toBe('aborted');
+    expect(asked).toEqual([]);
+  });
+
+  it('a signal that aborts while the tool is being looked up starts nothing', async () => {
+    const controller = new AbortController();
+    setToolResolver({
+      platform: 'linux',
+      resolve: () => {
+        controller.abort();
+        return Promise.resolve(fakeNode);
+      },
+      forget: () => undefined,
+    });
+    expect(((await realRun('faketool', [], { signal: controller.signal }).catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
+    expect(((await stream('faketool', [], { signal: controller.signal }).catch((e: unknown) => e)) as SysError).kind).toBe('aborted');
+  });
+
+  it('commandExists: a name is found through the resolver (a shim is found, not run); a path is a file check', async () => {
+    resolverFor('win32', shim);
+    expect(await commandExists('immich')).toBe(true);
+    resolverFor('linux', undefined);
+    expect(await commandExists('immich')).toBe(false);
+    expect(await commandExists(node)).toBe(true);
+  });
 });

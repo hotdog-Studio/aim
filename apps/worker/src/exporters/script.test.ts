@@ -11,7 +11,7 @@ import { PluginRegistry } from '../plugins/registry.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import { idempotencyKey } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
-import { outsideProblem, scriptEnv, scriptExporter, scriptsDir } from './script.ts';
+import { ScriptConfigSchema, hookProblem, outsideProblem, scriptEnv, scriptExporter, scriptsDir, scriptsFolderText, setScriptPlatform } from './script.ts';
 
 const MTIME = Date.UTC(2026, 9, 23, 14, 30, 12);
 const files: MediaFile[] = [1, 2, 3].map((n) => ({
@@ -474,6 +474,84 @@ describe.skipIf(process.platform === 'win32')('a script that is not a Node file 
   it('fails the files with the exit code and the stderr of a shell script', async () => {
     await addScript('bad.sh', '#!/bin/sh\necho oops >&2\nexit 5\n', 0o755);
     expect((await run('bad.sh')).map((r) => r.error)).toEqual(files.map(() => 'exit 5: oops'));
+  });
+});
+
+describe('hook scripts by platform (Task 186, design 5.4)', () => {
+  const settings = AppSettingsSchema.parse({});
+
+  afterEach(() => {
+    setScriptPlatform(null);
+  });
+
+  it('hookProblem: on Windows a script must end .mjs, .cjs, .js or .exe, whatever the case; elsewhere nothing is asked of the name', () => {
+    for (const name of ['a.mjs', 'b.CJS', 'dir/c.js', 'd.exe', 'E.Exe']) expect(hookProblem(name, 'win32'), name).toBeUndefined();
+    for (const name of ['a.cmd', 'b.BAT', 'c.ps1', 'd.sh', 'e.py', 'noext', 'x.mjs.cmd', 'x.exe.txt']) {
+      expect(hookProblem(name, 'win32'), name).toBe(`On Windows a script must be a .mjs, .cjs, .js or .exe file; ${name} is not one`);
+    }
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const name of ['a.mjs', 'a.cmd', 'b.sh', 'noext']) expect(hookProblem(name, platform), `${platform} ${name}`).toBeUndefined();
+    }
+  });
+
+  it('refuses a .cmd at save time, in validate(), in Test and in the export, on Windows', async () => {
+    setScriptPlatform('win32');
+    await addScript('old.cmd', '@echo off');
+    const problem = 'On Windows a script must be a .mjs, .cjs, .js or .exe file; old.cmd is not one';
+    expect(await scriptExporter.validate?.({ script: 'old.cmd', timeout_s: 600 }, settings)).toEqual([{ path: 'script', message: problem }]);
+    expect(await instance('old.cmd').validate()).toEqual([problem]);
+    expect(await instance('old.cmd').test?.()).toEqual({ ok: false, message: problem });
+    const calls: string[] = [];
+    setStreamRunner(async (cmd) => {
+      calls.push(cmd);
+      return { code: 0, stderrTail: [] };
+    });
+    expect((await run('old.cmd')).map((r) => [r.status, r.error])).toEqual(files.map(() => ['failed', problem]));
+    expect(calls).toEqual([]);
+  });
+
+  it('accepts the same name at save time on Linux and macOS (a script there is judged by its execute bit)', async () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      setScriptPlatform(platform);
+      expect(await scriptExporter.validate?.({ script: 'old.cmd', timeout_s: 600 }, settings), platform).toEqual([]);
+    }
+  });
+
+  it('on Windows runs a .js under the worker\'s Node and an .exe directly; the execute bit is not asked for', async () => {
+    setScriptPlatform('win32');
+    await addScript('a.js', '');
+    await addScript('b.exe', '', 0o644);
+    const calls: Array<[string, string[]]> = [];
+    setStreamRunner(async (cmd, args) => {
+      calls.push([cmd, args]);
+      return { code: 0, stderrTail: [] };
+    });
+    expect((await run('a.js', { list: [third] })).map((r) => r.status)).toEqual(['done']);
+    expect((await run('b.exe', { list: [third] })).map((r) => r.status)).toEqual(['done']);
+    expect(calls).toEqual([
+      [process.execPath, [path.join(scripts, 'a.js')]],
+      [path.join(scripts, 'b.exe'), []],
+    ]);
+  });
+
+  it('on Linux a file without the execute bit is refused (but not one that runs under Node), even when this machine has no execute bit to give', async () => {
+    setScriptPlatform('linux');
+    await addScript('plain.sh', '', 0o644);
+    await addScript('plain.mjs', '', 0o644);
+    expect(await instance('plain.mjs').validate()).toEqual([]);
+    // Windows files carry no execute bits, so the refusal is the same there.
+    expect(await instance('plain.sh').validate()).toEqual(['plain.sh is not executable (chmod +x it)']);
+  });
+
+  it('the Script field names the real scripts folder: /config/scripts on Linux, the platform\'s config folder elsewhere', () => {
+    expect(scriptsFolderText({}, 'linux')).toBe(path.join('/config', 'scripts'));
+    expect(scriptsFolderText({ ProgramData: 'D:\\PD' }, 'win32')).toBe(path.join('D:\\PD\\AIM', 'scripts'));
+    expect(scriptsFolderText({ AIM_CONFIG_DIR: '/data' }, 'darwin')).toBe(path.join('/data', 'scripts'));
+    expect(scriptsFolderText({}, 'darwin')).toBe("the scripts folder in AIM's config folder");
+    const description = (ScriptConfigSchema.shape.script.meta() as { description: string }).description;
+    // Read when the module loaded, so this test's own AIM_CONFIG_DIR is not in it.
+    expect(description).toMatch(/^A file in .*scripts, by its name or its path below that folder$/);
+    expect(description).not.toContain('{');
   });
 });
 

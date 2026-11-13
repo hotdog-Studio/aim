@@ -1,0 +1,457 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Platform } from '@aim/core/platform';
+import {
+  TOOL_ALIASES,
+  TOOL_CACHE_MS,
+  configureTools,
+  createToolResolver,
+  forgetTools,
+  isShimName,
+  locateCommand,
+  nodeEntryOf,
+  resolveTool,
+  setToolResolver,
+  shimRefusal,
+  toolsDir,
+  toolsPlatform,
+} from './tools.ts';
+
+let root: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'aim-tools-'));
+});
+
+afterEach(() => {
+  setToolResolver(null);
+  vi.unstubAllEnvs();
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+/** Makes `relative` (below the temp root) an empty file; off Windows it is executable. */
+function touch(relative: string): string {
+  const file = path.join(root, relative);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '');
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+/** The file name a tool has on `platform`. */
+const fileOf = (platform: Platform, name: string): string => (platform === 'win32' ? `${name}.exe` : name);
+
+/** A resolver over the temp tree: tools folder `<root>/tools`, PATH the folders `<root>/<each name>`. */
+function resolverFor(platform: Platform, pathDirs: string[] = ['onpath'], extra: NodeJS.ProcessEnv = {}) {
+  const env: NodeJS.ProcessEnv = { PATH: pathDirs.map((d) => path.join(root, d)).join(path.delimiter), ...extra };
+  let clock = 0;
+  const resolver = createToolResolver({ platform, env, toolsDir: path.join(root, 'tools'), now: () => clock });
+  return { resolver, env, advance: (ms: number) => (clock += ms) };
+}
+
+describe('toolsDir', () => {
+  it('is AIM_TOOLS_DIR when set', () => {
+    expect(toolsDir('/config', { AIM_TOOLS_DIR: '/opt/aim-tools' })).toBe('/opt/aim-tools');
+  });
+
+  it('is tools in the config folder otherwise, an empty AIM_TOOLS_DIR counting as unset', () => {
+    expect(toolsDir('/config', {})).toBe(path.join('/config', 'tools'));
+    expect(toolsDir('/config', { AIM_TOOLS_DIR: '' })).toBe(path.join('/config', 'tools'));
+  });
+});
+
+describe.each<Platform>(['linux', 'win32'])('the lookup order on %s', (platform) => {
+  const file = (name: string): string => fileOf(platform, name);
+
+  it('finds a tool on PATH, as a runnable file with an absolute path', async () => {
+    const onPath = touch(`onpath/${file('ffmpeg')}`);
+    const found = await resolverFor(platform).resolver.resolve('ffmpeg');
+    expect(found).toEqual({ name: 'ffmpeg', path: onPath, via: 'path', runnable: true });
+    expect(path.isAbsolute(found?.path ?? '')).toBe(true);
+  });
+
+  it('prefers the tools folder itself to PATH', async () => {
+    const inTools = touch(`tools/${file('ffmpeg')}`);
+    touch(`onpath/${file('ffmpeg')}`);
+    expect(await resolverFor(platform).resolver.resolve('ffmpeg')).toEqual({ name: 'ffmpeg', path: inTools, via: 'tools', runnable: true });
+  });
+
+  it('looks in each direct subfolder of the tools folder, then in each subfolder\'s bin, then on PATH', async () => {
+    const { resolver } = resolverFor(platform);
+    const onPath = touch(`onpath/${file('cpfind')}`);
+    expect(await resolver.resolve('cpfind')).toMatchObject({ path: onPath, via: 'path' });
+    resolver.forget();
+    const inBin = touch(`tools/hugin/bin/${file('cpfind')}`);
+    expect(await resolver.resolve('cpfind')).toMatchObject({ path: inBin, via: 'tools' });
+    resolver.forget();
+    const inSub = touch(`tools/hugin/${file('cpfind')}`);
+    expect(await resolver.resolve('cpfind')).toMatchObject({ path: inSub, via: 'tools' });
+    resolver.forget();
+    const inTools = touch(`tools/${file('cpfind')}`);
+    expect(await resolver.resolve('cpfind')).toMatchObject({ path: inTools, via: 'tools' });
+  });
+
+  it('tries every subfolder before any subfolder\'s bin, and the subfolders by name', async () => {
+    touch(`tools/a/bin/${file('enfuse')}`);
+    const inLaterSub = touch(`tools/b/${file('enfuse')}`);
+    const { resolver } = resolverFor(platform);
+    expect(await resolver.resolve('enfuse')).toMatchObject({ path: inLaterSub });
+    resolver.forget();
+    const inEarlierSub = touch(`tools/a/${file('enfuse')}`);
+    expect(await resolver.resolve('enfuse')).toMatchObject({ path: inEarlierSub });
+  });
+
+  it('walks PATH in order', async () => {
+    const first = touch(`one/${file('dnglab')}`);
+    touch(`two/${file('dnglab')}`);
+    expect(await resolverFor(platform, ['one', 'two']).resolver.resolve('dnglab')).toMatchObject({ path: first });
+  });
+
+  it('answers undefined for a tool that is nowhere, and for a folder or a name with a path in it', async () => {
+    fs.mkdirSync(path.join(root, 'onpath', file('ffmpeg')), { recursive: true });
+    const { resolver } = resolverFor(platform);
+    expect(await resolver.resolve('ffmpeg')).toBeUndefined();
+    expect(await resolver.resolve('')).toBeUndefined();
+    expect(await resolver.resolve(path.join(root, 'onpath', file('ffmpeg')))).toBeUndefined();
+    expect(await resolver.resolve('../ffmpeg')).toBeUndefined();
+  });
+
+  it('copes with a missing tools folder and an unset PATH', async () => {
+    const bare = createToolResolver({ platform, env: {}, toolsDir: path.join(root, 'nowhere') });
+    expect(await bare.resolve('ffmpeg')).toBeUndefined();
+    const none = createToolResolver({ platform, env: { PATH: path.join(root, 'onpath') }, toolsDir: undefined });
+    touch(`onpath/${file('ffmpeg')}`);
+    expect(await none.resolve('ffmpeg')).toMatchObject({ via: 'path' });
+  });
+
+  it('asks a function for the tools folder at each lookup', async () => {
+    const folder: { dir?: string } = {};
+    const lazy = createToolResolver({ platform, env: {}, toolsDir: () => folder.dir, now: () => 0 });
+    const inTools = touch(`tools/${file('restic')}`);
+    expect(await lazy.resolve('restic')).toBeUndefined();
+    folder.dir = path.join(root, 'tools');
+    expect(await lazy.resolve('restic')).toMatchObject({ path: inTools, via: 'tools' });
+  });
+});
+
+describe('heif-convert and its renamed tool', () => {
+  it.each<Platform>(['linux', 'win32'])('%s: heif-dec alone answers a lookup of heif-convert, under the name asked for', async (platform) => {
+    const dec = touch(`onpath/${fileOf(platform, 'heif-dec')}`);
+    expect(TOOL_ALIASES['heif-convert']).toEqual(['heif-convert', 'heif-dec']);
+    expect(await resolverFor(platform).resolver.resolve('heif-convert')).toEqual({ name: 'heif-convert', path: dec, via: 'path', runnable: true });
+  });
+
+  it.each<Platform>(['linux', 'win32'])('%s: heif-convert wins over heif-dec in the same folder, and a folder earlier in the order wins over both', async (platform) => {
+    const convert = touch(`onpath/${fileOf(platform, 'heif-convert')}`);
+    touch(`onpath/${fileOf(platform, 'heif-dec')}`);
+    const { resolver } = resolverFor(platform);
+    expect(await resolver.resolve('heif-convert')).toMatchObject({ path: convert });
+    resolver.forget();
+    const dec = touch(`tools/${fileOf(platform, 'heif-dec')}`);
+    expect(await resolver.resolve('heif-convert')).toMatchObject({ path: dec, via: 'tools' });
+  });
+
+  it('a lookup of heif-dec by that name finds only heif-dec', async () => {
+    touch('onpath/heif-convert');
+    expect(await resolverFor('linux').resolver.resolve('heif-dec')).toBeUndefined();
+  });
+});
+
+describe('Windows lookups', () => {
+  it('an .exe wins over a .cmd in the same folder when PATHEXT lists it first, a .cmd when it lists that first', async () => {
+    touch('onpath/restic.exe');
+    const shim = touch('onpath/restic.cmd');
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: '.EXE;.CMD' }).resolver.resolve('restic')).toMatchObject({ runnable: true, path: path.join(root, 'onpath', 'restic.exe') });
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: '.CMD;.EXE' }).resolver.resolve('restic')).toEqual({
+      name: 'restic',
+      path: shim,
+      via: 'path',
+      runnable: false,
+      reason: 'cmd-shim',
+    });
+  });
+
+  it('a .cmd or .bat that is all there is comes back as a shim that cannot run', async () => {
+    const bat = touch('onpath/old.bat');
+    const cmd = touch('tools/immich.cmd');
+    const { resolver } = resolverFor('win32');
+    expect(await resolver.resolve('old')).toMatchObject({ path: bat, runnable: false, reason: 'cmd-shim' });
+    expect(await resolver.resolve('immich')).toMatchObject({ path: cmd, via: 'tools', runnable: false, reason: 'cmd-shim' });
+  });
+
+  it('an .exe in the tools folder wins over a .cmd on PATH, and the first hit in the order wins when it is the shim', async () => {
+    const exe = touch('tools/rclone.exe');
+    touch('onpath/rclone.cmd');
+    const { resolver } = resolverFor('win32');
+    expect(await resolver.resolve('rclone')).toMatchObject({ path: exe, runnable: true });
+    resolver.forget();
+    fs.rmSync(exe);
+    touch('tools/rclone.cmd');
+    touch('onpath/rclone.exe');
+    expect(await resolver.resolve('rclone')).toMatchObject({ runnable: false, via: 'tools' });
+  });
+
+  it('an extensionless file is no tool, and a name that already ends in an extension is tried as written', async () => {
+    touch('onpath/npm');
+    const shim = touch('onpath/npm.cmd');
+    const { resolver } = resolverFor('win32');
+    expect(await resolver.resolve('npm')).toMatchObject({ path: shim });
+    expect(await resolver.resolve('npm.cmd')).toMatchObject({ path: shim, name: 'npm.cmd' });
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: '.EXE' }).resolver.resolve('npm')).toBeUndefined();
+  });
+
+  it('reads PATHEXT down to the extensions of programs, and uses the default order when it names none', async () => {
+    touch('onpath/script.js');
+    touch('onpath/script.vbs');
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: '.JS;.VBS' }).resolver.resolve('script')).toBeUndefined();
+    const exe = touch('onpath/script.exe');
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: '.JS;.VBS' }).resolver.resolve('script')).toMatchObject({ path: exe });
+    expect(await resolverFor('win32', ['onpath'], { PATHEXT: ' .com ;.exe' }).resolver.resolve('script')).toMatchObject({ path: exe });
+  });
+
+  it('reads Path and PathExt in any case, and strips the quotes round a PATH entry', async () => {
+    const exe = touch('onpath/tool.exe');
+    const env = { Path: `"${path.join(root, 'onpath')}"${path.delimiter}`, PathExt: '.EXE' };
+    expect(await createToolResolver({ platform: 'win32', env, toolsDir: undefined }).resolve('tool')).toMatchObject({ path: exe, via: 'path' });
+  });
+
+  it('does not look at execute permission (PATHEXT decides)', async () => {
+    const file = touch('onpath/plain.exe');
+    fs.chmodSync(file, 0o644);
+    expect(await resolverFor('win32').resolver.resolve('plain')).toMatchObject({ path: file, runnable: true });
+  });
+});
+
+describe('POSIX lookups', () => {
+  it.each<Platform>(['linux', 'darwin'])('%s: no extension is probed, a name is tried as written, and a .cmd is just a file', async (platform) => {
+    touch('onpath/tool.exe');
+    touch('onpath/other.cmd');
+    const { resolver } = resolverFor(platform);
+    expect(await resolver.resolve('tool')).toBeUndefined();
+    expect(await resolver.resolve('other')).toBeUndefined();
+    expect(await resolver.resolve('other.cmd')).toMatchObject({ runnable: true });
+  });
+
+  it('a file that is not executable is no tool', async () => {
+    touch('onpath/needs-x');
+    const { resolver } = resolverFor('linux');
+    expect(await resolver.resolve('needs-x')).toMatchObject({ runnable: true });
+    resolver.forget();
+    // Windows has no execute bit to take away.
+    if (process.platform !== 'win32') {
+      fs.chmodSync(path.join(root, 'onpath', 'needs-x'), 0o644);
+      expect(await resolver.resolve('needs-x')).toBeUndefined();
+    }
+  });
+
+  it('PATH is read under the name PATH only, and splits by the machine\'s delimiter', async () => {
+    const exe = touch('onpath/tool');
+    expect(await createToolResolver({ platform: 'linux', env: { Path: path.join(root, 'onpath') }, toolsDir: undefined }).resolve('tool')).toBeUndefined();
+    expect(await createToolResolver({ platform: 'linux', env: { PATH: `${path.join(root, 'empty')}${path.delimiter}${path.join(root, 'onpath')}` }, toolsDir: undefined }).resolve('tool')).toMatchObject({ path: exe });
+  });
+});
+
+describe('the 30 s cache', () => {
+  it('remembers a miss until the time is up, then looks again', async () => {
+    const { resolver, advance } = resolverFor('linux');
+    expect(await resolver.resolve('late')).toBeUndefined();
+    const installed = touch('onpath/late');
+    advance(TOOL_CACHE_MS - 1);
+    expect(await resolver.resolve('late')).toBeUndefined();
+    advance(1);
+    expect(await resolver.resolve('late')).toMatchObject({ path: installed });
+  });
+
+  it('remembers a hit too, and forget() drops it', async () => {
+    const { resolver } = resolverFor('linux');
+    const file = touch('onpath/gone');
+    expect(await resolver.resolve('gone')).toMatchObject({ path: file });
+    fs.rmSync(file);
+    expect(await resolver.resolve('gone')).toMatchObject({ path: file });
+    resolver.forget();
+    expect(await resolver.resolve('gone')).toBeUndefined();
+  });
+
+  it('shares one lookup between callers that ask at once', async () => {
+    const { resolver } = resolverFor('linux');
+    touch('onpath/once');
+    const [a, b] = await Promise.all([resolver.resolve('once'), resolver.resolve('once')]);
+    expect(a).toBe(b);
+  });
+
+  it('does not serve an answer for another PATH, another tools folder or another PATHEXT', async () => {
+    const env: NodeJS.ProcessEnv = { PATH: path.join(root, 'one') };
+    const dirs = { tools: path.join(root, 'tools1') };
+    const resolver = createToolResolver({ platform: 'linux', env, toolsDir: () => dirs.tools, now: () => 0 });
+    expect(await resolver.resolve('moves')).toBeUndefined();
+    const two = touch('two/moves');
+    env.PATH = path.join(root, 'two');
+    expect(await resolver.resolve('moves')).toMatchObject({ path: two });
+    const inTools = touch('tools2/moves');
+    dirs.tools = path.join(root, 'tools2');
+    expect(await resolver.resolve('moves')).toMatchObject({ path: inTools });
+  });
+});
+
+describe('the module-level resolver', () => {
+  it('follows the config folder it is configured with, and AIM_TOOLS_DIR over it', async () => {
+    vi.stubEnv('PATH', '');
+    const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
+    const inConfig = touch(`config/tools/${fileOf(platform, 'restic')}`);
+    configureTools({ configDir: path.join(root, 'config'), env: process.env, platform });
+    expect(await resolveTool('restic')).toMatchObject({ path: inConfig, via: 'tools' });
+    expect(toolsPlatform()).toBe(platform);
+
+    const elsewhere = touch(`elsewhere/${fileOf(platform, 'restic')}`);
+    configureTools({ configDir: path.join(root, 'config'), env: { ...process.env, AIM_TOOLS_DIR: path.join(root, 'elsewhere') }, platform });
+    expect(await resolveTool('restic')).toMatchObject({ path: elsewhere });
+  });
+
+  it('forgetTools() drops what it remembers', async () => {
+    const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
+    configureTools({ configDir: path.join(root, 'config'), env: { PATH: '' }, platform });
+    expect(await resolveTool('later')).toBeUndefined();
+    const file = touch(`config/tools/${fileOf(platform, 'later')}`);
+    expect(await resolveTool('later')).toBeUndefined();
+    forgetTools();
+    expect(await resolveTool('later')).toMatchObject({ path: file });
+  });
+
+  it('is the resolver a test installs, until it is removed', async () => {
+    const fake = { platform: 'win32' as const, resolve: vi.fn(() => Promise.resolve(undefined)), forget: vi.fn() };
+    setToolResolver(fake);
+    await resolveTool('x');
+    forgetTools();
+    expect(fake.resolve).toHaveBeenCalledWith('x');
+    expect(fake.forget).toHaveBeenCalledTimes(1);
+    expect(toolsPlatform()).toBe('win32');
+    setToolResolver(null);
+    expect(toolsPlatform()).not.toBe('freebsd');
+  });
+
+  describe('before anything configures it', () => {
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const hostAs = (name: string): void => {
+      Object.defineProperty(process, 'platform', { value: name, configurable: true });
+    };
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', realPlatform!);
+    });
+
+    it('reads the process environment: AIM_TOOLS_DIR, else tools in AIM_CONFIG_DIR', async () => {
+      const platform: Platform = process.platform === 'win32' ? 'win32' : 'linux';
+      vi.stubEnv('PATH', '');
+      const viaDir = touch(`dir/${fileOf(platform, 'ffmpeg')}`);
+      const viaConfig = touch(`conf/tools/${fileOf(platform, 'ffprobe')}`);
+      vi.stubEnv('AIM_CONFIG_DIR', path.join(root, 'conf'));
+      vi.stubEnv('AIM_TOOLS_DIR', path.join(root, 'dir'));
+      vi.resetModules();
+      const fresh = await import('./tools.ts');
+      expect(await fresh.resolveTool('ffmpeg')).toMatchObject({ path: viaDir, via: 'tools' });
+      expect(await fresh.resolveTool('ffprobe')).toBeUndefined();
+      vi.stubEnv('AIM_TOOLS_DIR', '');
+      fresh.forgetTools();
+      expect(await fresh.resolveTool('ffprobe')).toMatchObject({ path: viaConfig, via: 'tools' });
+    });
+
+    it('on a system with no default config folder (macOS), AIM_TOOLS_DIR alone gives the tools folder, and none is no folder', async () => {
+      vi.stubEnv('PATH', '');
+      vi.stubEnv('AIM_CONFIG_DIR', undefined);
+      const inTools = touch('mac/ffmpeg');
+      vi.stubEnv('AIM_TOOLS_DIR', path.join(root, 'mac'));
+      hostAs('darwin');
+      vi.resetModules();
+      const fresh = await import('./tools.ts');
+      expect(await fresh.resolveTool('ffmpeg')).toMatchObject({ path: inTools, via: 'tools' });
+      vi.stubEnv('AIM_TOOLS_DIR', '');
+      fresh.forgetTools();
+      expect(await fresh.resolveTool('ffmpeg')).toBeUndefined();
+      expect(fresh.toolsPlatform()).toBe('darwin');
+    });
+  });
+});
+
+describe('shims', () => {
+  it('names the tool, where it was found and what to do', () => {
+    expect(shimRefusal({ name: 'immich', path: 'C:\\npm\\immich.cmd' })).toBe(
+      'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.',
+    );
+  });
+
+  it('isShimName: .cmd and .bat in any case', () => {
+    expect(['a.cmd', 'A.BAT', 'dir\\x.Cmd'].map(isShimName)).toEqual([true, true, true]);
+    expect(['a.exe', 'cmd', 'a.cmd.exe', 'a.bat.txt'].map(isShimName)).toEqual([false, false, false, false]);
+  });
+});
+
+describe('locateCommand', () => {
+  const fakeFor = (platform: Platform, answer: Awaited<ReturnType<typeof resolveTool>>) =>
+    setToolResolver({ platform, resolve: () => Promise.resolve(answer), forget: () => undefined });
+
+  it('takes a path as written, on either platform', async () => {
+    fakeFor('linux', undefined);
+    expect(await locateCommand('/usr/bin/tool')).toEqual({ file: '/usr/bin/tool' });
+    expect(await locateCommand('/opt/x.cmd')).toEqual({ file: '/opt/x.cmd' });
+    fakeFor('win32', undefined);
+    expect(await locateCommand('C:\\Tools\\tool.exe')).toEqual({ file: 'C:\\Tools\\tool.exe' });
+  });
+
+  it('refuses a path to a .cmd or .bat on Windows', async () => {
+    fakeFor('win32', undefined);
+    expect(await locateCommand('C:\\npm\\immich.cmd')).toEqual({ refused: shimRefusal({ name: path.basename('C:\\npm\\immich.cmd'), path: 'C:\\npm\\immich.cmd' }) });
+    expect(await locateCommand('D:/x/old.BAT')).toHaveProperty('refused');
+  });
+
+  it('resolves a name: the resolved file, the shim refusal, or missing', async () => {
+    fakeFor('linux', { name: 'ffmpeg', path: '/usr/bin/ffmpeg', via: 'path', runnable: true });
+    expect(await locateCommand('ffmpeg')).toEqual({ file: '/usr/bin/ffmpeg' });
+    const shim = { name: 'immich', path: 'C:\\npm\\immich.cmd', via: 'path' as const, runnable: false as const, reason: 'cmd-shim' as const };
+    fakeFor('win32', shim);
+    expect(await locateCommand('immich')).toEqual({ refused: shimRefusal(shim) });
+    fakeFor('win32', undefined);
+    expect(await locateCommand('nothing')).toEqual({ missing: true });
+  });
+});
+
+describe('nodeEntryOf', () => {
+  /** An npm prefix with the shim and, below it, the Immich package with the given package.json text. */
+  function npmPrefix(packageJson: string | undefined, entry: string | undefined = 'bin/immich'): string {
+    const shim = touch('npm/immich.cmd');
+    if (packageJson !== undefined) {
+      fs.mkdirSync(path.join(root, 'npm/node_modules/@immich/cli'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'npm/node_modules/@immich/cli/package.json'), packageJson);
+    }
+    if (entry !== undefined) touch(`npm/node_modules/@immich/cli/${entry}`);
+    return shim;
+  }
+
+  it('is the package\'s own bin entry, as npm lays it out beside the shim', () => {
+    const shim = npmPrefix('{"name":"@immich/cli","bin":{"immich":"./bin/immich"}}');
+    expect(nodeEntryOf(shim)).toBe(path.join(root, 'npm/node_modules/@immich/cli/bin/immich'));
+  });
+
+  it('accepts a bin written as a string, and a bin object without an immich key (its first entry)', () => {
+    const shim = npmPrefix('{"bin":"bin/immich"}');
+    expect(nodeEntryOf(shim)).toBe(path.join(root, 'npm/node_modules/@immich/cli/bin/immich'));
+    fs.writeFileSync(path.join(root, 'npm/node_modules/@immich/cli/package.json'), '{"bin":{"cli":"bin/immich"}}');
+    expect(nodeEntryOf(shim)).toBe(path.join(root, 'npm/node_modules/@immich/cli/bin/immich'));
+  });
+
+  it('is undefined with no package, unreadable JSON, no usable bin, a missing entry or an entry outside the package', () => {
+    expect(nodeEntryOf(npmPrefix(undefined, undefined))).toBeUndefined();
+    const shim = npmPrefix('not json', undefined);
+    expect(nodeEntryOf(shim)).toBeUndefined();
+    for (const text of ['{}', '{"bin":5}', '{"bin":{"immich":""}}', '{"bin":{"immich":3}}', '{"bin":{"immich":"bin/missing"}}', '{"bin":{"immich":"."}}', '{"bin":"../../../immich.cmd"}']) {
+      fs.writeFileSync(path.join(root, 'npm/node_modules/@immich/cli/package.json'), text);
+      expect(nodeEntryOf(shim), text).toBeUndefined();
+    }
+  });
+
+  it('is undefined for an entry that is a folder', () => {
+    const shim = npmPrefix('{"bin":{"immich":"bin"}}', 'bin/immich');
+    expect(nodeEntryOf(shim)).toBeUndefined();
+  });
+});

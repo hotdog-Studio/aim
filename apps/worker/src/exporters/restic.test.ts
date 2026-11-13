@@ -8,6 +8,7 @@ import { AppSettingsSchema } from '@aim/core/settings';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { setRunner, setStreamRunner, SysError } from '../sys.ts';
+import { resolveTool, setToolResolver } from '../tools.ts';
 import type { RunOptions, RunResult, StreamOptions, StreamResult } from '../sys.ts';
 import { BUILTIN_EXPORTERS } from './index.ts';
 import {
@@ -524,6 +525,64 @@ describe('restic backup', () => {
       ctx.cancel();
     }
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('the rclone that restic starts is the resolved one (Task 186, design 5.5)', () => {
+  const RCLONE_PROGRAM = ['-o', 'rclone.program=/opt/aim/tools/rclone'];
+  const asked: string[] = [];
+  const resolveWith = (answer: Awaited<ReturnType<typeof resolveTool>>): void => {
+    asked.length = 0;
+    setToolResolver({
+      platform: 'linux',
+      resolve: (name) => {
+        asked.push(name);
+        return Promise.resolve(answer === undefined ? undefined : { ...answer, name });
+      },
+      forget: () => undefined,
+    });
+  };
+  const rclone = { name: 'rclone', path: '/opt/aim/tools/rclone', via: 'tools' as const, runnable: true as const };
+
+  afterEach(() => {
+    setToolResolver(null);
+  });
+
+  it('puts -o rclone.program=<resolved rclone> ahead of the subcommand of every call on an rclone: repository', async () => {
+    resolveWith(rclone);
+    const runs = scriptRuns([{ code: 10 }, { code: 0 }]);
+    const backup = scriptBackup({ stdout: [...files.map((f) => verbose(f, 'new')), summary()] });
+    const done = await exportFiles(configOf({ repository: 'rclone:nas:photos', init_if_missing: true }));
+    expect(runs.map((r) => r.args)).toEqual([[...RCLONE_PROGRAM, 'cat', 'config'], [...RCLONE_PROGRAM, 'init']]);
+    expect(backup[0]!.args.slice(0, 3)).toEqual([...RCLONE_PROGRAM, 'backup']);
+    expect(statuses(done)).toEqual(['done', 'done', 'done']);
+    expect(asked).toContain('rclone');
+  });
+
+  it('adds nothing for a local, s3, b2 or rest repository, and does not even look for rclone', async () => {
+    resolveWith(rclone);
+    for (const repository of [path.join(dir, 'repo'), 's3:s3.amazonaws.com/bucket', 'b2:bucket:path', 'rest:https://host:8000/repo']) {
+      const calls = scriptRuns([{ code: 0 }]);
+      expect(await resticExporter.create('t', configOf({ repository })).validate()).toEqual([]);
+      expect(calls[0]!.args, repository).toEqual(['cat', 'config']);
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('adds nothing when rclone is nowhere: restic reports its own failure', async () => {
+    resolveWith(undefined);
+    const calls = scriptRuns([{ code: 1, stderr: 'rclone: not found' }]);
+    expect((await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate())[0]).toContain('rclone: not found');
+    expect(calls[0]!.args).toEqual(['cat', 'config']);
+  });
+
+  it('refuses an rclone that is a .cmd shim, with the shim message, before restic is run', async () => {
+    resolveWith({ name: 'rclone', path: 'C:\\scoop\\shims\\rclone.cmd', via: 'path', runnable: false, reason: 'cmd-shim' });
+    const calls = scriptRuns([]);
+    const problems = await resticExporter.create('t', configOf({ repository: 'rclone:nas:photos' })).validate();
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain('rclone was found at C:\\scoop\\shims\\rclone.cmd, but it is a .cmd shim AIM cannot run.');
+    expect(calls).toEqual([]);
   });
 });
 

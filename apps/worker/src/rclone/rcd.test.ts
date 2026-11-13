@@ -8,7 +8,8 @@ import { PassThrough } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { startRcd } from '../../test/helpers/rclone.ts';
-import { commandExists, SysError, treePlatformOf } from '../sys.ts';
+import { currentPlatform } from '@aim/core/platform';
+import { commandExists, SysError } from '../sys.ts';
 import type { EndTreeOptions } from '../sys.ts';
 import { Rcd, RcloneError } from './rcd.ts';
 import type { JobStatus, RcdOptions } from './rcd.ts';
@@ -87,7 +88,7 @@ const ownPid: Route = (p, child) => {
 };
 
 function harness(
-  opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv } = {},
+  opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv; resolveTool?: NonNullable<RcdOptions['resolveTool']> } = {},
 ): Harness {
   const children: FakeChild[] = [];
   const route = opts.route ?? ownPid;
@@ -115,6 +116,8 @@ function harness(
     env: opts.env,
     spawn: spawnMock as unknown as typeof spawn,
     fetch: fetchMock,
+    // No tool is installed as far as these tests go: rclone is started by its bare name, as before the resolver.
+    resolveTool: opts.resolveTool ?? (async () => undefined),
   });
   const paths = (): string[] =>
     fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname.slice(1));
@@ -245,6 +248,38 @@ describe('Rcd.call', () => {
       status: 0,
       message: 'rclone rcd unreachable: terminated',
     });
+  });
+});
+
+describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
+  const found = (path: string, runnable = true) =>
+    vi.fn(async (name: string) => (runnable ? { name, path, via: 'tools' as const, runnable: true as const } : { name, path, via: 'path' as const, runnable: false as const, reason: 'cmd-shim' as const }));
+
+  it('starts the resolved absolute path, with the same argv and options', async () => {
+    const resolveTool = found('/opt/aim/tools/rclone');
+    const h = harness({ resolveTool });
+    await h.rcd.ensure();
+    expect(resolveTool).toHaveBeenCalledWith('rclone');
+    expect(h.spawnMock).toHaveBeenCalledWith(
+      '/opt/aim/tools/rclone',
+      ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG],
+      { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
+    );
+  });
+
+  it('refuses a .cmd shim without starting anything, the way a failed start reads', async () => {
+    const h = harness({ resolveTool: found('C:\\scoop\\shims\\rclone.cmd', false) });
+    const err = (await h.rcd.ensure().catch((e: unknown) => e)) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.message).toBe('rclone was found at C:\\scoop\\shims\\rclone.cmd, but it is a .cmd shim AIM cannot run. Install the program itself or put its .exe in the tools folder.');
+    expect(h.spawnMock).not.toHaveBeenCalled();
+    expect(h.rcd.starts).toBe(0);
+  });
+
+  it('starts the bare name when rclone is nowhere, so the system says why', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    expect(h.spawnMock.mock.calls[0][0]).toBe('rclone');
   });
 });
 
@@ -633,7 +668,7 @@ describe('Rcd.stop', () => {
     expect(stopped).toBe(true);
     expect(h.ends).toHaveLength(1);
     expect(h.ends[0]?.pid).toBe(h.children[0].pid);
-    expect(h.ends[0]?.opts).toMatchObject({ platform: treePlatformOf(process.platform), grace: true });
+    expect(h.ends[0]?.opts).toMatchObject({ platform: currentPlatform(), grace: true });
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 

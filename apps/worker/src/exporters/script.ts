@@ -17,9 +17,27 @@ const STDERR_LINES = 10;
 /** Run under the worker's own Node (R604); any other file is run directly and must be executable. */
 const NODE_SCRIPT = /\.(?:mjs|cjs|js)$/i;
 
+let platformOverride: Platform | null = null;
+
+/** Test seam: the platform the hook rules (the extension rule, the execute bit) apply for, so both are tested on both machines; null restores the host's. */
+export function setScriptPlatform(platform: Platform | null): void {
+  platformOverride = platform;
+}
+
+const hostPlatform = (): Platform => platformOverride ?? currentPlatform();
+
 /** The folder scripts live in: `scripts/` beside `aim.db` on the config volume, read when a job runs, so a script can be dropped in while AIM is up. */
 export function scriptsDir(env: NodeJS.ProcessEnv = process.env, platform: Platform = currentPlatform()): string {
   return path.join(configDirOf(env, platform), 'scripts');
+}
+
+/** The scripts folder as the Script field names it: the real path for this platform and environment, or its place when a system has no default config folder (macOS). */
+export function scriptsFolderText(env: NodeJS.ProcessEnv, platform: Platform): string {
+  try {
+    return scriptsDir(env, platform);
+  } catch {
+    return "the scripts folder in AIM's config folder";
+  }
 }
 
 export const ScriptConfigSchema = z.object({
@@ -27,10 +45,19 @@ export const ScriptConfigSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .meta({ title: 'Script', description: 'A file in /config/scripts, by its name or its path below that folder' }),
+    .meta({ title: 'Script', description: `A file in ${scriptsFolderText(process.env, currentPlatform())}, by its name or its path below that folder` }),
   timeout_s: z.number().min(10).max(3600).default(600).meta({ title: 'Timeout (s)' }),
 });
 export type ScriptConfig = z.infer<typeof ScriptConfigSchema>;
+
+/** What a script on Windows may end in: the three Node extensions (run under AIM's Node) and `.exe`. A `.cmd` or `.bat` is never run (design 5.4). */
+const WINDOWS_HOOK = /\.(?:mjs|cjs|js|exe)$/i;
+
+/** Why a script of this name cannot run on `platform`, or undefined: on Windows only the extensions of `WINDOWS_HOOK`; elsewhere the execute bit decides, later. */
+export function hookProblem(script: string, platform: Platform): string | undefined {
+  if (platform !== 'win32' || WINDOWS_HOOK.test(script)) return undefined;
+  return `On Windows a script must be a .mjs, .cjs, .js or .exe file; ${script} is not one`;
+}
 
 /** An absolute path in any notation: rooted, a drive letter or a UNC share. */
 const isAbsolute = (script: string): boolean => path.isAbsolute(script) || /^[\\/]|^[A-Za-z]:/.test(script);
@@ -51,13 +78,13 @@ type Resolved = { file: string } | { problem: string };
 
 /** The script's file, checked to be where the config says, a regular file, and (when it runs directly) executable. */
 async function resolveScript(script: string, env: NodeJS.ProcessEnv = process.env): Promise<Resolved> {
-  const outside = outsideProblem(script, env);
+  const outside = outsideProblem(script, env) ?? hookProblem(script, hostPlatform());
   if (outside !== undefined) return { problem: outside };
   const file = path.join(scriptsDir(env), script);
   const info = await stat(file).catch(() => undefined);
   if (info === undefined) return { problem: `No script ${script} in ${scriptsDir(env)}` };
   if (!info.isFile()) return { problem: `${script} is not a file` };
-  if (process.platform !== 'win32' && !NODE_SCRIPT.test(script) && (info.mode & 0o111) === 0) {
+  if (hostPlatform() !== 'win32' && !NODE_SCRIPT.test(script) && (info.mode & 0o111) === 0) {
     return { problem: `${script} is not executable (chmod +x it)` };
   }
   return { file };
@@ -232,7 +259,7 @@ async function testScript(config: ScriptConfig): Promise<TestResult> {
 
 /** Save-time check (R588): the script is named inside the scripts folder. */
 function problemsOf(config: ScriptConfig): SourceConfigProblem[] {
-  const problem = outsideProblem(config.script);
+  const problem = outsideProblem(config.script) ?? hookProblem(config.script, hostPlatform());
   return problem === undefined ? [] : [{ path: 'script', message: problem }];
 }
 

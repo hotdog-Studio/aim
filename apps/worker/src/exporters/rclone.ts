@@ -106,12 +106,12 @@ export function setRcdProvider(fn: (() => RcClient) | null): () => void {
   };
 }
 
-/** Test seam: replace the PATH lookup for `rclone`; null restores `commandExists`. */
+/** Test seam: replace the lookup for `rclone` (the tools folder, then PATH); null restores `commandExists`. */
 export function setCommandExists(fn: typeof commandExists | null): void {
   lookup = fn;
 }
 
-/** Whether the rclone binary is on PATH. */
+/** Whether the rclone binary is found: in the tools folder or on PATH (a `.cmd` shim counts as found; running it says what is wrong). */
 export function rcloneInstalled(): Promise<boolean> {
   return (lookup ?? commandExists)(RCLONE);
 }

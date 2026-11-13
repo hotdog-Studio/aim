@@ -2,8 +2,10 @@ import { spawn } from 'node:child_process';
 import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { messageOf } from '../errors.ts';
-import { endTree as endProcessTree, SysError, treePlatformOf } from '../sys.ts';
-import type { TreePlatform } from '../sys.ts';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
+import { endTree as endProcessTree, SysError } from '../sys.ts';
+import { resolveTool as resolveRclone, shimRefusal } from '../tools.ts';
 
 /** How AIM starts and reaches `rclone rcd`. */
 export interface RcdOptions {
@@ -26,7 +28,9 @@ export interface RcdOptions {
   /** Test seam: replaces sys.ts's tree killer, which ends a daemon that did not quit when asked. */
   endTree?: typeof endProcessTree;
   /** The platform the daemon is ended on; the host's when omitted. */
-  platform?: TreePlatform;
+  platform?: Platform;
+  /** Test seam: replaces the tool resolver `rclone` is found with (the tools folder first, then PATH). */
+  resolveTool?: typeof resolveRclone;
 }
 
 /** `operations/fsinfo`, as far as AIM reads it. */
@@ -241,7 +245,8 @@ export class Rcd {
   private readonly spawnFn: typeof spawn;
   private readonly fetchFn: typeof fetch;
   private readonly endTreeFn: typeof endProcessTree;
-  private readonly platform: TreePlatform;
+  private readonly platform: Platform;
+  private readonly resolveFn: typeof resolveRclone;
   private proc: RcdChild | null = null;
   private starting: Promise<void> | null = null;
   /** Settles once every stop() so far has seen its child exit and the start it cut short fail. */
@@ -259,7 +264,8 @@ export class Rcd {
     this.spawnFn = opts.spawn ?? spawn;
     this.fetchFn = opts.fetch ?? fetch;
     this.endTreeFn = opts.endTree ?? endProcessTree;
-    this.platform = opts.platform ?? treePlatformOf(process.platform);
+    this.platform = opts.platform ?? currentPlatform();
+    this.resolveFn = opts.resolveTool ?? resolveRclone;
   }
 
   /**
@@ -443,9 +449,12 @@ export class Rcd {
   }
 
   private async spawnChild(): Promise<void> {
+    // A name that is nowhere is started as it is, and the system's own error says so; a .cmd shim is never started (design 5.4).
+    const found = await this.resolveFn(RCLONE);
+    if (found !== undefined && !found.runnable) throw new SysError(RCLONE, this.args, null, '', shimRefusal(found), 'failed');
     this.spawned += 1;
     const proc = new RcdChild(
-      this.spawnFn(RCLONE, this.args, {
+      this.spawnFn(found?.path ?? RCLONE, this.args, {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         env: rcdEnv(this.env ?? process.env),
