@@ -1232,9 +1232,41 @@ namespace AimHelper
                 return session.OpenBytes(handle);
             }
 
-            public bool DevicePresent()
+            /// <summary>
+            /// What the device as a whole is doing, by two reads that touch nothing: whether Windows still lists it (a device-list query, no
+            /// traffic to the device, it returns at once), and, when it is listed, a read of the DEVICE object's protocol property on the open
+            /// session (one property read; it can wait on a driver like any call, and the cancel path covers that). Not listed, or a read that
+            /// says not connected: Gone. A read that says locked or in use: Busy, which is how a locked or occupied DEVICE is told from one
+            /// object that is merely access-denied (that device still answers). Anything else, or a probe that itself fails: Ok, so that
+            /// when it cannot tell the failure stays that file's.
+            /// </summary>
+            public string Probe()
             {
-                return IsPlugged(session.Id);
+                try
+                {
+                    if (!IsPlugged(session.Id))
+                    {
+                        return DeviceProbe.Gone;
+                    }
+                    IPortableDeviceKeyCollection keys = KeysOf(Keys.DeviceProtocol);
+                    try
+                    {
+                        Marshal.ReleaseComObject(session.Values(DeviceObject, keys));
+                        return DeviceProbe.Ok;
+                    }
+                    finally
+                    {
+                        Marshal.ReleaseComObject(keys);
+                    }
+                }
+                catch (HelperException e)
+                {
+                    if (e.Code == ErrorCodes.Busy)
+                    {
+                        return DeviceProbe.Busy;
+                    }
+                    return e.Code == ErrorCodes.DeviceGone ? DeviceProbe.Gone : DeviceProbe.Ok;
+                }
             }
         }
 

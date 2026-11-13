@@ -268,6 +268,17 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
     });
 
+    it('keeps a failure of ONE object that the device answers for (a file deleted on the camera, a protected file) as that file only: the copy goes on and ends ok', async () => {
+      const files = [FILES[0], { ...FILES[1], stale: true }, { handle: 'o4', relpath: 'DCIM/100CANON/IMG_0004.JPG', size: 4, content: 'four', denied: true }, { handle: 'o5', relpath: 'DCIM/100CANON/IMG_0005.JPG', size: 4, content: 'five' }];
+      const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+      const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1', 'o2', 'o4', 'o5'], dir: work });
+      expect(await reply).toEqual({ copied: 2, failed: 2 });
+      expect(events.map((e) => e.handle)).toEqual(['o1', 'o2', 'o4', 'o5']);
+      expect(events[1]?.error).toMatch(/only this file failed/);
+      expect(events[2]?.error).toMatch(/only this file failed/);
+      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG', 'IMG_0005.JPG']);
+    });
+
     it('can be cancelled BETWEEN files: a file with a delay waits, a cancel ends the wait, and the files before it keep their events', async () => {
       const files = [FILES[0], { ...FILES[1], delay: 10_000 }, FILES[2]];
       const helper = await startFake({ devices: [{ ...CAMERA, files }] });

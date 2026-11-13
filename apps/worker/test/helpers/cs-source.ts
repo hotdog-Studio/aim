@@ -74,10 +74,26 @@ export function codeOf(source: string): string {
     } else if (c === "'") {
       skipChar(r);
       out += "''";
+    } else if (c === '@') {
+      r.at += 1; // a verbatim identifier (@name) is the name: the @ is not part of what is called
+    } else if (c === '\\' && (next === 'u' || next === 'U')) {
+      out += identifierEscape(r);
     } else {
       out += c;
       r.at += 1;
     }
   }
   return out;
+}
+
+/** A unicode escape in code (outside every literal) can only be inside an identifier: `Delete` is `Delete`. Returns the character it spells. */
+function identifierEscape(r: Reader): string {
+  const digits = peek(r, 1) === 'u' ? 4 : 8;
+  const hex = r.text.slice(r.at + 2, r.at + 2 + digits);
+  if (hex.length === digits && [...hex].every((ch) => '0123456789abcdefABCDEF'.includes(ch))) {
+    r.at += 2 + digits;
+    return String.fromCodePoint(Number.parseInt(hex, 16));
+  }
+  r.at += 1;
+  return '\\';
 }

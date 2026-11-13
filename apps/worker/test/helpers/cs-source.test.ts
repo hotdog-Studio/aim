@@ -28,6 +28,20 @@ describe('codeOf: only the code of a C# file is left', () => {
     expect(codeOf('var p = @"C:\\dir ""quoted"" //still string"; Delete();')).toBe('var p = ""; Delete();');
   });
 
+  it('reads a verbatim identifier (@name) as the name, so .@Reserved3( cannot hide a call', () => {
+    expect(codeOf('o.@Reserved3(); var @class = 1;')).toBe('o.Reserved3(); var class = 1;');
+    expect(codeOf('o.@Reserved3();')).toMatch(/\.Reserved\d+\s*\(/);
+  });
+
+  it('reads a unicode-escaped identifier as the name it spells, so \\u0052eserved3( and \\u0044elete( cannot hide a call', () => {
+    expect(codeOf(String.raw`o.Reserved3(); Delete(x); \U00000053endCommand(y);`)).toBe('o.Reserved3(); Delete(x); SendCommand(y);');
+    expect(codeOf(String.raw`o.Reserved3();`)).toMatch(/\.Reserved\d+\s*\(/);
+  });
+
+  it('leaves an escape inside a string alone (it is a literal, not an identifier)', () => {
+    expect(codeOf(String.raw`var s = "Delete"; var c = 'A';`)).toBe(`var s = ""; var c = '';`);
+  });
+
   it('does not take a division or a path-like division for a comment', () => {
     expect(codeOf('var half = a / b; var c = a /b;')).toBe('var half = a / b; var c = a /b;');
   });

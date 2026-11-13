@@ -158,6 +158,8 @@ namespace AimHelper
         public readonly Dictionary<string, HelperException> DescribeFails = new Dictionary<string, HelperException>();
         public readonly Dictionary<string, HelperException> OpenFails = new Dictionary<string, HelperException>();
         public bool Present = true;
+        /// <summary>The device is plugged in but locked or in use as a whole: a device-level read says BUSY.</summary>
+        public bool Busy;
 
         public CopyItem Describe(string handle)
         {
@@ -185,9 +187,9 @@ namespace AimHelper
             return Sources[handle];
         }
 
-        public bool DevicePresent()
+        public string Probe()
         {
-            return Present;
+            return !Present ? "gone" : (Busy ? "busy" : "ok");
         }
 
         public void Add(string handle, string[] segments, long size, FakeSource source)
@@ -241,6 +243,7 @@ namespace AimHelper
             OneFile();
             Batches();
             DeviceLevelFailures();
+            ObjectVersusDevice();
             RealFiles();
             RealTargets();
             Dispatching();
@@ -499,6 +502,7 @@ namespace AimHelper
             session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
             session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
             session.DescribeFails["b"] = new HelperException(ErrorCodes.DeviceGone, "The device is no longer connected");
+            session.Present = false;
             List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
             BatchResult result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a device that is gone between two files ends the copy as gone, with the files so far and nothing after", result.Ended == CopyBatch.EndedGone && result.Copied == 1 && !session.Opened.Contains("c") && events.Count == 2 && events[1].ContainsKey("error") && files.Existing.Count == 1, result.Ended + " " + result.Copied + " " + events.Count);
@@ -510,6 +514,7 @@ namespace AimHelper
             session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
             session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
             session.OpenFails["b"] = new HelperException(ErrorCodes.Busy, "The device is locked or in use by another program");
+            session.Busy = true;
             events = new List<Dictionary<string, object>>();
             result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a device that turns BUSY at the open of a file ends the copy as busy, with the files so far, and no .part is left", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c") && files.Existing.Count == 1 && !files.Joined().Contains("b.jpg.part"), result.Ended + " " + result.Copied + " " + files.Joined());
@@ -525,6 +530,69 @@ namespace AimHelper
             events = new List<Dictionary<string, object>>();
             result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
             Check("a failure of one file (not found, a plain FAILED) stays that file's error and the copy goes on", result.Ended == CopyBatch.EndedDone && result.Copied == 1 && result.Failed == 2 && events.Count == 3, result.Ended + " " + result.Copied + "/" + result.Failed);
+        }
+
+        // ---- one object that fails is not the device that fails ----
+        private static BatchResult RunThree(FakeSession session, FakeFiles files, List<Dictionary<string, object>> events)
+        {
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
+            return CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+        }
+
+        private static void ObjectVersusDevice()
+        {
+            HelperException gone = new HelperException(ErrorCodes.DeviceGone, "The device is no longer connected (reading an object's properties, 0x80070490)");
+            HelperException denied = new HelperException(ErrorCodes.Busy, "The device is locked or in use by another program (opening the file, 0x80070005)");
+
+            // ERROR_NOT_FOUND on ONE object (a file deleted on the camera) with the device still plugged in and answering
+            FakeFiles files = new FakeFiles();
+            FakeSession session = new FakeSession();
+            session.DescribeFails["b"] = gone;
+            List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
+            BatchResult result = RunThree(session, files, events);
+            Check("a not-found on ONE object with the device present is that file's error: the later files are copied and the copy ends done", result.Ended == CopyBatch.EndedDone && result.Copied == 2 && result.Failed == 1 && events.Count == 3 && events[1].ContainsKey("error") && session.Opened.Contains("c"), result.Ended + " " + result.Copied + "/" + result.Failed + " " + events.Count);
+            Check("that file's error says the device itself is still there, not that it was disconnected", events[1].ContainsKey("error") && ((string)events[1]["error"]).Contains("still"), events[1].ContainsKey("error") ? (string)events[1]["error"] : "no error");
+
+            // the same HRESULT with the device gone from the device list
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.DescribeFails["b"] = gone;
+            session.Present = false;
+            events = new List<Dictionary<string, object>>();
+            result = RunThree(session, files, events);
+            Check("the same not-found with the device absent ends the copy as gone and no later file is tried", result.Ended == CopyBatch.EndedGone && result.Copied == 1 && !session.Opened.Contains("c") && events.Count == 2, result.Ended + " " + result.Copied + " " + events.Count);
+
+            // E_ACCESSDENIED on ONE object (a protected file) with the device usable
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.OpenFails["b"] = denied;
+            events = new List<Dictionary<string, object>>();
+            result = RunThree(session, files, events);
+            Check("an access-denied on ONE object with the device usable is that file's error, and the later files are copied", result.Ended == CopyBatch.EndedDone && result.Copied == 2 && result.Failed == 1 && session.Opened.Contains("c") && !files.Joined().Contains("b.jpg.part"), result.Ended + " " + result.Copied + "/" + result.Failed);
+
+            // a device that is busy as a whole: the same refusal and the device-level read says BUSY too
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.OpenFails["b"] = denied;
+            session.Busy = true;
+            events = new List<Dictionary<string, object>>();
+            result = RunThree(session, files, events);
+            Check("the same access-denied when the device-level read is busy too ends the copy as busy, and no later file is tried", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c"), result.Ended + " " + result.Copied);
+
+            // a device that is absent while a read failed without a code, and one that is busy as a whole while a read failed
+            files = new FakeFiles();
+            session = new FakeSession();
+            FakeSource cut = Src(50000000);
+            cut.FailAt = 1000000;
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.mp4"), 50000000, cut);
+            session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
+            session.Busy = true;
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a read that fails on a device that is busy as a whole ends the copy as busy, with the .part removed", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c") && files.Existing.Count == 1, result.Ended + " " + result.Copied + " " + files.Joined());
         }
 
         // ---- the target through a REAL folder: 8.3 short names, long names, case ----

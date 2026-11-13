@@ -29,7 +29,8 @@
 //     "unreadable"?: [ { "id", "name", "code" } ], "listHold"?: true }
 // and is read again for EVERY request, so a test rewrites it between requests. A <file> is
 //   { "handle", "relpath", "size", "modified"?: "2024-03-15T14:30:12" | null,
-//     "content"?: "<utf8 text written to disk>", "error"?: "<text>", "delay"?: <ms>, "hold"?: true, "unplug"?: true, "busy"?: true }
+//     "content"?: "<utf8 text written to disk>", "error"?: "<text>", "delay"?: <ms>, "hold"?: true, "unplug"?: true, "busy"?: true,
+//     "stale"?: true, "denied"?: true }
 // The shapes, codes and texts follow the real helper field by field (tools/win-helper/Wpd.cs):
 //   wpd.list                      { devices: [ { id, vendor, model, serial, name, protocol } ], unreadable }. Only protocols that start MTP or
 //                                 PTP are listed (MSC, WIA and the rest are left out, as the real helper does). "listHold": the list never
@@ -47,7 +48,11 @@
 //                                 disk are "content", else min(size, 65536) zero bytes, but the event's size is the script's `size` (so
 //                                 4294967297 is sendable without writing 4 GiB). A file with "error" is that error event; one with "unplug"
 //                                 is its error event and then the reply DEVICE_GONE; one with "busy" is its error event and then the reply
-//                                 BUSY (the device turned busy at that file: the copy ends, as in the real helper); one with "delay" waits
+//                                 BUSY (the device turned busy AS A WHOLE at that file: the copy ends, as in the real helper); one with
+//                                 "stale" (an object the camera no longer has, the real helper's ERROR_NOT_FOUND on one object) or "denied"
+//                                 (a protected or in-use object, E_ACCESSDENIED) is that file's error event ONLY, the copy goes on and the reply
+//                                 is ok with the failure counted: the real helper ends a copy as DEVICE_GONE or BUSY only when a device-level
+//                                 probe (the device is no longer listed / a read of the device object fails) says the device itself is; one with "delay" waits
 //                                 that many ms (a wpd.cancel ends the wait), which is how a test cancels BETWEEN files; one with "hold" waits
 //                                 until a wpd.cancel; a cancelled copy answers CANCELLED (no event for the file it hit, no .part). A second
 //                                 copy while one runs is BUSY. When stdin closes a running copy is cancelled and the fake exits.
@@ -292,7 +297,11 @@ function wpdRefusal(file, target) {
 }
 
 /** The failure the script gives a file, as its error event text, or undefined. */
+const STILL_THERE = ' (the device itself is still connected and answering, so only this file failed)';
+
 function wpdScriptedFailure(file) {
+  if (file.stale === true) return `The device is no longer connected (reading an object's properties, 0x80070490)${STILL_THERE}`;
+  if (file.denied === true) return `The device is locked or in use by another program (opening the file, 0x80070005)${STILL_THERE}`;
   if (file.unplug === true) return 'the device was disconnected';
   if (file.busy === true) return file.error ?? 'The device is locked or in use by another program';
   return file.error;

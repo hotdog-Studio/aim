@@ -80,8 +80,19 @@ namespace AimHelper
         CopyItem Describe(string handle);
         /// <summary>Opens the object's bytes for reading only.</summary>
         IByteSource Open(string handle);
-        /// <summary>Whether the device is still connected (asked after a read error, to tell one bad file from a device that is gone).</summary>
-        bool DevicePresent();
+        /// <summary>
+        /// What the device as a WHOLE is doing, asked after a file failed (never before): DeviceProbe.Ok when it is still connected and
+        /// answers, Gone when it is no longer there, Busy when it is there but refuses even a device-level read. A failure of one object
+        /// (a file deleted on the camera, a protected file) says nothing about the device: only this answer ends a copy.
+        /// </summary>
+        string Probe();
+    }
+
+    internal static class DeviceProbe
+    {
+        public const string Ok = "ok";
+        public const string Gone = "gone";
+        public const string Busy = "busy";
     }
 
     internal static class PathRule
@@ -466,6 +477,10 @@ namespace AimHelper
                     batch.Ended = EndedCancelled;
                     break;
                 }
+                // A file that failed does not say the device did. Only the device-level probe decides that, and only for a failure that could
+                // be the device's (a device error, a read that stopped): Gone and Busy end the copy; Ok (or a probe that cannot tell) makes it
+                // that file's error and the copy goes on, because the next file will show a device that really is gone.
+                string state = result.Kind == CopyKinds.Device ? session.Probe() : DeviceProbe.Ok;
                 Dictionary<string, object> ev = new Dictionary<string, object>();
                 ev["handle"] = handle;
                 if (result.Kind == CopyKinds.Done)
@@ -476,24 +491,20 @@ namespace AimHelper
                 }
                 else
                 {
-                    ev["error"] = result.Message;
+                    bool onlyThisFile = result.Kind == CopyKinds.Device && result.Code != null && state == DeviceProbe.Ok;
+                    ev["error"] = onlyThisFile ? result.Message + " (the device itself is still connected and answering, so only this file failed)" : result.Message;
                     batch.Failed++;
                 }
                 emit(ev);
-                if (result.Kind == CopyKinds.Device)
+                if (state == DeviceProbe.Gone)
                 {
-                    // A device that says it is busy or gone ends the copy at once. A read that failed for a reason the device did not give
-                    // ends it only if the device is no longer connected; a bad file on a device that is still there is that file's error.
-                    if (result.Code == ErrorCodes.Busy)
-                    {
-                        batch.Ended = EndedBusy;
-                        break;
-                    }
-                    if (result.Code == ErrorCodes.DeviceGone || !session.DevicePresent())
-                    {
-                        batch.Ended = EndedGone;
-                        break;
-                    }
+                    batch.Ended = EndedGone;
+                    break;
+                }
+                if (state == DeviceProbe.Busy)
+                {
+                    batch.Ended = EndedBusy;
+                    break;
                 }
             }
             return batch;
