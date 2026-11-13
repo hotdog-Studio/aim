@@ -62,6 +62,18 @@ describe('the scanner reads every form of a skip', () => {
     assert.deepEqual(found("it('y', () => {\n  if (process.platform === 'linux') return; // Windows only\n});"), ['y [early return]']);
   });
 
+  it('tells a branch on the HOST from a branch on an injected platform (a parameter or a loop variable named platform)', () => {
+    // Injected: every iteration runs on both machines, so nothing is skipped for the platform of the machine.
+    assert.deepEqual(found("for (const platform of ['win32', 'linux']) {\n  it('x', () => {\n    if (platform !== 'win32') return;\n  });\n}"), []);
+    assert.deepEqual(found("function build(dir, platform) {\n  if (platform !== 'win32') return 1;\n}"), []);
+    assert.deepEqual(found("it.skipIf(platform !== 'win32')('p', () => {});"), []);
+    // Host: the machine's own platform, directly, through the helpers that read it, or through one constant of the file.
+    assert.deepEqual(found("it('a', () => {\n  if (process.platform === 'win32') return;\n});"), ['a [early return]']);
+    assert.deepEqual(found("it.skipIf(currentPlatform() !== 'win32')('b', () => {});\nit.skipIf(os.platform() === 'linux')('c', () => {});"), ['b [it.skipIf]', 'c [it.skipIf]']);
+    assert.deepEqual(found("const platform = process.platform;\nit.skipIf(platform !== 'win32')('d', () => {});"), ['d [it.skipIf]']);
+    assert.deepEqual(found("const platform = 'linux';\nit.skipIf(platform === 'x')('e', () => {});"), []);
+  });
+
   it('leaves out a skip whose condition is not about the platform (a missing tool, a missing file)', () => {
     assert.deepEqual(found("describe.skipIf(!HAS_RCLONE)('r', () => {});\nit.skipIf(!existsSync(file))('f', () => {});"), []);
     assert.deepEqual(found("describe('c', { skip: !existsSync(csc) && 'no compiler' }, () => {});"), []);
@@ -82,8 +94,8 @@ describe('the scanner reads every form of a skip', () => {
   });
 
   it('knows what names the platform, and which files are test sources', () => {
-    for (const text of ['process.platform', 'win32', 'process.getuid?.()', '!posix', 'realHelperSkipReason()', 'caseSensitive']) assert.ok(namesPlatform(text), text);
-    for (const text of ['!HAS_X', 'ok', 'referenceTool']) assert.ok(!namesPlatform(text), text);
+    for (const text of ['process.platform', 'process.getuid?.()', '!posix', 'realHelperSkipReason()', 'caseSensitive', 'os.platform()', 'currentPlatform()', 'isMac']) assert.ok(namesPlatform(text), text);
+    for (const text of ['!HAS_X', 'ok', 'referenceTool', "platform !== 'win32'", "platform === 'linux'"]) assert.ok(!namesPlatform(text), text);
     assert.ok(isPlatformCondition('skip !== undefined', 'const skip = process.platform;'));
     assert.ok(!isPlatformCondition('skip !== undefined', 'const skip = 3;'));
     for (const file of ['apps/worker/src/a.test.ts', 'scripts/a.test.mjs', 'apps/worker/test/helpers/x.ts', 'apps/web/cypress/tasks.ts']) assert.ok(isTestSource(file), file);

@@ -233,8 +233,9 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 Skipped on Windows: **94** cases in 40 places (21 of them the lane halves). Skipped on Linux: **59** cases in 15 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
-call, the one-line early return `if (…platform…) return`, and a static `.skip(`/`xit(`, whose condition names the platform with one of `platform`, `win32`, `windows`, `linux`, `darwin`, `mac`,
-`macos`, `posix`, `getuid`, `os.type`, `isMac`/`IS_LINUX`/`isWin`-style names, or through one `const` of the same file.
+call, the one-line early return `if (…platform…) return`, and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`, `mac`/`macos`,
+`isMac`/`IS_LINUX`/`isWin`-style names, or one `const` of the same file that does (a `const platform = process.platform` is found, with or without a type). A branch on an INJECTED platform, a parameter or a loop variable named `platform` that
+runs every value on every machine, skips nothing for the machine and is not a platform skip: such a case registers only the iterations that assert something.
 
 What the list cannot see, so a new one of these is found by review and not by the test: the pin's own test (its made-up sources hold every form as text); a condition
 that reaches the platform through a second constant or a function of another module; a platform named by none of the words above (`process.env.OS`, a bare `isCI`); a skip decided

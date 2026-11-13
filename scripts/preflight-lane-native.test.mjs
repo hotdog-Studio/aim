@@ -273,7 +273,6 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
       });
 
       it('prefers an Immich CLI installed under the tools folder (npm install -g --prefix <tools>\\immich) to the global one on PATH, and starts that one', async () => {
-        if (platform !== 'win32') return; // npm's Windows layout: the shim and node_modules side by side in the prefix
         const tools = await toolsFolder('immich-prefix', ['immich']);
         const own = path.join(tools, 'immich');
         await npmImmich(own, platform);
@@ -286,9 +285,17 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
           runSync: fakeRun(asked),
         });
         assert.deepEqual(results.filter((r) => !r.ok), []);
-        assert.equal(where.get('immich'), path.join(own, 'immich.cmd'));
-        const immich = asked.find(({ file }) => file === process.execPath);
-        assert.equal(immich.args[0], path.join(own, 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+        if (platform === 'win32') {
+          // npm's Windows layout: the shim and node_modules side by side in the prefix; AIM's own Node runs the package entry
+          assert.equal(where.get('immich'), path.join(own, 'immich.cmd'));
+          const immich = asked.find(({ file }) => file === process.execPath);
+          assert.equal(immich.args[0], path.join(own, 'node_modules', '@immich', 'cli', 'bin', 'immich'));
+        } else {
+          // elsewhere the executable itself is the CLI: the one under the tools folder is found and started, not the one on PATH
+          assert.equal(where.get('immich'), path.join(own, 'immich'));
+          assert.ok(asked.some(({ file, args }) => file === path.join(own, 'immich') && args[0] === '--version'));
+          assert.ok(!asked.some(({ file }) => file === path.join(global, 'immich')));
+        }
       });
 
       it('names each tool that is missing, and only those, with a problem that says it was not found', async () => {

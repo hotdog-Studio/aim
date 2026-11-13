@@ -11,7 +11,8 @@
 //   - a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`);
 //   - a node:test `{ skip: <expression> }` (also `{skip:`) on the line of its `it(`/`describe(`/`test(`;
 //   - an early `if (...platform...) return` and a static `it.skip(` / `describe.skip(` / `xit(`.
-// A skip is a PLATFORM skip when its condition names the platform (`platform`, `win32`, `getuid`, `posix`, `windows`, `linux`, `darwin`, `mac`, `os.type`, `isMac`, `IS_LINUX`) or one of the
+// A skip is a PLATFORM skip when its condition reads the HOST's platform (`process.platform`, `os.platform()`, `currentPlatform()`, `getuid`, `posix`, `os.type`, `isMac`, `IS_LINUX`; NOT a bare
+// `platform` parameter or loop variable, which is an injected value: see PLATFORM_WORDS) or one of the
 // helpers that decide by it (`realHelperSkipReason`, `caseSensitive`), directly or through ONE `const NAME = ...` in the same file.
 //
 // What it cannot see (the limits are the point of a pin, so they are written down): a condition that reaches the platform through a
@@ -26,7 +27,27 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { listFiles } from './list-files.mjs';
 
-const PLATFORM_WORDS = ['platform', 'win32', 'getuid', 'posix', 'windows', 'linux', 'darwin', 'macos', 'os.type', 'is_win', 'iswin', 'ismac', 'is_mac', 'realhelperskipreason', 'casesensitive'];
+// The HOST's platform: what the machine running the suite is, read through one of these. A bare `platform` (a parameter, a loop variable) and a
+// bare `'win32'` literal are NOT on the list: code that branches on an injected platform runs every value on every machine, so it skips nothing.
+// A bare `platform` that is a `const` of the file holding one of these is still found (through the constant).
+const PLATFORM_WORDS = [
+  'process.platform',
+  'os.platform',
+  'currentplatform',
+  'hostplatform',
+  'getuid',
+  'posix',
+  'macos',
+  'os.type',
+  'is_win',
+  'iswin',
+  'ismac',
+  'is_mac',
+  'is_linux',
+  'islinux',
+  'realhelperskipreason',
+  'casesensitive',
+];
 const CONDITION_FORMS = ['skipIf', 'runIf'];
 const RUNTIME_RECEIVERS = ['ctx', 'context', 'task', 't', 'this'];
 const TEST_CALLS = ['it', 'test', 'describe'];
@@ -91,23 +112,32 @@ export function titleAfter(text, from) {
   return undefined;
 }
 
-/** The initializer of `const|let NAME = ...` in `text` (to the end of the statement, at most 600 characters), or undefined. */
-export function initializerOf(text, name) {
+/** Every initializer of `const|let NAME = ...` (or `NAME: Type = ...`) in `text`, each to the end of its statement (at most 600 characters). */
+export function initializersOf(text, name) {
+  const found = [];
   for (const keyword of ['const', 'let']) {
-    const at = text.indexOf(`${keyword} ${name} =`);
-    if (at >= 0) return text.slice(at, at + 600).split(/;\s*\n/)[0];
+    const needle = `${keyword} ${name}`;
+    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+      const next = text.slice(at + needle.length).trimStart()[0];
+      if (next === '=' || next === ':') found.push(text.slice(at, at + 600).split(/;\s*\n/)[0]);
+    }
   }
-  return undefined;
+  return found;
 }
 
-/** Whether a condition is a platform condition: it names the platform itself, or an identifier in it is a constant that does. */
+/** The first initializer of `const|let NAME` in `text`, or undefined. */
+export function initializerOf(text, name) {
+  return initializersOf(text, name)[0];
+}
+
+/**
+ * Whether a condition is a platform condition: it reads the HOST's platform, or an identifier in it is a constant of the file that does
+ * (every `const` of that name is looked at, so a loop variable `platform` is found only when the file also has a host `const platform`).
+ */
 export function isPlatformCondition(condition, source) {
   if (namesPlatform(condition)) return true;
   const identifiers = condition.match(/[A-Za-z_$][\w$]*/g) ?? [];
-  return identifiers.some((name) => {
-    const init = initializerOf(source, name);
-    return init !== undefined && namesPlatform(init);
-  });
+  return identifiers.some((name) => initializersOf(source, name).some((init) => namesPlatform(init)));
 }
 
 /** Whether `index` sits inside a quoted string of its own line (an odd number of quote marks of one kind before it on the line). */
