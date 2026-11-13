@@ -11,6 +11,7 @@ import { FolderLayoutSchema, SAMPLE_FILES, cardDirOf, previewLayout, wallClockFr
 import type { TokenContext, TreeNode, WallClock } from '@aim/core/layout';
 import { mediaKindOf } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
+import type { Platform } from '@aim/core/platform';
 import { CAMERA_BUSY_MESSAGE, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { TestResult } from '@aim/core/plugins';
 import { VolumePatchSchema, parseRules, resolveSettings, validateRules } from '@aim/core/rules';
@@ -125,6 +126,8 @@ export interface CommandDeps {
   bus: Bus;
   configDir: string;
   env: NodeJS.ProcessEnv;
+  /** The worker's operating system, for the roots and the picker (design 5.3); this machine's when omitted. */
+  platform?: Platform;
   /** Zone for the samples' mtime and import wall clocks (process zone when omitted). */
   tz?: string;
   /** The worker's shared rclone rcd (R90). */
@@ -459,7 +462,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     pluginTest: (body) => runPluginTest(deps.plugins, body),
 
-    listDirs: (p) => listDirs(p, allowedRoots(deps.env)),
+    listDirs: (p) => listDirs(p, allowedRoots(deps.env, deps.platform), deps.platform, deps.env),
 
     // An rc error reaches the API as a 500, which the web's remote picker shows.
     async rcloneRemotes() {

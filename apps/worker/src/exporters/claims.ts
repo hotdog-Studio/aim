@@ -1,5 +1,8 @@
 import { realpath } from 'node:fs/promises';
-import path from 'node:path';
+import type { PlatformPath } from 'node:path';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
+import { pathFor } from '../root-compare.ts';
 
 /**
  * Destinations that a folder or rclone export in this process is writing or has produced (R38), by registry key, with their holder:
@@ -33,9 +36,12 @@ export function foldCase(key: string): string {
   return key.toLowerCase().normalize('NFC');
 }
 
-/** The registry key of a folder path that is not resolved through links: absolute, case-folded and normalised (`foldCase`). */
-export function claimKey(p: string): string {
-  return foldCase(path.resolve(p));
+/**
+ * The registry key of a folder path that is not resolved through links: absolute, case-folded and normalised (`foldCase`). A Windows
+ * path is resolved with `path.win32` whatever the host, so `q:/Photos/x/` and `Q:\photos\X` are one key.
+ */
+export function claimKey(p: string, platform: Platform = currentPlatform()): string {
+  return foldCase(pathFor(platform).resolve(p));
 }
 
 /**
@@ -46,9 +52,15 @@ export function claimKey(p: string): string {
  */
 export class ClaimKeys {
   private readonly resolved = new Map<string, string>();
+  private readonly path: PlatformPath;
+
+  constructor(platform: Platform = currentPlatform()) {
+    this.path = pathFor(platform);
+  }
 
   /** Resolves `dir` (and so everything under it) once. A folder that cannot be resolved at all is keyed as written. */
   async resolve(dir: string): Promise<void> {
+    const { path } = this;
     const absolute = path.resolve(dir);
     if (this.resolved.has(absolute)) return;
     const rest: string[] = [];
@@ -69,6 +81,7 @@ export class ClaimKeys {
 
   /** The key of `p`: its longest resolved folder replaced by what it resolved to, then case-folded and normalised. */
   readonly keyOf = (p: string): string => {
+    const { path } = this;
     const absolute = path.resolve(p);
     for (let at = absolute; ; at = path.dirname(at)) {
       const real = this.resolved.get(at);

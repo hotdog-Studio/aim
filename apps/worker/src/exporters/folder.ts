@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { FolderLayoutSchema, cardRootFor, keepsCardTree, refineLayout, resolvePath, resolveSupportPath, validateLayout } from '@aim/core/layout';
 import type { MediaKind } from '@aim/core/media';
 import { formatBytes } from '@aim/core/notifications';
-import { defaultImportRoot } from '@aim/core/platform';
+import { currentPlatform, defaultImportRoot } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import type { ExportContext, ExporterType, FileResult, MediaFile, SidecarBesideRequest, SidecarPlacement, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import type { ExporterInstance } from '@aim/core/settings';
@@ -14,6 +15,7 @@ import { underConfigDir } from '../fsdirs.ts';
 import { freeBytes, isMountpoint, renameRetry } from '../fsutil.ts';
 import { hashFile, hashingCopy, hashingLink, isDestinationTaken, isLinkRefused, isSourceError, markSourceError, partPathFor } from '../hash.ts';
 import type { CopyHashes, CopyOptions, LinkOptions } from '../hash.ts';
+import { dedupeRoots, rootKey } from '../root-compare.ts';
 import { isEssentialSidecar } from '../scan-pairing.ts';
 import { ClaimKeys, DestinationClaims, foldCase } from './claims.ts';
 import { writeProofs } from './folder-ascmhl.ts';
@@ -90,20 +92,20 @@ function rootFor(cfg: FolderConfig, kind: MediaKind): string {
   return cfg.root;
 }
 
-/** The roots in use, each once and `root` first; the videos root and the audio root only when they differ from the roots before. */
-function labelledRoots(cfg: FolderConfig): Array<{ root: string; label?: 'videos' | 'audio' }> {
-  const seen = new Set([cfg.root]);
+/** The roots in use, each once and `root` first; the videos root and the audio root only when they differ from the roots before (`rootKey`: on Windows `D:\Photos` and `d:/photos/` are one). */
+function labelledRoots(cfg: FolderConfig, platform: Platform = currentPlatform()): Array<{ root: string; label?: 'videos' | 'audio' }> {
+  const seen = new Set([rootKey(cfg.root, platform)]);
   const extra: Array<{ root: string; label: 'videos' | 'audio' }> = [];
   for (const [kind, label] of [['video', 'videos'], ['audio', 'audio']] as const) {
     const root = rootFor(cfg, kind);
-    if (seen.has(root)) continue;
-    seen.add(root);
+    if (seen.has(rootKey(root, platform))) continue;
+    seen.add(rootKey(root, platform));
     extra.push({ root, label });
   }
   return [{ root: cfg.root }, ...extra];
 }
 
-export const rootsOf = (cfg: FolderConfig): string[] => labelledRoots(cfg).map((r) => r.root);
+export const rootsOf = (cfg: FolderConfig, platform: Platform = currentPlatform()): string[] => labelledRoots(cfg, platform).map((r) => r.root);
 
 /** What a root under the config folder is told (D12, C3-08): the files beside `aim.db` and `scripts/` are AIM's own. */
 export const CONFIG_DIR_REFUSED = "Must not be inside AIM's config folder (AIM_CONFIG_DIR), which holds the database, the settings and the scripts";
@@ -123,14 +125,14 @@ export function rootFieldProblems(cfg: Pick<FolderConfig, 'root' | 'videos_root'
  * The roots (videos and audio roots included) of the enabled Folder and Media server instances, each once: both write `.part` files
  * there, which the start-up sweep removes after a crash (C3-04). A config that does not parse as a Folder config has none.
  */
-export function folderRoots(instances: ExporterInstance[]): string[] {
+export function folderRoots(instances: ExporterInstance[], platform: Platform = currentPlatform()): string[] {
   const roots = instances
     .filter((i) => i.enabled && (i.type === FOLDER_TYPE || i.type === MEDIA_SERVER_TYPE))
     .flatMap((i) => {
       const parsed = FolderConfigSchema.safeParse(i.config);
-      return parsed.success ? rootsOf(parsed.data) : [];
+      return parsed.success ? rootsOf(parsed.data, platform) : [];
     });
-  return [...new Set(roots)];
+  return dedupeRoots(roots, platform);
 }
 
 /**
@@ -142,6 +144,19 @@ export function folderRoots(instances: ExporterInstance[]): string[] {
  */
 export function cardRootOf(cfg: FolderConfig, ctx: Pick<ExportContext, 'tokenContext'>, file: MediaFile): string {
   return path.resolve(rootFor(cfg, file.kind), cardRootFor('/', cfg, ctx.tokenContext(file)).slice(1));
+}
+
+/**
+ * "Root is not a mountpoint" when `required` and `root` is not one: on Linux and macOS the device test, on Windows a drive other than
+ * the system drive or a UNC share (`isMountpoint`, design 5.3).
+ */
+export async function mountpointProblem(
+  root: string,
+  required: boolean,
+  platform: Platform = currentPlatform(),
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  return required && !(await isMountpoint(root, platform, env)) ? `Root is not a mountpoint: ${root}` : undefined;
 }
 
 /** Why `root` cannot take files, or undefined. A missing root is created when `create_root` is on. */
@@ -156,8 +171,7 @@ async function rootProblem(root: string, cfg: FolderConfig): Promise<string | un
     } else if (!st.isDirectory()) {
       return `Root is not a directory: ${root}`;
     }
-    if (cfg.require_mountpoint && !(await isMountpoint(root))) return `Root is not a mountpoint: ${root}`;
-    return undefined;
+    return await mountpointProblem(root, cfg.require_mountpoint);
   } catch (err) {
     return `Cannot use root ${root}: ${messageOf(err)}`;
   }

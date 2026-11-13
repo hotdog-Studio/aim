@@ -351,6 +351,36 @@ describe('HealthMonitor', () => {
       expect(dispatched).toEqual([]);
     });
 
+    it('on Windows reads D:\\Photos and d:/photos/ as one root: one probe and one alert, then none within the hour (Task 184)', async () => {
+      const asked: string[] = [];
+      const probe = (p: string) => {
+        asked.push(p);
+        return Promise.resolve(false);
+      };
+      const m = monitorWith([cfg('D:\\Photos', { videos_root: 'd:/photos/' })], {
+        platform: 'win32',
+        isMountpoint: probe,
+        freeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER),
+        onMounted: never,
+      });
+      await m.check();
+      clock = T0 + MINUTE;
+      await m.check();
+      expect(asked).toEqual(['D:\\Photos', 'D:\\Photos']);
+      expect(dispatched.map((e) => e.message)).toEqual([message('D:\\Photos')]);
+    });
+
+    it('on Linux D:\\Photos and d:/photos/ are two roots, each probed and alerted', async () => {
+      const m = monitorWith([cfg('/Photos', { videos_root: '/photos' })], {
+        platform: 'linux',
+        isMountpoint: never,
+        freeBytes: () => Promise.resolve(Number.MAX_SAFE_INTEGER),
+        onMounted: never,
+      });
+      await m.check();
+      expect(dispatched.map((e) => e.message).toSorted()).toEqual([message('/Photos'), message('/photos')].toSorted());
+    });
+
     it('raises none for a disabled instance', async () => {
       const m = monitorWith([cfg(dir, {}, { enabled: false })], { isMountpoint: never });
       await m.check();

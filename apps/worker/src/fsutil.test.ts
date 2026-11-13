@@ -27,26 +27,26 @@ describe('onMountedFilesystem (R114)', () => {
   });
 
   it('is false for a temp dir: the first mountpoint at or above it is the filesystem root', async () => {
-    await expect(onMountedFilesystem(dir)).resolves.toBe(false);
+    await expect(onMountedFilesystem(dir, undefined, 'linux')).resolves.toBe(false);
   });
 
   it('is false for the filesystem root itself, and for a path that cannot be read', async () => {
-    await expect(onMountedFilesystem(path.parse(dir).root)).resolves.toBe(false);
-    await expect(onMountedFilesystem(path.join(dir, 'missing'))).resolves.toBe(false);
+    await expect(onMountedFilesystem(path.parse(dir).root, undefined, 'linux')).resolves.toBe(false);
+    await expect(onMountedFilesystem(path.join(dir, 'missing'), undefined, 'linux')).resolves.toBe(false);
   });
 
   it('is true for a subfolder of a mounted share, walking up to the nearest mountpoint', async () => {
     const { probe, asked } = fakeProbe(['/import']);
-    await expect(onMountedFilesystem('/import/photos/2026', probe)).resolves.toBe(true);
+    await expect(onMountedFilesystem('/import/photos/2026', probe, 'linux')).resolves.toBe(true);
     expect(asked).toEqual([path.resolve('/import/photos/2026'), path.resolve('/import/photos'), path.resolve('/import')]);
-    await expect(onMountedFilesystem('/import', probe)).resolves.toBe(true);
+    await expect(onMountedFilesystem('/import', probe, 'linux')).resolves.toBe(true);
   });
 
   it('is false when the walk reaches the filesystem root first, or the probe fails', async () => {
-    await expect(onMountedFilesystem('/data/photos', fakeProbe(['/import']).probe)).resolves.toBe(false);
+    await expect(onMountedFilesystem('/data/photos', fakeProbe(['/import']).probe, 'linux')).resolves.toBe(false);
     const failing = async (): Promise<boolean> => {
       throw new Error('EACCES: permission denied');
     };
-    await expect(onMountedFilesystem('/import/photos', failing)).resolves.toBe(false);
+    await expect(onMountedFilesystem('/import/photos', failing, 'linux')).resolves.toBe(false);
   });
 });

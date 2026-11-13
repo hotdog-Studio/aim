@@ -1,6 +1,8 @@
-import path from 'node:path';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import type { AppSettings } from '@aim/core/settings';
 import { FolderConfigSchema } from './exporters/folder.ts';
+import { isWithinRoot, pathFor } from './root-compare.ts';
 
 /** A folder exporter root that overlaps the drop folder (spec: Drop source, Edges). */
 export interface DropRootProblem {
@@ -14,12 +16,6 @@ export interface DropRootProblem {
 
 const FOLDER_TYPE = 'folder';
 const ROOT_FIELDS = ['root', 'videos_root', 'audio_root'] as const;
-
-/** Whether `inner` is `outer` or lies under it (both resolved; on Windows, case-insensitively). */
-function within(inner: string, outer: string): boolean {
-  const rel = path.relative(outer, inner);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
 
 /** The instance's roots that are set, by field: `root` (with its default) and a non-empty `videos_root` and `audio_root`. */
 function rootsOf(config: Record<string, unknown>): Array<[(typeof ROOT_FIELDS)[number], string]> {
@@ -39,15 +35,16 @@ function rootsOf(config: Record<string, unknown>): Array<[(typeof ROOT_FIELDS)[n
  * Every folder exporter root, enabled or not, that lies inside the drop folder (or is it), or that
  * holds it: either way the exports would come back as drop folders. Each is keyed to its field.
  */
-export function dropRootProblems(settings: Pick<AppSettings, 'exporters'>, dropDir: string): DropRootProblem[] {
+export function dropRootProblems(settings: Pick<AppSettings, 'exporters'>, dropDir: string, platform: Platform = currentPlatform()): DropRootProblem[] {
+  const path = pathFor(platform);
   const drop = path.resolve(dropDir);
   return settings.exporters.flatMap((instance, i) => {
     if (instance.type !== FOLDER_TYPE) return [];
     return rootsOf(instance.config).flatMap(([field, root]): DropRootProblem[] => {
       const resolved = path.resolve(root);
       const at = { path: `exporters.${i}.config.${field}`, name: instance.name, root };
-      if (within(resolved, drop)) return [{ ...at, message: 'Inside the drop folder' }];
-      if (within(drop, resolved)) return [{ ...at, message: 'Contains the drop folder' }];
+      if (isWithinRoot(resolved, drop, platform)) return [{ ...at, message: 'Inside the drop folder' }];
+      if (isWithinRoot(drop, resolved, platform)) return [{ ...at, message: 'Contains the drop folder' }];
       return [];
     });
   });

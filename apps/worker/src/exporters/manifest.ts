@@ -5,11 +5,13 @@ import path from 'node:path';
 import { z } from 'zod';
 import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate, sanitizeSegment, splitTemplate } from '@aim/core/layout';
 import type { TokenContext } from '@aim/core/layout';
-import { defaultImportRoot } from '@aim/core/platform';
+import { currentPlatform, defaultImportRoot } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { partPathFor } from '../hash.ts';
+import { dedupeRoots } from '../root-compare.ts';
 import { manifestToCsv, parseManifestCsv } from './manifest-csv.ts';
 import { buildManifest, idempotencyKey, nameOf } from './manifest-data.ts';
 import type { JobManifest, ManifestFile } from './manifest-data.ts';
@@ -56,14 +58,14 @@ export const ManifestConfigSchema = z.object({
 export type ManifestConfig = z.infer<typeof ManifestConfigSchema>;
 
 /** The roots of the enabled Manifest instances, each once: its `.part` files are swept at the next start after a crash (C3-04). */
-export function manifestRoots(instances: ReadonlyArray<{ type: string; enabled: boolean; config: unknown }>): string[] {
+export function manifestRoots(instances: ReadonlyArray<{ type: string; enabled: boolean; config: unknown }>, platform: Platform = currentPlatform()): string[] {
   const roots = instances
     .filter((i) => i.enabled && i.type === 'manifest')
     .flatMap((i) => {
       const parsed = ManifestConfigSchema.safeParse(i.config);
       return parsed.success ? [parsed.data.root] : [];
     });
-  return [...new Set(roots)];
+  return dedupeRoots(roots, platform);
 }
 
 /** The manifest on disk as far as this exporter relies on it: its job and its entries, read by the second export. */

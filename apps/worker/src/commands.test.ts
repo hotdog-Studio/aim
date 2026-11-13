@@ -20,6 +20,7 @@ import type { JobRow, VolumeRow } from '@aim/core/db';
 import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
+import { currentPlatform } from '@aim/core/platform';
 import type { ExporterType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
 import type { ManifestFile, UploadCheck, UploadOffsets } from '@aim/core/upload';
@@ -575,7 +576,27 @@ describe('worker commands', { timeout: 20_000 }, () => {
     it('lists the allowed roots without a path', async () => {
       const res = await worker.get('/fs/dirs');
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ path: '', dirs: [{ name: roots, path: roots }], free_bytes: 0, is_mountpoint: false, roots: [roots] });
+      expect(await res.json()).toEqual({ path: '', dirs: [{ name: roots, path: roots }], free_bytes: 0, is_mountpoint: false, roots: [roots], platform: currentPlatform() });
+    });
+
+    it('names the platform the commands were built for, and splits the roots on its delimiter', async () => {
+      const commands = makeCommands({
+        db: worker.db,
+        devices: worker.devices,
+        queue: worker.queue,
+        settings: worker.settings,
+        plugins: worker.plugins,
+        bus: worker.bus,
+        configDir: worker.configDir,
+        env: { AIM_ALLOWED_ROOTS: 'Q:\\Photos;//nas/share' },
+        platform: 'win32',
+        rcd: () => {
+          throw new Error('No rclone in this test');
+        },
+        uploads: worker.uploads,
+        uploadSource: new UploadSource(worker.uploads),
+      });
+      expect(await commands.listDirs(undefined)).toMatchObject({ path: '', platform: 'win32', roots: ['Q:\\Photos', '//nas/share'] });
     });
 
     it('lists the subfolders of a root, hidden ones and files left out, with its free space', async () => {

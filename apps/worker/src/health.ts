@@ -1,6 +1,8 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { HealthView } from '@aim/core/events';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { formatBytes } from '@aim/core/notifications';
 import type { ExporterType, TestResult } from '@aim/core/plugins';
 import type { AppSettings, ExporterInstance } from '@aim/core/settings';
@@ -9,6 +11,7 @@ import type { FolderConfig } from './exporters/folder.ts';
 import { freeBytes, isMountpoint, onMountedFilesystem } from './fsutil.ts';
 import type { NotifyQueue } from './notifiers/queue.ts';
 import type { PluginRegistry } from './plugins/registry.ts';
+import { dedupeRoots, rootKey, sameRoot } from './root-compare.ts';
 
 export interface HealthMonitorDeps {
   registry: PluginRegistry;
@@ -21,6 +24,8 @@ export interface HealthMonitorDeps {
   /** A folder root with less free space raises a `system.error`. Default 5 GiB. */
   lowDiskBytes?: number;
   now?: () => Date;
+  /** The worker's operating system: how roots are compared and what a mountpoint is. This machine's when omitted. */
+  platform?: Platform;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
   freeBytes?: (root: string) => Promise<number>;
   /** Whether a path sits on a mounted filesystem other than the root one. Default: `onMountedFilesystem` (R114). */
@@ -126,6 +131,7 @@ export class HealthMonitor {
   private readonly intervalMs: number;
   private readonly lowDiskBytes: number;
   private readonly now: () => Date;
+  private readonly platform: Platform;
   private readonly freeBytes: (root: string) => Promise<number>;
   private readonly onMounted: (p: string) => Promise<boolean>;
   private readonly isMountpoint: (p: string) => Promise<boolean>;
@@ -149,8 +155,9 @@ export class HealthMonitor {
     this.lowDiskBytes = deps.lowDiskBytes ?? DEFAULT_LOW_DISK_BYTES;
     this.now = deps.now ?? (() => new Date());
     this.freeBytes = deps.freeBytes ?? freeBytes;
-    this.onMounted = deps.onMounted ?? onMountedFilesystem;
-    this.isMountpoint = deps.isMountpoint ?? isMountpoint;
+    this.platform = deps.platform ?? currentPlatform();
+    this.onMounted = deps.onMounted ?? ((p) => onMountedFilesystem(p, undefined, this.platform));
+    this.isMountpoint = deps.isMountpoint ?? ((p) => isMountpoint(p, this.platform));
     this.shown = comparable(this.view());
   }
 
@@ -305,8 +312,9 @@ export class HealthMonitor {
    */
   private async warnUnmounted(id: string, config: FolderConfig): Promise<void> {
     if (!config.require_mountpoint) return;
-    const roots = new Set([config.root, config.videos_root, config.audio_root].filter((r): r is string => r !== undefined && r !== ''));
-    await Promise.all([...roots].map(async (root) => {
+    // `D:\Photos` and `d:/photos/` are one root on Windows: probed and alerted once.
+    const roots = dedupeRoots([config.root, config.videos_root, config.audio_root].filter((r): r is string => r !== undefined && r !== ''), this.platform);
+    await Promise.all(roots.map(async (root) => {
       const mounted = await this.isMountpoint(root).catch(() => false);
       if (!mounted) this.alertUnmounted(id, root);
     }));
@@ -317,9 +325,10 @@ export class HealthMonitor {
     const at = this.now();
     const roots = this.unmountedAlerted.get(id) ?? new Map<string, number>();
     this.unmountedAlerted.set(id, roots);
-    const previous = roots.get(root);
+    const key = rootKey(root, this.platform);
+    const previous = roots.get(key);
     if (previous !== undefined && at.getTime() - previous < ALERT_GAP_MS) return;
-    roots.set(root, at.getTime());
+    roots.set(key, at.getTime());
     try {
       this.deps.notify.dispatch({
         name: 'system.error',
@@ -339,7 +348,7 @@ export class HealthMonitor {
     if (this.stopped || free >= this.lowDiskBytes) return;
     const at = this.now();
     const previous = this.alerted.get(id);
-    if (previous?.root === root && at.getTime() - previous.at < ALERT_GAP_MS) return;
+    if (previous !== undefined && sameRoot(previous.root, root, this.platform) && at.getTime() - previous.at < ALERT_GAP_MS) return;
     this.alerted.set(id, { root, at: at.getTime() });
     try {
       this.deps.notify.dispatch({

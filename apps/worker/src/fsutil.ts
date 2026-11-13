@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 
 /** Bytes free for an unprivileged writer on the filesystem holding `p`. */
 export async function freeBytes(p: string): Promise<number> {
@@ -7,8 +9,35 @@ export async function freeBytes(p: string): Promise<number> {
   return s.bsize * s.bavail;
 }
 
-/** True when `p` sits on a different device than its parent, or is a filesystem root. */
-export async function isMountpoint(p: string): Promise<boolean> {
+/** `\\host\share`, then the end or a separator: a host and a share name. */
+const UNC_SHARE = /^\\\\[^\\]+\\[^\\]+(?:\\|$)/;
+const DRIVE_PATH = /^([A-Za-z]):\\/;
+const SYSTEM_DRIVE = /^([A-Za-z]):/;
+
+/**
+ * Design 5.3 on Windows: a path is "mounted" when it is on a UNC share, or on a drive other than the system drive (`SystemDrive`,
+ * `C:` when unset; compared without case). A relative, drive-relative (`E:photos`) or drive-less (`\photos`) path is not. The disk
+ * is not asked: whether the drive exists is the export's own error to give.
+ */
+function onWindowsMount(p: string, env: NodeJS.ProcessEnv): boolean {
+  let plain = path.win32.normalize(p);
+  if (plain.startsWith('\\\\?\\') || plain.startsWith('\\\\.\\')) {
+    // `\\?\UNC\host\share` is a share, `\\?\E:\x` a drive path.
+    plain = plain.slice(4);
+    if (/^UNC\\/i.test(plain)) plain = `\\\\${plain.slice(4)}`;
+  }
+  if (UNC_SHARE.test(plain)) return true;
+  const drive = DRIVE_PATH.exec(plain)?.[1];
+  const system = SYSTEM_DRIVE.exec(env.SystemDrive ?? '')?.[1] ?? 'C';
+  return drive !== undefined && drive.toLowerCase() !== system.toLowerCase();
+}
+
+/**
+ * True when `p` sits on a different device than its parent, or is a filesystem root (Linux and macOS). On Windows (`platform`) the
+ * drive rule of `onWindowsMount`, with no disk access; `env` names the system drive.
+ */
+export async function isMountpoint(p: string, platform: Platform = currentPlatform(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (platform === 'win32') return onWindowsMount(p, env);
   const full = path.resolve(p);
   const parent = path.dirname(full);
   if (parent === full) return true;
@@ -20,14 +49,17 @@ export async function isMountpoint(p: string): Promise<boolean> {
  * True when `p` sits on a mounted filesystem other than the root one (R114): the nearest
  * mountpoint at or above `p` is not the filesystem root (`/`, `C:\`). So `/import/photos` on a
  * mounted `/import` is true, and a folder on the container's own disk is false. A path that cannot
- * be read is false. `probe` is `isMountpoint`; tests pass their own.
+ * be read is false. `probe` is `isMountpoint`; tests pass their own. On Windows the probe already judges the whole path by its
+ * drive, so its answer for `p` itself is the answer (a drive root `E:\` is a mounted disk, not "the filesystem root").
  */
 export async function onMountedFilesystem(
   p: string,
-  probe: (dir: string) => Promise<boolean> = isMountpoint,
+  probe?: (dir: string) => Promise<boolean>,
+  platform: Platform = currentPlatform(),
 ): Promise<boolean> {
+  const asks = probe ?? ((dir: string) => isMountpoint(dir, platform));
   try {
-    return await mountedFrom(path.resolve(p), probe);
+    return platform === 'win32' ? await asks(path.win32.resolve(p)) : await mountedFrom(path.resolve(p), asks);
   } catch {
     return false;
   }

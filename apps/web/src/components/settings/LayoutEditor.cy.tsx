@@ -652,12 +652,13 @@ function mountPicker(initial: Config = {}, errors: FieldError[] = []): void {
   cy.mount(<PickerHarness initial={initial} errors={errors} onChange={cy.stub().as('change')} />);
 }
 
-const listing = (path: string, dirs: string[], more: { free_bytes?: number; is_mountpoint?: boolean } = {}) => ({
+const listing = (path: string, dirs: string[], more: { free_bytes?: number; is_mountpoint?: boolean; platform?: 'linux' | 'win32' | 'darwin' } = {}) => ({
   path,
   dirs: dirs.map((name) => ({ name, path: `${path}/${name}` })),
   free_bytes: 412_000_000_000,
   is_mountpoint: true,
   roots: ['/import', '/backup'],
+  platform: 'linux',
   ...more,
 });
 
@@ -695,6 +696,16 @@ describe('<RootPicker>', () => {
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('have.attr', 'aria-expanded', 'true').click();
     cy.get('[data-dirs]').should('not.exist');
     cy.contains('label', 'Root').parent().contains('button', 'Browse').should('not.have.attr', 'aria-controls');
+  });
+
+  it('does not say "not a mountpoint" for a Windows worker, whatever the folder (Task 184)', () => {
+    cy.intercept(DIRS, { body: listing('/import/photos', ['2026'], { is_mountpoint: false, platform: 'win32' }) }).as('dirs');
+    mountPicker();
+    cy.contains('label', 'Root').parent().contains('button', 'Browse').click();
+    cy.wait('@dirs');
+    cy.contains('[data-dirs] button', '2026').should('be.visible');
+    cy.contains('412 GB free').should('be.visible');
+    cy.contains('not a mountpoint').should('not.exist');
   });
 
   it('gives each folder in the listing, `..` among them, a target at least 24 × 24 px: they stand one under the other (WCAG 2.5.8)', () => {

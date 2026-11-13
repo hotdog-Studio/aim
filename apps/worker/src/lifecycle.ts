@@ -5,11 +5,14 @@ import { inspect } from 'node:util';
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { exportResults, jobFiles, jobs, notificationLog, sidecarCopies } from '@aim/core/db';
 import type { Db, ExportResultRow, JobFileRow } from '@aim/core/db';
+import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { counterColumns, countsFromRows } from './counters.ts';
 import { messageOf } from './errors.ts';
 import { emptyDir, isMountpoint } from './fsutil.ts';
 import { setWorkDirCaseInsensitive } from './transforms/paths.ts';
 import { isPartFile } from './hash.ts';
+import { dedupeRoots } from './root-compare.ts';
 import { workRootOf } from './work-dir.ts';
 import { DAY_MS, trueWithin } from './timing.ts';
 
@@ -251,10 +254,14 @@ export async function sweepPartFiles(roots: string[], log: (line: string) => voi
  * `sweepPartFiles` over roots that may need to be mounted, which also says which roots it could not sweep (not mounted, or not
  * walkable): the start-up keeps its dirty marker for those, so the next start tries them again (C1-06).
  */
-export async function sweepPartRoots(roots: SweepRoot[], log: (line: string) => void): Promise<{ removed: number; unswept: string[] }> {
+export async function sweepPartRoots(
+  roots: SweepRoot[],
+  log: (line: string) => void,
+  platform: Platform = currentPlatform(),
+): Promise<{ removed: number; unswept: string[] }> {
   const found = await Promise.all(roots.map((root) => partFilesUnder(root, log)));
-  // A root nested in another (a videos root inside the photo root) lists its files twice.
-  const removed = await Promise.all([...new Set(found.flatMap((f) => f.files))].map((file) => removeStale(file, log)));
+  // A root nested in another (a videos root inside the photo root) lists its files twice, on Windows under two spellings of one path.
+  const removed = await Promise.all(dedupeRoots(found.flatMap((f) => f.files), platform).map((file) => removeStale(file, log)));
   return { removed: removed.filter(Boolean).length, unswept: roots.filter((_, i) => !found[i]!.swept).map((r) => r.root) };
 }
 
