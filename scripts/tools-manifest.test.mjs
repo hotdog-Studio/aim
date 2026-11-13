@@ -89,11 +89,10 @@ describe('the tools manifest', () => {
   });
 
   it('takes the programs AIM and the lane gate ask for: every probe of the Windows list is provided by exactly one tool', async () => {
-    const { probesFor, WINDOWS_TOOL_GROUPS } = await import('./lane-tools.mjs');
+    const { probesForHost, WINDOWS_TOOL_GROUPS } = await import('./lane-tools.mjs');
     const provided = Object.values(toolsOf(manifest, 'win32-x64')).flatMap((t) => t.provides);
     assert.equal(new Set(provided).size, provided.length, 'a program is provided twice');
-    const heif = new Set(['heif-convert', 'heif-enc']);
-    const probes = probesFor({}).map((p) => p.cmd).filter((cmd) => cmd !== 'immich' && !heif.has(cmd));
+    const probes = probesForHost({}, 'win32').map((p) => p.cmd).filter((cmd) => cmd !== 'immich');
     for (const cmd of probes) assert.ok(provided.includes(cmd), `${cmd} is provided by no tool`);
     for (const name of provided) assert.ok(WINDOWS_TOOL_GROUPS.some((g) => g.names.includes(name)), `${name} is in no install group`);
   });

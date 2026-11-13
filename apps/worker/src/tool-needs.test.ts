@@ -362,6 +362,8 @@ describe('tools the built-in decoder replaces (builtIn)', () => {
     expect(await missingToolWarnings(heifOn, none, 'linux')).toEqual(['h1 name is on but needs heif-convert and heif-info, which are not installed.']);
     expect(await missingToolWarnings(heifOn, none, 'win32')).toEqual([]);
     expect(await missingToolWarnings(heifOn, none, 'darwin')).toEqual([]);
+  });
+});
 
 describe("Hugin's tools on Windows: available when they are there (windows: 'when-found'; its installer may not unpack, D75)", () => {
   const HUGIN = ['align_image_stack', 'enfuse', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'];
