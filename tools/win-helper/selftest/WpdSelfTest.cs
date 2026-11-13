@@ -155,10 +155,17 @@ namespace AimHelper
         public readonly Dictionary<string, CopyItem> Items = new Dictionary<string, CopyItem>();
         public readonly Dictionary<string, FakeSource> Sources = new Dictionary<string, FakeSource>();
         public readonly List<string> Opened = new List<string>();
+        public readonly Dictionary<string, HelperException> DescribeFails = new Dictionary<string, HelperException>();
+        public readonly Dictionary<string, HelperException> OpenFails = new Dictionary<string, HelperException>();
         public bool Present = true;
 
         public CopyItem Describe(string handle)
         {
+            HelperException failure;
+            if (DescribeFails.TryGetValue(handle, out failure))
+            {
+                throw failure;
+            }
             CopyItem item;
             if (!Items.TryGetValue(handle, out item))
             {
@@ -170,6 +177,11 @@ namespace AimHelper
         public IByteSource Open(string handle)
         {
             Opened.Add(handle);
+            HelperException failure;
+            if (OpenFails.TryGetValue(handle, out failure))
+            {
+                throw failure;
+            }
             return Sources[handle];
         }
 
@@ -228,8 +240,13 @@ namespace AimHelper
             Directories();
             OneFile();
             Batches();
+            DeviceLevelFailures();
             RealFiles();
+            RealTargets();
             Dispatching();
+            DispatchingMore();
+            Registration();
+            SmallRules();
             Json4Gib();
             Protocols();
             Interfaces();
@@ -472,6 +489,99 @@ namespace AimHelper
             Check("a file that is already in the folder is that file's error and is never replaced", result.Failed == 1 && events[0].ContainsKey("error") && !files.Joined().Contains("create") && !session.Opened.Contains("a"), files.Joined());
         }
 
+        // ---- a failure of the device itself ends the copy with the device's code; a failure of one file stays that file's ----
+        private static void DeviceLevelFailures()
+        {
+            // the cable is pulled between two files: Describe of the second answers DEVICE_GONE
+            FakeFiles files = new FakeFiles();
+            FakeSession session = new FakeSession();
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
+            session.DescribeFails["b"] = new HelperException(ErrorCodes.DeviceGone, "The device is no longer connected");
+            List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
+            BatchResult result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a device that is gone between two files ends the copy as gone, with the files so far and nothing after", result.Ended == CopyBatch.EndedGone && result.Copied == 1 && !session.Opened.Contains("c") && events.Count == 2 && events[1].ContainsKey("error") && files.Existing.Count == 1, result.Ended + " " + result.Copied + " " + events.Count);
+
+            // the device refuses the next file's stream because another program has it: BUSY ends the copy
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
+            session.OpenFails["b"] = new HelperException(ErrorCodes.Busy, "The device is locked or in use by another program");
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a device that turns BUSY at the open of a file ends the copy as busy, with the files so far, and no .part is left", result.Ended == "busy" && result.Copied == 1 && !session.Opened.Contains("c") && files.Existing.Count == 1 && !files.Joined().Contains("b.jpg.part"), result.Ended + " " + result.Copied + " " + files.Joined());
+
+            // a failure of one file stays that file's: NOT_FOUND from Describe, FAILED from Open
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.Add("c", P("DCIM", "c.jpg"), 100, Src(100));
+            session.DescribeFails["a"] = new HelperException(ErrorCodes.NotFound, "no such object");
+            session.OpenFails["b"] = new HelperException(ErrorCodes.Failed, "Windows could not read the device (0x80004005)");
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "a", "b", "c" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a failure of one file (not found, a plain FAILED) stays that file's error and the copy goes on", result.Ended == CopyBatch.EndedDone && result.Copied == 1 && result.Failed == 2 && events.Count == 3, result.Ended + " " + result.Copied + "/" + result.Failed);
+        }
+
+        // ---- the target through a REAL folder: 8.3 short names, long names, case ----
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetShortPathName(string longPath, StringBuilder shortPath, uint size);
+
+        private static string ShortNameOf(string path)
+        {
+            StringBuilder buffer = new StringBuilder(520);
+            return GetShortPathName(path, buffer, (uint)buffer.Capacity) == 0 ? null : buffer.ToString();
+        }
+
+        private static void RealTargets()
+        {
+            string temp = Path.GetTempPath();
+            string made = Path.Combine(temp, "aim-wpd-selftest-targets-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(made);
+            try
+            {
+                string longForm = Path.GetFullPath(made);
+                string shortForm = ShortNameOf(made);
+                Console.WriteLine("note: the temp folder is spelled " + made + " ; GetFullPath gives " + longForm + " ; its short form is " + shortForm);
+                string[] spellings = new string[] { made, longForm, shortForm == null ? made : shortForm };
+                foreach (string spelling in spellings)
+                {
+                    string target = TargetOrError(spelling, "DCIM", "100CANON", "IMG_0001.JPG");
+                    Check("a REAL folder spelled " + spelling + " gives a target inside it", !target.StartsWith("ERROR") && target.EndsWith("\\DCIM\\100CANON\\IMG_0001.JPG") && target.StartsWith(Path.GetFullPath(spelling).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase), target);
+                }
+                Check("the same folder spelled in another case still gives a target inside it", !TargetOrError(made.ToUpperInvariant(), "a.jpg").StartsWith("ERROR") && !TargetOrError(made.ToLowerInvariant(), "a.jpg").StartsWith("ERROR"), TargetOrError(made.ToUpperInvariant(), "a.jpg"));
+                foreach (string spelling in spellings)
+                {
+                    bool refused = TargetOrError(spelling, "..", "evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "DCIM", "..\\..\\evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "C:\\Windows\\evil.jpg").StartsWith("ERROR") && TargetOrError(spelling, "a.jpg:stream").StartsWith("ERROR") && TargetOrError(spelling, "NUL").StartsWith("ERROR") && TargetOrError(spelling, "..\\" + Path.GetFileName(made) + "x\\evil.jpg").StartsWith("ERROR");
+                    Check("every hostile name is still refused through the REAL folder spelled " + spelling, refused, "a hostile name gave a path");
+                }
+
+                // a name that only LOOKS contained: the 8.3 short name of an entry that already has a long name
+                string longName = Path.Combine(made, "a long file name for the short name test.txt");
+                File.WriteAllText(longName, "x");
+                string shortName = ShortNameOf(longName);
+                string leaf = shortName == null ? null : Path.GetFileName(shortName);
+                if (leaf == null || leaf.IndexOf('~') < 0)
+                {
+                    Check("a short (8.3) name that stands for an existing long-named file is refused (this volume makes no 8.3 names: nothing to try)", true, "");
+                }
+                else
+                {
+                    string target = TargetOrError(made, leaf);
+                    Check("a name that is the 8.3 short name of an existing file in the folder (" + leaf + ") is refused, not taken for a new file", target.StartsWith("ERROR"), target);
+                }
+                Check("a long name that stands for no other entry is taken", !TargetOrError(made, "a long file name for the other test.txt").StartsWith("ERROR"), TargetOrError(made, "a long file name for the other test.txt"));
+            }
+            finally
+            {
+                Directory.Delete(made, true);
+            }
+        }
+
         // ---- the real local files, in a folder of this test's own under the temp folder ----
         private static bool Throws<T>(Action action) where T : Exception
         {
@@ -569,8 +679,8 @@ namespace AimHelper
             d.Register("wpd.cancel", d.CancelCommand, false);
             d.Register("test.slow", delegate (Request r)
             {
-                started.Set();
                 r.Event("tick", new Dictionary<string, object>());
+                started.Set();
                 for (int i = 0; i < 1000; i++)
                 {
                     if (r.Cancel.IsCancelled)
@@ -628,6 +738,233 @@ namespace AimHelper
                 }
             }
             Check("every output line is one whole JSON object", bad.Count == 0, string.Join(" | ", bad.ToArray()));
+        }
+
+        /// <summary>Runs an action on a thread and says whether it came back within the time: a reader that blocks must fail a case, not hang the run.</summary>
+        private static bool ReturnsWithin(int ms, Action action)
+        {
+            Thread thread = new Thread(delegate () { action(); });
+            thread.IsBackground = true;
+            thread.Start();
+            return thread.Join(ms);
+        }
+
+        /// <summary>An output that can be told to fail: with an IOException (the pipe broke) or with another exception (a bug).</summary>
+        internal sealed class FlakyWriter : StringWriter
+        {
+            public volatile bool BreakPipe;
+            public volatile bool FailOnce;
+
+            public override void Write(string value)
+            {
+                if (BreakPipe)
+                {
+                    throw new IOException("the pipe is broken");
+                }
+                if (FailOnce)
+                {
+                    FailOnce = false;
+                    throw new InvalidOperationException("the writer failed once");
+                }
+                base.Write(value);
+            }
+        }
+
+        private static void DispatchingMore()
+        {
+            // ---- an abort that blocks (a wedged camera driver) must not hold the reader ----
+            StringWriter output = new StringWriter();
+            Dispatcher d = new Dispatcher(output);
+            ManualResetEvent started = new ManualResetEvent(false);
+            ManualResetEvent abortRunning = new ManualResetEvent(false);
+            ManualResetEvent release = new ManualResetEvent(false);
+            d.Register("hello", delegate (Request r) { return new Dictionary<string, object>(); }, false);
+            d.Register("wpd.cancel", d.CancelCommand, false);
+            d.Register("test.wedged", delegate (Request r)
+            {
+                try
+                {
+                    r.Cancel.OnCancel(delegate
+                    {
+                        abortRunning.Set();
+                        release.WaitOne(20000);
+                    });
+                    started.Set();
+                    while (!r.Cancel.IsCancelled)
+                    {
+                        Thread.Sleep(5);
+                    }
+                    abortRunning.WaitOne(5000);
+                    throw new HelperException(ErrorCodes.Cancelled, "cancelled");
+                }
+                finally
+                {
+                    r.Cancel.OnCancel(null);
+                }
+            }, true);
+            d.HandleLine("{\"id\":1,\"cmd\":\"test.wedged\"}");
+            started.WaitOne(5000);
+            bool cancelReturned = ReturnsWithin(2000, delegate { d.HandleLine("{\"id\":2,\"cmd\":\"wpd.cancel\",\"request\":1}"); });
+            Check("a wpd.cancel whose abort call blocks is still read and answered at once", cancelReturned && Has(output, "\"id\":2,\"ok\":true,\"cancelled\":true"), string.Join(" | ", Lines(output).ToArray()));
+            bool helloReturned = ReturnsWithin(2000, delegate { d.HandleLine("{\"id\":3,\"cmd\":\"hello\"}"); });
+            Check("another request is answered while an abort call is blocked", helloReturned && Has(output, "\"id\":3,\"ok\":true"), string.Join(" | ", Lines(output).ToArray()));
+            Check("the cancelled request still answers CANCELLED when the blocked abort is given up on (bounded wait)", WaitFor(delegate { return Has(output, "\"id\":1,\"ok\":false,\"code\":\"CANCELLED\""); }), string.Join(" | ", Lines(output).ToArray()));
+            release.Set();
+
+            // shutdown with a blocked abort comes back inside its time
+            output = new StringWriter();
+            d = new Dispatcher(output);
+            started.Reset();
+            abortRunning.Reset();
+            release.Reset();
+            d.Register("test.wedged", delegate (Request r)
+            {
+                try
+                {
+                    r.Cancel.OnCancel(delegate { abortRunning.Set(); release.WaitOne(20000); });
+                    started.Set();
+                    while (!r.Cancel.IsCancelled)
+                    {
+                        Thread.Sleep(5);
+                    }
+                    throw new HelperException(ErrorCodes.Cancelled, "cancelled");
+                }
+                finally
+                {
+                    r.Cancel.OnCancel(null);
+                }
+            }, true);
+            d.HandleLine("{\"id\":1,\"cmd\":\"test.wedged\"}");
+            started.WaitOne(5000);
+            System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+            bool shutDown = ReturnsWithin(6000, delegate { d.Shutdown(1500); });
+            Check("shutting down with an abort that blocks returns inside the time it was given, plus the bounded wait", shutDown && clock.ElapsedMilliseconds < 5000, "took " + clock.ElapsedMilliseconds + " ms, returned " + shutDown);
+            release.Set();
+
+            // ---- a tag names one live request ----
+            output = new StringWriter();
+            d = new Dispatcher(output);
+            started.Reset();
+            d.Register("wpd.cancel", d.CancelCommand, false);
+            d.Register("test.slow", delegate (Request r)
+            {
+                started.Set();
+                for (int i = 0; i < 1000; i++)
+                {
+                    if (r.Cancel.IsCancelled)
+                    {
+                        throw new HelperException(ErrorCodes.Cancelled, "cancelled");
+                    }
+                    Thread.Sleep(5);
+                }
+                return new Dictionary<string, object>();
+            }, true);
+            d.HandleLine("{\"id\":20,\"cmd\":\"test.slow\",\"tag\":\"dup\"}");
+            started.WaitOne(5000);
+            d.HandleLine("{\"id\":21,\"cmd\":\"test.slow\",\"tag\":\"dup\"}");
+            Check("a tag that a running request already has is refused with BAD_REQUEST (so a cancel by tag names exactly one request)", WaitFor(delegate { return Has(output, "\"id\":21,\"ok\":false,\"code\":\"BAD_REQUEST\""); }), string.Join(" | ", Lines(output).ToArray()));
+            d.HandleLine("{\"id\":22,\"cmd\":\"test.slow\",\"tag\":5}");
+            Check("a tag that is not a string is BAD_REQUEST, not ignored", WaitFor(delegate { return Has(output, "\"id\":22,\"ok\":false,\"code\":\"BAD_REQUEST\""); }), string.Join(" | ", Lines(output).ToArray()));
+            d.HandleLine("{\"id\":23,\"cmd\":\"wpd.cancel\",\"tag\":\"dup\"}");
+            Check("a cancel by tag cancels the one request that has it", Has(output, "\"id\":23,\"ok\":true,\"cancelled\":true") && WaitFor(delegate { return Has(output, "\"id\":20,\"ok\":false,\"code\":\"CANCELLED\""); }), string.Join(" | ", Lines(output).ToArray()));
+            d.HandleLine("{\"id\":24,\"cmd\":\"test.slow\",\"tag\":\"dup\"}");
+            d.HandleLine("{\"id\":25,\"cmd\":\"wpd.cancel\",\"tag\":\"dup\"}");
+            Check("a tag is free again once its request has answered", !Has(output, "\"id\":24,\"ok\":false,\"code\":\"BAD_REQUEST\"") && Has(output, "\"id\":25,\"ok\":true,\"cancelled\":true"), string.Join(" | ", Lines(output).ToArray()));
+            d.Shutdown(2000);
+
+            // ---- the pipe breaks: what runs is still cancelled and cleans up inside the time it is given ----
+            FlakyWriter flaky = new FlakyWriter();
+            d = new Dispatcher(flaky);
+            started.Reset();
+            ManualResetEvent cleaned = new ManualResetEvent(false);
+            d.Register("hello", delegate (Request r) { return new Dictionary<string, object>(); }, false);
+            d.Register("test.copying", delegate (Request r)
+            {
+                started.Set();
+                while (!r.Cancel.IsCancelled)
+                {
+                    Thread.Sleep(5);
+                }
+                Thread.Sleep(300); // removing the .part
+                cleaned.Set();
+                throw new HelperException(ErrorCodes.Cancelled, "cancelled");
+            }, true);
+            d.HandleLine("{\"id\":1,\"cmd\":\"test.copying\"}");
+            started.WaitOne(5000);
+            flaky.BreakPipe = true;
+            bool broke = false;
+            try
+            {
+                d.HandleLine("{\"id\":2,\"cmd\":\"hello\"}");
+            }
+            catch (IOException)
+            {
+                broke = true;
+            }
+            System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
+            d.Shutdown(Program.ShutdownGraceMs);
+            Check("after a broken pipe a running copy is cancelled and its cleanup is done inside the shutdown grace", broke && cleaned.WaitOne(0) && since.ElapsedMilliseconds < Program.ShutdownGraceMs, broke + " " + cleaned.WaitOne(0) + " " + since.ElapsedMilliseconds);
+            Check("the shutdown grace is shorter than the 3 s after which the worker's client kills the helper", Program.ShutdownGraceMs < 3000, "grace " + Program.ShutdownGraceMs);
+
+            // ---- a failure that is not the handler's must not end the process ----
+            FlakyWriter flaky2 = new FlakyWriter();
+            d = new Dispatcher(flaky2);
+            d.Register("test.quick", delegate (Request r) { return new Dictionary<string, object>(); }, true);
+            d.Register("hello", delegate (Request r) { return new Dictionary<string, object>(); }, false);
+            flaky2.FailOnce = true;
+            d.HandleLine("{\"id\":30,\"cmd\":\"test.quick\"}");
+            Check("an exception while a background reply is written is answered with that request's FAILED reply, and the process goes on", WaitFor(delegate { return Has(flaky2, "\"id\":30,\"ok\":false,\"code\":\"FAILED\""); }), string.Join(" | ", Lines(flaky2).ToArray()));
+        }
+
+        // ---- the registration the exe really uses: which commands are background ----
+        private static void Registration()
+        {
+            Dispatcher registered = new Dispatcher(new StringWriter());
+            Program.RegisterCommands(registered);
+            foreach (string name in new string[] { "wpd.list", "wpd.files", "wpd.copy" })
+            {
+                Check(name + " is registered as a background command", registered.IsBackground(name), "it runs on the reader");
+            }
+            foreach (string name in new string[] { "hello", "job.adopt", "job.release", "volume.info", "volume.eject", "wpd.cancel" })
+            {
+                Check(name + " is registered as an inline command (the job helper's contract: the reader answers it in order)", !registered.IsBackground(name), "it runs in the background");
+            }
+            Check("the exe registers exactly the nine commands hello lists", string.Join(",", registered.CommandNames.ToArray()) == "hello,job.adopt,job.release,volume.eject,volume.info,wpd.cancel,wpd.copy,wpd.files,wpd.list", string.Join(",", registered.CommandNames.ToArray()));
+
+            // The flag that registration gave is put to work: a handler that stays in flight is registered under the real name with the real
+            // flag, and another request must be answered while it is. With the flag flipped to inline this fails (the reader would be held).
+            foreach (string name in new string[] { "wpd.list", "wpd.files", "wpd.copy" })
+            {
+                StringWriter output = new StringWriter();
+                Dispatcher d = new Dispatcher(output);
+                Program.RegisterCommands(d);
+                ManualResetEvent release = new ManualResetEvent(false);
+                bool finished = false;
+                d.Register(name, delegate (Request r)
+                {
+                    release.WaitOne(1500);
+                    finished = true;
+                    return new Dictionary<string, object>();
+                }, d.IsBackground(name));
+                d.HandleLine("{\"id\":1,\"cmd\":\"" + name + "\"}");
+                bool stillInFlight = !finished;
+                d.HandleLine("{\"id\":2,\"cmd\":\"hello\"}");
+                Check(name + ": hello is answered while it is in flight, through the exe's own registration", stillInFlight && Has(output, "\"id\":2,\"ok\":true") && !Has(output, "\"id\":1,\"ok\""), "in flight " + stillInFlight + " " + string.Join(" | ", Lines(output).ToArray()));
+                release.Set();
+                WaitFor(delegate { return Has(output, "\"id\":1,\"ok\":true"); });
+                d.Shutdown(1000);
+            }
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetErrorMode();
+
+        private static void SmallRules()
+        {
+            Program.QuietCrashes();
+            Check("a crash ends the process without a Windows error report box (SEM_NOGPFAULTERRORBOX is set)", (GetErrorMode() & 0x0002) != 0, "mode 0x" + GetErrorMode().ToString("X"));
+            Check("an identity is remembered only when the device told its protocol", !Wpd.RemembersIdentity(null) && Wpd.RemembersIdentity("MTP: 1.00") && Wpd.RemembersIdentity("MSC: 1.0") && Wpd.RemembersIdentity(""), "a rule is wrong");
+            Check("a device list that came back S_FALSE is read up to its capacity, not past it", Wpd.UsableCount(5, 3) == 3 && Wpd.UsableCount(2, 6) == 2 && Wpd.UsableCount(0, 4) == 0, "a count is wrong");
         }
 
         // ---- 64-bit sizes through Json.cs ----

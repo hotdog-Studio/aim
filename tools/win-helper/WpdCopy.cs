@@ -175,11 +175,18 @@ namespace AimHelper
             {
                 throw new UnsafePathException(reason);
             }
-            string prefix = dir.EndsWith("\\") ? dir : dir + "\\";
-            string joined = prefix + string.Join("\\", new List<string>(segments).ToArray());
+            // The folder is normalised once, the way Windows normalises every path (this also expands an 8.3 short name such as USER~1 in
+            // the folder to its long name), and the target is built on THAT. Comparing a path built on the folder as it was spelled with the
+            // normalised one would refuse every file of a folder that has a short-name component.
+            string root;
             string full;
+            string prefix;
+            string joined;
             try
             {
+                root = Path.GetFullPath(dir);
+                prefix = root.EndsWith("\\") ? root : root + "\\";
+                joined = prefix + string.Join("\\", new List<string>(segments).ToArray());
                 full = Path.GetFullPath(joined);
             }
             catch (Exception e)
@@ -292,11 +299,15 @@ namespace AimHelper
         public readonly string Message;
         public readonly long Size;
 
-        public CopyResult(string kind, string message, long size)
+        /// <summary>The code of the device failure behind a Device result (DEVICE_GONE, BUSY), or null for a read error whose cause is not known.</summary>
+        public readonly string Code;
+
+        public CopyResult(string kind, string message, long size, string code = null)
         {
             Kind = kind;
             Message = message;
             Size = size;
+            Code = code;
         }
     }
 
@@ -431,6 +442,7 @@ namespace AimHelper
         public const string EndedDone = "done";
         public const string EndedCancelled = "cancelled";
         public const string EndedGone = "gone";
+        public const string EndedBusy = "busy";
 
         /// <summary>
         /// Copies the objects in order into dir, one event per file through emit ({ handle, path, size } or { handle, error }). A file
@@ -468,10 +480,20 @@ namespace AimHelper
                     batch.Failed++;
                 }
                 emit(ev);
-                if (result.Kind == CopyKinds.Device && !session.DevicePresent())
+                if (result.Kind == CopyKinds.Device)
                 {
-                    batch.Ended = EndedGone;
-                    break;
+                    // A device that says it is busy or gone ends the copy at once. A read that failed for a reason the device did not give
+                    // ends it only if the device is no longer connected; a bad file on a device that is still there is that file's error.
+                    if (result.Code == ErrorCodes.Busy)
+                    {
+                        batch.Ended = EndedBusy;
+                        break;
+                    }
+                    if (result.Code == ErrorCodes.DeviceGone || !session.DevicePresent())
+                    {
+                        batch.Ended = EndedGone;
+                        break;
+                    }
                 }
             }
             return batch;
@@ -502,6 +524,10 @@ namespace AimHelper
             }
             catch (HelperException e)
             {
+                if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy)
+                {
+                    return new CopyResult(CopyKinds.Device, e.Message, 0, e.Code);
+                }
                 return new CopyResult(CopyKinds.Error, e.Message, 0);
             }
             catch (DeviceReadException e)

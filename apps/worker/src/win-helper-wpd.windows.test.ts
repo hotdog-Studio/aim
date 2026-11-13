@@ -188,6 +188,15 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe portable-device com
           'Json.cs writes a size over 4 GiB as a plain integer',
           'the client information asks for read access only',
           'IPortableDeviceContent has Windows\'s IID',
+          'wpd.copy is registered as a background command',
+          'wpd.list: hello is answered while it is in flight, through the exe\'s own registration',
+          'a wpd.cancel whose abort call blocks is still read and answered at once',
+          'a device that is gone between two files ends the copy as gone',
+          'a device that turns BUSY at the open of a file ends the copy as busy',
+          'a REAL folder spelled',
+          'a name that is the 8.3 short name of an existing file in the folder',
+          'a tag that a running request already has is refused with BAD_REQUEST',
+          'an exception while a background reply is written is answered with that request\'s FAILED reply',
         ]) {
           expect(result.stdout, name).toContain(`ok ${name}`);
         }
@@ -197,12 +206,21 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe portable-device com
     }, 90_000);
   });
 
-  it('answers other commands while a portable-device request is in flight', async () => {
+  // A smoke test only: with no device `wpd.list` answers in milliseconds, so it proves the commands can be sent together and answer,
+  // NOT that the reader hears a request while another is in flight. That is proven in the helper self-test, which registers the exe's own
+  // commands with a handler that stays in flight ("through the exe's own registration") and asserts which commands are background ones.
+  it('answers hello and wpd.cancel sent together with a wpd.list (a smoke test: with no device the list is instant)', async () => {
     const h = await startHelper();
-    const slow = h.request('wpd.list');
-    const [hello, cancel] = await Promise.all([h.request('hello'), h.request('wpd.cancel', { request: 1 })]);
-    await slow;
+    const list = h.request('wpd.list');
+    const [hello, cancel] = await Promise.all([h.request('hello'), h.request('wpd.cancel', { request: 4242 })]);
+    await list;
     expect(hello).toMatchObject({ version: expect.any(String) });
     expect(cancel).toEqual({ cancelled: false });
+  });
+
+  it('refuses a tag that is not a string on a device request, with BAD_REQUEST, before it looks at a device', async () => {
+    const h = await startHelper();
+    for (const tag of [5, true, {}]) await rejects(h.request('wpd.list', { tag }), 'BAD_REQUEST');
+    await rejects(h.request('wpd.files', { device: 'x', tag: 5 }), 'BAD_REQUEST');
   });
 });

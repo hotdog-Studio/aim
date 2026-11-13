@@ -3,18 +3,12 @@
 // copies to the PC (WpdCopy.cs) holds no COM at all. This is a source test, so a later edit that adds a mutating call fails here
 // before any camera meets it. The list is the brief's five names plus every other mutating WPD interface, method and command met
 // in the SDK (PortableDeviceApi.idl, PortableDevice.h) while reading the documentation.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { codeOf } from '../test/helpers/cs-source.ts';
 
 const DIR = path.join(import.meta.dirname, '..', '..', '..', 'tools', 'win-helper');
 const read = (name: string): string => readFileSync(path.join(DIR, name), 'utf8');
-
-/** What a comment or a string says is not what the file calls: both are blanked before the scan, so only code is read. */
-function codeOf(source: string): string {
-  return source
-    .replaceAll(/\/\/\/?[^\n]*/g, '')
-    .replaceAll(/"(?:[^"\\\n]|\\.)*"/g, '""');
-}
 
 /** The brief's five, then the rest of the mutating surface of WPD (each is a name a call or a declaration would carry). */
 const FORBIDDEN = [
@@ -157,5 +151,22 @@ describe('WpdLocalFiles.cs (the only code that writes on the PC)', () => {
   it('renames with one File.Move, which never replaces an existing file, of a .part to its name', () => {
     expect(local.match(/\bFile\.Move\(/g)).toHaveLength(1);
     expect(local).toMatch(/File\.Exists\(to\)/);
+  });
+});
+
+describe('every C# file of the helper (the self-test folder excluded)', () => {
+  const files = readdirSync(DIR).filter((name) => name.endsWith('.cs'));
+
+  it('is found: the scan reads the whole folder, not three named files', () => {
+    expect(files).toEqual(expect.arrayContaining(['Dispatcher.cs', 'Program.cs', 'Volumes.cs', 'Job.cs', 'Json.cs', 'Wpd.cs', 'WpdCopy.cs', 'WpdLocalFiles.cs']));
+  });
+
+  it.each(files)('%s never calls a ReservedN slot (an unused vtable slot, which may be a writer, is never called)', (name) => {
+    expect(codeOf(read(name))).not.toMatch(/\.Reserved\d+\s*\(/);
+  });
+
+  it.each(files.filter((name) => name !== 'Wpd.cs'))('%s holds no portable-device COM: only Wpd.cs declares or uses it', (name) => {
+    const code = codeOf(read(name));
+    for (const token of ['IPortableDevice', 'ComImport', 'WPD_', 'PortableDevice', 'IEnumPortableDevice']) expect(code, token).not.toContain(token);
   });
 });

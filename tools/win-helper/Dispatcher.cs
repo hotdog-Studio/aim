@@ -9,7 +9,12 @@
 //     and keeps a device that hangs from holding up the card readers (volume.info) that share this helper.
 // So replies are in order among inline commands, and a background command's reply and events may arrive between them: the client
 // matches replies by id. A background request whose id is still running is refused (BAD_REQUEST).
-// When stdin closes the reader cancels what runs and waits a few seconds for it to clean up (a half-copied .part is removed), then ends.
+// A request that is cancelled has its abort call (a call into a device driver) made on a thread of its own, never on the reader.
+// A background request may carry a "tag" (a string): at most one running request has a given tag, so a cancel by tag names one request.
+// `wpd.cancel` answers { cancelled: true } when a request with that id or tag was running and has been told to stop; that request's own
+// reply (CANCELLED, or ok if it had already done its last step) is the outcome. { cancelled: false } means nothing was running under it.
+// When stdin closes (or the pipe breaks) the helper cancels what runs and waits up to Program.ShutdownGraceMs for it to clean up (a
+// half-copied .part is removed), then ends.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -18,14 +23,21 @@ using System.Threading;
 namespace AimHelper
 {
     /// <summary>
-    /// A request's way of being told to stop. Cancel() sets the flag and runs the one abort action the request registered (a call that
-    /// breaks a read the device is holding); the request checks IsCancelled between its steps.
+    /// A request's way of being told to stop. Cancel() sets the flag at once and starts the one abort action the request registered (a
+    /// call that breaks a read the device is holding) on a thread of its own: the abort is a call into a camera driver, and a wedged
+    /// driver may never return from it, so it must not be made on the thread that reads requests (that thread would stop answering
+    /// everything, volume.eject and the end of the helper included, and the restart rule does not fire for a process that is alive).
+    /// The request checks IsCancelled between its steps.
     /// </summary>
     internal sealed class CancelToken
     {
+        /// <summary>How long OnCancel(null) waits for an abort call that is still running before the request goes on and releases the device.</summary>
+        public const int AbortWaitMs = 2000;
+
         private readonly object gate = new object();
         private volatile bool cancelled;
         private Action abort;
+        private Thread abortThread;
 
         public bool IsCancelled
         {
@@ -37,37 +49,61 @@ namespace AimHelper
             lock (gate)
             {
                 cancelled = true;
-                RunAbort();
+                StartAbort();
             }
         }
 
-        /// <summary>The call that breaks a blocked read; replaced (or cleared with null) as the request moves on. Runs at once if already cancelled.</summary>
+        /// <summary>
+        /// The call that breaks a blocked read; replaced (or cleared with null) as the request moves on. Starts at once if already
+        /// cancelled. Clearing it waits, for at most AbortWaitMs, for an abort that is still running, so that the device is not released
+        /// under a call that is inside it.
+        /// </summary>
         public void OnCancel(Action action)
         {
+            Thread running = null;
             lock (gate)
             {
                 abort = action;
-                if (cancelled)
+                if (action == null)
                 {
-                    RunAbort();
+                    running = abortThread;
+                    abortThread = null;
                 }
+                else
+                {
+                    abortThread = null;
+                    if (cancelled)
+                    {
+                        StartAbort();
+                    }
+                }
+            }
+            if (running != null)
+            {
+                running.Join(AbortWaitMs);
             }
         }
 
-        private void RunAbort()
+        private void StartAbort()
         {
-            if (abort == null)
+            Action action = abort;
+            if (action == null || abortThread != null)
             {
                 return;
             }
-            try
+            abortThread = new Thread(delegate ()
             {
-                abort();
-            }
-            catch (Exception e)
-            {
-                Console.Error.WriteLine("aim-helper: a cancel call threw " + e.GetType().Name + ": " + e.Message);
-            }
+                try
+                {
+                    action();
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine("aim-helper: a cancel call threw " + e.GetType().Name + ": " + e.Message);
+                }
+            });
+            abortThread.IsBackground = true;
+            abortThread.Start();
         }
     }
 
@@ -81,7 +117,7 @@ namespace AimHelper
         }
 
         private readonly TextWriter output;
-                private readonly Dictionary<string, Func<Request, Dictionary<string, object>>> commands = new Dictionary<string, Func<Request, Dictionary<string, object>>>();
+        private readonly Dictionary<string, Func<Request, Dictionary<string, object>>> commands = new Dictionary<string, Func<Request, Dictionary<string, object>>>();
         private readonly HashSet<string> background = new HashSet<string>();
         private readonly Dictionary<long, Running> running = new Dictionary<long, Running>();
         private readonly object gate = new object();
@@ -99,6 +135,12 @@ namespace AimHelper
             {
                 background.Add(name);
             }
+        }
+
+        /// <summary>Whether a registered command runs on its own thread (see the top of this file); false for an inline or unknown command.</summary>
+        public bool IsBackground(string name)
+        {
+            return background.Contains(name);
         }
 
         /// <summary>The names of every registered command, sorted: what `hello` lists.</summary>
@@ -174,27 +216,16 @@ namespace AimHelper
         {
             object tag;
             request.Args.TryGetValue("tag", out tag);
+            if (tag != null && !(tag is string))
+            {
+                Send(ErrorReply(request.Id, ErrorCodes.BadRequest, "tag must be a string"));
+                return;
+            }
             Running entry = new Running();
             entry.Token = new CancelToken();
             entry.Tag = tag as string;
             request.Cancel = entry.Token;
-            entry.Thread = new Thread(delegate ()
-            {
-                Dictionary<string, object> reply = Compose(request, handler);
-                // Out of the table before the reply is written, so a cancel that follows the reply finds nothing running.
-                lock (gate)
-                {
-                    running.Remove(request.Id);
-                }
-                try
-                {
-                    Send(reply);
-                }
-                catch (IOException)
-                {
-                    // the pipe to the worker broke: the worker is gone, and so is the reason to go on
-                }
-            });
+            entry.Thread = new Thread(delegate () { RunBackground(request, handler, entry); });
             entry.Thread.IsBackground = true;
             entry.Thread.SetApartmentState(ApartmentState.MTA);
             lock (gate)
@@ -204,9 +235,66 @@ namespace AimHelper
                     Send(ErrorReply(request.Id, ErrorCodes.BadRequest, "a request with this id is still running"));
                     return;
                 }
+                foreach (Running other in running.Values)
+                {
+                    if (entry.Tag != null && other.Tag == entry.Tag)
+                    {
+                        Send(ErrorReply(request.Id, ErrorCodes.BadRequest, "a running request already has this tag, so a cancel by tag could not name one request"));
+                        return;
+                    }
+                }
                 running[request.Id] = entry;
             }
             entry.Thread.Start();
+        }
+
+        /// <summary>Takes a finished request out of the table, if the entry under its id is still its own (a client may reuse an id).</summary>
+        private void Forget(long id, Running entry)
+        {
+            lock (gate)
+            {
+                Running current;
+                if (running.TryGetValue(id, out current) && current == entry)
+                {
+                    running.Remove(id);
+                }
+            }
+        }
+
+        /// <summary>
+        /// The whole body of a background thread. Nothing may escape it: an exception that nobody catches on a thread ends the process, and
+        /// this exe is also the helper whose death ends AIM. A failure becomes that request's FAILED reply (or, if even that cannot be
+        /// written, a line on stderr).
+        /// </summary>
+        private void RunBackground(Request request, Func<Request, Dictionary<string, object>> handler, Running entry)
+        {
+            try
+            {
+                Dictionary<string, object> reply = Compose(request, handler);
+                // Out of the table before the reply is written, so a cancel that follows the reply finds nothing running.
+                Forget(request.Id, entry);
+                Send(reply);
+            }
+            catch (IOException)
+            {
+                // the pipe to the worker broke: the worker is gone, and so is the reason to go on
+            }
+            catch (Exception e)
+            {
+                try
+                {
+                    Console.Error.WriteLine("aim-helper: " + request.Cmd + " could not be answered: " + e);
+                    Send(ErrorReply(request.Id, ErrorCodes.Failed, e.GetType().Name + ": " + e.Message));
+                }
+                catch (Exception)
+                {
+                    // nothing more can be done for this request
+                }
+            }
+            finally
+            {
+                Forget(request.Id, entry);
+            }
         }
 
         private void Execute(Request request, Func<Request, Dictionary<string, object>> handler)

@@ -23,10 +23,12 @@
 // worker restarts it (restart once a minute), and a copy that was running leaves only "<name>.part" files, never a finished-looking one.
 //
 // THREADING. Every wpd.* command runs on its own thread in the MULTI-THREADED apartment (Dispatcher.cs starts it so), and the
-// portable device is created from CLSID_PortableDeviceFTM, the free-threaded-marshaler class Microsoft names for exactly this, so
-// a call made from another thread (wpd.cancel runs on the reader thread) is a direct call, with no message pump to wait on.
+// portable device is created from CLSID_PortableDeviceFTM, the free-threaded-marshaler class (Microsoft documents it for apartment-
+// threaded clients; from the MTA it is simply called directly), so a call made from another thread is a direct call, with no message
+// pump to wait on.
 // IPortableDevice.Cancel, IPortableDeviceResources.Cancel, the object enumerator's Cancel and the data stream's Cancel are the
-// calls WPD documents for breaking a read that blocks; CancelToken.OnCancel runs them from the reader thread when wpd.cancel arrives.
+// calls WPD documents for breaking a read that blocks; when wpd.cancel arrives CancelToken runs them on a short-lived thread of their own
+// (never on the thread that reads requests: a wedged driver may not return from them).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -445,7 +447,7 @@ namespace AimHelper
             manager.RefreshDeviceList();
             uint count = 0;
             int hr = manager.GetDevices(IntPtr.Zero, ref count);
-            if (hr != 0)
+            if (hr < 0)
             {
                 throw Failure(hr, "listing devices");
             }
@@ -460,17 +462,23 @@ namespace AimHelper
             {
                 uint filled = capacity;
                 hr = manager.GetDevices(buffer, ref filled);
-                if (hr != 0)
+                if (hr < 0)
                 {
                     throw Failure(hr, "listing devices");
                 }
-                ids.AddRange(TakeStrings(buffer, filled));
+                ids.AddRange(TakeStrings(buffer, UsableCount(filled, capacity)));
             }
             finally
             {
                 Marshal.FreeCoTaskMem(buffer);
             }
             return ids;
+        }
+
+        /// <summary>How many strings of a buffer of the given capacity WPD filled: S_FALSE (buffer too small) still fills what fits, so the count is never trusted past the capacity.</summary>
+        public static uint UsableCount(uint filled, uint capacity)
+        {
+            return filled < capacity ? filled : capacity;
         }
 
         /// <summary>A zeroed array of pointers for WPD to fill with strings it allocates.</summary>
@@ -532,6 +540,15 @@ namespace AimHelper
             return NameFromManager(manager.GetDeviceManufacturer, id);
         }
 
+        /// <summary>
+        /// An identity is remembered only when the device told its protocol. A device that opened but gave none (not ready yet, locked) is
+        /// asked again at the next list instead of being taken for a non-camera for the rest of the helper's life.
+        /// </summary>
+        public static bool RemembersIdentity(string protocol)
+        {
+            return protocol != null;
+        }
+
         private sealed class Identity
         {
             public bool IsCamera;
@@ -569,9 +586,12 @@ namespace AimHelper
                 Marshal.ReleaseComObject(values);
             }
             identity.IsCamera = IsCameraProtocol(identity.Protocol);
-            lock (Identities)
+            if (RemembersIdentity(identity.Protocol))
             {
-                Identities[id] = identity;
+                lock (Identities)
+                {
+                    Identities[id] = identity;
+                }
             }
             return identity;
         }
@@ -1043,6 +1063,11 @@ namespace AimHelper
                         withDcim++;
                         Collect(session, cancel, childId, new List<string>(), 0, listing);
                     }
+                    if (storages == 0)
+                    {
+                        throw new HelperException(ErrorCodes.Busy, "The device shows no storage: it is locked, has no card, or is in use by another program");
+                    }
+                    ResolveLargeSizes(session, cancel, listing);
                 }
                 catch (HelperException)
                 {
@@ -1056,11 +1081,6 @@ namespace AimHelper
                 {
                     cancel.OnCancel(null);
                 }
-                if (storages == 0)
-                {
-                    throw new HelperException(ErrorCodes.Busy, "The device shows no storage: it is locked, has no card, or is in use by another program");
-                }
-                ResolveLargeSizes(session, listing);
             }
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["files"] = listing.Files;
@@ -1127,7 +1147,7 @@ namespace AimHelper
         /// A size field of 0xFFFFFFFF is MTP's "4 GiB or more": the true size is asked of the file's own stream (its Stat), which is
         /// opened read-only and closed at once. The few files this applies to are the long clips.
         /// </summary>
-        private static void ResolveLargeSizes(DeviceSession session, Listing listing)
+        private static void ResolveLargeSizes(DeviceSession session, CancelToken cancel, Listing listing)
         {
             foreach (object item in listing.Files)
             {
@@ -1136,14 +1156,31 @@ namespace AimHelper
                 {
                     continue;
                 }
-                using (IByteSource bytes = session.OpenBytes((string)file["handle"]))
+                if (cancel.IsCancelled)
+                {
+                    throw new HelperException(ErrorCodes.Cancelled, "cancelled");
+                }
+                file["size"] = LargeSizeOf(session, (string)file["handle"]);
+            }
+        }
+
+        /// <summary>
+        /// The size of a clip of 4 GiB or more from its own stream. A stream the device will not give is not allowed to hide the card:
+        /// that one file's size is then null (unknown) rather than the sentinel, which would be a wrong size, and the listing goes on.
+        /// </summary>
+        private static object LargeSizeOf(DeviceSession session, string handle)
+        {
+            try
+            {
+                using (IByteSource bytes = session.OpenBytes(handle))
                 {
                     long length = bytes.Length;
-                    if (length > SizeSentinel)
-                    {
-                        file["size"] = length;
-                    }
+                    return length > 0 ? (object)length : null;
                 }
+            }
+            catch (HelperException)
+            {
+                return null;
             }
         }
 
@@ -1272,6 +1309,10 @@ namespace AimHelper
             if (batch.Ended == CopyBatch.EndedGone)
             {
                 throw new HelperException(ErrorCodes.DeviceGone, "the device was disconnected: " + progress);
+            }
+            if (batch.Ended == CopyBatch.EndedBusy)
+            {
+                throw new HelperException(ErrorCodes.Busy, "the device became locked or in use by another program: " + progress);
             }
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["copied"] = batch.Copied;

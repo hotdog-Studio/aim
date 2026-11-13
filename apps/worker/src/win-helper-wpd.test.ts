@@ -202,14 +202,17 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
     it('cancels by the request id, read while the copy runs (the line is written by hand: the client does not tell its ids)', async () => {
       await writeFile(script, JSON.stringify({ devices: [{ ...CAMERA, files: [{ ...FILES[0], hold: true }] }] }));
       const child = spawn(process.execPath, [FAKE, `--wpd=${script}`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
-      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-      child.stdin.write(`${JSON.stringify({ id: 7, cmd: 'wpd.copy', device: CAMERA_ID, handles: ['o1'], dir: work })}\n`);
-      child.stdin.write(`${JSON.stringify({ id: 8, cmd: 'wpd.cancel', request: 7 })}\n`);
-      const first = JSON.parse((await lines.next()).value as string) as Record<string, unknown>;
-      const second = JSON.parse((await lines.next()).value as string) as Record<string, unknown>;
-      child.stdin.end();
-      expect([first, second]).toContainEqual({ id: 8, ok: true, cancelled: true });
-      expect([first, second]).toContainEqual(expect.objectContaining({ id: 7, ok: false, code: 'CANCELLED' }));
+      try {
+        const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+        child.stdin.write(`${JSON.stringify({ id: 7, cmd: 'wpd.copy', device: CAMERA_ID, handles: ['o1'], dir: work })}\n`);
+        child.stdin.write(`${JSON.stringify({ id: 8, cmd: 'wpd.cancel', request: 7 })}\n`);
+        const first = JSON.parse((await lines.next()).value as string) as Record<string, unknown>;
+        const second = JSON.parse((await lines.next()).value as string) as Record<string, unknown>;
+        expect([first, second]).toContainEqual({ id: 8, ok: true, cancelled: true });
+        expect([first, second]).toContainEqual(expect.objectContaining({ id: 7, ok: false, code: 'CANCELLED' }));
+      } finally {
+        child.kill();
+      }
     });
 
     it('says it cancelled nothing for a copy that is not running, and BAD_REQUEST for a cancel that names nothing', async () => {
@@ -217,6 +220,105 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       expect(await helper.request('wpd.cancel', { request: 99 })).toEqual({ cancelled: false });
       expect(await helper.request('wpd.cancel', { tag: 'nobody' })).toEqual({ cancelled: false });
       for (const args of [{}, { request: 'x' }, { tag: 5 }]) await expect(helper.request('wpd.cancel', args)).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+  });
+
+  describe('as the real helper answers (fix round 1: Task 205 trusts the fake field by field)', () => {
+    it('answers BUSY, with the entry\'s own code, for an id the script lists as unreadable (a locked phone the helper never identified), not NOT_FOUND', async () => {
+      const helper = await startFake({ devices: [CAMERA], unreadable: [{ id: 'locked-phone', name: 'Pixel', code: 'BUSY' }, { id: 'sleeping', name: 'Old camera', code: 'FAILED' }] });
+      await expect(helper.request('wpd.files', { device: 'locked-phone' })).rejects.toMatchObject({ code: 'BUSY' });
+      await expect(helper.request('wpd.copy', { device: 'locked-phone', handles: ['o1'], dir: work })).rejects.toMatchObject({ code: 'BUSY' });
+      await expect(helper.request('wpd.files', { device: 'sleeping' })).rejects.toMatchObject({ code: 'FAILED' });
+    });
+
+    it('lists only MTP and PTP devices: a WIA or MSC device is neither listed nor found', async () => {
+      const wia = { ...CAMERA, id: 'wia-scanner', protocol: 'WIA: 1.0' };
+      const helper = await startFake({ devices: [CAMERA, wia, READER, { ...CAMERA, id: 'mtp-phone', protocol: 'MTP: 1.00' }] });
+      expect((await helper.request<{ devices: { id: string }[] }>('wpd.list')).devices.map((d) => d.id)).toEqual([CAMERA_ID, 'mtp-phone']);
+      await expect(helper.request('wpd.files', { device: 'wia-scanner' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+
+    it('counts the storages that have a DCIM: a device with files outside DCIM lists none and says 0; one with no storage is BUSY', async () => {
+      const elsewhere = { ...CAMERA, id: 'phone', files: [{ handle: 'p1', relpath: 'Music/song.mp3', size: 3 }] };
+      const helper = await startFake({ devices: [CAMERA, elsewhere, { ...CAMERA, id: 'empty', noStorage: true }] });
+      expect(await helper.request('wpd.files', { device: CAMERA_ID })).toMatchObject({ storages: 1 });
+      expect(await helper.request('wpd.files', { device: 'phone' })).toEqual({ files: [], storages: 0 });
+      await expect(helper.request('wpd.files', { device: 'empty' })).rejects.toMatchObject({ code: 'BUSY' });
+    });
+
+    it('refuses a target whose .part already exists, and leaves that .part as it is', async () => {
+      const helper = await startFake({ devices: [CAMERA] });
+      const target = path.join(work, 'DCIM', '100CANON', 'IMG_0001.JPG');
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(`${target}.part`, 'somebody else');
+      const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1'], dir: work });
+      expect(await reply).toEqual({ copied: 0, failed: 1 });
+      expect(events[0]?.error).toMatch(/partial file/);
+      expect(await readFile(`${target}.part`, 'utf8')).toBe('somebody else');
+      expect(existsSync(target)).toBe(false);
+    });
+
+    it('ends with BUSY, after the file\'s error event, when the device turns busy at a file; the files before it stay', async () => {
+      const files = [FILES[0], { ...FILES[1], busy: true }, FILES[2]];
+      const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+      const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1', 'o2', 'o3'], dir: work });
+      await expect(reply).rejects.toMatchObject({ code: 'BUSY', message: expect.stringContaining('1 copied') });
+      expect(events.map((e) => e.handle)).toEqual(['o1', 'o2']);
+      expect(events[1]?.error).toBeDefined();
+      expect(await readdir(path.join(work, 'DCIM', '100CANON'))).toEqual(['IMG_0001.JPG']);
+    });
+
+    it('can be cancelled BETWEEN files: a file with a delay waits, a cancel ends the wait, and the files before it keep their events', async () => {
+      const files = [FILES[0], { ...FILES[1], delay: 10_000 }, FILES[2]];
+      const helper = await startFake({ devices: [{ ...CAMERA, files }] });
+      const { events, reply } = await copy(helper, { device: CAMERA_ID, handles: ['o1', 'o2', 'o3'], dir: work, tag: 'between' });
+      const settled = reply.catch((e: unknown) => e);
+      await vi.waitFor(() => expect(events).toHaveLength(1));
+      expect(await helper.request('wpd.cancel', { tag: 'between' })).toEqual({ cancelled: true });
+      expect(await settled).toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('1 copied') });
+      expect(events.map((e) => e.handle)).toEqual(['o1']);
+    });
+
+    it('refuses a tag that a running request already has, and a tag that is not a string, with BAD_REQUEST (so a cancel by tag names one request)', async () => {
+      const files = [{ ...FILES[0], hold: true }];
+      const helper = await startFake({ devices: [{ ...CAMERA, files, filesHold: true }, { ...CAMERA, id: 'second', files: [FILES[1]] }] });
+      const first = await copy(helper, { device: CAMERA_ID, handles: ['o1'], dir: work, tag: 'one' });
+      const settled = first.reply.catch((e: unknown) => e);
+      await expect(helper.request('wpd.files', { device: 'second', tag: 'one' })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      for (const tag of [5, true, {}, []]) {
+        await expect(helper.request('wpd.files', { device: 'second', tag })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        await expect(helper.request('wpd.copy', { device: 'second', handles: ['o2'], dir: work, tag })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+      expect(await helper.request('wpd.cancel', { tag: 'one' })).toEqual({ cancelled: true });
+      expect(await settled).toMatchObject({ code: 'CANCELLED' });
+      await expect(helper.request('wpd.files', { device: 'second', tag: 'one' })).resolves.toMatchObject({ storages: 1 });
+    });
+
+    it('can hold a wpd.files that a wpd.cancel then ends with CANCELLED, and a wpd.list that never answers while hello still does', async () => {
+      const helper = await startFake({ devices: [{ ...CAMERA, filesHold: true }] });
+      const held = helper.request('wpd.files', { device: CAMERA_ID, tag: 'listing' }).catch((e: unknown) => e);
+      await vi.waitFor(async () => expect(await helper.request('wpd.cancel', { tag: 'listing' })).toEqual({ cancelled: true }));
+      expect(await held).toMatchObject({ code: 'CANCELLED' });
+      await writeFile(script, JSON.stringify({ devices: [CAMERA], listHold: true }));
+      void helper.request('wpd.list').catch(() => {});
+      void helper.request('wpd.list').catch(() => {});
+      expect(await helper.request('echo', { value: 1 })).toEqual({ value: 1 });
+    });
+
+    it('cancels a held copy and exits when its stdin closes, as the real helper does', async () => {
+      await writeFile(script, JSON.stringify({ devices: [{ ...CAMERA, files: [{ ...FILES[0], hold: true }] }] }));
+      const child = spawn(process.execPath, [FAKE, `--wpd=${script}`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+      try {
+        const exited = new Promise<number | null>((resolve) => child.once('close', (code) => resolve(code)));
+        const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+        child.stdin.write(`${JSON.stringify({ id: 1, cmd: 'wpd.copy', device: CAMERA_ID, handles: ['o1'], dir: work })}\n`);
+        child.stdin.write(`${JSON.stringify({ id: 2, cmd: 'wpd.cancel', request: 99 })}\n`);
+        expect(JSON.parse((await lines.next()).value as string)).toEqual({ id: 2, ok: true, cancelled: false });
+        child.stdin.end();
+        expect(await exited).toBe(0);
+      } finally {
+        child.kill();
+      }
     });
   });
 });

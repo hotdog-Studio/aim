@@ -88,6 +88,18 @@ namespace AimHelper
     {
         private const string Version = "1.0.0";
 
+        /// <summary>
+        /// How long, once stdin closes or the pipe breaks, what still runs is given to stop and remove its half-written files. It is shorter
+        /// than the 3 s after which the worker's client (WinHelper.stop) kills a helper that has not left, so the cleanup is done inside that
+        /// window.
+        /// </summary>
+        internal const int ShutdownGraceMs = 2000;
+
+        private const uint SemNoGpFaultErrorBox = 0x0002;
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern uint SetErrorMode(uint mode);
+
         private delegate bool ConsoleCtrlHandler(uint controlType);
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
@@ -112,18 +124,14 @@ namespace AimHelper
         {
             try
             {
+                QuietCrashes();
                 ctrlHandler = OnConsoleControl;
                 SetConsoleCtrlHandler(ctrlHandler, true);
 
                 UTF8Encoding utf8 = new UTF8Encoding(false);
                 StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8);
                 dispatcher = new Dispatcher(new StreamWriter(Console.OpenStandardOutput(), utf8));
-                dispatcher.Register("hello", Hello, false);
-                dispatcher.Register("job.adopt", JobAdopt, false);
-                dispatcher.Register("job.release", JobRelease, false);
-                dispatcher.Register("volume.info", Volumes.Info, false);
-                dispatcher.Register("volume.eject", Volumes.Eject, false);
-                Wpd.Register(dispatcher);
+                RegisterCommands(dispatcher);
                 string line;
                 while ((line = input.ReadLine()) != null)
                 {
@@ -133,8 +141,6 @@ namespace AimHelper
                     }
                     dispatcher.HandleLine(line);
                 }
-                // stdin closed: the worker is gone. What still runs is told to stop and given a few seconds to remove its half-written files.
-                dispatcher.Shutdown(5000);
                 return 0;
             }
             catch (IOException)
@@ -148,8 +154,40 @@ namespace AimHelper
             }
             finally
             {
+                // stdin closed or the pipe broke: the worker is gone. What still runs is told to stop and given ShutdownGraceMs to remove its
+                // half-written files, on either way out.
+                if (dispatcher != null)
+                {
+                    dispatcher.Shutdown(ShutdownGraceMs);
+                }
                 Job.Close();
             }
+        }
+
+        /// <summary>Every command of the helper, and whether it runs on its own thread (Dispatcher.cs). The self-test registers the same way.</summary>
+        internal static void RegisterCommands(Dispatcher target)
+        {
+            dispatcher = target;
+            target.Register("hello", Hello, false);
+            target.Register("job.adopt", JobAdopt, false);
+            target.Register("job.release", JobRelease, false);
+            target.Register("volume.info", Volumes.Info, false);
+            target.Register("volume.eject", Volumes.Eject, false);
+            Wpd.Register(target);
+        }
+
+        /// <summary>
+        /// A crash must END the process, not put up a Windows error report box that keeps it alive: a helper that is hung on a dialog is
+        /// never restarted. A managed exception nobody caught is logged and ends the process; a driver that crashes natively ends it too.
+        /// </summary>
+        internal static void QuietCrashes()
+        {
+            uint previous = SetErrorMode(0);
+            SetErrorMode(previous | SemNoGpFaultErrorBox);
+            AppDomain.CurrentDomain.UnhandledException += delegate (object sender, UnhandledExceptionEventArgs e)
+            {
+                Console.Error.WriteLine("aim-helper: unhandled exception: " + e.ExceptionObject);
+            };
         }
 
         private static Dictionary<string, object> Hello(Request request)

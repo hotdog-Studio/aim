@@ -1,0 +1,34 @@
+import { codeOf } from './cs-source.ts';
+
+describe('codeOf: only the code of a C# file is left', () => {
+  it('drops line and block comments and keeps the line structure', () => {
+    expect(codeOf('a(); // Delete\nb(); /* Delete\nDelete */ c();')).toBe('a(); \nb(); \n c();');
+  });
+
+  it('turns a string literal into an empty one, so a name in a message is not code', () => {
+    expect(codeOf('Log("Delete the file");')).toBe('Log("");');
+  });
+
+  it('is not fooled by a // inside a string: the code after the string is still code', () => {
+    const code = codeOf('var url = "http://x"; SendCommand(url);');
+    expect(code).toBe('var url = ""; SendCommand(url);');
+    expect(code).toContain('SendCommand');
+  });
+
+  it('is not fooled by a quote character literal: it does not pair with a later quote', () => {
+    const code = codeOf(`var q = '"'; Delete(x); var s = "a";`);
+    expect(code).toBe(`var q = ''; Delete(x); var s = "";`);
+  });
+
+  it('reads escapes: an escaped quote and an escaped apostrophe do not end a literal', () => {
+    expect(codeOf(String.raw`var a = "x\"y"; var b = '\''; Delete();`)).toBe(`var a = ""; var b = ''; Delete();`);
+  });
+
+  it('reads a verbatim string, where a doubled quote is a quote and a backslash is nothing', () => {
+    expect(codeOf('var p = @"C:\\dir ""quoted"" //still string"; Delete();')).toBe('var p = ""; Delete();');
+  });
+
+  it('does not take a division or a path-like division for a comment', () => {
+    expect(codeOf('var half = a / b; var c = a /b;')).toBe('var half = a / b; var c = a /b;');
+  });
+});
