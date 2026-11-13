@@ -3,11 +3,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement, Ref } from 'react';
 import { api, errorMessages } from '../../lib/api.ts';
+import { shownFiles } from '../../lib/hide-skipped.ts';
 import { STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { FOCUS_RING } from '../ui/focusRing.ts';
-import { ERROR } from '../ui/text.ts';
+import { ERROR, MUTED } from '../ui/text.ts';
+import { useHidesSkipped } from './HideSkipped.tsx';
 
 /** The window event a tile click sends, naming its file: the Files tab brings the file's row into view (R122). */
 export const SHOW_FILE_EVENT = 'aim:show-file';
@@ -73,7 +75,10 @@ const appended = (files: readonly StripFile[], more: readonly StripFile[]): Stri
  * way, which hands the focus to the first tile it adds. A failed load says so, stops the automatic
  * loading and leaves "Load more" to try again; a page shorter than asked for is the end. A click on
  * a tile sets `location.hash` to `file-<rowid>` and sends `aim:show-file`, on which the Files tab opens
- * the page that holds the file's row and scrolls to it. Nothing for a job without files.
+ * the page that holds the file's row and scrolls to it. Nothing for a job without files. While the page hides
+ * skipped files (`useHidesSkipped`) their tiles are left out of the grid here, in the browser only: they are
+ * still loaded and counted, and "Load more (N more)" counts them. A grid whose every loaded tile is hidden, with
+ * nothing more to load, says so instead of showing nothing.
  */
 export function ThumbStrip({
   jobId,
@@ -90,9 +95,13 @@ export function ThumbStrip({
   const [focusRowid, setFocusRowid] = useState<number>();
   /** The button had the focus when a load began and is disabled until it ends: it takes the focus back. */
   const [refocusButton, setRefocusButton] = useState(false);
+  /** Every tile a keyboard "Load more" added is hidden and the strip ended: the note takes the focus the button leaves. */
+  const [focusNote, setFocusNote] = useState(false);
+  const hide = useHidesSkipped();
   const busy = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const focusTile = useRef<HTMLAnchorElement>(null);
+  const note = useRef<HTMLParagraphElement>(null);
   const button = useRef<HTMLButtonElement>(null);
 
   // The page refreshes in place when its job ends (R132) and Next keeps this state across it, so
@@ -121,9 +130,14 @@ export function ThumbStrip({
       const next = appended(tiles, page.items);
       const ends = page.items.length < STRIP_PAGE_SIZE;
       if (keyboard) {
-        if (next.length > tiles.length) setFocusRowid(next[tiles.length]?.rowid);
-        else if (ends) setFocusRowid(tiles.at(-1)?.rowid); // the button goes with the end of the strip
-        else setRefocusButton(true);
+        // A hidden tile cannot take the focus: the first added one that shows, else (the strip ended) the last one
+        // held that shows or the note, else the button again.
+        const added = shownFiles(next.slice(tiles.length), hide, (f) => f.skipped).at(0);
+        const kept = shownFiles(tiles, hide, (f) => f.skipped).at(-1);
+        if (added !== undefined) setFocusRowid(added.rowid);
+        else if (!ends) setRefocusButton(true);
+        else if (kept !== undefined) setFocusRowid(kept.rowid); // the button goes with the end of the strip
+        else setFocusNote(true);
       }
       setTiles(next);
       setTotal(page.total);
@@ -158,6 +172,12 @@ export function ThumbStrip({
     }
   }, [refocusButton, loading]);
   useEffect(() => {
+    if (focusNote) {
+      note.current?.focus();
+      setFocusNote(false);
+    }
+  }, [focusNote]);
+  useEffect(() => {
     if (focusRowid !== undefined) {
       focusTile.current?.focus();
       setFocusRowid(undefined);
@@ -166,15 +186,23 @@ export function ThumbStrip({
 
   if (tiles.length === 0) return null;
   const listId = `job-${jobId}-thumbs`;
+  const shown = shownFiles(tiles, hide, (f) => f.skipped);
   return (
     <section aria-label="Thumbnails" className="mb-4">
-      <ul id={listId} className="flex flex-wrap gap-1">
-        {tiles.map((file) => (
-          <li key={file.rowid}>
-            <Tile file={file} ref={file.rowid === focusRowid ? focusTile : undefined} />
-          </li>
-        ))}
-      </ul>
+      {shown.length > 0 && (
+        <ul id={listId} className="flex flex-wrap gap-1">
+          {shown.map((file) => (
+            <li key={file.rowid}>
+              <Tile file={file} ref={file.rowid === focusRowid ? focusTile : undefined} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {shown.length === 0 && !more && (
+        <p ref={note} tabIndex={-1} data-strip-note className={MUTED}>
+          No thumbnails to show: every file was skipped.
+        </p>
+      )}
       {more && <div ref={end} data-strip-end aria-hidden="true" className="h-px" />}
       {error !== undefined && (
         <p role="alert" className={`mt-1 ${ERROR}`}>
@@ -182,7 +210,7 @@ export function ThumbStrip({
         </p>
       )}
       {more && (
-        <Button ref={button} className="mt-1" aria-controls={listId} loading={loading} onClick={() => void loadMore(true)}>
+        <Button ref={button} className="mt-1" aria-controls={shown.length > 0 ? listId : undefined} loading={loading} onClick={() => void loadMore(true)}>
           {`Load more (${total - tiles.length} more)`}
         </Button>
       )}

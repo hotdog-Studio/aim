@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation.js';
 import { connection } from 'next/server.js';
 import { isDropVolume } from '@aim/core/drop';
 import { FilesTab } from '../../../../components/job/FilesTab.tsx';
+import { HideSkippedHeader, HideSkippedProvider } from '../../../../components/job/HideSkipped.tsx';
 import { JobActions } from '../../../../components/job/JobActions.tsx';
 import { LogView } from '../../../../components/job/LogView.tsx';
 import { SettingsUsed } from '../../../../components/job/SettingsUsed.tsx';
@@ -41,7 +42,8 @@ export async function generateMetadata({ params }: JobRoute): Promise<Metadata> 
  * Job detail (`/jobs/:id`): the summary, the thumbnail strip, the settings it ran with, every file
  * found on the card, the log and the actions. The strip carries its first 60 tiles and a count; the
  * rest come from `/api/jobs/:id/strip` as it scrolls (R170). An unknown id is a 404: `retry of #N`
- * can name a deleted job.
+ * can name a deleted job. "Hide skipped" sits at the heading's top right and governs the strip and the Files list (one
+ * browser-side choice, `HideSkipped.tsx`); `skippedRows` is the count its line shows.
  */
 export default async function JobPage({ params }: JobRoute) {
   await connection(); // never prerendered: reads SQLite
@@ -58,9 +60,12 @@ export default async function JobPage({ params }: JobRoute) {
   // file rows share them, so both agree after a rename.
   const exporters = job.exporter_summary.map(({ exporter_id, name, type, url }) => ({ id: exporter_id, name, type, url }));
   const captured = formatCaptureRange(job.date_min, job.date_max);
+  const counts = jobFileCounts(db, job.id);
+  // The files "Hide skipped" can hide: the rows in state skipped. A drop job's skipped files that have no rows are not among them.
+  const skippedRows = Math.max(0, (counts.skipped ?? 0) - (counts.skippedUnlisted ?? 0));
   return (
-    <>
-      <header className="mb-3 space-y-0.5">
+    <HideSkippedProvider>
+      <HideSkippedHeader skipped={skippedRows}>
         <h1 className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="font-semibold">Job #{job.id}</span>
           <span>{job.nickname ?? job.label ?? job.volume_id ?? '—'}</span>
@@ -89,7 +94,7 @@ export default async function JobPage({ params }: JobRoute) {
         {job.message && !mentionsSuspiciousDates(job.message) && (
           <p className="text-zinc-600 dark:text-zinc-400">{job.message}</p>
         )}
-      </header>
+      </HideSkippedHeader>
       <JobActions
         job={{ id: job.id, files_failed: job.files_failed, files_retryable: job.files_retryable, volume_id: job.volume_id, retried_as: job.retried_as }}
         destinations={destinationFolders(db, job)}
@@ -104,11 +109,11 @@ export default async function JobPage({ params }: JobRoute) {
       <SettingsUsed snapshot={job.snapshot} />
       <FilesTab
         jobId={job.id}
-        counts={jobFileCounts(db, job.id)}
+        counts={counts}
         exporters={exporters}
         dropJob={isDropVolume(job.volume_id ?? '')}
       />
       <LogView jobId={job.id} live={live} tz={tz} />
-    </>
+    </HideSkippedProvider>
   );
 }

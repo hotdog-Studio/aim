@@ -17,6 +17,7 @@ const photos = (count: number, from = 1): StripFile[] =>
     relpath: `DCIM/100TEST/IMG_${from + i}.JPG`,
     kind: 'photo',
     thumb: true,
+    skipped: false,
   }));
 
 const tile = (rowid: number) => cy.get(`a[href="#file-${rowid}"]`);
@@ -250,7 +251,7 @@ describe('<ThumbStrip>', () => {
   });
 
   it("names each tile after its file's path: the thumbnail's alt text, or the plain tile's after its kind", () => {
-    const clip: StripFile = { rowid: 32, relpath: 'DCIM/100TEST/MOV_32.MP4', kind: 'video', thumb: false };
+    const clip: StripFile = { rowid: 32, relpath: 'DCIM/100TEST/MOV_32.MP4', kind: 'video', thumb: false, skipped: false };
     cy.mount(<ThumbStrip jobId={7} files={[...photos(1, 31), clip]} total={2} />);
     cy.get('img').should('have.length', 1).and('have.attr', 'alt', 'DCIM/100TEST/IMG_31.JPG');
     // The path is for screen readers; the tile shows the kind.
@@ -284,14 +285,14 @@ describe('<ThumbStrip>', () => {
   });
 
   it('shows a plain tile reading "audio" for a recording, which never has a thumbnail', () => {
-    cy.mount(<ThumbStrip jobId={7} files={[{ rowid: 8, relpath: 'FOLDER01/ZOOM0001.WAV', kind: 'audio', thumb: false }]} total={1} />);
+    cy.mount(<ThumbStrip jobId={7} files={[{ rowid: 8, relpath: 'FOLDER01/ZOOM0001.WAV', kind: 'audio', thumb: false, skipped: false }]} total={1} />);
     cy.get('a[href="#file-8"]').should('have.text', 'audio FOLDER01/ZOOM0001.WAV').and(isSquareTile);
   });
 
   it('shows a plain tile reading "video" or "photo" for a file without a thumbnail', () => {
     const files: StripFile[] = [
-      { rowid: 5, relpath: 'DCIM/100TEST/MOV_5.MP4', kind: 'video', thumb: false },
-      { rowid: 6, relpath: 'DCIM/100TEST/IMG_6.JPG', kind: 'photo', thumb: false },
+      { rowid: 5, relpath: 'DCIM/100TEST/MOV_5.MP4', kind: 'video', thumb: false, skipped: false },
+      { rowid: 6, relpath: 'DCIM/100TEST/IMG_6.JPG', kind: 'photo', thumb: false, skipped: false },
     ];
     cy.mount(<ThumbStrip jobId={7} files={files} total={2} />);
     cy.get('img').should('not.exist');
@@ -307,8 +308,8 @@ describe('<ThumbStrip>', () => {
       headers: { 'cache-control': 'no-store' },
     });
     const files: StripFile[] = [
-      { rowid: 108, relpath: 'DCIM/100TEST/MOV_108.MP4', kind: 'video', thumb: true },
-      { rowid: 109, relpath: 'DCIM/100TEST/IMG_109.JPG', kind: 'photo', thumb: true },
+      { rowid: 108, relpath: 'DCIM/100TEST/MOV_108.MP4', kind: 'video', thumb: true, skipped: false },
+      { rowid: 109, relpath: 'DCIM/100TEST/IMG_109.JPG', kind: 'photo', thumb: true, skipped: false },
     ];
     cy.mount(<ThumbStrip jobId={7} files={files} total={2} />);
     tile(108).should('have.text', 'video DCIM/100TEST/MOV_108.MP4'); // once the failed load has been reported
@@ -317,7 +318,7 @@ describe('<ThumbStrip>', () => {
   });
 
   it('jumps to the file’s row: a click sets location.hash to file-<rowid>', () => {
-    const clip: StripFile = { rowid: 43, relpath: 'DCIM/100TEST/MOV_43.MP4', kind: 'video', thumb: false };
+    const clip: StripFile = { rowid: 43, relpath: 'DCIM/100TEST/MOV_43.MP4', kind: 'video', thumb: false, skipped: false };
     cy.mount(<ThumbStrip jobId={7} files={[...photos(2, 41), clip]} total={3} />);
     tile(42).click();
     cy.location('hash').should('eq', '#file-42');

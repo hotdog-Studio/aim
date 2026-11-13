@@ -46,6 +46,9 @@ describe('re-insert', () => {
     cy.get('tbody tr').last().contains('td', /^5 \/ 5 \/ 0 \/ 2 \/ 0$/).should('be.visible');
 
     cy.get<JobItem>('@second').then((second) => cy.visit(`/jobs/${second.id}`));
+    // "Hide skipped" is on by default: the five tiles are left out of the grid, and the page says so once.
+    cy.contains('5 skipped files hidden').should('be.visible');
+    cy.contains('No thumbnails to show: every file was skipped.').should('be.visible');
     cy.contains('button', /^Skipped 5$/)
       .click()
       .should('have.attr', 'aria-pressed', 'true');

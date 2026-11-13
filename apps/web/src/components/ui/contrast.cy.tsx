@@ -116,7 +116,7 @@ const SAMPLES: readonly Sample[] = [
     min: 4.5,
     paint: 'text',
     pick: 'a',
-    node: <ThumbStrip jobId={1} files={[{ rowid: 1, relpath: 'DCIM/100MSDCF/DSC00003.ARW', kind: 'photo', thumb: false }]} total={1} />,
+    node: <ThumbStrip jobId={1} files={[{ rowid: 1, relpath: 'DCIM/100MSDCF/DSC00003.ARW', kind: 'photo', thumb: false, skipped: false }]} total={1} />,
   },
   { name: 'Text field', min: 4.5, paint: 'text', node: <input aria-label="Root" defaultValue="/import/nas" /> },
   {
@@ -322,7 +322,7 @@ describe('the copied samples, as their components write them', () => {
     cy.intercept('GET', '/api/jobs/1/log', { body: [] });
     const owners: Array<[string, ReactElement, string]> = [
       ['Button', <Button key="b">Save</Button>, 'button'],
-      ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false }]} total={1} />, 'a'],
+      ['ThumbStrip', <ThumbStrip key="t" jobId={1} files={[{ rowid: 1, relpath: 'a.ARW', kind: 'photo', thumb: false, skipped: false }]} total={1} />, 'a'],
       ['TokenPalette', <TokenPalette key="p" onInsert={() => undefined} />, 'fieldset button'],
       // The scroll regions: a box with nothing focusable in it is a Tab stop (ui/scrollRegion.ts).
       ['LogView', <LogView key="l" jobId={1} live={false} tz="UTC" />, '[data-log]'],

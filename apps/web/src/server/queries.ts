@@ -680,6 +680,8 @@ export interface StripFile {
   kind: MediaKind;
   /** `GET /api/thumbs/<rowid>` has a thumbnail to send. */
   thumb: boolean;
+  /** The file's state is `skipped`, whatever the reason: the job page's "Hide skipped" leaves its tile out. */
+  skipped: boolean;
 }
 
 /**
@@ -713,16 +715,17 @@ export function thumbStripFiles(
   const count = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, STRIP_MAX_LIMIT) : STRIP_PAGE_SIZE;
   const rows = db.sqlite
     .prepare(
-      `SELECT f.id AS rowid, f.relpath, (${THUMB_ROW_OF_F}) IS NOT NULL AS thumb
+      `SELECT f.id AS rowid, f.relpath, (${THUMB_ROW_OF_F}) IS NOT NULL AS thumb, f.status = 'skipped' AS skipped
          FROM job_files f WHERE f.job_id = ? AND f.status IS NOT 'ignored' AND f.id > ?
          ORDER BY f.id LIMIT ?`,
     )
-    .all(jobId, from, count) as Array<{ rowid: number; relpath: string | null; thumb: number }>;
+    .all(jobId, from, count) as Array<{ rowid: number; relpath: string | null; thumb: number; skipped: number }>;
   return rows.map((r) => ({
     rowid: r.rowid,
     relpath: r.relpath ?? '',
     kind: mediaKindOf(r.relpath ?? ''),
     thumb: r.thumb === 1,
+    skipped: r.skipped === 1,
   }));
 }
 

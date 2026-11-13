@@ -780,6 +780,23 @@ describe('thumbStripFiles', () => {
     expect(thumbStripFiles(db, 99)).toEqual([]);
   });
 
+  it('marks a tile skipped by the file\'s own state, whatever the reason, for the job page\'s "Hide skipped"', () => {
+    db.sqlite.prepare("UPDATE job_files SET status = 'skipped', reason = 'not_taken' WHERE id = 64").run();
+    db.sqlite.prepare("UPDATE job_files SET status = 'skipped', reason = 'duplicate' WHERE id = 60").run();
+    db.sqlite.prepare('UPDATE job_files SET status = NULL, reason = NULL WHERE id = 65').run();
+    expect(thumbStripFiles(db, 6).map(({ rowid, skipped }) => [rowid, skipped])).toEqual([
+      [60, true], // duplicate
+      [61, true], // already imported
+      [62, true],
+      [64, true], // not taken
+      [65, false], // no state yet
+    ]);
+    expect(thumbStripFiles(db, 5).map(({ rowid, skipped }) => [rowid, skipped])).toEqual([
+      [50, false],
+      [51, false],
+    ]);
+  });
+
   it('pages the strip by rowid: a limit, and the rows after a cursor, ignored ones never counted (R170)', () => {
     db.insert(jobs).values({ id: 8, volume_id: 'v1', status: 'success', started_at: '2026-10-07T10:00:00Z' }).run();
     db.insert(jobFiles)

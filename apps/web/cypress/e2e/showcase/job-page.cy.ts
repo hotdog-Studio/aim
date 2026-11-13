@@ -266,9 +266,13 @@ describe('showcase: job page', () => {
     shoot('job-page/log-loading', { loading: true });
   });
 
-  /** The newest job's page, its file rows' details all open, and `reason` shown in the Reason column. */
+  /**
+   * The newest job's page, its file rows' details all open, and `reason` shown in the Reason column. "Hide skipped"
+   * is unchecked first: several reasons (at_destination, not_taken) are those of skipped files, which the page hides by default.
+   */
   function openReasons(reason: string): void {
     visitNewest();
+    cy.contains('label', 'Hide skipped').find('input[type=checkbox]').uncheck();
     cy.contains('tr[id^="file-"]', reason).should('be.visible');
     cy.get('tr[id^="file-"] summary').each(($s) => cy.wrap($s).click());
   }

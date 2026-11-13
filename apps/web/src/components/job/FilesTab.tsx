@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
+import { shownFiles } from '../../lib/hide-skipped.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
@@ -11,6 +12,7 @@ import { ERROR, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { FileRow } from './FileRow.tsx';
 import type { ExporterName } from './FileRow.tsx';
 import { FileTree } from './FileTree.tsx';
+import { useHidesSkipped, useSkippedSelected } from './HideSkipped.tsx';
 import { SHOW_FILE_EVENT } from './ThumbStrip.tsx';
 import type { ShowFileDetail } from './ThumbStrip.tsx';
 
@@ -138,8 +140,16 @@ function Pager({ list, onPage }: Readonly<{ list: ListBody; onPage: (page: numbe
   );
 }
 
+/**
+ * The page's rows. While the page hides skipped files (`useHidesSkipped`) the rows of skipped files are left out here,
+ * in the browser only: the page of the list, its total and its pager are the server's; a page whose every row is
+ * skipped says so.
+ */
 function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: ExporterName[] }>): ReactElement {
+  const hide = useHidesSkipped();
   if (list.items.length === 0) return <p className={MUTED}>No files</p>;
+  const items = shownFiles(list.items, hide, (item) => item.status === 'skipped');
+  if (items.length === 0) return <p className={MUTED}>No files to show: every file listed here was skipped.</p>;
   return (
     <Table>
       <thead>
@@ -154,7 +164,7 @@ function FileList({ list, exporters }: Readonly<{ list: ListBody; exporters: Exp
         </tr>
       </thead>
       <tbody>
-        {list.items.map((item) => (
+        {items.map((item) => (
           <FileRow key={item.id} item={item} exporters={exporters} />
         ))}
       </tbody>
@@ -233,7 +243,8 @@ interface FilesTabProps {
  * list with no filter and no search, opens the page that holds the file's row and scrolls it into
  * view (R122). A drop-folder job (`dropJob`) lists only the files it acted on: while some are not
  * listed its All link reads Listed, and its Skipped entry tells the listed from the unlisted
- * (`CountsLine`; R245, R292, R300).
+ * (`CountsLine`; R245, R292, R300). The Skipped filter is the person asking for skipped files: while it is the
+ * selected state the job page's "Hide skipped" counts as off (`useSkippedSelected`).
  */
 export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();
@@ -243,6 +254,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
   const [page, setPage] = useState(1);
   const [around, setAround] = useState<number>(); // a strip click's row: the list is the page that holds it
   const [loaded, setLoaded] = useState<Loaded>();
+  useSkippedSelected(status === 'skipped');
 
   useEffect(() => {
     if (typed === q) return;
