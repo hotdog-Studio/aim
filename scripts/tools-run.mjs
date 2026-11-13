@@ -82,7 +82,7 @@ async function endQuietly(endTree, pid) {
 }
 
 /**
- * Off Windows, until `whileRunning` is dropped: a signal in ENDING_SIGNALS ends the tree of `pid` and is then raised again, so the command ends the way it would
+ * Off Windows, until the function it returns is called: a signal in ENDING_SIGNALS ends the tree of `pid` and is then raised again, so the command ends the way it would
  * have without the listener. Needed because the program is started `detached` there (see `runProgram`): it is not in the terminal's foreground group any more, so
  * Ctrl+C no longer reaches it, and without this it would keep running after the command died (fix round 4, M-H). Returns the function that removes the listeners.
  */
