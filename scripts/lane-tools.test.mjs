@@ -456,8 +456,7 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
       assert.match(text, /Whatever index pip is pointed at, a file whose hash is not in/);
       assert.doesNotMatch(text, /no pip configuration file or `PIP_` variable is read|read no configuration\b/);
       assert.match(text, /scratch folders.*temp folder/s);
-      assert.match(text, /can still fail in its third stage/);
-      assert.match(text, /not a fetch failure/);
+      assert.match(text, /a failure there is a failing test, not a fetch failure/);
       assert.match(text, /dist\\aim\\tools/);
       assert.match(text, /links or copies/);
       assert.doesNotMatch(text, /nothing is changed anywhere else/);
