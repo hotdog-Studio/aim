@@ -90,7 +90,7 @@ const ownPid: Route = (p, child) => {
 };
 
 function harness(
-  opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv; resolveTool?: NonNullable<RcdOptions['resolveTool']> } = {},
+  opts: { route?: Route; addr?: NonNullable<RcdOptions['addr']>; extraFlags?: string[]; child?: () => FakeChild; env?: NodeJS.ProcessEnv; resolveTool?: NonNullable<RcdOptions['resolveTool']>; log?: NonNullable<RcdOptions['log']> } = {},
 ): Harness {
   const children: FakeChild[] = [];
   const route = opts.route ?? ownPid;
@@ -116,6 +116,7 @@ function harness(
     endTree,
     extraFlags: opts.extraFlags,
     env: opts.env,
+    log: opts.log,
     spawn: spawnMock as unknown as typeof spawn,
     fetch: fetchMock,
     // rclone is found at one fixed place as far as these tests go, whatever this machine has installed.
@@ -429,6 +430,50 @@ describe('Rcd.ensure', () => {
     expect(h.paths()).toEqual(['core/pid', 'core/pid', 'core/pid']);
   });
 
+  it('waits out a slow start: a child that answers after 12 s, as one on a PC with every core busy does, is ready, and the worker log says how long it took', async () => {
+    vi.useFakeTimers();
+    const lines: string[] = [];
+    const ready = { at: 12_000 };
+    const started = Date.now();
+    const h = harness({
+      route: (_p, child) => (Date.now() - started < ready.at ? refused() : Response.json({ pid: child?.pid })),
+      log: (line) => lines.push(line),
+    });
+    let settled = false;
+    const result = outcome(
+      h.rcd.ensure().finally(() => {
+        settled = true;
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(11_900);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(settled).toBe(true);
+    expect(await result).toBeUndefined();
+    expect(h.children[0].signals).toEqual([]);
+    expect(lines).toEqual([`rclone rcd answered on ${ADDR} after 12000 ms (pid ${h.children[0].pid})`]);
+  });
+
+  it('logs nothing for a start that failed, and once for each start that answered', async () => {
+    const lines: string[] = [];
+    const h = harness({ log: (line) => lines.push(line) });
+    await h.rcd.ensure();
+    await h.rcd.ensure();
+    expect(lines).toHaveLength(1);
+    await h.rcd.stop();
+    const broken = harness({
+      route: refused,
+      log: (line) => lines.push(line),
+      child: () => {
+        const c = new FakeChild();
+        c.exit(1);
+        return c;
+      },
+    });
+    await expect(broken.rcd.ensure()).rejects.toThrow('exited with code 1');
+    expect(lines).toHaveLength(1);
+  });
+
   it('keeps polling while another rcd answers on the port, then fails naming the holder', async () => {
     vi.useFakeTimers();
     const h = harness({
@@ -445,14 +490,14 @@ describe('Rcd.ensure', () => {
         settled = true;
       }),
     );
-    await vi.advanceTimersByTimeAsync(9_800);
+    await vi.advanceTimersByTimeAsync(24_800);
     expect(settled).toBe(false);
     expect(h.paths().length).toBeGreaterThan(50);
     await vi.advanceTimersByTimeAsync(400);
     const err = await result;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
-      'rclone rcd did not answer on 127.0.0.1:5999 within 10 s; the port is held by another ' +
+      'rclone rcd did not answer on 127.0.0.1:5999 within 25 s; the port is held by another ' +
         'process (pid 999): ERROR: bind: address already in use',
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
@@ -488,7 +533,7 @@ describe('Rcd.ensure', () => {
     );
   });
 
-  it('fails after 10 s with the stderr tail when rcd never answers, and kills the child', async () => {
+  it('fails after 25 s with the stderr tail when rcd never answers, and kills the child', async () => {
     vi.useFakeTimers();
     const h = harness({
       route: refused,
@@ -504,13 +549,13 @@ describe('Rcd.ensure', () => {
         settled = true;
       }),
     );
-    await vi.advanceTimersByTimeAsync(9_800);
+    await vi.advanceTimersByTimeAsync(24_800);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(400);
     const err = await result;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
-      'rclone rcd did not answer on 127.0.0.1:5999 within 10 s: NOTICE: starting\n' +
+      'rclone rcd did not answer on 127.0.0.1:5999 within 25 s: NOTICE: starting\n' +
         'ERROR: bind: address already in use',
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
@@ -800,7 +845,7 @@ describe('Rcd.stop', () => {
     const h = harness({ route: () => Response.json({ pid: 999 }) });
     vi.useFakeTimers();
     const started = outcome(h.rcd.ensure());
-    await vi.advanceTimersByTimeAsync(10_500);
+    await vi.advanceTimersByTimeAsync(25_500);
     expect(await started).toBeInstanceOf(SysError);
     expect(h.paths()).not.toContain('core/quit');
     expect(h.ends).toHaveLength(1);

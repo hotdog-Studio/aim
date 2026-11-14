@@ -31,6 +31,8 @@ export interface RcdOptions {
   platform?: Platform;
   /** Test seam: replaces the tool resolver `rclone` is found with (the tools folder first, then PATH). */
   resolveTool?: typeof resolveRclone;
+  /** Worker log lines: how long each start took to answer, so a slow one shows before it becomes a failure. Nothing is logged when omitted. */
+  log?: (line: string) => void;
 }
 
 /** `operations/fsinfo`, as far as AIM reads it. */
@@ -87,8 +89,14 @@ export interface ListOptions {
 
 const RCLONE = 'rclone';
 const DEFAULT_ADDR = '127.0.0.1:5572';
-/** How long a new rcd has to answer `core/pid` with its own pid. */
-const READY_TIMEOUT_MS = 10_000;
+/**
+ * How long a new rcd has to answer `core/pid` with its own pid, counted from the spawn. Starting rclone.exe (a 70 MB Go program) takes 0.15 s on an
+ * idle Windows PC but 2 to 9 s, and once 16 s, when every core is busy (measured with 24 busy processes on 12 cores, and under the worker's own test
+ * run), and AIM itself keeps the cores busy while it transcodes an import. A child that dies, or is stopped, ends the wait at once, so a long bound
+ * costs nothing but the time a child that is alive and silent is given. It stays under the web's 30 s (`SLOW_TIMEOUT_MS`, which the remotes route
+ * uses), so the page is told rclone's own words rather than that the worker did not answer.
+ */
+const READY_TIMEOUT_MS = 25_000;
 const POLL_MS = 100;
 /** How long one `core/pid` probe may take, so a probe left hanging does not use up READY_TIMEOUT_MS. */
 const PROBE_TIMEOUT_MS = 1_000;
@@ -247,6 +255,7 @@ export class Rcd {
   private readonly endTreeFn: typeof endProcessTree;
   private readonly platform: Platform;
   private readonly resolveFn: typeof resolveRclone;
+  private readonly log: (line: string) => void;
   private proc: RcdChild | null = null;
   private starting: Promise<void> | null = null;
   /** Settles once every stop() so far has seen its child exit and the start it cut short fail. */
@@ -266,6 +275,7 @@ export class Rcd {
     this.endTreeFn = opts.endTree ?? endProcessTree;
     this.platform = opts.platform ?? currentPlatform();
     this.resolveFn = opts.resolveTool ?? resolveRclone;
+    this.log = opts.log ?? (() => {});
   }
 
   /**
@@ -466,13 +476,15 @@ export class Rcd {
       }),
     );
     this.proc = proc;
+    const began = Date.now();
     try {
-      await this.waitReady(proc, Date.now() + READY_TIMEOUT_MS);
+      await this.waitReady(proc, began + READY_TIMEOUT_MS);
     } catch (err) {
       await this.terminate(proc);
       throw err;
     }
     proc.ready = true;
+    this.log(`rclone rcd answered on ${this.addr} after ${Date.now() - began} ms (pid ${proc.child.pid})`);
   }
 
   /**

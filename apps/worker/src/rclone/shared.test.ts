@@ -205,6 +205,8 @@ describe('SharedRcd', () => {
       configPath: '/config/rclone/rclone.conf',
       addr: '127.0.0.1:5999',
       extraFlags: ['--fast-list'],
+      // The worker's log, so each rcd says how long it took to start.
+      log: h.log,
     });
     expect(h.built[0]!.rcd.ensure).toHaveBeenCalledTimes(3);
   });

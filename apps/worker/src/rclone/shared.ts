@@ -337,8 +337,8 @@ export class SharedRcd implements RcClient {
       const { flags, warning, owners } = this.opts.flags();
       if (warning !== undefined) this.opts.log(warning);
       const build = this.opts.build ?? ((o: RcdOptions) => new Rcd(o));
-      const { configPath, addr, env } = this.opts;
-      this.current = { flags, owners, rcd: build({ configPath, addr, env, extraFlags: flags }) };
+      const { configPath, addr, env, log } = this.opts;
+      this.current = { flags, owners, rcd: build({ configPath, addr, env, extraFlags: flags, log }) };
     }
     return this.current;
   }
