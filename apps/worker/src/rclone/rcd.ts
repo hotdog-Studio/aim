@@ -93,10 +93,13 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
  * How long a new rcd has to answer `core/pid` with its own pid, counted from the spawn. Starting rclone.exe (a 70 MB Go program) takes 0.15 s on an
  * idle Windows PC but 2 to 9 s, and once 16 s, when every core is busy (measured with 24 busy processes on 12 cores, and under the worker's own test
  * run), and AIM itself keeps the cores busy while it transcodes an import. A child that dies, or is stopped, ends the wait at once, so a long bound
- * costs nothing but the time a child that is alive and silent is given. It stays under the web's 30 s (`SLOW_TIMEOUT_MS`, which the remotes route
- * uses), so the page is told rclone's own words rather than that the worker did not answer.
+ * costs nothing but the time a child that is alive and silent is given. What follows a bound that runs out is the end of the child (on POSIX
+ * KILL_GRACE_MS, then up to STOP_GRACE_MS; on Windows one taskkill, measured up to 4 s under load): bound plus that end must stay under the web's
+ * SLOW_CALL_TIMEOUT_MS, which the remotes route and the exporter's Test button use, with 5 s to spare (pinned in rcd.test.ts). Were the web's timer to fire
+ * first the page would say the import service is restarting, which is not what happened. The worker answers 500 "Internal error" for the failure
+ * either way; rclone's own words (`did not answer on <addr> within 20 s`, its stderr) reach the worker log and a failed job, not that page.
  */
-const READY_TIMEOUT_MS = 25_000;
+export const READY_TIMEOUT_MS = 20_000;
 const POLL_MS = 100;
 /** How long one `core/pid` probe may take, so a probe left hanging does not use up READY_TIMEOUT_MS. */
 const PROBE_TIMEOUT_MS = 1_000;
@@ -106,7 +109,7 @@ const PROBE_TIMEOUT_MS = 1_000;
  */
 const CALL_TIMEOUT_MS = 120_000;
 /** How long the child has to exit after it was asked to quit, and again after it was ended. */
-const STOP_GRACE_MS = 3_000;
+export const STOP_GRACE_MS = 3_000;
 /** How long `core/quit` may take to be answered, so a hung daemon does not stall a shutdown. */
 const QUIT_TIMEOUT_MS = 1_000;
 /** The stderr kept for error messages. */

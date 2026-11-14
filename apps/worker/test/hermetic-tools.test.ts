@@ -1,0 +1,43 @@
+import { LANE_SUITES } from '../../../scripts/lane-suites.mjs';
+import { resolveTool } from '../src/tools.ts';
+import { hermeticTools, isLaneSuite, repoFile } from './helpers/hermetic.ts';
+
+// The worker project's setup (apps/worker/test/hermetic-tools.ts, named in vitest.config.ts) keeps a unit test from starting a program that ships
+// with AIM. Dropping it from the config, or a path match that stops matching, fails the first two cases, whatever the run was started with.
+describe('the worker project is hermetic about the programs that ship with AIM', () => {
+  it('gives this unit test no bundled tools folder, whatever the run was started with', () => {
+    expect(isLaneSuite(expect.getState().testPath)).toBe(false);
+    expect(process.env.AIM_BUNDLED_TOOLS_DIR).toBe('');
+  });
+
+  it('therefore finds no program of the fetched folder: rclone is nowhere, or on PATH or in a tools folder, never bundled', async () => {
+    const found = await resolveTool('rclone');
+    expect(found?.via).not.toBe('bundled');
+  });
+
+  it('leaves every real-tool lane suite the tools it was given, on either spelling of its path', () => {
+    for (const suite of LANE_SUITES) {
+      for (const spelling of [repoFile(suite), repoFile(suite).replaceAll('/', '\\')]) {
+        const env: NodeJS.ProcessEnv = { AIM_BUNDLED_TOOLS_DIR: 'C:/tools' };
+        hermeticTools(spelling, env);
+        expect(env).toEqual({ AIM_BUNDLED_TOOLS_DIR: 'C:/tools' });
+      }
+    }
+  });
+
+  it('takes the folder away from every other file, set or not', () => {
+    for (const file of [repoFile('apps/worker/src/commands.test.ts'), repoFile('apps/worker/src/importer.test.ts'), repoFile('apps/worker/test/hermetic-tools.test.ts')]) {
+      const set: NodeJS.ProcessEnv = { AIM_BUNDLED_TOOLS_DIR: 'C:/tools', KEEP: '1' };
+      hermeticTools(file, set);
+      expect(set).toEqual({ AIM_BUNDLED_TOOLS_DIR: '', KEEP: '1' });
+      const unset: NodeJS.ProcessEnv = {};
+      hermeticTools(file, unset);
+      expect(unset).toEqual({ AIM_BUNDLED_TOOLS_DIR: '' });
+    }
+  });
+
+  it('refuses a setup that does not know its test file, rather than strip the tools from the lane by guessing', () => {
+    expect(() => isLaneSuite(undefined)).toThrow('the test file of this setup is unknown');
+    expect(() => isLaneSuite('')).toThrow('unknown');
+  });
+});

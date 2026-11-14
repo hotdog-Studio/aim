@@ -1,3 +1,6 @@
+/** How long the web waits for a worker call that can take long (R64): a plugin test against a slow remote, an unmount, the first use of rclone's service. The worker's own bounds under it are pinned against it (rcd.test.ts). */
+export const SLOW_CALL_TIMEOUT_MS = 30_000;
+
 /** Whether `v` is a JSON object: not null, not an array. The one copy for the web, the worker and core (SW-A-08). */
 export function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);

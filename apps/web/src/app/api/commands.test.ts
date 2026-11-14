@@ -507,7 +507,7 @@ describe('worker timeouts (R64)', () => {
     { url: '/api/thumbs/clear', route: thumbsClear.POST, upstream: 'POST /thumbs/clear' },
     { url: '/api/volumes/v1', route: volume.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1', params: { id: 'v1' } },
     { url: '/api/volumes/v1/history', route: volumeHistory.DELETE, method: 'DELETE', upstream: 'DELETE /volumes/v1/history', params: { id: 'v1' } },
-    // The first call starts rclone's service, which a busy PC takes seconds over; the worker waits up to 25 s for it.
+    // The first call starts rclone's service, which a busy PC takes seconds over; the worker waits up to 20 s for it.
     { url: '/api/rclone/remotes', route: rcloneRemotes.GET, method: 'GET', upstream: 'GET /rclone/remotes' },
   ])('$url gives the worker 30 s', async ({ url, route, upstream, body, params, method }) => {
     await startStub({ [upstream]: () => ({ status: 200, body: { ok: true, message: 'Connected' } }) });

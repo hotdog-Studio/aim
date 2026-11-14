@@ -282,10 +282,10 @@ delete something ask first, inline, on the same line.
 
 - Each call to rcd gives up after 120 seconds with `rclone rcd did not answer <path> within 120 s`.
 - A call that cannot connect reads `rclone rcd unreachable: fetch failed (ECONNREFUSED)`.
-- A new rcd has 25 seconds to answer with its own process id, and each probe may take 1 second. Starting rclone takes a fraction of a second on an idle PC and
+- A new rcd has 20 seconds to answer with its own process id, and each probe may take 1 second. Starting rclone takes a fraction of a second on an idle PC and
   several seconds on a busy one (every core taken, as during a transcode), so the wait is long; a child that exits ends it at once. Each start that answers is
   logged once, `rclone rcd answered on 127.0.0.1:5572 after 230 ms (pid 4242)`, so a slow start shows before it fails.
-- An rcd that never answers fails with `rclone rcd did not answer on 127.0.0.1:5572 within 25 s`.
+- An rcd that never answers fails with `rclone rcd did not answer on 127.0.0.1:5572 within 20 s`.
   When another process answered on that port, the message adds
   `; the port is held by another process (pid N)`. rclone's own error output, if any, follows.
 

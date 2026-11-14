@@ -9,10 +9,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import type { Mock } from 'vitest';
 import { startRcd } from '../../test/helpers/rclone.ts';
 import { currentPlatform } from '@aim/core/platform';
+import { SLOW_CALL_TIMEOUT_MS } from '@aim/core/util';
 import { createToolResolver } from '../tools.ts';
-import { commandExists, SysError } from '../sys.ts';
+import { commandExists, KILL_GRACE_MS, SysError } from '../sys.ts';
 import type { EndTreeOptions } from '../sys.ts';
-import { Rcd, RcloneError } from './rcd.ts';
+import { READY_TIMEOUT_MS, Rcd, RcloneError, STOP_GRACE_MS } from './rcd.ts';
 import type { JobStatus, RcdOptions } from './rcd.ts';
 
 const ADDR = '127.0.0.1:5999';
@@ -490,14 +491,14 @@ describe('Rcd.ensure', () => {
         settled = true;
       }),
     );
-    await vi.advanceTimersByTimeAsync(24_800);
+    await vi.advanceTimersByTimeAsync(19_800);
     expect(settled).toBe(false);
     expect(h.paths().length).toBeGreaterThan(50);
     await vi.advanceTimersByTimeAsync(400);
     const err = await result;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
-      'rclone rcd did not answer on 127.0.0.1:5999 within 25 s; the port is held by another ' +
+      'rclone rcd did not answer on 127.0.0.1:5999 within 20 s; the port is held by another ' +
         'process (pid 999): ERROR: bind: address already in use',
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
@@ -533,7 +534,7 @@ describe('Rcd.ensure', () => {
     );
   });
 
-  it('fails after 25 s with the stderr tail when rcd never answers, and kills the child', async () => {
+  it('fails after 20 s with the stderr tail when rcd never answers, and kills the child', async () => {
     vi.useFakeTimers();
     const h = harness({
       route: refused,
@@ -549,13 +550,13 @@ describe('Rcd.ensure', () => {
         settled = true;
       }),
     );
-    await vi.advanceTimersByTimeAsync(24_800);
+    await vi.advanceTimersByTimeAsync(19_800);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(400);
     const err = await result;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
-      'rclone rcd did not answer on 127.0.0.1:5999 within 25 s: NOTICE: starting\n' +
+      'rclone rcd did not answer on 127.0.0.1:5999 within 20 s: NOTICE: starting\n' +
         'ERROR: bind: address already in use',
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
@@ -845,7 +846,7 @@ describe('Rcd.stop', () => {
     const h = harness({ route: () => Response.json({ pid: 999 }) });
     vi.useFakeTimers();
     const started = outcome(h.rcd.ensure());
-    await vi.advanceTimersByTimeAsync(25_500);
+    await vi.advanceTimersByTimeAsync(20_500);
     expect(await started).toBeInstanceOf(SysError);
     expect(h.paths()).not.toContain('core/quit');
     expect(h.ends).toHaveLength(1);
@@ -1218,4 +1219,16 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
     },
     TIMEOUT,
   );
+});
+
+describe('the start bound against the web timer', () => {
+  // The calls that start rcd for a page (the remote picker, the exporter's Test button) are given SLOW_CALL_TIMEOUT_MS by the web. A start that runs out is
+  // followed by the end of the child: on POSIX the grace before SIGKILL, then the wait for it to close. If the web's timer fired first, the page would
+  // say the import service is restarting. Windows ends the child with one taskkill, measured up to 4 s under load, inside the POSIX figure.
+  const SPARE_MS = 5_000;
+
+  it('ends a start that never answers, and its child, at least 5 s before the web gives up on the call', () => {
+    const worst = READY_TIMEOUT_MS + KILL_GRACE_MS + STOP_GRACE_MS;
+    expect(worst + SPARE_MS).toBeLessThanOrEqual(SLOW_CALL_TIMEOUT_MS);
+  });
 });

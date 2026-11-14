@@ -9,14 +9,6 @@
 // `AIM_BUNDLED_TOOLS_DIR` set to nothing is the convention for "no fetched tools here" (tools.ts, `bundledDirOf`). A file listed in
 // scripts/lane-suites.mjs (the suites that run against real binaries and skip when there are none) keeps the environment it was started with, so
 // the lane still runs with the real tools; every other file gets none, and stands in for whatever it needs of a tool, as it does on Linux.
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { hermeticTools } from './helpers/hermetic.ts';
 
-interface LaneSuites {
-  LANE_SUITES: readonly string[];
-  sameSuite(file: string, suite: string): boolean;
-}
-
-const lane = (await import(pathToFileURL(fileURLToPath(new URL('../../../scripts/lane-suites.mjs', import.meta.url))).href)) as LaneSuites;
-
-const file = expect.getState().testPath ?? '';
-if (!lane.LANE_SUITES.some((suite) => lane.sameSuite(file, suite))) process.env.AIM_BUNDLED_TOOLS_DIR = '';
+hermeticTools(expect.getState().testPath, process.env);

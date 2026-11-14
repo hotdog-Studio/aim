@@ -193,7 +193,7 @@ export interface StreamResult {
 
 const DEFAULT_STDERR_TAIL = 20;
 /** After SIGTERM, how long a child may take to exit before SIGKILL. */
-const KILL_GRACE_MS = 2000;
+export const KILL_GRACE_MS = 2000;
 
 /** Whether tools run in a process group of their own, which a kill can then signal as a whole (POSIX; Windows has no such groups). */
 const GROUPS = process.platform !== 'win32';

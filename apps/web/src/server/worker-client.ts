@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { z } from 'zod';
 import { HttpError } from '@aim/core/events';
+import { SLOW_CALL_TIMEOUT_MS } from '@aim/core/util';
 import { requireCsrf, requireSession } from './auth.ts';
 import { configDir, workerUrl } from './env.ts';
 import { WorkerDownError } from './errors.ts';
@@ -15,7 +16,7 @@ export type WorkerInit = RequestInit & { timeoutMs?: number };
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 /** For worker calls that can take longer (R64): a plugin test against a slow remote, an unmount. */
-export const SLOW_TIMEOUT_MS = 30_000;
+export const SLOW_TIMEOUT_MS = SLOW_CALL_TIMEOUT_MS;
 const DOWN_CODES = new Set(['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND']);
 
 let cachedToken: string | undefined;
