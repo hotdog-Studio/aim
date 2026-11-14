@@ -71,13 +71,13 @@ The wiring order is the way to read it:
 | Job queue | `jobs.ts` | Runs jobs: one per card, at most `max_concurrent_jobs` at once, PTP one at a time; handles Cancel |
 | Importer | `importer.ts`, `importer/*` | One job from mount to finish; see "The import pipeline" |
 | Exporters | `exporters/*` | The destinations; each is a plugin with `validate`, `test` and an `export` generator |
-| Transforms | `transforms/*` | Plugins that make derived files before export (proxies, JPEG previews, merges) |
+| Transforms | `transforms/*` | Plugins that make derived files before export (proxies, JPEG previews, merges). The HEIC/HEIF transform takes its decoder from the platform (`decoderKindFor` in `heif-decode.ts`): Linux runs `heif-convert`, Windows and macOS run libheif as WebAssembly (`libheif-js`) in a Node child of its own, one per file |
 | Notifiers | `notifiers/*` | A queue with retries that delivers events to ntfy, Gotify, Apprise or a webhook, and keeps every event in the `notifications` table for the web app |
 | Bus and API | `bus.ts`, `api.ts`, `commands.ts` | An in-process event bus, and the Fastify API with a bearer-token check on every request |
 | Health | `health.ts` | Every minute: Immich reachable, folder roots mounted and with free space; also the daily job-log prune |
 | Thumbnails | `thumbs.ts`, `previews.ts` | 160 px WebP thumbnails, made after the files are exported |
 | System commands | `sys.ts` | The only way to run a program: `execFile` with an argument array, a time-out and tree-killing (`endTree`) |
-| Tools | `tools.ts`, `tool-needs.ts` | The one resolver that finds each outside program (the tools folder, then `PATH`) and refuses `.cmd` shims; the table of which feature needs which tool, behind the health report |
+| Tools | `tools.ts`, `tool-needs.ts` | The one resolver that finds each outside program (the tools folder, then what ships with AIM, then `PATH`) and refuses `.cmd` shims; the table of which feature needs which tool, behind the health report |
 | Config folder | `config-dir.ts` | Makes the config folder private on Windows and holds `aim.lock`, so one AIM runs per folder |
 | Windows helper | `win-helper.ts` | The client of `aim-helper.exe`, and the worker's start of its two instances, the job helper and the device helper (Windows only) |
 
@@ -108,9 +108,11 @@ AIM shuts down.
   files that cannot import the worker and the image copies `start.mjs` alone. On Linux theirs sends one signal, since the supervisor owns the
   wait (its kill timer); on Windows it is the same `taskkill`.
 
-A tool is started by its absolute path, resolved by `tools.ts`: the tools folder first, then `PATH` (see [operations.md](operations.md#the-tools-folder)).
+A tool is started by its absolute path, resolved by `tools.ts`: the tools folder first, then what ships with AIM, then `PATH` (see [operations.md](operations.md#the-tools-folder)). What ships with AIM is the
+Immich CLI package (`node_modules/@immich/cli` of the worker, found from the worker's own module folder, never from the working folder) and, on Windows x64 only, the folder of programs that `corepack pnpm tools:fetch` filled: `vendor/tools/win32-x64` in a checkout, `tools/win32-x64` in a
+build folder, each at a known position from the worker's code and never searched for up the tree (`AIM_BUNDLED_TOOLS_DIR` names another one). Linux and the image have no such folder, so their lookups differ from before in one place only, the Immich CLI.
 No `.cmd` or `.bat` file is ever run, and no shell string is built: a program that resolves only to a shim is reported and refused, and the
-Immich CLI is started as `node <its JavaScript entry>` when the shim is npm's.
+Immich CLI is started as `node <its JavaScript entry>`, for the copy that ships with AIM and for npm's shim alike.
 
 ### Where the platform matters
 
@@ -128,7 +130,7 @@ runner with a fake in the tests and one small real test that skips on the other 
 
 `scripts/build-app.mjs` (`corepack pnpm build:app`) assembles what the Dockerfile puts in `/app` as one folder that starts with `node start.mjs`: `worker/` (the worker's
 production deploy, `dist/main.mjs` and `node_modules`), `web/` (Next's standalone output, the server at `web/apps/web/server.js`), `start.mjs`, `helper/aim-helper.exe`
-(Windows) and `VERSION`. It copies and never links, so the folder can be moved. The worker is deployed with pnpm's hoisted linker and the shared-lockfile deploy
+(Windows), `VERSION` and, when the tools were fetched, `tools/win32-x64/`. It links no folder and makes no symbolic link, so the folder can be moved; the one thing that is not a plain copy is a big program of the fetched tools (4 MiB and up), which is a hard link where the volume allows one. It fails when the deployed worker has no copy of the Immich CLI. The worker is deployed with pnpm's hoisted linker and the shared-lockfile deploy
 (`--config.inject-workspace-packages=true --config.node-linker=hoisted`, not `--legacy`, which ignores the lockfile under a hoisted linker): a flat `node_modules` of real
 folders, the same locked versions the image installs with its isolated linker, and the build checks every deployed package against the lockfile. Next's standalone output
 holds absolute junctions that break Next's own dependency lookup when copied as folders, so the build flattens it into one `web/node_modules` (a package present in two
