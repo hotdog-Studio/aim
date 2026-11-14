@@ -461,9 +461,9 @@ it holds everything AIM's argument lists use (libx264, the native AAC encoder, z
 **Where the programs go.** `vendor\tools\win32-x64\<tool>\` in the clone (git and Docker ignore `vendor`). AIM's worker looks for a program in the tools folder first (your own
 builds: `%ProgramData%\AIM\tools`, or `AIM_TOOLS_DIR`), then in this bundled folder, then on `PATH`. It knows the bundled folder by its own position: `vendor\tools\win32-x64` three folders above
 the worker's code in a clone, `tools\win32-x64` two folders above `worker\dist` in a build folder; it never searches up the tree and never reads the working folder, and only Windows on x64 has a
-bundled place (Linux and the Docker image have none, whatever folder is there). `corepack pnpm build:app` copies the tools a build ships into `tools\win32-x64\` of the build folder (a big file is a hard link where the volume allows, so
+bundled place by position (Linux and the Docker image have none, whatever folder is there). `corepack pnpm build:app` copies the tools a build ships into `tools\win32-x64\` of the build folder (a big file is a hard link where the volume allows, so
 nothing large is copied; after a build `dist\aim\tools` holds links or copies of what is in `vendor\tools`), and a built AIM finds them there the same way; the test-only ascmhl is never copied. `AIM_BUNDLED_TOOLS_DIR` names another bundled
-folder (set to nothing: none).
+folder on any system (set to nothing: none).
 
 **Hugin is the one tool that is not merely unpacked.** Its only Windows file is an installer (MSI), so the command runs Windows' own installer on it, `msiexec /a`, in its copy-the-files mode, into a temporary folder inside the clone, and keeps the folder that holds Hugin's programs (the nine
 the gate asks for, and `nona`, which `hugin_executor` starts, are checked). What that means, said plainly:
