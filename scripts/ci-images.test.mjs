@@ -141,7 +141,7 @@ describe('the engine check', () => {
 describe('the build arguments', () => {
   const input = { version: '1.18.1', sha: SHA, commit: COMMIT };
 
-  it('arm64 builds the repo Dockerfile with the amd64 image build arguments, its labels and the heap bound', () => {
+  it('arm64 builds the repo Dockerfile with the amd64 image build arguments and no memory option', () => {
     const args = buildArgs({ platform: 'arm64', ...input });
     assert.equal(args[0], 'build');
     assert.deepEqual(args.slice(1, 3), ['-f', 'Dockerfile']);

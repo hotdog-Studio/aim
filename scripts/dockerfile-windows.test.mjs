@@ -1,5 +1,5 @@
-// Pins what Dockerfile.windows must keep (the Windows image, built by scripts/ci-images.mjs on an engine that has no BuildKit) and the one thing the
-// Linux Dockerfile gained for the arm64 build. The Dockerfiles are text, so these read them; the PowerShell of the RUN steps is parsed (not run)
+// Pins what Dockerfile.windows must keep (the Windows image, built by scripts/ci-images.mjs on an engine that has no BuildKit) and that the
+// Linux Dockerfile is not changed by the platform images (no memory option for the web build). The Dockerfiles are text, so these read them; the PowerShell of the RUN steps is parsed (not run)
 // by hand with [System.Management.Automation.Language.Parser]::ParseInput when the file changes, as the task's verify step says.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

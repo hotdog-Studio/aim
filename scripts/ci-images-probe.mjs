@@ -45,7 +45,7 @@ const APP_DIRS = { arm64: { app: '/app', join: path.posix.join }, win: { app: St
  * image does not hold, plus blockdev. win: the lane's win32 probes for the programs the manifest ships for win32-x64 (`ships: true`, over `provides`).
  * `groups`: the programs that ship together. `modules`: sharp as the worker loads it (external in its bundle: from `worker/dist/main.mjs`, whose own
  * `node_modules` it is) and the password hash from where the web server runs; `hard: false` makes a failure a WARNING, not a red (the web's external
- * package is loaded through a Next alias the repo does not let me trace, so its path is not certain).
+ * package is loaded through a Next alias whose path no run has proven, so a failure of it is a warning, not a red).
  */
 export function probeSpec({ platform, manifest, pins }) {
   const { app, join } = APP_DIRS[platform];

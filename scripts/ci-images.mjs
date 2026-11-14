@@ -15,7 +15,7 @@
 // the built commit), COMMIT (all 40) and TARGET (the registry path, <registry>/hotdogstudio/aim); `engine` and `stamp` need only what they name.
 //
 // The tags (the controller's own linux/amd64 image owns the bare ones: :<version>, :<sha8> and, on main, :latest; an agent never pushes those, and
-// pushes no :<sha8> tag of its own: the owner dropped them, so a release is four tags in the registry, two from the controller and two from each agent):
+// pushes no :<sha8> tag of its own: the owner dropped them, so a release is four tags in the registry on a sprint branch (the controller's :<sha8> and :<version>, one from each agent) and seven on main (the controller's three, two from each agent)):
 //   arm64   :<version>-arm64   and on main :latest-arm64
 //   win     :<version>-win     and on main :latest-win
 // Which branches release is scripts/ci-release.mjs's `decide`; the tag names are its `plan`'s image tags with the platform's suffix (the tests
