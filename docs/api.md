@@ -165,7 +165,7 @@ Health, the live state and the event stream.
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `GET /api/health` | none | Liveness and schema version |
-| `GET /api/state` | session | The live state |
+| `GET /api/state` | session | The live state, with the tools report (`health.tools`: each program found or not; `bundled`, `builtIn`, `fetchable` and `unavailable` say where it came from or why it is not needed) |
 | `GET /api/events` | session | Server-sent events |
 
 ### Devices
@@ -187,10 +187,10 @@ Import jobs, their files, log and thumbnails.
 | `GET /api/jobs/{id}` | session | One job |
 | `POST /api/jobs/{id}/cancel` | session + CSRF | Cancel a job |
 | `POST /api/jobs/{id}/retry` | session + CSRF | Retry a job's unfinished files |
-| `GET /api/jobs/{id}/files` | session | A job's files |
+| `GET /api/jobs/{id}/files` | session | A job's files: a page, the folder tree (each folder with its `count` and its `skipped` count), or CSV |
 | `GET /api/jobs/{id}/files/{rowid}` | session | One file of a job |
 | `GET /api/jobs/{id}/log` | session | A job's log |
-| `GET /api/jobs/{id}/strip` | session | The thumbnail strip |
+| `GET /api/jobs/{id}/strip` | session | The thumbnail strip (each tile says whether its file is `skipped`) |
 | `GET /api/thumbs/{rowid}` | session | A file's thumbnail |
 | `POST /api/thumbs/clear` | session + CSRF | Delete every thumbnail |
 
