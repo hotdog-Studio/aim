@@ -619,8 +619,8 @@ The same exporter runs on Windows, with the program from [Tools on Windows](depl
 - **Paths are not stable between plugs.** restic records absolute paths. A card read in place has its drive letter in them, and the letter can change from one plug to the next, so a snapshot of the card's files has different paths each time. restic's de-duplication is by content, so the data is still stored once; what
   changes is a file's path in the snapshot, and so `unchanged`, which compares paths (Paths and hosts above says the same for a work folder).
 - **Long paths, spaces and non-ASCII names** went through `--files-from-raw` in a test against the real restic: a drive letter, a folder with spaces, letters outside ASCII, an 8.3 temp folder and a path past 260 characters each gave one verdict, and the second job skipped all of them.
-- **A restic that is ended mid-backup** (a Cancel, or AIM ended outright) leaves one stale lock in the repository. The next job backs up normally, because a backup takes only a shared lock and AIM never runs a command that needs the exclusive one (`forget`, `prune`, `check`);
-  the stale lock stays in the repository until you run `restic unlock` yourself, which you may want to do before you run one of those by hand. This was measured on Windows with a real restic ended mid-backup.
+- **A restic that is ended mid-backup** leaves one stale lock in the repository. The next job backs up normally, because a backup takes only a shared lock and AIM never runs a command that needs the exclusive one (`forget`, `prune`, `check`);
+  the stale lock stays in the repository until you run `restic unlock` yourself, which you may want to do before you run one of those by hand. This was measured on Windows with a real restic that AIM's own tree kill ended while it held the repository lock (a `backup --stdin` run, which locks before it reads; AIM's own `--files-from-raw` backup takes its lock once the list is read). An outright end of AIM kills restic the same way and was not run separately.
 - **An `rclone:` repository** is started with `-o rclone.program=<path>` when AIM's rclone is in the tools folder or the bundled folder, quoted for restic's own splitting; a path with a drive letter, backslashes and a space worked against the real restic and rclone.
 
 ## Notifications and health
@@ -834,7 +834,7 @@ above and below it keep the loaded page's numbers until you reload.
 ## Tools
 
 Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumbnails, and the video and timelapse transforms), dnglab, libheif's
-converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows and macOS decode HEIC themselves), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
+converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows decodes HEIC itself, and macOS runs the same code, not tried on a Mac), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
 (`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
 install, and neither is the Immich CLI, which ships with AIM as a Node package. The image carries all of these. On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
@@ -844,7 +844,7 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
 
 - **Settings, Tools.** The Tools section lists every one of those programs as `Found at <path>` or `Not installed — needed by <features>`
   (the features by their names in Settings, with `(off)` after one that is switched off). A program that ships with AIM reads `Included with AIM at <path>`: the Immich CLI, and on Windows a program that `tools:fetch` put in the folder of programs that ship with AIM. On
-  Windows a missing program that `tools:fetch` fetches also says `Run corepack pnpm tools:fetch to get it`. A program AIM does not need on this system, because AIM does its work itself (libheif's tools on Windows and macOS: AIM decodes HEIC and HEIF itself), reads
+  Windows a missing program that `tools:fetch` fetches also says `Run corepack pnpm tools:fetch to get it`. A program AIM does not need on this system, because AIM does its work itself (libheif's tools on Windows, and on macOS by the same code, not tried on a Mac: AIM decodes HEIC and HEIF itself), reads
   `Built in on this system: AIM does not use this program`, followed by the features, whether or not one is installed, and is never counted as missing. A tool that is missing turns off only the features that
   need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
   after at most about a minute (lookups are remembered for 30 seconds and the report is refreshed with the 60 second health check), and at once after a save of Settings. The section is the page as it loaded; it does not update live.
@@ -893,7 +893,7 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
   folder (a `heif-dec` in the tools folder beats a `heif-convert` on `PATH`).
 - **Remembered for 30 seconds.** Both found and missing answers; a save of Settings (`POST /settings/reload`) or a restart looks again.
 - **The folder of programs that ship with AIM.** Only Windows on x64 has one. In a clone it is `vendor\tools\win32-x64` (three folders above the worker's code), in a build folder `tools\win32-x64` (two above `worker\dist`); AIM knows it by that position and never
-  searches up the tree or reads the working folder. `AIM_BUNDLED_TOOLS_DIR` names another folder instead, on any system (set to nothing: none). Linux and the image have none, so nothing there can change what is found. The Settings text for a program found in it is `Included with AIM at <path>`.
+  searches up the tree or reads the working folder. `AIM_BUNDLED_TOOLS_DIR` names another folder instead, on any system (set to nothing: none). Linux and the image have no such folder by position, so unless that variable is set nothing there can change what is found. The Settings text for a program found in it is `Included with AIM at <path>`.
 - **restic and rclone.** An `rclone:` repository is started with `-o rclone.program=<the rclone AIM resolved>` only when that rclone is in the
   tools folder or the folder of programs that ship with AIM (an rclone on `PATH` is found by restic itself, so an existing install's arguments do not change). The path is quoted for
   restic's own splitting. A path that cannot be written that way (it holds both kinds of quote mark, or ends in a backslash) is refused with
@@ -1325,8 +1325,7 @@ types.
 - On a native Linux run (outside the image, not a supported install) nothing ends the worker and the web server when the supervisor is killed outright:
   the worker keeps the lock, so the next start says "AIM is already running"; `node start.mjs stop` ends the worker, and the web server keeps its port until
   you end it yourself. The image is not affected.
-- On a native Linux or macOS run a worker that is killed outright also leaves the programs it had started: an ffmpeg that was encoding and rclone's daemon, which keeps its port (5572), so the next start meets a held port. End them yourself. A normal
-  stop leaves nothing, and a hard end on Windows leaves nothing either, because the helper's job ends them. The image is not affected. This was measured on Linux in the lane image; macOS follows the same code and has not been tried on a Mac.
+- On Windows the tools end with AIM, however it is ended. On a native Linux or macOS run (macOS runs the same code and has not been tried on a Mac) a worker that is killed outright can also leave the programs it had started: an ffmpeg that was encoding and rclone's service, which keeps its port (5572), so the next start meets a held port. End them yourself. Docker is not affected. A normal stop (`node start.mjs stop`) leaves nothing on both systems, and that is what the native smoke checks, with an encode running. The limit was measured on Linux in the lane image.
 - The helper dying is also a hard end, by design ([architecture.md](architecture.md#the-windows-helper)).
 
 ### How a tool is ended
@@ -2152,7 +2151,7 @@ otherwise when you save, and the transform checks again when the job starts.
 
 One transform type, **HEIC/HEIF to JPEG**, makes a JPEG copy of each phone `.heic` and `.heif` photo and each Canon or
 Sony `.hif` still, for software and browsers that cannot open HEVC pictures. On Linux it needs `heif-convert`, which the image
-gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC). On Windows and macOS it needs no program: AIM decodes the picture itself ([below](#windows-and-macos-the-decoder-is-built-into-aim)). Every system needs exiftool, which comes inside AIM.
+gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC). On Windows and macOS it needs no program: AIM decodes the picture itself ([below](#windows-and-macos-the-decoder-is-built-into-aim); macOS: same code, not tried on a Mac). Every system needs exiftool, which comes inside AIM.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -2188,7 +2187,7 @@ failure.
 
 **A file with several images** (a collection, not a Live Photo) gets one JPEG, of the primary image; the job log says so.
 
-**Failures** are per file, like every transform's: `heif-convert` missing or unable to decode the file fails that file (on Windows and macOS, the built-in decoder refusing it), the
+**Failures** are per file, like every transform's: `heif-convert` missing or unable to decode the file fails that file (on Windows and macOS, the built-in decoder refusing it; macOS not tried on a Mac), the
 original still goes on and the job ends `partial`. The new JPEG is removed when anything goes wrong, and Cancel stops
 `heif-convert` (or the decoder's process).
 
@@ -2197,7 +2196,7 @@ Making the thumbnailer use `heif-convert` where it is installed is a possible la
 
 #### Windows and macOS: the decoder is built into AIM
 
-There is no libheif program for either system, so AIM decodes the picture itself with libheif 1.23.5 compiled to WebAssembly (the npm package `libheif-js`, LGPL-3.0, which ships inside AIM; nothing to install and no program for Settings, Tools to ask for: its row reads "Built in on this
+There is no libheif program for either system (macOS runs the same code and has not been tried on a Mac), so AIM decodes the picture itself with libheif 1.23.5 compiled to WebAssembly (the npm package `libheif-js`, LGPL-3.0, which ships inside AIM; nothing to install and no program for Settings, Tools to ask for: its row reads "Built in on this
 system"). The decoder runs in a process of its own, AIM's own Node, for each file, so a Cancel or the time limit ends it outright and the memory goes back. Everything above holds: the JPEG's name, quality and metadata (exiftool copies them from the HEIC, as on Linux), the orientation applied once, HDR files passed through, one JPEG of a
 file with several images. What is particular to it:
 
@@ -2212,7 +2211,7 @@ file with several images. What is particular to it:
 
 #### A finding about the Linux tool
 
-Debian's `heif-convert` (libheif 1.15.1), which the image uses, was measured converting a HEIC **grid** (a picture stored as tiles, as phones store large ones) whose colour matrix is not BT.601 and whose colour description is on the grid item only: it converts as if the matrix were BT.601, so greys are right, skin and sky come out about 5 of 255 off, foliage about 12 and saturated colours 20 to 30. The built-in decoder reads the same file right, measured against the known source picture,, and Windows' own decoder (the one its photo apps use) shows the same wrong colours as `heif-convert` for such a file. The file was made by the Windows HEIF encoder in a test, and it is not established that any real phone or camera writes this shape. The Linux transform is not changed; whether to give it the built-in decoder too is undecided.
+Debian's `heif-convert` (libheif 1.15.1), which the image uses, was measured converting a HEIC **grid** (a picture stored as tiles, as phones store large ones) whose colour matrix is not BT.601 and whose colour description is on the grid item only: it converts as if the matrix were BT.601. Measured on the test picture: its saturated colours came out 20 to 30 of 255 off, and the whole picture 12 of 255 on average. That greys are right and skin and sky come out about 5 off, foliage about 12, is worked out from the matrix, not measured. The built-in decoder reads the same file right, measured against the known source picture, and Windows' own decoder (the one its photo apps use) shows the same wrong colours as `heif-convert` for such a file. The file was made by the Windows HEIF encoder, with the colour description added to the grid item by the test, and it is not established that any real phone or camera writes this shape. The Linux transform is not changed; whether to give it the built-in decoder too is undecided.
 
 **What to check on your own files.** The lane proves all of this on files `heif-enc` makes (and, for the built-in decoder, on the small files above). Real phone and camera files
 differ, so put one HEIC from your phone and one 10-bit `.HIF` from your Canon or Sony body through the transform: the JPEG

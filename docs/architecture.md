@@ -71,7 +71,7 @@ The wiring order is the way to read it:
 | Job queue | `jobs.ts` | Runs jobs: one per card, at most `max_concurrent_jobs` at once, PTP one at a time; handles Cancel |
 | Importer | `importer.ts`, `importer/*` | One job from mount to finish; see "The import pipeline" |
 | Exporters | `exporters/*` | The destinations; each is a plugin with `validate`, `test` and an `export` generator |
-| Transforms | `transforms/*` | Plugins that make derived files before export (proxies, JPEG previews, merges). The HEIC/HEIF transform takes its decoder from the platform (`decoderKindFor` in `heif-decode.ts`): Linux runs `heif-convert`, Windows and macOS run libheif as WebAssembly (`libheif-js`) in a Node child of its own, one per file |
+| Transforms | `transforms/*` | Plugins that make derived files before export (proxies, JPEG previews, merges). The HEIC/HEIF transform takes its decoder from the platform (`decoderKindFor` in `heif-decode.ts`): Linux runs `heif-convert`, Windows and macOS run libheif as WebAssembly (`libheif-js`) in a Node child of its own, one per file (macOS: same code, not tried on a Mac) |
 | Notifiers | `notifiers/*` | A queue with retries that delivers events to ntfy, Gotify, Apprise or a webhook, and keeps every event in the `notifications` table for the web app |
 | Bus and API | `bus.ts`, `api.ts`, `commands.ts` | An in-process event bus, and the Fastify API with a bearer-token check on every request |
 | Health | `health.ts` | Every minute: Immich reachable, folder roots mounted and with free space; also the daily job-log prune |
@@ -110,7 +110,7 @@ AIM shuts down.
 
 A tool is started by its absolute path, resolved by `tools.ts`: the tools folder first, then what ships with AIM, then `PATH` (see [operations.md](operations.md#the-tools-folder)). What ships with AIM is the
 Immich CLI package (`node_modules/@immich/cli` of the worker, found from the worker's own module folder, never from the working folder) and, on Windows x64 only, the folder of programs that `corepack pnpm tools:fetch` filled: `vendor/tools/win32-x64` in a checkout, `tools/win32-x64` in a
-build folder, each at a known position from the worker's code and never searched for up the tree (`AIM_BUNDLED_TOOLS_DIR` names another one). Linux and the image have no such folder, so their lookups differ from before in one place only, the Immich CLI.
+build folder, each at a known position from the worker's code and never searched for up the tree (`AIM_BUNDLED_TOOLS_DIR` names another one). Linux and the image have no such folder by position, so unless that variable is set their lookups differ from before in one place only, the Immich CLI.
 No `.cmd` or `.bat` file is ever run, and no shell string is built: a program that resolves only to a shim is reported and refused, and the
 Immich CLI is started as `node <its JavaScript entry>`, for the copy that ships with AIM and for npm's shim alike.
 

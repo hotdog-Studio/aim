@@ -275,9 +275,9 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
   installs the CLI globally, so `docker exec <container> immich` works as before. When the exporter finds no copy at all, its message is `immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH`.
 - (1.18.2) The job page has a **Hide skipped** box at the top right of its heading, on by default and remembered by the browser: it leaves skipped files out of the thumbnails, the Files list and the
   Files tree. It changes the view only (no count, export or record changes). What it does and where it stops are in [operations.md](operations.md#hide-skipped).
-- (1.18.2) On Linux the HEIC/HEIF to JPEG transform is unchanged: it still decodes with `heif-convert`. The image also carries `libheif-js` (about 9 MB unpacked, LGPL-3.0), which only Windows and macOS use; it is listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+- (1.18.2) On Linux the HEIC/HEIF to JPEG transform is unchanged: it still decodes with `heif-convert`. The image also carries `libheif-js` (about 9 MB unpacked, LGPL-3.0), which only Windows and macOS use (macOS runs the same code and has not been tried on a Mac); it is listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
   One finding about the Linux tool is in [operations.md](operations.md#heic-and-heif-to-jpeg).
-- (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS always encodes in software. Nothing changes on Linux.
+- (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS always encodes in software. Nothing changes in how it encodes on Linux.
 - (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
   carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
 
@@ -339,7 +339,7 @@ corepack pnpm install
 corepack pnpm build:app
 ```
 
-`build:app` took under a minute on the development PC when the clone had been built once before (the whole native smoke, which includes this build, took about 0.7 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
+`build:app` took under a minute on the development PC when the clone had been built once before (the whole native smoke, which includes this build and also encodes a clip, took about 1.5 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
 helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe`, `VERSION` (the version of the clone)
 and, when you fetched the tools first ([Tools on Windows](#tools-on-windows)), `tools\win32-x64\` with them. The build fails when the deployed worker holds no copy of the Immich CLI, which ships inside it.
 The folder holds copies, with no symbolic link or junction to the clone, so it can be moved to another place on the same machine
@@ -411,8 +411,8 @@ and in each of their `bin` folders, and the first match wins. The details, the `
 ### Tools on Windows
 
 Some features start programs of other projects: ffmpeg (thumbnails, video, timelapse), rclone, restic, dnglab (DNG conversion) and Hugin (HDR merge, focus stack,
-panorama). On Windows **one command fetches them**, pinned and hash-checked, into AIM's own folder, and AIM finds them there: no checklist, no change to `PATH`, no
-administrator rights.
+panorama). On Windows **one command fetches them**, pinned and hash-checked, into AIM's own folder, and AIM finds them there: no checklist, no change to `PATH`, and the command never asks for
+administrator rights (Hugin's installer unpacked without them on the development PC, the only PC that is known for).
 
 ```powershell
 corepack pnpm tools:fetch
@@ -483,7 +483,7 @@ holds absolute paths, so it stays where it was made.
 
 **Check the result:** `node scripts\assert-lane-tools.mjs --host` asks each program, the way AIM finds it, and prints where it was found; on a development PC the gate that runs the real-tool
 tests against them is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)). A tool that is missing is reported as `MISSING` with the one command
-that fetches it. `corepack pnpm preflight:lane:native` can still fail in its third stage after a complete fetch: that stage runs the real-tool suites, and a suite that fails names the case and the program it ran. That is not a fetch failure; the check for the fetch itself is `node scripts\assert-lane-tools.mjs --host`. In a clone, both commands and `corepack pnpm preflight:native` find the fetched programs in `vendor\tools`; another checkout that has fetched nothing (a clean clone for a gate, say) finds them only when `AIM_BUNDLED_TOOLS_DIR` names a fetched `vendor\tools\win32-x64` folder in the shell that starts the command, and otherwise stops at once saying which programs it cannot find.
+that fetches it. `corepack pnpm preflight:lane:native` can still fail in its third stage after a complete fetch: that stage runs the real-tool suites, and a suite that fails names the case and the program it ran. That is not a fetch failure; the check for the fetch itself is `node scriptsassert-lane-tools.mjs --host`. In a clone, both commands and `corepack pnpm preflight:native` find the fetched programs in `vendor\tools`; another checkout that has fetched nothing (a clean clone for a gate, say) finds them only when `AIM_BUNDLED_TOOLS_DIR` names a fetched `vendor\tools\win32-x64` folder in the shell that starts the command, and otherwise stops at once saying which programs it cannot find.
 
 The table is the list of programs: for each, the Windows build AIM is tested with, how its version compares with the release the repo's `Dockerfile` pins for the Linux image, what the command does
 for it, and where AIM finds the file. All of them are 64-bit builds for Windows 10 or 11 on Intel or AMD.
@@ -556,12 +556,10 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
 
 ### A native run on Linux
 
-`node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. Two known
-limits (by the same code they apply on macOS, which has not been tried on a Mac). A supervisor that is killed outright (SIGKILL) leaves the worker and the web server running. The worker keeps `aim.lock`, so the next start says
-"AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server keeps its port until you end it. And a worker that is killed outright leaves the programs it had
-started running: an ffmpeg that was encoding, and rclone's daemon, which holds its port (5572) until you end it, so the next start meets a held port. End them yourself. A normal stop, Ctrl+C or `node start.mjs stop`, leaves nothing (the native smoke checks that with an encode running), and on Windows the helper's job ends them too when AIM is ended outright
-(the smoke ends the supervisor, the worker and the helper that way with an encode running and finds nothing left). The image is
-not affected: its init ends everything when the container stops.
+`node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. On Windows the tools end with AIM, however it is ended (the helper's job). On native Linux and macOS (macOS runs the same code and has not been tried on a Mac) a worker or a supervisor that is
+ended outright (SIGKILL) can leave things running. A killed supervisor leaves the worker and the web server: the worker keeps `aim.lock`, so the next start says "AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server
+keeps its port until you end it. A killed worker can leave the programs it had started: an ffmpeg that was encoding, and rclone's service, which holds its port (5572) until you end it, so the next start meets a held port. End them yourself. Docker is not affected: the image's init ends everything when the container stops.
+A normal stop, `node start.mjs stop`, leaves nothing on Linux or on Windows, and that is what the native smoke checks, with an encode running. (The smoke also ends the supervisor, the worker and, on Windows, the helper outright with an encode running: on Windows it finds nothing left; on Linux it reports what survived, ends it and does not fail.)
 
 ### Reaching AIM from other computers
 
