@@ -48,7 +48,7 @@ describe('Dockerfile.windows', () => {
     assert.ok(!/msiexec|\.msi|Start-Process|\.exe\s+\/(?:s|quiet)/i.test(run.replace('node.exe', '')), 'no installer is run');
   });
 
-  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core has none: argon2, dnglab and Hugin import them)', () => {
+  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core is believed to lack it: argon2, dnglab and Hugin import it)', () => {
     const run = of('RUN').find((l) => l.includes('vc_redist'));
     assert.match(windows, /^ARG VCREDIST_VERSION=14\.\d+\.\d+\.\d+$/m);
     const sha = /^ARG VCREDIST_SHA256_X64=([0-9a-f]{64})$/m.exec(windows)?.[1];

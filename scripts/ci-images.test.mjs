@@ -658,7 +658,8 @@ describe('what the check prints when the container does not come up (the first W
 
   it('the health command prints the HTTP status or the connection error code and exits 1, with no double quote', () => {
     const [, , script] = healthCommand('win');
-    assert.match(script, /console\.log\('HTTP '\+r\.status\);process\.exit\(1\)/);
+    assert.match(script, /console\.log\('HTTP '\+r\.status\);process\.exitCode=1/);
+    assert.ok(!script.includes('process.exit('), 'the script ends by itself: process.exit can cut output that is still being written to a pipe');
     assert.match(script, /e\.cause&&e\.cause\.code/);
     assert.ok(!script.includes('"'));
   });

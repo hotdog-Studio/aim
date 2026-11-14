@@ -12,7 +12,7 @@ ARG RCLONE_VERSION=1.75.2
 # The dnglab release the image ships (the DNG conversion transform): the project's own static build, which Debian does not
 # package. Pinned three ways, each on one line because scripts/preflight-linux.mjs reads them with sed (R541): the release,
 # and the SHA-256 of its amd64 and arm64 .deb. Bump all three together on purpose (docs/deploy.md has the commands); the
-# hashes are those of the files on the release page. The release pipeline builds amd64 on the controller and arm64 on a Raspberry Pi agent; that arm64 build has not run yet, so the arm64 hash has been checked only once, under emulation, when the pin was made (docs/deploy.md).
+# hashes are those of the files on the release page. The release pipeline builds amd64 on the controller and arm64 on a Raspberry Pi agent; the first arm64 build ran on the Pi in Jenkins build 3 and passed this hash check natively (`dnglab_0.8.0-1_arm64.deb: OK`); before that it had been checked only once, under emulation, when the pin was made (docs/deploy.md).
 ARG DNGLAB_VERSION=0.8.0
 ARG DNGLAB_SHA256_AMD64=8d21eebdf827a45e6ca10229c68f241830f37826cbbf9a1ee17cced27d60d1c1
 ARG DNGLAB_SHA256_ARM64=5cf649d521aadebf7922b503dce3f5ea77334bf89ed4cc53f1031f119cbc57f6

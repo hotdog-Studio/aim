@@ -75,10 +75,10 @@ const nodeSpec = (modules = []) => ({ probes: [{ name: 'node', cmd: 'node', args
 async function runProbe(spec, fetch) {
   const [, , script] = probeCommand(spec);
   const printed = [];
-  const process = noExit();
-  await vm.runInNewContext(script, { fetch, Buffer, require: createRequire(import.meta.url), console: { log: (line) => printed.push(line) }, process });
+  const stub = noExit();
+  await vm.runInNewContext(script, { fetch, Buffer, require: createRequire(import.meta.url), console: { log: (line) => printed.push(line) }, process: stub });
   const first = printed[0];
-  return { printed, exit: process.exitCode, report: first?.startsWith('{') ? JSON.parse(first) : undefined };
+  return { printed, exit: stub.exitCode, report: first?.startsWith('{') ? JSON.parse(first) : undefined };
 }
 
 /** A stand-in `process` whose `exit` fails the test: the scripts end by themselves with `exitCode` set. */

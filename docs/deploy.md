@@ -301,7 +301,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 
 Every release (a green build of `main`, or of the current sprint's `sprint-<N>/<name>` branch) builds three images of the same commit and version
 and publishes them to the registry under `<registry>/hotdogstudio/aim`, the registry named in [versioning.md](versioning.md). Only
-the first of the three has ever been run by anyone.
+the first of the three has been in use. One Jenkins run (build 3) has built the other two: the arm64 image passed its start check, the Windows image failed its own, and neither has been pushed.
 
 | Image | Tags | Pull | Status |
 | --- | --- | --- | --- |
@@ -340,7 +340,7 @@ pushes all three.
 
 The start check is not a test lane: no test suite, no SonarQube and no Cypress run on an agent, and the check does not import anything, read a card
 or run a transform. It shows that the image starts and that its programs start inside it. `scripts/ci-images.test.mjs` tests the logic against a
-recorded Docker; no real engine has run it.
+recorded Docker; the real engines have run it once (build 3: arm64 passed, Windows failed), and not since the change that followed.
 
 The Jenkins global **`AIM_PLATFORM_IMAGES`** decides what a release needs. Unset, empty or `on`: all three images are required, so an agent that is off
 or broken blocks the release (no tag is made unless both platform images were built and started). `off`: this build makes the Linux x64 image

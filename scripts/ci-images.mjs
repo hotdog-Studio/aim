@@ -90,11 +90,12 @@ export function buildArgs({ platform, version, sha, commit }) {
 /**
  * The command the start check runs inside the container: GET /api/health on its own loopback, the body printed when the answer is 200. When it is not,
  * the REASON is printed (`HTTP 500`, or the connection error's code such as ECONNREFUSED) and the exit code is 1, so the poll that failed says why
- * (a poll that only said "Command failed: docker exec ..." hid the HTTP 500 of the first Windows run). No double quote anywhere (Windows command lines).
+ * (a poll that only said "Command failed: docker exec ..." did not say why it failed). The script ends by itself with `process.exitCode` set, never `process.exit()`, which can cut output
+ * that is still being written to a pipe (a cut answer would be an unparseable one, polled until the whole bound). No double quote anywhere (Windows command lines).
  */
 export function healthCommand(platform) {
   const script =
-    "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok){console.log('HTTP '+r.status);process.exit(1)}console.log(await r.text())},e=>{console.log(String((e.cause&&e.cause.code)||e.message));process.exit(1)})";
+    "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok){console.log('HTTP '+r.status);process.exitCode=1;await r.body.cancel();return}console.log(await r.text())},e=>{console.log(String((e.cause&&e.cause.code)||e.message));process.exitCode=1})";
   return [platformOf(platform).node, '-e', script];
 }
 
