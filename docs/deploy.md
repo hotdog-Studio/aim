@@ -268,6 +268,18 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
   ([operations.md](operations.md#a-cards-history-across-clock-and-time-zone-changes)). The Cards page's file count, and the number Forget history and Delete card report,
   count a recognised file once, so a card whose index holds such a file twice shows one file less. Nothing else changes on Linux: `block` and `ptp` are still the sources of a
   new install, and Unmount and "Safe to remove" read as before.
+- (1.18.2) The Immich CLI now ships inside AIM, as a dependency of the worker (`@immich/cli` 3.3.5), and the Immich (CLI) exporter starts it with AIM's own Node.
+  AIM looks for it in the tools folder first, then at the shipped copy, then on `PATH`, so on Linux a copy of the CLI on `PATH` no longer wins over the shipped one. In the
+  image both are the same release, so nothing differs there. To use another release (the CLI's major follows the Immich server's), put it in the tools folder
+  ([operations.md](operations.md#the-tools-folder)). Settings, Tools now reads "Included with AIM at <path>" for it where it read "Found at /usr/local/bin/immich"; the image still
+  installs the CLI globally, so `docker exec <container> immich` works as before. When the exporter finds no copy at all, its message is `immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH`.
+- (1.18.2) The job page has a **Hide skipped** box at the top right of its heading, on by default and remembered by the browser: it leaves skipped files out of the thumbnails, the Files list and the
+  Files tree. It changes the view only (no count, export or record changes). What it does and where it stops are in [operations.md](operations.md#hide-skipped).
+- (1.18.2) On Linux the HEIC/HEIF to JPEG transform is unchanged: it still decodes with `heif-convert`. The image also carries `libheif-js` (about 9 MB unpacked, LGPL-3.0), which only Windows and macOS use; it is listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
+  One finding about the Linux tool is in [operations.md](operations.md#heic-and-heif-to-jpeg).
+- (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS always encodes in software. Nothing changes on Linux.
+- (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
+  carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
 
 ### To 1.17
 
@@ -292,13 +304,14 @@ is the first step of Windows support, and what it covers is narrower than the im
 - **What this release delivers.** AIM starts, creates a private config folder, imports from a card reader (a USB card reader or stick that Windows mounts), a drop folder and a browser upload, starts the rclone
   remote source and says whether rclone is installed, takes a folder on a drive letter or a network share as a destination root, lists the
   programs it can use and which are missing, and stops cleanly (with the 30 second grace for a running import) or, when it is ended outright, ends the
-  tools it had started (with the helper below; a helper that dies ends AIM). The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here.
+  tools it had started (with the helper below; a helper that dies ends AIM). The code paths for those are built, and tested on Windows with stand-ins. The programs that transforms and destinations start were run on the development PC, a Windows 11 machine with the builds
+  `corepack pnpm tools:fetch` downloads (ffmpeg 9.0.2, rclone 1.75.2, restic 0.19.1, dnglab 0.8.0, Hugin 2025.0.1 and ASC MHL 1.2), by the real-tool tests ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)); no other build of them is promised. A real network share has not been tried.
 - **The card reader** reads a card in place, as a drop folder is read, and Unmount ejects the volume; both are built and tested with a fake helper and without a card. The first real eject on
   a card is the owner's check ([testing.md](testing.md#checks-only-the-owner-can-make)), so if a row says Windows would not let AIM eject a card, eject it in Windows. It needs the
   device helper ([below](#the-windows-helper)); what counts as a card is in [operations.md](operations.md#card-readers-on-windows).
-- **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) are looked up and reported,
-  but they are not yet proven to work on Windows; you install them yourself, from [Tools on Windows](#tools-on-windows) (the Windows build of each, the install line and where AIM finds it). A test gate for those builds
-  exists ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)); it does not yet claim that they work.
+- **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) come with a build
+  folder only if you fetched them before you built it: one command fetches them ([Tools on Windows](#tools-on-windows)), and `build:app` copies what was fetched into the folder. The Electron builds planned for every system
+  (Linux and macOS included) are meant to carry their tools, so a fresh machine needs nothing else; none exists yet.
 - **Not offered.** A Windows service, an installer, a Windows container image and a Windows build agent do not exist. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
   tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
@@ -327,9 +340,11 @@ corepack pnpm build:app
 ```
 
 `build:app` took under a minute on the development PC when the clone had been built once before (the whole native smoke, which includes this build, took about 0.7 minutes there); a first build, and `corepack pnpm install`, take longer. It builds the web app and the worker, deploys the worker with its production dependencies, compiles the
-helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe` and
-`VERSION` (the version of the clone). The folder holds copies only, with no links to the clone, so it can be moved to another place on the same machine
-type. Start it with `node dist\aim\start.mjs`; the web server is at `http://127.0.0.1:8000`, and `node dist\aim\start.mjs stop` stops it.
+helper with the C# compiler that ships with Windows, and writes `dist\aim\`: `worker\`, `web\`, `start.mjs`, `helper\aim-helper.exe`, `VERSION` (the version of the clone)
+and, when you fetched the tools first ([Tools on Windows](#tools-on-windows)), `tools\win32-x64\` with them. The build fails when the deployed worker holds no copy of the Immich CLI, which ships inside it.
+The folder holds copies, with no symbolic link or junction to the clone, so it can be moved to another place on the same machine
+type; the one thing that is not a plain copy is each big program of the fetched tools (4 MiB and up), which is a hard link to the file in `vendor\tools` where the volume allows one (a hard link is a real file
+that two paths name; deleting one path leaves the file under the other). Start it with `node dist\aim\start.mjs`; the web server is at `http://127.0.0.1:8000`, and `node dist\aim\start.mjs stop` stops it.
 `corepack pnpm build:app --out=<folder>` builds somewhere else.
 
 - **Build on the machine type that will run it.** The folder holds native modules (SQLite, the password hash, the image library) built for the
@@ -381,15 +396,17 @@ a supported system.
 
 ### Tools
 
-AIM does not install or download programs. The user installs the ones a feature needs: ffmpeg and ffprobe (thumbnails, video,
-timelapse), dnglab, libheif's converter and `heif-info`, enfuse and align_image_stack, Hugin's tools (panorama), rclone, restic and the Immich
-CLI. Settings has a Tools section that says which are found and which features a missing one turns off ([operations.md](operations.md#tools)).
+AIM does not install programs on its own. The ones a feature needs are: ffmpeg and ffprobe (thumbnails, video,
+timelapse), dnglab, libheif's converter and `heif-info` (Linux only: Windows decodes HEIC itself), enfuse and align_image_stack, Hugin's tools (panorama), rclone and restic. The Immich CLI ships with AIM. On Windows `corepack pnpm tools:fetch`
+fetches the programs into the clone ([Tools on Windows](#tools-on-windows)); elsewhere you install them, and the image carries them. Settings has a Tools section that says which are found and which
+features a missing one turns off ([operations.md](operations.md#tools)).
 
-For each name AIM looks in its tools folder first, then on `PATH`. The tools folder is `tools\` in the config folder
+For each name AIM looks in its tools folder first, then at what ships with AIM (the Immich CLI package, and on Windows the programs `tools:fetch` put in `vendor\tools\win32-x64`, or a build folder's `tools\win32-x64`), then on `PATH`.
+The tools folder is `tools\` in the config folder
 (`%ProgramData%\AIM\tools`) unless `AIM_TOOLS_DIR` names another. Unzip a program into it, or into a folder of its own inside it (for
 example `tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`): AIM looks in the folder itself, in each folder directly inside it
 and in each of their `bin` folders, and the first match wins. The details, the `.cmd` shim rule and the Immich CLI are in
-[operations.md](operations.md#the-tools-folder). On Windows, [Tools on Windows](#tools-on-windows) below lists the build of each program, how to install it and where to put it.
+[operations.md](operations.md#the-tools-folder). On Windows, [Tools on Windows](#tools-on-windows) below says what the fetch command downloads and where each program ends up.
 
 ### Tools on Windows
 
@@ -453,7 +470,7 @@ the gate asks for, and `nona`, which `hugin_executor` starts, are checked). What
 
 - Just before it starts msiexec the command prints what it is about to run, that the file's SHA-256 matched, that an installer can run steps of its own with your rights, that this is the same trust as installing Hugin yourself, and how to skip it. msiexec is started from a copy of the verified file in the command's own folder, re-hashed right before it starts, and by the path under the Windows directory that the process loader reports (not from `SystemRoot` or any variable).
 - Known: the program is `msiexec`, started without elevation, with a timeout of 10 minutes; at the timeout the command ends the whole process tree it started (by the pid it spawned, with `taskkill /T`, never by image name) and removes the unpack folder. The Windows Installer service, a system service that msiexec may have asked to do part of the work, is not a child of it, is never touched, and may finish or time out by itself.
-- What is not known: whether the MSI has steps of its own in its administrative sequence (they would run with your rights); whether the administrative mode writes anything outside the folder it is given (registry, installer logs); whether Windows allows it without administrator rights for this MSI, which is not known until it is
+- What is not known: whether the MSI has steps of its own in its administrative sequence (they would run with your rights); whether the administrative mode writes anything outside the folder it is given (registry, installer logs); whether Windows allows it without administrator rights for this MSI: it did on the development PC, from a normal account, and that is the only PC it is known for; elsewhere it is not known until it is
   run (a refusal reads 1925 or 740 and is reported). The size and entry limits are checked after msiexec has finished, so they do not bound the disk during the run.
 - When it does not work (or the path of the clone holds a space, which msiexec's syntax cannot take), the command says why, keeps msiexec's log as `vendor\tools\win32-x64\hugin-msi.log`, goes on with the others, exits 1 and records the state: Settings then shows Hugin's three transforms (HDR, focus stack, panorama) as "Not available on Windows", and the native gate skips their four suites for that reason only. A Hugin that was never fetched is not that state: it is a missing tool, counted as missing, and Settings says to run the command. A Hugin of your own in the tools folder (`%ProgramData%\AIM\tools\hugin\bin`) is used instead.
 
@@ -466,14 +483,14 @@ holds absolute paths, so it stays where it was made.
 
 **Check the result:** `node scripts\assert-lane-tools.mjs --host` asks each program, the way AIM finds it, and prints where it was found; on a development PC the gate that runs the real-tool
 tests against them is `corepack pnpm preflight:lane:native` ([testing.md](testing.md#the-native-real-tool-gate-preflightlanenative)). A tool that is missing is reported as `MISSING` with the one command
-that fetches it. `corepack pnpm preflight:lane:native` can still fail in its third stage after a complete fetch: some real-tool suites still start tools by bare name or from a fixed Linux path, which a later task replaces. That is not a fetch failure; the check for the fetch itself is `node scripts\assert-lane-tools.mjs --host`.
+that fetches it. `corepack pnpm preflight:lane:native` can still fail in its third stage after a complete fetch: that stage runs the real-tool suites, and a suite that fails names the case and the program it ran. That is not a fetch failure; the check for the fetch itself is `node scripts\assert-lane-tools.mjs --host`. In a clone, both commands and `corepack pnpm preflight:native` find the fetched programs in `vendor\tools`; another checkout that has fetched nothing (a clean clone for a gate, say) finds them only when `AIM_BUNDLED_TOOLS_DIR` names a fetched `vendor\tools\win32-x64` folder in the shell that starts the command, and otherwise stops at once saying which programs it cannot find.
 
 The table is the list of programs: for each, the Windows build AIM is tested with, how its version compares with the release the repo's `Dockerfile` pins for the Linux image, what the command does
 for it, and where AIM finds the file. All of them are 64-bit builds for Windows 10 or 11 on Intel or AMD.
 
 | Group | Programs and what AIM uses them for | Windows build | Version (the Dockerfile's pin) | What `tools:fetch` does | Where AIM finds it |
 | --- | --- | --- | --- | --- | --- |
-| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; AIM's ffmpeg arguments have not been run against 9.0.2 yet: the real-tool tests will) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
+| ffmpeg, ffprobe | `ffmpeg`, `ffprobe`: video thumbnails, the video and timelapse transforms | **third-party build** by gyan.dev (ffmpeg.org publishes source only), its "essentials" zip; GPL | 9.0.2 (no pin: the image has Debian's 5.1; the real-tool tests ran AIM's ffmpeg arguments against 9.0.2 on the development PC, and the timelapse needed two additions there, below) | downloads the zip, takes `ffmpeg.exe` and `ffprobe.exe` | `vendor\tools\win32-x64\ffmpeg\bin\` |
 | rclone | `rclone`: the rclone source and exporter, and restic's `rclone:` repositories | the rclone project's own build, a zip | 1.75.2 (the pin) | downloads the zip, takes `rclone.exe` | `vendor\tools\win32-x64\rclone\rclone.exe` |
 | restic | `restic`: the Restic exporter | the restic project's build, a zip with one exe | 0.19.1 (the pin) | downloads the zip and stores its exe as `restic.exe` (AIM looks for that name) | `vendor\tools\win32-x64\restic\restic.exe` |
 | dnglab | `dnglab`: the DNG conversion transform | the dnglab project's build, a zip | 0.8.0 (the pin) | downloads the zip, takes `dnglab.exe` and the files beside it | `vendor\tools\win32-x64\dnglab\dnglab.exe` |
@@ -490,8 +507,13 @@ for it, and where AIM finds the file. All of them are 64-bit builds for Windows 
   yours is read like a folder placed there. Start AIM once before you make the folder, so AIM creates `%ProgramData%\AIM` as a private folder, or set `AIM_TOOLS_DIR` to a folder of your
   own. Remove a link with `cmd /c rmdir "<the link>"`, which removes the link and never what it points to. If PowerShell says "running scripts is disabled" for `npm`, use `npm.cmd`
   (and `immich.cmd`): the policy refuses the `.ps1` scripts npm installs, not the `.cmd` ones.
-- **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says. When the option is on, the job log carries one warning line, `Hardware encoding (vaapi) is not available: /dev/dri/renderD128 is not there (map /dev/dri into the container); encoding in software` (`qsv` in place of `vaapi` when that is the option); the advice about the container is the Linux image's and does not apply here.
+- **Software encoding only.** The ffmpeg build lists hardware encoders, but the video transform's hardware option needs a Linux render device, so on Windows the video transform encodes with x264 in software whatever that option says. When the option is on, the job log carries one warning line, `Hardware encoding (vaapi) is not available: VAAPI and QSV need a Linux render device, which Windows does not have; encoding in software` (`qsv` in place of `vaapi` when that is the option), and the setting's own text in Settings begins "Linux only".
 - **Restic and rclone.** A restic repository `rclone:` is started with the rclone AIM found: when that one is in the tools folder or the bundled folder AIM tells restic its path; when it is on `PATH`, restic finds it itself.
+  restic prints each file it saved as a snapshot path, which on Windows is not the path AIM sent (`C:\Users\me\a.jpg` is `/C/Users/me/a.jpg`); AIM maps it back before it decides a file was saved. The paths in a snapshot keep the drive letter, which can change
+  between plugs of a card, so a snapshot's paths are not stable; restic's de-duplication is by content and is not affected ([operations.md](operations.md#restic-on-windows)).
+- **Two ffmpeg 9 and Hugin 2025 differences, handled on Windows only.** For the timelapse, ffmpeg 9 tags a video made from JPEG frames as full range and adds a frame at some frame rates, so on Windows AIM adds `scale=out_range=tv` and holds the video to one frame per picture; the
+  Linux lane (Debian's ffmpeg 5.1) shows neither, and the Linux arguments are unchanged. The focus stack's alignment with Hugin 2025.0.1 fails on a bracket whose frames grow slightly from step to step unless it is allowed a larger control-point error, so on Windows AIM adds `-t 5` there (the image's Hugin 2022 fits it with the default); `align_image_stack` on Windows also
+  skips a frame it cannot read and exits 0, which AIM's own count check turns into "leave the bracket alone". These are measured on the one build of each program the fetch command downloads, and are not promised for another.
 
 ### Start
 
@@ -534,9 +556,11 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
 
 ### A native run on Linux
 
-`node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. One known
-limit: a supervisor that is killed outright (SIGKILL) leaves the worker and the web server running. The worker keeps `aim.lock`, so the next start says
-"AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server keeps its port until you end it. The image is
+`node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. Two known
+limits (by the same code they apply on macOS, which has not been tried on a Mac). A supervisor that is killed outright (SIGKILL) leaves the worker and the web server running. The worker keeps `aim.lock`, so the next start says
+"AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server keeps its port until you end it. And a worker that is killed outright leaves the programs it had
+started running: an ffmpeg that was encoding, and rclone's daemon, which holds its port (5572) until you end it, so the next start meets a held port. End them yourself. A normal stop, Ctrl+C or `node start.mjs stop`, leaves nothing (the native smoke checks that with an encode running), and on Windows the helper's job ends them too when AIM is ended outright
+(the smoke ends the supervisor, the worker and the helper that way with an encode running and finds nothing left). The image is
 not affected: its init ends everything when the container stops.
 
 ### Reaching AIM from other computers
@@ -715,12 +739,12 @@ networks:
     name: immich_default # the network your Immich compose project created
 ```
 
-The image also includes the Immich CLI (`@immich/cli` 3.3.5), so the `immich-cli` exporter, the
-fallback for when the server and the bundled SDK drift apart, works without extra setup. The image
-sets no `IMMICH_*` variables. The release is the `Dockerfile`'s `ARG IMMICH_CLI_VERSION`: the image's `npm install -g` and the
-real-tool lane that tests the CLI (`corepack pnpm preflight:lane`) read the same line, and the lane asserts that the CLI it
-installed answers that version. Bump it on purpose, together with the Immich server major the exporter targets, and run
-`corepack pnpm preflight:lane` from a commit with the change.
+AIM ships the Immich CLI (`@immich/cli` 3.3.5) as a dependency of the worker, in the image and in a native build, so the `immich-cli` exporter, the
+fallback for when the server and the bundled SDK drift apart, works without extra setup; AIM starts it with its own Node. The image also installs it globally, so `docker exec <container> immich` works. The image
+sets no `IMMICH_*` variables. The release is the `Dockerfile`'s `ARG IMMICH_CLI_VERSION`: the image's `npm install -g`, the worker's `package.json` (which pins the same release exactly, with no range) and the
+real-tool lane that tests the CLI (`corepack pnpm preflight:lane`) read the same number, `scripts/lane-tools.test.mjs` fails when the `Dockerfile`, `package.json` and the lockfile differ, and the lane asserts that the CLI it
+installed answers that version. To bump it, on purpose and together with the Immich server major the exporter targets: change the `ARG`, run `corepack pnpm --filter @aim/worker add --save-exact @immich/cli@<release>`, then
+`node scripts/third-party.mjs --refresh`, then `corepack pnpm preflight:lane` from a commit with the change.
 
 ## Behind a reverse proxy
 
@@ -817,14 +841,14 @@ Photos are thumbnailed with sharp's prebuilt libvips, which cannot decode HEIC. 
 falls back to the preview embedded in its EXIF data. When that preview is itself HEVC-encoded, as
 on many iPhone photos, the thumbnail is a plain tile. The import is unaffected, and the HEIC/HEIF to
 JPEG transform, once you add an instance under Settings > Transforms, converts the photo itself
-with `heif-convert` (see [operations.md](operations.md#heic-and-heif-to-jpeg)); the thumbnailer does
+with `heif-convert` on Linux and with a decoder built into AIM on Windows (see [operations.md](operations.md#heic-and-heif-to-jpeg)); the thumbnailer does
 not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 ## What is in the image
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount, blockdev), `exfatprogs`, `perl` (for
 exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools`, `enfuse` and `enblend`
-(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI.
+(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI, which is also in the worker's own `node_modules` (the copy AIM runs). The worker's `node_modules` also holds `libheif-js`, the HEIC decoder that Windows and macOS use (a Linux worker never loads it).
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 
@@ -846,7 +870,9 @@ two together as about 1.67 GB. The unpacked layers, from `docker history`:
 | dnglab | 13 MB |
 | restic | 31 MB |
 | web (Next standalone) | 51 MB |
-| Immich CLI | 8 MB |
+| Immich CLI (the global install) | 8 MB |
+
+The table was measured before the Immich CLI and `libheif-js` became dependencies of the worker, and has not been measured again. Since then the worker's `node_modules` also holds the shipped copy of the CLI (its 16 packages that were not already in the lockfile add 1.73 MB unpacked, by the npm package sizes) and `libheif-js` (9 MB unpacked, read with `du` on a development install), so the worker row is roughly 11 MB larger than the table reads; the global install of the CLI is still there.
 
 `ffmpeg` dominates. Debian's package depends on about 200 libraries, including Mesa with LLVM
 (114 MB on its own), Intel's media SDK and the flite speech synthesiser. These are hard dependencies
