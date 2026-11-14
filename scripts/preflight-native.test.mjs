@@ -11,13 +11,21 @@ import process from 'node:process';
 import { describe, it } from 'node:test';
 import { lockPidOf } from './start.mjs';
 import {
+  ENCODE_LIMIT_MS,
   KILL_LIMIT_MS,
+  LONG_CLIP_NAME,
+  LONG_CLIP_SECONDS,
+  RCLONE_CONF,
+  commandLineOf,
   describeAll,
   descendants,
   freePorts,
+  isFfmpeg,
+  isLongEncode,
   killShapes,
   killTarget,
   listProcesses,
+  longClipArgs,
   mustLeaveNothing,
   nativeEnv,
   parseProcStat,
@@ -26,6 +34,7 @@ import {
   survivors,
   systemTool,
 } from './preflight-native.mjs';
+import { missingToolsMessage } from './smoke-options.mjs';
 
 // ── Pure helpers ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -59,6 +68,105 @@ describe('nativeEnv', () => {
       },
     );
   });
+});
+
+describe('nativeEnv and the tools', () => {
+  const given = { configDir: 'C:\\c', importDir: 'C:\\i', fakeDir: 'C:\\f', cardsDir: 'C:\\k', port: 4000, workerPort: 4001 };
+
+  it('passes the two variables that say where programs are, whatever their case, and no other AIM_ variable', () => {
+    const env = nativeEnv({
+      ...given,
+      base: { AIM_BUNDLED_TOOLS_DIR: 'D:\\vendor\\tools', aim_tools_dir: 'D:\\mine', AIM_CONFIG_DIR: 'C:\\dev', AIM_PUBLIC_URL: 'x' },
+    });
+    assert.equal(env.AIM_BUNDLED_TOOLS_DIR, 'D:\\vendor\\tools');
+    assert.equal(env.aim_tools_dir, 'D:\\mine');
+    assert.equal(env.AIM_CONFIG_DIR, 'C:\\c', 'the run sets its own config folder over the one of the machine');
+    assert.equal('AIM_PUBLIC_URL' in env, false);
+  });
+
+  it('sets no tool variable when the machine has none, so the AIM looks in its own places', () => {
+    const env = nativeEnv({ ...given, base: { PATH: 'p' } });
+    assert.equal('AIM_BUNDLED_TOOLS_DIR' in env, false);
+    assert.equal('AIM_TOOLS_DIR' in env, false);
+  });
+});
+
+describe('the long clip and the rclone config', () => {
+  it('names the ffmpeg process, and only it', () => {
+    for (const name of ['ffmpeg', 'ffmpeg.exe', 'FFmpeg.EXE']) assert.equal(isFfmpeg({ name }), true, name);
+    for (const name of ['ffprobe.exe', 'ffmpeg-wrapper.exe', 'myffmpeg', 'node.exe', 'ffmpeg.exe.bak']) assert.equal(isFfmpeg({ name }), false, name);
+  });
+
+  it('knows the encode of the long clip: x264 asked for and the clip named, in either case; a thumbnail or another encode is not it', () => {
+    const encode = String.raw`C:\t\ffmpeg.exe -hide_banner -nostdin -y -i C:\x\fake\long\DCIM\100LONG\LONG0001.MP4 -c:v libx264 -preset slow out.mp4`;
+    assert.equal(isLongEncode(encode), true);
+    assert.equal(isLongEncode(encode.replace(LONG_CLIP_NAME, LONG_CLIP_NAME.toLowerCase())), true);
+    assert.equal(isLongEncode(encode.replace('libx264', 'libwebp')), false);
+    assert.equal(isLongEncode(encode.replace(LONG_CLIP_NAME, 'OTHER.MP4')), false);
+    assert.equal(isLongEncode(''), false);
+  });
+
+  it('makes the clip with an argument array: synthetic 1080p, the long duration, written where it is told', () => {
+    const args = longClipArgs('X:/out/LONG0001.MP4');
+    assert.equal(args.at(-1), 'X:/out/LONG0001.MP4');
+    assert.ok(args.includes(`testsrc2=size=1920x1080:rate=30:duration=${LONG_CLIP_SECONDS}`));
+    assert.ok(args.includes('-nostdin') && args.includes('-y'));
+    assert.ok(args.every((a) => typeof a === 'string'));
+    assert.ok(longClipArgs('o', 7).includes('testsrc2=size=1920x1080:rate=30:duration=7'));
+  });
+
+  it('keeps the clip longer than any kill needs, and the wait for its encode longer than a device poll', () => {
+    assert.ok(LONG_CLIP_SECONDS >= 120);
+    assert.ok(ENCODE_LIMIT_MS >= 30_000);
+  });
+
+  it('writes an rclone config with one remote named local of the local file system', () => {
+    assert.equal(RCLONE_CONF, '[local]\ntype = local\n');
+  });
+});
+
+describe('commandLineOf', () => {
+  it('on win32 asks PowerShell, from its absolute path, for that pid only, with an argument array', async () => {
+    const calls = [];
+    const run = (file, args) => {
+      calls.push({ file, args });
+      return Promise.resolve('C:\\t\\ffmpeg.exe -i x\r\n');
+    };
+    assert.equal(await commandLineOf('win32', { SystemRoot: 'C:\\Windows' }, { run }, 4321), 'C:\\t\\ffmpeg.exe -i x');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].file, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    assert.deepEqual(calls[0].args.slice(0, 3), ['-NoProfile', '-NonInteractive', '-Command']);
+    assert.match(calls[0].args[3], /Win32_Process -Filter 'ProcessId=4321'/);
+  });
+
+  it('elsewhere reads /proc/<pid>/cmdline, its NUL separators made spaces, and starts no program', async () => {
+    const io = {
+      run: () => assert.fail('no program is started on Linux'),
+      readFile: (file) => (file === '/proc/77/cmdline' ? Promise.resolve('/usr/bin/ffmpeg\0-i\0/c/LONG0001.MP4\0') : Promise.reject(new Error('gone'))),
+    };
+    assert.equal(await commandLineOf('linux', {}, io, 77), '/usr/bin/ffmpeg -i /c/LONG0001.MP4');
+    assert.equal(await commandLineOf('linux', {}, io, 78), '', 'a process that has gone has no command line');
+  });
+
+  it('answers empty for a failed query and for a pid that is not a pid, and never builds a query from one', async () => {
+    const run = () => Promise.reject(new Error('timed out'));
+    assert.equal(await commandLineOf('win32', {}, { run }, 5), '');
+    for (const pid of [0, -1, 1.5, Number.NaN, undefined]) {
+      assert.equal(await commandLineOf('win32', {}, { run: () => assert.fail('no query for an invalid pid') }, pid), '');
+    }
+  });
+
+  it('reads this machine for a process that is running: its own command line holds this script', async () => {
+    const io = {
+      run: (file, args) =>
+        new Promise((resolve, reject) => {
+          execFile(file, args, { encoding: 'utf8', windowsHide: true }, (error, stdout) => (error ? reject(error) : resolve(stdout)));
+        }),
+      readFile: (file) => readFile(file, 'utf8'),
+    };
+    const text = await commandLineOf(process.platform === 'win32' ? 'win32' : 'linux', process.env, io, process.pid);
+    assert.match(text, /preflight-native\.test\.mjs|--test/);
+  }, { timeout: 30_000 });
 });
 
 describe('freePorts', () => {
@@ -242,12 +350,15 @@ describe('the hard ends', () => {
  * A world of fake processes and the deps over it. A start makes a supervisor with a worker and a web (and, on win32, two helpers) and
  * writes the lock. Hard ends behave as the product does: on win32 the end of the supervisor or of a helper ends the whole group (the job)
  * and the end of the worker ends the supervisor's tree; on linux the end of the worker ends the group (the supervisor stops the web) and
- * the end of the supervisor orphans the rest. `faults` break one thing each.
+ * the end of the supervisor orphans the rest, and, as a Linux ffmpeg is a process group of its own, the end of the worker leaves an ffmpeg running.
+ * A plugged long card makes an ffprobe and a thumbnail's ffmpeg (short-lived: gone once asked about) and the encoding ffmpeg under the worker, with the
+ * command lines the product's tools have. `faults` break one thing each.
  */
 function makeWorld(platform, faults = {}) {
   const procs = new Map();
   const groups = new Map();
-  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, ended: [], procs };
+  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, ended: [], plugs: 0, removed: 0, procs };
+  const commandLines = new Map();
   let counter = 100;
   let lockPid;
   let clock = 0;
@@ -265,7 +376,8 @@ function makeWorld(platform, faults = {}) {
   const endGroup = (group, keep = []) => {
     for (const pid of groups.get(group)) if (!keep.includes(pid)) end(pid);
   };
-  const names = platform === 'win32' ? { supervisor: 'node.exe', helper: 'aim-helper.exe' } : { supervisor: 'node', helper: 'helper' };
+  const names = platform === 'win32' ? { supervisor: 'node.exe', helper: 'aim-helper.exe', ffmpeg: 'ffmpeg.exe', ffprobe: 'ffprobe.exe', rclone: 'rclone.exe' } : { supervisor: 'node', helper: 'helper', ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', rclone: 'rclone' };
+  const encodeLine = `${names.ffmpeg} -hide_banner -nostdin -y -i /tmp/fake/long/DCIM/100LONG/${LONG_CLIP_NAME} -c:v libx264 -preset slow out.mp4`;
   // The script's own process (pid 1) is in every honest listing; the fault `listLacksOwn` drops it.
   procs.set(1, { pid: 1, ppid: 0, started: '1', name: names.supervisor, alive: true, group: 0 });
 
@@ -279,11 +391,48 @@ function makeWorld(platform, faults = {}) {
       clock += ms;
       return Promise.resolve();
     },
+    requireTools: () => {
+      world.calls.push('requireTools');
+      return faults.toolsMissing ? Promise.reject(new Error(missingToolsMessage(platform, ['ffmpeg']))) : Promise.resolve();
+    },
     build: () => {
       world.calls.push('build');
       return Promise.resolve();
     },
     prepare: () => world.calls.push('prepare'),
+    makeLongClip: () => {
+      world.calls.push('makeLongClip');
+      return Promise.resolve();
+    },
+    // The card of the long clip appears: below the worker a thumbnail's ffmpeg (not the encode, over once asked about) and the encoding ffmpeg, or, with `noEncode`, an ffprobe that keeps running instead.
+    plugLongCard() {
+      world.plugs += 1;
+      const worker = procs.get(lockPid);
+      // The rclone rcd the exporter started stays up with the worker; like the encode it is a program the worker started.
+      for (const [name, line] of [
+        [names.ffmpeg, `${names.ffmpeg} -ss 1 -i ${LONG_CLIP_NAME} -frames:v 1 -c:v libwebp thumb.webp`],
+        [names.rclone, `${names.rclone} rcd --rc-addr 127.0.0.1:5572 --config rclone.conf`],
+        faults.noEncode ? [names.ffprobe, `${names.ffprobe} -v error ${LONG_CLIP_NAME}`] : [names.ffmpeg, encodeLine],
+      ]) {
+        const proc = add(name, worker.pid, worker.group);
+        commandLines.set(proc.pid, line);
+        proc.shortLived = line.includes('libwebp');
+        if (line === encodeLine) world.encode = proc;
+        if (!proc.shortLived) (world.started ??= []).push(proc.pid);
+      }
+      return Promise.resolve();
+    },
+    removeLongCard() {
+      world.removed += 1;
+      return Promise.resolve();
+    },
+    commandLine(pid) {
+      const proc = procs.get(pid);
+      const line = proc?.alive ? (commandLines.get(pid) ?? '') : '';
+      // A thumbnail's ffmpeg is over once asked about; `encodeEndsAtOnce`: so is the encode, before the tree is taken again.
+      if (proc?.shortLived || (faults.encodeEndsAtOnce && line === encodeLine)) end(pid);
+      return Promise.resolve(line);
+    },
     showAimLog: () => world.calls.push('showAimLog'),
     start() {
       world.starts += 1;
@@ -309,7 +458,8 @@ function makeWorld(platform, faults = {}) {
       if (faults.stopCode) return Promise.resolve({ code: faults.stopCode, output: 'AIM did not stop within 45 s\n' });
       const proc = world.last;
       if (proc?.result === undefined) {
-        const keep = faults.webSurvivesStop ? [proc.pid + 2] : [];
+        // `webSurvivesStop`: the stop leaves the web running; `ffmpegSurvivesStop`: it leaves the encode.
+        const keep = [...(faults.webSurvivesStop ? [proc.pid + 2] : []), ...(faults.ffmpegSurvivesStop && world.encode ? [world.encode.pid] : [])];
         endGroup(proc.group, keep);
         proc.result = { code: platform === 'win32' ? 0 : 1, signal: null };
         if (!faults.keepLock) lockPid = undefined;
@@ -326,9 +476,18 @@ function makeWorld(platform, faults = {}) {
       const supervisorPid = groups.get(group)[0];
       end(pid);
       const sup = world.last.group === group ? world.last : undefined;
-      if (platform === 'win32' && !faults.hardEndLeavesWorker) endGroup(group);
-      else if (platform === 'win32') endGroup(group, [groups.get(group)[1]]);
-      else if (pid !== supervisorPid || faults.linuxKillEndsAll) endGroup(group);
+      // `ffmpegSurvivesKill`: the encode is not ended with the rest on win32 either. Off Windows it never is, unless `linuxToolsEnd` (a product that ties its tools to the worker).
+      const encode = world.encode && procs.get(world.encode.pid)?.group === group ? [world.encode.pid] : [];
+      // Off Windows every program the worker started survives the end of the worker; `linuxToolsEnd`: a product that ties them to it.
+      const started = (world.started ?? []).filter((p) => procs.get(p)?.group === group);
+      const linuxLeaves = platform !== 'win32' && !faults.linuxToolsEnd && !faults.linuxKillEndsAll;
+      let spared = linuxLeaves ? started : [];
+      if (faults.ffmpegSurvivesKill) spared = encode;
+      // `linuxKeepsWeb`: the end of the worker leaves the web running too.
+      const web = faults.linuxKeepsWeb ? [groups.get(group)[2]] : [];
+      if (platform === 'win32' && !faults.hardEndLeavesWorker) endGroup(group, spared);
+      else if (platform === 'win32') endGroup(group, [groups.get(group)[1], ...spared]);
+      else if (pid !== supervisorPid || faults.linuxKillEndsAll) endGroup(group, [...spared, ...web]);
       if (sup && !procs.get(supervisorPid).alive) sup.result = { code: null, signal: 'SIGKILL' };
       return Promise.resolve();
     },
@@ -361,7 +520,7 @@ describe('runNative', () => {
     assert.equal(world.starts, 5);
     assert.equal(world.stops, 2);
     assert.equal(world.kills.length, 3);
-    assert.deepEqual(world.calls, ['build', 'prepare', 'cleanupFolders']);
+    assert.deepEqual(world.calls, ['requireTools', 'build', 'prepare', 'makeLongClip', 'cleanupFolders']);
     assert.deepEqual(world.alive(), []);
     assert.match(text, /PASSED/);
   });
@@ -370,7 +529,7 @@ describe('runNative', () => {
     const { world, code, text } = await run('linux');
     assert.equal(code, 0, text);
     assert.equal(world.starts, 4);
-    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) survived/);
+    assert.match(text, /FINDING: the supervisor ended hard on linux: 4 process\(es\) survived/);
     assert.deepEqual(world.alive(), []);
   });
 
@@ -380,7 +539,7 @@ describe('runNative', () => {
     assert.match(text, /the smoke test exited 1/);
     assert.equal(world.stops, 1);
     assert.deepEqual(world.alive(), []);
-    assert.deepEqual(world.calls, ['build', 'prepare', 'showAimLog', 'cleanupFolders']);
+    assert.deepEqual(world.calls, ['requireTools', 'build', 'prepare', 'makeLongClip', 'showAimLog', 'cleanupFolders']);
   });
 
   it('fails when the stop command does not exit 0, and ends the tree itself', async () => {
@@ -463,12 +622,12 @@ describe('runNative', () => {
   it('on linux says exactly what a killed supervisor left, and the summary line cannot be read as "nothing left"', async () => {
     const { code, text } = await run('linux');
     assert.equal(code, 0, text);
-    assert.match(text, /FINDING: the supervisor ended hard on linux: 2 process\(es\) survived .* a known limit of a native Linux run/);
-    assert.match(text, /preflight:native PASSED in [\d.]+ min, with a known limit on linux: 2 process\(es\) survived a killed supervisor/);
+    assert.match(text, /FINDING: the supervisor ended hard on linux: 4 process\(es\) survived .* a known limit of a native Linux run/);
+    assert.match(text, /preflight:native PASSED in [\d.]+ min, with a known limit on linux: 2 process\(es\) survived a killed worker; 4 process\(es\) survived a killed supervisor/);
   });
 
   it('on linux prints no finding, and a plain summary, when the killed supervisor left nothing', async () => {
-    const { code, text } = await run('linux', { linuxKillEndsAll: true });
+    const { code, text } = await run('linux', { linuxKillEndsAll: true, linuxToolsEnd: true });
     assert.equal(code, 0, text);
     assert.doesNotMatch(text, /FINDING|known limit/);
     assert.match(text, /the supervisor ended hard: nothing left \(measured, not required on linux\)/);
@@ -494,5 +653,96 @@ describe('runNative', () => {
     assert.match(text, /interrupted/);
     assert.deepEqual(world.alive(), []);
     assert.equal(world.calls.at(-1), 'cleanupFolders');
+  });
+
+  it('plugs the long card at every hard end and for the last stop, ends AIM only while an encoding ffmpeg is running, and removes the card before the next start', async () => {
+    for (const [platform, ends] of [['win32', 3], ['linux', 2]]) {
+      const { world, code, text } = await run(platform);
+      assert.equal(code, 0, `${platform}: ${text}`);
+      assert.equal(world.plugs, ends + 1, `${platform}: one card per hard end and one for the stop`);
+      assert.equal(world.removed, ends, platform);
+      assert.equal(world.kills.length, ends, platform);
+      assert.equal(text.match(/is encoding the long clip; ending the/g)?.length, ends, platform);
+      assert.equal(text.match(/is encoding the long clip; stopping AIM/g)?.length, 1, platform);
+    }
+  });
+
+  it('on win32 the ffmpeg that was encoding is gone with the rest after every hard end and after the stop', async () => {
+    const { world, code, text } = await run('win32');
+    assert.equal(code, 0, text);
+    assert.deepEqual(world.alive(), []);
+    assert.equal(text.match(/ended hard with ffmpeg\(\d+\) encoding: nothing left after/g)?.length, 3);
+    assert.doesNotMatch(text, /FINDING|known limit/);
+    const encodes = [...world.procs.values()].filter((p) => p.name === 'ffmpeg.exe' && p.pid === world.encode?.pid);
+    assert.equal(encodes.length, 1);
+    assert.equal(world.ended.length, 0, 'nothing had to be ended by the clean-up: every end took the ffmpeg with it');
+  });
+
+  it('fails when the ffmpeg that was encoding survives a hard end on win32, with its pid and command line, and still ends it', async () => {
+    const { world, code, text } = await run('win32', { ffmpegSurvivesKill: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the end of the supervisor \(pid \d+\) ffmpeg\.exe\(\d+\) still run\(s\) after 10\.\d s; ffmpeg\.exe pid \d+ command line: .*LONG0001\.MP4.*libx264/);
+    assert.deepEqual(world.alive(), [], 'the clean-up ends the survivor');
+    assert.equal(world.calls.at(-1), 'cleanupFolders');
+  });
+
+  it('on linux the ffmpeg and the rclone rcd that outlive a killed worker are a finding with pids and command lines, not a failure, and the script ends them', async () => {
+    const { world, code, text } = await run('linux');
+    assert.equal(code, 0, text);
+    assert.match(text, /FINDING: the worker ended hard on linux: 2 process\(es\) survived a killed worker \(.*\) after 10\.\d s; .*; a known limit/);
+    assert.match(text, /; ffmpeg pid \d+ command line: .*LONG0001\.MP4.*libx264/, 'the encode, with its command line');
+    assert.match(text, /; rclone pid \d+ command line: rclone rcd/, 'the rclone rcd, with its command line');
+    assert.match(text, /the worker ended hard with ffmpeg\(\d+\) encoding: nothing but what the worker started left after/);
+    assert.match(text, /with a known limit on linux: 2 process\(es\) survived a killed worker; 4 process\(es\) survived a killed supervisor/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('on linux a product whose tools end with the worker leaves no finding at all', async () => {
+    const { code, text } = await run('linux', { linuxToolsEnd: true, linuxKillEndsAll: true });
+    assert.equal(code, 0, text);
+    assert.doesNotMatch(text, /FINDING|known limit/);
+    assert.match(text, /the worker ended hard with ffmpeg\(\d+\) encoding: nothing left after/);
+  });
+
+  it('on linux anything the worker did not start (the web) that outlives a killed worker still fails the run', async () => {
+    const { world, code, text } = await run('linux', { linuxKeepsWeb: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the end of the worker \(pid \d+\) node\(\d+\) still run\(s\) after 10\.\d s/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when the stop command leaves the encoding ffmpeg running, on both platforms, and ends it', async () => {
+    for (const platform of ['win32', 'linux']) {
+      const { world, code, text } = await run(platform, { ffmpegSurvivesStop: true });
+      assert.equal(code, 1, platform);
+      assert.match(text, /after the stop command ffmpeg(?:\.exe)?\(\d+\) still run/, platform);
+      assert.deepEqual(world.alive(), [], platform);
+    }
+  });
+
+  it('does not count a thumbnail ffmpeg or an ffprobe as the encode: with no encode it fails after the wait, and ends nothing early', async () => {
+    const { world, code, text } = await run('win32', { noEncode: true });
+    assert.equal(code, 1);
+    assert.match(text, new RegExp(`no ffmpeg was encoding the long clip within ${ENCODE_LIMIT_MS / 1000} s`));
+    assert.equal(world.kills.length, 0, 'AIM is not ended without an encode running');
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails when the encode was over before the kill: the proof that it ran at the kill is missing', async () => {
+    const { world, code, text } = await run('linux', { encodeEndsAtOnce: true });
+    assert.equal(code, 1);
+    assert.match(text, /had ended before the kill: the clip is too short/);
+    assert.equal(world.kills.length, 0);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails at once, before the build, with the plain message when a program the smoke needs is missing', async () => {
+    for (const platform of ['win32', 'linux']) {
+      const { world, code, text } = await run(platform, { toolsMissing: true });
+      assert.equal(code, 1, platform);
+      assert.ok(text.includes(`preflight:native: FAILED: ${missingToolsMessage(platform, ['ffmpeg'])}`), platform);
+      assert.deepEqual(world.calls, ['requireTools', 'showAimLog', 'cleanupFolders'], `${platform}: no build, no start`);
+      assert.equal(world.starts, 0, platform);
+    }
   });
 });

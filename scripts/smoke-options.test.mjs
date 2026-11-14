@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { helperProblem, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
+import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 
 const ROOT = path.join(path.sep, 'repo');
 
@@ -15,11 +15,14 @@ describe('smokeOptions', () => {
       exportRoot: '/import',
       importDir: path.join(ROOT, 'e2e', 'import'),
       native: false,
+      rcloneDir: undefined,
+      configDir: undefined,
+      fakeDir: undefined,
     });
   });
 
   it('treats an empty variable as unset', () => {
-    const empty = { SMOKE_URL: '', SMOKE_IMAGE: '', SMOKE_EXPORT_ROOT: '', SMOKE_IMPORT_DIR: '', SMOKE_NATIVE: '' };
+    const empty = { SMOKE_URL: '', SMOKE_IMAGE: '', SMOKE_EXPORT_ROOT: '', SMOKE_IMPORT_DIR: '', SMOKE_NATIVE: '', SMOKE_RCLONE_DIR: '', SMOKE_CONFIG_DIR: '', SMOKE_FAKE_DIR: '' };
     assert.deepEqual(smokeOptions(empty, ROOT), smokeOptions({}, ROOT));
   });
 
@@ -37,6 +40,13 @@ describe('smokeOptions', () => {
     assert.equal(options.exportRoot, 'D:\\tmp\\import');
     assert.equal(options.importDir, 'D:\\tmp\\import');
     assert.equal(options.native, true);
+  });
+
+  it('takes the three folders of a native run: the rclone exporter, the AIM config folder and the fake devices', () => {
+    const options = smokeOptions({ SMOKE_NATIVE: '1', SMOKE_RCLONE_DIR: String.raw`D:\tmp\rclone-out`, SMOKE_CONFIG_DIR: String.raw`D:\tmp\config`, SMOKE_FAKE_DIR: String.raw`D:\tmp\fake` }, ROOT);
+    assert.equal(options.rcloneDir, String.raw`D:\tmp\rclone-out`);
+    assert.equal(options.configDir, String.raw`D:\tmp\config`);
+    assert.equal(options.fakeDir, String.raw`D:\tmp\fake`);
   });
 
   it('is native only for exactly 1', () => {
@@ -71,6 +81,36 @@ describe('toolFound', () => {
     assert.equal(toolFound(tools, 'ffmpeg'), false);
     assert.equal(toolFound(tools, 'restic'), false);
     assert.equal(toolFound(undefined, 'ffmpeg'), false);
+  });
+});
+
+describe('missingToolsMessage', () => {
+  it('needs ffmpeg, ffprobe and rclone', () => {
+    assert.deepEqual(NATIVE_TOOLS, ['ffmpeg', 'ffprobe', 'rclone']);
+  });
+
+  it('names what is missing and the three programs, in one plain line, on every platform', () => {
+    for (const platform of ['win32', 'linux', 'darwin']) {
+      const text = missingToolsMessage(platform, ['ffmpeg', 'rclone']);
+      assert.match(text, /cannot find: ffmpeg, rclone\./, platform);
+      assert.match(text, /needs ffmpeg, ffprobe, rclone and/, platform);
+      assert.doesNotMatch(text, /\n/, `${platform}: one line`);
+      assert.doesNotMatch(text, /skip/i, platform);
+    }
+  });
+
+  it('points Windows at docs/deploy.md "Tools on Windows" and the ways AIM finds a program there', () => {
+    const text = missingToolsMessage('win32', ['ffmpeg']);
+    assert.match(text, /docs\/deploy\.md, "Tools on Windows"/);
+    assert.match(text, /corepack pnpm tools:fetch/);
+    assert.match(text, /AIM_BUNDLED_TOOLS_DIR/);
+    assert.doesNotMatch(text, /apt install/);
+  });
+
+  it('points Linux at the package, and any other platform at PATH', () => {
+    assert.match(missingToolsMessage('linux', ['ffmpeg']), /apt install ffmpeg rclone/);
+    assert.doesNotMatch(missingToolsMessage('linux', ['ffmpeg']), /Tools on Windows/);
+    assert.match(missingToolsMessage('darwin', ['ffmpeg']), /put them on PATH/);
   });
 });
 

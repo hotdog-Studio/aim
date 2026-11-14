@@ -9,6 +9,16 @@
 //   Linux     the worker (the supervisor ends the web), and the supervisor (SIGKILL): measured, NOT required, because off Windows nothing
 //             ends the worker and the web of a killed supervisor (the image's init does, in a container); the survivors are reported and ended
 //
+// Every hard end is made with a REAL ffmpeg running (Task 200): the smoke leaves the built-in video transform enabled in the settings, the run
+// plugs a card whose one clip is long enough to keep an encode busy for many seconds, waits until an ffmpeg that is encoding it (found below the
+// supervisor, named by pid and start time) is running, shows it alive once more, and only then ends AIM. On Windows that ffmpeg must be gone with
+// the rest, within the same bound; one that is not fails the run with its pid and command line. Off Windows nothing ties the programs the worker
+// started (the ffmpeg, the rclone rcd) to it: they outlive a killed worker, which is reported as a measured limit with pids and command lines
+// and not required (design 5.3 is a Windows job); what the proper stop does with them is required on both platforms: the last start is stopped
+// with an encode running and nothing may be left. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
+// missing: they are looked up with the worker's resolver, in the places the AIM under test looks (the tools folder, the bundled folder, PATH;
+// AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it).
+//
 // It leaves nothing behind: every start is followed by the stop command or an end of its tree, and the temp folder is removed, also when a
 // step fails (the `finally`). It takes two free ports (port 0) so it runs beside the dev stack and the e2e stack. It runs in `preflight` on
 // Windows (after `test:ci`) and inside `preflight:linux`.
@@ -19,17 +29,18 @@
 // a fake world); `main` wires the real ones and runs only when this file is the entry point.
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
 import { buildApp } from './build-app.mjs';
 import { runner } from './run.mjs';
+import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
 import { endTree, lockPidOf } from './start.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -44,18 +55,30 @@ export const STOP_GONE_LIMIT_MS = 15_000;
 const HEALTH_LIMIT_MS = 90_000;
 const POLL_MS = 500;
 const LOCK_LIMIT_MS = 30_000;
+/** How long after the long card is plugged an encoding ffmpeg may take to appear: the card is found by the next device poll (3 s), scanned, then encoded. */
+export const ENCODE_LIMIT_MS = 60_000;
+/** The long clip's length: x264's slow preset encodes 1080p at roughly 100 frames a second on a fast PC, so this runs for about 25 s or more, never the 2 s a kill needs. */
+export const LONG_CLIP_SECONDS = 150;
+/** The long clip's name on its card: the ffmpeg that encodes it has this name in its command line. */
+export const LONG_CLIP_NAME = 'LONG0001.MP4';
+/** The programs whose absence is one plain message (scripts/smoke-options.mjs). */
+const TOOLS_USED = NATIVE_TOOLS;
+
+/** The tools the AIM under test finds by its own environment: these two pass through `nativeEnv`, and name where to look. */
+const TOOL_VARIABLES = new Set(['AIM_BUNDLED_TOOLS_DIR', 'AIM_TOOLS_DIR']);
 
 // ── Pure helpers ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * The environment of the AIM under test: `base` without every AIM_ variable (a dev stack's settings must not leak in), HOSTNAME (the
+ * The environment of the AIM under test: `base` without every AIM_ variable (a dev stack's settings must not leak in) except the two that say
+ * where programs are (`AIM_BUNDLED_TOOLS_DIR`, `AIM_TOOLS_DIR`: a checkout that fetched no tools is pointed at another one's), HOSTNAME (the
  * container's hostname is no address to listen on; the supervisor picks 127.0.0.1) and PORT, plus what the run sets.
  */
 export function nativeEnv({ base, configDir, importDir, fakeDir, cardsDir, port, workerPort }) {
   const out = {};
   for (const [name, value] of Object.entries(base)) {
     const upper = name.toUpperCase();
-    if (!upper.startsWith('AIM_') && upper !== 'HOSTNAME' && upper !== 'PORT') out[name] = value;
+    if (TOOL_VARIABLES.has(upper) || (!upper.startsWith('AIM_') && upper !== 'HOSTNAME' && upper !== 'PORT')) out[name] = value;
   }
   return {
     ...out,
@@ -140,6 +163,24 @@ export async function listProcesses(platform, env, io) {
   return stats.flatMap((text) => (text === undefined ? [] : [parseProcStat(text)].filter((p) => p !== undefined)));
 }
 
+/**
+ * The command line of the process `pid` as one string; empty when it is not running or may not be read. Windows asks PowerShell (from its
+ * absolute path) for the CIM process; elsewhere /proc/<pid>/cmdline is read and its NUL separators become spaces. `io` as for `listProcesses`.
+ */
+export async function commandLineOf(platform, env, io, pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return '';
+  try {
+    if (platform === 'win32') {
+      const powershell = systemTool(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const script = `Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | ForEach-Object { $_.CommandLine }`;
+      return (await io.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script])).trim();
+    }
+    return (await io.readFile(`/proc/${pid}/cmdline`)).replaceAll('\0', ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
 /** The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. */
 export function descendants(list, rootPid) {
   const root = list.find((p) => p.pid === rootPid);
@@ -169,6 +210,9 @@ export function killShapes(platform) {
   return platform === 'win32' ? ['supervisor', 'worker', 'helper'] : ['worker', 'supervisor'];
 }
 
+/** True when the programs AIM starts end with it when it is ended hard: only Windows has the job that does that (design 5.3); a Linux ffmpeg is its own process group. */
+export const toolsEndWithAim = (platform) => platform === 'win32';
+
 /** True when AIM must leave nothing running after this hard end on this platform (a killed supervisor off Windows is only measured). */
 export function mustLeaveNothing(platform, shape) {
   return platform === 'win32' || shape !== 'supervisor';
@@ -181,6 +225,20 @@ export function killTarget(shape, { tree, supervisorPid, lockPid }) {
   return tree.find((p) => p.ppid === supervisorPid && /^aim-helper(\.exe)?$/i.test(p.name))?.pid;
 }
 
+/** True for the process of ffmpeg itself (not ffprobe, not a program whose name merely contains it). */
+export const isFfmpeg = (p) => /^ffmpeg(\.exe)?$/i.test(p.name);
+
+/** True when `commandLine` is the encode of the long clip: x264 asked for, and the clip named (case does not matter on Windows). */
+export const isLongEncode = (commandLine) => commandLine.includes('libx264') && commandLine.toLowerCase().includes(LONG_CLIP_NAME.toLowerCase());
+
+/** The arguments of the ffmpeg that makes the long clip: a synthetic 1080p picture, encoded fast and small (the file is about 25 MB). */
+export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
+  return ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30:duration=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '45', '-pix_fmt', 'yuv420p', out];
+}
+
+/** The rclone config of the run: one remote named `local` of the local file system, which needs no network and no profile. */
+export const RCLONE_CONF = '[local]\ntype = local\n';
+
 /** Names processes for a message: `node(1234)`. */
 export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join(', ');
 
@@ -188,7 +246,9 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
 
 /**
  * The whole run; resolves with the exit code. `deps`:
- *   platform, log(line), now() ms, sleep(ms), build(), prepare() (makes the temp folders and the drop-in), cleanupFolders(),
+ *   platform, log(line), now() ms, sleep(ms), requireTools() (throws the plain message when a program the smoke needs is missing),
+ *   build(), prepare() (makes the temp folders and the drop-in), makeLongClip(), plugLongCard() (the card of the long clip appears as a
+ *   card is plugged), removeLongCard(), commandLine(pid) -> string, cleanupFolders(),
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
  *   healthy() -> boolean (one probe of GET /api/health), smoke() -> exit code, stop() -> { code, output },
  *   list() -> processes, readLockPid() -> pid | undefined, pidAlive(pid), kill(pid) (a hard end of that one process), endTree(pid), showAimLog(),
@@ -277,6 +337,35 @@ export async function runNative(deps) {
     return { proc, tree, lock };
   }
 
+  /**
+   * Waits until an ffmpeg below `proc` is encoding the long clip, then takes the tree again: the ffmpeg must still be in it (it was running
+   * just now, as the kill comes), so the kill can only meet a running encode. Resolves with that tree and the ffmpeg's entry in it.
+   */
+  async function encodeRunning(proc) {
+    let found;
+    await poll(async () => {
+      for (const p of descendants(await listed(), proc.pid).filter((q) => isFfmpeg(q))) {
+        if (isLongEncode(await d.commandLine(p.pid))) { // NOSONAR S9382: a handful of processes, asked one by one
+          found = p;
+          return true;
+        }
+      }
+      return false;
+    }, ENCODE_LIMIT_MS);
+    check(found !== undefined, `no ffmpeg was encoding the long clip within ${ENCODE_LIMIT_MS / 1000} s of plugging its card (the smoke leaves the video transform enabled in the settings; AIM's log says why not)`);
+    const tree = await snapshot(proc);
+    const still = tree.find((p) => p.pid === found.pid && p.started === found.started);
+    check(still !== undefined, `the ffmpeg (pid ${found.pid}) that was encoding the long clip had ended before the kill: the clip is too short`);
+    return { tree, encode: still };
+  }
+
+  /** The command line of each process still running after a hard end, for a message (it is still there to ask): `; <name> pid N command line: ...` each, or nothing. */
+  async function commandLines(left) {
+    let text = '';
+    for (const p of left) text += `; ${p.name} pid ${p.pid} command line: ${(await d.commandLine(p.pid)) || '(unreadable)'}`; // NOSONAR S9382: the survivors of one end, a few
+    return text;
+  }
+
   /** The stop command, then: exit 0, the tree gone, the lock released, and on Windows the supervisor's own exit 0. */
   async function stopAndVerify({ proc, tree, lock }) {
     const stopped = await d.stop();
@@ -294,40 +383,69 @@ export async function runNative(deps) {
     d.log(`preflight:native: stop ok: exit 0, "AIM stopped", nothing left, lock released`);
   }
 
-  /** One hard end: nothing may be running within KILL_LIMIT_MS (or, for the measured shape, the survivors are reported and ended). */
+  /**
+   * What a hard end left, judged: on Windows nothing may be left, the ffmpeg least of all. Off Windows the programs AIM starts are not tied to the
+   * worker (the job that ends them is a Windows one): the ffmpeg of an encode and the rclone rcd of the exporter outlive a killed worker. They are a
+   * measured limit, reported with pid and command line and ended here; anything else that was not started by the worker (the web) must be gone, as
+   * before, except after the supervisor's own end, which is only measured. `tree` is the tree before the end: the worker's tools are what is below it.
+   */
+  async function judgeEnd({ shape, pid, left, took, encode, tree }) {
+    const below = new Set(shape === 'worker' ? descendants(tree, pid).map((p) => p.pid) : []);
+    const tools = toolsEndWithAim(d.platform) ? [] : left.filter((p) => p.pid !== pid && below.has(p.pid));
+    const others = left.filter((p) => !tools.includes(p));
+    if (mustLeaveNothing(d.platform, shape)) {
+      check(others.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(others)} still run(s) after ${took} s${await commandLines(others)}`);
+      d.log(`preflight:native: the ${shape} ended hard with ffmpeg(${encode.pid}) encoding: ${tools.length === 0 ? 'nothing' : 'nothing but what the worker started'} left after ${took} s`);
+    } else if (left.length === 0) {
+      d.log(`preflight:native: the ${shape} ended hard: nothing left (measured, not required on ${d.platform})`);
+    }
+    // What is a known limit and not a failure: the ffmpeg of a required end, everything of the measured one.
+    const limit = mustLeaveNothing(d.platform, shape) ? tools : left;
+    if (limit.length > 0) await reportLimit({ shape, left: limit, took });
+  }
+
+  /** A known limit of a native run off Windows: said once with names, pids and command lines, remembered for the summary, the processes ended. */
+  async function reportLimit({ shape, left, took }) {
+    const found = `${left.length} process(es) survived a killed ${shape}`;
+    findings.push(found);
+    d.log(
+      `preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${found} (${describeAll(left)}) after ${took} s${await commandLines(left)}; a known limit of a native Linux run ` +
+        `(nothing outside a container ends what a killed worker or supervisor started: the web, an ffmpeg that was encoding, the rclone rcd; the image's init does), measured and not required; this script ends them`,
+    );
+    for (const p of left) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
+  }
+
+  /**
+   * One hard end, with an ffmpeg encoding: nothing may be running within KILL_LIMIT_MS, the ffmpeg included (or, for the measured shape, the
+   * survivors are reported and ended).
+   */
   async function hardEnd(shape) {
     const started = await startAim(`before the kill of the ${shape}`);
-    const { proc, tree, lock } = started;
+    const { proc, lock } = started;
+    await d.plugLongCard();
+    const { tree, encode } = await encodeRunning(proc);
     const pid = killTarget(shape, { tree, supervisorPid: proc.pid, lockPid: lock });
     check(pid !== undefined, `no ${shape} process to end in ${describeAll(tree)}`);
+    d.log(`preflight:native: ffmpeg(${encode.pid}) is encoding the long clip; ending the ${shape} (pid ${pid})`);
     const killedAt = d.now();
     await d.kill(pid);
     const left = await goneWithin(tree, KILL_LIMIT_MS);
     const took = ((d.now() - killedAt) / 1000).toFixed(1);
-    if (mustLeaveNothing(d.platform, shape)) {
-      check(left.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(left)} still run(s) after ${took} s`);
-      d.log(`preflight:native: the ${shape} ended hard: nothing left after ${took} s`);
-    } else if (left.length === 0) {
-      d.log(`preflight:native: the ${shape} ended hard: nothing left (measured, not required on ${d.platform})`);
-    } else {
-      const found = `${left.length} process(es) survived a killed ${shape}`;
-      findings.push(found);
-      d.log(
-        `preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${found} (${describeAll(left)}) after ${took} s; a known limit of a native Linux run ` +
-          `(nothing outside a container ends the worker and the web of a killed supervisor; the image's init does), measured and not required; this script ends them`,
-      );
-      for (const p of left) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
-    }
+    await judgeEnd({ shape, pid, left, took, encode, tree });
     await endedWithin(proc, KILL_LIMIT_MS);
     open.delete(proc);
     previousLock = lock;
+    // The card goes before the next start, so that start does not find it and begin the encode again by itself.
+    await d.removeLongCard();
   }
 
   let failure;
   try {
+    await d.requireTools();
     d.log('preflight:native: building the folder');
     await d.build();
     d.prepare();
+    await d.makeLongClip();
 
     const first = await startAim('the first start');
     const smoked = await d.smoke();
@@ -337,7 +455,13 @@ export async function runNative(deps) {
 
     for (const shape of killShapes(d.platform)) await hardEnd(shape); // NOSONAR S9382: each end needs the last one's recovery
 
-    await stopAndVerify(await startAim('the recovery after the last hard end'));
+    // The last start recovers from the hard ends, and is stopped the proper way with an encode running: the stop must end the ffmpeg too
+    // (it is in the tree that has to be gone), which is what no hard end proves off Windows.
+    const last = await startAim('the recovery after the last hard end');
+    await d.plugLongCard();
+    const busy = await encodeRunning(last.proc);
+    d.log(`preflight:native: ffmpeg(${busy.encode.pid}) is encoding the long clip; stopping AIM`);
+    await stopAndVerify({ ...last, tree: busy.tree });
   } catch (e) {
     failure = e instanceof Error ? e.message : String(e);
     d.log(`preflight:native: FAILED: ${failure}`);
@@ -436,20 +560,26 @@ export async function main() {
   const { run, exitCode } = runner(ROOT, process.env);
   let work;
   let logFd;
+  let longClip;
+  let ffmpegFile;
   let interrupted = false;
+  /** The run's temp folder, made on first use: the tool check needs the config folder's name before the build has run. */
+  const workDir = () => (work ??= mkdtempSync(path.join(realpathSync.native(tmpdir()), 'aim-native-')));
+  const fakeDir = () => path.join(workDir(), 'fake');
+  const ioOf = { run: execText, readFile: (file) => readFile(file, 'utf8') };
   // A Ctrl+C or a SIGTERM ends the run at its next wait, through the same clean-up as a failed step. (The smoke and the build share the console and end themselves.)
   for (const signal of platform === 'win32' ? ['SIGINT', 'SIGBREAK', 'SIGTERM'] : ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
       interrupted = true;
     });
   }
-  const logFile = () => path.join(work, 'aim.log');
+  const logFile = () => path.join(workDir(), 'aim.log');
   const env = () =>
     nativeEnv({
       base: process.env,
-      configDir: path.join(work, 'config'),
-      importDir: path.join(work, 'import'),
-      fakeDir: path.join(work, 'fake'),
+      configDir: path.join(workDir(), 'config'),
+      importDir: path.join(workDir(), 'import'),
+      fakeDir: fakeDir(),
       cardsDir: path.join(ROOT, 'test', 'fixtures', 'cards'),
       port,
       workerPort,
@@ -461,18 +591,46 @@ export async function main() {
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
+    /** ffmpeg, ffprobe and rclone are looked up by the worker's resolver with the AIM's own environment; where ffmpeg is stays for the long clip. */
+    async requireTools() {
+      const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+      const aimEnv = env();
+      tools.configureTools({ configDir: aimEnv.AIM_CONFIG_DIR, env: aimEnv, platform });
+      const found = await Promise.all(TOOLS_USED.map((name) => tools.resolveTool(name)));
+      const missing = TOOLS_USED.filter((_, i) => found[i]?.runnable !== true);
+      if (missing.length > 0) throw new Error(missingToolsMessage(platform, missing));
+      ffmpegFile = found[TOOLS_USED.indexOf('ffmpeg')].path;
+    },
     async build() {
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       await buildApp({ root: ROOT, out: appDir, platform });
     },
     prepare() {
-      work = mkdtempSync(path.join(realpathSync.native(tmpdir()), 'aim-native-'));
-      for (const name of ['config', 'import', 'fake']) mkdirSync(path.join(work, name), { recursive: true });
-      mkdirSync(path.join(work, 'config', 'plugins'));
-      copyFileSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(work, 'config', 'plugins', 'proxy-transform.mjs'));
+      const dir = workDir();
+      for (const name of ['config', 'import', 'fake', 'rclone-out', path.join('config', 'plugins'), path.join('config', 'rclone')]) mkdirSync(path.join(dir, name), { recursive: true });
+      copyFileSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(dir, 'config', 'plugins', 'proxy-transform.mjs'));
+      // The rclone exporter's remote: a `local` remote in the config the worker's own rclone is told with --config (never the user's profile).
+      writeFileSync(path.join(dir, 'config', 'rclone', 'rclone.conf'), RCLONE_CONF);
       logFd = openSync(logFile(), 'a');
     },
+    /** The clip the kill cases encode, made once with the resolved ffmpeg: a synthetic picture, so no file of the machine is read. */
+    async makeLongClip() {
+      longClip = path.join(workDir(), LONG_CLIP_NAME);
+      await execText(ffmpegFile, longClipArgs(longClip));
+    },
+    /** Appears the way a card is plugged: made under a dot name (the fake source skips those) and then renamed into place. */
+    plugLongCard() {
+      const staged = path.join(fakeDir(), '.long-card');
+      rmSync(staged, { recursive: true, force: true });
+      mkdirSync(path.join(staged, 'DCIM', '100LONG'), { recursive: true });
+      copyFileSync(longClip, path.join(staged, 'DCIM', '100LONG', LONG_CLIP_NAME));
+      renameSync(staged, path.join(fakeDir(), 'long'));
+    },
+    removeLongCard() {
+      rmSync(path.join(fakeDir(), 'long'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    },
+    commandLine: (pid) => commandLineOf(platform, process.env, ioOf, pid),
     start() {
       const child = spawn(process.execPath, [path.join(appDir, 'start.mjs')], { cwd: appDir, env: env(), stdio: ['ignore', logFd, logFd], windowsHide: true });
       const proc = { pid: child.pid, result: undefined };
@@ -487,7 +645,15 @@ export async function main() {
     healthy: () => probe(url),
     smoke: () =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
-        env: { SMOKE_URL: url, SMOKE_EXPORT_ROOT: path.join(work, 'import'), SMOKE_IMPORT_DIR: path.join(work, 'import'), SMOKE_NATIVE: '1' },
+        env: {
+          SMOKE_URL: url,
+          SMOKE_EXPORT_ROOT: path.join(work, 'import'),
+          SMOKE_IMPORT_DIR: path.join(work, 'import'),
+          SMOKE_NATIVE: '1',
+          SMOKE_RCLONE_DIR: path.join(work, 'rclone-out'),
+          SMOKE_CONFIG_DIR: path.join(work, 'config'),
+          SMOKE_FAKE_DIR: fakeDir(),
+        },
       }),
     async stop() {
       const { code, output } = await run(process.execPath, [path.join(appDir, 'start.mjs'), 'stop'], { env: env(), capture: true });
@@ -496,7 +662,7 @@ export async function main() {
     list: () => listProcesses(platform, process.env, { run: execText, readdir, readFile: (file) => readFile(file, 'utf8') }),
     async readLockPid() {
       try {
-        return lockPidOf(await readFile(path.join(work, 'config', 'aim.lock'), 'utf8'));
+        return lockPidOf(await readFile(path.join(workDir(), 'config', 'aim.lock'), 'utf8'));
       } catch {
         return undefined;
       }

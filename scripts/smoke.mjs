@@ -15,20 +15,24 @@
 //
 // SMOKE_EXPORT_ROOT (default /import: the folder exporter's root as the worker sees it) and SMOKE_IMPORT_DIR (default ./e2e/import: the
 // same folder as this script sees it) point it at another stack, and SMOKE_NATIVE=1 makes it the check of a build folder started on this
-// machine (scripts/preflight-native.mjs, Task 191): no image to run tools in, the worker's tools list and helper checked, and, until
-// Task 200 makes ffmpeg required, the thumbnail step skipped when ffmpeg is not installed. See scripts/smoke-options.mjs.
+// machine (scripts/preflight-native.mjs, Task 191): no image to run tools in, the worker's tools list and helper checked. A native run
+// REQUIRES ffmpeg, ffprobe and rclone (a missing one fails with one plain message, never a skip: Task 200): the thumbnail step runs, and
+// after the first import one video transform (the built-in `video` type, encoding a clip with the real ffmpeg, the result probed with the real
+// ffprobe) and one rclone exporter run (a `local:` remote into SMOKE_RCLONE_DIR, a config file in the AIM's own config folder) are checked.
+// Every program is looked up with the worker's own resolver, never by a bare name. See scripts/smoke-options.mjs.
 import { execFile } from 'node:child_process';
 import console from 'node:console';
 import { randomBytes } from 'node:crypto';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, readdir, rename, stat, utimes } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { URL } from 'node:url';
 import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
-import { helperProblem, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
+import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 import { themeScriptProblem } from './theme-script.mjs';
 
 const { AbortSignal, fetch } = globalThis;
@@ -106,6 +110,34 @@ const PROXY_TRANSFORM = {
   keep_original: true,
   config: {},
 };
+
+// Native only (Task 200): the card of ONE clip the video transform encodes, and the settings the second import adds. The drop-in above is
+// switched off for it (a later transform would take the drop-in's copy too, and both make a `proxy`); the settings stay as they are
+// afterwards, which scripts/preflight-native.mjs relies on: its kill cases plug a long clip and expect THIS transform to encode it.
+const VIDEO_CARD = 'video';
+const VIDEO_CLIP = 'VID00001.MP4';
+/** The clip it holds is the basic card's own (a real 16x16 MPEG-4 file of two frames), with that card's date. */
+const VIDEO_SOURCE = path.join(ROOT, 'test', 'fixtures', 'cards', 'basic', 'DCIM', '100MSDCF', 'MOV00004.MP4');
+const VIDEO_TRANSFORM = {
+  id: 'smoke-video',
+  type: 'video',
+  name: 'Smoke video',
+  enabled: true,
+  order: 1,
+  apply_to: { kinds: ['video'] },
+  keep_original: true,
+  // Quality "high" is x264's slow preset: the kill cases need an encode that runs for many seconds.
+  config: { preset: 'proxy', max_height: 1080, quality: 'high', use_camera_proxy: true, hardware: 'off' },
+};
+/** The `local:` remote of the rclone.conf the preflight wrote into the AIM's config folder, and the folder it writes to. */
+const rcloneExporter = () => ({
+  id: 'smoke-rclone',
+  type: 'rclone',
+  name: 'Smoke rclone',
+  enabled: true,
+  order: 1,
+  config: { remote: 'local', path: OPTIONS.rcloneDir, folder_template: FOLDER_EXPORTER.config.folder_template },
+});
 
 let cookie = '';
 let csrf = '';
@@ -262,17 +294,17 @@ async function plugCard() {
   ok(`plug: fixture card "${CARD}" plugged in`);
 }
 
-/** The import that auto-import starts for the card, once it has finished. */
-async function waitForJob() {
+/** The import that auto-import starts for the card, once it has finished; `skip` holds the ids of jobs that were already there, `files` how many it must have done. */
+async function waitForJob(files = 5, skip = []) {
   const start = Date.now();
   const finished = async () => {
     const res = await request('GET', '/api/jobs');
     check(res.status === 200, 'GET /api/jobs did not answer 200');
-    return res.json.items.find((j) => TERMINAL.has(j.status));
+    return res.json.items.find((j) => TERMINAL.has(j.status) && !skip.includes(j.id));
   };
   const job = await until('finished import', 120, finished);
   check(job.status === 'success', `job ${job.id} ended ${job.status}`);
-  check(job.files_done === 5, `job ${job.id} has files_done ${job.files_done}, not 5`);
+  check(job.files_done === files, `job ${job.id} has files_done ${job.files_done}, not ${files}`);
   ok(`job: ${job.id} success with ${job.files_done} files done after ${since(start)}`);
   ok(`job item: ${JSON.stringify(job)}`);
   return job;
@@ -300,7 +332,8 @@ function checkDerived(clip) {
 
 /**
  * A native run only: the worker lists the tools it knows (Task 190) and, on Windows, raised no complaint about its helper (the build
- * folder's helper/aim-helper.exe must be where the worker looks). What a tool's entry says is not asserted: the box may have none.
+ * folder's helper/aim-helper.exe must be where the worker looks). The programs of NATIVE_TOOLS must be listed as found: a native run
+ * never skips for want of one (Task 200).
  */
 async function checkNativeWorker() {
   const state = await request('GET', '/api/state');
@@ -311,20 +344,10 @@ async function checkNativeWorker() {
   check(notifications.status === 200, 'GET /api/notifications did not answer 200');
   const problem = helperProblem(process.platform, notifications.text);
   check(problem === undefined, problem ?? '');
+  const missing = NATIVE_TOOLS.filter((name) => !toolFound(tools, name));
+  check(missing.length === 0, missingToolsMessage(process.platform, missing));
   ok(`native: the worker lists ${tools.length} tools${process.platform === 'win32' ? ' and reports no helper problem' : ''}`);
   return tools;
-}
-
-/**
- * TEMPORARY (Task 200 deletes this function and calls checkThumbnail itself): a native run on a machine without ffmpeg cannot make a
- * video thumbnail, and ffmpeg is not yet a required tool of the native preflight, so that step is skipped there, with one line.
- */
-async function checkThumbnailUnlessNativeWithoutFfmpeg(clip, tools) {
-  if (OPTIONS.native && !toolFound(tools, 'ffmpeg')) {
-    ok(`thumbnail: SKIPPED for ${CLIP} (a native run without ffmpeg installed; Task 200 makes it required)`);
-    return;
-  }
-  await checkThumbnail(clip);
 }
 
 async function checkThumbnail(clip) {
@@ -421,20 +444,113 @@ async function uploadPhoto() {
   await checkUploaded(bytes);
 }
 
+/** The absolute path of a program, found the way the worker finds it (its config folder, the bundled tools, PATH); never a bare name. */
+async function programPath(name) {
+  check(OPTIONS.configDir !== undefined, 'SMOKE_CONFIG_DIR is not set: a native run looks for programs where the AIM under test does');
+  const tools = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+  tools.configureTools({ configDir: OPTIONS.configDir, env: process.env, platform: process.platform });
+  const found = await tools.resolveTool(name);
+  check(found?.runnable === true, missingToolsMessage(process.platform, [name]));
+  return found.path;
+}
+
+/** What ffprobe says of the first video stream of `file`: `{ codec_name, width, height }`. */
+async function videoStreamOf(file) {
+  const ffprobe = await programPath('ffprobe');
+  const args = ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height', '-of', 'json', file];
+  const { stdout } = await execFileAsync(ffprobe, args, { timeout: TOOL_TIMEOUT_MS, windowsHide: true });
+  const stream = JSON.parse(stdout).streams?.[0];
+  check(stream !== undefined, `ffprobe found no video stream in ${file}`);
+  return stream;
+}
+
+/** Native only: the second import, of one clip. The drop-in is off, the video transform and an rclone exporter are on, then the card is plugged. */
+async function importVideoClip(first) {
+  check(OPTIONS.rcloneDir !== undefined, 'SMOKE_RCLONE_DIR is not set: a native run needs a folder for the rclone exporter');
+  const current = await request('GET', '/api/settings');
+  check(current.status === 200, 'GET /api/settings did not answer 200');
+  const { settings } = current.json;
+  const doc = {
+    ...settings,
+    exporters: [...settings.exporters, rcloneExporter()],
+    transforms: [...settings.transforms.map((t) => (t.id === PROXY_TRANSFORM.id ? { ...t, enabled: false } : t)), VIDEO_TRANSFORM],
+  };
+  const saved = await request('PUT', '/api/settings', doc);
+  check(saved.status === 200 && saved.json?.reloaded === true, 'PUT /api/settings (the video transform and the rclone exporter) was not saved and reloaded');
+  ok(`settings: the drop-in off, the "${VIDEO_TRANSFORM.type}" transform and an rclone exporter (remote "local") on`);
+  await plugVideoCard();
+  return waitForJob(1, [first.id]);
+}
+
+/**
+ * Native only: a card of the one clip, made in the fake devices folder the way the test hook plugs one (under a dot name the fake source skips,
+ * then renamed into place), because the fixture cards that hold a real video hold more than one file. The fixture clip keeps its date.
+ */
+async function plugVideoCard() {
+  check(OPTIONS.fakeDir !== undefined, 'SMOKE_FAKE_DIR is not set: a native run makes its one-clip card in the fake devices folder');
+  const staged = path.join(OPTIONS.fakeDir, '.video-card');
+  const folder = path.join(staged, 'DCIM', '100VIDEO');
+  await mkdir(folder, { recursive: true });
+  const clip = path.join(folder, VIDEO_CLIP);
+  await copyFile(VIDEO_SOURCE, clip);
+  const { mtime } = await stat(VIDEO_SOURCE);
+  await utimes(clip, mtime, mtime);
+  await rename(staged, path.join(OPTIONS.fakeDir, VIDEO_CARD));
+  ok(`plug: a card "${VIDEO_CARD}" of one clip, ${VIDEO_CLIP}, in the fake devices folder`);
+}
+
+/** The place and status of each result of `row` whose location starts with `<variant>:`. */
+const resultsOf = (row, variant) => row.results.filter((r) => r.location?.startsWith(`${variant}:`));
+
+/** Native only: the clip's proxy was encoded by the real ffmpeg (H.264, probed), and both exporters hold the clip and its proxy, byte for byte. */
+async function checkVideoClip(job) {
+  const row = await clipVideoRow(job);
+  const proxies = resultsOf(row, 'proxy');
+  check(proxies.length >= 2 && proxies.every((r) => r.status === 'done'), `${VIDEO_CLIP} has ${proxies.length} "proxy:" result(s), not all done: ${JSON.stringify(row.results)}`);
+  const dated = path.join('2026', '2026-10-23');
+  const original = path.join(OPTIONS.importDir, dated, VIDEO_CLIP);
+  // The folder also holds the first import's proxy (the drop-in's copy of the basic card's clip): the encoded one is named for its own source.
+  const proxy = path.join(OPTIONS.importDir, 'proxy', dated, VIDEO_CLIP);
+  const made = (await readdir(path.dirname(proxy))).sort(byCodePoint);
+  check(made.includes(VIDEO_CLIP), `${path.dirname(proxy)} holds ${made.join(', ') || 'nothing'}, no ${VIDEO_CLIP}`);
+  const stream = await videoStreamOf(proxy);
+  check(stream.codec_name === 'h264', `the proxy ${proxy} is ${stream.codec_name}, not h264: the real ffmpeg did not encode it`);
+  ok(`video: ${shownPath(ROOT, proxy)} is ${stream.codec_name} ${stream.width}x${stream.height}, encoded by ffmpeg`);
+  const bytes = { original: await readFile(original), proxy: await readFile(proxy) };
+  for (const [kind, rel] of [
+    ['original', path.join(dated, VIDEO_CLIP)],
+    ['proxy', path.join('proxy', dated, VIDEO_CLIP)],
+  ]) {
+    const copy = await readFile(path.join(OPTIONS.rcloneDir, rel)).catch(() => undefined); // NOSONAR S9382: two files, one after the other, so the first failure is the report
+    check(copy !== undefined, `the rclone exporter wrote no ${kind} at ${path.join(OPTIONS.rcloneDir, rel)}`);
+    check((await xxh128Of(copy)) === (await xxh128Of(bytes[kind])), `the rclone copy of the ${kind} differs from the folder exporter's`); // NOSONAR S9382: as above
+  }
+  ok(`rclone: local:${shownPath(ROOT, OPTIONS.rcloneDir)} holds the clip and its proxy, byte for byte`);
+}
+
+async function clipVideoRow(job) {
+  const res = await request('GET', `/api/jobs/${job.id}/files?per_page=1000`);
+  check(res.status === 200, `GET /api/jobs/${job.id}/files did not answer 200`);
+  const row = res.json.items.find((f) => f.relpath?.endsWith(`/${VIDEO_CLIP}`));
+  check(row !== undefined, `job ${job.id} has no ${VIDEO_CLIP} row`);
+  return row;
+}
+
 try {
   if (!OPTIONS.native) await checkTools();
   await waitForHealth();
   await setUp();
   await checkThemeScript();
   await logIn();
-  const tools = OPTIONS.native ? await checkNativeWorker() : [];
+  if (OPTIONS.native) await checkNativeWorker();
   await enableImport(await readSettings());
   await plugCard();
   const job = await waitForJob();
   await checkFolder();
   const clip = await clipOf(job);
   checkDerived(clip);
-  await checkThumbnailUnlessNativeWithoutFfmpeg(clip, tools);
+  await checkThumbnail(clip);
+  if (OPTIONS.native) await checkVideoClip(await importVideoClip(job));
   await uploadPhoto();
   console.log('smoke PASSED');
 } catch (e) {
