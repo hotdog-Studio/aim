@@ -32,6 +32,7 @@ import { declared } from '../test/helpers/entries.ts';
 import type { TestWorker } from '../test/harness.ts';
 import { makeCommands } from './commands.ts';
 import { ConflictError, ForbiddenError } from './errors.ts';
+import { setCommandExists } from './exporters/rclone.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import { hashFile } from './hash.ts';
 import { recordShifted } from './scan-shift.ts';
@@ -691,10 +692,18 @@ describe('worker commands', { timeout: 20_000 }, () => {
   });
 
   describe('other routes', () => {
-    it('GET /rclone/remotes lists no remotes without an rclone.conf (or without rclone)', async () => {
-      const res = await worker.get('/rclone/remotes');
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ remotes: [] });
+    // The branch of a PC with no rclone, whatever this machine has: a real rclone here would be started (and the answer would wait on the start of a
+    // 70 MB program, which a busy PC takes seconds over). The real rclone with no rclone.conf is a lane case (exporters/rclone.test.ts).
+    it('GET /rclone/remotes lists no remotes without rclone, and starts no rcd', async () => {
+      setCommandExists(() => Promise.resolve(false));
+      try {
+        const res = await worker.get('/rclone/remotes');
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ remotes: [] });
+        expect(lines.filter((line) => line.includes('rclone rcd'))).toEqual([]);
+      } finally {
+        setCommandExists(null);
+      }
     });
 
     it('POST /thumbs/clear removes thumbs/ and resets job_files.thumb', async () => {

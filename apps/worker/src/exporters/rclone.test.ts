@@ -1732,6 +1732,23 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
     },
     TIMEOUT,
   );
+
+  it(
+    'GET /rclone/remotes on a worker with no rclone.conf starts the real rclone service and lists no remotes, and the worker log says how long the start took',
+    async () => {
+      const lines: string[] = [];
+      const worker = await startWorker({ log: (line) => lines.push(line) });
+      try {
+        const res = await worker.get('/rclone/remotes');
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ remotes: [] });
+        expect(lines.filter((line) => /^rclone rcd answered on 127\.0\.0\.1:\d+ after \d+ ms \(pid \d+\)$/.test(line))).toHaveLength(1);
+      } finally {
+        await worker.stop();
+      }
+    },
+    TIMEOUT,
+  );
 });
 
 describe('a copy whose start was not answered, through the shared rcd (239)', () => {
