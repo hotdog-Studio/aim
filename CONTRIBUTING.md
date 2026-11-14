@@ -63,6 +63,8 @@ this is the part a contributor needs.
 | End to end (Cypress on the image) | `corepack pnpm preflight:image` | Docker | The built image with fake devices: first run, imports, re-inserts, uploads, a fake camera, phone width, axe |
 | Real-tool lane | `corepack pnpm preflight:lane` | Docker | The suites that need rclone, restic, ffmpeg, Hugin, dnglab and the rest, in a cached image |
 | Linux | `corepack pnpm preflight:linux` | Docker | Lint, typecheck, `test:scripts` and the whole Vitest suite as an unprivileged Linux user, so the POSIX-only and tool-dependent tests run |
+| Native smoke (Windows or Linux) | `corepack pnpm preflight:native` | Node, ffmpeg, ffprobe and rclone | AIM built as a folder starts, imports, encodes a clip, writes it with the rclone exporter, stops, and leaves nothing running when it is ended outright |
+| Native real-tool lane (Windows) | `corepack pnpm preflight:lane:native` | Windows 10 or 11 and `corepack pnpm tools:fetch` | The same real-tool suites as the lane above, run on the PC itself against the fetched programs; on any other system it prints that it has nothing to do |
 | Loop devices | `corepack pnpm preflight:loop` | Docker that allows `--privileged` | The real card path (`lsblk`, `blockdev --setro`, `mount -o ro`) on exFAT, FAT32, NTFS and HFS+ images |
 
 Run one file while you iterate: `corepack pnpm exec vitest run apps/worker/src/lsblk.test.ts` (add `--project core|worker|web` for a whole
@@ -70,6 +72,8 @@ project), and `corepack pnpm cypress:component --spec src/components/job/LogView
 
 - Tests that need a tool (rclone, restic, ffmpeg, gphoto2) or POSIX features skip on a machine without it. A skip is not a pass: the lanes
   above are where those tests run, and the maintainer's CI runs them on every push.
+- **On Windows** the tools come from one command, run in the clone: `corepack pnpm tools:fetch` downloads ffmpeg, rclone, restic, dnglab and Hugin (and, for the tests, ASC MHL, which needs Python 3.11 or later) into `vendor	ools`, which git ignores. It needs network access, changes no `PATH` and asks for no administrator rights, and `--dry-run` shows what it would
+  fetch without downloading anything. AIM and the tests find the programs there. Without them the real-tool suites skip, as on a Linux box without the tools, and `preflight:native` and `preflight:lane:native` stop at once and say what is missing. What the command does, and what it downloads and from whom, is in [docs/deploy.md](docs/deploy.md#tools-on-windows). The Immich CLI needs no fetch: it ships inside AIM. Which tests skip on Windows, and why, is counted in [docs/testing.md](docs/testing.md#platform-skips-counted).
 - Mock only at the edges: system commands (`apps/worker/src/sys.ts`), the clock and `fetch`. Database tests use a real SQLite file with the real
   migrations. A test of timing drives an injected clock, never a real wait.
 - A change that fixes a bug starts with a test that fails without the fix. A change that adds behaviour adds a test that exercises it
