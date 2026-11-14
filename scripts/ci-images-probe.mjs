@@ -1,43 +1,39 @@
 // scripts/ci-images-probe.mjs — what the start check of a platform image proves besides `/api/health` (scripts/ci-images.mjs `check`): that the programs
-// the image is meant to ship start INSIDE the container, and that sharp and the password hash (@node-rs/argon2) load there. It is a start check, not a
-// test lane: one `docker exec <container> node -e <script>` that asks the running worker which tools it found (GET /api/state, health.tools: found,
-// and the path it resolved), starts each by that path with a version or help flag, and loads the two native modules the way the worker and the web do.
+// the image is meant to ship start INSIDE the container, and that sharp loads there (and, report-only, the password hash). It is a start check, not a
+// test lane: one `docker exec <container> node -e <script>` that asks the running worker which tools it found (GET /api/state, health.tools: found, and
+// the path it resolved), starts each by that path with the flags of the real-tool lane, and hands back what each one printed.
+//
+// The JUDGEMENT is the lane's own (scripts/assert-lane-tools.mjs `checkTools` over `probesFor` of scripts/lane-tools.mjs: the invocation and the expected
+// answer that passed for every tool on Windows on 2026-11-13 and pass on Linux in the gate), run here, outside the container, on the output the container
+// returned. So the probe and the lane agree by construction and no guess about a tool's wording is made here. A tool the lane has no entry for is
+// judged only by "starts, exits 0 or 255, printed something" (`generic`).
+//
+// The request needs no session because the check container runs with the login off (`AIM_AUTH=off`, set in scripts/ci-images.mjs `startCheck`; with the login
+// on the app answers 401). With the login off and no AIM_PUBLIC_URL the app accepts any Host; the probe asks `127.0.0.1:8000`, inside the container. A 401 or
+// 403 (or any other answer that is not 200 and not a 5xx) ends the probe at once, saying so, instead of being retried.
 //
 // The script goes through `docker exec` as one argument that holds no double quote and no backslash (a Windows command line, a POSIX shell, both safe);
-// what the probe is told (tool names, flags, expected words, module paths) travels inside it as base64 of one JSON document. The pure parts (what to
-// probe, the script, how an answer is read) are exported for scripts/ci-images-probe.test.mjs.
+// what the probe is told (tool names, flags, module paths) travels inside it as base64 of one JSON document. The pure parts are exported for
+// scripts/ci-images-probe.test.mjs.
 import { Buffer } from 'node:buffer';
 import path from 'node:path';
+import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
+import { probesFor } from './lane-tools.mjs';
 
-/** What each tool answers to a version or help flag, by the name the worker asks the resolver for (the Linux words are the image smoke's, scripts/smoke.mjs). */
-const PROBES = {
-  ffmpeg: { args: ['-version'], expect: 'ffmpeg version' },
-  ffprobe: { args: ['-version'], expect: 'ffprobe version' },
-  rclone: { args: ['version'], expect: 'rclone v' },
-  restic: { args: ['version'], expect: 'restic ' },
-  dnglab: { args: ['--version'], expect: 'dnglab ' },
-  'heif-convert': { args: ['--list-decoders'], expect: 'libde265' },
-  align_image_stack: { args: ['-h'], expect: '' },
-  enfuse: { args: ['--version'], expect: 'enfuse ' },
-  enblend: { args: ['--version'], expect: 'enblend ' },
-  pano_modify: { args: ['-h'], expect: '' },
-  pto_gen: { args: ['-h'], expect: '' },
-  cpfind: { args: ['-h'], expect: '' },
-  cpclean: { args: ['-h'], expect: '' },
-  autooptimiser: { args: ['-h'], expect: '' },
-  // hugin_executor exits 255 for its help: any answer at all proves it starts
-  hugin_executor: { args: ['-h'], expect: '' },
-  blockdev: { args: ['--version'], expect: 'blockdev from util-linux' },
-};
+/** Lane probes the image does not hold (the lane installs ascmhl itself; the Immich CLI is a package the exporter starts with AIM's own Node, not a program to start by path). */
+const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich']);
 
-/** The Linux image's tools, in the groups of what ships together; a group passes when the worker lists (and so resolves) at least one of its names. */
+/** A program the lane has no entry for: it only has to start, exit 0 or 255 and print something. */
+const generic = (name, args) => ({ name, cmd: name, args, expect: (out) => out.trim().length > 0 });
+
+/** The Linux image's programs by what ships together; a group passes only when the worker lists at least one of its programs. */
 const LINUX_GROUPS = {
   ffmpeg: ['ffmpeg', 'ffprobe'],
   rclone: ['rclone'],
   restic: ['restic'],
   dnglab: ['dnglab'],
-  heif: ['heif-convert'],
-  hugin: ['align_image_stack', 'enfuse', 'pano_modify', 'enblend'],
+  heif: ['heif-convert', 'heif-enc'],
+  hugin: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'],
   'util-linux': ['blockdev'],
 };
 
@@ -45,48 +41,59 @@ const LINUX_GROUPS = {
 const APP_DIRS = { arm64: { app: '/app', join: path.posix.join }, win: { app: String.raw`C:\aim`, join: path.win32.join } };
 
 /**
- * What to probe for a platform. arm64: the Linux groups above. win: the tools the manifest ships for win32-x64 (`ships: true`), each tool a group of the
- * programs it provides (`provides`), so a tool added to the manifest is probed without a change here. Every group must have a listed program, and
- * every listed program must be found and start. `modules`: sharp from the worker's own folder, the password hash from where the web server runs.
+ * What to probe for a platform. `pins` is `pinsOf(Dockerfile, requirements)` of scripts/assert-lane-tools.mjs. arm64: the lane's Linux probes less what the
+ * image does not hold, plus blockdev. win: the lane's win32 probes for the programs the manifest ships for win32-x64 (`ships: true`, over `provides`).
+ * `groups`: the programs that ship together. `modules`: sharp as the worker loads it (external in its bundle: from `worker/dist/main.mjs`, whose own
+ * `node_modules` it is) and the password hash from where the web server runs; `hard: false` makes a failure a WARNING, not a red (the web's external
+ * package is loaded through a Next alias the repo does not let me trace, so its path is not certain).
  */
-export function probeSpec({ platform, manifest }) {
-  const groups = platform === 'win' ? windowsGroups(manifest) : LINUX_GROUPS;
+export function probeSpec({ platform, manifest, pins }) {
   const { app, join } = APP_DIRS[platform];
+  const shipped = shippedByManifest(manifest);
+  const probes =
+    platform === 'win'
+      ? probesFor(pins, 'win32').filter((p) => shipped.names.has(p.name))
+      : [...probesFor(pins, 'linux').filter((p) => !NOT_IN_IMAGE.has(p.name)), generic('blockdev', ['--version'])];
+  const groups = platform === 'win' ? shipped.groups : LINUX_GROUPS;
   return {
-    groups: Object.entries(groups).map(([group, names]) => ({ group, tools: names.map((name) => ({ name, ...(PROBES[name] ?? { args: ['--version'], expect: '' }) })) })),
+    probes,
+    groups: Object.entries(groups).map(([group, names]) => ({ group, names: names.filter((n) => probes.some((p) => p.name === n)) })),
     modules: [
-      { name: 'sharp', from: join(app, 'worker', 'package.json') },
-      { name: '@node-rs/argon2', from: join(app, 'web', 'apps', 'web', 'server.js') },
+      { name: 'sharp', from: join(app, 'worker', 'dist', 'main.mjs'), hard: true },
+      { name: '@node-rs/argon2', from: join(app, 'web', 'apps', 'web', 'server.js'), hard: false },
     ],
   };
 }
 
-function windowsGroups(manifest) {
-  const tools = manifest?.platforms?.['win32-x64']?.tools ?? {};
-  return Object.fromEntries(Object.entries(tools).filter(([, tool]) => tool.ships === true).map(([name, tool]) => [name, tool.provides ?? [name]]));
+function shippedByManifest(manifest) {
+  const tools = Object.entries(manifest?.platforms?.['win32-x64']?.tools ?? {}).filter(([, tool]) => tool.ships === true);
+  const groups = Object.fromEntries(tools.map(([name, tool]) => [name, tool.provides ?? [name]]));
+  return { groups, names: new Set(Object.values(groups).flat()) };
 }
 
-/** The probe as the argument list of `docker exec <container> ...`: `node -e <script>`. */
+/** The probe as the argument list of `docker exec <container> ...`: `node -e <script>`. Only data goes in: the lane's expectations stay outside. */
 export function probeCommand(spec) {
-  const flat = { tools: spec.groups.flatMap((g) => g.tools), modules: spec.modules };
+  const flat = { tools: spec.probes.map(({ name, args }) => ({ name, args })), modules: spec.modules.map(({ name, from }) => ({ name, from })) };
   const encoded = Buffer.from(JSON.stringify(flat)).toString('base64');
   return ['node', '-e', SCRIPT.replace('__SPEC__', encoded)];
 }
 
-// One line, single quotes only, no backslash (String.fromCharCode(10) for the newline): see the header.
+/** What the script prints and exits with when the app does not answer 200: `{ httpStatus }` and this code. */
+export const EXIT_HTTP = 3;
+
+// One line, single quotes only, no backslash (String.fromCharCode(10) for a newline): see the header.
 const SCRIPT = [
   "(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
   'const out={tools:[],modules:[]};const cp=require(\'child_process\');',
-  "const state=await (await fetch('http://127.0.0.1:8000/api/state')).json();",
-  'const list=((state.health||{}).tools)||[];',
+  "const res=await fetch('http://127.0.0.1:8000/api/state');",
+  `if(!res.ok){console.log(JSON.stringify({httpStatus:res.status}));process.exit(${EXIT_HTTP})}`,
+  'const state=await res.json();const list=((state.health||{}).tools)||[];',
   "if(list.length===0){console.log(JSON.stringify({pending:true}));process.exit(1)}",
   'for(const t of spec.tools){const e=list.find(x=>x.name===t.name);',
-  "if(!e){out.tools.push({name:t.name,status:'unlisted'});continue}",
-  "if(!e.found||!e.path){out.tools.push({name:t.name,status:'missing'});continue}",
-  "const r=cp.spawnSync(e.path,t.args,{encoding:'utf8',timeout:30000,windowsHide:true});",
-  "const text=(r.stdout||'')+(r.stderr||'');",
-  "const ok=!r.error&&text.length>0&&(t.expect===''||text.includes(t.expect));",
-  "out.tools.push({name:t.name,status:ok?'ok':'fails',path:e.path,first:text.split(String.fromCharCode(10))[0].slice(0,120),error:r.error?String(r.error.message):undefined,code:r.status})}",
+  "if(!e){out.tools.push({name:t.name,state:'unlisted'});continue}",
+  "if(!e.found||!e.path){out.tools.push({name:t.name,state:'missing'});continue}",
+  `const r=cp.spawnSync(e.path,t.args,{encoding:'utf8',timeout:${PROBE_TIMEOUT_MS},windowsHide:true,stdio:['ignore','pipe','pipe']});`,
+  "out.tools.push({name:t.name,state:'answered',path:e.path,status:r.status,signal:r.signal,out:((r.stdout||'')+(r.stderr||'')).slice(0,8000),errorCode:r.error?r.error.code:undefined,errorMessage:r.error?String(r.error.message):undefined})}",
   "const {createRequire}=require('module');",
   'for(const m of spec.modules){try{const mod=createRequire(m.from)(m.name);',
   "if(m.name==='sharp'){await mod({create:{width:1,height:1,channels:3,background:'#ffffff'}}).jpeg().toBuffer()}else{mod.hashSync('probe')}",
@@ -94,46 +101,94 @@ const SCRIPT = [
   'console.log(JSON.stringify(out))})().catch(e=>{console.log(String(e));process.exit(1)})',
 ].join('');
 
-/** One tool's problem, naming it, or undefined when it is fine. */
-function toolProblem(t) {
-  if (t.status === 'missing') return `${t.name}: the worker did not find it (it is meant to ship in the image)`;
-  if (t.status !== 'fails') return undefined;
-  const why = t.error ? `, ${t.error}` : '';
-  return `${t.name}: ${t.path} did not start properly (exit ${t.code ?? 'none'}${why}, first line '${t.first ?? ''}')`;
+/** What a container's answer for one program looks like to the lane's `checkTools`: spawnSync's result shape. */
+const spawnShape = (r) => ({
+  status: r.status,
+  signal: r.signal,
+  stdout: r.out ?? '',
+  stderr: '',
+  error: r.errorCode || r.errorMessage ? Object.assign(new Error(r.errorMessage ?? r.errorCode), { code: r.errorCode }) : undefined,
+});
+
+/** The words for an app that did not answer 200 to the probe. */
+export function httpProblem(status) {
+  if (status === 401 || status === 403) return `the app asked for a login (HTTP ${status}): the check container must run with the login off (AIM_AUTH=off)`;
+  return `GET /api/state answered HTTP ${status} inside the container, not 200`;
 }
 
-/** The problems in a probe's answer (the JSON it printed), each naming the tool or module; empty when every group has a program and everything starts. */
-export function probeProblems(report, spec) {
-  const byName = new Map((report.tools ?? []).map((t) => [t.name, t]));
-  const silent = spec.groups.filter(({ tools }) => tools.every((t) => (byName.get(t.name)?.status ?? 'unlisted') === 'unlisted'));
-  const problems = silent.map(({ group, tools }) => `${group}: the worker lists none of ${tools.map((t) => t.name).join(', ')} (the image is meant to ship it)`);
-  problems.push(...(report.tools ?? []).map((t) => toolProblem(t)).filter((p) => p !== undefined));
-  const loaded = report.modules ?? [];
-  problems.push(...loaded.filter((m) => m.status !== 'ok').map((m) => `${m.name}: does not load in the container (${m.error ?? 'no answer'})`));
-  problems.push(...spec.modules.filter((m) => !loaded.some((a) => a.name === m.name)).map((m) => `${m.name}: the probe did not report it`));
-  return problems;
+/** One program's problem: not found, or what the lane's `checkTools` says of what it printed; undefined when it is fine or not asked. */
+function programProblem(p, r) {
+  if (r?.state === 'missing') return `${p.name}: the worker did not find it (it is meant to ship in the image)`;
+  if (r?.state !== 'answered') return undefined;
+  const [verdict] = checkTools([p], () => spawnShape(r));
+  return verdict.ok ? undefined : `${p.name}: ${r.path} ${verdict.problem}`;
+}
+
+/** One module's finding: undefined when it loaded, else the line to report (a problem for a hard module, a warning for the others). */
+function moduleFinding(m, loaded) {
+  const a = loaded.find((x) => x.name === m.name);
+  if (a === undefined) return `${m.name}: the probe did not report it`;
+  if (a.status === 'ok') return undefined;
+  return `${m.name}: does not load in the container (${a.error ?? 'no answer'}), loaded from ${m.from}`;
 }
 
 /**
- * Runs the probe in the container until the worker has a tools list (it is taken a moment after start) or `timeoutMs` passes, then returns the list
- * of problems (empty: all good). `exec(args, { timeoutMs })` is `docker exec <container> ...` returning stdout, throwing on a non-zero exit.
+ * The judgement of a probe's answer: `{ problems, warnings }`, each line naming the tool or module. Every program the worker lists goes through the
+ * lane's `checkTools`; a program it does not list is not asked (the group rule still needs at least one listed program per group).
+ */
+export function probeProblems(report, spec) {
+  const byName = new Map((report.tools ?? []).map((t) => [t.name, t]));
+  const problems = spec.probes.map((p) => programProblem(p, byName.get(p.name))).filter((line) => line !== undefined);
+  for (const { group, names } of spec.groups) {
+    if (names.every((n) => (byName.get(n)?.state ?? 'unlisted') === 'unlisted')) problems.push(`${group}: the worker lists none of ${names.join(', ')} (the image is meant to ship it)`);
+  }
+  const warnings = [];
+  for (const m of spec.modules) {
+    const line = moduleFinding(m, report.modules ?? []);
+    if (line !== undefined) (m.hard ? problems : warnings).push(line);
+  }
+  return { problems, warnings };
+}
+
+/** The JSON a failed `docker exec` printed (`error.stdout`), or undefined. */
+function printedBy(error) {
+  try {
+    return JSON.parse(String(error.stdout ?? ''));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Runs the probe in the container until the worker has a tools list (it is taken a moment after start) or `timeoutMs` passes, and returns the problems
+ * (empty: all good); warnings are logged. An app that answers 401/403 or another non-200 (not a 5xx, which can be the worker a moment before its API
+ * answers) ends it at once with that status. `exec(args, { timeoutMs })` is `docker exec <container> ...` returning stdout, throwing on a non-zero exit.
  */
 export async function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, intervalMs = 3000, log }) {
   const started = now();
   let last = 'no answer';
   for (;;) {
+    let report;
     try {
-      const report = JSON.parse(exec(probeCommand(spec), { timeoutMs: 180_000 }));
-      const problems = probeProblems(report, spec);
-      const ok = report.tools.filter((t) => t.status === 'ok').length;
-      const trouble = problems.length > 0 ? `, ${problems.length} problem(s)` : '';
-      log(`start check: probe: ${ok} program(s) started, ${report.modules.length} module(s) loaded${trouble}`);
-      for (const t of report.tools.filter((x) => x.status === 'ok')) log(`start check: probe: ${t.name} ok (${t.first})`);
-      return problems;
+      report = JSON.parse(exec(probeCommand(spec), { timeoutMs: 180_000 }));
     } catch (error) {
-      last = String(error.message).split('\n')[0];
+      const status = printedBy(error)?.httpStatus;
+      if (status !== undefined && !(status >= 500)) return [httpProblem(status)];
+      last = status === undefined ? String(error.message).split('\n')[0] : `HTTP ${status}`;
     }
-    if (now() - started >= timeoutMs) return [`the probe inside the container never answered (last: ${last})`];
+    if (report !== undefined) return judge(report, spec, log);
+    if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];
     await sleep(intervalMs);
   }
+}
+
+function judge(report, spec, log) {
+  const { problems, warnings } = probeProblems(report, spec);
+  const answered = report.tools.filter((t) => t.state === 'answered').length;
+  const loaded = (report.modules ?? []).filter((m) => m.status === 'ok').length;
+  const unlisted = report.tools.filter((t) => t.state === 'unlisted').map((t) => t.name);
+  log(`start check: probe: ${answered} program(s) asked, ${loaded} module(s) loaded, ${problems.length} problem(s), ${warnings.length} warning(s)`);
+  if (unlisted.length > 0) log(`start check: probe: not asked (the worker does not list them): ${unlisted.join(', ')}`);
+  for (const w of warnings) log(`start check: WARNING ${w} (report-only on this first run)`);
+  return problems;
 }

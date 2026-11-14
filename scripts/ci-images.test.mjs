@@ -10,6 +10,7 @@ import {
   PLATFORMS,
   buildArgs,
   buildFolderProblems,
+  CHECK_ENV,
   checkEngine,
   containerName,
   containerPattern,
@@ -19,6 +20,7 @@ import {
   imageRefs,
   imageTags,
   localRef,
+  notificationsCommand,
   platformImagesMode,
   releaseGate,
   pushImages,
@@ -251,7 +253,7 @@ describe('the start check', () => {
     const d = fakeDocker(base());
     const said = [];
     await startCheck({ platform: 'arm64', name: NAME, ref: `aim-ci-arm64:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
-    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} aim-ci-arm64:${SHA}`);
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} -e AIM_AUTH=off aim-ci-arm64:${SHA}`);
     assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
     assert.ok(said.some((l) => /answered 200 with version 1\.18\.1/.test(l)));
     assert.ok(said.some((l) => /last log lines:\naim v1\.18\.1/.test(l)));
@@ -260,7 +262,7 @@ describe('the start check', () => {
   it('on Windows asks for Hyper-V isolation, one container', async () => {
     const d = fakeDocker(base());
     await startCheck({ platform: 'win', name: NAME, ref: `aim-ci-win:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
-    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} --isolation=hyperv aim-ci-win:${SHA}`);
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} -e AIM_AUTH=off --isolation=hyperv aim-ci-win:${SHA}`);
     assert.equal(d.lines().filter((l) => l.startsWith('run ')).length, 1);
   });
 
@@ -308,7 +310,7 @@ describe('the start check', () => {
     const d = fakeDocker({ 'run -d': 'Error: something\n' });
     await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /did not print a container id/);
     const inspect = `container inspect --format {{.Id}} ${NAME}`;
-    assert.deepEqual(d.lines(), [inspect, `rm -f -v ${NAME}`, `run -d --name ${NAME} r`, inspect, `rm -f -v ${NAME}`]);
+    assert.deepEqual(d.lines(), [inspect, `rm -f -v ${NAME}`, `run -d --name ${NAME} -e AIM_AUTH=off r`, inspect, `rm -f -v ${NAME}`]);
   });
 
   it('reports a failed removal in the log and does not mask the check result', async () => {
@@ -575,7 +577,7 @@ describe('the check, sweep and mode commands', () => {
     const deps = { log: () => undefined, run: d.run, now: () => 0, sleep: async () => undefined, prove: async (exec) => { proved += 1; assert.equal(typeof exec, 'function'); return []; } };
     assert.equal(await runCommand(['check', 'arm64'], env, deps), 0);
     assert.equal(proved, 1);
-    assert.ok(d.lines().includes(`run -d --name aim-ci-arm64-${SHA} aim-ci-arm64:${SHA}`));
+    assert.ok(d.lines().includes(`run -d --name aim-ci-arm64-${SHA} -e AIM_AUTH=off aim-ci-arm64:${SHA}`));
   });
 
   it('check fails (exit 1) when the proof names a problem, and the container is still removed with its volumes', async () => {
@@ -635,5 +637,25 @@ describe('the Release stage\'s gate (no tag unless both platform images were bui
     assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: undefined, doneValue: '' }), 1, 'unset is on, and nothing was built');
     assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'maybe', doneValue: 'arm64,win' }), 1);
     assert.match(said.at(-1), /AIM_PLATFORM_IMAGES is 'maybe'/);
+  });
+});
+
+describe('the check container runs with the login off', () => {
+  const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
+
+  it('docker run carries -e AIM_AUTH=off and no AIM_PUBLIC_URL, on both platforms (the probe\'s requests carry no session, and the Host rule would refuse another host)', async () => {
+    assert.deepEqual(CHECK_ENV, ['-e', 'AIM_AUTH=off']);
+    for (const [platform, flags] of [['arm64', []], ['win', ['--isolation=hyperv']]]) {
+      const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+      await startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
+      const run = d.calls.find((c) => c.args[0] === 'run').args;
+      assert.deepEqual(run, ['run', '-d', '--name', NAME, '-e', 'AIM_AUTH=off', ...flags, 'r']);
+      assert.ok(!run.some((a) => /AIM_PUBLIC_URL|AIM_USERNAME/.test(a)), 'nothing that would turn the login or the Host rule back on');
+    }
+  });
+
+  it('the notifications call prints the HTTP status with the body, so a 401 would be seen as one', () => {
+    const [, , script] = notificationsCommand('arm64');
+    assert.match(script, /console\.log\(r\.status\+' '\+t\)/);
   });
 });

@@ -90,7 +90,7 @@ export function healthCommand(platform) {
 
 /** The same for GET /api/notifications, which the start check only reports on. */
 export function notificationsCommand(platform) {
-  const script = "fetch('http://127.0.0.1:8000/api/notifications').then(r=>r.text()).then(t=>console.log(t))";
+  const script = "fetch('http://127.0.0.1:8000/api/notifications').then(r=>r.text().then(t=>console.log(r.status+' '+t)))";
   return [platformOf(platform).node, '-e', script];
 }
 
@@ -250,6 +250,15 @@ export function sweepLeftovers({ platform, run, log }) {
 }
 
 /**
+ * The environment of the check container, the one setting the probe needs: the login OFF, so `GET /api/state` and `/api/notifications` (which go through
+ * the web's session check) answer 200 to a request without a session. The e2e smoke runs its image with the login ON (`AIM_AUTH=on`) and logs in over HTTP;
+ * the check has nothing to log in for, and nothing is published or reachable from outside (the probe runs inside the container, and so does the health poll,
+ * both through `docker exec` to `127.0.0.1:8000`). With the login off the app only refuses a Host that is not AIM_PUBLIC_URL's when AIM_PUBLIC_URL is set; it
+ * is NOT set here (a test pins that), so the Host `127.0.0.1:8000` is accepted.
+ */
+export const CHECK_ENV = ['-e', 'AIM_AUTH=off'];
+
+/**
  * The start check: one container from `ref` named `name`, started detached, polled, the image's programs and native modules proven inside it, and
  * removed whatever happens (by the id `docker run` printed, with its volumes; by name when `docker run` itself failed). A container of that name
  * left by an earlier run is removed first. The container's last log lines and (best effort) its notifications are printed, so the first run shows
@@ -262,7 +271,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
   if (leftover !== 'absent') reportContainer(log, name, leftover);
   let id;
   try {
-    id = run(['run', '-d', '--name', name, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
+    id = run(['run', '-d', '--name', name, ...CHECK_ENV, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
   } catch (error) {
     reportContainer(log, name, removeContainer({ run, name }));
     throw error;
@@ -466,7 +475,9 @@ async function dispatch(command, input, deps) {
 async function provingOf({ platform, now, sleep, log, deps }) {
   const probe = await import('./ci-images-probe.mjs');
   const { loadManifest } = await import('./tools-manifest.mjs');
-  const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest() });
+  const { pinsOf } = await import('./assert-lane-tools.mjs');
+  const pins = deps.pins ?? pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
+  const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest(), pins });
   return (exec) => probe.proveImage({ spec, exec, now, sleep, log });
 }
 
