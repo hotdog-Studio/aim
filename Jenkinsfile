@@ -12,6 +12,8 @@
 //                          into its own tailnet service VIP, so the push goes over loopback)
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
+//   AIM_AGENT_REGISTRY     where the build agents push the arm64 and Windows images (default registry.example.com,
+//                          the tailnet name; they cannot reach the controller's loopback registry)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
 //                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
 //                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
@@ -29,11 +31,20 @@
 // sprint branch never moves it. The card-reader box pulls a :<version> from the registry; that is
 // the deploy.
 //
+// THREE IMAGES PER RELEASE. Besides that linux/amd64 image (built here, nothing about it changes), the two build agents make the same
+// commit's linux/arm64 image (agent `linux-arm64`, the repo's Dockerfile) and its windows/amd64 image (agent `windows-x64`,
+// Dockerfile.windows over the output of `pnpm build:app`). They are built and started once BEFORE the Release stage, so a platform that
+// cannot build fails the build and consumes no version, and PUSHED after it, as :<sha8>-arm64 :<version>-arm64 and :<sha8>-win
+// :<version>-win (main also :latest-arm64 and :latest-win). An agent never pushes a bare tag. The platform stages run only for a build that
+// will release (main and the current sprint's branch), run no test lane, and each lives inside one timeout. scripts/ci-images.mjs holds
+// their logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins this file's shape).
+//
 // STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
 // → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and the Immich CLI
 // in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
-// then Cypress against the image (+ report) → SonarQube analysis → quality gate → Release (main
-// and the current sprint's branch only) → Cleanup. Every stage's inputs are in the repo, so none
+// then Cypress against the image (+ report) → SonarQube analysis → quality gate → Build platform images
+// (releasing builds only: arm64 and Windows, in parallel on the agents) → Release (main and the current
+// sprint's branch only) → Push platform images → Cleanup. Every stage's inputs are in the repo, so none
 // is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
@@ -83,11 +94,60 @@ def stopIfFailed(String what) {
     }
 }
 
+// A stage on a build agent: the node is waited for AND used inside one timeout, so an offline or busy agent fails the build in `minutes` with a
+// line that names it, and never holds a release for hours. What it caught is thrown again (an abort stays an abort).
+def onAgent(String label, int minutes, Closure body) {
+    try {
+        timeout(time: minutes, unit: 'MINUTES') {
+            node(label) {
+                body()
+            }
+        }
+    } catch (e) {
+        echo "agent '${label}': the stage failed or did not finish within ${minutes} minutes: ${e}"
+        throw e
+    }
+}
+
+// What scripts/ci-images.mjs reads, and the settings of a non-interactive pnpm on an agent: no download prompt, no Cypress binary.
+def agentEnv(String version, String sha, String commit, String target) {
+    return ["BRANCH_NAME=${env.BRANCH_NAME}", "VERSION=${version}", "SHA=${sha}", "COMMIT=${commit}", "TARGET=${target}",
+            'COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
+}
+
+// Removes the images a build made on the agents, each by its exact name (scripts/ci-images.mjs clean: never a prune), for the platforms still
+// listed as built. Runs in the pipeline's finally, so a failed or aborted build leaves nothing behind; it never fails the build.
+def cleanPlatformImages(List built, List imageEnv) {
+    def labels = [arm64: 'linux-arm64', win: 'windows-x64']
+    for (def key : built.toList()) {
+        try {
+            onAgent(labels[key], 10) {
+                deleteDir()
+                unstash 'aim-ci-images'
+                withEnv(imageEnv) {
+                    if (isUnix()) {
+                        sh "node scripts/ci-images.mjs clean ${key}"
+                    } else {
+                        bat "node scripts/ci-images.mjs clean ${key}"
+                    }
+                }
+            }
+        } catch (e) {
+            echo "could not remove the ${key} images on ${labels[key]}: ${e}"
+        }
+    }
+}
+
 // one build at a time per branch: the Version/Release stages assume nobody else is minting the
 // same number (plan-versioning.md)
 properties([disableConcurrentBuilds()])
 
 node {
+  // Outside the try so the finally can see them: the platforms (arm64, win) whose images were started on an agent and not yet removed, the
+  // environment the agents' scripts read, and whether the Release stage pushed the tag and the amd64 images.
+  def platformsBuilt = []
+  def imageEnv = []
+  def released = false
   try {
     def app
     def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
@@ -331,6 +391,74 @@ node {
         }
     }
 
+    stage('Build platform images') {
+        // The arm64 and Windows images of a release, built and started once on their agents BEFORE the Release stage, so a platform that cannot
+        // build fails the build here and no version is consumed. Only a build that will release gets here: green so far, a checkout credential
+        // (the Release stage tags with it) and a releasing branch (scripts/ci-release.mjs --check, as for the Release stage). No test lane runs
+        // on an agent. In parallel, one executor each; if one fails the other is stopped. The images stay on their agents until the Push stage.
+        def willRelease = (currentBuild.result == null || currentBuild.result == 'SUCCESS') && scmVars?.GIT_COMMIT && gitCred && releasingBranch(version)
+        if (willRelease) {
+            def commit = scmVars.GIT_COMMIT
+            def sha = commit.substring(0, 8)
+            def agentTarget = "${env.AIM_AGENT_REGISTRY ?: 'registry.example.com'}/hotdogstudio/aim"
+            imageEnv = agentEnv(version, sha, commit, agentTarget)
+            // the push and clean steps run in a fresh workspace with just the script (and the decision it imports)
+            stash name: 'aim-ci-images', includes: 'scripts/ci-images.mjs,scripts/ci-release.mjs'
+            def agentBuilds = [
+                'linux-arm64': {
+                    onAgent('linux-arm64', 120) {
+                        stage('Image: linux-arm64') {
+                            platformsBuilt << 'arm64'
+                            deleteDir()
+                            def got = checkout scm
+                            if (got.GIT_COMMIT != commit) {
+                                error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                            }
+                            withEnv(imageEnv) {
+                                // the Dockerfile builds everything inside the image; NODE_BUILD_OPTIONS bounds the web build's heap (4 GB agent)
+                                sh 'node scripts/ci-images.mjs engine arm64'
+                                sh 'node scripts/ci-images.mjs build arm64'
+                                sh 'node scripts/ci-images.mjs check arm64'
+                            }
+                        }
+                    }
+                },
+                'windows-x64': {
+                    onAgent('windows-x64', 150) {
+                        stage('Image: windows-x64') {
+                            platformsBuilt << 'win'
+                            try {
+                                deleteDir()
+                                def got = checkout scm
+                                if (got.GIT_COMMIT != commit) {
+                                    error "windows-x64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                                }
+                                withEnv(imageEnv) {
+                                    // plain docker is the Windows engine here; the first step fails the stage if it is not (never switched in a build)
+                                    bat 'node scripts/ci-images.mjs engine win'
+                                    bat 'corepack pnpm install --frozen-lockfile'
+                                    // every program the build folder ships (ascmhl is the tests' only); Hugin's MSI is unpacked by msiexec /a
+                                    bat 'corepack pnpm tools:fetch --skip=ascmhl'
+                                    // the exact build version into the root package.json (this checkout is thrown away): the web bundle and VERSION carry it
+                                    bat 'node scripts/ci-images.mjs stamp'
+                                    bat 'corepack pnpm build:app'
+                                    bat 'node scripts/ci-images.mjs build win'
+                                    bat 'node scripts/ci-images.mjs check win'
+                                }
+                            } finally {
+                                deleteDir()   // vendor/ and dist/ are hundreds of MB, and the image is in the engine, not here
+                            }
+                        }
+                    }
+                },
+            ]
+            agentBuilds.failFast = true
+            parallel agentBuilds
+        } else {
+            echo 'no platform images: this build does not release (the Release stage says why)'
+        }
+    }
+
     // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
     // deployed from this controller. A green build of `main` or of the current sprint's
     // `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
@@ -362,8 +490,58 @@ node {
                     // the git tag FIRST, then the images: :<sha8> and :<version> for every release, :latest
                     // only for main; a tag already on HEAD is a rebuild, one on another commit exits 4
                     sh 'node scripts/ci-release.mjs'
+                    released = true
                 }
             }
+        }
+    }
+
+    stage('Push platform images') {
+        // After the git tag and the amd64 images: the arm64 and Windows images built above, pushed by the agents that hold them as
+        // :<sha8>-<suffix> and :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names. Each checks the
+        // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes all three.
+        if (released) {
+            def agentPushes = [
+                'linux-arm64': {
+                    onAgent('linux-arm64', 30) {
+                        stage('Push: linux-arm64') {
+                            deleteDir()
+                            unstash 'aim-ci-images'
+                            try {
+                                withEnv(imageEnv) {
+                                    sh 'node scripts/ci-images.mjs push arm64'
+                                }
+                            } finally {
+                                withEnv(imageEnv) {
+                                    sh 'node scripts/ci-images.mjs clean arm64'
+                                }
+                                platformsBuilt.remove('arm64')
+                            }
+                        }
+                    }
+                },
+                'windows-x64': {
+                    onAgent('windows-x64', 30) {
+                        stage('Push: windows-x64') {
+                            deleteDir()
+                            unstash 'aim-ci-images'
+                            try {
+                                withEnv(imageEnv) {
+                                    bat 'node scripts/ci-images.mjs push win'
+                                }
+                            } finally {
+                                withEnv(imageEnv) {
+                                    bat 'node scripts/ci-images.mjs clean win'
+                                }
+                                platformsBuilt.remove('win')
+                            }
+                        }
+                    }
+                },
+            ]
+            parallel agentPushes
+        } else {
+            echo 'no platform images to push: this build did not release'
         }
     }
 
@@ -382,6 +560,7 @@ node {
     currentBuild.result = currentBuild.result ?: 'FAILURE'
     throw e
   } finally {
+    cleanPlatformImages(platformsBuilt, imageEnv)
     notifyNtfy()
   }
 }

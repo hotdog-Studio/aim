@@ -80,7 +80,11 @@ COPY . .
 # Next inlines NEXT_PUBLIC_* at build time; empty shows as "dev".
 ARG NEXT_PUBLIC_APP_VERSION=
 ENV NEXT_PUBLIC_APP_VERSION=$NEXT_PUBLIC_APP_VERSION
-RUN pnpm --filter @aim/web build
+# NODE_BUILD_OPTIONS: Node options for the web build only, empty unless a build asks (the amd64 release passes none, so its environment is as it
+# always was). The Jenkins build on the 4 GB arm64 agent passes --max-old-space-size=2048 to bound the JavaScript heap of Next's TypeScript check
+# and bundling; it does not bound memory held outside the heap.
+ARG NODE_BUILD_OPTIONS=
+RUN if [ -n "$NODE_BUILD_OPTIONS" ]; then export NODE_OPTIONS="$NODE_BUILD_OPTIONS"; fi && pnpm --filter @aim/web build
 RUN pnpm --filter @aim/worker build
 # --legacy: pnpm 10's deploy otherwise wants inject-workspace-packages, which would stop dev
 # from seeing @aim/core edits live. --prod leaves tsup, msw and the other dev tools behind.

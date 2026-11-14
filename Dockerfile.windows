@@ -1,0 +1,64 @@
+# escape=`
+# AIM's Windows image (windows/amd64): the output of corepack pnpm build:app, made on the Windows build agent after corepack pnpm
+# install --frozen-lockfile and corepack pnpm tools:fetch, copied into Server Core with Node 24. Classic-builder syntax only (the Windows
+# engine has no BuildKit: no RUN --mount, no buildx, no multi-platform). Built by scripts/ci-images.mjs from the context dist/, which holds
+# this file beside aim/ (the build folder); a stand-alone build is the same two steps, see docs/deploy.md.
+#
+#   corepack pnpm build:app
+#   copy Dockerfile.windows dist\
+#   docker build --isolation=hyperv -t aim-win --build-arg APP_VERSION=1.18.1 -f dist\Dockerfile.windows dist
+#
+# Base: Server Core, not Nano Server. aim-helper.exe is a .NET Framework 4 program (compiled by the csc.exe that ships with Windows), and
+# Microsoft's own table of base images says Server Core is the one for the full .NET Framework, Nano Server the one for .NET Core, and that
+# PowerShell, WMI and the servicing stack are absent from Nano Server (learn.microsoft.com, "Overview of Windows Container Base Images"). Server
+# Core's tag is ltsc2025: the build agent runs these under Hyper-V isolation and its Windows engine takes ltsc2025 or older.
+#
+# What a Windows container cannot do: it sees no removable drive and no camera, so the Card reader source finds nothing here and cameras do not
+# work. The drop folder, browser upload, the transforms and the exporters are what this image is for.
+FROM mcr.microsoft.com/windows/servercore:ltsc2025
+
+# Node, from the official zip (never an installer), pinned by version and by the SHA-256 that nodejs.org lists for it in
+# https://nodejs.org/dist/v<version>/SHASUMS256.txt, and checked below. Bump both together on purpose.
+ARG NODE_VERSION=24.22.3
+ARG NODE_SHA256_X64=e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f
+
+SHELL ["C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoLogo", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
+
+RUN [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; `
+    $zip = 'C:\node.zip'; `
+    Invoke-WebRequest -UseBasicParsing -OutFile $zip -Uri ('https://nodejs.org/dist/v{0}/node-v{0}-win-x64.zip' -f $env:NODE_VERSION); `
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLowerInvariant(); `
+    if ($actual -ne $env:NODE_SHA256_X64) { throw ('node-v{0}-win-x64.zip has SHA-256 {1}, not the pinned {2}' -f $env:NODE_VERSION, $actual, $env:NODE_SHA256_X64) }; `
+    Expand-Archive -Path $zip -DestinationPath C:\; `
+    Rename-Item -Path ('C:\node-v{0}-win-x64' -f $env:NODE_VERSION) -NewName node; `
+    Remove-Item -Force $zip; `
+    & C:\node\node.exe --version
+
+# A literal PATH (no dependence on what the base image's configuration holds): Node first, then the system folders a shell needs.
+ENV PATH="C:\node;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
+
+# The build folder: start.mjs, worker\, web\, helper\aim-helper.exe, tools\win32-x64\ and VERSION. The programs the worker starts are looked
+# up in its own tools\ folder first, so none of them needs PATH.
+WORKDIR C:\aim
+COPY aim/ C:/aim/
+
+# The same settings the Linux image makes, with Windows paths. HOSTNAME=0.0.0.0 is the one a native run does not set: a native run listens on
+# 127.0.0.1, and a container must listen on every interface for its published port. The login, AIM_PUBLIC_URL and the folders: docs/deploy.md.
+ARG APP_VERSION=
+ENV NODE_ENV=production `
+    PORT=8000 `
+    HOSTNAME=0.0.0.0 `
+    AIM_WORKER_URL=http://127.0.0.1:8001 `
+    AIM_CONFIG_DIR=C:\config `
+    AIM_ALLOWED_ROOTS=C:\import `
+    NEXT_TELEMETRY_DISABLED=1 `
+    APP_VERSION=$APP_VERSION
+
+# The config folder (the database, the settings, the worker token, thumbnails, work files under work\, plugins\) and the import root.
+# Neither exists in the image: Windows lets a volume be a folder that is missing or empty.
+VOLUME ["C:\\config", "C:\\import"]
+EXPOSE 8000
+
+# node start.mjs, the native start. The supervisor stops on SIGTERM, SIGINT, SIGBREAK and SIGHUP alike, and asks the worker to finish.
+CMD ["C:\\node\\node.exe", "start.mjs"]
+HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["C:\\node\\node.exe", "-e", "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
