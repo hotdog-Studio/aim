@@ -104,6 +104,9 @@ export const EXIT_HTTP = 3;
 /** The name of the throwaway first user the probe creates in the check container (the password is random and never leaves the container). */
 export const CHECK_USER = 'aim-check';
 
+// The end of both scripts: an END thrown by `end` is the planned way out; anything else is printed and is exit code 1.
+const CATCH_END = '})().catch(e=>{if(e!==END){console.log(String(e));process.exitCode=1}})';
+
 // The module loader, shared by the whole probe and by the module check alone (`moduleCommand`): needs `spec`, `out`, `fs`, `nl`.
 const MODULES = [
   "const {createRequire}=require('module');",
@@ -119,10 +122,12 @@ const MODULES = [
 // One line, single quotes only, no backslash (String.fromCharCode(10) for a newline): see the header. The steps: sign in (setup, login), ask the worker's
 // tools through the web with the session, start each tool, load the modules, ask the notifications.
 const SCRIPT = [
-  "(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
+  "const END={};(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
   "const out={tools:[],modules:[]};const cp=require('child_process'),fs=require('fs'),os=require('os'),pa=require('path'),cr=require('crypto');",
   "const base='http://127.0.0.1:8000';const nl=String.fromCharCode(10);",
-  `const stop=(step,res)=>{console.log(JSON.stringify({httpStatus:res.status,step}));process.exit(${EXIT_HTTP})};`,
+  // the script ends by itself (a throw of END to the last catch) with process.exitCode set: process.exit() right after a console.log can cut the output on a pipe
+  'const end=(o,c)=>{console.log(JSON.stringify(o));process.exitCode=c;throw END};',
+  `const stop=(step,res)=>end({httpStatus:res.status,step},${EXIT_HTTP});`,
   "const file=spec.credFile||pa.join(os.tmpdir(),'aim-check-login.json');let cred;let fresh=false;",
   `try{cred=JSON.parse(fs.readFileSync(file,'utf8'))}catch(e){cred={username:'${CHECK_USER}',password:cr.randomUUID()};fs.writeFileSync(file,JSON.stringify(cred));fresh=true}`,
   "const post=(p,b)=>fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});",
@@ -134,7 +139,7 @@ const SCRIPT = [
   "const get=(p)=>fetch(base+p,{headers:{cookie}});",
   "const res=await get('/api/state');if(!res.ok)stop('state',res);",
   'const state=await res.json();const list=((state.health||{}).tools)||[];',
-  "if(list.length===0){console.log(JSON.stringify({pending:true}));process.exit(1)}",
+  'if(list.length===0)end({pending:true},1);',
   'for(const t of spec.tools){const e=list.find(x=>x.name===t.name);',
   "if(!e){out.tools.push({name:t.name,state:'unlisted'});continue}",
   "if(!e.found||!e.path){out.tools.push({name:t.name,state:'missing'});continue}",
@@ -142,14 +147,16 @@ const SCRIPT = [
   "out.tools.push({name:t.name,state:'answered',path:e.path,status:r.status,signal:r.signal,out:((r.stdout||'')+(r.stderr||'')).slice(0,8000),errorCode:r.error?r.error.code:undefined,errorMessage:r.error?String(r.error.message):undefined})}",
   MODULES,
   "try{const n=await get('/api/notifications');out.notifications=n.status+' '+(await n.text()).slice(0,2000)}catch(e){out.notifications='no answer: '+String(e.message)}",
-  'console.log(JSON.stringify(out))})().catch(e=>{console.log(String(e));process.exit(1)})',
+  'console.log(JSON.stringify(out))',
+  CATCH_END,
 ].join('');
 
 const MODULE_SCRIPT = [
-  "(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
+  "const END={};(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
   "const out={modules:[]};const fs=require('fs');const nl=String.fromCharCode(10);",
   MODULES,
-  'console.log(JSON.stringify(out))})().catch(e=>{console.log(String(e));process.exit(1)})',
+  'console.log(JSON.stringify(out))',
+  CATCH_END,
 ].join('');
 
 /** `node -e <script>` that only loads the modules (no sign-in, no tools): what the check asks after a container that never answered /api/health, to say why. */
@@ -243,6 +250,20 @@ function printedBy(error) {
 }
 
 /**
+ * What one failed round says, in a short line: what the script printed (the worker has no tools yet; the HTTP status of a step; the error its own catch printed),
+ * else the error's first line. `execFileSync` starts its message with the whole command (`Command failed: docker exec <id> node -e <the script>`, several KB),
+ * which is never the reason.
+ */
+function failureWords(error, printed) {
+  if (printed?.pending === true) return 'the worker lists no tools yet';
+  if (printed?.httpStatus !== undefined) return `HTTP ${printed.httpStatus} at ${printed.step ?? 'state'}`;
+  const out = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0].slice(0, 200) : '';
+  if (out !== '') return out;
+  const first = String(error.message).split('\n')[0];
+  return first.startsWith('Command failed:') ? `docker exec exited ${error.status ?? 'abnormally'} and printed nothing` : first.slice(0, 200);
+}
+
+/**
  * Runs the probe in the container until the worker has a tools list (it is taken a moment after start) or `timeoutMs` passes, and returns the problems
  * (empty: all good); warnings are logged. An app that answers 401/403 or another non-200 (not a 5xx, which can be the worker a moment before its API
  * answers) ends it at once with that status. `exec(args, { timeoutMs })` is `docker exec <container> ...` returning stdout, throwing on a non-zero exit.
@@ -259,7 +280,7 @@ export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, interva
       const printed = printedBy(error);
       const status = printed?.httpStatus;
       if (status !== undefined && status < 500) return [httpProblem(status, printed.step)];
-      last = status === undefined ? String(error.message).split('\n')[0] : `HTTP ${status} at ${printed.step ?? 'state'}`;
+      last = failureWords(error, printed);
     }
     if (report !== undefined) return judge(report, spec, log);
     if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];

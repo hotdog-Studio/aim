@@ -105,7 +105,7 @@ The first build takes several minutes. Open `http://<host>:8090`. Once the worke
 database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
 answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
 
-Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Neither new image has been built or run yet, and a Windows container is expected to see no card reader or camera (not seen yet). See [Deploying](docs/deploy.md#the-three-images).
+Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). One Jenkins run has built both (the arm64 image started and passed its start check, the Windows image failed its own, nothing was pushed), and a Windows container is expected to see no card reader or camera (not seen yet). See [Deploying](docs/deploy.md#the-three-images).
 
 - `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
   Back it up and keep it across rebuilds.
@@ -129,7 +129,7 @@ it has limits you should know before you start:
 - **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those.
 - **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights; whether Windows lets Hugin's installer unpack without them is known only for the development PC); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
   program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself on Windows. The Electron builds planned for every system are meant to carry their tools; none exists yet.
-- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is written for the release pipeline to build and has not been built or run yet ([docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
+- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is built by the release pipeline (one run has built it; its start check failed and the fix has not run yet: [docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
   on Windows.
 
 1. Install Node 24.2 or later (64-bit), so that `node` runs in a console.

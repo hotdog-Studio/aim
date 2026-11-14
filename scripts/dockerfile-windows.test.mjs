@@ -62,6 +62,9 @@ describe('Dockerfile.windows', () => {
     assert.ok(run.indexOf('Get-FileHash') < run.indexOf('Start-Process'), 'the hash is checked before the installer runs');
     assert.match(run, /-ArgumentList '\/install', '\/quiet', '\/norestart' -Wait -PassThru/);
     assert.match(run, /@\(0, 3010\) -notcontains \$install\.ExitCode/);
+    assert.match(run, /if \(\$install\.ExitCode -eq 1638\) \{ Write-Host '[^']*the DLL check below decides' \} elseif/, 'exit 1638 (a newer runtime is already there) does not fail the step; the DLL check decides, and the build output says so');
+    assert.ok(run.indexOf('1638') < run.indexOf('foreach ($dll'), 'the DLL check comes after the exit-code rule');
+    assert.match(run, /try \{ Invoke-WebRequest [^}]*\} catch \{ throw \('download of vc_redist\.x64\.exe \{0\} from \{1\} failed \(\{2\}\): bump VCREDIST_VERSION, VCREDIST_SHA256_X64 and VCREDIST_URL_X64 together'/, 'a failed download names the three ARGs to bump');
     for (const dll of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll']) assert.ok(run.includes(`'${dll}'`), dll);
     assert.ok(windows.indexOf('vc_redist') < windows.indexOf('COPY aim/'), 'before the app is copied');
   });

@@ -261,7 +261,7 @@ describe('the start check', () => {
   it('on Windows asks for Hyper-V isolation, one container', async () => {
     const d = fakeDocker(base());
     await startCheck({ platform: 'win', name: NAME, ref: `aim-ci-win:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
-    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} --isolation=hyperv aim-ci-win:${SHA}`);
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} --isolation=hyperv --memory=2g aim-ci-win:${SHA}`);
     assert.equal(d.lines().filter((l) => l.startsWith('run ')).length, 1);
   });
 
@@ -635,7 +635,7 @@ describe('the check container runs the image as shipped, with the login ON (the 
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
 
   it('docker run carries no -e at all on either platform: no AIM_AUTH, no AIM_USERNAME, no AIM_PUBLIC_URL (the first run of R1148 had AIM_AUTH=off, which hid a broken sign-in)', async () => {
-    for (const [platform, flags] of [['arm64', []], ['win', ['--isolation=hyperv']]]) {
+    for (const [platform, flags] of [['arm64', []], ['win', ['--isolation=hyperv', '--memory=2g']]]) {
       const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
       await startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
       const run = d.calls.find((c) => c.args[0] === 'run').args;
@@ -693,6 +693,23 @@ describe('what the check prints when the container does not come up (the first W
     assert.equal(asked, 1);
     assert.ok(d.lines().some((l) => l === `exec ${ID} node -e x`));
     assert.ok(said.some((l) => /start check: diagnosis failed: Command failed/.test(l)));
+  });
+
+  it('when health answered but the proof names a problem (a sign-in 500, a module that does not load), the diagnosis runs too, before the failure is thrown', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    const order = [];
+    await assert.rejects(
+      startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined, prove: async () => { order.push('prove'); return ['sign-in: x']; }, diagnose: () => { order.push('diagnose'); } }),
+      /does not hold what it is meant to ship:\n- sign-in: x/,
+    );
+    assert.deepEqual(order, ['prove', 'diagnose']);
+  });
+
+  it('a poll that fails with docker\'s "Command failed: docker exec ..." (no reason printed) is told short, without the command line', async () => {
+    const d = fakeDocker(down({ exec: Object.assign(new Error(`Command failed: docker exec ${ID} node -e ${'z'.repeat(3000)}`), { status: 1, stdout: '' }) }));
+    const failure = await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }).catch((error) => error);
+    assert.match(failure.message, /\(last poll: the command exited 1 and printed nothing\)$/);
+    assert.ok(failure.message.length < 200);
   });
 
   it('the proof is not asked, and the diagnosis is not run, when health answered', async () => {

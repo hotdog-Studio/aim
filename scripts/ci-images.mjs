@@ -35,10 +35,15 @@ const SOURCE_URL = 'https://github.com/hotdog-Studio/aim';
 const IMAGE_FILE = 'Dockerfile.windows';
 const BUILD_FOLDER = path.join('dist', 'aim');
 
-/** The two platform images: the tag suffix, the engine they need, the local name, what the start check runs and how long it waits. */
+/**
+ * The two platform images: the tag suffix, the engine they need, the local name, what the start check runs and how long it waits. The Windows check container
+ * is given an explicit 2 GB (`--memory`, the documented way to size a Hyper-V isolated container: Docker's reference says the utility VM is made big enough for
+ * the limit plus the minimal OS): neither Docker's nor Microsoft's documentation states the memory such a container gets without one, and the web (Next), the
+ * worker, rclone's service and the tools the probe starts must not be left to an unknown default. The agent is a VM with 8 GB and runs one check at a time.
+ */
 export const PLATFORMS = {
   arm64: { suffix: 'arm64', engine: 'linux/arm64', local: 'aim-ci-arm64', node: 'node', waitMs: 180_000, runFlags: [] },
-  win: { suffix: 'win', engine: 'windows/amd64', local: 'aim-ci-win', node: 'node', waitMs: 420_000, runFlags: ['--isolation=hyperv'] },
+  win: { suffix: 'win', engine: 'windows/amd64', local: 'aim-ci-win', node: 'node', waitMs: 420_000, runFlags: ['--isolation=hyperv', '--memory=2g'] },
 };
 
 /** The platform named on the command line, or a thrown message. */
@@ -191,8 +196,10 @@ export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs,
 
 /** What a failed poll said: the reason `healthCommand` printed, else the first line of the error (docker's own words, when docker itself failed). */
 function failureOf(error) {
-  const printed = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0] : '';
-  return printed !== '' ? printed : String(error.message).split('\n')[0];
+  const printed = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0].slice(0, 200) : '';
+  if (printed !== '') return printed;
+  const first = String(error.message).split('\n')[0];
+  return first.startsWith('Command failed:') ? `the command exited ${error.status ?? 'abnormally'} and printed nothing` : first.slice(0, 200);
 }
 
 /** Runs the diagnosis when there is one; it only adds lines to the log, and whatever it throws must not take the place of the failure it explains. */
@@ -327,6 +334,8 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
     }
     if (prove !== undefined) {
       const problems = await prove(exec);
+      // health answered but the proof failed (a sign-in 500, a module that does not load): the cause chain of the native modules is in no log, so say it too
+      if (problems.length > 0) tryDiagnose(diagnose, exec, log);
       if (problems.length > 0) throw new Error(`the image does not hold what it is meant to ship:\n- ${problems.join('\n- ')}`);
     }
   } finally {

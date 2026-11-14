@@ -71,31 +71,24 @@ function fakeApp({ tools, setupStatus, loginStatus, stateStatus, notifications =
 /** A spec of the probe's own shape for the vm tests: `node` is the tool. */
 const nodeSpec = (modules = []) => ({ probes: [{ name: 'node', cmd: 'node', args: ['--version'], expect: (out) => /^v\d/.test(out) }], groups: [], modules });
 
-/** Runs the probe's script against `fetch`; returns what it printed and the exit code it asked for. */
+/** Runs the probe's script against `fetch`; returns what it printed and the exit code it asked for (`process.exitCode`: the script never calls `process.exit`, which can cut a pipe's output). */
 async function runProbe(spec, fetch) {
   const [, , script] = probeCommand(spec);
   const printed = [];
-  let exit;
-  const context = {
-    fetch,
-    Buffer,
-    require: createRequire(import.meta.url),
-    console: { log: (line) => printed.push(line) },
-    process: {
-      exit: (code) => {
-        exit = exit ?? code;
-        throw new Error(`exit ${code}`);
-      },
+  const process = noExit();
+  await vm.runInNewContext(script, { fetch, Buffer, require: createRequire(import.meta.url), console: { log: (line) => printed.push(line) }, process });
+  const first = printed[0];
+  return { printed, exit: process.exitCode, report: first?.startsWith('{') ? JSON.parse(first) : undefined };
+}
+
+/** A stand-in `process` whose `exit` fails the test: the scripts end by themselves with `exitCode` set. */
+function noExit() {
+  return {
+    exitCode: undefined,
+    exit: () => {
+      throw new Error('process.exit was called: it can drop output that is still being written to a pipe');
     },
   };
-  try {
-    await vm.runInNewContext(script, context);
-  } catch (error) {
-    // the stand-in process.exit throws to stop the script, as the real one ends it
-    if (!String(error.message).startsWith('exit ')) throw error;
-  }
-  const first = printed[0];
-  return { printed, exit, report: first?.startsWith('{') ? JSON.parse(first) : undefined };
 }
 
 describe('what is probed', () => {
@@ -152,6 +145,14 @@ describe('what is probed', () => {
         hard: true,
       },
     ]);
+  });
+
+  it('neither script calls process.exit (it can cut output that is still being written to a pipe): both end by themselves with process.exitCode set', () => {
+    const spec = probeSpec({ platform: 'win', manifest: realManifest, pins });
+    for (const [, , script] of [probeCommand(spec), moduleCommand(spec)]) {
+      assert.ok(!script.includes('process.exit('));
+      assert.ok(script.includes('process.exitCode'));
+    }
   });
 
   it('the command is `node -e <one script>` with no double quote and no backslash, valid JavaScript, and carries data only (names, flags, module paths)', () => {
@@ -311,7 +312,7 @@ describe('the probe script, run against a stand-in app that applies the web serv
   it('the module check alone (what runs after a container whose web never answered) loads the same modules without a sign-in and prints them', async () => {
     const [, , script] = moduleCommand(spec({}, [nextFolder(working), { name: 'sharp', from: path.join(ROOT, 'no-such-folder', 'package.json') }]));
     const printed = [];
-    await vm.runInNewContext(script, { Buffer, require: createRequire(import.meta.url), console: { log: (l) => printed.push(l) }, process: { exit: () => undefined } });
+    await vm.runInNewContext(script, { Buffer, require: createRequire(import.meta.url), console: { log: (l) => printed.push(l) }, process: noExit() });
     assert.deepEqual(JSON.parse(printed[0]).modules.map((m) => [m.name, m.status]), [['@node-rs/argon2', 'ok'], ['sharp', 'fails']]);
     assert.ok(!script.includes('"') && !script.includes('\\'));
   });
@@ -512,4 +513,30 @@ describe('proveImage', () => {
     assert.match(problems.join('\n'), /ffmpeg: \/usr\/bin\/ffmpeg answered something else than expected: hello/);
     assert.match(problems.join('\n'), /@node-rs\/argon2: does not load in the container \(Cannot find native binding <- x\), loaded from \/app\/web\/apps\/web\/\.next\/server\/chunks\/probe\.js/);
   });
+
+  /** An error shaped like `execFileSync`'s on a non-zero exit: the message starts with the whole command line (the script is several KB), `status` and `stdout` are properties. */
+  const execFailure = (props = {}) => Object.assign(new Error(`Command failed: docker exec ${ID_LIKE} ${probeCommand(spec).join(' ')}`), { status: 1, stdout: '', ...props });
+  const ID_LIKE = 'f'.repeat(64);
+
+  it('a failed round that printed nothing says so in a short line, never the docker exec command with the script in it (an execFileSync-shaped error)', async () => {
+    const problems = await proveImage({ spec, exec: () => { throw execFailure(); }, ...clock(), timeoutMs: 3000, log: () => undefined });
+    assert.match(problems[0], /\(last: docker exec exited 1 and printed nothing\)$/);
+    assert.ok(problems[0].length < 200, 'a short message');
+    assert.ok(!problems[0].includes('node -e') && !problems[0].includes('base64'));
+  });
+
+  it('{pending:true} is told as "the worker lists no tools yet"; what the script\'s own catch printed is the reason of a crash, cut to one short line', async () => {
+    const pending = await proveImage({ spec, exec: () => { throw execFailure({ stdout: '{"pending":true}\n' }); }, ...clock(), timeoutMs: 3000, log: () => undefined });
+    assert.match(pending[0], /\(last: the worker lists no tools yet\)$/);
+    const crashed = await proveImage({ spec, exec: () => { throw execFailure({ stdout: `TypeError: fetch failed ${'x'.repeat(500)}\nmore` }); }, ...clock(), timeoutMs: 3000, log: () => undefined });
+    assert.match(crashed[0], /\(last: TypeError: fetch failed x+\)$/);
+    assert.ok(crashed[0].length < 330);
+  });
+
+  it('a docker-level error (not a failed command) keeps its first line, clipped', async () => {
+    const problems = await proveImage({ spec, exec: () => { throw new Error(`Error response from daemon: ${'y'.repeat(400)}\nsecond line`); }, ...clock(), timeoutMs: 3000, log: () => undefined });
+    assert.match(problems[0], /\(last: Error response from daemon: y+\)$/);
+    assert.ok(problems[0].length < 330);
+  });
 });
+

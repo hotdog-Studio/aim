@@ -280,7 +280,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 - (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS (macOS: same code, not tried on a Mac) always encodes in software. Nothing changes in how it encodes on Linux.
 - (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
   carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
-- (1.18.2) Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) as well, and to publish them beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. The two new images are written to be built by the pipeline and have not been built or run yet: see [The three images](#the-three-images).
+- (1.18.2) Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) as well, and to publish them beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. One Jenkins run (build 3) has built both new images: the arm64 image passed its start check, the Windows image failed its own, and nothing was pushed: see [The three images](#the-three-images).
 
 ### To 1.17
 
@@ -311,7 +311,7 @@ the first of the three has ever been run by anyone.
 
 **Status of the arm64 and Windows images, as of this writing.** One Jenkins run (v1.18.2, build 3) has built both. The arm64 image started and its
 start check passed, but its password hash was not checked properly (the check looked in a place the web does not use), and nothing has been pushed. The Windows image built, and
-its start check failed: the web answered an error on every request because `@node-rs/argon2` did not load, and the image has not been started since the change described below. Everything below
+its start check failed: `/api/health` never answered 200 and the container's log shows the web failing, again and again, to load `@node-rs/argon2` (the cause is believed to be the missing Visual C++ runtime, see below; not confirmed in a container), and the image has not been started since the change described below. Everything below
 about them says what the build files and the pipeline are written to do, plus those two results, not more. Do not rely on them until a release has pushed them
 and you have started one yourself.
 
@@ -351,16 +351,16 @@ stage. It is there for an agent that is down for days, and is not a setting to l
 
 It runs `node start.mjs`, the native Windows start, in a Windows Server Core container: the web UI on port 8000 and the worker on the container's own
 loopback. It is built from the output of `corepack pnpm build:app` (the worker, the web app, the helper and the programs `corepack pnpm tools:fetch`
-puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). It is written to be built by the pipeline and has not been built or run yet.
+puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). One Jenkins run has built it and its start check failed; it has not been started successfully (see the status in [The three images](#the-three-images)).
 
 - **What it is for, and not for.** The drop folder, the browser upload, rclone remotes, the transforms and the exporters. **It is expected to see no card reader
   and no camera:** a Windows container is given none of the host's drives or USB devices by default, so the Card reader source is expected to list nothing
   and cameras are not expected to work in it (not seen yet). For cards and cameras use the native install ([Windows](#windows)), or the Linux image on a Linux host.
 - **What it needs.** A Windows host that runs Windows containers: Docker in Windows-container mode (not the Linux-container mode most Docker Desktop
-  installs use). The pipeline builds it and starts it with `--isolation=hyperv` on a Windows 11 machine, and that is the only way it is written
+  installs use). The pipeline builds it and starts it (its start check) with `--isolation=hyperv --memory=2g` on a Windows 11 machine (the memory a Hyper-V isolated container gets without `--memory` is not documented, so the check sets one), and that is the only way it is written
   for; other hosts and isolation modes are not promised.
 - **Base.** `mcr.microsoft.com/windows/servercore:ltsc2025` (Server Core and not Nano Server, because the Windows helper is a .NET Framework program,
-  which Nano Server cannot run), plus Node 24 from the official zip and the Visual C++ runtime (the v14 Redistributable, x64), each pinned in `Dockerfile.windows` by version and SHA-256 and checked before it is used. Server Core does not carry the Visual C++ runtime; `@node-rs/argon2` (the password hash), dnglab and Hugin's programs need it, and the first Jenkins run showed what its absence does (the web answered HTTP 500 on every request). The runtime is Microsoft's, under its own licence terms (<https://aka.ms/VCRedistLicense>); like the base layers it is in the image for the owner's private registry, and whether the image may be offered for public pulls stays the open question. The base image is
+  which Nano Server cannot run), plus Node 24 from the official zip and the Visual C++ runtime (the v14 Redistributable, x64), each pinned in `Dockerfile.windows` by version and SHA-256 and checked before it is used. Server Core is believed not to carry the Visual C++ runtime (Microsoft documents no list of the base image's DLLs, and this has not been confirmed in a container); `@node-rs/argon2`'s binding (the password hash), dnglab and Hugin's programs import it, and the first Jenkins run's start check failed with the web unable to load `@node-rs/argon2`. The runtime is Microsoft's, under its own licence terms (<https://aka.ms/VCRedistLicense>); like the base layers it is in the image for the owner's private registry, and whether the image may be offered for public pulls stays the open question. The base image is
   Microsoft's: the Docker Hub page of `microsoft/windows-servercore` prints Microsoft's supplemental licence terms for the Windows container base
   image. Read them before you run it. The project's registry holds the base layers too (the owner accepted that).
 - **Size.** Several gigabytes, and not measured. The Server Core base layers alone are said to be about 5 GB (the figure the push's own log line uses and the base image's published size class; not measured here), and AIM with its `node_modules` and the programs
@@ -415,7 +415,7 @@ is the first step of Windows support, and what it covers is narrower than the im
 - **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) come with a build
   folder only if you fetched them before you built it: one command fetches them ([Tools on Windows](#tools-on-windows)), and `build:app` copies what was fetched into the folder. The Electron builds planned for every system
   (Linux and macOS included) are meant to carry their tools, so a fresh machine needs nothing else; none exists yet.
-- **Not offered.** A Windows service and an installer do not exist. A Windows container image is written for the release pipeline to build and has not been built or run yet ([The three images](#the-three-images)); it is expected to see no card reader or camera. macOS and Windows on
+- **Not offered.** A Windows service and an installer do not exist. A Windows container image is built by the release pipeline (one run has built it; its start check failed and the fix has not run yet: [The three images](#the-three-images)); it is expected to see no card reader or camera. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
   tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
 - **The image on Docker Desktop** still works as a second way to run AIM, with the same limit as before: it reaches network sources (the
@@ -798,7 +798,7 @@ three lines together; the file name is built as `dnglab_<version>-1_<arch>.deb`,
 needs the `Dockerfile` and `scripts/preflight-linux.mjs` edited as well. Then run `corepack pnpm preflight:linux`, rebuild, and
 convert a RAW of each camera you own before the next import.
 
-*Owner note, arm64.* The release pipeline is now written to build the arm64 image on a Raspberry Pi ([The three images](#the-three-images)), which will be the first native use of the pinned arm64 hash; that image has not been built or run yet. Until a release has built it, the hash has been checked only once,
+*Owner note, arm64.* The release pipeline is now written to build the arm64 image on a Raspberry Pi ([The three images](#the-three-images)), which was the first native use of the pinned arm64 hash: build 3 built the image on the Pi and its dnglab stage printed `dnglab_0.8.0-1_arm64.deb: OK`; the image has not been pushed. Before that the hash had been checked only once,
 when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
 `dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
 build stops at that line, and the fix is the checksum, not turning the check off. The
