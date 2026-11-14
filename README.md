@@ -105,7 +105,7 @@ The first build takes several minutes. Open `http://<host>:8090`. Once the worke
 database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
 answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
 
-Every release also builds a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Both new images are built by the pipeline, not yet run, and a Windows container sees no card reader or camera. See [Deploying](docs/deploy.md#the-three-images).
+Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Neither new image has been built or run yet, and a Windows container is expected to see no card reader or camera (not seen yet). See [Deploying](docs/deploy.md#the-three-images).
 
 - `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
   Back it up and keep it across rebuilds.

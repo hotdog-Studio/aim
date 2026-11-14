@@ -803,7 +803,7 @@ exporter starts it with AIM's own Node on its entry file.
 
 ### The native real-tool gate (`preflight:lane:native`)
 
-The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs that `corepack pnpm tools:fetch` put in the clone's `vendor\tools` folder, with no other step ([Tools on Windows](deploy.md#tools-on-windows)). Jenkins has a Windows agent, but the only stage that uses it builds the Windows container image ([below](#the-platform-images-arm64-and-windows)) and runs no suite, so this gate is local: it is part of `preflight` right after `preflight:native`, and on any
+The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs that `corepack pnpm tools:fetch` put in the clone's `vendor\tools` folder, with no other step ([Tools on Windows](deploy.md#tools-on-windows)). Jenkins has a Windows agent, but the only stages that use it build and push the Windows container image ([below](#the-platform-images-arm64-and-windows)) and run no suite, so this gate is local: it is part of `preflight` right after `preflight:native`, and on any
 other system it prints ``preflight:lane:native: not Windows, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)`` and exits 0 (a `package.json` script cannot branch on the platform, so `preflight` stays one command line everywhere).
 `scripts/preflight-lane-native.mjs` runs four steps (the first failure ends it, except that the skip check still runs after a failed vitest):
 
@@ -884,7 +884,7 @@ stops releases until the suite runs again instead of shipping a version whose ca
 
 A build that will release (`main`, or the current sprint's branch) also builds the Linux arm64 image on the `linux-arm64` agent and the Windows image
 on the `windows-x64` agent, after the quality gate and before the Release stage, and pushes them after it ([deploy.md](deploy.md#the-three-images) has
-what the images are). **Status: built by the pipeline, not yet run.** No Jenkins run has built either image and no machine has started either, so
+what the images are). **Status: written to be built by the pipeline; not yet built or run.** No Jenkins run has built either image and no machine has started either, so
 nothing below has been seen to work on an agent; the first release run that includes them is their first test.
 
 Each image is started once, as a **start check**. It is not a test lane: no unit, integration, real-tool, Cypress or SonarQube run happens on an
@@ -892,9 +892,9 @@ agent. The check is `scripts/ci-images.mjs check`:
 
 - It runs the image as one container (login off, nothing published) and polls `GET /api/health` inside it, through `docker exec`, until it
   answers 200 with the build's own version.
-- It then asks the running worker for its tools, starts each program the image is meant to ship by the path the worker found (arm64: the Linux
+- It then asks the running worker for its tools, starts each program the worker lists, by the path it found (arm64: the Linux
   image's list; Windows: every program the tools manifest ships), and judges the answer with the real-tool lane's own table
-  (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). It loads `sharp` the way the worker does. The password-hash module is loaded too, but a
+  (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). A program the worker does not list (`enblend`, `heif-enc`) is not asked, the Immich CLI is not started, and a group of which the worker lists none fails. It loads `sharp` the way the worker does. The password-hash module is loaded too, but a
   failure of it is only reported.
 - A failure fails the build before the git tag, so no version number is used, and the failing program or module is named. The container is
   removed by name with its volumes, also after an aborted build (the next run on that agent sweeps a leftover).

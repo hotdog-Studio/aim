@@ -280,7 +280,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 - (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS (macOS: same code, not tried on a Mac) always encodes in software. Nothing changes in how it encodes on Linux.
 - (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
   carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
-- (1.18.2) Every release now also builds a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`), published beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. The two new images are built by the pipeline, not yet run: see [The three images](#the-three-images).
+- (1.18.2) Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) as well, and to publish them beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. The two new images are written to be built by the pipeline and have not been built or run yet: see [The three images](#the-three-images).
 
 ### To 1.17
 
@@ -300,17 +300,17 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 ## The three images
 
 Every release (a green build of `main`, or of the current sprint's `sprint-<N>/<name>` branch) builds three images of the same commit and version
-and publishes them to the registry under `<registry>/hotdogstudio/aim`, the registry that `<registry>` stands for in [First run](#first-run). Only
+and publishes them to the registry under `<registry>/hotdogstudio/aim`, the registry named in [versioning.md](versioning.md). Only
 the first of the three has ever been run by anyone.
 
 | Image | Tags | Pull | Status |
 | --- | --- | --- | --- |
 | Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker pull <registry>/hotdogstudio/aim:<version>` | In use, and exactly as before |
-| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Built by the pipeline, not yet run |
-| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Built by the pipeline, not yet run |
+| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Written to be built by the pipeline; not yet built or run |
+| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Written to be built by the pipeline; not yet built or run |
 
 **Status of the arm64 and Windows images, as of this writing.** No Jenkins run has built either of them, and no machine has started either of
-them: they are "built by the pipeline, not yet run", and the first release run that includes them is their first test. Everything below about them
+them: they are written to be built by the pipeline, and are "built by the pipeline, not yet run", and the first release run that includes them is their first test. Everything below about them
 says what the build files and the pipeline are written to do, not what anyone has seen happen. Do not rely on them until a release has made them
 and you have started one yourself.
 
@@ -329,8 +329,8 @@ and you have started one yourself.
 For a release the pipeline builds the arm64 image on its Raspberry Pi agent and the Windows image on its Windows agent (a Windows 11 virtual
 machine), in parallel, after the quality gate and before the git tag. Each platform image is then **started once**: one container, with the login off
 and nothing published, whose `/api/health` must answer with this build's version. The start check also asks the running worker which programs it
-found, starts each program the image is meant to ship by the path the worker resolved, holds it to the answer the real-tool tests expect of it, and
-loads `sharp`. A program the worker lists but cannot find, or that does not start, fails the check and is named. The password-hash module is
+found, starts each program the worker lists, by the path it resolved, holds it to the answer the real-tool tests expect of it, and
+loads `sharp`. A program the worker does not list (`enblend`, `heif-enc`) is not asked, and the Immich CLI, which AIM runs with its own Node, is not started; a group of programs of which the worker lists none fails the check. A program the worker lists but cannot find, or that does not start, fails the check and is named. The password-hash module is
 only reported, not required. The container is removed afterwards, with its volumes.
 
 Only after both checks have passed is the git tag made, and then the images are pushed: the two platform images by the agents that hold them, the
@@ -342,7 +342,7 @@ The start check is not a test lane: no test suite, no SonarQube and no Cypress r
 or run a transform. It shows that the image starts and that its programs start inside it. `scripts/ci-images.test.mjs` tests the logic against a
 recorded Docker; no real engine has run it.
 
-The Jenkins global **`AIM_PLATFORM_IMAGES`** decides what a release needs. Unset or `on`: all three images are required, so an agent that is off
+The Jenkins global **`AIM_PLATFORM_IMAGES`** decides what a release needs. Unset, empty or `on`: all three images are required, so an agent that is off
 or broken blocks the release (no tag is made unless both platform images were built and started). `off`: this build makes the Linux x64 image
 only; the log says "THIS BUILD HAS NO ARM64 AND NO WINDOWS IMAGE" and the build's description says so. Any other value fails the build in its Version
 stage. It is there for an agent that is down for days, and is not a setting to leave on.
@@ -351,11 +351,11 @@ stage. It is there for an agent that is down for days, and is not a setting to l
 
 It runs `node start.mjs`, the native Windows start, in a Windows Server Core container: the web UI on port 8000 and the worker on the container's own
 loopback. It is built from the output of `corepack pnpm build:app` (the worker, the web app, the helper and the programs `corepack pnpm tools:fetch`
-puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). It is built by the pipeline, not yet run.
+puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). It is written to be built by the pipeline and has not been built or run yet.
 
-- **What it is for, and not for.** The drop folder, the browser upload, rclone remotes, the transforms and the exporters. **It sees no card reader
-  and no camera:** a Windows container has no removable drives and no USB or portable devices, so the Card reader source lists nothing and cameras
-  do not work in it. For cards and cameras use the native install ([Windows](#windows)), or the Linux image on a Linux host.
+- **What it is for, and not for.** The drop folder, the browser upload, rclone remotes, the transforms and the exporters. **It is expected to see no card reader
+  and no camera:** a Windows container is given none of the host's drives or USB devices by default, so the Card reader source is expected to list nothing
+  and cameras are not expected to work in it (not seen yet). For cards and cameras use the native install ([Windows](#windows)), or the Linux image on a Linux host.
 - **What it needs.** A Windows host that runs Windows containers: Docker in Windows-container mode (not the Linux-container mode most Docker Desktop
   installs use). The pipeline builds it and starts it with `--isolation=hyperv` on a Windows 11 machine, and that is the only way it is written
   for; other hosts and isolation modes are not promised.
@@ -363,7 +363,7 @@ puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). It i
   which Nano Server cannot run), plus Node 24 from the official zip, whose version and SHA-256 are pinned in `Dockerfile.windows`. The base image is
   Microsoft's: the Docker Hub page of `microsoft/windows-servercore` prints Microsoft's supplemental licence terms for the Windows container base
   image. Read them before you run it. The project's registry holds the base layers too (the owner accepted that).
-- **Size.** Several gigabytes, and not measured. The Server Core base layers alone are about 5 GB, and AIM with its `node_modules` and the programs
+- **Size.** Several gigabytes, and not measured. The Server Core base layers alone are said to be about 5 GB (the figure the push's own log line uses and the base image's published size class; not measured here), and AIM with its `node_modules` and the programs
   comes on top. The first push of a base version uploads the base layers as well, so it is slow, and a pull downloads them all.
 - **Folders and variables.** `C:\config` (the database, the settings, the worker token, thumbnails, the work files, `plugins\`, `scripts\`, `tools\`)
   and `C:\import` are declared volumes. The image sets `PORT=8000`, `HOSTNAME=0.0.0.0` (a native run listens on `127.0.0.1`; a container must
@@ -415,7 +415,7 @@ is the first step of Windows support, and what it covers is narrower than the im
 - **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) come with a build
   folder only if you fetched them before you built it: one command fetches them ([Tools on Windows](#tools-on-windows)), and `build:app` copies what was fetched into the folder. The Electron builds planned for every system
   (Linux and macOS included) are meant to carry their tools, so a fresh machine needs nothing else; none exists yet.
-- **Not offered.** A Windows service and an installer do not exist. A Windows container image is written for the release pipeline to build and has not been built or run yet ([The three images](#the-three-images)); it cannot see a card reader or a camera. macOS and Windows on
+- **Not offered.** A Windows service and an installer do not exist. A Windows container image is written for the release pipeline to build and has not been built or run yet ([The three images](#the-three-images)); it is expected to see no card reader or camera. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
   tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
 - **The image on Docker Desktop** still works as a second way to run AIM, with the same limit as before: it reaches network sources (the
@@ -798,7 +798,7 @@ three lines together; the file name is built as `dnglab_<version>-1_<arch>.deb`,
 needs the `Dockerfile` and `scripts/preflight-linux.mjs` edited as well. Then run `corepack pnpm preflight:linux`, rebuild, and
 convert a RAW of each camera you own before the next import.
 
-*Owner note, arm64.* The release pipeline now also builds the arm64 image on a Raspberry Pi ([The three images](#the-three-images)), which will be the first native use of the pinned arm64 hash; that image is built by the pipeline, not yet run. Until a release has built it, the hash has been checked only once,
+*Owner note, arm64.* The release pipeline is now written to build the arm64 image on a Raspberry Pi ([The three images](#the-three-images)), which will be the first native use of the pinned arm64 hash; that image has not been built or run yet. Until a release has built it, the hash has been checked only once,
 when the pin was made: `docker build --platform linux/arm64 --target dnglab .` (under emulation) printed
 `dnglab_0.8.0-1_arm64.deb: OK`. A Raspberry Pi or an Apple-silicon host builds the arm64 package; if a hash is ever wrong, the
 build stops at that line, and the fix is the checksum, not turning the check off. The

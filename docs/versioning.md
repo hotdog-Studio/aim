@@ -58,7 +58,8 @@ runs there).
   value (`1.<sprint>.0`), the sprint baseline; `APP_VERSION` is the exact build.
 - The tailnet registry: `registry.example.com/hotdogstudio/aim:<sha8>` and `:<version>`
   for every release, and `:latest` for `main` only; a sprint branch never moves it (pushed over loopback on the
-  controller, pulled over the tailnet).
+  controller, pulled over the tailnet). Beside them, from the same release, `:<version>-arm64` and `:<version>-win` (and on `main`
+  `:latest-arm64` and `:latest-win`), pushed by the build agents; written, not yet built by any run: `docs/deploy.md`, "The three images".
 - The git tag `v1.<sprint>.<patch>`, annotated with the commits it carries since the previous tag.
 
 ## Deploying a version

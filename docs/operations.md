@@ -837,7 +837,7 @@ Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumb
 converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows decodes HEIC itself, and macOS runs the same code, not tried on a Mac), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
 (`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
-install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which is built by the pipeline and not yet run, carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
+install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which the pipeline is written to build and has not built yet, carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
 and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEIF pictures need no program there.
 
 ### The tools report
