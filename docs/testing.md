@@ -536,8 +536,11 @@ DCIM) is read whole, as `Sony ZV-E10`.
 paused.", Settings adds a Folder destination whose Root starts at `/import`, the spec points it at its own folder and saves,
 `GET /api/settings` shows that one enabled `folder` exporter, the banner goes, and `basic` imports into the folder.
 `19-next-job.cy.ts` saves a Settings change while a job copies: `slow-exporter` first and a Folder destination second, plug
-`big` (20 files), and once the job reads `copying · n/20` save the Folder layout as Year / Month with the slow exporter
-disabled. The running job finishes as it started (both destinations, the first layout, its `settings_snapshot` listing both),
+`big` (20 files), and once the slow destination's line on the card reads `slow: running · n/20` with the Folder's still
+`pending` (a state that holds for ten seconds) save the Folder layout as Year / Month with the slow exporter disabled. It
+does not wait for the card's own `copying · n/20`: that count is of files every destination has settled, so with the slow
+one first it stays 0 for the whole slow pass and moves only during the Folder's, a fraction of a second on a fast disk
+(the Jenkins failure of 2026-11-14). The running job finishes as it started (both destinations, the first layout, its `settings_snapshot` listing both),
 and the next job (`second-camera`) uses the saved settings only.
 
 ### Running them

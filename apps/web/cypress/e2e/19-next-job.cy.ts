@@ -3,12 +3,19 @@
 // disabled); the running job finishes as it started, the next job uses the new settings.
 // The slow drop-in is first in order, so while it waits the Folder destination has not begun: the
 // layout it then uses for all twenty files is the one it was prepared with at the job's start.
+// The card's own count (`copying · 3/20`) is of files every destination has settled, so it stays at
+// 0 for the whole slow pass and counts up only while the Folder destination, last in order, runs: a
+// pass of well under a second on a fast disk. What holds for ten seconds is the destinations' lines.
 import type { StackSqlResult } from '../tasks.ts';
 import { exportRoot } from '../support/stack.ts';
 
 const SLOW_MS = 500;
-/** `copying · 3/20 · …`, once at least one file is done: the job is running. */
-const COPYING = /^copying · [1-9]\d*\/20 · /;
+/** The card's line while a job copies, `copying · 0/20 · …`: its count is of the files every destination has settled. */
+const COPYING = /^copying · \d+\/20 · /;
+/** `slow: running · 3/20 · 6.3 MB`: the slow destination has copied at least one file and is still at it. */
+const SLOW_COPYING = /^slow: running · [1-9]\d*\/20 · /;
+/** `nas: pending · 0/20 · 0 B`: the Folder destination, after it in order, has not begun. */
+const NAS_PENDING = /^nas: pending · 0\/20 · /;
 const YEAR_MONTH = '{YYYY}/{MM}';
 /** The Folder's layout at the job's start, set explicitly so the snapshot has a value to compare. */
 const YEAR_DATE = '{YYYY}/{YYYY}-{MM}-{DD}';
@@ -45,7 +52,11 @@ describe('settings and the running job', () => {
     cy.visit('/');
     cy.contains('Plug in a camera or card reader, or upload photos.').should('be.visible');
     cy.plug('big');
-    cy.contains('li', 'big').contains('p', COPYING, { timeout: 30_000 }).should('be.visible');
+    cy.contains('li', 'big').as('card');
+    cy.get('@card').contains('p', COPYING, { timeout: 30_000 }).should('be.visible');
+    // Mid-pass of the slow destination, which holds for ten seconds, with the Folder destination still waiting.
+    cy.get('@card').contains('li', SLOW_COPYING, { timeout: 30_000 }).should('be.visible');
+    cy.get('@card').contains('li', NAS_PENDING).should('be.visible');
 
     // Mid-job: the Folder layout becomes Year / Month and the slow destination is switched off.
     cy.readSettings().then((settings) => {
