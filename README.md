@@ -134,6 +134,7 @@ it has limits you should know before you start:
 2. Build AIM's folder from a clone, in a normal console (no administrator rights): `corepack pnpm install`, then `corepack pnpm build:app` (Corepack may ask
    once whether to download pnpm: answer yes). The result, `dist\aim\`, holds
    `start.mjs` beside `worker`, `web` and `helper` ([docs/deploy.md](docs/deploy.md#build-the-folder-from-a-clone) has the details).
+   To have the programs that transforms and some destinations need (ffmpeg, rclone, restic and the rest), run `corepack pnpm tools:fetch` first (about 212 MB to download): `build:app` then copies what was fetched into the folder.
 3. Run `node dist\aim\start.mjs` (or `node start.mjs` in the folder). The first start creates the config folder `%ProgramData%\AIM`, which only your
    account, SYSTEM and Administrators can open (it holds the worker token and the database), and the import folder `C:\AIM\import`.
 4. Open `http://127.0.0.1:8000`. A native run answers on this PC only; [docs/deploy.md](docs/deploy.md#reaching-aim-from-other-computers)
