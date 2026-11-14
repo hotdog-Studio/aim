@@ -164,22 +164,25 @@ function printedBy(error) {
  * (empty: all good); warnings are logged. An app that answers 401/403 or another non-200 (not a 5xx, which can be the worker a moment before its API
  * answers) ends it at once with that status. `exec(args, { timeoutMs })` is `docker exec <container> ...` returning stdout, throwing on a non-zero exit.
  */
-export async function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, intervalMs = 3000, log }) {
+export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, intervalMs = 3000, log }) {
   const started = now();
   let last = 'no answer';
-  for (;;) {
+  // One round per call, the next one after the wait: sequential and bounded by `timeoutMs`, with no loop around an await.
+  const round = async () => {
     let report;
     try {
       report = JSON.parse(exec(probeCommand(spec), { timeoutMs: 180_000 }));
     } catch (error) {
       const status = printedBy(error)?.httpStatus;
-      if (status !== undefined && !(status >= 500)) return [httpProblem(status)];
+      if (status !== undefined && status < 500) return [httpProblem(status)];
       last = status === undefined ? String(error.message).split('\n')[0] : `HTTP ${status}`;
     }
     if (report !== undefined) return judge(report, spec, log);
     if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];
     await sleep(intervalMs);
-  }
+    return round();
+  };
+  return round();
 }
 
 function judge(report, spec, log) {

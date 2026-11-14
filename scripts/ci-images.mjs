@@ -162,10 +162,11 @@ const CONTAINER_ID = /^[0-9a-f]{12,64}$/;
  * container (nothing is published, so no port or loopback of the agent matters); a container that is no longer running ends the wait at once.
  * `run(args, { timeoutMs })` returns stdout and throws on a non-zero exit; `now()` and `sleep(ms)` are the clock.
  */
-export async function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs, intervalMs = 3000, log }) {
+export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs, intervalMs = 3000, log }) {
   const started = now();
   let last = 'no answer yet';
-  for (;;) {
+  // One poll per call, the next one after the wait: sequential and bounded by `timeoutMs`, with no loop around an await.
+  const poll = async () => {
     try {
       const body = run(['exec', id, ...healthCommand(platform)], { timeoutMs: 60_000 });
       const reported = JSON.parse(body).version;
@@ -184,7 +185,9 @@ export async function waitHealthy({ platform, id, version, run, now, sleep, time
       throw new Error(`/api/health did not answer 200 within ${Math.round(timeoutMs / 1000)} s (last poll: ${last})`);
     }
     await sleep(intervalMs);
-  }
+    return poll();
+  };
+  return poll();
 }
 
 function tryRun(run, args) {
