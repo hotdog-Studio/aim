@@ -34,8 +34,6 @@ const ROOT = path.join(import.meta.dirname, '..');
 const SOURCE_URL = 'https://github.com/hotdog-Studio/aim';
 const IMAGE_FILE = 'Dockerfile.windows';
 const BUILD_FOLDER = path.join('dist', 'aim');
-/** The heap bound for Next's build on the 4 GB arm64 agent (Dockerfile: NODE_BUILD_OPTIONS). It bounds JavaScript heap, not memory outside it. */
-export const ARM64_NODE_BUILD_OPTIONS = '--max-old-space-size=2048';
 
 /** The two platform images: the tag suffix, the engine they need, the local name, what the start check runs and how long it waits. */
 export const PLATFORMS = {
@@ -73,13 +71,13 @@ const labels = ({ version, commit }) => [
 ];
 
 /**
- * The `docker build` arguments. arm64: the repo's own Dockerfile, the same build arguments as the amd64 image (plus the heap bound), the checkout as
+ * The `docker build` arguments. arm64: the repo's own Dockerfile, exactly the build arguments of the amd64 image (no memory cap: the owner chose none), the checkout as
  * the context. win: Dockerfile.windows in `dist/`, which is the context (it holds the build folder `aim/` beside it), under Hyper-V isolation.
  */
 export function buildArgs({ platform, version, sha, commit }) {
   const common = ['--build-arg', `APP_VERSION=${version}`, ...labels({ version, commit }), '-t', localRef(platform, sha)];
   if (platform === 'arm64') {
-    return ['build', '-f', 'Dockerfile', '--build-arg', `NEXT_PUBLIC_APP_VERSION=${version}`, '--build-arg', `NODE_BUILD_OPTIONS=${ARM64_NODE_BUILD_OPTIONS}`, ...common, '.'];
+    return ['build', '-f', 'Dockerfile', '--build-arg', `NEXT_PUBLIC_APP_VERSION=${version}`, ...common, '.'];
   }
   return ['build', '--isolation=hyperv', '-f', path.join('dist', IMAGE_FILE), ...common, 'dist'];
 }

@@ -7,7 +7,6 @@ import { describe, it } from 'node:test';
 
 import { plan } from './ci-release.mjs';
 import {
-  ARM64_NODE_BUILD_OPTIONS,
   PLATFORMS,
   buildArgs,
   buildFolderProblems,
@@ -145,7 +144,8 @@ describe('the build arguments', () => {
     assert.equal(args[0], 'build');
     assert.deepEqual(args.slice(1, 3), ['-f', 'Dockerfile']);
     assert.equal(args.at(-1), '.');
-    for (const pair of ['APP_VERSION=1.18.1', 'NEXT_PUBLIC_APP_VERSION=1.18.1', `NODE_BUILD_OPTIONS=${ARM64_NODE_BUILD_OPTIONS}`]) {
+    assert.ok(!args.some((a) => /NODE_(?:BUILD_)?OPTIONS|max-old-space/.test(a)), 'no memory cap');
+    for (const pair of ['APP_VERSION=1.18.1', 'NEXT_PUBLIC_APP_VERSION=1.18.1']) {
       assert.equal(args[args.indexOf(pair) - 1], '--build-arg', pair);
     }
     assert.ok(args.includes(`org.opencontainers.image.revision=${COMMIT}`));

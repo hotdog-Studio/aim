@@ -80,13 +80,10 @@ describe('Dockerfile.windows', () => {
   });
 });
 
-describe('the Linux Dockerfile\'s one addition', () => {
-  const linux = read('Dockerfile');
-
-  it('NODE_BUILD_OPTIONS is empty unless a build passes it, and then only the web build sees it (the amd64 release passes none)', () => {
-    assert.ok(linux.includes('\nARG NODE_BUILD_OPTIONS=\n'));
-    assert.ok(linux.includes('RUN if [ -n "$NODE_BUILD_OPTIONS" ]; then export NODE_OPTIONS="$NODE_BUILD_OPTIONS"; fi && pnpm --filter @aim/web build\n'));
-    assert.equal(linux.split('NODE_OPTIONS').length - 1, 1, 'no other mention: no ENV, nothing in the runtime image');
-    assert.ok(!/^ENV[^\n]*NODE_OPTIONS/m.test(linux));
+describe('the Linux Dockerfile', () => {
+  it('is not changed by the platform images: no memory option for the web build, nothing for arm64 (the owner chose no memory cap)', () => {
+    const linux = read('Dockerfile');
+    assert.ok(!/NODE_BUILD_OPTIONS|NODE_OPTIONS|max-old-space/.test(linux));
+    assert.ok(linux.includes('\nRUN pnpm --filter @aim/web build\n'));
   });
 });

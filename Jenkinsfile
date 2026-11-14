@@ -436,7 +436,7 @@ node {
                                 error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
                             }
                             withEnv(imageEnv) {
-                                // the Dockerfile builds everything inside the image; NODE_BUILD_OPTIONS bounds the web build's heap (4 GB agent)
+                                // the Dockerfile builds everything inside the image, with the amd64 build's arguments and no memory cap (do not start a release during a print)
                                 sh 'node scripts/ci-images.mjs engine arm64'
                                 sh 'node scripts/ci-images.mjs sweep arm64'
                                 sh 'node scripts/ci-images.mjs build arm64'
