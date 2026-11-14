@@ -277,7 +277,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
   Files tree. It changes the view only (no count, export or record changes). What it does and where it stops are in [operations.md](operations.md#hide-skipped).
 - (1.18.2) On Linux the HEIC/HEIF to JPEG transform is unchanged: it still decodes with `heif-convert`. The image also carries `libheif-js` (about 9 MB unpacked, LGPL-3.0), which only Windows and macOS use (macOS runs the same code and has not been tried on a Mac); it is listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md).
   One finding about the Linux tool is in [operations.md](operations.md#heic-and-heif-to-jpeg).
-- (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS always encodes in software. Nothing changes in how it encodes on Linux.
+- (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS (macOS: same code, not tried on a Mac) always encodes in software. Nothing changes in how it encodes on Linux.
 - (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
   carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
 
@@ -559,7 +559,7 @@ say) prints "AIM is already running on this config folder (process <pid>)" and e
 `node start.mjs` also runs on Linux outside the image (the native smoke test does it), but a native Linux run is not a supported install. On Windows the tools end with AIM, however it is ended (the helper's job). On native Linux and macOS (macOS runs the same code and has not been tried on a Mac) a worker or a supervisor that is
 ended outright (SIGKILL) can leave things running. A killed supervisor leaves the worker and the web server: the worker keeps `aim.lock`, so the next start says "AIM is already running on this config folder"; `node start.mjs stop` ends the worker, and the web server
 keeps its port until you end it. A killed worker can leave the programs it had started: an ffmpeg that was encoding, and rclone's service, which holds its port (5572) until you end it, so the next start meets a held port. End them yourself. Docker is not affected: the image's init ends everything when the container stops.
-A normal stop, `node start.mjs stop`, leaves nothing on Linux or on Windows, and that is what the native smoke checks, with an encode running. (The smoke also ends the supervisor, the worker and, on Windows, the helper outright with an encode running: on Windows it finds nothing left; on Linux it reports what survived, ends it and does not fail.)
+A normal stop, `node start.mjs stop`, leaves nothing on Linux or on Windows, and that is what the native smoke checks, with an encode running. (The smoke also ends the supervisor, the worker and, on Windows, the helper outright with an encode running. On Windows it requires that nothing is left. On Linux a killed worker may leave only the tools it started itself, the ffmpeg and rclone's service: those it reports and ends, and it fails if anything else survived; for a killed supervisor it only reports what survived and ends it.)
 
 ### Reaching AIM from other computers
 
@@ -846,7 +846,7 @@ not use it yet. Videos are thumbnailed with `ffmpeg`, which the image includes.
 
 `node:24-bookworm-slim` plus `util-linux` (lsblk, blkid, mount, blockdev), `exfatprogs`, `perl` (for
 exiftool), `ffmpeg`, `libheif-examples` (`heif-convert`, for the HEIC/HEIF transform), `hugin-tools`, `enfuse` and `enblend`
-(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI, which is also in the worker's own `node_modules` (the copy AIM runs). The worker's `node_modules` also holds `libheif-js`, the HEIC decoder that Windows and macOS use (a Linux worker never loads it).
+(`align_image_stack` and `enfuse` for the HDR merge; Hugin's command-line chain and `enblend` for the panorama), `gphoto2`, `tini`, `ca-certificates` (rclone's TLS), rclone, restic (the Restic exporter), dnglab (the DNG transform) and the Immich CLI, which is also in the worker's own `node_modules` (the copy AIM runs). The worker's `node_modules` also holds `libheif-js`, the HEIC decoder that Windows and macOS use (macOS: same code, not tried on a Mac) (a Linux worker never loads it).
 `/app/web` holds the Next standalone server, and `/app/worker` holds the bundled worker
 (`dist/main.mjs`, its migrations) and its production `node_modules`.
 

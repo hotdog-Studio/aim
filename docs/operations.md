@@ -2141,7 +2141,7 @@ needs the render node `/dev/dri/renderD128` inside the container. The shipped co
 `/dev:/dev` under `privileged`, which has it; a hardened container needs `--device /dev/dri` (or
 `devices: ["/dev/dri:/dev/dri"]`) and, where it restricts devices by cgroup, the rule `c 226:* rmw`.
 When the render node or the encoder is missing, the job falls back to software with one log line
-saying why. On Windows and macOS the option does nothing: there is no render device there, so the transform always encodes in software and the log line says so
+saying why. On Windows and macOS (macOS: same code, not tried on a Mac) the option does nothing: there is no render device there, so the transform always encodes in software and the log line says so
 (`Hardware encoding (vaapi) is not available: VAAPI and QSV need a Linux render device, which Windows does not have; encoding in software`, `qsv` in place of `vaapi` for that option), without asking ffmpeg which encoders it has. The setting's text in Settings begins "Linux only".
 
 **LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
