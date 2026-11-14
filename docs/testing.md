@@ -181,8 +181,8 @@ and hooks out of SonarQube's coverage.
   cases (a `local` and an in-process `rclone serve sftp` remote). Both build their remotes with
   `apps/worker/test/helpers/rclone.ts` (`serveSftp`, `writeRcloneConf`, `startRcloneFixture`), and both run for real in
   the real-tool lane and in `preflight:linux`.
-- The ASC MHL writer's reference-tool cases (`ascmhl.test.ts`, "the reference ascmhl tool") skip on Windows and
-  wherever `ascmhl-debug` is not on `PATH`. They run the PyPI package `ascmhl` (the reference implementation, pinned with
+- The ASC MHL writer's reference-tool cases (`ascmhl.test.ts`, "the reference ascmhl tool", and `folder.test.ts`'s) skip wherever `ascmhl-debug` is not found (the tools folder, what ships with AIM, or `PATH`). On Windows
+  `corepack pnpm tools:fetch` makes it (ASC MHL 1.2 in a private Python environment) and the cases run there. They run the PyPI package `ascmhl` (the reference implementation, pinned with
   its dependencies and their hashes in `scripts/ascmhl-requirements.txt`) over the writer's output after one, two and
   three generations: `ascmhl-debug verify`
   must pass, a changed or an unlisted file must fail it, and `ascmhl create` must be able to continue the chain. The
@@ -202,7 +202,9 @@ and hooks out of SonarQube's coverage.
   missing when the whole block skips, and it prints the time each transform took. The lane has no RAW (no tool can make one),
   so the dng transform runs with nothing to convert and the HDR runs on the JPEG bracket alone.
   `test/helpers/heic-patch.ts` adds an item property (a rotation, a colour description, an ICC profile) to a finished HEIC,
-  which `heif-enc` cannot write.
+  which `heif-enc` cannot write. The HEIC lane suite (`heif.lane.test.ts`) has three parts: a describe for the built-in decoder, which runs on both machines over the four small HEIC files in `test/fixtures/heic/` (made with the Windows HEIF encoder by `wic-encode.ps1`, which is why they are committed: an exception to the rule that media is generated, because no tool on Windows can make them; every tag in them is made up)
+  and their variants (the patch adds a rotation, a mirror, a grid's colour description, an ICC profile), with the decoded picture judged against the known source picture, not against another decoder; a describe against the real libheif tools (`heif-convert`, `heif-enc`), which needs them and so runs on Linux; and a describe that holds the built-in decoder against `heif-convert` picture for picture, including a real 10-bit file, which
+  also needs `heif-convert`. `heif-wasm.test.ts` fails if that 10-bit comparison is dropped (unless the decoder refuses bit depths above 8), because it is the only evidence for the 10-bit case. The test that cuts a grid file short and expects a refusal is what fails when `libheif-js` is bumped to a release whose internals differ.
 - The Restic exporter's suites skip where `restic` is missing: `apps/worker/src/exporters/restic.lane.test.ts` (a local repository in a
   temp folder: one snapshot per job with every file `done`, a second job that skips them, the tags and the card as host, a
   later job of other files finding the earlier snapshot as its parent, a wrong password, `init_if_missing`) and the exporter
@@ -226,8 +228,8 @@ sources only, so it gives the same answer on Windows and on Linux. `node scripts
 
 **A list that is pinned is refreshed in the change that moves it.** A change that adds, removes or renames a platform skip edits `scripts/platform-skips.json` and this table in the same
 commit, and when two branches each change the list, the merge that joins them runs `test:scripts` again and refreshes it before it goes anywhere: a count that was right on each branch is wrong on
-the merged head. The two `lane-platform-half` entries are keyed by the titles of the real-tool lane's guards (the `win32` half of `ascmhl.test.ts` and `folder.test.ts`; `immich-cli.lane.test.ts` had a third until the Immich CLI shipped inside AIM, D74, and its guard became `commandExists`, true on both machines): a change that
-removes the Windows half of a guard removes the site from the scan, and the pin fails until those entries are updated, which is meant.
+the merged head. A skip that is keyed by its title fails the pin when its site is renamed or removed, until the list is updated, which is meant. The real-tool lane's guards used to have a group of their own (the Windows half of the reference-tool cases of `ascmhl.test.ts` and `folder.test.ts`, and of the Immich suite): those
+run on Windows now, the group and the `fs-probe` one are gone, and no real-tool suite skips itself on Windows except through the allow-lists below.
 
 | group | skips | cases | skipped on | why |
 |---|---|---|---|---|
@@ -392,6 +394,14 @@ environment: a terminal inside an Electron app (VS Code's, for one) sets it, and
 start with it. Run the Cypress binary yourself in such a shell and it exits with code 3221225501 (`bad option: --smoke-test`);
 unset the variable for that command (`unset ELECTRON_RUN_AS_NODE`). With `CI` set, the JUnit
 reports go to `results/cypress-component/`.
+
+Three rules that the job page's "Hide skipped" specs (`HideSkipped.cy.tsx`) taught:
+
+- A spec that asserts a sentence which the screen-reader status region also holds reads it from the element that should hold it (`[data-files-tree]`, say): `cy.contains` finds the status region first, so a sentence that had been replaced in the visible element passed.
+- A test that holds a request and then leaves the page, unchecks the box or replaces the data waits until the request has reached the route before it does. An abort that arrives before the request is never seen by the route, so the test would pass whether or not the code aborts.
+- A request the page sends by itself is checked for its abort on unmount (assert the fetch's `signal.aborted`, and a console that stays quiet; drop the `[webpack-dev-server]` lines first) and for the header that says it is automatic, which keeps it from sliding the session.
+
+Each guard in that component was removed in turn and its spec failed, as a check that the spec tests it; one guard (the generation check beside the abort effect) covers the same event as the abort and can be pinned only together with it.
 
 ## End-to-end tests
 
@@ -605,11 +615,11 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 | Command | What it proves | Needs |
 | --- | --- | --- |
 | `corepack pnpm preflight` | The whole push pipeline passes here: lint, typecheck, `test:scripts`, `test:ci` with the coverage gate, `preflight:native`, `preflight:lane:native` (on Windows only; a one-line no-op elsewhere), the component suite, `preflight:image`, the ESLint report and the SonarQube scan with its quality gate. About 20 minutes. | Docker, and `.env.sonar` (below) |
-| `corepack pnpm preflight:native` | The native smoke: AIM built as a folder (`dist/aim`) starts on this machine, imports a card and an upload, stops cleanly, and leaves nothing running when it is ended outright ([below](#the-native-smoke-preflightnative)). About a minute. It runs in `preflight` after `test:ci` and inside `preflight:linux`. | Node, corepack; network for the first build |
+| `corepack pnpm preflight:native` | The native smoke: AIM built as a folder (`dist/aim`) starts on this machine, imports a card and an upload, encodes a clip and writes it with the rclone exporter, stops cleanly, and leaves nothing running when it is ended outright ([below](#the-native-smoke-preflightnative)). About a minute and a half. It needs ffmpeg, ffprobe and rclone (it fails at once without them). It runs in `preflight` after `test:ci` and inside `preflight:linux`. | Node, corepack; network for the first build |
 | `corepack pnpm preflight:image` | The image builds, the smoke test passes on it, and every push end-to-end spec passes against it. | Docker |
 | `corepack pnpm preflight:linux` | The committed tree passes lint, typecheck, `test:scripts` and `test:ci` on Linux as an unprivileged user, so the POSIX-only tests run, and so do the rclone suites, against the rclone release the `Dockerfile` pins, the restic suites, against the restic release it pins (downloaded, checked against its SHA-256 and unpacked with `bzip2`), and the ASC MHL writer's cases against the reference `ascmhl` tool (a pinned PyPI release in a venv). It installs the same tools as `preflight:lane` (`scripts/lane-tools.mjs`). | Docker |
 | `corepack pnpm preflight:lane` | The worker's real-tool suites (`scripts/lane-suites.mjs`) pass in the lane image `aim-lane-test:<hash>` as an unprivileged user, against real rclone, restic, dnglab, ffmpeg, libheif, Hugin, enfuse, enblend, `ascmhl-debug` and the real `immich` CLI, run against the fake Immich served on a loopback port. It fails, never skips, when a tool is missing. | Docker |
-| `corepack pnpm preflight:lane:native` | Windows only. The same real-tool suites as `preflight:lane` run on this PC, against the programs installed from [Tools on Windows](deploy.md#tools-on-windows): a missing or wrong program stops it with one message before any suite runs, and the only skips it allows are the lane's own (cases that need the owner's camera files) and cases that cannot exist on Windows ([below](#the-native-real-tool-gate-preflightlanenative)). Off Windows it prints that it has nothing to do and exits 0. | Windows 10 or 11 and the programs of that table |
+| `corepack pnpm preflight:lane:native` | Windows only. The same real-tool suites as `preflight:lane` run on this PC, against the programs that `corepack pnpm tools:fetch` fetched ([Tools on Windows](deploy.md#tools-on-windows)) or that are in the tools folder or on `PATH`: a missing or wrong program stops it with one message before any suite runs, and the only skips it allows are the lane's own (cases that need the owner's camera files) and cases that cannot exist on Windows ([below](#the-native-real-tool-gate-preflightlanenative)). Off Windows it prints that it has nothing to do and exits 0. | Windows 10 or 11 and the fetched programs of that table |
 | `corepack pnpm preflight:loop` | The worker's real card path (`lsblk`, `blkid -p`, `blockdev --setro`, `mount -o ro`) works on exFAT, FAT32, NTFS and HFS+ images attached as loop devices, including a card pulled mid-copy, and never writes to a dirty ext4 image. | Docker that allows `--privileged` |
 | `corepack pnpm preflight:nightly` | The nightly job's two lanes pass: an import into a real Immich server, and a card plugged in as a loop device. | Docker that allows `--privileged` for the loop lane |
 | `corepack pnpm showcase` | Not a preflight and in no gate: a screenshot of every state a stack can produce, to look at by hand ([the local showcase](#the-local-showcase)). | Docker and Google Chrome |
@@ -633,21 +643,25 @@ A preflight is a local run of what Jenkins will run, from the same commands.
 builds the folder (`scripts/build-app.mjs`, the same as `corepack pnpm build:app`), then starts AIM from it the way a user does
 (`node dist/aim/start.mjs`) on two free ports with a temporary config folder, fake devices, the test hooks, `TZ=UTC` and the proxy drop-in, so it runs beside
 the dev and e2e stacks. It runs `scripts/smoke.mjs` with `SMOKE_NATIVE=1` against it: health, setup, login, the worker's tools list with no helper complaint, an
-import of the `basic` card, the files on disk and a browser upload. The thumbnail step is skipped, with a SKIPPED line, when ffmpeg is not installed (Task 200 makes it
-required). The smoke's settings are `SMOKE_URL`, `SMOKE_IMAGE`, `SMOKE_EXPORT_ROOT`, `SMOKE_IMPORT_DIR` and `SMOKE_NATIVE` (`scripts/smoke-options.mjs`; the image run sets none of the new
-ones, so its defaults are the literals it always had).
+import of the `basic` card, the thumbnail of its clip (a real WebP that ffmpeg made), the files on disk and a browser upload; then a second import of a card of one real clip, with the drop-in switched off and the built-in video transform (proxy preset, quality high) and an rclone exporter on:
+the proxy is probed with ffprobe (it must be H.264) and the clip and its proxy must be in the rclone exporter's folder byte for byte, as the Folder exporter's copies are. The rclone exporter's remote is `local` in an `rclone.conf` the run writes into its own config folder (the worker's rclone daemon gets it with `--config`; nothing is read from the user's profile), and it writes only under the run's temporary folder: no network. The settings the smoke leaves (the video transform on, the drop-in off) are what the hard ends below rely on.
+
+A native run needs ffmpeg, ffprobe and rclone, and it never skips for want of them. Before the build, `preflight:native` looks them up with the worker's own resolver (the tools folder, what ships with AIM, then `PATH`) and with the environment the AIM under test gets, and a missing one fails with one message that names [Tools on Windows](deploy.md#tools-on-windows) and
+`corepack pnpm tools:fetch` (on Linux the package: `apt install ffmpeg rclone`); the smoke asks the worker's tools list again and fails the same way. `AIM_BUNDLED_TOOLS_DIR` and `AIM_TOOLS_DIR` are the only `AIM_` variables that pass through to the AIM under test, so a checkout that fetched nothing (a clean clone for a gate) is pointed at another checkout's `vendor\tools\win32-x64` by setting `AIM_BUNDLED_TOOLS_DIR`
+in the shell that starts the command. The smoke's settings are `SMOKE_URL`, `SMOKE_IMAGE`, `SMOKE_EXPORT_ROOT`, `SMOKE_IMPORT_DIR` and `SMOKE_NATIVE`, and, for a native run only, `SMOKE_RCLONE_DIR`, `SMOKE_CONFIG_DIR` and `SMOKE_FAKE_DIR` (`scripts/smoke-options.mjs`; the image run sets none of them, so its defaults are the literals it always had).
 
 Then it stops AIM with `node start.mjs stop` and requires exit 0, "AIM stopped", the lock released and nothing left of the process tree. Then it ends AIM outright,
-once per shape, and requires that nothing stays running within 10 seconds and that the next start recovers:
+once per shape, with a real ffmpeg encoding, and requires that nothing stays running within 10 seconds and that the next start recovers. Each end is made while an encode runs: the run makes one 150-second synthetic 1080p clip, plugs a card of it before each end, waits until an ffmpeg below the supervisor whose command line holds `libx264` and the clip's name is running, reads the tree again so that ffmpeg (process id and start time) is in it, and only then ends AIM. The last start is stopped with `node start.mjs stop` while an encode is running, on both systems, and nothing may be left:
 
 - **Windows:** the supervisor (`taskkill /F` without `/T`), the worker, and the supervisor's own helper. Node already puts every non-detached child in a kill-on-close job, so on
-  Windows these cases prove the end-to-end property but cannot tell the helper's job from Node's own; the helper matters for detached and breakaway processes.
-- **Linux:** the worker (the supervisor ends the web), and the supervisor (SIGKILL), which is measured and not required: the worker and the web survive a killed
-  supervisor, which is a known limit of a native Linux run. The run prints how many survived, ends them itself, and the final line says
-  `with a known limit on linux`; the recovery start after that proves the stale-lock takeover.
+  Windows these cases prove the end-to-end property but cannot tell the helper's job from Node's own; the helper matters for detached and breakaway processes. The encoding ffmpeg must be gone with the rest within 10 seconds (0.6 to 0.9 s on the development PC); a leftover fails the run with its process id and command line.
+- **Linux:** the worker (the supervisor ends the web), and the supervisor (SIGKILL), which are measured and not required: the worker and the web survive a killed
+  supervisor, and a killed worker leaves the programs it had started (the encoding ffmpeg and rclone's daemon, which holds port 5572), which is a known limit of a native Linux run (a plain Node parent that spawns a detached ffmpeg does the same). The run prints what survived with its command line, ends it itself, and the final line says
+  `with a known limit on linux`; anything that was not started by the worker (the web server, for the worker case) must still be gone. The recovery start after that proves the stale-lock takeover. The proper stop with an encode running is required to leave nothing on both systems, so the Linux gate still proves that a tool is ended.
+  If a CPU encodes the 150-second clip so fast that the encode is over when the kill comes, the run fails saying the clip is too short; the development PC encodes it at about 6 times real time, and the run fails only on a CPU roughly 50 times faster.
 
 The process tree is read through PowerShell's `Get-CimInstance Win32_Process` on Windows (an absolute path, an argument array, constant text, 30 seconds; `tasklist`
-has no parent process id) and through `/proc` on Linux (the gate image has no `ps`); a survivor is matched by process id and start time, and a Linux zombie is not one. The
+has no parent process id) and through `/proc` on Linux (the gate image has no `ps`), and one process's command line the same way (the process id, checked to be a whole number, in the query on Windows; `/proc/<pid>/cmdline` on Linux); a survivor is matched by process id and start time, never by the process id alone (Windows hands a dead process's id to the next one, which happened more than once in a run) or by image name, and a Linux zombie is not one. The
 hard ends run on an idle AIM, not in the middle of an import. Inside `preflight:linux` it runs in the container after that stage's own install, which needs network for the first `corepack pnpm install`. Whatever happens it ends every AIM it started (the stop command, then `endTree`) and removes the temporary
 folders, and a run interrupted with Ctrl+C does the same. The build it starts with is described in
 [deploy.md](deploy.md#build-the-folder-from-a-clone).
@@ -655,7 +669,7 @@ folders, and a run interrupted with Ctrl+C does the same. The build it starts wi
 ### Checks only the owner can make
 
 A Windows run is proved without hardware by the suites above. These Windows checks need a person at the machine, and the sprint does not wait
-for them; anything they find is a follow-up. Wave 2 adds the card reader and eject checks (6 to 12); later waves add the camera checks.
+for them; anything they find is a follow-up. Wave 2 adds the card reader and eject checks (6 to 12), wave 3 the HEIC check (13); the last wave adds the camera checks.
 
 1. **Ctrl+C in a visible console.** Start AIM from the build folder with `node start.mjs`, press Ctrl+C in its window and see the prompt return with
    no `node.exe` left in Task Manager, then start it again (it must not report a lock). Do the same while an import is running: it should finish the
@@ -695,6 +709,8 @@ for them; anything they find is a follow-up. Wave 2 adds the card reader and eje
 12. **A card first imported on Linux, then read on Windows.** Import a FAT or exFAT card on the Linux AIM, then plug it into the Windows AIM: the job log should say
     `N files recognised by content after a clock or time-zone change` and copy nothing; then plug it into the Linux AIM again and check that it imports nothing. The
     clock-shift rule is tested with made-up times only, because a measurement on a PC whose zone is at UTC in winter would read "equal" and prove nothing.
+13. **A real phone HEIC, on Linux and on Windows.** Windows decodes HEIC with a decoder built into AIM, and Linux with Debian's `heif-convert`; the built-in decoder is tested on small made-up files, never on a phone's. Put one HEIC from your phone, and one 10-bit `.HIF` if you have a Canon or Sony body, through the HEIC/HEIF to JPEG transform on both and look at the two JPEGs side by side: the same date and camera,
+    upright, and colours that match. A visible shift on the Linux one is the finding that `heif-convert` 1.15.1 mis-reads the colour of a tiled picture whose description sits on the tile grid ([operations.md](operations.md#a-finding-about-the-linux-tool)); the owner then decides whether Linux takes the built-in decoder too. A 10-bit file with a wrong tone on Windows is a finding too.
 
 ### Loop devices (`preflight:loop`)
 
@@ -782,35 +798,41 @@ exporter starts it with AIM's own Node on its entry file.
 
 ### The native real-tool gate (`preflight:lane:native`)
 
-The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs installed from
-[Tools on Windows](deploy.md#tools-on-windows). There is no Windows agent and no Windows stage in Jenkins, so this one is local: it is part of `preflight` right after `preflight:native`, and on any
+The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs that `corepack pnpm tools:fetch` put in the clone's `vendor\tools` folder, with no other step ([Tools on Windows](deploy.md#tools-on-windows)). There is no Windows agent and no Windows stage in Jenkins, so this one is local: it is part of `preflight` right after `preflight:native`, and on any
 other system it prints ``preflight:lane:native: not Windows, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)`` and exits 0 (a `package.json` script cannot branch on the platform, so `preflight` stays one command line everywhere).
 `scripts/preflight-lane-native.mjs` runs four steps (the first failure ends it, except that the skip check still runs after a failed vitest):
 
-1. **The tools.** It asks the 19 probes of `scripts/lane-tools.mjs` the way `node scripts\assert-lane-tools.mjs --host` does. Each program is looked up with the worker's own `resolveTool`
-   (the tools folder, each folder inside it and its `bin`, then `PATH`, with `PATHEXT`; a `.cmd` shim is never run, except npm's Immich shim, which is started the way the exporter starts it, with AIM's Node on the
-   package's entry), then run by the path it was found at, and its answer is held to the same pins and probes as the Linux lane (the `Dockerfile`'s rclone, restic, dnglab and Immich CLI releases, the ASC MHL pin;
+1. **The tools.** It asks the probes of `scripts/lane-tools.mjs` the way `node scripts\assert-lane-tools.mjs --host` does: 17 on Windows, 19 on Linux, because `heif-convert` and `heif-enc` are not asked off Linux (the HEIC transform decodes by itself there). Each program is looked up with the worker's own `resolveTool`
+   (the tools folder, each folder inside it and its `bin`, then what ships with AIM, which is where `tools:fetch` put the programs and where the Immich CLI is, then `PATH`, with `PATHEXT`; a `.cmd` shim is never run, except npm's Immich shim, which is started the way the exporter starts it, with AIM's Node on the
+   package's entry, and the shipped Immich CLI, which is started the same way), then run by the path it was found at, and its answer is held to the same pins and probes as the Linux lane (the `Dockerfile`'s rclone, restic, dnglab and Immich CLI releases, the ASC MHL pin;
    the others by their usage text). A program that does not answer within 30 seconds (`PROBE_TIMEOUT_MS`) is ended and counts as not ready: "did not answer in time and was ended (30 s)". The ones that answer print
-   `ok <name>  <path>`. If any is missing or wrong, the stage prints **one** message: a header with every name, `preflight:lane:native: N of 19 tools are not ready (<every name>).`; an install pointer, `Install them from docs/deploy.md, "Tools on Windows", and run this again:`; then for each program
-   its problem and `install: docs/deploy.md:<line> (<group>)`, the line of that program's row in the table; and `No suite was run: the native gate never skips a missing tool, it fails.` A last line, `preflight:lane:native FAILED with exit 1`, ends it, and it exits 1.
-   The check alone, with a line per program and the summary `assert-lane-tools: all 19 tools answer`, is `node scripts\assert-lane-tools.mjs --host`.
+   `ok <name>  <path>`. If any is missing or wrong, the stage prints **one** message: a header with every name, `preflight:lane:native: N of 17 tools are not ready (<every name>).`; the way out, `Fetch them with: corepack pnpm tools:fetch   (what it downloads: docs/deploy.md, "Tools on Windows"), then run this again:`; then for each program
+   its problem and `see: docs/deploy.md:<line> (<group>)`, the line of that program's row in the table; and `No suite was run: the native gate never skips a missing tool, it fails.` A last line, `preflight:lane:native FAILED with exit 1`, ends it, and it exits 1.
+   The check alone, with a line per program and the summary `assert-lane-tools: all 17 tools answer`, is `node scripts\assert-lane-tools.mjs --host`. A program that was never fetched reads `not found in the tools folder, the bundled tools or on PATH (run corepack pnpm tools:fetch)`. When the last fetch recorded that Hugin's installer did not unpack, a Hugin program that is not found prints `skipped  <name>: hugin did not unpack: <reason>` and is not run (one that is found, a Hugin of your own in the tools folder, is checked like any other).
+   A checkout that fetched nothing finds the programs only through `AIM_BUNDLED_TOOLS_DIR`, set to another checkout's `vendor\tools\win32-x64` in the shell that starts the command.
 2. **The old report is removed**, so a report left by an earlier run cannot pass for this one.
 3. **The suites.** `vitest run --project worker` over `LANE_SUITES` with `--passWithNoTests=false` and the JUnit reporter, into `results/vitest-lane-native/test-results.xml`; it is started from the repository's path
    with an upper-case drive letter, because vitest names a project's files by the path it was started from.
 4. **The skip check.** `node scripts/junit-skips.mjs --lane --allow=windows <report>` runs even when vitest failed (the line says both exit codes), and no report is a failure. It fails a case that was skipped
    and is on neither `LANE_ALLOWED_SKIPS` nor `WINDOWS_ALLOWED_SKIPS`, and a suite that ran no case, so a suite that skips itself on its own probe is red here as in the Linux lane. `--allow` without
-   `--lane`, or a list that does not exist, is exit 2, like a missing or empty report.
+   `--lane`, or a list that does not exist, is exit 2, like a missing or empty report. When step 1 skipped a Hugin program, the stage says so and adds `--allow=windows-no-hugin`, which lets the four suites in `HUGIN_SUITES` (the HDR merge, the focus stack, the panorama and the exit check, which also covers ffmpeg, dnglab and restic) skip whole, and nothing else:
+   in that state the exit check gives no coverage of the others.
 
 `WINDOWS_ALLOWED_SKIPS` (`scripts/lane-suites.mjs`) is for what cannot exist on Windows, never for what is red: a red case is fixed. Each entry names its suite, a pattern for one case's title and a reason, and
 `scripts/lane-suites.test.mjs` fails an entry with no reason of its own (at least 20 characters, none copied from another entry), a suite that is not in `LANE_SUITES`, a title that is no longer in its suite's source
-and a pattern that would match a whole suite. The entries are matched against `<file> <case name>` with the suite compared as the JUnit report spells it (relative to the project or to the repository). Today it holds two: the ASC MHL
-writer's case whose root folder is named `My: Trip?` (Windows refuses a colon and a question mark in a name), and the Restic suite's case that makes a file unreadable with mode 000 (a Windows file has no such mode; an
-unreadable file there, from a deny entry or an exclusive lock, is another case that is not written yet). A case that is skipped for a Windows reason that is not on the list fails the gate until it has a twin or an entry.
+and a pattern that would match a whole suite. The entries are matched against `<file> <case name>` with the suite compared as the JUnit report spells it (relative to the project or to the repository). Today it holds four: the ASC MHL
+writer's case whose root folder is named `My: Trip?` (Windows refuses a colon and a question mark in a name), the Restic suite's case that makes a file unreadable with mode 000 (a Windows file has no such mode; an
+unreadable file there, from a deny entry or an exclusive lock, is another case that is not written yet), and the two HEIC describes that need `heif-convert` and `heif-enc` (the real-libheif one and the comparison with the built-in decoder: there is no libheif program on Windows, and the built-in decoder's own cases run in the describe before them). A case that is skipped for a Windows reason that is not on the list fails the gate until it has a twin or an entry.
 
-Two suites decide to skip on Windows in their own guards (the ASC MHL reference-tool cases of `ascmhl.test.ts` and of `folder.test.ts`), and one case of `folder.test.ts`
-skips on a case-insensitive destination, which default NTFS is (`it.skipIf(!caseSensitive)`, group `fs-probe`). None of them is on `LANE_ALLOWED_SKIPS` or `WINDOWS_ALLOWED_SKIPS`, so the skip check fails on each skipped case:
-the gate cannot end green on Windows until those guards and that case are replaced (the two `lane-platform-half` entries and the `fs-probe` one of the platform-skips list name them). Nothing here says a
-real-tool suite passes on Windows.
+**Where the gate stands.** On the development PC, with the builds `tools:fetch` downloads (ffmpeg 9.0.2, rclone 1.75.2, restic 0.19.1, dnglab 0.8.0, Hugin 2025.0.1, ASC MHL 1.2 and the Immich CLI that ships with AIM), the gate ended green: the 20 suites ran 876 cases and skipped 41 on purpose, all of them cases on the two lists (one ASC MHL case, one Restic case and 39 of the HEIC suite's libheif-tool cases),
+and the skip check printed `junit-skips: every lane suite ran (876 cases ran, 41 skipped on purpose)`. That is one PC, one build of each program and the version they print; it says nothing of another version, of a PC that has not fetched the tools, or of a Linux machine. The Linux lane runs the same suites against Debian's ffmpeg 5.1 and Hugin 2022, and the timelapse and focus-stack arguments below are Windows-only.
+
+Three things the real tools showed, which the code or the tests now account for: restic reports a file's snapshot path, not the path it was given (`/C/Users/...` for `C:\Users\...`), so the exporter maps it back before it decides a file was saved ([operations.md](operations.md#restic-on-windows)); ffmpeg 9 tags a timelapse made from JPEG frames as full range and adds a frame at some rates, and Hugin 2025's focus-stack alignment needs a larger control-point error on a bracket that breathes, so the timelapse and the focus stack take a few arguments on Windows only; and ffmpeg 9's libx265 does not write the colour primaries and transfer a clip is told, so the HLG test clip says them to x265 itself.
+The folder exporter's case-collision case runs on a destination that folds case (default NTFS) as well as on one that does not: on NTFS the older sidecar is untouched, the transform's sidecar is refused with its warning and the card's own `.XMP` is not listed as placed, nothing is left over.
+
+Every suite and helper starts a program through `realToolFile(name)` (`test/helpers/real-tool.ts`, which is `resolveTool` and throws for a program that is missing, a `.cmd` shim or the Immich package), never by a bare name or a fixed Linux path, so a suite finds the program the way AIM does. A test that means "no fetched tool here" sets `AIM_BUNDLED_TOOLS_DIR` to nothing (`thumbs.test.ts` does, for its "without ffmpeg" cases), because a machine that ran `tools:fetch` has an ffmpeg that the resolver finds before `PATH`. The probes take the platform (`probesFor(pins, platform)`): Hugin's Windows builds print their usage banner with `.exe` after the program's name, which the probe accepts on Windows only and still checks the program's name and description.
+
+The product probes nothing: `tools.ts` and `tool-needs.ts`, which Settings and the Dashboard read, ask the file system and never start a program or read a banner, so a banner cannot make AIM call a working Hugin missing (a test pins that).
 
 The Linux lane does not use any of this: the in-container script still runs `node scripts/assert-lane-tools.mjs || exit 1` with no `--host` and no `--allow`, and `scripts/preflight-linux.mjs`, `scripts/lane-run.mjs`,
 `scripts/preflight-lane.mjs` and `scripts/lane-image.mjs` do not mention the native stage (`scripts/preflight-lane-native.test.mjs` pins both); the `Jenkinsfile` does not run it.
@@ -919,7 +941,7 @@ daemon that does not answer) it refuses too. The push run and the nightly lanes 
 - The diff against the latest earlier **full** run: the index lists the changed, new and missing pictures, and `diff/` holds a picture
   of the changed pixels for each (`pixelmatch`, `pngjs`). A `--spec` run is never a baseline; it is compared with the same latest full
   run for the states it took, and the states it did not take are not listed as missing. It is information only: nothing fails because a
-  picture changed.
+  picture changed. Every `job-page/*` picture differs from a run made before the Hide skipped box was added: the box and its line are in the heading, so the index lists them as changed once.
 - axe, report only: each state is checked once at 1280×800 in light, and the index lists the violations beside the state. Nothing
   fails on them; the push gate's a11y suite stays the gate.
 - Three checks on the pictures themselves, in the index: a light and a dark picture of one size must be equally tall (else one was shot
@@ -974,6 +996,8 @@ up -d` would start the production `docker-compose.yml` under the showcase's proj
 | `CI` | Vitest, Cypress | Set: write JUnit reports under `results/`. Jenkins sets it. |
 | `CYPRESS_BASE_URL` | Cypress e2e | The stack's address; `http://127.0.0.1:8000` by default |
 | `SMOKE_URL` | `scripts/smoke.mjs` | The same for the smoke test |
+| `AIM_BUNDLED_TOOLS_DIR` | the worker's tool lookup, so every script and test that starts AIM or a tool | The folder of programs that ship with AIM: a checkout that fetched nothing names another checkout's `vendor\tools\win32-x64`; a test that means "no fetched tool" sets it to nothing. `preflight:native` passes it, and `AIM_TOOLS_DIR`, on to the AIM it starts and drops every other `AIM_` variable. |
+| `SMOKE_RCLONE_DIR`, `SMOKE_CONFIG_DIR`, `SMOKE_FAKE_DIR` | `scripts/smoke.mjs` (native runs only) | The folder the rclone exporter writes into, the AIM under test's config folder (for the tools lookup) and the fake devices folder the smoke plugs its one-clip card into. `preflight:native` sets them; the image run sets none. |
 | `AIM_E2E_PORT` | `docker-compose.e2e.yml` | The host port the stack publishes; `0` picks a free one |
 | `AIM_E2E_NIGHTLY` | Cypress e2e | `1` runs the nightly specs, and only those |
 | `CYPRESS_A11Y_SHOTS` | the a11y specs | `1` takes the visual pass's screenshots and measurements as well |
