@@ -12,16 +12,20 @@ import {
   buildArgs,
   buildFolderProblems,
   checkEngine,
+  containerName,
+  containerPattern,
   checkImagePlatform,
   cleanImages,
   healthCommand,
   imageRefs,
   imageTags,
   localRef,
+  platformImagesMode,
   pushImages,
   runCommand,
   stampVersion,
   startCheck,
+  sweepLeftovers,
   waitHealthy,
 } from './ci-images.mjs';
 
@@ -29,6 +33,7 @@ const SHA = 'abcdef12';
 const COMMIT = 'a'.repeat(40);
 const TARGET = 'registry.example/hotdogstudio/aim';
 const ID = 'f'.repeat(64);
+const NAME = `aim-ci-arm64-${SHA}`;
 
 const CASES = {
   main: { branch: 'main', version: '1.18.1' },
@@ -224,23 +229,24 @@ describe('the start check', () => {
     inspect: 'true',
     logs: 'aim v1.18.1\n',
     rm: '',
+    'container inspect': new Error('No such container'),
     ...extra,
   });
 
   it('runs the image detached, waits for health, prints the logs and removes the container by the id it printed', async () => {
     const d = fakeDocker(base());
     const said = [];
-    await startCheck({ platform: 'arm64', ref: `aim-ci-arm64:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
-    assert.equal(d.lines()[0], `run -d aim-ci-arm64:${SHA}`);
-    assert.equal(d.lines().at(-1), `rm -f ${ID}`);
+    await startCheck({ platform: 'arm64', name: NAME, ref: `aim-ci-arm64:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} aim-ci-arm64:${SHA}`);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
     assert.ok(said.some((l) => /answered 200 with version 1\.18\.1/.test(l)));
     assert.ok(said.some((l) => /last log lines:\naim v1\.18\.1/.test(l)));
   });
 
   it('on Windows asks for Hyper-V isolation, one container', async () => {
     const d = fakeDocker(base());
-    await startCheck({ platform: 'win', ref: `aim-ci-win:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
-    assert.equal(d.lines()[0], `run -d --isolation=hyperv aim-ci-win:${SHA}`);
+    await startCheck({ platform: 'win', name: NAME, ref: `aim-ci-win:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} --isolation=hyperv aim-ci-win:${SHA}`);
     assert.equal(d.lines().filter((l) => l.startsWith('run ')).length, 1);
   });
 
@@ -253,17 +259,17 @@ describe('the start check', () => {
       return healthy;
     };
     const d = fakeDocker(base({ exec }));
-    await startCheck({ platform: 'arm64', ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
+    await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
     assert.equal(polls, 4);
-    assert.equal(d.lines().at(-1), `rm -f ${ID}`);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
 
   it('times out after the platform wait with the last answer, and still removes the container (the finally)', async () => {
     const d = fakeDocker(base({ exec: new Error('connection refused') }));
     const c = clock();
-    await assert.rejects(startCheck({ platform: 'arm64', ref: 'r', version: '1.18.1', run: d.run, ...c, log: () => undefined }), /did not answer 200 within 180 s \(last poll: connection refused\)/);
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...c, log: () => undefined }), /did not answer 200 within 180 s \(last poll: connection refused\)/);
     assert.ok(c.now() >= PLATFORMS.arm64.waitMs);
-    assert.equal(d.lines().at(-1), `rm -f ${ID}`);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
 
   it('waits longer on Windows (Hyper-V start, the database migration)', () => {
@@ -273,34 +279,35 @@ describe('the start check', () => {
   it('fails at once when the container stopped, and removes it', async () => {
     const d = fakeDocker(base({ exec: new Error('no such container'), inspect: 'false\n' }));
     const c = clock();
-    await assert.rejects(startCheck({ platform: 'win', ref: 'r', version: '1.18.1', run: d.run, ...c, log: () => undefined }), /container stopped before \/api\/health answered/);
+    await assert.rejects(startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...c, log: () => undefined }), /container stopped before \/api\/health answered/);
     assert.equal(c.now(), 0, 'no waiting after the container is gone');
-    assert.equal(d.lines().at(-1), `rm -f ${ID}`);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
 
   it('fails when health reports another version than the build, and removes the container', async () => {
     const d = fakeDocker(base({ exec: JSON.stringify({ status: 'ok', version: '1.18.0' }) }));
-    await assert.rejects(startCheck({ platform: 'win', ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /reports version '1\.18\.0' at \/api\/health, not 1\.18\.1/);
-    assert.equal(d.lines().at(-1), `rm -f ${ID}`);
+    await assert.rejects(startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /reports version '1\.18\.0' at \/api\/health, not 1\.18\.1/);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
 
-  it('removes nothing when docker run printed no container id (there is nothing to remove, and the id is never guessed)', async () => {
+  it('removes by NAME when docker run printed no container id (the id is never guessed)', async () => {
     const d = fakeDocker({ 'run -d': 'Error: something\n' });
-    await assert.rejects(startCheck({ platform: 'arm64', ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /did not print a container id/);
-    assert.deepEqual(d.lines(), ['run -d r']);
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /did not print a container id/);
+    const inspect = `container inspect --format {{.Id}} ${NAME}`;
+    assert.deepEqual(d.lines(), [inspect, `rm -f -v ${NAME}`, `run -d --name ${NAME} r`, inspect, `rm -f -v ${NAME}`]);
   });
 
   it('reports a failed removal in the log and does not mask the check result', async () => {
     const d = fakeDocker(base({ rm: new Error('engine busy') }));
     const said = [];
-    await startCheck({ platform: 'arm64', ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
+    await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
     assert.ok(said.some((l) => /could not remove container .*engine busy/.test(l)));
   });
 
   it('warns, without failing, when the notifications mention the Windows helper', async () => {
     const d = fakeDocker(base({ exec: (args) => (args.join(' ').includes('/api/notifications') ? '[{"message":"The Windows helper could not be started (nested job)"}]' : healthy) }));
     const said = [];
-    await startCheck({ platform: 'win', ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
+    await startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
     assert.ok(said.some((l) => /WARNING the worker reports a problem with the Windows helper/.test(l)));
   });
 });
@@ -363,18 +370,127 @@ describe('push and clean', () => {
     assert.equal(d.lines().filter((l) => l.startsWith('push ')).length, 1);
   });
 
-  it('cleans by exact image name only, ignores one that is gone, and never prunes', () => {
-    const d = fakeDocker({ [`image rm ${TARGET}:1.18.1-win`]: new Error('No such image') });
+  it('cleans the check container FIRST (by name, with its volumes), then the images by exact name, and never prunes', () => {
+    const d = fakeDocker({ 'container inspect': 'abc', 'image inspect': 'sha256:1' });
     const said = [];
-    cleanImages({ ...input, platform: 'win', run: d.run, log: (l) => said.push(l) });
+    assert.deepEqual(cleanImages({ ...input, platform: 'win', run: d.run, log: (l) => said.push(l) }), []);
     assert.deepEqual(d.lines(), [
+      `container inspect --format {{.Id}} aim-ci-win-${SHA}`,
+      `rm -f -v aim-ci-win-${SHA}`,
+      `image inspect --format {{.Id}} aim-ci-win:${SHA}`,
       `image rm aim-ci-win:${SHA}`,
+      `image inspect --format {{.Id}} ${TARGET}:${SHA}-win`,
       `image rm ${TARGET}:${SHA}-win`,
+      `image inspect --format {{.Id}} ${TARGET}:1.18.1-win`,
       `image rm ${TARGET}:1.18.1-win`,
+      `image inspect --format {{.Id}} ${TARGET}:latest-win`,
       `image rm ${TARGET}:latest-win`,
     ]);
-    assert.ok(said.includes(`${TARGET}:1.18.1-win is not here`));
-    assert.ok(!d.lines().some((l) => /prune|-f/.test(l)));
+    assert.ok(d.lines().findIndex((l) => l.startsWith('rm -f -v')) < d.lines().findIndex((l) => l.startsWith('image rm')), 'container before image');
+    assert.ok(!d.lines().some((l) => /prune/.test(l)));
+    assert.ok(said.includes(`removed container aim-ci-win-${SHA}`));
+  });
+
+  it('tells "not here" from "could not be removed (in use)": a missing image is quiet, a failed removal is a WARNING and is returned', () => {
+    const d = fakeDocker({
+      'container inspect': new Error('No such container'),
+      'image inspect': (args) => {
+        if (args.at(-1).endsWith(':latest-win')) throw new Error('No such image');
+        return 'sha256:1';
+      },
+      [`image rm ${TARGET}:1.18.1-win`]: new Error('conflict: unable to remove repository reference (must force) - container abc is using its referenced image'),
+    });
+    const said = [];
+    const stuck = cleanImages({ ...input, platform: 'win', run: d.run, log: (l) => said.push(l) });
+    assert.deepEqual(stuck, [`${TARGET}:1.18.1-win`]);
+    assert.ok(said.includes(`container aim-ci-win-${SHA} is not here`));
+    assert.ok(said.includes(`${TARGET}:latest-win is not here`));
+    assert.ok(said.some((l) => l.startsWith(`WARNING ${TARGET}:1.18.1-win was not removed (in use`) && l.includes('container abc is using')));
+  });
+
+  it('says before a Windows push that the base layers go up too (a large first push), and not for arm64', () => {
+    const win = [];
+    pushImages({ ...input, platform: 'win', run: fakeDocker().run, log: (l) => win.push(l) });
+    assert.match(win[0], /base layers \(about 5 GB\) are uploaded too/);
+    const arm = [];
+    pushImages({ ...input, platform: 'arm64', run: fakeDocker().run, log: (l) => arm.push(l) });
+    assert.ok(!arm.some((l) => /5 GB/.test(l)));
+  });
+});
+
+describe('the check container\'s name and the leftover sweep', () => {
+  it('is aim-ci-<suffix>-<sha8>, only for 8 hex characters', () => {
+    assert.equal(containerName('arm64', SHA), 'aim-ci-arm64-abcdef12');
+    assert.equal(containerName('win', SHA), 'aim-ci-win-abcdef12');
+    assert.throws(() => containerName('win', 'abc'), /not the 8 hex/);
+    assert.throws(() => containerName('win', 'ABCDEF12'), /not the 8 hex/);
+  });
+
+  it('the pattern matches only the names this pipeline makes, per platform', () => {
+    const win = containerPattern('win');
+    assert.ok(win.test('aim-ci-win-abcdef12'));
+    for (const other of ['aim-ci-arm64-abcdef12', 'aim-ci-win-abcdef1', 'aim-ci-win-abcdef123', 'my-aim-ci-win-abcdef12', 'aim-e2e-1', 'aim-ci-win-abcdefgh', 'aim-ci-win-abcdef12-x']) {
+      assert.ok(!win.test(other), other);
+    }
+  });
+
+  it('sweeps by listing with the platform prefix and removing only exact matches, each with its volumes', () => {
+    const d = fakeDocker({
+      ps: 'aim-ci-win-0123abcd\r\naim-ci-win-notmine\r\naim-ci-win-xx\r\nunrelated\r\naim-ci-arm64-0123abcd\r\n',
+      'container inspect': 'id',
+    });
+    const said = [];
+    sweepLeftovers({ platform: 'win', run: d.run, log: (l) => said.push(l) });
+    assert.equal(d.lines()[0], 'ps -a --filter name=aim-ci-win- --format {{.Names}}');
+    assert.deepEqual(d.lines().slice(1), ['container inspect --format {{.Id}} aim-ci-win-0123abcd', 'rm -f -v aim-ci-win-0123abcd']);
+    assert.ok(said.includes('removed container aim-ci-win-0123abcd'));
+  });
+
+  it('says so when there is nothing to sweep, and when the engine cannot list', () => {
+    const said = [];
+    sweepLeftovers({ platform: 'arm64', run: fakeDocker({ ps: '' }).run, log: (l) => said.push(l) });
+    assert.deepEqual(said, ['sweep: no leftover aim-ci-arm64-* container']);
+    const failed = fakeDocker({ ps: new Error('engine down') });
+    sweepLeftovers({ platform: 'arm64', run: failed.run, log: (l) => said.push(l) });
+    assert.match(said.at(-1), /could not list containers \(engine down\); nothing removed/);
+    assert.deepEqual(failed.lines(), ['ps -a --filter name=aim-ci-arm64- --format {{.Names}}']);
+  });
+
+  it('startCheck removes a leftover of its own name before it runs, and by name when docker run fails', async () => {
+    const left = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': 'old' });
+    await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: left.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
+    const lines = left.lines();
+    assert.ok(lines.indexOf(`rm -f -v ${NAME}`) < lines.findIndex((l) => l.startsWith('run -d')), 'the leftover goes before the new container starts');
+
+    let inspected = 0;
+    const failing = fakeDocker({
+      'run -d': new Error('timed out'),
+      'container inspect': () => {
+        inspected += 1;
+        if (inspected === 1) throw new Error('none');
+        return 'half-started';
+      },
+      rm: '',
+    });
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: failing.run, now: () => 0, sleep: async () => undefined, log: () => undefined }), /timed out/);
+    assert.equal(failing.lines().at(-1), `rm -f -v ${NAME}`);
+  });
+
+  it('startCheck fails with the problems the proof names, before anything is pushed, and still removes the container', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    await assert.rejects(
+      startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined, prove: async () => ['ffmpeg: the worker did not find it'] }),
+      /does not hold what it is meant to ship:\n- ffmpeg: the worker did not find it/,
+    );
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+  });
+});
+
+describe('the platform images switch', () => {
+  it('is on when unset, empty or "on"; off for "off"; and refuses anything else with the three allowed values named', () => {
+    for (const v of [undefined, '', 'on']) assert.equal(platformImagesMode(v), 'on');
+    assert.equal(platformImagesMode('off'), 'off');
+    for (const v of ['OFF', 'false', '0', 'yes', ' on']) assert.throws(() => platformImagesMode(v), /AIM_PLATFORM_IMAGES is '.*': it must be unset, 'on'.*'off'/);
   });
 });
 
@@ -436,5 +552,43 @@ describe('the command line', () => {
     const d = fakeDocker({ 'image inspect': 'windows/amd64' });
     assert.equal(await runCommand(['push', 'win'], { ...env, BRANCH_NAME: 'feature/x' }, { log: () => undefined, run: d.run }), 1);
     assert.ok(!d.lines().some((l) => l.startsWith('push ')));
+  });
+});
+
+describe('the check, sweep and mode commands', () => {
+  const env = { BRANCH_NAME: 'main', VERSION: '1.18.1', SHA, COMMIT, TARGET };
+  const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
+
+  it('check starts the named container, runs the proof inside it and passes when it finds nothing wrong', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    let proved = 0;
+    const deps = { log: () => undefined, run: d.run, now: () => 0, sleep: async () => undefined, prove: async (exec) => { proved += 1; assert.equal(typeof exec, 'function'); return []; } };
+    assert.equal(await runCommand(['check', 'arm64'], env, deps), 0);
+    assert.equal(proved, 1);
+    assert.ok(d.lines().includes(`run -d --name aim-ci-arm64-${SHA} aim-ci-arm64:${SHA}`));
+  });
+
+  it('check fails (exit 1) when the proof names a problem, and the container is still removed with its volumes', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    const said = [];
+    const code = await runCommand(['check', 'win'], env, { log: (l) => said.push(l), run: d.run, now: () => 0, sleep: async () => undefined, prove: async () => ['sharp: does not load in the container (x)'] });
+    assert.equal(code, 1);
+    assert.ok(said.some((l) => /ci-images: check win failed: the image does not hold what it is meant to ship:\n- sharp/.test(l)));
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+  });
+
+  it('sweep needs only SHA-less input and removes only this platform\'s matching names', async () => {
+    const d = fakeDocker({ ps: 'aim-ci-win-0123abcd\n', 'container inspect': 'id' });
+    assert.equal(await runCommand(['sweep', 'win'], { SHA }, { log: () => undefined, run: d.run }), 0);
+    assert.ok(d.lines().includes('rm -f -v aim-ci-win-0123abcd'));
+  });
+
+  it('mode prints on or off and fails (exit 1, with the message) for any other value', async () => {
+    const said = [];
+    assert.equal(await runCommand(['mode'], {}, { log: (l) => said.push(l), run: fakeDocker().run, modeValue: undefined }), 0);
+    assert.equal(await runCommand(['mode'], {}, { log: (l) => said.push(l), run: fakeDocker().run, modeValue: 'off' }), 0);
+    assert.deepEqual(said, ['on', 'off']);
+    assert.equal(await runCommand(['mode'], {}, { log: (l) => said.push(l), run: fakeDocker().run, modeValue: 'maybe' }), 1);
+    assert.match(said.at(-1), /AIM_PLATFORM_IMAGES is 'maybe'/);
   });
 });

@@ -6,7 +6,9 @@
 //   node scripts/ci-images.mjs check <arm64|win>    run the image once, wait for GET /api/health, remove the container (by its id, always)
 //   node scripts/ci-images.mjs push <arm64|win>     tag and push the platform tags (the release's git tag exists by then)
 //   node scripts/ci-images.mjs tags <arm64|win>     print the tags the push would make
-//   node scripts/ci-images.mjs clean <arm64|win>    remove the images this build made, by name (never a prune)
+//   node scripts/ci-images.mjs clean <arm64|win>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
+//   node scripts/ci-images.mjs sweep <arm64|win>    remove check containers an earlier aborted build left (names aim-ci-<suffix>-<sha8> only)
+//   node scripts/ci-images.mjs mode                 print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
 // the built commit), COMMIT (all 40) and TARGET (the registry path, <registry>/hotdogstudio/aim); `engine` and `stamp` need only what they name.
@@ -194,16 +196,88 @@ function tryRun(run, args) {
 }
 
 /**
- * The start check: one container from `ref`, started detached, polled, and removed by the id `docker run` printed whatever happens. The container's
- * last log lines and (best effort) its notifications are printed, so the first run shows what the worker said about the helper and the tools.
+ * The name of a platform's start-check container, `aim-ci-<suffix>-<sha8>`. A name, not only the id `docker run` prints, so a cleanup that runs
+ * after the stage was killed (the `finally` of the check never ran) can still find and remove the container. One executor per agent means two
+ * builds cannot hold the same name at once; a leftover of an earlier, aborted build of the same commit is removed before the new container starts.
+ * the-arm64-agent's Grafana "Container gone" rule needs this pattern: `aim-ci-(arm64|win)-[0-9a-f]{8}`.
  */
-export async function startCheck({ platform, ref, version, run, now, sleep, log, intervalMs }) {
+export function containerName(platform, sha) {
+  if (!/^[0-9a-f]{8}$/.test(sha)) throw new Error(`'${sha}' is not the 8 hex characters of a commit (SHA)`);
+  return `aim-ci-${platformOf(platform).suffix}-${sha}`;
+}
+
+/** The names this pipeline makes for a platform's check containers: the only ones a sweep may remove. */
+export const containerPattern = (platform) => new RegExp(`^aim-ci-${platformOf(platform).suffix}-[0-9a-f]{8}$`);
+
+/** What `removeContainer` did with one container: 'removed', 'absent', or the text of why it could not be removed. */
+function removeContainer({ run, name }) {
+  try {
+    run(['container', 'inspect', '--format', '{{.Id}}', name], { timeoutMs: 60_000 });
+  } catch {
+    return 'absent';
+  }
+  try {
+    run(['rm', '-f', '-v', name], { timeoutMs: 120_000 });
+    return 'removed';
+  } catch (error) {
+    return `could not be removed: ${String(error.message).split('\n')[0]}`;
+  }
+}
+
+/** Says what happened to one container in the log; a failed removal is a WARNING (the container may still be running), never "not here". */
+function reportContainer(log, name, outcome) {
+  if (outcome === 'removed') log(`removed container ${name}`);
+  else if (outcome === 'absent') log(`container ${name} is not here`);
+  else log(`WARNING container ${name} ${outcome} (it may still be running)`);
+}
+
+/**
+ * Removes the check containers an earlier, aborted build of this pipeline left on the agent: the containers whose names match
+ * `aim-ci-<suffix>-<sha8>` for this platform, and only those (never a prune, never another name), each with its anonymous volumes (`rm -f -v`).
+ */
+export function sweepLeftovers({ platform, run, log }) {
+  const prefix = `aim-ci-${platformOf(platform).suffix}-`;
+  let listed;
+  try {
+    listed = run(['ps', '-a', '--filter', `name=${prefix}`, '--format', '{{.Names}}'], { timeoutMs: 60_000 });
+  } catch (error) {
+    log(`sweep: could not list containers (${String(error.message).split('\n')[0]}); nothing removed`);
+    return;
+  }
+  const names = listed.split(/\r?\n/).map((n) => n.trim()).filter((n) => containerPattern(platform).test(n));
+  if (names.length === 0) log(`sweep: no leftover ${prefix}* container`);
+  for (const name of names) reportContainer(log, name, removeContainer({ run, name }));
+}
+
+/**
+ * The start check: one container from `ref` named `name`, started detached, polled, the image's programs and native modules proven inside it, and
+ * removed whatever happens (by the id `docker run` printed, with its volumes; by name when `docker run` itself failed). A container of that name
+ * left by an earlier run is removed first. The container's last log lines and (best effort) its notifications are printed, so the first run shows
+ * what the worker said about the helper and the tools. `prove` is `async (exec) => problems` (scripts/ci-images-probe.mjs), run after /api/health
+ * answered; any problem fails the check with the tool or module named.
+ */
+export async function startCheck({ platform, ref, name, version, run, now, sleep, log, intervalMs, prove }) {
   const { runFlags, waitMs } = platformOf(platform);
-  const id = run(['run', '-d', ...runFlags, ref], { timeoutMs: 180_000 }).trim();
-  if (!CONTAINER_ID.test(id)) throw new Error(`docker run did not print a container id (it printed '${id.slice(0, 80)}'): nothing to remove, nothing started`);
-  log(`start check: container ${id.slice(0, 12)} from ${ref}`);
+  const leftover = removeContainer({ run, name });
+  if (leftover !== 'absent') reportContainer(log, name, leftover);
+  let id;
+  try {
+    id = run(['run', '-d', '--name', name, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
+  } catch (error) {
+    reportContainer(log, name, removeContainer({ run, name }));
+    throw error;
+  }
+  if (!CONTAINER_ID.test(id)) {
+    reportContainer(log, name, removeContainer({ run, name }));
+    throw new Error(`docker run did not print a container id (it printed '${id.slice(0, 80)}')`);
+  }
+  log(`start check: container ${name} (${id.slice(0, 12)}) from ${ref}`);
   try {
     await waitHealthy({ platform, id, version, run, now, sleep, timeoutMs: waitMs, intervalMs, log });
+    if (prove !== undefined) {
+      const problems = await prove((args, opts) => run(['exec', id, ...args], opts));
+      if (problems.length > 0) throw new Error(`the image does not hold what it is meant to ship:\n- ${problems.join('\n- ')}`);
+    }
     const notes = tryRun(run, ['exec', id, ...notificationsCommand(platform)]);
     if (notes !== undefined) {
       log(`start check: notifications: ${notes.trim().slice(0, 2000) || '(none)'}`);
@@ -213,33 +287,56 @@ export async function startCheck({ platform, ref, version, run, now, sleep, log,
     const logs = tryRun(run, ['logs', '--tail', '60', id]);
     if (logs !== undefined) log(`start check: the container's last log lines:\n${logs.trimEnd()}`);
     try {
-      run(['rm', '-f', id], { timeoutMs: 120_000 });
-      log(`start check: container ${id.slice(0, 12)} removed`);
+      run(['rm', '-f', '-v', id], { timeoutMs: 120_000 });
+      log(`start check: container ${name} removed (with its volumes)`);
     } catch (error) {
-      log(`start check: could not remove container ${id.slice(0, 12)}: ${error.message}`);
+      log(`WARNING start check: could not remove container ${name}: ${error.message}; the next run on this agent sweeps it`);
     }
   }
 }
 
-/** Tags and pushes each platform tag, in order. */
-export function pushImages({ branch, version, sha, target, platform, run }) {
+/** Tags and pushes each platform tag, in order; `log` says before the first push of a Windows image that it uploads the base layers too. */
+export function pushImages({ branch, version, sha, target, platform, run, log = () => undefined }) {
+  if (platform === 'win') log('pushing the Windows image: its base layers (about 5 GB) are uploaded too, so the first push of a base image version is large and slow; later pushes find the layers already there');
   for (const tag of imageTags({ branch, version, sha, platform })) {
     const ref = `${target}:${tag}`;
     run(['tag', localRef(platform, sha), ref]);
+    log(`pushing ${ref}`);
     run(['push', ref], { show: true });
   }
 }
 
-/** Removes the images this build made (the local name and each registry reference), by exact name; one that is not there is not an error. */
+/**
+ * Removes what this build made on the agent: FIRST its check container (by name, with its volumes: an image a container uses cannot be removed),
+ * THEN the images (the local name and each registry reference), each by exact name. "Not here" and "could not be removed" are told apart: a
+ * removal that failed (an image still in use) is a WARNING with the reason, not a quiet "not here". Returns the references that were not removed.
+ */
 export function cleanImages({ branch, version, sha, target, platform, run, log }) {
+  reportContainer(log, containerName(platform, sha), removeContainer({ run, name: containerName(platform, sha) }));
+  const stuck = [];
   for (const ref of imageRefs({ branch, version, sha, target, platform })) {
+    try {
+      run(['image', 'inspect', '--format', '{{.Id}}', ref], { timeoutMs: 60_000 });
+    } catch {
+      log(`${ref} is not here`);
+      continue;
+    }
     try {
       run(['image', 'rm', ref]);
       log(`removed ${ref}`);
-    } catch {
-      log(`${ref} is not here`);
+    } catch (error) {
+      stuck.push(ref);
+      log(`WARNING ${ref} was not removed (in use by a container, or the engine refused): ${String(error.message).split('\n')[0]}`);
     }
   }
+  return stuck;
+}
+
+/** The Jenkins global `AIM_PLATFORM_IMAGES`: unset, empty or `on` = both platform images are required; `off` = the build is linux/amd64 only. Anything else is refused. */
+export function platformImagesMode(value) {
+  if (value === undefined || value === '' || value === 'on') return 'on';
+  if (value === 'off') return 'off';
+  throw new Error(`AIM_PLATFORM_IMAGES is '${value}': it must be unset, 'on' (both platform images required) or 'off' (linux/amd64 only)`);
 }
 
 const VARS = {
@@ -250,6 +347,8 @@ const VARS = {
   push: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
   tags: ['BRANCH_NAME', 'VERSION', 'SHA'],
   clean: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
+  sweep: ['SHA'],
+  mode: [],
 };
 
 /** The real docker: an argument array, no shell. `show` lets docker write to the build log as it goes (a build, a push), and returns nothing. */
@@ -272,7 +371,7 @@ export async function runCommand(argv, env, deps = {}) {
   const run = deps.run ?? realDocker;
   const [command, name] = argv;
   if (!Object.hasOwn(VARS, command ?? '')) {
-    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} ${command === 'stamp' ? '' : '<arm64|win>'}`);
+    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} [<arm64|win>] (stamp and mode take no platform)`);
     return 2;
   }
   const missing = VARS[command].filter((key) => !env[key]);
@@ -281,7 +380,7 @@ export async function runCommand(argv, env, deps = {}) {
     return 2;
   }
   try {
-    const platform = command === 'stamp' ? undefined : name;
+    const platform = command === 'stamp' || command === 'mode' ? undefined : name;
     if (platform !== undefined) platformOf(platform);
     const input = { branch: env.BRANCH_NAME, version: env.VERSION, sha: env.SHA, commit: env.COMMIT, target: env.TARGET, platform };
     await dispatch(command, input, { run, log, ...deps });
@@ -312,12 +411,23 @@ async function dispatch(command, input, deps) {
       run(buildArgs(input), { show: true });
       log(`built ${localRef(platform, input.sha)} (${checkImagePlatform({ platform, ref: localRef(platform, input.sha), run })})`);
       break;
-    case 'check':
-      await startCheck({ platform, ref: localRef(platform, input.sha), version: input.version, run, now: deps.now ?? (() => Date.now()), sleep: deps.sleep ?? sleepMs, log, intervalMs: deps.intervalMs });
+    case 'check': {
+      const now = deps.now ?? (() => Date.now());
+      const sleep = deps.sleep ?? sleepMs;
+      const name = containerName(platform, input.sha);
+      const prove = deps.prove ?? (await provingOf({ platform, now, sleep, log, deps }));
+      await startCheck({ platform, ref: localRef(platform, input.sha), name, version: input.version, run, now, sleep, log, intervalMs: deps.intervalMs, prove });
+      break;
+    }
+    case 'sweep':
+      sweepLeftovers({ platform, run, log });
+      break;
+    case 'mode':
+      log(platformImagesMode(Object.hasOwn(deps, 'modeValue') ? deps.modeValue : process.env.AIM_PLATFORM_IMAGES));
       break;
     case 'push':
       checkImagePlatform({ platform, ref: localRef(platform, input.sha), run });
-      pushImages({ ...input, run });
+      pushImages({ ...input, run, log });
       log(`pushed ${imageRefs(input).slice(1).join(', ')}`);
       break;
     case 'tags':
@@ -326,6 +436,14 @@ async function dispatch(command, input, deps) {
     default:
       cleanImages({ ...input, run, log });
   }
+}
+
+/** The proof the check runs inside the container (scripts/ci-images-probe.mjs, loaded here: only a checkout has it), for this platform's tools. */
+async function provingOf({ platform, now, sleep, log, deps }) {
+  const probe = await import('./ci-images-probe.mjs');
+  const { loadManifest } = await import('./tools-manifest.mjs');
+  const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest() });
+  return (exec) => probe.proveImage({ spec, exec, now, sleep, log });
 }
 
 /** The Windows context: the build folder checked, then Dockerfile.windows beside it in dist/. */

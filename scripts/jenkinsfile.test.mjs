@@ -77,14 +77,14 @@ describe('the platform images', () => {
 
   it('are built only for a build that will release: green so far, with the checkout credential, on a releasing branch', () => {
     const build = stageText('Build platform images');
-    assert.match(build, /def willRelease = \(currentBuild\.result == null \|\| currentBuild\.result == 'SUCCESS'\) && scmVars\?\.GIT_COMMIT && gitCred && releasingBranch\(version\)/);
-    assert.match(build, /if \(willRelease\) \{[\s\S]*parallel agentBuilds[\s\S]*\} else \{/);
+    assert.match(code, /def releasesNow\(scmVars, gitCred, String version\) \{\s+return \(currentBuild\.result == null \|\| currentBuild\.result == 'SUCCESS'\) && scmVars\?\.GIT_COMMIT && gitCred && releasingBranch\(version\)\s+\}/);
+    assert.match(build, /\} else if \(releasesNow\(scmVars, gitCred, version\)\) \{[\s\S]*parallel agentBuilds[\s\S]*\} else \{/);
     assert.ok(code.includes("def releasingBranch(String version)"));
   });
 
   it('are pushed only when the Release stage pushed the tag (a flag set after ci-release.mjs returned, never for a skipped release)', () => {
     assert.match(stageText('Release'), /sh 'node scripts\/ci-release\.mjs'\n\s+released = true/);
-    assert.match(stageText('Push platform images'), /if \(released\) \{/);
+    assert.match(stageText('Push platform images'), /if \(released && platformImagesBuilt\) \{/);
     assert.equal(code.split('released = true').length - 1, 1);
   });
 
@@ -101,6 +101,12 @@ describe('the platform images', () => {
     assert.match(build, /onAgent\('linux-arm64', \d+\)/);
     assert.match(build, /onAgent\('windows-x64', \d+\)/);
     assert.match(build, /agentBuilds\.failFast = true/);
+  });
+
+  it('gives the Windows push 90 minutes (its first push uploads the base image\'s layers too) and the arm64 push 30', () => {
+    const push = stageText('Push platform images');
+    assert.match(push, /onAgent\('linux-arm64', 30\)/);
+    assert.match(push, /onAgent\('windows-x64', 90\)/);
   });
 
   it('each agent checks out its own tree, at the controller\'s commit', () => {
@@ -121,9 +127,10 @@ describe('the platform images', () => {
         from = i;
       }
     };
-    inOrder(arm, ["'node scripts/ci-images.mjs engine arm64'", "'node scripts/ci-images.mjs build arm64'", "'node scripts/ci-images.mjs check arm64'"]);
+    inOrder(arm, ["'node scripts/ci-images.mjs engine arm64'", "'node scripts/ci-images.mjs sweep arm64'", "'node scripts/ci-images.mjs build arm64'", "'node scripts/ci-images.mjs check arm64'"]);
     inOrder(win, [
       "bat 'node scripts/ci-images.mjs engine win'",
+      "bat 'node scripts/ci-images.mjs sweep win'",
       "bat 'corepack pnpm install --frozen-lockfile'",
       "bat 'corepack pnpm tools:fetch --skip=ascmhl'",
       "bat 'node scripts/ci-images.mjs stamp'",
@@ -176,6 +183,53 @@ describe('the stash the agents unstash', () => {
     for (const file of stash) {
       const imports = [...readFileSync(path.join(ROOT, file), 'utf8').matchAll(/^import [^\n]* from '([^']+)';$/gm)].map((m) => m[1]);
       for (const from of imports) assert.ok(from.startsWith('node:') || stash.includes(`scripts/${from.slice(2)}`), `${file} imports ${from}, which the stash does not hold`);
+    }
+  });
+});
+
+describe('the release decision, the kill switch and the cleanup of a killed stage', () => {
+  it('has ONE copy of "will this build release" (releasesNow); the Build stage calls it, and a second copy of its conditions fails this test', () => {
+    assert.equal(code.split('scmVars?.GIT_COMMIT && gitCred').length - 1, 1, 'the conditions are written once');
+    assert.equal(code.split('def releasesNow(').length - 1, 1);
+    assert.equal(code.split('releasesNow(scmVars, gitCred, version)').length - 1, 1, 'called once, by the Build platform images stage');
+    assert.ok(stageText('Build platform images').includes('releasesNow(scmVars, gitCred, version)'));
+    assert.ok(!/def willRelease/.test(code));
+  });
+
+  it('the Release stage refuses to tag a release whose platform images were not built (so a drift in the guard cannot consume a version)', () => {
+    const release = stageText('Release');
+    const refusal = release.indexOf("platformImages == 'on' && !platformImagesBuilt");
+    assert.ok(refusal > 0, 'the refusal is in the Release stage');
+    assert.ok(refusal < release.indexOf("sh 'node scripts/ci-release.mjs'\n"), 'and comes before the tag is made');
+    assert.match(release, /error 'the platform images were not built for this release \(AIM_PLATFORM_IMAGES is on\): not tagging'/);
+    assert.match(stageText('Build platform images'), /parallel agentBuilds\n\s+\} catch \(e\) \{[\s\S]*\}\n\s+platformImagesBuilt = true/);
+    assert.equal(code.split('platformImagesBuilt = true').length - 1, 1);
+  });
+
+  it('AIM_PLATFORM_IMAGES: read first (the Version stage, by scripts/ci-images.mjs mode), off says so in the log and the build description, and skips every platform stage', () => {
+    const version = stageText('Version');
+    assert.ok(version.indexOf("platformImages = sh(returnStdout: true, script: 'node scripts/ci-images.mjs mode').trim()") >= 0);
+    assert.ok(version.indexOf('ci-images.mjs mode') < version.indexOf('gitCred'), 'before anything else of the stage');
+    assert.match(version, /if \(platformImages == 'off'\) \{\s+currentBuild\.description = 'linux\/amd64 only \(AIM_PLATFORM_IMAGES=off\)'\s+echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 AND NO WINDOWS IMAGE/);
+    const build = stageText('Build platform images');
+    assert.ok(build.indexOf("if (platformImages == 'off') {") < build.indexOf('releasesNow('), 'off is decided before the release guard');
+    assert.match(build, /if \(platformImages == 'off'\) \{\s+echo 'AIM_PLATFORM_IMAGES=off: the platform images are skipped \(linux\/amd64 only\)'/);
+    assert.match(code, /def platformImages = 'on'/, 'the default is on: both images are required');
+    assert.match(raw, /AIM_PLATFORM_IMAGES {4}unset or 'on'/);
+  });
+
+  it('a failed or aborted platform stage is cleaned at once from the controller (container by name first), not only at the pipeline end', () => {
+    const build = stageText('Build platform images');
+    assert.match(build, /\} catch \(e\) \{[\s\S]*?cleanPlatformImages\(platformsBuilt, imageEnv\)\s+throw e/);
+    const clean = code.slice(code.indexOf('def cleanPlatformImages'), code.indexOf('def releasesNow'));
+    assert.match(clean, /built\.remove\(key\)/, 'a cleaned platform leaves the list, so the pipeline finally does not clean it twice');
+  });
+
+  it('sweeps leftovers of an earlier aborted run at the START of each agent stage, right after the engine check', () => {
+    const build = stageText('Build platform images');
+    assert.equal(build.split('ci-images.mjs sweep').length - 1, 2);
+    for (const [engine, sweep] of [["engine arm64'", "sweep arm64'"], ["engine win'", "sweep win'"]]) {
+      assert.ok(build.indexOf(engine) < build.indexOf(sweep) && build.indexOf(sweep) < build.indexOf(engine.replace('engine', 'build')));
     }
   });
 });
