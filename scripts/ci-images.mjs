@@ -353,7 +353,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
 
 /** Tags and pushes each platform tag, in order; `log` says before the first push of a Windows image that it uploads the base layers too. */
 export function pushImages({ branch, version, sha, target, platform, run, log = () => undefined }) {
-  if (platform === 'win') log('pushing the Windows image: its base layers (about 5 GB) are uploaded too, so the first push of a base image version is large and slow; later pushes find the layers already there');
+  if (platform === 'win') log('pushing the Windows image: its base layers (about 6.7 GB compressed) are uploaded too, so the first push of a base image version is large and slow; later pushes find the layers already there');
   for (const tag of imageTags({ branch, version, platform })) {
     const ref = `${target}:${tag}`;
     run(['tag', localRef(platform, sha), ref]);

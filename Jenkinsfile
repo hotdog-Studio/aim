@@ -537,7 +537,7 @@ node {
         // After the git tag and the amd64 images: the arm64 and Windows images built above, pushed by the agents that hold them as
         // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). Each checks the
         // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes all three. The Windows push
-        // uploads the base image's layers too (about 5 GB the first time), hence its longer bound.
+        // uploads the base image's layers too (about 6.7 GB compressed the first time), hence its longer bound.
         if (released && platformImages == 'on') {
             def agentPushes = [
                 'linux-arm64': {

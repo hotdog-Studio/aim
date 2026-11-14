@@ -179,6 +179,98 @@ export function diagnoseModules({ spec, exec, log }) {
   }
 }
 
+/**
+ * The exit codes a Windows program ends with when the loader or the runtime stops it (an NTSTATUS, printed by spawnSync as an unsigned number), in words.
+ * The Windows image's second start check showed nine programs ending 3221225781 with nothing else in the console.
+ */
+const NTSTATUS = {
+  0xc0000135: ['STATUS_DLL_NOT_FOUND', 'a DLL the program (or a DLL it loads) needs was not found'],
+  0xc0000139: ['STATUS_ENTRYPOINT_NOT_FOUND', 'a DLL was found but does not have a function the program needs'],
+  0xc000007b: ['STATUS_INVALID_IMAGE_FORMAT', 'a file the program loads is of the wrong kind (a 32-bit DLL for a 64-bit program, say) or damaged'],
+  0xc0000142: ['STATUS_DLL_INIT_FAILED', 'a DLL was found but failed to start up'],
+  0xc0000005: ['STATUS_ACCESS_VIOLATION', 'the program crashed on an invalid memory access'],
+  0xc000001d: ['STATUS_ILLEGAL_INSTRUCTION', 'the program used an instruction this processor does not have'],
+  0xc0000409: ['STATUS_STACK_BUFFER_OVERRUN', 'the program ended itself after it detected a memory error'],
+  0xc0000374: ['STATUS_HEAP_CORRUPTION', 'the program ended after its memory was found damaged'],
+};
+
+/** The text to put beside an exit status: ` (0xC0000135 STATUS_DLL_NOT_FOUND: ...)` for an NTSTATUS error code, an empty string for any other number. */
+export function ntstatusWords(status) {
+  if (!Number.isInteger(status) || status < 0xc0000000 || status > 0xffffffff) return '';
+  const hex = `0x${status.toString(16).toUpperCase()}`;
+  const [name, words] = NTSTATUS[status] ?? ['an NTSTATUS error code', 'look it up in ntstatus.h'];
+  return ` (${hex} ${name}: ${words})`;
+}
+
+/** The exit statuses after which the program's import table says something (a DLL not found, an entry point not found, a bad image). */
+const IMPORT_STATUSES = new Set([0xc0000135, 0xc0000139, 0xc000007b]);
+
+// The import walk, run inside the container for the programs that ended with one of IMPORT_STATUSES: it reads each program's PE import table (static and
+// delay-load, nothing is run), looks every name up next to the program and then in System32 (the folders the loader searches first), and goes on into each
+// DLL it finds, so a DLL that is there but needs one that is not is told too. api-ms-win-* and ext-ms-win-* names are the loader's virtual names (no file
+// of that name is expected), so they are only counted. One line, single quotes only, no backslash (see the header); a path's backslashes are turned into
+// slashes, which Windows file calls accept. `spec.programs` is the list of paths.
+const DLL_SCRIPT = [
+  "const END={};(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
+  "const fs=require('fs');const bs=String.fromCharCode(92);const slash=(p)=>String(p).split(bs).join('/');",
+  "const sys=slash(process.env.SystemRoot||'C:/Windows')+'/System32';",
+  "const files=(d)=>{try{return new Map(fs.readdirSync(d).map(n=>[n.toLowerCase(),d+'/'+n]))}catch(e){return new Map()}};const sysFiles=files(sys);",
+  "const cache=new Map();",
+  'const importsOf=(f)=>{if(cache.has(f))return cache.get(f);const out={s:[],d:[]};cache.set(f,out);',
+  'const b=fs.readFileSync(f);const pe=b.readUInt32LE(60);if(b.readUInt32LE(pe)!==17744)return out;',
+  'const n=b.readUInt16LE(pe+6),o=pe+24,dd=o+(b.readUInt16LE(o)===523?112:96),secs=[];',
+  'for(let i=0;i<n;i++){const s=o+b.readUInt16LE(pe+20)+i*40;secs.push([b.readUInt32LE(s+12),Math.max(b.readUInt32LE(s+8),b.readUInt32LE(s+16)),b.readUInt32LE(s+20)])}',
+  'const off=(r)=>{for(const[v,z,w]of secs)if(r>=v&&r<v+z)return r-v+w;return -1};',
+  "const str=(p)=>{let e=p;while(b[e]!==0)e++;return b.toString('latin1',p,e).toLowerCase()};",
+  'const table=(rva,size,at,key)=>{let p=rva===0?-1:off(rva);while(p>=0&&p+size<=b.length){const nm=b.readUInt32LE(p+at);const q=nm===0?-1:off(nm);if(q<0)break;out[key].push(str(q));p+=size}};',
+  "table(b.readUInt32LE(dd+8),20,12,'s');table(b.readUInt32LE(dd+104),32,4,'d');return out};",
+  'const check=(prog)=>{const exe=slash(prog);const dir=exe.split(\'/\').slice(0,-1).join(\'/\');const own=files(dir);',
+  'const seen=new Set();const missing=new Map();const later=new Set();let virtual=0;let walked=0;',
+  'const visit=(file,label)=>{walked++;let tab={s:[],d:[]};try{tab=importsOf(file)}catch(e){return}const list=tab.s;',
+  "for(const d of list){if(d.startsWith('api-ms-')||d.startsWith('ext-ms-')){virtual++;continue}",
+  'if(missing.has(d)){missing.get(d).add(label);continue}if(seen.has(d))continue;seen.add(d);',
+  'const at=own.get(d)||sysFiles.get(d);if(at===undefined){missing.set(d,new Set([label]));continue}',
+  "if(walked<800)visit(at,d)}if(file.startsWith(dir+'/'))for(const d of tab.d)if(!own.has(d)&&!sysFiles.has(d)&&!d.startsWith('api-ms-')&&!d.startsWith('ext-ms-'))later.add(d)};",
+  "visit(exe,exe.split('/').pop().toLowerCase());",
+  'return{program:prog,missing:[...missing].map(([dll,by])=>({dll,by:[...by].slice(0,4)})),later:[...later],virtual,walked}};',
+  'console.log(JSON.stringify({programs:spec.programs.map(check)}))',
+  CATCH_END,
+].join('');
+
+/** `node -e <script>` that walks the import tables of `programs` (paths inside the container) and prints `{ programs: [{ program, missing: [{ dll, by }], virtual, walked }] }`. */
+export function dllCommand(programs) {
+  const encoded = Buffer.from(JSON.stringify({ programs })).toString('base64');
+  return ['node', '-e', DLL_SCRIPT.replace('__SPEC__', encoded)];
+}
+
+/** The log lines for one program of the import walk's answer: the DLLs that are nowhere, or the statement that no name is missing. */
+export function dllLines(entry) {
+  const exe = String(entry.program).split(/[\\/]/).pop();
+  const head = `start check: diagnosis: ${exe}:`;
+  const lines =
+    entry.missing.length === 0
+      ? [`${head} every DLL its import tables name at load time (${entry.walked - 1} DLL(s) read after it, ${entry.virtual} api-ms-win-*/ext-ms-win-* name(s) the loader resolves itself) is next to it or in System32; the cause is not a missing file by name (a DLL that is there but fails to start, or an api-ms-win-* set this image lacks)`]
+      : entry.missing.map((m) => `${head} needs ${m.dll} (imported by ${m.by.join(', ')}), which is neither next to it nor in System32`);
+  if ((entry.later ?? []).length > 0) lines.push(`${head} also names ${entry.later.join(', ')} as delay-loaded (not needed to start, only when a function from it is called)`);
+  return lines;
+}
+
+/**
+ * After a start check found programs that ended with a loader status (a DLL, an entry point or an image problem), asks the container which DLLs are missing for
+ * each and logs it, so the next failure is a list and not a guess. Costs one `docker exec` (a few seconds: it only reads files) and only runs on that failure.
+ * Never throws: a diagnosis that cannot run says so.
+ */
+export function diagnoseImports({ report, exec, log }) {
+  const programs = (report.tools ?? []).filter((t) => t.state === 'answered' && IMPORT_STATUSES.has(t.status)).map((t) => t.path);
+  if (programs.length === 0) return;
+  try {
+    const answer = JSON.parse(exec(dllCommand(programs), { timeoutMs: 180_000 }));
+    for (const entry of answer.programs) for (const line of dllLines(entry)) log(line);
+  } catch (error) {
+    log(`start check: diagnosis: the import walk could not run (${String(error.message).split('\n')[0].slice(0, 200)})`);
+  }
+}
+
 /** What a container's answer for one program looks like to the lane's `checkTools`: spawnSync's result shape. */
 const spawnShape = (r) => ({
   status: r.status,
@@ -201,7 +293,9 @@ function programProblem(p, r) {
   if (r?.state === 'missing') return `${p.name}: the worker did not find it (it is meant to ship in the image)`;
   if (r?.state !== 'answered') return undefined;
   const [verdict] = checkTools([p], () => spawnShape(r));
-  return verdict.ok ? undefined : `${p.name}: ${r.path} ${verdict.problem}`;
+  if (verdict.ok) return undefined;
+  const words = verdict.problem.startsWith('exited ') ? ntstatusWords(r.status) : '';
+  return `${p.name}: ${r.path} ${verdict.problem}${words}`;
 }
 
 /** The sign-in's finding: the first user was created (201, or 409 on a retry) and the login gave a session cookie and a CSRF token. */
@@ -282,12 +376,19 @@ export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, interva
       if (status !== undefined && status < 500) return [httpProblem(status, printed.step)];
       last = failureWords(error, printed);
     }
-    if (report !== undefined) return judge(report, spec, log);
+    if (report !== undefined) return judgeAndExplain({ report, spec, exec, log });
     if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];
     await sleep(intervalMs);
     return round();
   };
   return round();
+}
+
+/** The judgement, and for programs the loader stopped, the import walk that names the DLLs (a start check that fails says why in the same run). */
+function judgeAndExplain({ report, spec, exec, log }) {
+  const problems = judge(report, spec, log);
+  if (problems.length > 0) diagnoseImports({ report, exec, log });
+  return problems;
 }
 
 function judge(report, spec, log) {

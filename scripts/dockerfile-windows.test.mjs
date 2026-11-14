@@ -25,9 +25,9 @@ describe('Dockerfile.windows', () => {
     assert.equal(windows.split('\n')[0], '# escape=`');
   });
 
-  it('is built on Server Core ltsc2025, which the Windows agent runs under Hyper-V (the engine takes ltsc2025 or older)', () => {
-    assert.deepEqual(of('FROM'), ['FROM mcr.microsoft.com/windows/servercore:ltsc2025']);
-    assert.ok(!/nanoserver/i.test(instructions.join('\n')), 'aim-helper.exe is a .NET Framework program, which Nano Server cannot run');
+  it('is built on the Windows Server base image (the full Windows API set, with the GDI and graphics DLLs ffmpeg and Hugin import), tag ltsc2025, which the Windows agent runs under Hyper-V (the engine takes ltsc2025 or older)', () => {
+    assert.deepEqual(of('FROM'), ['FROM mcr.microsoft.com/windows/server:ltsc2025']);
+    assert.ok(!/nanoserver|servercore/i.test(instructions.join('\n')), 'aim-helper.exe is a .NET Framework program, which Nano Server cannot run; on Server Core nine shipped programs ended 0xC0000135 (build 5)');
   });
 
   it('uses classic-builder syntax only', () => {
@@ -48,7 +48,7 @@ describe('Dockerfile.windows', () => {
     assert.ok(!/msiexec|\.msi|Start-Process|\.exe\s+\/(?:s|quiet)/i.test(run.replace('node.exe', '')), 'no installer is run');
   });
 
-  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core is believed to lack it: argon2, dnglab and Hugin import it)', () => {
+  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core had no current one in builds 3 and 5; argon2, dnglab and Hugin import it)', () => {
     const run = of('RUN').find((l) => l.includes('vc_redist'));
     assert.match(windows, /^ARG VCREDIST_VERSION=14\.\d+\.\d+\.\d+$/m);
     const sha = /^ARG VCREDIST_SHA256_X64=([0-9a-f]{64})$/m.exec(windows)?.[1];
@@ -80,6 +80,7 @@ describe('Dockerfile.windows', () => {
     for (const pair of ['PORT=8000', 'HOSTNAME=0.0.0.0', 'AIM_WORKER_URL=http://127.0.0.1:8001', String.raw`AIM_CONFIG_DIR=C:\config`, String.raw`AIM_ALLOWED_ROOTS=C:\import`, 'NODE_ENV=production']) {
       assert.ok(env.includes(pair), pair);
     }
+    assert.ok(env.includes('AIM_IN_CONTAINER=1'), 'the worker skips the config folder read-back inside the image: a volume carries the engine default list');
     assert.ok(of('VOLUME').includes(String.raw`VOLUME ["C:\\config", "C:\\import"]`));
     assert.ok(of('EXPOSE').includes('EXPOSE 8000'));
     assert.ok(of('CMD').includes(String.raw`CMD ["C:\\node\\node.exe", "start.mjs"]`));

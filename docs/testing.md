@@ -887,15 +887,15 @@ stops releases until the suite runs again instead of shipping a version whose ca
 
 A build that will release (`main`, or the current sprint's branch) also builds the Linux arm64 image on the `linux-arm64` agent and the Windows image
 on the `windows-x64` agent, after the quality gate and before the Release stage, and pushes them after it ([deploy.md](deploy.md#the-three-images) has
-what the images are). **Status: one Jenkins run (v1.18.2, build 3) has built both.** The arm64 image started and passed its start check (its password-hash check looked where the web does not look, and only warned); the Windows image
-was built and failed its start check (the web could not load `@node-rs/argon2`; that is believed to be because Server Core has no Visual C++ runtime, which is not confirmed in a container). Nothing was pushed. What is described below the
-change that followed has not run on an agent; the next release run that includes the images is its test.
+what the images are). **Status: two Jenkins runs (v1.18.2, builds 3 and 5) have built both.** The arm64 image passed its start check in build 5, with the sign-in (in build 3 its password-hash check looked where the web does not look, and only warned); the Windows image,
+on Server Core, failed both times: in build 3 the web could not load `@node-rs/argon2`, and in build 5 it started and signed in but nine programs (ffmpeg, ffprobe and Hugin's) could not start (0xC0000135, a DLL not found). Nothing was pushed. The image is now built
+on `windows/server:ltsc2025`, and the check explains a loader status and names missing DLLs (below); none of that has run on an agent, and the next release run that includes the images is its test.
 
 Each image is started once, as a **start check**. It is not a test lane: no unit, integration, real-tool, Cypress or SonarQube run happens on an
 agent. The check is `scripts/ci-images.mjs check`:
 
 - It runs the image as one container (as shipped, the login on, nothing published) and polls `GET /api/health` inside it, through `docker exec`, until it
-  answers 200 with the build's own version. The poll that fails says why (`HTTP 500`, `ECONNREFUSED`), and when health never answers, or the proof below fails, the check also loads the native modules inside the container and logs the chain of why one does not. The Windows container is started with `--isolation=hyperv --memory=2g`.
+  answers 200 with the build's own version. The poll that fails says why (`HTTP 500`, `ECONNREFUSED`), and when health never answers, or the proof below fails, the check also loads the native modules inside the container and logs the chain of why one does not. A program that ends with a Windows loader status is named with the meaning beside the number (`exited 3221225781 (0xC0000135 STATUS_DLL_NOT_FOUND: a DLL the program ... needs was not found)`), and one more `docker exec` then reads its PE import table and those of the DLLs it finds (nothing is run) and logs every DLL that is neither next to it nor in System32; delay-load imports are not counted, they do not stop a start. The Windows container is started with `--isolation=hyperv --memory=2g`.
 - It then asks the running worker for its tools, starts each program the worker lists, by the path it found (arm64: the Linux
   image's list; Windows: every program the tools manifest ships), and judges the answer with the real-tool lane's own table
   (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). A program the worker does not list (`enblend`, `heif-enc`) is not asked, the Immich CLI is not started, and a group of which the worker lists none fails. It loads `sharp` the way the worker does. Before that it **signs in**: `POST /api/auth/setup` creates the first user (a throwaway name and a random password made and kept inside the container,
@@ -913,8 +913,7 @@ or that a folder of the host can hold the Windows image's config folder. It does
 stand-in of the web server's rules), `scripts/jenkinsfile.test.mjs` (the stage order, that nothing is tagged unless both images started, the
 timeouts, the cleanup by name, that the Linux x64 build and push are unchanged, and a lexical check that the Groovy closes: it is not a parser) and
 `scripts/dockerfile-windows.test.mjs` run in `test:scripts`. They run no engine. What only a real Jenkins run can show, for the first run to
-settle: the Groovy itself, the agents' checkouts, the arm64 build's time and memory, the Windows base image and Node download, whether the
-Windows container, with the Visual C++ runtime the image installs, runs `@node-rs/argon2` (believed absent from the base image; not confirmed), dnglab and Hugin's programs, and can keep SQLite's database on a volume, and every program's answer inside the container.
+settle (build 5 settled some on Server Core: the Visual C++ runtime installs, `@node-rs/argon2`, `sharp`, dnglab and enfuse start, and the database on the config volume took the first sign-in): the Groovy itself, the agents' checkouts, the Windows Server base image's pull, build, start and push (never run), whether ffmpeg, ffprobe and Hugin's programs start on it (they did not on Server Core), and every program's answer inside the container.
 
 ### The nightly job
 

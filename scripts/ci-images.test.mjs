@@ -414,7 +414,7 @@ describe('push and clean', () => {
   it('says before a Windows push that the base layers go up too (a large first push), and not for arm64', () => {
     const win = [];
     pushImages({ ...input, platform: 'win', run: fakeDocker().run, log: (l) => win.push(l) });
-    assert.match(win[0], /base layers \(about 5 GB\) are uploaded too/);
+    assert.match(win[0], /base layers \(about 6\.7 GB compressed\) are uploaded too/);
     const arm = [];
     pushImages({ ...input, platform: 'arm64', run: fakeDocker().run, log: (l) => arm.push(l) });
     assert.ok(!arm.some((l) => /5 GB/.test(l)));

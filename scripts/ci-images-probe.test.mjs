@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { after, describe, it } from 'node:test';
 
 import { pinsOf } from './assert-lane-tools.mjs';
-import { CHECK_USER, diagnoseModules, EXIT_HTTP, httpProblem, moduleCommand, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
+import { CHECK_USER, diagnoseImports, diagnoseModules, dllCommand, dllLines, EXIT_HTTP, httpProblem, moduleCommand, ntstatusWords, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
@@ -334,6 +334,170 @@ describe('diagnoseModules', () => {
   });
 });
 
+/**
+ * A minimal PE32+ file: one section holding an import table (and a delay-load table) that names the given DLLs. It is not runnable, it is only what the import walk reads;
+ * the layout is the documented one (DOS header with e_lfanew at 60, "PE\0\0", the COFF header, a 240-byte optional header whose data directories start at +112, one section header).
+ */
+function fakePe({ imports = [], delay = [] } = {}) {
+  const RVA = 0x1000;
+  const RAW = 0x200;
+  const section = Buffer.alloc(0x400);
+  let at = 0;
+  const table = (names, size, nameAt) => {
+    const start = at;
+    at += size * (names.length + 1);
+    names.forEach((name, i) => {
+      section.write(name, at, 'latin1');
+      section.writeUInt32LE(RVA + at, start + i * size + nameAt);
+      at += name.length + 1;
+    });
+    return names.length === 0 ? 0 : RVA + start;
+  };
+  const importRva = table(imports, 20, 12);
+  const delayRva = table(delay, 32, 4);
+  const head = Buffer.alloc(RAW);
+  head.writeUInt32LE(64, 60);
+  head.writeUInt32LE(0x4550, 64);
+  head.writeUInt16LE(0x8664, 68);
+  head.writeUInt16LE(1, 70);
+  head.writeUInt16LE(240, 84);
+  head.writeUInt16LE(0x20b, 88);
+  head.writeUInt32LE(importRva, 88 + 112 + 8);
+  head.writeUInt32LE(delayRva, 88 + 112 + 13 * 8);
+  const sh = 88 + 240;
+  head.write('.idata', sh, 'latin1');
+  head.writeUInt32LE(0x400, sh + 8);
+  head.writeUInt32LE(RVA, sh + 12);
+  head.writeUInt32LE(0x400, sh + 16);
+  head.writeUInt32LE(RAW, sh + 20);
+  return Buffer.concat([head, section]);
+}
+
+/** Runs the import walk's script in a vm against a Windows folder in a temp directory (its System32 holds the given DLLs); returns what it printed. */
+async function runWalk(programs, systemFiles) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'aim-walk-'));
+  try {
+    const sys = path.join(root, 'Windows', 'System32');
+    mkdirSync(sys, { recursive: true });
+    for (const [name, pe] of Object.entries(systemFiles)) writeFileSync(path.join(sys, name), pe);
+    const printed = [];
+    const stub = noExit();
+    stub.env = { SystemRoot: path.join(root, 'Windows') };
+    const [, , script] = dllCommand(programs(root));
+    await vm.runInNewContext(script, { Buffer, require: createRequire(import.meta.url), console: { log: (line) => printed.push(line) }, process: stub });
+    return { printed, exitCode: stub.exitCode, answer: printed[0]?.startsWith('{') ? JSON.parse(printed[0]) : undefined };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+describe('an exit status of the loader is told in words', () => {
+  it('names the NTSTATUS codes a program ends with when a DLL, an entry point or an image is wrong, and says nothing for an ordinary exit code', () => {
+    assert.equal(ntstatusWords(3221225781), ' (0xC0000135 STATUS_DLL_NOT_FOUND: a DLL the program (or a DLL it loads) needs was not found)');
+    assert.match(ntstatusWords(0xc0000139), /^ \(0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND: /);
+    assert.match(ntstatusWords(0xc000007b), /^ \(0xC000007B STATUS_INVALID_IMAGE_FORMAT: /);
+    assert.match(ntstatusWords(0xc0001234), /^ \(0xC0001234 an NTSTATUS error code: look it up in ntstatus\.h\)$/);
+    for (const plain of [0, 1, 255, null, undefined, 'x', 0x80000003]) assert.equal(ntstatusWords(plain), '', String(plain));
+  });
+});
+
+describe('the import walk (which DLL a program that ended 0xC0000135 is missing)', () => {
+  const program = (root) => [path.join(root, 'app', 'tool.exe')];
+  const put = (root, name, pe) => {
+    mkdirSync(path.join(root, 'app'), { recursive: true });
+    writeFileSync(path.join(root, 'app', name), pe);
+  };
+
+  it('the command is one argument with no double quote and no backslash, whatever the paths hold (a Windows command line and a POSIX shell are both safe)', () => {
+    const [node, flag, script] = dllCommand([String.raw`C:\aim\tools\win32-x64\ffmpeg\bin\ffmpeg.exe`]);
+    assert.deepEqual([node, flag], ['node', '-e']);
+    assert.ok(!script.includes('"') && !script.includes('\\'));
+    assert.ok(!script.includes('__SPEC__'));
+  });
+
+  it("names a DLL that is next to nothing, with the DLL that imports it, and reads on into DLLs it finds (system ones too); a delay-load import is not a missing DLL (it is only listed, for the program's own files)", async () => {
+    const run = await runWalk(
+      (root) => {
+        put(root, 'tool.exe', fakePe({ imports: ['kernel32.dll', 'shipped.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'gdi32.dll'], delay: ['late.dll'] }));
+        put(root, 'shipped.dll', fakePe({ imports: ['kernel32.dll', 'glu32.dll'] }));
+        return program(root);
+      },
+      { 'kernel32.dll': fakePe({ delay: ['neverneeded.dll'] }), 'glu32.dll': fakePe({ imports: ['opengl32.dll'] }) },
+    );
+    assert.equal(run.exitCode, undefined);
+    const [entry] = run.answer.programs;
+    assert.deepEqual(entry.missing.map((m) => [m.dll, m.by]).sort(), [
+      ['gdi32.dll', ['tool.exe']],
+      ['opengl32.dll', ['glu32.dll']],
+    ]);
+    assert.deepEqual(entry.later, ['late.dll']);
+    assert.equal(entry.virtual, 1);
+    assert.deepEqual(dllLines(entry).slice(-1), ['start check: diagnosis: tool.exe: also names late.dll as delay-loaded (not needed to start, only when a function from it is called)']);
+  });
+
+  it('says nothing is missing when every name is next to the program or in System32', async () => {
+    const run = await runWalk(
+      (root) => {
+        put(root, 'tool.exe', fakePe({ imports: ['kernel32.dll', 'shipped.dll'] }));
+        put(root, 'shipped.dll', fakePe({ imports: ['kernel32.dll'] }));
+        return program(root);
+      },
+      { 'kernel32.dll': fakePe() },
+    );
+    assert.deepEqual(run.answer.programs[0].missing, []);
+    assert.equal(run.answer.programs[0].walked, 3);
+  });
+
+  it('a program that cannot be read is an empty answer for it, not a crash of the walk; file names are compared without regard to case', async () => {
+    const run = await runWalk(
+      (root) => {
+        put(root, 'tool.exe', fakePe({ imports: ['KERNEL32.DLL'] }));
+        return [...program(root), path.join(root, 'app', 'absent.exe')];
+      },
+      { 'Kernel32.dll': fakePe() },
+    );
+    assert.deepEqual(run.answer.programs.map((p) => p.missing), [[], []]);
+  });
+
+  it('diagnoseImports asks only for the programs the loader stopped (0xC0000135, 0xC0000139, 0xC000007B), once, and logs a line per missing DLL', () => {
+    const said = [];
+    const asked = [];
+    const answer = (name, status) => ({ name, state: 'answered', path: `C:\\aim\\tools\\${name}.exe`, status, out: '' });
+    const report = { tools: [answer('ffmpeg', 3221225781), answer('cpfind', 3221225781), answer('restic', 0), answer('enfuse', 1), answer('pto_gen', 0xc000007b), { name: 'x', state: 'missing' }] };
+    diagnoseImports({
+      report,
+      exec: (args) => {
+        asked.push(args);
+        return JSON.stringify({
+          programs: [
+            { program: String.raw`C:\aim\tools\ffmpeg.exe`, missing: [{ dll: 'gdi32.dll', by: ['ffmpeg.exe'] }], virtual: 3, walked: 9 },
+            { program: String.raw`C:\aim\tools\cpfind.exe`, missing: [], virtual: 5, walked: 31 },
+          ],
+        });
+      },
+      log: (l) => said.push(l),
+    });
+    assert.equal(asked.length, 1);
+    const spec = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)','base64'/.exec(asked[0][2])[1], 'base64').toString());
+    assert.deepEqual(spec.programs, [String.raw`C:\aim\tools\ffmpeg.exe`, String.raw`C:\aim\tools\cpfind.exe`, String.raw`C:\aim\tools\pto_gen.exe`]);
+    assert.equal(said[0], 'start check: diagnosis: ffmpeg.exe: needs gdi32.dll (imported by ffmpeg.exe), which is neither next to it nor in System32');
+    assert.match(said[1], /^start check: diagnosis: cpfind\.exe: every DLL its import tables name at load time \(30 DLL\(s\) read after it, 5 api-ms-win-\*\/ext-ms-win-\* name\(s\) the loader resolves itself\) is next to it or in System32; the cause is not a missing file by name/);
+  });
+
+  it('diagnoseImports runs nothing when no program ended with a loader status, and a walk that cannot run says so without throwing', () => {
+    let calls = 0;
+    diagnoseImports({ report: { tools: [{ name: 'a', state: 'answered', path: 'p', status: 1 }] }, exec: () => { calls += 1; return '{}'; }, log: () => undefined });
+    assert.equal(calls, 0);
+    const said = [];
+    diagnoseImports({
+      report: { tools: [{ name: 'a', state: 'answered', path: 'p', status: 3221225781 }] },
+      exec: () => { throw new Error('no such container\nmore'); },
+      log: (l) => said.push(l),
+    });
+    assert.deepEqual(said, ['start check: diagnosis: the import walk could not run (no such container)']);
+  });
+});
+
 describe('judging an answer with the lane\'s own rules', () => {
   const win = probeSpec({ platform: 'win', manifest: realManifest, pins });
   const answer = (name, out, status = 0, extra = {}) => ({ name, state: 'answered', path: `C:\\aim\\tools\\${name}.exe`, status, signal: null, out, ...extra });
@@ -500,6 +664,26 @@ describe('proveImage', () => {
     const c = clock();
     const problems = await proveImage({ spec, exec: () => { throw new Error('no such container'); }, ...c, timeoutMs: 9000, log: () => undefined });
     assert.match(problems[0], /last: no such container\)/);
+  });
+
+  it('a program the loader stopped is told in words, the import walk runs once after the judgement and its lines are logged, and the problems stay the same', async () => {
+    const stopped = report();
+    const at = stopped.tools.findIndex((x) => x.name === 'ffmpeg');
+    stopped.tools[at] = { ...stopped.tools[at], out: '', status: 3221225781 };
+    const execs = [];
+    const said = [];
+    const problems = await proveImage({
+      spec,
+      exec: (args) => {
+        execs.push(args);
+        return execs.length === 1 ? JSON.stringify(stopped) : JSON.stringify({ programs: [{ program: '/usr/bin/ffmpeg', missing: [{ dll: 'gdi32.dll', by: ['ffmpeg'] }], virtual: 0, walked: 1 }] });
+      },
+      ...clock(),
+      log: (l) => said.push(l),
+    });
+    assert.equal(execs.length, 2);
+    assert.match(problems.join('\n'), /ffmpeg: \/usr\/bin\/ffmpeg exited 3221225781 \(0xC0000135 STATUS_DLL_NOT_FOUND: a DLL the program \(or a DLL it loads\) needs was not found\)/);
+    assert.ok(said.includes('start check: diagnosis: ffmpeg: needs gdi32.dll (imported by ffmpeg), which is neither next to it nor in System32'));
   });
 
   it('returns the problems of a bad answer at once (the answer is the answer), the password hash failing among them', async () => {
