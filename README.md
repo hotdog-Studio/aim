@@ -122,12 +122,11 @@ it has limits you should know before you start:
 
 - **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a drop folder and a browser upload, starts the rclone remote source and says whether
   rclone is installed, takes a folder on a drive letter or a network share as a destination root, says in Settings which of the programs it can
-  use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins; the real programs and a real network share are proven on Windows in a later wave (wave 3), and are not claimed here. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
+  use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins. The programs that transforms and destinations start were run on the development PC, a Windows 11 machine, by the real-tool tests, against the builds the fetch command below downloads (ffmpeg 9.0.2, rclone 1.75.2, restic 0.19.1, dnglab 0.8.0, Hugin 2025.0.1, ASC MHL 1.2); no other build is promised, and a real network share has not been tried. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
 - **The card reader is new and unproven on hardware.** It is tested with a fake Windows helper and without a card; the first real eject on a card is still to be made (an owner's check in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)). If a row says Windows would not let AIM eject a card, eject it in Windows.
-- **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those. The programs
-  AIM uses for transforms and some destinations (ffmpeg, rclone, restic and the rest) are looked up and reported, but they are not yet
-  proven on Windows; you install them yourself. The list of programs, the Windows build of each and the install lines are in
-  [docs/deploy.md](docs/deploy.md#tools-on-windows).
+- **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those.
+- **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
+  program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself on Windows. The Electron builds planned for every system are meant to carry their tools; none exists yet.
 - **Not offered.** A Windows service, an installer, a Windows container image, macOS, Windows on Arm. Video transforms encode in software
   on Windows.
 
@@ -243,8 +242,8 @@ networks:
   Test button and the status strip's check use.
 - A file Immich already has is skipped, and still added to the album.
 - `album_template` names an album per file, such as `{date}`. Left empty, files go into no album.
-- The `Immich (CLI)` exporter takes the same settings and uploads with the Immich CLI the image
-  includes: a fallback for when the server and AIM's built-in Immich support drift apart. It does
+- The `Immich (CLI)` exporter takes the same settings and uploads with the Immich CLI that
+  ships with AIM: a fallback for when the server and AIM's built-in Immich support drift apart. It does
   what the built-in exporter does, the visibility and the job's start as the date of an undated
   file included.
 
@@ -466,6 +465,7 @@ These are read at every start, and nothing in the UI changes them.
 | `AIM_FAKE_DEVICES` | unset | A folder whose subfolders stand in for plugged-in cards: no block devices, no mounting. For development and tests. |
 | `AIM_CONFIG_DIR` | `/config`; `%ProgramData%\AIM` on Windows (`C:\ProgramData\AIM` when `ProgramData` is missing); none on macOS | Where the database, settings, worker token, thumbnails, camera downloads, `plugins/`, `scripts/` and `tools/` live. The image sets it. On macOS AIM does not start until this and `AIM_ALLOWED_ROOTS` are both set. |
 | `AIM_TOOLS_DIR` | `<config folder>/tools` | The folder AIM looks in for ffmpeg, rclone, restic and the other programs it starts, before it looks on `PATH`: the folder itself, then each folder inside it and each of their `bin` folders. Empty or unset means the default. See [The tools folder](docs/operations.md#the-tools-folder). |
+| `AIM_BUNDLED_TOOLS_DIR` | the programs that `corepack pnpm tools:fetch` put next to the worker (Windows x64 only) | The folder of programs that ship with AIM, looked in after the tools folder and before `PATH`. Set it to name another folder (a checkout that fetched nothing can point at another checkout's `vendor	oolswin32-x64`); set it to nothing to say there is none. See [Tools on Windows](docs/deploy.md#tools-on-windows). |
 | `AIM_HELPER_PATH` | `helper\aim-helper.exe` beside `start.mjs` | Windows only: the full path of the small helper program that ties every tool AIM starts to AIM's own life. Must be an absolute path; a relative one is refused with an alert and AIM runs without the helper. See [The Windows helper](docs/architecture.md#the-windows-helper). |
 | `AIM_WORKER_URL` | `http://127.0.0.1:8001` | Where the web finds the worker. The image sets it. The worker listens on the port in it (on `127.0.0.1` only), and `node start.mjs stop` finds the worker through it, so a run with another port must give the same value to the stop command. |
 | `PORT`, `HOSTNAME` | `8000`, `0.0.0.0` in the image; `8000`, `127.0.0.1` in a native run | The web server's port and address. The image sets them, and its health check calls port 8000, so change the published port (`"9000:8000"`) instead. A native run (`node start.mjs`) gives the web server `127.0.0.1` when `HOSTNAME` is unset and `8000` when `PORT` is unset (each on its own; an empty value is left as it is, which makes Next listen on every interface for `HOSTNAME` and on 3000 for `PORT`), so by default it answers on this PC only, at the same port as the image. (`corepack pnpm dev` is the development stack, at `localhost:3000`.) |
@@ -600,7 +600,8 @@ A security problem is reported privately, as [SECURITY.md](SECURITY.md) describe
 ## License
 
 AIM is released under the [MIT licence](LICENSE), copyright 2026 Thomas Southcott. Its dependencies keep their own licences. The worker imports
-`@immich/sdk`, which is AGPL-3.0, and the image installs the Immich CLI, which is AGPL-3.0 too. `eslint-plugin-sonarjs`, a development dependency that is not shipped, is LGPL-3.0-only.
+`@immich/sdk`, which is AGPL-3.0. AIM also ships the Immich CLI (`@immich/cli`, a dependency of the worker, AGPL-3.0) in the image and in a native build, and starts it as a separate program with its own Node. The HEIC decoder for Windows and macOS is `libheif-js` (libheif as WebAssembly, LGPL-3.0), which the image carries too. `eslint-plugin-sonarjs`, a development dependency that is not shipped, is LGPL-3.0-only.
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) lists every package the image ships, the Linux x64 and arm64 builds of its native libraries included (the
 libvips that `sharp` uses is LGPL-3.0-or-later), with its licence. The image also installs programs of its own (ffmpeg, rclone, restic and others), each under
-its licence, which that file does not list.
+its licence, which that file does not list. The file does list the Windows programs that `corepack pnpm tools:fetch` downloads, with who built each and under what licence; ffmpeg's and Hugin's are GPL builds, and what releasing a build folder that carries them
+requires has not been settled yet.
