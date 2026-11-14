@@ -120,7 +120,7 @@ delete something ask first, inline, on the same line.
   version call that fails (an unreachable server, an error status) fails the destination the way any connection failure does.
   Use the `immich-cli` exporter against a server of another major: its Test does not compare majors.
 - When the server and AIM's built-in Immich support drift apart, use the `immich-cli` exporter
-  instead. It takes the same settings and uploads with the Immich CLI the image ships (see
+  instead. It takes the same settings and uploads with the Immich CLI that ships with AIM (see
   [deploy.md](deploy.md#immich)).
 - Set `url` to the server's root, such as `http://immich-server:2283`. It may end in one `/`. Both
   exporters add `/api` themselves, so a `url` that already ends in `/api` fails.
@@ -173,7 +173,9 @@ delete something ask first, inline, on the same line.
 - The server URL and key reach the CLI in `IMMICH_INSTANCE_URL` and `IMMICH_API_KEY`, never on its
   command line. Every other `IMMICH_*` variable of the container is removed from the CLI's
   environment.
-- Without the CLI on `PATH`, the exporter fails with `immich CLI not found on PATH`.
+- The CLI ships with AIM (the worker's `node_modules/@immich/cli`, pinned to one release) and AIM starts it with its own Node on the package's entry file, not through a shell and not from `PATH`. A copy in the
+  [tools folder](#the-tools-folder) is used instead when there is one, and a copy on `PATH` is used only when the shipped one is missing. On an install with no copy at all, a broken one, the exporter fails with
+  `immich CLI not found: it ships with AIM, but this install has no copy, and none is in the tools folder or on PATH`.
 - The CLI would follow a redirect with the API key, and AIM cannot configure it. So the exporter first sends one
   unauthenticated `GET /api/server/ping` per job (and in Test, before `immich server-info`) and fails every file with
   `<status> <reason> — set the final address` on a 3xx, before any `immich` program starts. A ping that fails or times
@@ -555,8 +557,8 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
   `rclone::sftp,host=…:repo`) are refused, as they are for the rclone exporter and source: an option appended to a
   remote's name could send that remote's stored password to another host. `s3:` and `b2:` repositories take their credentials (`AWS_ACCESS_KEY_ID`,
   `AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, `B2_ACCOUNT_KEY`) from the container's environment.
-- **rclone for an `rclone:` repository.** restic starts rclone itself. When the rclone AIM resolved is in the tools folder
-  ([The tools folder](#the-tools-folder)), restic is started with `-o rclone.program=<that rclone>`, so the tools folder's rclone is the one it
+- **rclone for an `rclone:` repository.** restic starts rclone itself. When the rclone AIM resolved is in the tools folder or, on Windows, in the folder of programs that ship with AIM
+  ([The tools folder](#the-tools-folder)), restic is started with `-o rclone.program=<that rclone>`, so that rclone is the one it
   uses; an rclone found on `PATH` is left for restic to find, as before. On Windows an rclone that is only a `.cmd` shim is refused with the
   shim message before restic runs.
 - **Password** is a secret like the Immich key: Settings shows only its last four characters. AIM hands it to restic in the
@@ -606,6 +608,20 @@ of the job in it. It takes photos, videos and audio, keeps no copy of its own, a
 - **Error text.** A password or REST password is masked in error text and the job log only when it is at least four characters; a
   shorter one is not replaced. A login carried in a URL is always masked.
 - **restic's cache** is kept in `/config/restic-cache`.
+
+### Restic on Windows
+
+The same exporter runs on Windows, with the program from [Tools on Windows](deploy.md#tools-on-windows) (restic 0.19.1 on the development PC, where the real-tool tests ran it). What differs:
+
+- **A snapshot's paths.** restic reports each file it saved as a path inside the snapshot, and on Windows that is not the path AIM sent: `C:\Users\me\a.jpg` is `/C/Users/me/a.jpg`, a share `\\host\share\a.jpg` is `/\\host\share/a.jpg`, and `\\?\C:\a.jpg` is `/\\?\C:/a.jpg`. AIM maps each report back to the file it sent (a drive letter
+  in either case counts as one) before it decides that restic saved it; without that every file would read as not reported. The drive-letter form was measured with restic 0.19.1; a share and an extended path were measured through `\\localhost\C$` and `\\?\C:\` and are covered by tests of the mapping,
+  not by a test against a real network share.
+- **Paths are not stable between plugs.** restic records absolute paths. A card read in place has its drive letter in them, and the letter can change from one plug to the next, so a snapshot of the card's files has different paths each time. restic's de-duplication is by content, so the data is still stored once; what
+  changes is a file's path in the snapshot, and so `unchanged`, which compares paths (Paths and hosts above says the same for a work folder).
+- **Long paths, spaces and non-ASCII names** went through `--files-from-raw` in a test against the real restic: a drive letter, a folder with spaces, letters outside ASCII, an 8.3 temp folder and a path past 260 characters each gave one verdict, and the second job skipped all of them.
+- **A restic that is ended mid-backup** (a Cancel, or AIM ended outright) leaves one stale lock in the repository. The next job backs up normally, because a backup takes only a shared lock and AIM never runs a command that needs the exclusive one (`forget`, `prune`, `check`);
+  the stale lock stays in the repository until you run `restic unlock` yourself, which you may want to do before you run one of those by hand. This was measured on Windows with a real restic ended mid-backup.
+- **An `rclone:` repository** is started with `-o rclone.program=<path>` when AIM's rclone is in the tools folder or the bundled folder, quoted for restic's own splitting; a path with a drive letter, backslashes and a space worked against the real restic and rclone.
 
 ## Notifications and health
 
@@ -818,29 +834,34 @@ above and below it keep the loaded page's numbers until you reload.
 ## Tools
 
 Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumbnails, and the video and timelapse transforms), dnglab, libheif's
-converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info`, `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
-(`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, the Immich CLI, gphoto2
+converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows and macOS decode HEIC themselves), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
+(`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
-install. The image carries all of these; a native Windows run uses the ones the user installs, from the list in [deploy.md](deploy.md#tools-on-windows).
+install, and neither is the Immich CLI, which ships with AIM as a Node package. The image carries all of these. On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
+and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEIF pictures need no program there.
 
 ### The tools report
 
 - **Settings, Tools.** The Tools section lists every one of those programs as `Found at <path>` or `Not installed — needed by <features>`
-  (the features by their names in Settings, with `(off)` after one that is switched off). A tool that is missing turns off only the features that
+  (the features by their names in Settings, with `(off)` after one that is switched off). A program that ships with AIM reads `Included with AIM at <path>`: the Immich CLI, and on Windows a program that `tools:fetch` put in the folder of programs that ship with AIM. On
+  Windows a missing program that `tools:fetch` fetches also says `Run corepack pnpm tools:fetch to get it`. A program AIM does not need on this system, because AIM does its work itself (libheif's tools on Windows and macOS: AIM decodes HEIC and HEIF itself), reads
+  `Built in on this system: AIM does not use this program`, followed by the features, whether or not one is installed, and is never counted as missing. A tool that is missing turns off only the features that
   need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
   after at most about a minute (lookups are remembered for 30 seconds and the report is refreshed with the 60 second health check), and at once after a save of Settings. The section is the page as it loaded; it does not update live.
 - **A `.cmd` shim.** A tool whose only match is a `.cmd` or `.bat` file reads "`<tool>` was found at `<path>`, but it is a .cmd shim AIM cannot run.
   Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. The `.exe` shims that Scoop and
   Chocolatey leave are real executables, so AIM starts them, but each starts the real program as a child: rclone's daemon then fails to start
   with `the port is held by another process (pid N)`, so put the real `rclone.exe` in the tools folder.
-- **The Immich CLI on Windows.** `npm install -g @immich/cli` leaves `immich.cmd`. AIM finds the package's JavaScript entry beside it
-  (`node_modules\@immich\cli`, from the `bin` of its `package.json`) and runs it with its own Node, so the Tools section lists the CLI as found
-  and says which file it starts ("Found at <shim>, started through <entry>"). If the package is not beside the shim (pnpm or yarn global, a moved
-  folder) the shim message applies: put the CLI's own install next to the shim, or use the image.
+- **The Immich CLI.** It ships inside AIM and needs no install; the Tools section lists it as `Included with AIM at <the package's entry>`. To use another release (the CLI's major follows the Immich server's), install it under the tools folder
+  (on Windows `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@<release>`): the tools folder is read first. npm leaves `immich.cmd` there, which AIM never runs; it finds the package's JavaScript entry beside it
+  (`node_modules\@immich\cli`, from the `bin` of its `package.json`) and runs it with its own Node, so the section reads "Found at <shim>, started through <entry>". If the package is not beside the shim (pnpm or yarn global, a moved
+  folder) the shim message applies: put the CLI's own install next to the shim, or remove the copy from the tools folder.
 - **Linux tools on Windows.** The card-reader and camera programs (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`, `gphoto2`) have no build for
   Windows. They are listed as "Not available on Windows — needed by <features>", in the muted colour, and are never counted as missing. With
-  the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven. Every other program is in the list with its Windows build and install line in
-  [deploy.md](deploy.md#tools-on-windows) (libheif's only as a third-party build).
+  the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven. Every other program is in the list with its Windows build and what the fetch command does for it in
+  [deploy.md](deploy.md#tools-on-windows) (libheif's tools are not used on Windows).
+- **Hugin on Windows.** Its three transforms (HDR merge, focus stack, panorama) read "Not available on Windows" when `tools:fetch` ran and recorded that Hugin's installer did not unpack and the tools a transform needs are not all there; they are then not counted as missing. A Hugin that was never fetched is a missing tool and the
+  row says to run the command.
 - **The strip.** The Dashboard's status strip shows "N tools missing" with a "see Tools" link to `/settings#tools`, only while a feature that is
   switched on needs a tool that is not installed. N counts tools, not features; a `.cmd` shim counts; a tool with no build for this system does
   not. It shows nothing when every tool a switched-on feature needs is there. A tool counts as needed when any instance of its type is
@@ -856,9 +877,10 @@ install. The image carries all of these; a native Windows run uses the ones the 
 - **Where.** `AIM_TOOLS_DIR`, else `tools` in the config folder (`/config/tools` in the image, `%ProgramData%\AIM\tools` on Windows). Empty or
   unset means the default. The folder need not exist.
 - **Order.** For every tool name AIM looks in the tools folder itself; in each folder directly inside it, sorted by name; in each of those
-  folders' `bin` folder; and then on `PATH`. The first match wins, so several unzipped programs can sit side by side
+  folders' `bin` folder; then at what ships with AIM (the Immich CLI package, and on Windows the folder of programs `tools:fetch` filled, searched the same way); and then on `PATH`. The first match wins, so several unzipped programs can sit side by side
   (`tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`). The order is literal: with two layouts side by side the flat one wins.
-  The same on Linux; with the tools folder empty nothing changes there, and every tool is started from its `PATH` location as before. A folder that is a link counts as a folder here: on
+  The same on Linux; with the tools folder empty nothing changes there, and every tool but the Immich CLI is started from its `PATH` location as before. The Immich CLI is the one change on Linux: the copy that ships with AIM is found before `PATH`, so a copy on `PATH` no longer
+  wins over it (in the image both are the same release); put the release you want in the tools folder. A folder that is a link counts as a folder here: on
   Windows a folder junction (made with `New-Item -ItemType Junction`, which needs no administrator rights) to a program's install, such as Hugin's, is read like a folder placed in the tools folder, and
   `cmd /c rmdir "<the link>"` removes the link and never what it points to ([deploy.md](deploy.md#tools-on-windows)).
 - **Windows file names.** In each folder AIM tries `.exe`, `.com`, `.cmd` and `.bat`, in the order of `PATHEXT` (the default is `.EXE;.CMD;.BAT;.COM`);
@@ -870,8 +892,10 @@ install. The image carries all of these; a native Windows run uses the ones the 
 - **Aliases.** libheif's converter is `heif-convert` or `heif-dec`: AIM takes the first found, `heif-convert` first within a folder, folder by
   folder (a `heif-dec` in the tools folder beats a `heif-convert` on `PATH`).
 - **Remembered for 30 seconds.** Both found and missing answers; a save of Settings (`POST /settings/reload`) or a restart looks again.
+- **The folder of programs that ship with AIM.** Only Windows on x64 has one. In a clone it is `vendor\tools\win32-x64` (three folders above the worker's code), in a build folder `tools\win32-x64` (two above `worker\dist`); AIM knows it by that position and never
+  searches up the tree or reads the working folder. `AIM_BUNDLED_TOOLS_DIR` names another folder instead, on any system (set to nothing: none). Linux and the image have none, so nothing there can change what is found. The Settings text for a program found in it is `Included with AIM at <path>`.
 - **restic and rclone.** An `rclone:` repository is started with `-o rclone.program=<the rclone AIM resolved>` only when that rclone is in the
-  tools folder (an rclone on `PATH` is found by restic itself, so an existing install's arguments do not change). The path is quoted for
+  tools folder or the folder of programs that ship with AIM (an rclone on `PATH` is found by restic itself, so an existing install's arguments do not change). The path is quoted for
   restic's own splitting. A path that cannot be written that way (it holds both kinds of quote mark, or ends in a backslash) is refused with
   "The rclone at <path> cannot be given to restic: …".
 - **argv[0].** A tool is started by its absolute path, so the first word of its command line is the full path, where it used to be the bare
@@ -1044,14 +1068,15 @@ A job's page (`/jobs/<n>`) reads from the top:
 - The summary tiles: **Files to import**, **Imported**, **Skipped**, **Ignored**, **Failed**, **Verified** (files verified at a
   destination, each counted once however many destinations verified it), **Bytes**, **Photos / videos / audio**, **Duration** and
   **Average speed**. Under them, in amber, the suspicious-dates note (see [Dates in a layout](#dates-in-a-layout)).
-- The thumbnail strip: the first 60 tiles, then the rest as you scroll to its end or press **Load more (N more)**, which a keyboard can reach. A tile is a link to its
+- The thumbnail strip: the first 60 tiles, then the rest as you scroll to its end or press **Load more (N more)**, which a keyboard can reach (while skipped files are hidden the button reads **Load more (N left to look through)**). A tile is a link to its
   file's row below.
+- **Hide skipped**, a box at the top right of the heading: on by default, it leaves the skipped files out of the thumbnails, the Files list and the Files tree, in this browser only ([below](#hide-skipped)).
 - **Settings used**: the settings the job ran with, one row per key (`general`, `exporters`, `transforms`, `extensions`,
   `clockOffsetMs`, `rules`), as they were when it started. Secrets are masked.
 - **Files**: every file the scan found. The links above the list filter by state and show their counts (`All 340 · Imported 118 ·
   Skipped 210 · Ignored 12 · Failed 0`); Partial and Skipped appear only when above 0. A drop folder's job reads **Listed** for All
   while some of its already imported files have no row. **Filename contains** searches, **List** and **Tree** switch the view (the
-  tree shows the folders of every match), and **Download CSV** saves the list under the filter in force. The list pages 200 at a
+  tree shows the folders of every match, each with its number of files), and **Download CSV** saves the list under the filter in force. The list pages 200 at a
   time. A row is the path, size, state and reason, and **See details…** opens the capture date, camera, checksum, and for each
   destination the result: its status, the location (an Immich asset is a link to its page in Immich), whether it was verified and
   its error.
@@ -1076,6 +1101,20 @@ The state and the reason of a file:
 | `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all (a card or camera read whole, an upload, a drop folder not in continuous mode; [AIM never writes to a card](#aim-never-writes-to-a-card)). |
 | `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
+
+### Hide skipped
+
+A job that finds mostly files it already imported has pages of tiles and rows nobody needs to see. **Hide skipped**, a box at the top right of a job page's heading (under it on a narrow screen), leaves them out. It is on by default, and the browser remembers the choice for every job (in its local storage, under `aim-hide-skipped`; nothing is stored on the server, and a browser that blocks storage simply reads it as on). It changes what this browser shows, never the data: the counts, the exports and the job's record stay as they were.
+
+- **What counts as skipped.** A file whose state is `skipped`, whatever the reason (already imported, at the destination, not taken, a duplicate, merged): the files the **Skipped** figure counts. `ignored`, `failed`, `partial` and the other states are never hidden. A drop folder's files that are "skipped, not listed" have no row, so there is nothing to hide for them, and the box's line does not count them.
+- **Where it hides.** The thumbnails and the rows of the Files list. In the Files **tree** a folder whose files, at any depth, are all skipped is left out, and a folder with some skipped files shows how many of its files show and how many are hidden (`5 of 12, 7 skipped hidden`); when every folder is all skipped the tree says `No folders to show: every file in them was skipped.` It does not touch the summary tiles, the state links' counts (`All 158 · Skipped 154`), **Settings used**, the log, **Download CSV** or the Jobs list.
+- **A line under the box** says what is hidden (`154 skipped files hidden`, `1 skipped file hidden`, with `so far` while more files are still to be looked through). Nothing says so when no file is skipped.
+- **Looking further.** The server sends the thumbnails 60 at a time (a page of 200 when the page asks for itself) and the Files list 200 rows a page, whatever the box says, and the filtering is in the browser. So while skipped files are hidden and fewer than a screenful of files show, the page asks for the next page by itself, one at a time, and says `Looking through 120 of 158 files…` until a page's worth shows or the last page is reached;
+  unchecking the box, or leaving the page, stops it. A job of 10,000 skipped files and 4 new ones takes about 50 further requests for the thumbnails and 51 pages in all for the list (the count follows from the page sizes; the server side of those answers took 18 ms and 436 ms in a test against a real database file, and the round trips were not timed). A job with nothing skipped makes the requests it always did.
+- **Asking for skipped files wins.** With **Skipped** selected among the Files list's state links the box reads unchecked and disabled, with the line `Skipped files show while Skipped is selected in Files.`: the thumbnails, the list and the tree show them, and the stored choice is not changed. Selecting another state brings the choice back.
+- **A file you open is never hidden.** Click a thumbnail of a skipped file, or follow a `#file-<n>` link to one, and that file's row shows although it is skipped, the line says `1 skipped file shown because you opened it`, and the other skipped files stay hidden. The exception ends when you open another file or change the Files filter or the search. A thumbnail clicked while Skipped is selected keeps that selection. In the tree the folders on the way to a skipped file you opened stay, and a file at the top level, which has no folder, leaves nothing to show.
+- **Screen readers** get one polite status line: it says when the page starts looking for files that show and what it found, and not each page it loads. The box is a plain checkbox.
+- **Over the API** (the page does the hiding, not the server): each item of `GET /api/jobs/<n>/strip` carries `skipped`, and each folder of `GET /api/jobs/<n>/files?view=tree` carries `skipped`, the number of its files that are skipped, next to `count`; an older server's tree without it is shown whole ([api.md](api.md)).
 
 ### The Dashboard's card rows
 
@@ -1286,6 +1325,8 @@ types.
 - On a native Linux run (outside the image, not a supported install) nothing ends the worker and the web server when the supervisor is killed outright:
   the worker keeps the lock, so the next start says "AIM is already running"; `node start.mjs stop` ends the worker, and the web server keeps its port until
   you end it yourself. The image is not affected.
+- On a native Linux or macOS run a worker that is killed outright also leaves the programs it had started: an ffmpeg that was encoding and rclone's daemon, which keeps its port (5572), so the next start meets a held port. End them yourself. A normal
+  stop leaves nothing, and a hard end on Windows leaves nothing either, because the helper's job ends them. The image is not affected. This was measured on Linux in the lane image; macOS follows the same code and has not been tried on a Mac.
 - The helper dying is also a hard end, by design ([architecture.md](architecture.md#the-windows-helper)).
 
 ### How a tool is ended
@@ -2101,7 +2142,8 @@ needs the render node `/dev/dri/renderD128` inside the container. The shipped co
 `/dev:/dev` under `privileged`, which has it; a hardened container needs `--device /dev/dri` (or
 `devices: ["/dev/dri:/dev/dri"]`) and, where it restricts devices by cgroup, the rule `c 226:* rmw`.
 When the render node or the encoder is missing, the job falls back to software with one log line
-saying why.
+saying why. On Windows and macOS the option does nothing: there is no render device there, so the transform always encodes in software and the log line says so
+(`Hardware encoding (vaapi) is not available: VAAPI and QSV need a Linux render device, which Windows does not have; encoding in software`, `qsv` in place of `vaapi` for that option), without asking ffmpeg which encoders it has. The setting's text in Settings begins "Linux only".
 
 **LUT.** The file must be a `.cube` under `AIM_ALLOWED_ROOTS` and exist; Settings refuses it
 otherwise when you save, and the transform checks again when the job starts.
@@ -2109,8 +2151,8 @@ otherwise when you save, and the transform checks again when the job starts.
 ### HEIC and HEIF to JPEG
 
 One transform type, **HEIC/HEIF to JPEG**, makes a JPEG copy of each phone `.heic` and `.heif` photo and each Canon or
-Sony `.hif` still, for software and browsers that cannot open HEVC pictures. It needs `heif-convert`, which the image
-gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC), and exiftool, which the image already has.
+Sony `.hif` still, for software and browsers that cannot open HEVC pictures. On Linux it needs `heif-convert`, which the image
+gets from Debian's `libheif-examples` (sharp's libvips cannot decode HEVC). On Windows and macOS it needs no program: AIM decodes the picture itself ([below](#windows-and-macos-the-decoder-is-built-into-aim)). Every system needs exiftool, which comes inside AIM.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -2146,16 +2188,35 @@ failure.
 
 **A file with several images** (a collection, not a Live Photo) gets one JPEG, of the primary image; the job log says so.
 
-**Failures** are per file, like every transform's: `heif-convert` missing or unable to decode the file fails that file, the
+**Failures** are per file, like every transform's: `heif-convert` missing or unable to decode the file fails that file (on Windows and macOS, the built-in decoder refusing it), the
 original still goes on and the job ends `partial`. The new JPEG is removed when anything goes wrong, and Cancel stops
-`heif-convert`.
+`heif-convert` (or the decoder's process).
 
 **Thumbnails** are not changed by this transform: the Thumbnails section still says a HEVC HEIC may show a plain tile.
 Making the thumbnailer use `heif-convert` where it is installed is a possible later change.
 
-**What to check on your own files.** The lane proves all of this on files `heif-enc` makes. Real phone and camera files
+#### Windows and macOS: the decoder is built into AIM
+
+There is no libheif program for either system, so AIM decodes the picture itself with libheif 1.23.5 compiled to WebAssembly (the npm package `libheif-js`, LGPL-3.0, which ships inside AIM; nothing to install and no program for Settings, Tools to ask for: its row reads "Built in on this
+system"). The decoder runs in a process of its own, AIM's own Node, for each file, so a Cancel or the time limit ends it outright and the memory goes back. Everything above holds: the JPEG's name, quality and metadata (exiftool copies them from the HEIC, as on Linux), the orientation applied once, HDR files passed through, one JPEG of a
+file with several images. What is particular to it:
+
+- **Limits.** A picture of more than 64 megapixels, a file of more than 256 MiB, or a decode that takes longer than 180 seconds is not converted: that file fails the transform with the reason in the job log, the original is imported as always, and the job ends `partial`, as for any transform failure. A 61 MP file fits and a 102 MP one is refused.
+- **Strict.** A file that is cut short (a card pulled in the middle of a copy) or whose tiles cannot be read is refused with libheif's own message, and the original still imports. libheif's default would hide an unreadable tile and write a picture with a green-filled part, with no error: the decoder is told not to. A file
+  damaged inside its picture data without being cut short decodes with visible damage, as it does with `heif-convert`; neither setting detects that.
+- **Colour.** The pixels follow the file's colour matrix and range. No wide-gamut conversion is made: the ICC profile is copied to the JPEG by exiftool, carried and not applied, as on Linux. Alpha is dropped, not blended. A picture coded with AV1 and named `.heic` is refused (libheif-js has no AV1 decoder).
+- **10-bit** files are converted. The evidence is the Linux lane, which holds this decoder (the same WebAssembly on every system) against `heif-convert` on a real 10-bit file; nothing has proved the picture on Windows, because no encoder on the development PC makes a 10-bit HEIF. If you see a wrong tone from a 10-bit `.hif` on Windows, that is a finding to report.
+- **Time and memory.** On the development PC a 12 MP picture decoded in about 2 s (290 MB at the peak), a 48 MP one in about 7 s (870 MB) and a 100 MP one, which the cap refuses, in 13 s (1.7 GB), about 17 bytes of memory per pixel while a file decodes. A job converts one file at a time, and up to `max_concurrent_jobs` jobs run together (1 to 4, 2 by default), so up to that many decodes can be under way at once: about 2.2 GB with the default and 4.4 GB with four jobs of 64 MP pictures, on top of the
+  worker's own memory.
+- **What was tested.** The decoder is tested on small pictures made with the Windows HEIF encoder (a flat picture, rotated and mirrored ones, a 12-tile grid, a file with two images, one with an ICC profile and EXIF), judged against the known source picture in the test runs on both systems; it has not been run on a real phone's file on Windows. Do put one through (below).
+
+#### A finding about the Linux tool
+
+Debian's `heif-convert` (libheif 1.15.1), which the image uses, was measured converting a HEIC **grid** (a picture stored as tiles, as phones store large ones) whose colour matrix is not BT.601 and whose colour description is on the grid item only: it converts as if the matrix were BT.601, so greys are right, skin and sky come out about 5 of 255 off, foliage about 12 and saturated colours 20 to 30. The built-in decoder reads the same file right, measured against the known source picture,, and Windows' own decoder (the one its photo apps use) shows the same wrong colours as `heif-convert` for such a file. The file was made by the Windows HEIF encoder in a test, and it is not established that any real phone or camera writes this shape. The Linux transform is not changed; whether to give it the built-in decoder too is undecided.
+
+**What to check on your own files.** The lane proves all of this on files `heif-enc` makes (and, for the built-in decoder, on the small files above). Real phone and camera files
 differ, so put one HEIC from your phone and one 10-bit `.HIF` from your Canon or Sony body through the transform: the JPEG
-should open upright, show the right date and camera, and a `.hif` tagged HDR should be left alone. The folder
+should open upright, show the right date and camera, and a `.hif` tagged HDR should be left alone. Do it on Linux and on Windows with the same phone file and compare the two JPEGs side by side: they should look the same; a visible shift of colour is the finding above, on a file that has it. The folder
 `test/fixtures/media/` holds a README that says where to put them for the lane's test to run them.
 
 ### RAW and MPO to JPEG
@@ -2453,6 +2514,8 @@ picture missing or unreadable, or one ffmpeg cannot encode, fails all its files:
 (a corrupt picture that still opens may be skipped by ffmpeg, so check the frame count as below). The list ffmpeg reads is
 `<work dir>/timelapse-<instance>/…/<name>.timelapse.txt`, removed when the encode ends.
 
+**On Windows** (ffmpeg 9.0.2, the build `tools:fetch` downloads) AIM adds two things to the encode that the Linux arguments do not have: the JPEG frames, which are full range, are converted to the video's limited range (`scale=out_range=tv`), because ffmpeg 9 would otherwise tag the video as full range; and the video is held to one frame per picture (`-frames:v`), because ffmpeg 9 adds a frame at some frame rates (45 pictures at 30 fps gave 46). The Linux lane's ffmpeg (5.1) needs neither, and its arguments are unchanged. Measured on the one build; another ffmpeg is not promised.
+
 **What to check on your own files.** Run one timelapse card through it and play the video: the frame count should be the number of
 JPEGs in the run (`ffprobe -count_frames`), the orientation upright and the date on the Jobs page that of the first picture. Bracket
 grouping reads the makers' bracketing tags, which are best effort: shoot one bracket on each body you own and see whether it forms a
@@ -2680,6 +2743,8 @@ off, those are replaced by the stack, while the RAW beside a used JPEG is left a
 has the resolution and the JPEG quality of the pictures it was made from, not of the RAW. It carries the metadata of the
 best source of the bracket's first shot (its RAW, else its first file; without the stale pixel sizes and embedded thumbnails) and,
 as the HDR merge does, that file's orientation tag: neither tool turns a picture by its EXIF orientation.
+
+**On Windows** the alignment gets one more option, `-t 5` (the largest control-point error `align_image_stack` keeps, 5 pixels where the default is 3), because Hugin 2025.0.1, the build `tools:fetch` downloads, could not fit the field of view with the default on a bracket whose frames grow by 1.2 % a step ("An error occurred during optimization"); with it, growth from 0.3 % to 5 % fitted in the test, and the plain stack stayed sharp. The image's Hugin (2022) fits with the default, so its arguments are unchanged. The Windows build also differs when a frame cannot be read: it says "Could not read file", skips the frame and exits 0 with fewer pictures, and AIM's own count check then leaves the bracket as it is (below) with `align_image_stack wrote 2 aligned pictures for 3`, where the image's build exits non-zero.
 
 **What is left as it is.** The originals go on, there is no stack and no failure, and the job log says why, when:
 
@@ -3656,7 +3721,7 @@ Only the built-in drop folder has this step. For a card of any other source a st
   old form and is not listed again unless the remote is added back. Files lying directly in the path and hidden
   folders are not cards. `whole` makes the path
   itself one card, named for its last folder (`root` for the remote
-  itself), holding every file below it.
+  itself), holding every file below it. On Windows a path of a `local` remote reads `D:\Photos\Trip`, and the folder is named for `Trip`: a backslash separates folders there, and on Linux it stays a character of a name.
 - `settle_s`: how long a folder has to stay as it is before it is offered. Default 60 s, 1 to
   3600.
 
