@@ -567,29 +567,37 @@ export function getJobFile(db: Db, jobId: number, rowid: number): JobFileItem | 
   return attachResults(db, jobId, [file])[0] ?? null;
 }
 
-/** Folders only: each node's `count` is the number of files beneath it. */
+/**
+ * Folders only: each node's `count` is the number of files beneath it and `skipped` how many of those are in state
+ * `skipped` (whatever the reason), at the same depth, so the job page's "Hide skipped" can leave out a folder that
+ * holds only skipped files without loading anything more. Nothing is filtered here.
+ */
 export function jobFilesTree(items: JobFileItem[]): TreeNode {
   interface Branch {
     count: number;
+    skipped: number;
     children: Map<string, Branch>;
   }
-  const root: Branch = { count: 0, children: new Map() };
+  const root: Branch = { count: 0, skipped: 0, children: new Map() };
   for (const item of items) {
     const dirs = (item.relpath ?? '').split('/').slice(0, -1).filter((part) => part !== '');
+    const skipped = item.status === 'skipped' ? 1 : 0;
     let node = root;
     node.count++;
+    node.skipped += skipped;
     for (const dir of dirs) {
       let child = node.children.get(dir);
       if (!child) {
-        child = { count: 0, children: new Map() };
+        child = { count: 0, skipped: 0, children: new Map() };
         node.children.set(dir, child);
       }
       child.count++;
+      child.skipped += skipped;
       node = child;
     }
   }
   const toNode = (name: string, branch: Branch): TreeNode => {
-    const node: TreeNode = { name, count: branch.count };
+    const node: TreeNode = { name, count: branch.count, skipped: branch.skipped };
     if (branch.children.size > 0) {
       node.children = [...branch.children]
         .sort(([a], [b]) => Number(a > b) - Number(a < b))

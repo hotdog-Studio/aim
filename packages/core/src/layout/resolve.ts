@@ -296,7 +296,13 @@ export function refineLayout(layout: Pick<FolderLayout, TemplateKey>, ctx: z.Ref
   for (const { key, message } of layoutIssues(layout)) ctx.addIssue({ code: 'custom', path: [key], message });
 }
 
-export interface TreeNode { name: string; count?: number; children?: TreeNode[] }
+export interface TreeNode {
+  name: string;
+  count?: number;
+  /** A job's files tree only: how many of the `count` files beneath this folder are in state `skipped` (absent from an older server and from a layout preview). */
+  skipped?: number;
+  children?: TreeNode[];
+}
 
 const extensionOf = (filename: string): string => {
   const i = filename.lastIndexOf('.');

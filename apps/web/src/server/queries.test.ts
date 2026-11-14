@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { exportResults, importedFileExporters, importedFiles, jobFiles, jobLog, jobs, migrateDb, settings, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { JobFilesQuery, JobsQuery } from '@aim/core/events';
+import type { TreeNode } from '@aim/core/layout';
 import { defaultSettings } from '@aim/core/settings';
 import { getDb, resetDbForTests } from './db.ts';
 import {
@@ -896,17 +897,98 @@ describe('jobFilesTree', () => {
     expect(tree).toEqual({
       name: '/',
       count: 5,
+      skipped: 1,
       children: [
         {
           name: 'DCIM',
           count: 4,
+          skipped: 1,
           children: [
-            { name: '100MSDCF', count: 2 },
-            { name: '101MSDCF', count: 2 },
+            { name: '100MSDCF', count: 2, skipped: 1 },
+            { name: '101MSDCF', count: 2, skipped: 0 },
           ],
         },
-        { name: 'MISC', count: 1 },
+        { name: 'MISC', count: 1, skipped: 0 },
       ],
+    });
+  });
+
+  describe('the skipped files beneath each folder (what the job page Hide skipped box needs, additive)', () => {
+    /** A job of its own: folders all skipped, mixed, nested all-skipped inside a mixed one, one with none, a file at the root. */
+    function skippedJob(): number {
+      db.insert(jobs).values({ id: 4, volume_id: 'v3', status: 'success', started_at: '2026-10-04T10:00:00Z' }).run();
+      const file = (relpath: string, status: string | null, reason: string | null = null) => ({ job_id: 4, relpath, size: 1, status, reason });
+      db.insert(jobFiles)
+        .values([
+          file('A/s1.JPG', 'skipped', 'already_imported'),
+          file('A/s2.JPG', 'skipped', 'at_destination'),
+          file('B/i.JPG', 'imported'),
+          file('B/s.JPG', 'skipped', 'duplicate'),
+          file('C/ok.JPG', 'imported'),
+          file('C/inner/s1.JPG', 'skipped', 'not_taken'),
+          file('C/inner/s2.JPG', 'skipped', 'merged'),
+          file('D/x.JPG', 'imported'),
+          file('E/f.JPG', 'failed'),
+          file('E/n.JPG', null),
+          file('E/g.JPG', 'ignored', 'file_type'),
+          file('root.JPG', 'skipped', 'already_imported'),
+        ])
+        .run();
+      return 4;
+    }
+    const treeOf = (id: number, o: Partial<JobFilesQuery> = {}) => jobFilesTree(allJobFiles(db, id, fq(o)));
+    const find = (nodes: TreeNode[] | undefined, name: string): TreeNode | undefined => nodes?.find((n) => n.name === name);
+
+    it('counts skipped files at the depth it counts files: an all-skipped folder, a mixed one, a nested all-skipped one in a mixed one', () => {
+      const tree = treeOf(skippedJob());
+      expect(tree).toMatchObject({ name: '/', count: 12, skipped: 6 });
+      expect(find(tree.children, 'A')).toEqual({ name: 'A', count: 2, skipped: 2 });
+      expect(find(tree.children, 'B')).toEqual({ name: 'B', count: 2, skipped: 1 });
+      const c = find(tree.children, 'C');
+      expect(c).toMatchObject({ count: 3, skipped: 2 });
+      expect(find(c?.children, 'inner')).toEqual({ name: 'inner', count: 2, skipped: 2 });
+      expect(find(tree.children, 'D')).toEqual({ name: 'D', count: 1, skipped: 0 });
+    });
+
+    it('counts only status skipped: failed, ignored and no status at all are not skipped', () => {
+      const tree = treeOf(skippedJob());
+      expect(find(tree.children, 'E')).toEqual({ name: 'E', count: 3, skipped: 0 });
+    });
+
+    it('follows the filters the tree already takes: Imported has none, Skipped is every file, a search narrows both numbers', () => {
+      const id = skippedJob();
+      expect(treeOf(id, { status: 'imported' })).toMatchObject({ count: 3, skipped: 0 });
+      const onlySkipped = treeOf(id, { status: 'skipped' });
+      expect(onlySkipped).toMatchObject({ count: 6, skipped: 6 });
+      expect(find(onlySkipped.children, 'B')).toEqual({ name: 'B', count: 1, skipped: 1 });
+      const searched = treeOf(id, { q: 's1' });
+      expect(find(searched.children, 'A')).toEqual({ name: 'A', count: 1, skipped: 1 });
+      expect(find(searched.children, 'B')).toBeUndefined();
+    });
+
+    it('changes nothing an existing client reads: the names, the counts and the nesting are what they were, the order too', () => {
+      const bare = (node: TreeNode): unknown => ({
+        name: node.name,
+        count: node.count,
+        ...(node.children === undefined ? {} : { children: node.children.map(bare) }),
+      });
+      expect(bare(treeOf(skippedJob()))).toEqual({
+        name: '/',
+        count: 12,
+        children: [
+          { name: 'A', count: 2 },
+          { name: 'B', count: 2 },
+          { name: 'C', count: 3, children: [{ name: 'inner', count: 2 }] },
+          { name: 'D', count: 1 },
+          { name: 'E', count: 3 },
+        ],
+      });
+    });
+
+    it('is zero everywhere for a job with nothing skipped, and says so rather than leaving the field out', () => {
+      const tree = treeOf(2);
+      expect(tree.skipped).toBe(0);
+      expect(find(tree.children, 'MISC')?.skipped).toBe(0);
     });
   });
 });

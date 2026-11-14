@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { hiddenCountLine, hidesSkipped, lookingLine, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
+import { TREE_ALL_HIDDEN, hiddenCountLine, hidesSkipped, lookingLine, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
 import { MUTED } from '../ui/text.ts';
 
 /**
@@ -33,9 +33,10 @@ export interface GridReport {
 }
 
 /**
- * What the Files tab tells the box: Skipped is its selected state, its tree is showing, whether the file the person
- * opened is a skipped one it shows although skipped files are hidden (`exception`), whether no row shows and no more will
- * load (`empty`), and whether it is still looking.
+ * What the Files tab tells the box: Skipped is its selected state, its tree is showing (which changes what "nothing
+ * shows" says), whether the file the person opened is a skipped one it shows although skipped files are hidden
+ * (`exception`: its row in the list, or its folders in the tree), whether no row or folder shows and no more will load
+ * (`empty`), and whether it is still looking.
  */
 export interface FilesReport {
   skippedSelected: boolean;
@@ -161,7 +162,7 @@ export function useReportFiles(report: FilesReport): void {
 }
 
 const REASON = 'Skipped files show while Skipped is selected in Files.';
-const TREE = 'Hide skipped applies to the thumbnails and the file list, not the tree.';
+const LIST_EMPTY = 'No files to show: every file listed here was skipped.';
 const OPENED = '1 skipped file shown because you opened it';
 /** What the status region says for the whole of a search, whatever pages it has got to: said once when it starts. */
 const SEARCHING = 'Looking for files that show…';
@@ -175,9 +176,8 @@ interface Notes {
 /**
  * The lines under the box, none when there is nothing to tell. While the page is still looking through files for
  * ones that show: how far it has looked. Otherwise how many skipped files the grid has left out ("so far" while pages
- * remain to be loaded; the page's own count of them before the grid has said), the one skipped file the person opened
- * that shows regardless, and, while the tree is showing, that the box does not apply to it. `status` is what a screen
- * reader is told: one message that does not change from page to page of a search, "Looking for files that show…" while
+ * remain to be loaded; the page's own count of them before the grid has said) and the one skipped file the person opened
+ * that shows regardless. `status` is what a screen reader is told: one message that does not change from page to page of a search, "Looking for files that show…" while
  * it runs and, when it is done, the count, what shows regardless and any note that nothing shows.
  */
 function notesOf(hiding: boolean, skippedSelected: boolean, skipped: number, { grid, files }: Progress): Notes {
@@ -185,15 +185,14 @@ function notesOf(hiding: boolean, skippedSelected: boolean, skipped: number, { g
   if (!hiding) return { lines: [], status: '' };
   const lines: string[] = [];
   const looking = grid?.looking ?? files?.looking;
-  if (looking !== undefined) return { lines: [lookingLine(looking.looked, looking.total), ...(files?.tree ? [TREE] : [])], status: SEARCHING };
+  if (looking !== undefined) return { lines: [lookingLine(looking.looked, looking.total)], status: SEARCHING };
   const said: string[] = [];
   if (grid === undefined && skipped > 0) said.push(hiddenCountLine(skipped));
   else if (grid !== undefined && grid.hidden > 0) said.push(hiddenCountLine(grid.hidden, grid.more));
   if (files?.exception) said.push(OPENED);
   lines.push(...said);
-  if (files?.tree) lines.push(TREE);
   if (grid?.empty) said.push('No thumbnails to show: every file was skipped.');
-  if (files?.empty) said.push('No files to show: every file listed here was skipped.');
+  if (files?.empty) said.push(files.tree ? TREE_ALL_HIDDEN : LIST_EMPTY);
   return { lines, status: said.map((sentence) => (sentence.endsWith('.') ? sentence : `${sentence}.`)).join(' ') };
 }
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { TreeNode } from '@aim/core/layout';
 import type { ReactElement } from 'react';
 import { AUTOMATIC_HEADER } from '../../lib/automatic-header.ts';
 import { HIDE_SKIPPED_KEY } from '../../lib/hide-skipped.ts';
@@ -1005,25 +1006,6 @@ describe('Hide skipped on the job page', () => {
         cy.contains('Showing 1–5 of 15').should('be.visible');
       });
 
-      it('says, while the tree is showing, that the box applies to the thumbnails and the list, not the tree', () => {
-        cy.intercept(FILES, (req) => {
-          if (req.query.view === 'tree') {
-            req.reply({ tree: { name: '/', count: 15, children: [{ name: 'DCIM', count: 15 }] } });
-            return;
-          }
-          req.reply({ items: rows15.slice(0, 5), total: 15, counts: counts(15), page: 1, per_page: PER_PAGE });
-        });
-        cy.mount(<ListOnly rows={rows15} />);
-        cy.contains('button', /^Tree$/).click();
-        cy.contains('li', 'DCIM').should('be.visible');
-        cy.contains('Hide skipped applies to the thumbnails and the file list, not the tree.')
-          .should('be.visible')
-          .should('have.attr', 'id')
-          .then((id) => cy.get(BOX).invoke('attr', 'aria-describedby').should('contain', id));
-        cy.contains('button', /^List$/).click();
-        cy.contains('not the tree').should('not.exist');
-      });
-
       it('marks the requests it sends by itself automatic, and the list\'s own first request not', () => {
         serveList(rows15);
         cy.mount(<ListOnly rows={rows15} />);
@@ -1263,6 +1245,422 @@ describe('Hide skipped on the job page', () => {
         cy.contains('button', 'Skipped 154').click();
         cy.get(STATUS).should('have.text', 'Skipped files show while Skipped is selected in Files.');
       });
+    });
+  });
+
+  describe('the Files tree', () => {
+    const sk = (name: string, count: number, skipped: number, children?: TreeNode[]): TreeNode => ({
+      name,
+      count,
+      skipped,
+      ...(children === undefined ? {} : { children }),
+    });
+    /** A: every file skipped. B: mixed. C: mixed, with a folder of nothing but skipped files inside. D: nothing skipped. */
+    const FULL: TreeNode = { name: '/', count: 13, skipped: 8, children: [sk('A', 3, 3), sk('B', 4, 2), sk('C', 4, 3, [sk('inner', 3, 3)]), sk('D', 2, 0)] };
+    /** The same job under the Skipped filter: every file the tree holds is skipped. */
+    const SKIPPED_ONLY: TreeNode = { name: '/', count: 8, skipped: 8, children: [sk('A', 3, 3), sk('B', 2, 2), sk('C', 3, 3, [sk('inner', 3, 3)])] };
+    /** The same job under the Imported filter: nothing skipped. */
+    const IMPORTED_ONLY: TreeNode = { name: '/', count: 5, skipped: 0, children: [sk('B', 2, 0), sk('C', 1, 0), sk('D', 2, 0)] };
+    /** A job in which every folder holds only skipped files. */
+    const EVERY_SKIPPED: TreeNode = { name: '/', count: 6, skipped: 6, children: [sk('A', 3, 3), sk('C', 3, 3, [sk('inner', 3, 3)])] };
+
+    const TREE_COUNTS = { ...COUNTS, all: 13, imported: 5, skipped: 8 };
+    const TREE_ITEMS = '[data-files-tree] li';
+    const STATUS = '[data-hide-skipped-status]';
+    /** The folder's own line: its name and its count, whatever is inside it. */
+    const folder = (name: string) => cy.contains(TREE_ITEMS, new RegExp(`^${name}/`));
+
+    interface Trees {
+      all: TreeNode;
+      skipped?: TreeNode;
+      imported?: TreeNode;
+    }
+    const BY_STATE: Trees = { all: FULL, skipped: SKIPPED_ONLY, imported: IMPORTED_ONLY };
+    const treeFor = (trees: Trees, status: string | undefined): TreeNode => {
+      if (status === 'skipped') return trees.skipped ?? trees.all;
+      if (status === 'imported') return trees.imported ?? trees.all;
+      return trees.all;
+    };
+
+    /** The tree answers by the state asked for, the list is two rows, and each file of `files` answers by its rowid. */
+    function serveTree(trees: Trees = BY_STATE, files: Record<number, JobFileItem> = {}): void {
+      cy.intercept(FILES, (req) => {
+        if (req.query.view === 'tree') {
+          req.reply({ tree: treeFor(trees, req.query.status as string | undefined), counts: TREE_COUNTS });
+          return;
+        }
+        req.reply({ items: filesOf(2, 2), total: 2, counts: TREE_COUNTS, page: 1, per_page: 200 });
+      }).as('files');
+      for (const [rowid, item] of Object.entries(files)) {
+        cy.intercept({ method: 'GET', pathname: `/api/jobs/1/files/${rowid}` }, item).as(`file${rowid}`);
+      }
+    }
+    const treeRequests = () =>
+      cy.get('@files.all').then((calls) => (calls as Array<{ request: { url: string } }>).filter((c) => c.request.url.includes('view=tree')));
+    const linkTo = (rowid: number): void => {
+      cy.window().then((win) => {
+        win.location.hash = `#file-${rowid}`;
+      });
+    };
+
+    function TreeView(): ReactElement {
+      return (
+        <HideSkippedProvider>
+          <HideSkippedHeader skipped={8}>
+            <h1>Job #1</h1>
+          </HideSkippedHeader>
+          <FilesTab jobId={1} counts={TREE_COUNTS} exporters={[]} />
+        </HideSkippedProvider>
+      );
+    }
+    const showTree = (): void => {
+      cy.get(ROWS).should('have.length', 2);
+      cy.contains('button', /^Tree$/).click();
+      cy.get('[data-files-tree]').should('be.visible');
+    };
+    /** A skipped file of the job (rowid 100) in the folder A, which holds only skipped files. */
+    const inA: JobFileItem = { ...filesOf(3, 0)[2]!, id: 100, relpath: 'A/DSC00100.JPG' };
+    const withFile = (o: Partial<JobFileItem>): JobFileItem => ({ ...inA, ...o });
+
+    afterEach(() => {
+      cy.window().then((win) => {
+        win.location.hash = '';
+      });
+    });
+
+    describe('with the box on (the default)', () => {
+      beforeEach(() => {
+        serveTree();
+        cy.mount(<TreeView />);
+        showTree();
+      });
+
+      it('leaves out a folder whose files are all skipped', () => {
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+      });
+
+      it('keeps a folder with some skipped files, with how many show of how many and how many are hidden', () => {
+        cy.contains(TREE_ITEMS, /^B\//).should('contain.text', '2 of 4, 2 skipped hidden');
+      });
+
+      it('leaves out a folder of only skipped files inside a folder that shows, which says how many it hides', () => {
+        folder('C').should('contain.text', '1 of 4, 3 skipped hidden');
+        cy.contains(TREE_ITEMS, /^inner\//).should('not.exist');
+      });
+
+      it('shows a folder with nothing skipped as before: its count, nothing about skipped', () => {
+        cy.contains(TREE_ITEMS, /^D\//).invoke('text').should('equal', 'D/2');
+      });
+
+      it('shows the folders that remain in the server\'s order', () => {
+        cy.get('[data-files-tree] > ul > li').should(($li) => expect([...$li].map((li) => li.textContent?.[0])).to.deep.equal(['B', 'C', 'D']));
+      });
+
+      it('asked for the tree once and asks for nothing more to do it', () => {
+        treeRequests().should('have.length', 1);
+        cy.get('@files.all').should('have.length', 2); // the list, then the tree
+      });
+
+      it('no longer says the box does not apply to the tree', () => {
+        cy.contains('not the tree').should('not.exist');
+        cy.contains('Hide skipped applies to').should('not.exist');
+      });
+
+      it('is a plain nested list: only the folders that show are in it, and it says nothing of its size that could be stale', () => {
+        cy.get(TREE_ITEMS).should('have.length', 3);
+        cy.get('[data-files-tree] [role], [data-files-tree] [aria-level], [data-files-tree] [aria-setsize]').should('not.exist');
+      });
+    });
+
+    describe('with the box off', () => {
+      it('shows every folder and its plain count again without asking the server, and hides again when checked', () => {
+        serveTree();
+        cy.mount(<TreeView />);
+        showTree();
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.get(BOX).uncheck();
+        folder('A').invoke('text').should('equal', 'A/3');
+        folder('B').invoke('text').should('equal', 'B/4');
+        folder('C').should('contain.text', 'C/4').and('contain.text', 'inner/3');
+        folder('D').invoke('text').should('equal', 'D/2');
+        treeRequests().should('have.length', 1);
+        cy.get(BOX).check();
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        folder('B').should('contain.text', '2 of 4, 2 skipped hidden');
+        treeRequests().should('have.length', 1);
+      });
+
+      it('stored off from an earlier visit: the same tree as before the feature and not a request more', () => {
+        cy.window().then((win) => win.localStorage.setItem(HIDE_SKIPPED_KEY, '0'));
+        serveTree({ all: FULL }, { 100: inA });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.get(TREE_ITEMS).should('have.length', 5);
+        cy.get('[data-files-tree]').invoke('text').should('equal', 'A/3B/4C/4inner/3D/2');
+        cy.contains('hidden').should('not.exist');
+        cy.get('@files.all').should('have.length', 2);
+        cy.get('@file100.all').should('have.length', 0);
+      });
+
+      it('an older server\'s tree (no skipped numbers) shows whole', () => {
+        const older: TreeNode = { name: '/', count: 15, children: [{ name: 'DCIM', count: 15 }] };
+        serveTree({ all: older });
+        cy.mount(<TreeView />);
+        showTree();
+        folder('DCIM').invoke('text').should('equal', 'DCIM/15');
+        cy.contains('not the tree').should('not.exist');
+      });
+    });
+
+    describe('Skipped selected in Files', () => {
+      it('implies the box off for the tree as for the list: every folder of skipped files shows, the box reads off and the stored choice is untouched', () => {
+        serveTree();
+        cy.mount(<TreeView />);
+        showTree();
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.contains('button', 'Skipped 8').click();
+        folder('A').invoke('text').should('equal', 'A/3');
+        folder('B').invoke('text').should('equal', 'B/2');
+        folder('C').should('contain.text', 'inner/3');
+        cy.get(BOX).should('not.be.checked').and('be.disabled');
+        cy.contains('hidden').should('not.exist');
+        cy.window().invoke('localStorage.getItem', HIDE_SKIPPED_KEY).should('equal', null);
+        cy.contains('button', 'All 13').click();
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.get(BOX).should('be.checked');
+      });
+
+      it('another state selected hides nothing, as nothing skipped is in it', () => {
+        serveTree();
+        cy.mount(<TreeView />);
+        showTree();
+        cy.contains('button', 'Imported 5').click();
+        folder('B').invoke('text').should('equal', 'B/2');
+        cy.get(TREE_ITEMS).should('have.length', 3);
+      });
+    });
+
+    describe('when every folder holds only skipped files', () => {
+      beforeEach(() => {
+        serveTree({ all: EVERY_SKIPPED });
+        cy.mount(<TreeView />);
+        showTree();
+      });
+
+      it('says that nothing shows instead of an empty box, and the status region says it too', () => {
+        cy.contains('No folders to show: every file in them was skipped.').should('be.visible');
+        cy.get(STATUS).should('contain.text', 'No folders to show: every file in them was skipped.');
+        cy.get(STATUS).should('not.contain.text', 'No files to show');
+        cy.get(TREE_ITEMS).should('not.exist');
+      });
+
+      it('shows the folders again with the box off, and the note goes', () => {
+        cy.get(BOX).uncheck();
+        folder('A').should('be.visible');
+        cy.contains('No folders to show').should('not.exist');
+        cy.get(STATUS).should('not.contain.text', 'No folders to show');
+      });
+
+      for (const scheme of ['light', 'dark'] as const) {
+        it(`passes axe, ${scheme}`, () => {
+          cy.emulateColorScheme(scheme);
+          cy.contains('No folders to show').should('be.visible');
+          cy.checkA11y();
+        });
+      }
+    });
+
+    describe('a file the person opened', () => {
+      it('shows the folder it is in although the folder holds only skipped files, counting that file as shown', () => {
+        serveTree({ all: FULL }, { 100: inA });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        folder('A').should('contain.text', '1 of 3, 2 skipped hidden');
+        cy.contains(TREE_ITEMS, /^B\//).should('exist');
+        cy.get('@file100.all').should('have.length', 1);
+        cy.get(STATUS).should('contain.text', '1 skipped file shown because you opened it');
+        cy.get(BOX).should('be.checked');
+        cy.window().invoke('localStorage.getItem', HIDE_SKIPPED_KEY).should('equal', null);
+      });
+
+      it('expands to a file deep in a folder: every folder on the way shows, the other folders of skipped files stay hidden', () => {
+        serveTree({ all: FULL }, { 101: withFile({ id: 101, relpath: 'C/inner/DSC00101.JPG' }) });
+        linkTo(101);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        folder('C').should('contain.text', '2 of 4, 2 skipped hidden').and('contain.text', 'inner/');
+        cy.contains(TREE_ITEMS, /^inner\//).should('contain.text', '1 of 3, 2 skipped hidden');
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+      });
+
+      it('moves with the next file opened: the first folder hides again and the second shows', () => {
+        serveTree({ all: FULL }, { 100: inA, 101: withFile({ id: 101, relpath: 'C/inner/DSC00101.JPG' }) });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        folder('A').should('contain.text', '1 of 3, 2 skipped hidden');
+        linkTo(101); // a link to a file brings the list, as it always did
+        cy.contains('button', /^List$/).should('have.attr', 'aria-pressed', 'true');
+        cy.contains('button', /^Tree$/).click();
+        cy.contains(TREE_ITEMS, /^inner\//).should('exist');
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+      });
+
+      it('is no exception when the file opened is not skipped: nothing extra shows and nothing is said', () => {
+        serveTree({ all: FULL }, { 100: withFile({ status: 'imported', reason: null }) });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.get('[data-files-tree]').should('be.visible');
+        cy.get('@file100.all').should('have.length', 1);
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.contains('shown because you opened it').should('not.exist');
+      });
+
+      it('is no exception for a skipped file at the top (no folder to show it in): nothing is said that the tree does not show', () => {
+        serveTree({ all: FULL }, { 100: withFile({ relpath: 'DSC00100.JPG' }) });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.get('[data-files-tree]').should('be.visible');
+        cy.get('@file100.all').should('have.length', 1);
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.get(STATUS).should('not.contain.text', 'shown because you opened it');
+      });
+
+      it('ends when the filter changes, and stays ended', () => {
+        serveTree(BY_STATE, { 100: inA });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        folder('A').should('exist');
+        cy.contains('button', 'Imported 5').click();
+        cy.contains('button', 'All 13').click();
+        folder('B').should('exist');
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.get(STATUS).should('not.contain.text', 'shown because you opened it');
+      });
+
+      it('asks for the file once, and not while the list shows or the box is off', () => {
+        serveTree({ all: FULL }, { 100: inA });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.get('@file100.all').should('have.length', 0);
+        cy.contains('button', /^Tree$/).click();
+        folder('A').should('exist');
+        cy.get(BOX).uncheck();
+        cy.contains('button', /^List$/).click();
+        cy.contains('button', /^Tree$/).click();
+        folder('A').should('contain.text', 'A/3');
+        cy.get('@file100.all').should('have.length', 1);
+      });
+
+      it('aborts the request for the file when the tree stops needing it before it answers, and drops a late answer', () => {
+        serveTree({ all: FULL });
+        const hold: { run?: () => void } = {};
+        cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/100' }, (req) => {
+          return new Promise<void>((resolve) => {
+            hold.run = () => {
+              req.reply(inA);
+              resolve();
+            };
+          });
+        }).as('file100');
+        cy.window().then((win) => cy.spy(win, 'fetch').as('fetch'));
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.wrap(null).should(() => expect(hold.run).to.be.a('function')); // the request has reached the route
+        cy.get(BOX).uncheck();
+        cy.get('@fetch').should((spy) => {
+          const call = (spy as unknown as sinon.SinonSpy).getCalls().find((c) => String(c.args[0]).endsWith('/files/100'));
+          expect((call?.args[1] as RequestInit | undefined)?.signal?.aborted).to.equal(true);
+        });
+        cy.then(() => hold.run?.());
+        folder('A').invoke('text').should('equal', 'A/3');
+      });
+
+      it('shows no exception, and says nothing, when the file cannot be read (it asked and was refused)', () => {
+        serveTree({ all: FULL });
+        cy.intercept({ method: 'GET', pathname: '/api/jobs/1/files/100' }, { statusCode: 404, body: { error: 'File not found' } }).as('gone');
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.get('[data-files-tree]').should('be.visible');
+        cy.wait('@gone');
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.get(STATUS).should('not.contain.text', 'shown because you opened it');
+        cy.get('[role=alert]').should('not.exist');
+      });
+
+      for (const scheme of ['light', 'dark'] as const) {
+        it(`passes axe with the folder of the file opened shown and said, ${scheme}`, () => {
+          cy.emulateColorScheme(scheme);
+          serveTree({ all: FULL }, { 100: inA });
+          linkTo(100);
+          cy.mount(<TreeView />);
+          cy.get(ROWS).should('have.length', 2);
+          cy.contains('button', /^Tree$/).click();
+          cy.contains('1 skipped file shown because you opened it').should('be.visible');
+          cy.checkA11y();
+        });
+      }
+    });
+
+    describe('keyboard and screen reader', () => {
+      it('leaves the focus on the box when it is toggled with the keys, and no node of the tree can hold the focus to lose', () => {
+        serveTree();
+        cy.mount(<TreeView />);
+        showTree();
+        cy.get('[data-files-tree]').find('a, button, input, select, [tabindex]').should('not.exist');
+        cy.get(BOX).focus();
+        cy.pressKey('Space');
+        folder('A').should('be.visible');
+        cy.focused().should('have.attr', 'type', 'checkbox');
+        cy.pressKey('Space');
+        cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
+        cy.focused().should('have.attr', 'type', 'checkbox');
+      });
+
+      it('speaks only at the start and the end of a search: the tree adds nothing to the one status region', () => {
+        serveTree();
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.get(STATUS).should('have.text', '8 skipped files hidden.');
+        cy.get(STATUS).then(($region) => {
+          const seen: string[] = [];
+          new MutationObserver(() => seen.push($region.text())).observe($region[0]!, { childList: true, characterData: true, subtree: true });
+          cy.contains('button', /^Tree$/).click();
+          folder('B').should('exist');
+          cy.contains('button', /^List$/).click();
+          cy.get(ROWS).should('have.length', 2);
+          cy.then(() => expect(seen).to.deep.equal([]));
+        });
+        cy.get('[role=status]').should('have.length', 1);
+      });
+
+      for (const scheme of ['light', 'dark'] as const) {
+        it(`passes axe with the tree filtered, ${scheme}`, () => {
+          cy.emulateColorScheme(scheme);
+          serveTree();
+          cy.mount(<TreeView />);
+          showTree();
+          folder('B').should('contain.text', '2 of 4, 2 skipped hidden');
+          cy.checkA11y();
+        });
+      }
     });
   });
 

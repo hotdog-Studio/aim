@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
-import { isHiddenFile, needsMore, shownFiles } from '../../lib/hide-skipped.ts';
+import { everyFolderHidden, isHiddenFile, needsMore, openedDirs, shownFiles } from '../../lib/hide-skipped.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
@@ -142,6 +142,29 @@ function useShownRow(
     row.scrollIntoView({ block: 'center' });
     shown.current = ask;
   }, [ask, loaded, url, rowCount]);
+}
+
+/**
+ * The folders of the skipped file the person opened, for the tree: the tree names folders only, so the file's path is
+ * read from its own record (`GET /api/jobs/<id>/files/<rowid>`) once, when `wanted` (skipped files are hidden and the
+ * tree is showing). Empty when the file is not a skipped one, has no folder, or could not be read; undefined until
+ * known. A refusal is not retried and says nothing: the folder simply hides with the others.
+ */
+function useOpenedDirs(jobId: number, opened: number | undefined, wanted: boolean): string[] | undefined {
+  const [found, setFound] = useState<{ rowid: number; dirs: string[] }>();
+  useEffect(() => {
+    if (!wanted || opened === undefined || found?.rowid === opened) return;
+    const controller = new AbortController();
+    api<JobFileItem>(`/api/jobs/${jobId}/files/${opened}`, { signal: controller.signal })
+      .then((file) => {
+        if (!controller.signal.aborted) setFound({ rowid: opened, dirs: file.status === 'skipped' ? openedDirs(file.relpath ?? '') : [] });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFound({ rowid: opened, dirs: [] });
+      });
+    return () => controller.abort();
+  }, [jobId, opened, wanted, found?.rowid]);
+  return opened !== undefined && found?.rowid === opened ? found.dirs : undefined;
 }
 
 const NO_PAGES: readonly ListBody[] = [];
@@ -346,6 +369,23 @@ function useChainedList(o: {
   return { rows, shown, last, wants, failed, retry };
 }
 
+/**
+ * What the box is told of what shows: `exception`, a skipped file the person opened shows although skipped files are
+ * hidden (its row in the list; the folders on the way to it, `openedFolders` of them, in the tree), and `empty`, nothing
+ * shows (no row; no folder) and no more is to come.
+ */
+function whatShows(
+  o:
+    | { tree: true; hide: boolean; openedFolders: number; allHidden: boolean }
+    | { tree: false; hide: boolean; opened: number | undefined; rows: readonly JobFileItem[]; shown: readonly JobFileItem[]; wants: boolean },
+): { exception: boolean; empty: boolean } {
+  if (o.tree) return { exception: o.hide && o.openedFolders > 0, empty: o.allHidden };
+  return {
+    exception: o.hide && o.opened !== undefined && o.rows.some((item) => item.id === o.opened && isSkippedRow(item)),
+    empty: o.hide && o.rows.length > 0 && o.shown.length === 0 && !o.wants,
+  };
+}
+
 interface FilesTabProps {
   jobId: number;
   counts: Record<string, number>;
@@ -371,7 +411,9 @@ interface FilesTabProps {
  * and offers "Try again". A skipped file the person opens (a tile click, a `#file-<rowid>` link) shows although skipped
  * files are hidden (`useMarkOpened`), until they open another or change the filter or search; a tile of a skipped file
  * clicked while Skipped is selected keeps that selection. The pager's Prev goes back to the page the person came from.
- * The tree is built by the server with no state per file: it is not filtered.
+ * The tree follows the box too: the server gives each folder the number of skipped files beneath it, and while skipped
+ * files are hidden a folder of only skipped files is left out, any other says how many show of how many and how many
+ * are hidden (`shownTree`); a skipped file the person opened keeps the folders on the way to it (`useOpenedDirs`).
  */
 export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly<FilesTabProps>): ReactElement {
   const [status, setStatus] = useState<string>();
@@ -427,12 +469,14 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
   }, [url]);
 
   const list = loaded?.url === url && 'list' in loaded ? loaded.list : undefined;
+  const treeBody = loaded !== undefined && 'tree' in loaded ? loaded.tree : undefined;
+  const openedPath = useOpenedDirs(jobId, opened, hide && view === 'tree');
+  const treeAllHidden = treeBody !== undefined && everyFolderHidden(treeBody, hide, openedPath);
   const { rows, shown, last, wants, failed, retry } = useChainedList({ jobId, url, status, q, list, listView: view === 'list', hide, looksOn, opened });
   useReportFiles({
     skippedSelected: status === 'skipped',
     tree: view === 'tree',
-    exception: hide && opened !== undefined && rows.some((item) => item.id === opened && isSkippedRow(item)),
-    empty: hide && rows.length > 0 && shown.length === 0 && !wants,
+    ...whatShows(view === 'tree' ? { tree: true, hide, openedFolders: openedPath?.length ?? 0, allHidden: treeAllHidden } : { tree: false, hide, opened, rows, shown, wants }),
     ...(wants ? { looking: { looked: last === undefined ? 0 : Math.min(last.page * last.per_page, last.total), total: last?.total ?? 0 } } : {}),
   });
 
@@ -504,7 +548,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
           {loaded.error}
         </p>
       )}
-      {loaded !== undefined && 'tree' in loaded && <FileTree tree={loaded.tree} />}
+      {treeBody !== undefined && <FileTree tree={treeBody} hide={hide} opened={openedPath} />}
       {list !== undefined && last !== undefined && (
         <>
           <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />

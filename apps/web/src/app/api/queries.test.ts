@@ -212,7 +212,7 @@ describe('query routes', () => {
     it('filters the tree and the csv like the list, and counts the whole job', async () => {
       const tree = await (await call(getFiles, '/api/jobs/1/files?view=tree&status=skipped', { id: '1' })).json();
       expect(tree).toEqual({
-        tree: { name: '/', count: 1, children: [{ name: 'DCIM', count: 1, children: [{ name: '100MSDCF', count: 1 }] }] },
+        tree: { name: '/', count: 1, skipped: 1, children: [{ name: 'DCIM', count: 1, skipped: 1, children: [{ name: '100MSDCF', count: 1, skipped: 1 }] }] },
         counts: { all: 2, pending: 0, imported: 1, partial: 0, failed: 0, skipped: 1, ignored: 0, cancelled: 0 },
       });
       const csv = await (await call(getFiles, '/api/jobs/1/files?format=csv&q=A.ARW', { id: '1' })).text();
@@ -221,6 +221,16 @@ describe('query routes', () => {
         'DCIM/100MSDCF/A.ARW,1,imported,,,,,,done,/x',
         '',
       ]);
+    });
+
+    it('answers the unfiltered tree with every folder and how many of its files are skipped: the server hides nothing', async () => {
+      const body = (await (await call(getFiles, '/api/jobs/1/files?view=tree', { id: '1' })).json()) as { tree: unknown };
+      expect(body.tree).toEqual({
+        name: '/',
+        count: 2,
+        skipped: 1,
+        children: [{ name: 'DCIM', count: 2, skipped: 1, children: [{ name: '100MSDCF', count: 2, skipped: 1 }] }],
+      });
     });
 
     it("reads the csv's locations by the exporter types in the job's snapshot: an rclone remote is no variant (R139)", async () => {

@@ -2,6 +2,8 @@
 // state is `skipped`, whatever its reason (already imported, at the destination, not taken, a duplicate, merged):
 // exactly the files the job's "Skipped" figure counts. No React and no DOM at import time.
 
+import type { TreeNode } from '@aim/core/layout';
+
 /** The localStorage key, one for every job; absent means on (the default). */
 export const HIDE_SKIPPED_KEY = 'aim-hide-skipped';
 
@@ -65,4 +67,59 @@ export function lookingLine(looked: number, total: number): string {
  */
 export function needsMore({ hiding, more, visible, wanted }: { hiding: boolean; more: boolean; visible: number; wanted: number }): boolean {
   return hiding && more && visible < wanted;
+}
+
+/** Said in place of the folders when skipped files are hidden and every folder holds only skipped files. */
+export const TREE_ALL_HIDDEN = 'No folders to show: every file in them was skipped.';
+
+/** A folder of the job's files tree as the page shows it: the node, how many skipped files beneath it are left out, and the folders in it that show. */
+export interface ShownFolder {
+  node: TreeNode;
+  hidden: number;
+  children: ShownFolder[];
+}
+
+/** A folder carries a count or children; a node with neither is a file. */
+export const isFolderNode = (node: TreeNode): boolean => node.count !== undefined || node.children !== undefined;
+
+/**
+ * The files tree as it shows while `hide`: a folder whose files, at any depth, are all skipped is left out (the
+ * server's `skipped` is the number of skipped files beneath a folder, as `count` is of all), and a folder with
+ * some skipped files stays with that number as `hidden`. `opened` is the folders on the way to the skipped file the
+ * person opened (`openedDirs`): they stay although they hold only skipped files, and that file counts as shown.
+ * A node without a `skipped` number (an older server) has none to hide. Nothing is hidden while not `hide`.
+ */
+export function shownTree(nodes: readonly TreeNode[], hide: boolean, opened: readonly string[] = []): ShownFolder[] {
+  const shown: ShownFolder[] = [];
+  for (const node of nodes) {
+    const onPath = isFolderNode(node) && opened[0] === node.name;
+    const count = node.count ?? 0;
+    const skipped = hide && isFolderNode(node) ? (node.skipped ?? 0) : 0;
+    if (skipped > 0 && skipped >= count && !onPath) continue;
+    shown.push({
+      node,
+      hidden: Math.max(0, skipped - (onPath && skipped > 0 ? 1 : 0)),
+      children: shownTree(node.children ?? [], hide, onPath ? opened.slice(1) : []),
+    });
+  }
+  return shown;
+}
+
+/** Whether the tree has folders and, while `hide`, every one of them is left out: all they hold is skipped files. */
+export function everyFolderHidden(root: TreeNode, hide: boolean, opened: readonly string[] = []): boolean {
+  return hide && (root.children?.length ?? 0) > 0 && shownTree(root.children ?? [], hide, opened).length === 0;
+}
+
+/**
+ * The number a folder shows: its count of files, or, when skipped files are hidden from it, how many show of how many
+ * in the style of the list's pager ("5 of 12, 7 skipped hidden"). Nothing for a node with no count.
+ */
+export function treeCountLabel(count: number | undefined, hidden: number): string | undefined {
+  if (count === undefined) return undefined;
+  return hidden > 0 ? `${count - hidden} of ${count}, ${hidden} skipped hidden` : String(count);
+}
+
+/** The folders of a file's path, split as the server builds the tree (empty segments dropped); none for a file at the root. */
+export function openedDirs(relpath: string): string[] {
+  return relpath.split('/').slice(0, -1).filter((part) => part !== '');
 }

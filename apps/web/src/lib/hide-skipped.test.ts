@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { HIDE_SKIPPED_KEY, hiddenCountLine, hidesSkipped, isHiddenFile, lookingLine, needsMore, readHideSkipped, shownFiles, storeHideSkipped } from './hide-skipped.ts';
+import type { TreeNode } from '@aim/core/layout';
+import {
+  HIDE_SKIPPED_KEY,
+  hiddenCountLine,
+  hidesSkipped,
+  isHiddenFile,
+  lookingLine,
+  needsMore,
+  openedDirs,
+  readHideSkipped,
+  shownFiles,
+  shownTree,
+  storeHideSkipped,
+  treeCountLabel,
+} from './hide-skipped.ts';
 
 /** A localStorage over a Map, and the Map to look into. */
 function memoryStorage(entries: Record<string, string> = {}) {
@@ -158,5 +172,110 @@ describe('isHiddenFile', () => {
     expect(isHiddenFile(true, 7, 7)).toBe(false);
     expect(isHiddenFile(false, 7, undefined)).toBe(false);
     expect(isHiddenFile(false, 7, 7)).toBe(false);
+  });
+});
+
+// The job's files tree: folders with the files beneath them (`count`) and how many of those are skipped (`skipped`).
+const folder = (name: string, count: number, skipped: number, children?: TreeNode[]): TreeNode => ({
+  name,
+  count,
+  skipped,
+  ...(children === undefined ? {} : { children }),
+});
+/** A: all skipped. B: mixed. C: mixed with an all-skipped folder inside. D: nothing skipped. */
+const TREE: TreeNode[] = [
+  folder('A', 2, 2),
+  folder('B', 3, 1),
+  folder('C', 5, 3, [folder('inner', 3, 3), folder('keep', 1, 0)]),
+  folder('D', 4, 0),
+];
+const namesOf = (shown: ReturnType<typeof shownTree>): string[] => shown.map((f) => f.node.name);
+
+describe('shownTree', () => {
+  it('shows every folder, with nothing hidden, while the box is off', () => {
+    const shown = shownTree(TREE, false);
+    expect(namesOf(shown)).toEqual(['A', 'B', 'C', 'D']);
+    expect(shown.map((f) => f.hidden)).toEqual([0, 0, 0, 0]);
+    expect(namesOf(shown[2]!.children)).toEqual(['inner', 'keep']);
+  });
+
+  it('leaves out a folder whose files, at any depth, are all skipped, and keeps the rest in order', () => {
+    expect(namesOf(shownTree(TREE, true))).toEqual(['B', 'C', 'D']);
+  });
+
+  it('keeps a mixed folder with the number of skipped files it hides, a clean one with none', () => {
+    const shown = shownTree(TREE, true);
+    expect(shown.map((f) => f.hidden)).toEqual([1, 3, 0]);
+  });
+
+  it('leaves out an all-skipped folder inside a mixed one, and the mixed one still counts it as hidden', () => {
+    const c = shownTree(TREE, true)[1]!;
+    expect(namesOf(c.children)).toEqual(['keep']);
+    expect(c.node.count).toBe(5);
+    expect(c.hidden).toBe(3);
+  });
+
+  it('leaves out a folder that holds only all-skipped folders (its own count says so)', () => {
+    const nested = [folder('X', 4, 4, [folder('x1', 2, 2), folder('x2', 2, 2)])];
+    expect(shownTree(nested, true)).toEqual([]);
+  });
+
+  it('shows a folder with no files and no skipped ones (a count of 0 is nothing to hide)', () => {
+    expect(namesOf(shownTree([folder('Empty', 0, 0)], true))).toEqual(['Empty']);
+  });
+
+  it('treats a folder without a skipped number (an older server) as having none hidden', () => {
+    const old: TreeNode[] = [{ name: 'DCIM', count: 5, children: [{ name: 'a', count: 5 }] }];
+    const shown = shownTree(old, true);
+    expect(namesOf(shown)).toEqual(['DCIM']);
+    expect(shown[0]!.hidden).toBe(0);
+    expect(shown[0]!.children[0]!.hidden).toBe(0);
+  });
+
+  it('keeps a node that is a file (no count, no children) as it is', () => {
+    const files: TreeNode[] = [{ name: 'a.JPG' }, folder('A', 1, 1)];
+    expect(namesOf(shownTree(files, true))).toEqual(['a.JPG']);
+  });
+
+  it('shows the folders on the way to the file the person opened although they hold only skipped files, counting that file as shown', () => {
+    const shown = shownTree(TREE, true, ['A']);
+    expect(namesOf(shown)).toEqual(['A', 'B', 'C', 'D']);
+    expect(shown[0]!.hidden).toBe(1);
+    const deep = shownTree(TREE, true, ['C', 'inner']);
+    expect(namesOf(deep)).toEqual(['B', 'C', 'D']);
+    expect(namesOf(deep[1]!.children)).toEqual(['inner', 'keep']);
+    expect(deep[1]!.hidden).toBe(2);
+    expect(deep[1]!.children[0]!.hidden).toBe(2);
+  });
+
+  it('does not let the opened file reach into a folder of the same name elsewhere', () => {
+    const shown = shownTree([folder('P', 2, 2, [folder('A', 2, 2)]), folder('A', 1, 1)], true, ['P', 'A']);
+    expect(namesOf(shown)).toEqual(['P']);
+    expect(namesOf(shown[0]!.children)).toEqual(['A']);
+  });
+
+  it('never reports a negative number of hidden files', () => {
+    expect(shownTree([folder('A', 2, 0)], true, ['A'])[0]!.hidden).toBe(0);
+  });
+});
+
+describe('treeCountLabel', () => {
+  it('is the plain count when nothing is hidden, in the style of the list pager when some are', () => {
+    expect(treeCountLabel(12, 0)).toBe('12');
+    expect(treeCountLabel(12, 7)).toBe('5 of 12, 7 skipped hidden');
+    expect(treeCountLabel(1, 0)).toBe('1');
+  });
+
+  it('is nothing for a node with no count', () => {
+    expect(treeCountLabel(undefined, 0)).toBeUndefined();
+  });
+});
+
+describe('openedDirs', () => {
+  it('is the folders of a path, as the server splits them, and none for a file at the root', () => {
+    expect(openedDirs('DCIM/100MSDCF/DSC00001.JPG')).toEqual(['DCIM', '100MSDCF']);
+    expect(openedDirs('DSC00001.JPG')).toEqual([]);
+    expect(openedDirs('/DCIM//a/x.JPG')).toEqual(['DCIM', 'a']);
+    expect(openedDirs('')).toEqual([]);
   });
 });

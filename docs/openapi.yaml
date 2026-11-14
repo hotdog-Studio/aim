@@ -438,7 +438,8 @@ paths:
       tags: [Jobs]
       summary: A job's files
       description: |
-        The list (a page), `view=tree` (folders with file counts; every matching file, no paging) or
+        The list (a page), `view=tree` (folders with file counts and the number of those files that are skipped;
+        every matching file, no paging) or
         `format=csv` (every matching file, one column set per exporter). `around` answers the page
         that holds that file under the same filters.
       parameters:
@@ -1687,6 +1688,12 @@ components:
       properties:
         name: {type: string}
         count: {type: integer}
+        skipped:
+          type: integer
+          description: |
+            A job's files tree only: how many of the `count` files beneath this folder are in state `skipped`,
+            whatever the reason. Always present there, 0 when none; absent from a layout preview. The job page's
+            "Hide skipped" leaves out a folder whose `skipped` equals its `count`. Nothing is filtered by the server.
         children: {type: array, items: {$ref: '#/components/schemas/TreeNode'}}
     JobFilesTree:
       type: object
