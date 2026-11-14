@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 interface LaneSuites {
   LANE_SUITES: readonly string[];
+  LANE_RUN_ENV: Readonly<Record<string, string>>;
   sameSuite(file: string, suite: string): boolean;
 }
 
@@ -15,9 +16,17 @@ export function isLaneSuite(file: string | undefined): boolean {
   return lane.LANE_SUITES.some((suite) => lane.sameSuite(file, suite));
 }
 
-/** Sets `AIM_BUNDLED_TOOLS_DIR` to nothing in `env` ("no fetched tools here", tools.ts `bundledDirOf`) unless `file` is a lane suite, which keeps `env` as it is. */
+/** Whether `env` says that this run is the real-tool lane (`LANE_RUN_ENV`, set by `preflight:lane:native` and nothing else). */
+export function isLaneRun(env: NodeJS.ProcessEnv): boolean {
+  return Object.entries(lane.LANE_RUN_ENV).every(([name, value]) => env[name] === value);
+}
+
+/**
+ * Sets `AIM_BUNDLED_TOOLS_DIR` to nothing in `env` ("no fetched tools here", tools.ts `bundledDirOf`) unless `file` is a lane suite AND this run is the lane,
+ * which keeps `env` as it is. The unit run starts no program that ships with AIM, a lane suite's real-tool cases included: they skip there, as they do on Linux.
+ */
 export function hermeticTools(file: string | undefined, env: NodeJS.ProcessEnv): void {
-  if (!isLaneSuite(file)) env.AIM_BUNDLED_TOOLS_DIR = '';
+  if (!(isLaneSuite(file) && isLaneRun(env))) env.AIM_BUNDLED_TOOLS_DIR = '';
 }
 
 /** The absolute path of a repo file, as vitest names a test file (forward slashes). */

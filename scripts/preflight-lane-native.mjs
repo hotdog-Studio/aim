@@ -9,7 +9,8 @@
 //   1. every tool is asked first (scripts/assert-lane-tools.mjs --host): found the way the product finds it (the worker's resolver: the
 //      tools folder, then PATH, never a .cmd) and held to the Dockerfile's pins. A tool that is missing or wrong fails the stage AT ONCE
 //      with ONE message naming every such tool and the line of docs/deploy.md to follow; no suite starts;
-//   2. the suites run on the worker project with the junit reporter;
+//   2. the suites run on the worker project with the junit reporter, and with `LANE_RUN_ENV` set: the lane is the one run of the worker project in which a
+//      lane suite starts the fetched tools (apps/worker/test/hermetic-tools.ts), so a suite that lost its tools is a skip here and the check below fails it;
 //   3. scripts/junit-skips.mjs --lane --allow=windows fails a skipped case that is on neither the lane's list nor WINDOWS_ALLOWED_SKIPS
 //      (scripts/lane-suites.mjs: what cannot exist on Windows, each with its reason), and a suite that ran no case.
 //
@@ -24,7 +25,7 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { checkToolsOnHost, hostDeps, pinsOf, printLines } from './assert-lane-tools.mjs';
 import { groupOfTool, probesForHost, WINDOWS_TOOLS_HEADING, windowsDocsLine } from './lane-tools.mjs';
-import { LANE_SUITES } from './lane-suites.mjs';
+import { LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 
 // An upper-case drive letter: vitest names its projects' files by the path it was started from, and the repo's own scripts are run from one.
 const ROOT = path.join(import.meta.dirname, '..').replace(/^[a-z]:/, (drive) => drive.toUpperCase());
@@ -61,7 +62,7 @@ export function missingToolsMessage(bad, deployText, total) {
 
 /**
  * The stage. `deps`: `platform`, `deployText`, `suites`; `checkTools()` resolving with `{ results, where }`; `removeReport(file)`;
- * `runVitest(args)` and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
+ * `runVitest(args, env)` (`env`: what the run adds to its environment, `LANE_RUN_ENV`) and `checkReport(file, extraArgs)` resolving with exit codes; `reportExists(file)`; `log(line)` and `err(line)`. Resolves with
  * the exit code.
  */
 export async function runNativeLane(deps) {
@@ -82,7 +83,7 @@ export async function runNativeLane(deps) {
   const noHugin = results.some((r) => r.skipped !== undefined);
   if (noHugin) log('preflight:lane:native: Hugin did not unpack on the last tools:fetch, so its four suites are allowed to skip (and only they, and only for that); see the skipped lines above');
   await deps.removeReport(REPORT); // the report of an earlier run must not pass for this one's
-  const vitest = await deps.runVitest(vitestArgs(deps.suites));
+  const vitest = await deps.runVitest(vitestArgs(deps.suites), LANE_RUN_ENV);
   if (!(await deps.reportExists(REPORT))) {
     err(`preflight:lane:native: vitest ended ${vitest} and wrote no JUnit report (${REPORT})`);
     log('preflight:lane:native FAILED with exit 1');
@@ -94,10 +95,10 @@ export async function runNativeLane(deps) {
   return code;
 }
 
-/** Runs `file args` in the repo with the terminal for its output; resolves with its exit code (1 if it could not start). */
-function runHere(file, args) {
+/** Runs `file args` in the repo, with `extraEnv` added to the environment and the terminal for its output; resolves with its exit code (1 if it could not start). */
+function runHere(file, args, extraEnv = {}) {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { cwd: ROOT, env: process.env, stdio: 'inherit' });
+    const child = spawn(file, args, { cwd: ROOT, env: { ...process.env, ...extraEnv }, stdio: 'inherit' });
     child.on('error', (e) => {
       console.error(`${file} could not start: ${e.message}`);
       resolve(1);
@@ -116,7 +117,7 @@ async function main() {
     suites: LANE_SUITES,
     checkTools: async () => checkToolsOnHost(probesForHost(pinsOf(dockerfile, requirements), process.platform), await hostDeps()),
     removeReport: (file) => rm(path.join(ROOT, file), { force: true }),
-    runVitest: (args) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args]),
+    runVitest: (args, env) => runHere(process.execPath, [path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs'), ...args], env),
     reportExists: (file) => Promise.resolve(existsSync(path.join(ROOT, file))),
     checkReport: (file, extra) => runHere(process.execPath, [path.join(ROOT, 'scripts', 'junit-skips.mjs'), '--lane', '--allow=windows', ...extra, path.join(ROOT, file)]),
     log: (line) => console.log(line),

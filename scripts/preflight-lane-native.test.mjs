@@ -14,7 +14,7 @@ import { after, before, describe, it } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { checkTools, checkToolsOnHost, hostDeps, PROBE_TIMEOUT_MS, pinsOf, probeRunner, report } from './assert-lane-tools.mjs';
 import { probesFor, probesForHost, WINDOWS_TOOL_GROUPS } from './lane-tools.mjs';
-import { LANE_SUITES } from './lane-suites.mjs';
+import { LANE_RUN_ENV, LANE_SUITES } from './lane-suites.mjs';
 import { unavailableOnHost } from './tools-manifest.mjs';
 import { missingToolsMessage, REPORT, runNativeLane, vitestArgs } from './preflight-lane-native.mjs';
 
@@ -74,8 +74,8 @@ describe('the stage (a fake world)', () => {
           return { results, where: new Map(results.map((r) => [r.name, `C:\\tools\\${r.name}.exe`])) };
         },
         removeReport: async () => void calls.push('remove'),
-        runVitest: async (args) => {
-          calls.push(['vitest', args]);
+        runVitest: async (args, env) => {
+          calls.push(['vitest', args, env]);
           return vitest;
         },
         reportExists: async () => report,
@@ -103,9 +103,10 @@ describe('the stage (a fake world)', () => {
     assert.equal(await runNativeLane(w.deps), 0);
     assert.equal(w.calls[0], 'tools');
     assert.equal(w.calls[1], 'remove');
-    const [kind, args] = w.calls[2];
+    const [kind, args, env] = w.calls[2];
     assert.equal(kind, 'vitest');
     assert.deepEqual(args, vitestArgs(LANE_SUITES));
+    assert.deepEqual(env, LANE_RUN_ENV, 'the lane is the one run of the worker project whose lane suites start the fetched tools (apps/worker/test/hermetic-tools.ts)');
     assert.deepEqual(w.calls[3], ['check', REPORT, []]);
     assert.equal(w.errs.length, 0);
     assert.match(w.out.join('\n'), /preflight:lane:native PASSED/);

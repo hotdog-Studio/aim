@@ -28,6 +28,15 @@ export const LANE_SUITES = [
 ];
 
 /**
+ * What a command sets in the environment of the vitest run that IS the real-tool lane on this PC (`preflight:lane:native`). The worker project's
+ * setup file (apps/worker/test/hermetic-tools.ts) drops `AIM_BUNDLED_TOOLS_DIR` from every test file of every other run, a lane suite among them: the
+ * unit run (`corepack pnpm test`, the gate's `test:ci`) starts no fetched program, as on Linux, and a lane suite's real-tool cases run once, in the
+ * lane. One place decides it: a lane suite keeps the fetched tools only when this variable is set to 1. The gate hands the tools folder to every stage
+ * of the Windows half (the native smoke and the lane need it); this is how the unit stage, which is the same worker project, does not use it.
+ */
+export const LANE_RUN_ENV = { AIM_REAL_TOOL_LANE: '1' };
+
+/**
  * Test files that call `commandExists(` and are NOT lane suites, with the reason: they test the lookup itself or only stub it.
  * (apps/worker/src/transforms/preview-jpeg.lane.test.ts runs only on the owner's own RAW and 3D files, which a clean checkout does not have, so it is not a lane suite at all.)
  */
