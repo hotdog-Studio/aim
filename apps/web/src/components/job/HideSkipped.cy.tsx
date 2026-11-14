@@ -1450,10 +1450,18 @@ describe('Hide skipped on the job page', () => {
       });
 
       it('says that nothing shows instead of an empty box, and the status region says it too', () => {
-        cy.contains('No folders to show: every file in them was skipped.').should('be.visible');
+        cy.get('[data-files-tree]').should('be.visible').and('have.text', 'No folders to show: every file in them was skipped.');
         cy.get(STATUS).should('contain.text', 'No folders to show: every file in them was skipped.');
         cy.get(STATUS).should('not.contain.text', 'No files to show');
         cy.get(TREE_ITEMS).should('not.exist');
+      });
+
+      it('says plainly "No folders" for a job with no folder at all, which is not a case of hiding', () => {
+        serveTree({ all: { name: '/', count: 2, skipped: 2 } });
+        cy.contains('button', /^List$/).click();
+        cy.contains('button', /^Tree$/).click();
+        cy.get('[data-files-tree]').should('have.text', 'No folders');
+        cy.get(STATUS).should('not.contain.text', 'No folders to show');
       });
 
       it('shows the folders again with the box off, and the note goes', () => {

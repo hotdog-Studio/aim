@@ -7,6 +7,7 @@ import {
   isHiddenFile,
   lookingLine,
   needsMore,
+  everyFolderHidden,
   openedDirs,
   readHideSkipped,
   shownFiles,
@@ -256,6 +257,28 @@ describe('shownTree', () => {
 
   it('never reports a negative number of hidden files', () => {
     expect(shownTree([folder('A', 2, 0)], true, ['A'])[0]!.hidden).toBe(0);
+  });
+});
+
+describe('everyFolderHidden', () => {
+  const root = (children: TreeNode[]): TreeNode => ({ name: '/', count: 9, skipped: 9, children });
+
+  it('is true while hiding when every folder holds only skipped files, at the top level', () => {
+    expect(everyFolderHidden(root([folder('A', 2, 2), folder('B', 3, 3)]), true)).toBe(true);
+  });
+
+  it('is false while not hiding, or when a folder shows', () => {
+    expect(everyFolderHidden(root([folder('A', 2, 2)]), false)).toBe(false);
+    expect(everyFolderHidden(root([folder('A', 2, 2), folder('B', 3, 1)]), true)).toBe(false);
+  });
+
+  it('is false for a tree with no folder at all: nothing was hidden', () => {
+    expect(everyFolderHidden({ name: '/', count: 2, skipped: 2 }, true)).toBe(false);
+    expect(everyFolderHidden(root([]), true)).toBe(false);
+  });
+
+  it('is false when the folder of the file the person opened keeps one shown', () => {
+    expect(everyFolderHidden(root([folder('A', 2, 2)]), true, ['A'])).toBe(false);
   });
 });
 
