@@ -84,7 +84,7 @@ function resultOf(line: string): ChildResult | undefined {
 const NAME = 'the built-in HEIC decoder';
 
 /** The last line the child wrote to stderr, which is the reason it gives (its warnings come before it). */
-const lastLine = (text: string): string => text.split(/\r\n|\r|\n/).filter((line) => line.trim() !== '').at(-1)?.trim() ?? '';
+const lastLine = (text: string): string => text.split(/\r\n|\r|\n/).findLast((line) => line.trim() !== '')?.trim() ?? '';
 
 /** A failed run in words for the job log: the child's own reason, a timeout, or what a death with no word probably was. */
 function explain(error: unknown): Error {

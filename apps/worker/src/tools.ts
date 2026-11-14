@@ -9,13 +9,16 @@ import path from 'node:path';
 import { configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 
+/** Where a tool was found: the tools folder, what ships with AIM, or PATH. */
+export type ToolSource = 'tools' | 'bundled' | 'path';
+
 /** A tool that was found and can be started. */
 export interface RunnableTool {
   name: string;
   /** Absolute. With `entry` the JavaScript entry of a package (AIM's own Node starts it), not a program. */
   path: string;
   /** Where it was found: the tools folder (itself, a subfolder or a subfolder's `bin`), what ships with AIM (the bundled place), or PATH. */
-  via: 'tools' | 'bundled' | 'path';
+  via: ToolSource;
   runnable: true;
   /** Set for the Immich CLI that ships as a package: `path` is its JavaScript entry, never a command. A bundled program has no `entry`. */
   entry?: true;
@@ -25,7 +28,7 @@ export interface RunnableTool {
 export interface ShimTool {
   name: string;
   path: string;
-  via: 'tools' | 'bundled' | 'path';
+  via: ToolSource;
   runnable: false;
   reason: 'cmd-shim';
 }
@@ -114,7 +117,7 @@ async function subfolders(dir: string): Promise<string[]> {
 
 interface Place {
   dir: string;
-  via: 'tools' | 'bundled' | 'path';
+  via: ToolSource;
 }
 
 /** PATH split by the machine's delimiter; Windows lets an entry be quoted. */
@@ -164,7 +167,7 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
   const now = opts.now ?? Date.now;
   const cache = new Map<string, { at: number; answer: Promise<ResolvedTool | undefined> }>();
 
-  const toolsPlaces = async (folder: string | undefined, via: Place['via'] = 'tools'): Promise<Place[]> => {
+  const toolsPlaces = async (folder: string | undefined, via: ToolSource = 'tools'): Promise<Place[]> => {
     if (folder === undefined || folder === '') return [];
     const subs = await subfolders(folder);
     return [folder, ...subs, ...subs.map((sub) => path.join(sub, 'bin'))].map((dir): Place => ({ dir, via }));

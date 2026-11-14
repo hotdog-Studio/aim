@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, Ref } from 'react';
 import { api, errorMessages } from '../../lib/api.ts';
-import { isHiddenFile, needsMore, shownFiles } from '../../lib/hide-skipped.ts';
+import { isHiddenFile, needsMore, withoutSkipped } from '../../lib/hide-skipped.ts';
 import { STRIP_MAX_LIMIT, STRIP_PAGE_SIZE } from '../../lib/thumb-strip.ts';
 import type { StripFile } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
@@ -145,7 +145,7 @@ export function ThumbStrip({
   }
 
   const leftOut = (f: StripFile): boolean => isHiddenFile(f.skipped, f.rowid, opened);
-  const shown = shownFiles(tiles, hide, leftOut);
+  const shown = hide ? withoutSkipped(tiles, leftOut) : tiles;
   const more = !finished && tiles.length < total;
   const wants = needsMore({ hiding: looksOn, more, visible: shown.length, wanted }) && error === undefined;
   const hiddenHeld = useMemo(() => tiles.filter((f) => isHiddenFile(f.skipped, f.rowid, opened)).length, [tiles, opened]);
@@ -223,8 +223,9 @@ export function ThumbStrip({
     if (focusFrom === undefined || loading || wants) return;
     setFocusFrom(undefined);
     const isLeftOut = (f: StripFile): boolean => isHiddenFile(f.skipped, f.rowid, opened);
-    const added = shownFiles(tiles.slice(focusFrom), hide, isLeftOut).at(0);
-    const kept = shownFiles(tiles.slice(0, focusFrom), hide, isLeftOut).at(-1);
+    const showing = (list: readonly StripFile[]): readonly StripFile[] => (hide ? withoutSkipped(list, isLeftOut) : list);
+    const added = showing(tiles.slice(focusFrom)).at(0);
+    const kept = showing(tiles.slice(0, focusFrom)).at(-1);
     if (error === undefined && added !== undefined) setFocusRowid(added.rowid);
     else if (error !== undefined || more) setRefocusButton(true);
     else if (kept === undefined) setFocusNote(true);

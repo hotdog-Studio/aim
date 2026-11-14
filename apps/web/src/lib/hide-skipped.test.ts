@@ -10,10 +10,10 @@ import {
   everyFolderHidden,
   openedDirs,
   readHideSkipped,
-  shownFiles,
   shownTree,
   storeHideSkipped,
   treeCountLabel,
+  withoutSkipped,
 } from './hide-skipped.ts';
 
 /** A localStorage over a Map, and the Map to look into. */
@@ -89,7 +89,7 @@ describe('hidesSkipped', () => {
   });
 });
 
-describe('shownFiles', () => {
+describe('withoutSkipped', () => {
   const files = [
     { id: 1, skipped: false },
     { id: 2, skipped: true },
@@ -98,18 +98,18 @@ describe('shownFiles', () => {
   ];
   const isSkipped = (f: { skipped: boolean }): boolean => f.skipped;
 
-  it('drops the skipped files while hiding, keeping the order of the rest', () => {
-    expect(shownFiles(files, true, isSkipped).map((f) => f.id)).toEqual([1, 3]);
+  it('drops the skipped files, keeping the order of the rest', () => {
+    expect(withoutSkipped(files, isSkipped).map((f) => f.id)).toEqual([1, 3]);
   });
 
-  it('keeps every file when not hiding, and copes with none', () => {
-    expect(shownFiles(files, false, isSkipped)).toEqual(files);
-    expect(shownFiles([], true, isSkipped)).toEqual([]);
+  it('keeps every file when none is skipped, and copes with none', () => {
+    expect(withoutSkipped(files.filter((f) => !f.skipped), isSkipped)).toEqual([files[0], files[2]]);
+    expect(withoutSkipped([], isSkipped)).toEqual([]);
   });
 
   it('leaves the list it was given alone', () => {
     const before = structuredClone(files);
-    shownFiles(files, true, isSkipped);
+    withoutSkipped(files, isSkipped);
     expect(files).toEqual(before);
   });
 });

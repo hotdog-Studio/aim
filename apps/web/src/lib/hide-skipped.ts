@@ -42,9 +42,9 @@ export function isHiddenFile(skipped: boolean, id: number, opened: number | unde
   return skipped && id !== opened;
 }
 
-/** `files` without the skipped ones while `hide`; the list itself when not. */
-export function shownFiles<T>(files: readonly T[], hide: boolean, isSkipped: (file: T) => boolean): readonly T[] {
-  return hide ? files.filter((file) => !isSkipped(file)) : files;
+/** `files` without the skipped ones, in their order. The caller applies it only while skipped files are hidden and keeps the list itself otherwise. */
+export function withoutSkipped<T>(files: readonly T[], isSkipped: (file: T) => boolean): readonly T[] {
+  return files.filter((file) => !isSkipped(file));
 }
 
 /**

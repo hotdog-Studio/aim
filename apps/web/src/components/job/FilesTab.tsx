@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
-import { everyFolderHidden, isHiddenFile, needsMore, openedDirs, shownFiles } from '../../lib/hide-skipped.ts';
+import { everyFolderHidden, isHiddenFile, needsMore, openedDirs, withoutSkipped } from '../../lib/hide-skipped.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
@@ -344,7 +344,7 @@ function useChainedList(o: {
   const pages = hide && chained?.url === url ? chained.pages : NO_PAGES;
   const last = pages.at(-1) ?? list;
   const rows = list === undefined ? NO_ROWS : appendedRows(list.items, pages);
-  const shown = shownFiles(rows, hide, (item) => isHiddenFile(isSkippedRow(item), item.id, opened));
+  const shown = hide ? withoutSkipped(rows, (item) => isHiddenFile(isSkippedRow(item), item.id, opened)) : rows;
   const failed = chainError?.url === url ? chainError : undefined;
   const more = last !== undefined && last.page * last.per_page < last.total;
   const wants = listView && failed === undefined && list !== undefined && needsMore({ hiding: looksOn, more, visible: shown.length, wanted: list.per_page });
