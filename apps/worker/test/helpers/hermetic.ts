@@ -23,7 +23,7 @@ export function isLaneRun(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * Sets `AIM_BUNDLED_TOOLS_DIR` to nothing in `env` ("no fetched tools here", tools.ts `bundledDirOf`) unless `file` is a lane suite AND this run is the lane,
- * which keeps `env` as it is. The unit run starts no program that ships with AIM, a lane suite's real-tool cases included: they skip there, as they do on Linux.
+ * which keeps `env` as it is. The unit run starts no program that ships with AIM, a lane suite's real-tool cases included: they skip there when the fetched folder is the only source of tools.
  */
 export function hermeticTools(file: string | undefined, env: NodeJS.ProcessEnv): void {
   if (!(isLaneSuite(file) && isLaneRun(env))) env.AIM_BUNDLED_TOOLS_DIR = '';

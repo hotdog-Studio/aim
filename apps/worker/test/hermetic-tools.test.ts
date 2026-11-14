@@ -25,7 +25,7 @@ describe('the worker project is hermetic about the programs that ship with AIM',
     }
   });
 
-  it("takes the folder away from a lane suite too in any other run (the unit run, the gate's test:ci): its real-tool cases skip there, as on Linux", () => {
+  it("takes the folder away from a lane suite too in any other run (the unit run, the gate's test:ci): its real-tool cases skip there when the fetched folder is the only source of tools", () => {
     for (const suite of LANE_SUITES) {
       const env: NodeJS.ProcessEnv = { AIM_BUNDLED_TOOLS_DIR: 'C:/tools' };
       hermeticTools(repoFile(suite), env);

@@ -5,9 +5,10 @@
 // looks there after the tools folder and before PATH, whether the checkout fetched them or `AIM_BUNDLED_TOOLS_DIR` names that folder (the local
 // gate sets it for every stage). A unit test that never meant to run a program (`GET /rclone/remotes` "without rclone", the importer's
 // thumbnails, the shutdown and test-hook suites) then found the real one and started it. Starting rclone.exe takes a fraction of a second on an
-// idle PC and seconds on a busy one, and the unit run is a busy one: its lane suites ran Hugin's programs (each takes every core) and restic beside
-// eleven busy workers, and a new rclone.exe was seen silent for 11 to 13 s there (the gate of `d1325da` failed at the 10 s bound, that of `5f3b0ff`
-// at the 15 s bound of the sftp helper). The same suites run again, alone, in the lane.
+// idle PC and seconds on a busy one, and the unit run is a busy one: with its lane suites inside, a new rclone.exe was seen silent for 11 to 13 s in 2 of 5
+// measured runs (the gate of `d1325da` failed at the 10 s bound, that of `5f3b0ff` at the 15 s bound of the sftp helper), and a test canary started
+// about five times slower while one of Hugin's programs was alive. That is a correlation (the lane suites' Hugin, restic and rclone ran beside eleven
+// busy workers; paging and Defender were not examined), not a shown mechanism. The same suites run again, alone, in the lane.
 //
 // `AIM_BUNDLED_TOOLS_DIR` set to nothing is the convention for "no fetched tools here" (tools.ts, `bundledDirOf`). A file listed in
 // scripts/lane-suites.mjs (the suites that run against real binaries and skip when there are none) keeps the environment it was started with only
