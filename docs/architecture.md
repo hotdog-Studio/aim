@@ -134,8 +134,8 @@ production deploy, `dist/main.mjs` and `node_modules`), `web/` (Next's standalon
 (`--config.inject-workspace-packages=true --config.node-linker=hoisted`, not `--legacy`, which ignores the lockfile under a hoisted linker): a flat `node_modules` of real
 folders, the same locked versions the image installs with its isolated linker, and the build checks every deployed package against the lockfile. Next's standalone output
 holds absolute junctions that break Next's own dependency lookup when copied as folders, so the build flattens it into one `web/node_modules` (a package present in two
-versions fails the build) and removes the `.bin` folders. Any link left under the folder, and any `.env` or log file copied into it, fails the build. The Dockerfile does not
-use this script. See [deploy.md](deploy.md#build-the-folder-from-a-clone).
+versions fails the build) and removes the `.bin` folders. Any link left under the folder, and any `.env` or log file copied into it, fails the build. The Linux Dockerfile does not
+use this script. `Dockerfile.windows` copies its output into the Windows container image, which the release pipeline builds on its Windows agent and has not built or run yet ([deploy.md](deploy.md#the-three-images)). See [deploy.md](deploy.md#build-the-folder-from-a-clone).
 
 ### The Windows helper
 

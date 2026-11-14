@@ -803,7 +803,7 @@ exporter starts it with AIM's own Node on its entry file.
 
 ### The native real-tool gate (`preflight:lane:native`)
 
-The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs that `corepack pnpm tools:fetch` put in the clone's `vendor\tools` folder, with no other step ([Tools on Windows](deploy.md#tools-on-windows)). There is no Windows agent and no Windows stage in Jenkins, so this one is local: it is part of `preflight` right after `preflight:native`, and on any
+The same 20 suites (`LANE_SUITES`) have a second gate that runs on the Windows development PC itself, against the programs that `corepack pnpm tools:fetch` put in the clone's `vendor\tools` folder, with no other step ([Tools on Windows](deploy.md#tools-on-windows)). Jenkins has a Windows agent, but the only stage that uses it builds the Windows container image ([below](#the-platform-images-arm64-and-windows)) and runs no suite, so this gate is local: it is part of `preflight` right after `preflight:native`, and on any
 other system it prints ``preflight:lane:native: not Windows, nothing to do (the real-tool lane of the Linux image is `corepack pnpm preflight:lane`)`` and exits 0 (a `package.json` script cannot branch on the platform, so `preflight` stays one command line everywhere).
 `scripts/preflight-lane-native.mjs` runs four steps (the first failure ends it, except that the skip check still runs after a failed vitest):
 
@@ -859,7 +859,9 @@ Jenkins runs the `Jenkinsfile` on every push to every branch, in this order:
 | Component | `pnpm --filter @aim/web cypress:component` | `corepack pnpm cypress:component` |
 | E2E | The fixture cards, the e2e stack, `scripts/smoke.mjs`, then the Cypress suite on a fresh stack | `corepack pnpm preflight:image` |
 | SonarQube analysis, quality gate | The scan, then a wait for the gate | `corepack pnpm sonar` |
-| Release | On a green `main`, or the current sprint's `sprint-<N>/<name>`: the git tag, then the image pushed to the registry (`:latest` only from `main`) | none |
+| Build platform images | Only on a build that will release: the Linux arm64 image on the `linux-arm64` agent and the Windows image on the `windows-x64` agent, each started once ([below](#the-platform-images-arm64-and-windows)) | none |
+| Release | On a green `main`, or the current sprint's `sprint-<N>/<name>`: the git tag, then the Linux x64 image pushed to the registry (`:<sha8>`, `:<version>`, and `:latest` only from `main`) | none |
+| Push platform images | After the tag: the arm64 and Windows images pushed by the agents that hold them | none |
 | Cleanup | Local image tags, `docker system prune -f`, the workspace | none |
 
 Each test stage publishes its JUnit report (`results/vitest/`, `results/vitest-lane/`, `results/vitest-loop/`,
@@ -868,7 +870,7 @@ stage also keeps the stack logs and a listing of the exported files. The `Run â€
 their local equivalents only in where things run: the agent is a container on the host's Docker, so
 the e2e stack joins the agent's network and is reached by its name there rather than by a published
 port. The job's Jenkins globals (`AIM_ALLOW_LOOP`, `AIM_APP_IMAGE`, `AIM_REGISTRY`,
-`AIM_SONAR_PROJECT_KEY`, `AIM_GIT_CREDENTIALS_ID`) are described at the top of the `Jenkinsfile`.
+`AIM_SONAR_PROJECT_KEY`, `AIM_GIT_CREDENTIALS_ID`, `AIM_PLATFORM_IMAGES`, `AIM_AGENT_REGISTRY`) are described at the top of the `Jenkinsfile`.
 
 A loop stage that did not cover everything makes a build UNSTABLE, not green. That is the case when the global `AIM_ALLOW_LOOP`
 is not `1`, and when the suite ran but skipped a case itself: `node scripts/junit-skips.mjs results/vitest-loop/test-results.xml`
@@ -877,6 +879,37 @@ R771). The mark applies on a branch that releases (`scripts/ci-release.mjs --che
 branch); on any other branch the log says the stage skipped and the build stays as it is. UNSTABLE holds the release back: the
 Release stage pushes a tag and an image only for a build whose result is SUCCESS (R940), so a host that loses its loop driver
 stops releases until the suite runs again instead of shipping a version whose card path went untested.
+
+### The platform images (arm64 and Windows)
+
+A build that will release (`main`, or the current sprint's branch) also builds the Linux arm64 image on the `linux-arm64` agent and the Windows image
+on the `windows-x64` agent, after the quality gate and before the Release stage, and pushes them after it ([deploy.md](deploy.md#the-three-images) has
+what the images are). **Status: built by the pipeline, not yet run.** No Jenkins run has built either image and no machine has started either, so
+nothing below has been seen to work on an agent; the first release run that includes them is their first test.
+
+Each image is started once, as a **start check**. It is not a test lane: no unit, integration, real-tool, Cypress or SonarQube run happens on an
+agent. The check is `scripts/ci-images.mjs check`:
+
+- It runs the image as one container (login off, nothing published) and polls `GET /api/health` inside it, through `docker exec`, until it
+  answers 200 with the build's own version.
+- It then asks the running worker for its tools, starts each program the image is meant to ship by the path the worker found (arm64: the Linux
+  image's list; Windows: every program the tools manifest ships), and judges the answer with the real-tool lane's own table
+  (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). It loads `sharp` the way the worker does. The password-hash module is loaded too, but a
+  failure of it is only reported.
+- A failure fails the build before the git tag, so no version number is used, and the failing program or module is named. The container is
+  removed by name with its volumes, also after an aborted build (the next run on that agent sweeps a leftover).
+
+What it proves, once it has run: the image builds on that platform, starts, answers its health check, and the programs it ships start inside it.
+What it does not prove: that a job runs, that an import, a transform or an export produces the right files, that a card or a camera is seen, that the
+login works (it runs with the login off), that the Immich CLI or `enblend` start (the check does not start them),
+or that a folder of the host can hold the Windows image's config folder.
+
+`scripts/ci-images.test.mjs` (the logic against a recorded Docker), `scripts/ci-images-probe.test.mjs` (the in-container script, run against a
+stand-in of the web server's rules), `scripts/jenkinsfile.test.mjs` (the stage order, that nothing is tagged unless both images started, the
+timeouts, the cleanup by name, that the Linux x64 build and push are unchanged, and a lexical check that the Groovy closes: it is not a parser) and
+`scripts/dockerfile-windows.test.mjs` run in `test:scripts`. They run no engine. What only a real Jenkins run can show, for the first run to
+settle: the Groovy itself, the agents' checkouts, the arm64 build's time and memory, the Windows base image and Node download, whether the
+Windows container has the Visual C++ runtime its native modules need and can keep SQLite's database on a volume, and every program's answer inside the container.
 
 ### The nightly job
 
