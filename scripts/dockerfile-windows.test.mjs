@@ -38,7 +38,7 @@ describe('Dockerfile.windows', () => {
   });
 
   it('takes Node from the official zip, pinned by version and SHA-256, verified in the build, never from an installer', () => {
-    const run = of('RUN').join('\n');
+    const run = of('RUN').find((l) => l.includes('nodejs.org'));
     assert.match(windows, /^ARG NODE_VERSION=24\.\d+\.\d+$/m);
     assert.match(windows, /^ARG NODE_SHA256_X64=[0-9a-f]{64}$/m);
     assert.match(run, /https:\/\/nodejs\.org\/dist\/v\{0\}\/node-v\{0\}-win-x64\.zip/);
@@ -46,6 +46,24 @@ describe('Dockerfile.windows', () => {
     assert.match(run, /if \(\$actual -ne \$env:NODE_SHA256_X64\) \{ throw/);
     assert.ok(run.indexOf('Get-FileHash') < run.indexOf('Expand-Archive'), 'the hash is checked before the archive is unpacked');
     assert.ok(!/msiexec|\.msi|Start-Process|\.exe\s+\/(?:s|quiet)/i.test(run.replace('node.exe', '')), 'no installer is run');
+  });
+
+  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core has none: argon2, dnglab and Hugin import them)', () => {
+    const run = of('RUN').find((l) => l.includes('vc_redist'));
+    assert.match(windows, /^ARG VCREDIST_VERSION=14\.\d+\.\d+\.\d+$/m);
+    const sha = /^ARG VCREDIST_SHA256_X64=([0-9a-f]{64})$/m.exec(windows)?.[1];
+    assert.ok(sha, 'the SHA-256 is pinned in lower case');
+    const url = /^ARG VCREDIST_URL_X64=(\S+)$/m.exec(windows)?.[1];
+    assert.match(url, /^https:\/\/download\.visualstudio\.microsoft\.com\/download\/pr\/[0-9a-f-]{36}\/[0-9A-F]{64}\/VC_redist\.x64\.exe$/);
+    assert.equal(url.split('/').at(-2).toLowerCase(), sha, 'the address carries the SHA-256 of the file as its second to last segment');
+    assert.ok(instructions.every((l) => !l.includes('aka.ms')), 'the always-latest link is not fetched (it cannot be pinned)');
+    assert.match(run, /Get-FileHash -Algorithm SHA256/);
+    assert.match(run, /if \(\$actual -ne \$env:VCREDIST_SHA256_X64\) \{ throw/);
+    assert.ok(run.indexOf('Get-FileHash') < run.indexOf('Start-Process'), 'the hash is checked before the installer runs');
+    assert.match(run, /-ArgumentList '\/install', '\/quiet', '\/norestart' -Wait -PassThru/);
+    assert.match(run, /@\(0, 3010\) -notcontains \$install\.ExitCode/);
+    for (const dll of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll']) assert.ok(run.includes(`'${dll}'`), dll);
+    assert.ok(windows.indexOf('vc_redist') < windows.indexOf('COPY aim/'), 'before the app is copied');
   });
 
   it('runs its RUN steps in Windows PowerShell with errors fatal, by the full path', () => {

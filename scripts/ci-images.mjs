@@ -21,7 +21,7 @@
 // Which branches release is scripts/ci-release.mjs's `decide`; the tag names are its `plan`'s image tags with the platform's suffix (the tests
 // compare the two). Everything that touches docker, the file system or the clock is injected, so scripts/ci-images.test.mjs drives it with
 // recorded fakes; `main` wires the real ones. No shell string is built: docker gets an argument array.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import console from 'node:console';
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -82,15 +82,14 @@ export function buildArgs({ platform, version, sha, commit }) {
   return ['build', '--isolation=hyperv', '-f', path.join('dist', IMAGE_FILE), ...common, 'dist'];
 }
 
-/** The command the start check runs inside the container: GET /api/health on its own loopback, the body printed when the answer is 200. No double quote anywhere (Windows command lines). */
+/**
+ * The command the start check runs inside the container: GET /api/health on its own loopback, the body printed when the answer is 200. When it is not,
+ * the REASON is printed (`HTTP 500`, or the connection error's code such as ECONNREFUSED) and the exit code is 1, so the poll that failed says why
+ * (a poll that only said "Command failed: docker exec ..." hid the HTTP 500 of the first Windows run). No double quote anywhere (Windows command lines).
+ */
 export function healthCommand(platform) {
-  const script = "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok)process.exit(1);console.log(await r.text())},()=>process.exit(1))";
-  return [platformOf(platform).node, '-e', script];
-}
-
-/** The same for GET /api/notifications, which the start check only reports on. */
-export function notificationsCommand(platform) {
-  const script = "fetch('http://127.0.0.1:8000/api/notifications').then(r=>r.text().then(t=>console.log(r.status+' '+t)))";
+  const script =
+    "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok){console.log('HTTP '+r.status);process.exit(1)}console.log(await r.text())},e=>{console.log(String((e.cause&&e.cause.code)||e.message));process.exit(1)})";
   return [platformOf(platform).node, '-e', script];
 }
 
@@ -175,7 +174,7 @@ export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs,
       return reported;
     } catch (error) {
       if (error instanceof Mismatch) throw error;
-      last = error.message.split('\n')[0];
+      last = failureOf(error);
     }
     const running = tryRun(run, ['inspect', '--format', '{{.State.Running}}', id]);
     if (running !== undefined && running.trim() === 'false') {
@@ -190,9 +189,25 @@ export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs,
   return poll();
 }
 
-function tryRun(run, args) {
+/** What a failed poll said: the reason `healthCommand` printed, else the first line of the error (docker's own words, when docker itself failed). */
+function failureOf(error) {
+  const printed = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0] : '';
+  return printed !== '' ? printed : String(error.message).split('\n')[0];
+}
+
+/** Runs the diagnosis when there is one; it only adds lines to the log, and whatever it throws must not take the place of the failure it explains. */
+function tryDiagnose(diagnose, exec, log) {
+  if (diagnose === undefined) return;
   try {
-    return run(args, { timeoutMs: 60_000 });
+    diagnose(exec);
+  } catch (error) {
+    log(`start check: diagnosis failed: ${String(error.message).split('\n')[0]}`);
+  }
+}
+
+function tryRun(run, args, opts = {}) {
+  try {
+    return run(args, { timeoutMs: 60_000, ...opts });
   } catch {
     return undefined;
   }
@@ -215,7 +230,7 @@ export const containerPattern = (platform) => new RegExp(`^aim-ci-${platformOf(p
 /** What `removeContainer` did with one container: 'removed', 'absent', or the text of why it could not be removed. */
 function removeContainer({ run, name }) {
   try {
-    run(['container', 'inspect', '--format', '{{.Id}}', name], { timeoutMs: 60_000 });
+    run(['container', 'inspect', '--format', '{{.Id}}', name], { timeoutMs: 60_000, quiet: true });
   } catch {
     return 'absent';
   }
@@ -253,28 +268,45 @@ export function sweepLeftovers({ platform, run, log }) {
 }
 
 /**
- * The environment of the check container, the one setting the probe needs: the login OFF, so `GET /api/state` and `/api/notifications` (which go through
- * the web's session check) answer 200 to a request without a session. The e2e smoke runs its image with the login ON (`AIM_AUTH=on`) and logs in over HTTP;
- * the check has nothing to log in for, and nothing is published or reachable from outside (the probe runs inside the container, and so does the health poll,
- * both through `docker exec` to `127.0.0.1:8000`). With the login off the app only refuses a Host that is not AIM_PUBLIC_URL's when AIM_PUBLIC_URL is set; it
- * is NOT set here (a test pins that), so the Host `127.0.0.1:8000` is accepted.
+ * What the start check prints of a container's log, in one screen: the first lines (how it started) and the last (how it ended), the blocks that repeat
+ * collapsed to one with a count. A line that starts with white space belongs to the entry above it (a stack trace), so a repeated error is one block.
+ * The Windows run that failed on argon2 wrote the same ten-line error six times and the check showed none of it as the container's log.
  */
-export const CHECK_ENV = ['-e', 'AIM_AUTH=off'];
+export function summariseLog(text, { head = 15, tail = 25, width = 300 } = {}) {
+  const lines = text.split(/\r?\n/);
+  while (lines.length > 0 && lines.at(-1).trim() === '') lines.pop();
+  if (lines.length === 0) return '(the container wrote nothing)';
+  const entries = [];
+  for (const line of lines) {
+    if (entries.length > 0 && /^\s/.test(line)) entries.at(-1).lines.push(line);
+    else entries.push({ lines: [line], count: 1 });
+  }
+  const collapsed = [];
+  for (const entry of entries) {
+    const before = collapsed.at(-1);
+    if (before?.lines.join('\n') === entry.lines.join('\n')) before.count += 1;
+    else collapsed.push(entry);
+  }
+  const clip = (line) => (line.length > width ? `${line.slice(0, width)}...` : line);
+  const flat = collapsed.flatMap((e) => (e.count === 1 ? e.lines : [...e.lines, `(the same ${e.lines.length > 1 ? 'block' : 'line'} again ${e.count - 1} more time(s))`])).map((l) => clip(l));
+  if (flat.length <= head + tail) return flat.join('\n');
+  return [...flat.slice(0, head), `... ${flat.length - head - tail} line(s) left out ...`, ...flat.slice(-tail)].join('\n');
+}
 
 /**
- * The start check: one container from `ref` named `name`, started detached, polled, the image's programs and native modules proven inside it, and
- * removed whatever happens (by the id `docker run` printed, with its volumes; by name when `docker run` itself failed). A container of that name
- * left by an earlier run is removed first. The container's last log lines and (best effort) its notifications are printed, so the first run shows
- * what the worker said about the helper and the tools. `prove` is `async (exec) => problems` (scripts/ci-images-probe.mjs), run after /api/health
- * answered; any problem fails the check with the tool or module named.
+ * The start check: one container from `ref` named `name`, started detached (the image as shipped: the login ON, no setting of ours), polled, the sign-in,
+ * the image's programs and native modules proven inside it, and removed whatever happens (by the id `docker run` printed, with its volumes; by name when
+ * `docker run` itself failed). A container of that name left by an earlier run is removed first. The container's log (both of its streams, summarised) is
+ * printed, and the probe prints the notifications, so the run shows what the worker said about the helper and the tools. `prove` is `async (exec) => problems` (scripts/ci-images-probe.mjs), run after /api/health
+ * answered; any problem fails the check with the tool or module named. `diagnose(exec)` runs when /api/health never answered, and logs whether the modules load.
  */
-export async function startCheck({ platform, ref, name, version, run, now, sleep, log, intervalMs, prove }) {
+export async function startCheck({ platform, ref, name, version, run, now, sleep, log, intervalMs, prove, diagnose }) {
   const { runFlags, waitMs } = platformOf(platform);
   const leftover = removeContainer({ run, name });
   if (leftover !== 'absent') reportContainer(log, name, leftover);
   let id;
   try {
-    id = run(['run', '-d', '--name', name, ...CHECK_ENV, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
+    id = run(['run', '-d', '--name', name, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
   } catch (error) {
     reportContainer(log, name, removeContainer({ run, name }));
     throw error;
@@ -285,19 +317,21 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
   }
   log(`start check: container ${name} (${id.slice(0, 12)}) from ${ref}`);
   try {
-    await waitHealthy({ platform, id, version, run, now, sleep, timeoutMs: waitMs, intervalMs, log });
+    const exec = (args, opts) => run(['exec', id, ...args], opts);
+    try {
+      await waitHealthy({ platform, id, version, run, now, sleep, timeoutMs: waitMs, intervalMs, log });
+    } catch (error) {
+      // the web never answered, so the probe cannot run: say whether the native modules load (the cause of the first Windows failure, which the web's own log hides)
+      tryDiagnose(diagnose, exec, log);
+      throw error;
+    }
     if (prove !== undefined) {
-      const problems = await prove((args, opts) => run(['exec', id, ...args], opts));
+      const problems = await prove(exec);
       if (problems.length > 0) throw new Error(`the image does not hold what it is meant to ship:\n- ${problems.join('\n- ')}`);
     }
-    const notes = tryRun(run, ['exec', id, ...notificationsCommand(platform)]);
-    if (notes !== undefined) {
-      log(`start check: notifications: ${notes.trim().slice(0, 2000) || '(none)'}`);
-      if (/Windows helper/.test(notes)) log('start check: WARNING the worker reports a problem with the Windows helper (a container may not allow its job object); see the log above');
-    }
   } finally {
-    const logs = tryRun(run, ['logs', '--tail', '60', id]);
-    if (logs !== undefined) log(`start check: the container's last log lines:\n${logs.trimEnd()}`);
+    const logs = tryRun(run, ['logs', '--tail', '500', id], { both: true });
+    if (logs !== undefined) log(`start check: the container's log (its first and last lines, repeated blocks once):\n${summariseLog(logs)}`);
     try {
       run(['rm', '-f', '-v', id], { timeoutMs: 120_000 });
       log(`start check: container ${name} removed (with its volumes)`);
@@ -328,7 +362,7 @@ export function cleanImages({ branch, version, sha, target, platform, run, log }
   const stuck = [];
   for (const ref of imageRefs({ branch, version, sha, target, platform })) {
     try {
-      run(['image', 'inspect', '--format', '{{.Id}}', ref], { timeoutMs: 60_000 });
+      run(['image', 'inspect', '--format', '{{.Id}}', ref], { timeoutMs: 60_000, quiet: true });
     } catch {
       log(`${ref} is not here`);
       continue;
@@ -384,13 +418,25 @@ export function realDocker(args, opts = {}) {
   return runTool('docker', args, opts);
 }
 
-/** One program started from an argument array (as scripts/ci-release.mjs's runner does): no shell, the command found as the agent's Docker is installed. */
-function runTool(command, args, { show = false, timeoutMs } = {}) {
+/**
+ * One program started from an argument array (as scripts/ci-release.mjs's runner does): no shell, the command found as the agent's Docker is installed.
+ * `show`: docker writes to the build log as it goes (a build, a push). `quiet`: its error text is not printed to the build log (an `inspect` that finds
+ * nothing is an answer, not an error; the error object still carries it). `both`: the result is stdout then stderr (`docker logs` hands a container's
+ * stderr to its own stderr, and the container's errors are what a failed check needs to show).
+ */
+function runTool(command, args, { show = false, quiet = false, both = false, timeoutMs } = {}) {
   if (show) {
     execFileSync(command, args, { stdio: ['ignore', 'inherit', 'inherit'], timeout: timeoutMs });
     return '';
   }
-  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs });
+  const maxBuffer = 64 * 1024 * 1024;
+  if (both) {
+    const result = spawnSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer, timeout: timeoutMs });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`${command} ${args[0]} exited ${result.status}: ${String(result.stderr).split('\n')[0]}`);
+    return [result.stdout, result.stderr].filter((part) => part !== '').join('\n');
+  }
+  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', quiet ? 'pipe' : 'inherit'], maxBuffer, timeout: timeoutMs });
 }
 
 /** Runs one command with the real environment; returns the exit code. Deps are injectable for the tests. */
@@ -443,8 +489,8 @@ async function dispatch(command, input, deps) {
       const now = deps.now ?? (() => Date.now());
       const sleep = deps.sleep ?? sleepMs;
       const name = containerName(platform, input.sha);
-      const prove = deps.prove ?? (await provingOf({ platform, now, sleep, log, deps }));
-      await startCheck({ platform, ref: localRef(platform, input.sha), name, version: input.version, run, now, sleep, log, intervalMs: deps.intervalMs, prove });
+      const proof = deps.prove === undefined ? await provingOf({ platform, now, sleep, log, deps }) : { prove: deps.prove, diagnose: deps.diagnose };
+      await startCheck({ platform, ref: localRef(platform, input.sha), name, version: input.version, run, now, sleep, log, intervalMs: deps.intervalMs, ...proof });
       break;
     }
     case 'sweep':
@@ -481,7 +527,7 @@ async function provingOf({ platform, now, sleep, log, deps }) {
   const { pinsOf } = await import('./assert-lane-tools.mjs');
   const pins = deps.pins ?? pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
   const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest(), pins });
-  return (exec) => probe.proveImage({ spec, exec, now, sleep, log });
+  return { prove: (exec) => probe.proveImage({ spec, exec, now, sleep, log }), diagnose: (exec) => probe.diagnoseModules({ spec, exec, log }) };
 }
 
 /** The Windows context: the build folder checked, then Dockerfile.windows beside it in dist/. */

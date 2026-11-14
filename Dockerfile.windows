@@ -34,6 +34,29 @@ RUN [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tl
     Remove-Item -Force $zip; `
     & C:\node\node.exe --version
 
+# The Visual C++ runtime (the v14 Redistributable, x64): Server Core does not carry it, and three of what this image ships need it. Seen on the first
+# Jenkins run (build 3): @node-rs/argon2's binding imports VCRUNTIME140.dll and VCRUNTIME140_1.dll, and napi-rs's loader reports a binding that
+# cannot load as "Cannot find native binding"; the web then failed on every request. Also imported: dnglab (VCRUNTIME140), Hugin's tools (those two,
+# MSVCP140.dll and VCOMP140.dll). Read from the PE import tables of the files, see the task report; sharp, better-sqlite3, ffmpeg, rclone and restic
+# import none of them. The installer is Microsoft's own, from the versioned address download.visualstudio.microsoft.com publishes it at (the
+# second path segment of that address is the file's SHA-256), pinned by version and by SHA-256 as the Node zip is, and run silently (/install
+# /quiet /norestart: learn.microsoft.com, "Redistribute Visual C++ files"). The link that is always the latest, aka.ms/vc14/vc_redist.x64.exe,
+# is not used: it cannot be pinned. Exit code 3010 is "installed, restart wanted", which a container has no use for. The licence terms are
+# https://aka.ms/VCRedistLicense; this image is for the owner's private registry (D88): offering it for public pulls is the open licence question.
+# Bump the three ARGs together on purpose; the SHA-256 is that of the file at the address.
+ARG VCREDIST_VERSION=14.52.37029.0
+ARG VCREDIST_SHA256_X64=9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9
+ARG VCREDIST_URL_X64=https://download.visualstudio.microsoft.com/download/pr/78d061c5-9ef3-42ab-98ed-3309d1095dc4/9C02C9ED120F671B900E6B9471D890E3B2414117A7E53F4AE2E855466FA2B7C9/VC_redist.x64.exe
+RUN [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; `
+    $exe = 'C:\vc_redist.x64.exe'; `
+    Invoke-WebRequest -UseBasicParsing -OutFile $exe -Uri $env:VCREDIST_URL_X64; `
+    $actual = (Get-FileHash -Algorithm SHA256 -Path $exe).Hash.ToLowerInvariant(); `
+    if ($actual -ne $env:VCREDIST_SHA256_X64) { throw ('vc_redist.x64.exe has SHA-256 {0}, not the pinned {1} (version {2})' -f $actual, $env:VCREDIST_SHA256_X64, $env:VCREDIST_VERSION) }; `
+    $install = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru; `
+    if (@(0, 3010) -notcontains $install.ExitCode) { throw ('vc_redist.x64.exe exited with {0}' -f $install.ExitCode) }; `
+    Remove-Item -Force $exe; `
+    foreach ($dll in 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll') { if (-not (Test-Path (Join-Path 'C:\Windows\System32' $dll))) { throw ('{0} is not in System32 after the Visual C++ runtime was installed' -f $dll) } }
+
 # A literal PATH (no dependence on what the base image's configuration holds): Node first, then the system folders a shell needs.
 ENV PATH="C:\node;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
 

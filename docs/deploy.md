@@ -306,12 +306,13 @@ the first of the three has ever been run by anyone.
 | Image | Tags | Pull | Status |
 | --- | --- | --- | --- |
 | Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker pull <registry>/hotdogstudio/aim:<version>` | In use, and exactly as before |
-| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Written to be built by the pipeline; not yet built or run |
-| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Written to be built by the pipeline; not yet built or run |
+| Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Built and started once by a Jenkins run (v1.18.2, build 3), whose start check passed; not pushed yet |
+| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Built by a Jenkins run (build 3); its start check failed (the web could not load its password hash, see the Windows image below); the fix has not run yet |
 
-**Status of the arm64 and Windows images, as of this writing.** No Jenkins run has built either of them, and no machine has started either of
-them: they are written to be built by the pipeline, and are "built by the pipeline, not yet run", and the first release run that includes them is their first test. Everything below about them
-says what the build files and the pipeline are written to do, not what anyone has seen happen. Do not rely on them until a release has made them
+**Status of the arm64 and Windows images, as of this writing.** One Jenkins run (v1.18.2, build 3) has built both. The arm64 image started and its
+start check passed, but its password hash was not checked properly (the check looked in a place the web does not use), and nothing has been pushed. The Windows image built, and
+its start check failed: the web answered an error on every request because `@node-rs/argon2` did not load, and the image has not been started since the change described below. Everything below
+about them says what the build files and the pipeline are written to do, plus those two results, not more. Do not rely on them until a release has pushed them
 and you have started one yourself.
 
 - **The bare tags are the Linux x64 image.** A box that pulls `:<version>` gets what it always got. There is no single multi-platform tag: a
@@ -327,11 +328,10 @@ and you have started one yourself.
 ### What the release does before it tags
 
 For a release the pipeline builds the arm64 image on its Raspberry Pi agent and the Windows image on its Windows agent (a Windows 11 virtual
-machine), in parallel, after the quality gate and before the git tag. Each platform image is then **started once**: one container, with the login off
-and nothing published, whose `/api/health` must answer with this build's version. The start check also asks the running worker which programs it
+machine), in parallel, after the quality gate and before the git tag. Each platform image is then **started once**: one container, the image as it ships
+(the login on) and nothing published, whose `/api/health` must answer with this build's version. The start check also asks the running worker which programs it
 found, starts each program the worker lists, by the path it resolved, holds it to the answer the real-tool tests expect of it, and
-loads `sharp`. A program the worker does not list (`enblend`, `heif-enc`) is not asked, and the Immich CLI, which AIM runs with its own Node, is not started; a group of programs of which the worker lists none fails the check. A program the worker lists but cannot find, or that does not start, fails the check and is named. The password-hash module is
-only reported, not required. The container is removed afterwards, with its volumes.
+loads `sharp`. The check also signs in: it creates the first user (a throwaway name and a random password that stay inside the container) and signs in once, which makes the web hash and verify a password, and it loads the password-hash module the way the web does. A program the worker does not list (`enblend`, `heif-enc`) is not asked, and the Immich CLI, which AIM runs with its own Node, is not started; a group of programs of which the worker lists none fails the check. A program the worker lists but cannot find, or that does not start, fails the check and is named. A password hash that does not work fails the check. The container is removed afterwards, with its volumes.
 
 Only after both checks have passed is the git tag made, and then the images are pushed: the two platform images by the agents that hold them, the
 Linux x64 image as before. A platform that cannot build, or whose image does not start, therefore fails the build before the tag, and no version
@@ -360,7 +360,7 @@ puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). It i
   installs use). The pipeline builds it and starts it with `--isolation=hyperv` on a Windows 11 machine, and that is the only way it is written
   for; other hosts and isolation modes are not promised.
 - **Base.** `mcr.microsoft.com/windows/servercore:ltsc2025` (Server Core and not Nano Server, because the Windows helper is a .NET Framework program,
-  which Nano Server cannot run), plus Node 24 from the official zip, whose version and SHA-256 are pinned in `Dockerfile.windows`. The base image is
+  which Nano Server cannot run), plus Node 24 from the official zip and the Visual C++ runtime (the v14 Redistributable, x64), each pinned in `Dockerfile.windows` by version and SHA-256 and checked before it is used. Server Core does not carry the Visual C++ runtime; `@node-rs/argon2` (the password hash), dnglab and Hugin's programs need it, and the first Jenkins run showed what its absence does (the web answered HTTP 500 on every request). The runtime is Microsoft's, under its own licence terms (<https://aka.ms/VCRedistLicense>); like the base layers it is in the image for the owner's private registry, and whether the image may be offered for public pulls stays the open question. The base image is
   Microsoft's: the Docker Hub page of `microsoft/windows-servercore` prints Microsoft's supplemental licence terms for the Windows container base
   image. Read them before you run it. The project's registry holds the base layers too (the owner accepted that).
 - **Size.** Several gigabytes, and not measured. The Server Core base layers alone are said to be about 5 GB (the figure the push's own log line uses and the base image's published size class; not measured here), and AIM with its `node_modules` and the programs

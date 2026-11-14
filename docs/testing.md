@@ -884,32 +884,34 @@ stops releases until the suite runs again instead of shipping a version whose ca
 
 A build that will release (`main`, or the current sprint's branch) also builds the Linux arm64 image on the `linux-arm64` agent and the Windows image
 on the `windows-x64` agent, after the quality gate and before the Release stage, and pushes them after it ([deploy.md](deploy.md#the-three-images) has
-what the images are). **Status: written to be built by the pipeline; not yet built or run.** No Jenkins run has built either image and no machine has started either, so
-nothing below has been seen to work on an agent; the first release run that includes them is their first test.
+what the images are). **Status: one Jenkins run (v1.18.2, build 3) has built both.** The arm64 image started and passed its start check (its password-hash check looked where the web does not look, and only warned); the Windows image
+was built and failed its start check (the web could not load `@node-rs/argon2`, because Server Core has no Visual C++ runtime). Nothing was pushed. What is described below the
+change that followed has not run on an agent; the next release run that includes the images is its test.
 
 Each image is started once, as a **start check**. It is not a test lane: no unit, integration, real-tool, Cypress or SonarQube run happens on an
 agent. The check is `scripts/ci-images.mjs check`:
 
-- It runs the image as one container (login off, nothing published) and polls `GET /api/health` inside it, through `docker exec`, until it
-  answers 200 with the build's own version.
+- It runs the image as one container (as shipped, the login on, nothing published) and polls `GET /api/health` inside it, through `docker exec`, until it
+  answers 200 with the build's own version. The poll that fails says why (`HTTP 500`, `ECONNREFUSED`), and when health never answers the check also loads the native modules inside the container and logs the chain of why one does not.
 - It then asks the running worker for its tools, starts each program the worker lists, by the path it found (arm64: the Linux
   image's list; Windows: every program the tools manifest ships), and judges the answer with the real-tool lane's own table
-  (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). A program the worker does not list (`enblend`, `heif-enc`) is not asked, the Immich CLI is not started, and a group of which the worker lists none fails. It loads `sharp` the way the worker does. The password-hash module is loaded too, but a
-  failure of it is only reported.
+  (`scripts/lane-tools.mjs`, `scripts/assert-lane-tools.mjs`). A program the worker does not list (`enblend`, `heif-enc`) is not asked, the Immich CLI is not started, and a group of which the worker lists none fails. It loads `sharp` the way the worker does. Before that it **signs in**: `POST /api/auth/setup` creates the first user (a throwaway name and a random password made and kept inside the container,
+  never printed), `POST /api/auth/login` signs in, and the later requests carry the session. That is the proof that the password hash works in the web (an argon2 that does not load is an HTTP 500 there), and the
+  password-hash module is loaded the way the web loads it (the hashed folder in `.next/node_modules`, from `.next/server/chunks`) and is a hard check like `sharp`.
 - A failure fails the build before the git tag, so no version number is used, and the failing program or module is named. The container is
-  removed by name with its volumes, also after an aborted build (the next run on that agent sweeps a leftover).
+  removed by name with its volumes, also after an aborted build (the next run on that agent sweeps a leftover). Its log is printed from both streams (a container's errors are on stderr), the first lines and the last, a repeated block once with a count.
 
 What it proves, once it has run: the image builds on that platform, starts, answers its health check, and the programs it ships start inside it.
 What it does not prove: that a job runs, that an import, a transform or an export produces the right files, that a card or a camera is seen, that the
-login works (it runs with the login off), that the Immich CLI or `enblend` start (the check does not start them),
-or that a folder of the host can hold the Windows image's config folder.
+login page and later sign-ins work in a browser (one sign-in is proven, over HTTP), that the Immich CLI or `enblend` start (the check does not start them),
+or that a folder of the host can hold the Windows image's config folder. It does prove that a first user can be created and can sign in (the one throwaway account lives only in the container).
 
 `scripts/ci-images.test.mjs` (the logic against a recorded Docker), `scripts/ci-images-probe.test.mjs` (the in-container script, run against a
 stand-in of the web server's rules), `scripts/jenkinsfile.test.mjs` (the stage order, that nothing is tagged unless both images started, the
 timeouts, the cleanup by name, that the Linux x64 build and push are unchanged, and a lexical check that the Groovy closes: it is not a parser) and
 `scripts/dockerfile-windows.test.mjs` run in `test:scripts`. They run no engine. What only a real Jenkins run can show, for the first run to
 settle: the Groovy itself, the agents' checkouts, the arm64 build's time and memory, the Windows base image and Node download, whether the
-Windows container has the Visual C++ runtime its native modules need and can keep SQLite's database on a volume, and every program's answer inside the container.
+Windows container, with the Visual C++ runtime the image installs, runs `@node-rs/argon2` (the first run found the base image has none), dnglab and Hugin's programs, and can keep SQLite's database on a volume, and every program's answer inside the container.
 
 ### The nightly job
 

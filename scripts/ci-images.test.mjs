@@ -10,7 +10,6 @@ import {
   PLATFORMS,
   buildArgs,
   buildFolderProblems,
-  CHECK_ENV,
   checkEngine,
   containerName,
   containerPattern,
@@ -20,13 +19,13 @@ import {
   imageRefs,
   imageTags,
   localRef,
-  notificationsCommand,
   platformImagesMode,
   releaseGate,
   pushImages,
   runCommand,
   stampVersion,
   startCheck,
+  summariseLog,
   sweepLeftovers,
   waitHealthy,
 } from './ci-images.mjs';
@@ -253,23 +252,22 @@ describe('the start check', () => {
     const d = fakeDocker(base());
     const said = [];
     await startCheck({ platform: 'arm64', name: NAME, ref: `aim-ci-arm64:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
-    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} -e AIM_AUTH=off aim-ci-arm64:${SHA}`);
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} aim-ci-arm64:${SHA}`);
     assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
     assert.ok(said.some((l) => /answered 200 with version 1\.18\.1/.test(l)));
-    assert.ok(said.some((l) => /last log lines:\naim v1\.18\.1/.test(l)));
+    assert.ok(said.some((l) => /the container's log \(its first and last lines, repeated blocks once\):\naim v1\.18\.1/.test(l)));
   });
 
   it('on Windows asks for Hyper-V isolation, one container', async () => {
     const d = fakeDocker(base());
     await startCheck({ platform: 'win', name: NAME, ref: `aim-ci-win:${SHA}`, version: '1.18.1', run: d.run, ...clock(), log: () => undefined });
-    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} -e AIM_AUTH=off --isolation=hyperv aim-ci-win:${SHA}`);
+    assert.equal(d.lines().find((l) => l.startsWith('run ')), `run -d --name ${NAME} --isolation=hyperv aim-ci-win:${SHA}`);
     assert.equal(d.lines().filter((l) => l.startsWith('run ')).length, 1);
   });
 
   it('keeps polling until health answers, and removes the container when it does', async () => {
     let polls = 0;
-    const exec = (args) => {
-      if (args.join(' ').includes('/api/notifications')) return '[]';
+    const exec = () => {
       polls += 1;
       if (polls < 4) throw new Error('503\nmore');
       return healthy;
@@ -310,7 +308,7 @@ describe('the start check', () => {
     const d = fakeDocker({ 'run -d': 'Error: something\n' });
     await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /did not print a container id/);
     const inspect = `container inspect --format {{.Id}} ${NAME}`;
-    assert.deepEqual(d.lines(), [inspect, `rm -f -v ${NAME}`, `run -d --name ${NAME} -e AIM_AUTH=off r`, inspect, `rm -f -v ${NAME}`]);
+    assert.deepEqual(d.lines(), [inspect, `rm -f -v ${NAME}`, `run -d --name ${NAME} r`, inspect, `rm -f -v ${NAME}`]);
   });
 
   it('reports a failed removal in the log and does not mask the check result', async () => {
@@ -318,13 +316,6 @@ describe('the start check', () => {
     const said = [];
     await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
     assert.ok(said.some((l) => /could not remove container .*engine busy/.test(l)));
-  });
-
-  it('warns, without failing, when the notifications mention the Windows helper', async () => {
-    const d = fakeDocker(base({ exec: (args) => (args.join(' ').includes('/api/notifications') ? '[{"message":"The Windows helper could not be started (nested job)"}]' : healthy) }));
-    const said = [];
-    await startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
-    assert.ok(said.some((l) => /WARNING the worker reports a problem with the Windows helper/.test(l)));
   });
 });
 
@@ -577,7 +568,7 @@ describe('the check, sweep and mode commands', () => {
     const deps = { log: () => undefined, run: d.run, now: () => 0, sleep: async () => undefined, prove: async (exec) => { proved += 1; assert.equal(typeof exec, 'function'); return []; } };
     assert.equal(await runCommand(['check', 'arm64'], env, deps), 0);
     assert.equal(proved, 1);
-    assert.ok(d.lines().includes(`run -d --name aim-ci-arm64-${SHA} -e AIM_AUTH=off aim-ci-arm64:${SHA}`));
+    assert.ok(d.lines().includes(`run -d --name aim-ci-arm64-${SHA} aim-ci-arm64:${SHA}`));
   });
 
   it('check fails (exit 1) when the proof names a problem, and the container is still removed with its volumes', async () => {
@@ -640,22 +631,105 @@ describe('the Release stage\'s gate (no tag unless both platform images were bui
   });
 });
 
-describe('the check container runs with the login off', () => {
+describe('the check container runs the image as shipped, with the login ON (the probe signs in)', () => {
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
 
-  it('docker run carries -e AIM_AUTH=off and no AIM_PUBLIC_URL, on both platforms (the probe\'s requests carry no session, and the Host rule would refuse another host)', async () => {
-    assert.deepEqual(CHECK_ENV, ['-e', 'AIM_AUTH=off']);
+  it('docker run carries no -e at all on either platform: no AIM_AUTH, no AIM_USERNAME, no AIM_PUBLIC_URL (the first run of R1148 had AIM_AUTH=off, which hid a broken sign-in)', async () => {
     for (const [platform, flags] of [['arm64', []], ['win', ['--isolation=hyperv']]]) {
       const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
       await startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
       const run = d.calls.find((c) => c.args[0] === 'run').args;
-      assert.deepEqual(run, ['run', '-d', '--name', NAME, '-e', 'AIM_AUTH=off', ...flags, 'r']);
-      assert.ok(!run.some((a) => /AIM_PUBLIC_URL|AIM_USERNAME/.test(a)), 'nothing that would turn the login or the Host rule back on');
+      assert.deepEqual(run, ['run', '-d', '--name', NAME, ...flags, 'r']);
     }
   });
+});
 
-  it('the notifications call prints the HTTP status with the body, so a 401 would be seen as one', () => {
-    const [, , script] = notificationsCommand('arm64');
-    assert.match(script, /console\.log\(r\.status\+' '\+t\)/);
+describe('what the check prints when the container does not come up (the first Windows run printed nothing)', () => {
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => void (t += ms) };
+  };
+  const down = (extra = {}) => ({ 'run -d': `${ID}\n`, exec: Object.assign(new Error('Command failed: docker exec x node -e y'), { stdout: 'HTTP 500\n' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none'), ...extra });
+
+  it('the failed poll says why (the reason the in-container command printed), not the docker command line', async () => {
+    const d = fakeDocker(down());
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined }), /did not answer 200 within 180 s \(last poll: HTTP 500\)/);
+  });
+
+  it('the health command prints the HTTP status or the connection error code and exits 1, with no double quote', () => {
+    const [, , script] = healthCommand('win');
+    assert.match(script, /console\.log\('HTTP '\+r\.status\);process\.exit\(1\)/);
+    assert.match(script, /e\.cause&&e\.cause\.code/);
+    assert.ok(!script.includes('"'));
+  });
+
+  it('asks docker logs for BOTH streams of the container (stderr is where Node writes errors) and prints the summary, in the finally', async () => {
+    const stack = ['⨯ Error: Failed to load external module x', '    at a', '    at b'];
+    const logText = ['aim v1.18.1 starting', ...stack, ...stack, ...stack].join('\n');
+    const d = fakeDocker(down({ logs: logText }));
+    const said = [];
+    await assert.rejects(startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) }), /did not answer/);
+    const logs = d.calls.find((c) => c.args[0] === 'logs');
+    assert.equal(logs.opts.both, true);
+    const printed = said.find((l) => l.includes('the container\'s log'));
+    assert.equal(printed.split('\n').filter((l) => l.startsWith('⨯ Error')).length, 1, 'the repeated block is printed once');
+    assert.match(printed, /\(the same block again 2 more time\(s\)\)/);
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+  });
+
+  it('a container that wrote nothing is said to have written nothing', async () => {
+    const d = fakeDocker(down({ logs: '\n' }));
+    const said = [];
+    await assert.rejects(startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) }), /did not answer/);
+    assert.ok(said.some((l) => l.endsWith('\n(the container wrote nothing)')));
+  });
+
+  it('when health never answered, the diagnosis runs inside the container before the failure is thrown, and its own failure does not hide the real one', async () => {
+    const d = fakeDocker(down());
+    let asked = 0;
+    const said = [];
+    // the stand-in `exec` of the poll throws for every call, so the diagnosis below fails too
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l), diagnose: (exec) => { asked += 1; exec(['node', '-e', 'x']); } }), /did not answer 200/);
+    assert.equal(asked, 1);
+    assert.ok(d.lines().some((l) => l === `exec ${ID} node -e x`));
+    assert.ok(said.some((l) => /start check: diagnosis failed: Command failed/.test(l)));
+  });
+
+  it('the proof is not asked, and the diagnosis is not run, when health answered', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    let diagnosed = 0;
+    await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined, diagnose: () => { diagnosed += 1; } });
+    assert.equal(diagnosed, 0);
+  });
+
+  it('an inspect that finds nothing is run quietly (no "Error response from daemon: No such container" in the build log), a removal is not', () => {
+    const d = fakeDocker({ 'container inspect': new Error('none') });
+    sweepLeftovers({ platform: 'arm64', run: fakeDocker({ ps: 'aim-ci-arm64-0123abcd\n', 'container inspect': new Error('none') }).run, log: () => undefined });
+    cleanImages({ ...CASES.main, sha: SHA, target: TARGET, platform: 'win', run: d.run, log: () => undefined });
+    const inspects = d.calls.filter((c) => c.args[1] === 'inspect' || c.args[0] === 'image');
+    assert.ok(inspects.length >= 2, 'the container and the images are inspected');
+    for (const c of inspects.filter((x) => x.args.includes('inspect'))) assert.equal(c.opts.quiet, true, c.args.join(' '));
+    assert.ok(d.calls.filter((c) => c.args[0] === 'image' && c.args[1] === 'rm').every((c) => c.opts.quiet !== true));
+  });
+});
+
+describe('summariseLog', () => {
+  it('keeps a short log whole, trims trailing blank lines, and clips a very long line', () => {
+    assert.equal(summariseLog('one\ntwo\n\n\n'), 'one\ntwo');
+    const clipped = summariseLog(`x${'y'.repeat(500)}`);
+    assert.ok(clipped.length < 400 && clipped.endsWith('...'));
+  });
+
+  it('collapses consecutive identical blocks (a header and its indented lines), counting the repeats, and keeps different ones', () => {
+    const block = ['Error: boom', '    at a', '    at b'];
+    const text = ['start', ...block, ...block, ...block, 'other', ...block].join('\n');
+    assert.equal(summariseLog(text), ['start', ...block, '(the same block again 2 more time(s))', 'other', ...block].join('\n'));
+    assert.equal(summariseLog('a\na\na'), 'a\n(the same line again 2 more time(s))');
+  });
+
+  it('a long log is its first lines, a count of what was left out, and its last lines (CRLF too)', () => {
+    const lines = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`);
+    const out = summariseLog(lines.join('\r\n'), { head: 3, tail: 2 }).split('\n');
+    assert.deepEqual(out, ['line 1', 'line 2', 'line 3', '... 95 line(s) left out ...', 'line 99', 'line 100']);
   });
 });
