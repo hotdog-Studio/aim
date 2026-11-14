@@ -218,6 +218,42 @@ describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigD
     expect(lines).toEqual(expected);
   });
 
+  it('inside the Windows image (AIM_IN_CONTAINER=1) does not read the list of a folder the engine made, and says so in the log only', async () => {
+    const dir = path.join(base, 'volume');
+    await mkdir(dir);
+    const { run, calls } = fakeRun();
+    const files = aclFiles(OPEN_SDDL);
+    const reports: string[] = [];
+    const lines: string[] = [];
+    await prepareConfigDir(dir, platform, {
+      run,
+      log: (l) => lines.push(l),
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos', AIM_IN_CONTAINER: '1' },
+      ...files.deps,
+    });
+    expect(calls).toEqual([]);
+    expect(reports).toEqual([]);
+    expect(lines).toEqual(win ? [`Inside a container: not reading who can read the AIM config folder ${dir} (the volume is the host's to protect)`] : []);
+  });
+
+  it('reads the list again for any other value of AIM_IN_CONTAINER', async () => {
+    const dir = path.join(base, 'not a container');
+    await mkdir(dir);
+    const { run, calls } = fakeRun();
+    const files = aclFiles(OPEN_SDDL);
+    const reports: string[] = [];
+    await prepareConfigDir(dir, platform, {
+      run,
+      log: () => {},
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos', AIM_IN_CONTAINER: '0' },
+      ...files.deps,
+    });
+    expect(calls.map((c) => c.cmd)).toEqual(win ? [WHOAMI, ICACLS] : []);
+    expect(reports).toHaveLength(win ? 1 : 0);
+  });
+
   it('creates the default import root when it is missing, with no list change, and leaves it alone when AIM_ALLOWED_ROOTS is set', async () => {
     const made: string[] = [];
     const mkdir = (d: string): Promise<string | undefined> => {
