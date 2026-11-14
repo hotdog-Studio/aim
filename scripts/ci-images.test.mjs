@@ -21,6 +21,7 @@ import {
   imageTags,
   localRef,
   platformImagesMode,
+  releaseGate,
   pushImages,
   runCommand,
   stampVersion,
@@ -57,45 +58,58 @@ function fakeDocker(answers = {}) {
 
 describe('the tags', () => {
   for (const [platform, suffix] of [['arm64', 'arm64'], ['win', 'win']]) {
-    it(`${platform}: the sprint branch gets :<sha8>-${suffix} and :<version>-${suffix}, never :latest-${suffix}`, () => {
-      assert.deepEqual(imageTags({ ...CASES.sprint, sha: SHA, platform }), [`${SHA}-${suffix}`, `1.18.0-${suffix}`]);
+    it(`${platform}: the sprint branch gets :<version>-${suffix} only: no sha tag, never :latest-${suffix}`, () => {
+      assert.deepEqual(imageTags({ ...CASES.sprint, platform }), [`1.18.0-${suffix}`]);
     });
     it(`${platform}: main also gets :latest-${suffix}`, () => {
-      assert.deepEqual(imageTags({ ...CASES.main, sha: SHA, platform }), [`${SHA}-${suffix}`, `1.18.1-${suffix}`, `latest-${suffix}`]);
+      assert.deepEqual(imageTags({ ...CASES.main, platform }), [`1.18.1-${suffix}`, `latest-${suffix}`]);
     });
-    it(`${platform}: are the tags ci-release's plan pushes for the amd64 image, with the suffix (so the two cannot drift)`, () => {
+    it(`${platform}: are the tags ci-release's plan pushes for the amd64 image, less its sha tag, with the suffix (so the two cannot drift)`, () => {
       for (const c of Object.values(CASES)) {
         const planned = plan({ ...c, sha: SHA, tagCommit: null, headCommit: COMMIT }).steps.filter((s) => s.do === 'image').map((s) => s.tag);
-        assert.deepEqual(imageTags({ ...c, sha: SHA, platform }), planned.map((t) => `${t}-${suffix}`));
+        assert.deepEqual(imageTags({ ...c, platform }), planned.filter((t) => t !== SHA).map((t) => `${t}-${suffix}`));
       }
     });
   }
+
+  it('names no sha tag with a platform suffix, in the tags, the references, or what a push sends (the owner dropped them)', () => {
+    const shaTag = /^[0-9a-f]{8}-(?:arm64|win)$/;
+    for (const c of Object.values(CASES)) {
+      for (const platform of Object.keys(PLATFORMS)) {
+        assert.ok(!imageTags({ ...c, platform }).some((t) => shaTag.test(t) || t.startsWith(SHA)), `a sha tag for ${platform}`);
+        const refs = imageRefs({ ...c, sha: SHA, target: TARGET, platform }).slice(1);
+        assert.ok(!refs.some((r) => r.includes(`:${SHA}`)), 'a registry reference carries the sha');
+        const d = fakeDocker();
+        pushImages({ ...c, sha: SHA, target: TARGET, platform, run: d.run });
+        assert.ok(!d.lines().filter((l) => l.startsWith('push ')).some((l) => l.includes(SHA)), 'a push carries the sha');
+      }
+    }
+  });
 
   it('never names a tag the controller pushes (the bare :<sha8>, :<version> and :latest are the amd64 image)', () => {
     for (const c of Object.values(CASES)) {
       for (const platform of Object.keys(PLATFORMS)) {
         const bare = plan({ ...c, sha: SHA, tagCommit: null, headCommit: COMMIT }).steps.filter((s) => s.do === 'image').map((s) => s.tag);
-        for (const tag of imageTags({ ...c, sha: SHA, platform })) assert.ok(!bare.includes(tag), `${tag} is the controller's`);
+        for (const tag of imageTags({ ...c, platform })) assert.ok(!bare.includes(tag), `${tag} is the controller's`);
       }
     }
   });
 
   it('are refused for a branch that does not release', () => {
     for (const branch of ['feature/x', 'sprint-17/old', 'release-1.9']) {
-      assert.throws(() => imageTags({ branch, version: '1.18.1', sha: SHA, platform: 'win' }), /only those release|sprint/);
+      assert.throws(() => imageTags({ branch, version: '1.18.1', platform: 'win' }), /only those release|sprint/);
     }
   });
 
   it('knows two platforms and no other', () => {
     assert.deepEqual(Object.keys(PLATFORMS).sort(), ['arm64', 'win']);
-    assert.throws(() => imageTags({ ...CASES.main, sha: SHA, platform: 'amd64' }), /unknown platform/);
+    assert.throws(() => imageTags({ ...CASES.main, platform: 'amd64' }), /unknown platform/);
   });
 
   it('names the local image per platform and the registry references the clean removes', () => {
     assert.equal(localRef('arm64', SHA), `aim-ci-arm64:${SHA}`);
     assert.deepEqual(imageRefs({ ...CASES.main, sha: SHA, target: TARGET, platform: 'win' }), [
       `aim-ci-win:${SHA}`,
-      `${TARGET}:${SHA}-win`,
       `${TARGET}:1.18.1-win`,
       `${TARGET}:latest-win`,
     ]);
@@ -347,8 +361,6 @@ describe('push and clean', () => {
     const d = fakeDocker();
     pushImages({ ...input, platform: 'arm64', run: d.run });
     assert.deepEqual(d.lines(), [
-      `tag aim-ci-arm64:${SHA} ${TARGET}:${SHA}-arm64`,
-      `push ${TARGET}:${SHA}-arm64`,
       `tag aim-ci-arm64:${SHA} ${TARGET}:1.18.1-arm64`,
       `push ${TARGET}:1.18.1-arm64`,
       `tag aim-ci-arm64:${SHA} ${TARGET}:latest-arm64`,
@@ -361,7 +373,7 @@ describe('push and clean', () => {
     const d = fakeDocker();
     pushImages({ ...CASES.sprint, sha: SHA, target: TARGET, platform: 'win', run: d.run });
     assert.ok(!d.lines().some((l) => l.includes('latest')));
-    assert.equal(d.lines().filter((l) => l.startsWith('push ')).length, 2);
+    assert.equal(d.lines().filter((l) => l.startsWith('push ')).length, 1);
   });
 
   it('stops at the first failed push', () => {
@@ -379,8 +391,6 @@ describe('push and clean', () => {
       `rm -f -v aim-ci-win-${SHA}`,
       `image inspect --format {{.Id}} aim-ci-win:${SHA}`,
       `image rm aim-ci-win:${SHA}`,
-      `image inspect --format {{.Id}} ${TARGET}:${SHA}-win`,
-      `image rm ${TARGET}:${SHA}-win`,
       `image inspect --format {{.Id}} ${TARGET}:1.18.1-win`,
       `image rm ${TARGET}:1.18.1-win`,
       `image inspect --format {{.Id}} ${TARGET}:latest-win`,
@@ -541,7 +551,7 @@ describe('the command line', () => {
   it('tags prints the tags; stamp writes the version into the package file', async () => {
     const out = [];
     assert.equal(await runCommand(['tags', 'win'], env, { log: (l) => out.push(l), run: fakeDocker().run }), 0);
-    assert.deepEqual(out, [`${SHA}-win`, '1.18.1-win', 'latest-win']);
+    assert.deepEqual(out, ['1.18.1-win', 'latest-win']);
     let written;
     const deps = { log: () => undefined, packageFile: 'p.json', readFile: () => '{\n  "version": "1.18.0"\n}\n', writeFile: (f, t) => (written = [f, t]) };
     assert.equal(await runCommand(['stamp'], { VERSION: '1.18.4' }, deps), 0);
@@ -589,6 +599,41 @@ describe('the check, sweep and mode commands', () => {
     assert.equal(await runCommand(['mode'], {}, { log: (l) => said.push(l), run: fakeDocker().run, modeValue: 'off' }), 0);
     assert.deepEqual(said, ['on', 'off']);
     assert.equal(await runCommand(['mode'], {}, { log: (l) => said.push(l), run: fakeDocker().run, modeValue: 'maybe' }), 1);
+    assert.match(said.at(-1), /AIM_PLATFORM_IMAGES is 'maybe'/);
+  });
+});
+
+describe('the Release stage\'s gate (no tag unless both platform images were built, unless the switch is off)', () => {
+  it('lets the tag through when both images were built and started', () => {
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64', 'win'] }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['win', 'arm64'] }), { ok: true });
+  });
+
+  it('refuses when an image is missing, and the message names which one', () => {
+    const win = releaseGate({ mode: 'on', done: ['arm64'] });
+    assert.equal(win.ok, false);
+    assert.match(win.message, /the windows\/amd64 \(:<version>-win\) image was not built and started for this release \(AIM_PLATFORM_IMAGES is on\): not tagging, no version is consumed/);
+    assert.ok(!win.message.includes('arm64'));
+    const arm = releaseGate({ mode: 'on', done: ['win'] });
+    assert.match(arm.message, /the linux\/arm64 \(:<version>-arm64\) image was not built/);
+    const both = releaseGate({ mode: 'on', done: [] });
+    assert.match(both.message, /linux\/arm64 \(:<version>-arm64\) and windows\/amd64 \(:<version>-win\) image was not built/);
+  });
+
+  it('with AIM_PLATFORM_IMAGES=off it never refuses, whatever was built', () => {
+    for (const done of [[], ['arm64'], ['win'], ['arm64', 'win']]) assert.deepEqual(releaseGate({ mode: 'off', done }), { ok: true });
+  });
+
+  it('the gate command exits 1 with that message (nothing else runs after it), 0 with both images or the switch off, 1 for an invalid switch', async () => {
+    const said = [];
+    const log = (l) => said.push(l);
+    const run = fakeDocker().run;
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: 'arm64' }), 1);
+    assert.match(said.at(-1), /ci-images: gate failed: the windows\/amd64 \(:<version>-win\) image was not built/);
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: 'arm64,win' }), 0);
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'off', doneValue: '' }), 0);
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: undefined, doneValue: '' }), 1, 'unset is on, and nothing was built');
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'maybe', doneValue: 'arm64,win' }), 1);
     assert.match(said.at(-1), /AIM_PLATFORM_IMAGES is 'maybe'/);
   });
 });

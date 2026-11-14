@@ -84,7 +84,7 @@ describe('the platform images', () => {
 
   it('are pushed only when the Release stage pushed the tag (a flag set after ci-release.mjs returned, never for a skipped release)', () => {
     assert.match(stageText('Release'), /sh 'node scripts\/ci-release\.mjs'\n\s+released = true/);
-    assert.match(stageText('Push platform images'), /if \(released && platformImagesBuilt\) \{/);
+    assert.match(stageText('Push platform images'), /if \(released && platformImages == 'on'\) \{/);
     assert.equal(code.split('released = true').length - 1, 1);
   });
 
@@ -165,8 +165,8 @@ describe('the platform images', () => {
 
   it('push names, per platform, exactly the tags scripts/ci-images.mjs makes (the same suffixes the docs promise)', () => {
     assert.deepEqual(Object.keys(PLATFORMS).sort(), ['arm64', 'win']);
-    assert.deepEqual(imageTags({ branch: 'main', version: '1.18.1', sha: 'abcdef12', platform: 'arm64' }), ['abcdef12-arm64', '1.18.1-arm64', 'latest-arm64']);
-    assert.deepEqual(imageTags({ branch: 'main', version: '1.18.1', sha: 'abcdef12', platform: 'win' }), ['abcdef12-win', '1.18.1-win', 'latest-win']);
+    assert.deepEqual(imageTags({ branch: 'main', version: '1.18.1', platform: 'arm64' }), ['1.18.1-arm64', 'latest-arm64']);
+    assert.deepEqual(imageTags({ branch: 'main', version: '1.18.1', platform: 'win' }), ['1.18.1-win', 'latest-win']);
     assert.ok(!code.includes(':latest'), 'the Jenkinsfile names no tag; scripts/ci-release.mjs and scripts/ci-images.mjs do');
   });
 
@@ -196,14 +196,17 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
     assert.ok(!/def willRelease/.test(code));
   });
 
-  it('the Release stage refuses to tag a release whose platform images were not built (so a drift in the guard cannot consume a version)', () => {
+  it('the Release stage runs the gate before the tag: it reads the switch and the platforms whose check passed, which each agent block records', () => {
     const release = stageText('Release');
-    const refusal = release.indexOf("platformImages == 'on' && !platformImagesBuilt");
-    assert.ok(refusal > 0, 'the refusal is in the Release stage');
-    assert.ok(refusal < release.indexOf("sh 'node scripts/ci-release.mjs'\n"), 'and comes before the tag is made');
-    assert.match(release, /error 'the platform images were not built for this release \(AIM_PLATFORM_IMAGES is on\): not tagging'/);
-    assert.match(stageText('Build platform images'), /parallel agentBuilds\n\s+\} catch \(e\) \{[\s\S]*\}\n\s+platformImagesBuilt = true/);
-    assert.equal(code.split('platformImagesBuilt = true').length - 1, 1);
+    const gate = release.indexOf("sh 'node scripts/ci-images.mjs gate'");
+    assert.ok(gate > 0, 'the gate is in the Release stage');
+    assert.ok(gate < release.indexOf("sh 'node scripts/ci-release.mjs'\n"), 'and runs before the tag is made');
+    assert.match(release, /withEnv\(\["PLATFORM_IMAGES=\$\{platformImages\}", "PLATFORM_IMAGES_DONE=\$\{platformImagesDone\.join\(','\)\}"\]\) \{\s+sh 'node scripts\/ci-images\.mjs gate'/);
+    const build = stageText('Build platform images');
+    assert.match(build, /sh 'node scripts\/ci-images\.mjs check arm64'\n\s+platformImagesDone << 'arm64'/, 'recorded only after the check passed');
+    assert.match(build, /bat 'node scripts\/ci-images\.mjs check win'\n\s+platformImagesDone << 'win'/);
+    assert.equal(code.split('platformImagesDone <<').length - 1, 2);
+    assert.ok(!code.includes('platformImagesBuilt'), 'one record of what was built: the per-platform list');
   });
 
   it('AIM_PLATFORM_IMAGES: read first (the Version stage, by scripts/ci-images.mjs mode), off says so in the log and the build description, and skips every platform stage', () => {

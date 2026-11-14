@@ -37,8 +37,8 @@
 // THREE IMAGES PER RELEASE. Besides that linux/amd64 image (built here, nothing about it changes), the two build agents make the same
 // commit's linux/arm64 image (agent `linux-arm64`, the repo's Dockerfile) and its windows/amd64 image (agent `windows-x64`,
 // Dockerfile.windows over the output of `pnpm build:app`). They are built and started once BEFORE the Release stage, so a platform that
-// cannot build fails the build and consumes no version, and PUSHED after it, as :<sha8>-arm64 :<version>-arm64 and :<sha8>-win
-// :<version>-win (main also :latest-arm64 and :latest-win). An agent never pushes a bare tag. The platform stages run only for a build that
+// cannot build fails the build and consumes no version, and PUSHED after it, as :<version>-arm64 and :<version>-win (main also
+// :latest-arm64 and :latest-win; no :<sha8> tag of theirs is pushed). An agent never pushes a bare tag. The platform stages run only for a build that
 // will release (main and the current sprint's branch), run no test lane, and each lives inside one timeout. scripts/ci-images.mjs holds
 // their logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins this file's shape).
 //
@@ -160,7 +160,7 @@ node {
   def imageEnv = []
   def released = false
   def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
-  def platformImagesBuilt = false    // the Build platform images stage finished: both images are built and started
+  def platformImagesDone = []        // the platforms (arm64, win) whose image was built and passed its start check: the Release stage's gate reads it
   try {
     def app
     def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
@@ -441,6 +441,7 @@ node {
                                 sh 'node scripts/ci-images.mjs sweep arm64'
                                 sh 'node scripts/ci-images.mjs build arm64'
                                 sh 'node scripts/ci-images.mjs check arm64'
+                                platformImagesDone << 'arm64'
                             }
                         }
                     }
@@ -467,6 +468,7 @@ node {
                                     bat 'corepack pnpm build:app'
                                     bat 'node scripts/ci-images.mjs build win'
                                     bat 'node scripts/ci-images.mjs check win'
+                                    platformImagesDone << 'win'
                                 }
                             } finally {
                                 deleteDir()   // vendor/ and dist/ are hundreds of MB, and the image is in the engine, not here
@@ -484,7 +486,6 @@ node {
                 cleanPlatformImages(platformsBuilt, imageEnv)
                 throw e
             }
-            platformImagesBuilt = true
         } else {
             echo 'no platform images: this build does not release (the Release stage says why)'
         }
@@ -514,10 +515,12 @@ node {
         } else if (!gitCred) {
             currentBuild.result = 'UNSTABLE'
             echo 'no checkout credential visible to the pipeline — no tag, no push (approve scm.userRemoteConfigs in Manage Jenkins > In-process Script Approval, or set AIM_GIT_CREDENTIALS_ID)'
-        } else if (platformImages == 'on' && !platformImagesBuilt) {
-            // the one rule that cannot drift from the Build stage's guard: no tag, no version consumed, for a release whose platform images were not built
-            error 'the platform images were not built for this release (AIM_PLATFORM_IMAGES is on): not tagging'
         } else {
+            // The rule that cannot drift from the Build stage's guard: with AIM_PLATFORM_IMAGES on, no tag and no version for a release whose arm64 or
+            // Windows image was not built and started (scripts/ci-images.mjs gate fails naming the missing image; off never refuses).
+            withEnv(["PLATFORM_IMAGES=${platformImages}", "PLATFORM_IMAGES_DONE=${platformImagesDone.join(',')}"]) {
+                sh 'node scripts/ci-images.mjs gate'
+            }
             withCredentials([sshUserPrivateKey(credentialsId: gitCred, keyFileVariable: 'TAG_KEY')]) {
                 withEnv(['GIT_SSH_COMMAND=ssh -i "$TAG_KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new',
                          "TARGET=${target}", "SHA=${scmVars.GIT_COMMIT.substring(0, 8)}", "VERSION=${version}"]) {
@@ -532,10 +535,10 @@ node {
 
     stage('Push platform images') {
         // After the git tag and the amd64 images: the arm64 and Windows images built above, pushed by the agents that hold them as
-        // :<sha8>-<suffix> and :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names. Each checks the
+        // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). Each checks the
         // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes all three. The Windows push
         // uploads the base image's layers too (about 5 GB the first time), hence its longer bound.
-        if (released && platformImagesBuilt) {
+        if (released && platformImages == 'on') {
             def agentPushes = [
                 'linux-arm64': {
                     onAgent('linux-arm64', 30) {

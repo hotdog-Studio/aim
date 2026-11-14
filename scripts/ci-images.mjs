@@ -8,14 +8,16 @@
 //   node scripts/ci-images.mjs tags <arm64|win>     print the tags the push would make
 //   node scripts/ci-images.mjs clean <arm64|win>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
 //   node scripts/ci-images.mjs sweep <arm64|win>    remove check containers an earlier aborted build left (names aim-ci-<suffix>-<sha8> only)
+//   node scripts/ci-images.mjs gate                 the Release stage's rule: exit 1, naming the missing image, when the platform images are on and not both built
 //   node scripts/ci-images.mjs mode                 print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
 // the built commit), COMMIT (all 40) and TARGET (the registry path, <registry>/hotdogstudio/aim); `engine` and `stamp` need only what they name.
 //
-// The tags (the controller's own linux/amd64 image owns the bare ones: :<version>, :<sha8> and, on main, :latest; an agent never pushes those):
-//   arm64   :<sha8>-arm64   :<version>-arm64   and on main :latest-arm64
-//   win     :<sha8>-win     :<version>-win     and on main :latest-win
+// The tags (the controller's own linux/amd64 image owns the bare ones: :<version>, :<sha8> and, on main, :latest; an agent never pushes those, and
+// pushes no :<sha8> tag of its own: the owner dropped them, so a release is four tags in the registry, two from the controller and two from each agent):
+//   arm64   :<version>-arm64   and on main :latest-arm64
+//   win     :<version>-win     and on main :latest-win
 // Which branches release is scripts/ci-release.mjs's `decide`; the tag names are its `plan`'s image tags with the platform's suffix (the tests
 // compare the two). Everything that touches docker, the file system or the clock is injected, so scripts/ci-images.test.mjs drives it with
 // recorded fakes; `main` wires the real ones. No shell string is built: docker gets an argument array.
@@ -47,21 +49,21 @@ export function platformOf(name) {
   return PLATFORMS[name];
 }
 
-/** The tags this platform's image gets for a build, or a thrown message when the branch does not release. Order: sha8, version, then latest (main only). */
-export function imageTags({ branch, version, sha, platform }) {
+/** The tags this platform's image gets for a build, or a thrown message when the branch does not release. Order: version, then latest (main only). No sha tag. */
+export function imageTags({ branch, version, platform }) {
   const decision = decide({ branch, version });
   if (!decision.release) throw new Error(decision.reason);
-  const bare = [sha, version];
+  const bare = [version];
   if (branch === 'main') bare.push('latest');
   return bare.map((tag) => `${tag}-${platformOf(platform).suffix}`);
 }
 
-/** The local name a build gives its image, before any registry tag: `aim-ci-arm64:<sha8>`. */
+/** The local name a build gives its image, before any registry tag: `aim-ci-arm64:<sha8>` (the sha stays in local names; it is never a registry tag). */
 export const localRef = (platform, sha) => `${platformOf(platform).local}:${sha}`;
 
 /** Every name this build can have made on the agent: the local one and one registry reference per tag. */
 export function imageRefs({ branch, version, sha, target, platform }) {
-  return [localRef(platform, sha), ...imageTags({ branch, version, sha, platform }).map((tag) => `${target}:${tag}`)];
+  return [localRef(platform, sha), ...imageTags({ branch, version, platform }).map((tag) => `${target}:${tag}`)];
 }
 
 const labels = ({ version, commit }) => [
@@ -298,7 +300,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
 /** Tags and pushes each platform tag, in order; `log` says before the first push of a Windows image that it uploads the base layers too. */
 export function pushImages({ branch, version, sha, target, platform, run, log = () => undefined }) {
   if (platform === 'win') log('pushing the Windows image: its base layers (about 5 GB) are uploaded too, so the first push of a base image version is large and slow; later pushes find the layers already there');
-  for (const tag of imageTags({ branch, version, sha, platform })) {
+  for (const tag of imageTags({ branch, version, platform })) {
     const ref = `${target}:${tag}`;
     run(['tag', localRef(platform, sha), ref]);
     log(`pushing ${ref}`);
@@ -332,6 +334,21 @@ export function cleanImages({ branch, version, sha, target, platform, run, log }
   return stuck;
 }
 
+/** The two platform images a release needs, by the key the stages use, and what each is called in a message. */
+const IMAGE_LABELS = { arm64: 'linux/arm64 (:<version>-arm64)', win: 'windows/amd64 (:<version>-win)' };
+
+/**
+ * The Release stage's rule, as a decision: with the platform images on, no tag is made for a release unless both images were built and started (`done`
+ * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. Returns `{ ok: true }` or
+ * `{ ok: false, message }` naming each missing image.
+ */
+export function releaseGate({ mode, done }) {
+  if (mode === 'off') return { ok: true };
+  const missing = Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
+  if (missing.length === 0) return { ok: true };
+  return { ok: false, message: `the ${missing.map((key) => IMAGE_LABELS[key]).join(' and ')} image was not built and started for this release (AIM_PLATFORM_IMAGES is on): not tagging, no version is consumed` };
+}
+
 /** The Jenkins global `AIM_PLATFORM_IMAGES`: unset, empty or `on` = both platform images are required; `off` = the build is linux/amd64 only. Anything else is refused. */
 export function platformImagesMode(value) {
   if (value === undefined || value === '' || value === 'on') return 'on';
@@ -345,10 +362,11 @@ const VARS = {
   build: ['VERSION', 'SHA', 'COMMIT'],
   check: ['VERSION', 'SHA'],
   push: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
-  tags: ['BRANCH_NAME', 'VERSION', 'SHA'],
+  tags: ['BRANCH_NAME', 'VERSION'],
   clean: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
   sweep: ['SHA'],
   mode: [],
+  gate: [],
 };
 
 /** The real docker: an argument array, no shell. `show` lets docker write to the build log as it goes (a build, a push), and returns nothing. */
@@ -422,6 +440,14 @@ async function dispatch(command, input, deps) {
     case 'sweep':
       sweepLeftovers({ platform, run, log });
       break;
+    case 'gate': {
+      // PLATFORM_IMAGES (on/off, the Version stage's answer) and PLATFORM_IMAGES_DONE (the platforms whose check passed, comma separated, may be empty)
+      const done = (deps.doneValue ?? process.env.PLATFORM_IMAGES_DONE ?? '').split(',').filter(Boolean);
+      const verdict = releaseGate({ mode: platformImagesMode(deps.gateMode ?? process.env.PLATFORM_IMAGES), done });
+      if (!verdict.ok) throw new Error(verdict.message);
+      log('platform images: nothing stops the tag');
+      break;
+    }
     case 'mode':
       log(platformImagesMode(Object.hasOwn(deps, 'modeValue') ? deps.modeValue : process.env.AIM_PLATFORM_IMAGES));
       break;
