@@ -6,21 +6,23 @@
 #
 #   corepack pnpm build:app
 #   copy Dockerfile.windows dist\
-#   docker build --isolation=hyperv -t aim-win --build-arg APP_VERSION=1.18.1 -f dist\Dockerfile.windows dist
+#   docker build --isolation=hyperv -t aim-win --build-arg APP_VERSION=1.18.1 --build-arg BASE=<a candidate> -f dist\Dockerfile.windows dist
 #
-# Base: mcr.microsoft.com/windows/server, the nearest thing to a desktop Windows that a container can be. Microsoft publishes no client (Home, Pro)
-# base image: the bases are Nano Server, Server Core, Windows and Windows Server (learn.microsoft.com, "Overview of Windows Container Base Images").
-# The first Jenkins run that got this far on Server Core (build 5) started AIM and signed in, but nine of the shipped programs (ffmpeg, ffprobe and Hugin's
-# tools) ended 0xC0000135 (a DLL not found). The programs that did start import no gdi32.dll, and the nine that failed all do (read from their PE import
-# tables); Microsoft's page offers the Windows image, which "carries many of the core Windows libraries (such as the graphics device interface library)", as the answer when Server Core is missing a dependency, and says the Windows
-# Server image has the full Windows API set too. The Windows image is published up to ltsc2019 and, Microsoft says, is not available for Windows Server 2025; the Windows
-# Server image is published for ltsc2022 and ltsc2025, so this is ltsc2025: the build agent runs these under Hyper-V isolation and its Windows engine
-# takes ltsc2025 or older. The base is about three times Server Core's size (layers of 6.7 GB against 2.3 GB, compressed); docs/deploy.md has the figures.
-# Still a Server base: a Windows container image is never what a Windows Home user runs (the native install is, docs/deploy.md).
+# Base: chosen at build time (ARG BASE, set by scripts/ci-images.mjs from the `base win` stage), from the candidates in scripts/windows-bases.json in order:
+# mcr.microsoft.com/windows/server:ltsc2025, then mcr.microsoft.com/windows:ltsc2019. The first one whose C:\Windows\System32 holds every system DLL that the
+# programs the image ships import (read from their PE import tables) wins; the default below is the first candidate, so a plain `docker build` still works.
+# Why not a fixed base: Server Core ltsc2025, the base of builds 3 and 5, started AIM and signed in in Jenkins build 5, but nine shipped programs (ffmpeg, ffprobe and
+# seven of Hugin's) ended 0xC0000135, a DLL not found, and Microsoft documents no list of the DLLs a base image holds, so nobody could say which of the
+# other bases has them without trying one (a run costs about 95 minutes). Microsoft publishes no Windows Home or other client base image: the bases are
+# Nano Server, Server Core, Windows Server and Windows, the last two with "full Windows API support" (learn.microsoft.com, "Overview of Windows
+# Container Base Images"), which also offers the Windows image when Server Core is missing a dependency. No candidate has been run yet.
+# Both are Microsoft's, under its supplemental licence terms for the Windows container base image (docs/deploy.md). A Windows container image is never
+# what a Windows Home user runs (the native install is, docs/deploy.md).
 #
 # What a Windows container cannot do: it sees no removable drive and no camera, so the Card reader source finds nothing here and cameras do not
 # work. The drop folder, browser upload, the transforms and the exporters are what this image is for.
-FROM mcr.microsoft.com/windows/server:ltsc2025
+ARG BASE=mcr.microsoft.com/windows/server:ltsc2025
+FROM ${BASE}
 
 # Node, from the official zip (never an installer), pinned by version and by the SHA-256 that nodejs.org lists for it in
 # https://nodejs.org/dist/v<version>/SHASUMS256.txt, and checked below. Bump both together on purpose.
@@ -41,8 +43,8 @@ RUN [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tl
 
 # The Visual C++ runtime (the v14 Redistributable, x64). Server Core did not have it: the first Jenkins run (build 3) failed its start check on
 # @node-rs/argon2's native binding, which imports VCRUNTIME140.dll and VCRUNTIME140_1.dll (read from its PE import table), and the run after this step was
-# added (build 5, on Server Core) printed no exit-1638 line for it (so the installer exited 0 or 3010: Server Core had no equal or newer runtime) and started argon2, dnglab and enfuse. Whether the
-# Windows Server base has it is not known (Microsoft documents no list of a base image's DLLs): this step stays, and exit 1638 (already there) is accepted
+# added (build 5, on Server Core) printed no exit-1638 line for it (so the installer exited 0 or 3010: Server Core had no equal or newer runtime) and started argon2, dnglab and enfuse. Whether a
+# candidate base has it is not known (Microsoft documents no list of a base image's DLLs): this step stays, and exit 1638 (already there) is accepted
 # below, the DLL check deciding. dnglab (VCRUNTIME140) and Hugin's programs (those two, MSVCP140.dll, VCOMP140.dll) import the runtime too; sharp, better-sqlite3,
 # ffmpeg, rclone and restic do not. The installer is Microsoft's own, from the versioned address download.visualstudio.microsoft.com publishes it at
 # (that address's second to last segment is the file's SHA-256), pinned by version and SHA-256 like the Node zip, and run silently (/install /quiet

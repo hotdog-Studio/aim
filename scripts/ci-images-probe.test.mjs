@@ -17,6 +17,7 @@ import { after, describe, it } from 'node:test';
 import { pinsOf } from './assert-lane-tools.mjs';
 import { CHECK_USER, diagnoseImports, diagnoseModules, dllCommand, dllLines, EXIT_HTTP, httpProblem, moduleCommand, ntstatusWords, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
 import { probesFor } from './lane-tools.mjs';
+import { fakePe } from './pe-fixture.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -334,45 +335,6 @@ describe('diagnoseModules', () => {
   });
 });
 
-/**
- * A minimal PE32+ file: one section holding an import table (and a delay-load table) that names the given DLLs. It is not runnable, it is only what the import walk reads;
- * the layout is the documented one (DOS header with e_lfanew at 60, "PE\0\0", the COFF header, a 240-byte optional header whose data directories start at +112, one section header).
- */
-function fakePe({ imports = [], delay = [] } = {}) {
-  const RVA = 0x1000;
-  const RAW = 0x200;
-  const section = Buffer.alloc(0x400);
-  let at = 0;
-  const table = (names, size, nameAt) => {
-    const start = at;
-    at += size * (names.length + 1);
-    names.forEach((name, i) => {
-      section.write(name, at, 'latin1');
-      section.writeUInt32LE(RVA + at, start + i * size + nameAt);
-      at += name.length + 1;
-    });
-    return names.length === 0 ? 0 : RVA + start;
-  };
-  const importRva = table(imports, 20, 12);
-  const delayRva = table(delay, 32, 4);
-  const head = Buffer.alloc(RAW);
-  head.writeUInt32LE(64, 60);
-  head.writeUInt32LE(0x4550, 64);
-  head.writeUInt16LE(0x8664, 68);
-  head.writeUInt16LE(1, 70);
-  head.writeUInt16LE(240, 84);
-  head.writeUInt16LE(0x20b, 88);
-  head.writeUInt32LE(importRva, 88 + 112 + 8);
-  head.writeUInt32LE(delayRva, 88 + 112 + 13 * 8);
-  const sh = 88 + 240;
-  head.write('.idata', sh, 'latin1');
-  head.writeUInt32LE(0x400, sh + 8);
-  head.writeUInt32LE(RVA, sh + 12);
-  head.writeUInt32LE(0x400, sh + 16);
-  head.writeUInt32LE(RAW, sh + 20);
-  return Buffer.concat([head, section]);
-}
-
 /** Runs the import walk's script in a vm against a Windows folder in a temp directory (its System32 holds the given DLLs); returns what it printed. */
 async function runWalk(programs, systemFiles) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'aim-walk-'));
@@ -457,6 +419,23 @@ describe('the import walk (which DLL a program that ended 0xC0000135 is missing)
       { 'Kernel32.dll': fakePe() },
     );
     assert.deepEqual(run.answer.programs.map((p) => p.missing), [[], []]);
+  });
+
+  it('a damaged program (a name that runs to the end of the file) ends the walk in the container instead of looping, and a base that lacks many DLLs is shown capped', async () => {
+    const whole = fakePe({ imports: ['kernel32.dll'] });
+    const cut = Buffer.from(whole.subarray(0, whole.indexOf('kernel32.dll') + 'kernel32.dll'.length));
+    const run = await runWalk(
+      (root) => {
+        put(root, 'tool.exe', cut);
+        return program(root);
+      },
+      {},
+    );
+    assert.deepEqual(run.answer.programs[0].missing.map((m) => m.dll), ['kernel32.dll']);
+    const many = Array.from({ length: 14 }, (_, i) => ({ dll: `d${i}.dll`, by: ['tool.exe'] }));
+    const lines = dllLines({ program: 'tool.exe', missing: many, later: [], virtual: 0, walked: 1 });
+    assert.equal(lines.length, 11);
+    assert.equal(lines.at(-1), 'start check: diagnosis: tool.exe: 4 more DLL(s) are missing (the first 10 are shown)');
   });
 
   it('diagnoseImports asks only for the programs the loader stopped (0xC0000135, 0xC0000139, 0xC000007B), once, and logs a line per missing DLL', () => {

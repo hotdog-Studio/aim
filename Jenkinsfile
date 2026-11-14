@@ -463,6 +463,8 @@ node {
                                     bat 'corepack pnpm install --frozen-lockfile'
                                     // every program the build folder ships (ascmhl is the tests' only); Hugin's MSI is unpacked by msiexec /a
                                     bat 'corepack pnpm tools:fetch --skip=ascmhl'
+                                    // the base image, chosen by evidence BEFORE the long part: the system DLLs the fetched programs import, against each candidate base (free disk, pull, one short container); no candidate fails the stage here, in minutes
+                                    bat 'node scripts/ci-images.mjs base win'
                                     // the exact build version into the root package.json (this checkout is thrown away): the web bundle and VERSION carry it
                                     bat 'node scripts/ci-images.mjs stamp'
                                     bat 'corepack pnpm build:app'

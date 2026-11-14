@@ -1,0 +1,336 @@
+// Tests for scripts/ci-images-base.mjs, the Windows stage's choice of its base image by what the shipped programs import: the candidate order, the disk
+// check before a pull, the listing container, the first candidate that has every needed DLL winning, a rejected candidate removed only when this build pulled
+// it, and the table. Docker, the disk and the container are fakes; nothing here needs Windows. `corepack pnpm test:scripts` runs it.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+
+import {
+  DiskError,
+  assess,
+  chooseBase,
+  listingArgs,
+  loadBases,
+  parseListing,
+  readChosenBase,
+  renderTable,
+  shippedNeeds,
+  shippedPrograms,
+} from './ci-images-base.mjs';
+import { fakePe } from './pe-fixture.mjs';
+
+const SERVER = 'mcr.microsoft.com/windows/server:ltsc2025';
+const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
+const NAME = 'aim-ci-win-abcdef12';
+const RUN_FLAGS = ['--isolation=hyperv', '--memory=2g'];
+const bases = loadBases();
+const needed = new Map([['gdi32.dll', ['ffmpeg.exe', 'cpfind.exe', 'enfuse.exe', 'pto_gen.exe']], ['glu32.dll', ['cpfind.exe']], ['kernel32.dll', ['enfuse.exe']]]);
+const wanted = new Map([['late.dll', ['ffmpeg.exe']]]);
+
+/** What `cmd /c dir /b ...` prints in the container: System32's names, the separator, the .NET Framework 4 folder's names, END. */
+const listing = ({ system = [], dotnet = true } = {}) =>
+  [...system, 'mscoree.dll', '----', ...(dotnet ? ['clr.dll', 'mscorlib.dll'] : []), 'END'].join('\r\n');
+
+/**
+ * A docker with an engine's memory: images that are on the agent, what a pull adds, what each base lists in its container, the free space (a pull takes
+ * `size` of it) and every call, in order. `pullFails` and `startFails` name bases whose pull or container fails.
+ */
+function world({ present = [], lists = {}, free = 100e9, pullFails = [], startFails = [], size = 15e9 } = {}) {
+  const images = new Set(present);
+  const calls = [];
+  const state = { free };
+  const run = (args, opts = {}) => {
+    calls.push({ args, opts });
+    const [verb, sub] = args;
+    if (verb === 'info') return 'C:\\ProgramData\\docker\n';
+    if (verb === 'image' && sub === 'inspect') {
+      if (!images.has(args.at(-1))) throw new Error('No such image');
+      return 'sha256:x';
+    }
+    if (verb === 'pull') {
+      if (pullFails.includes(args[1])) throw new Error(`pull access denied for ${args[1]}`);
+      images.add(args[1]);
+      state.free -= size;
+      return '';
+    }
+    if (verb === 'image' && sub === 'rm') {
+      images.delete(args[2]);
+      return '';
+    }
+    if (verb === 'run') {
+      const ref = args[args.indexOf('cmd') - 1];
+      if (startFails.includes(ref)) throw new Error('docker: Error response from daemon: the operating system of the container does not match the operating system of the host');
+      return lists[ref];
+    }
+    throw new Error(`unexpected docker call: ${args.join(' ')}`);
+  };
+  return { run, calls, images, state, verbs: () => calls.map((c) => c.args.slice(0, 2).join(' ')) };
+}
+
+/** `chooseBase`'s dependencies over a world. */
+function deps(w, over = {}) {
+  const logged = [];
+  const removed = [];
+  return {
+    ...bases,
+    needed,
+    wanted,
+    run: w.run,
+    statfs: () => ({ bsize: 1, bavail: w.state.free }),
+    log: (line) => logged.push(line),
+    name: NAME,
+    runFlags: RUN_FLAGS,
+    removeContainer: ({ name }) => removed.push(name),
+    logged,
+    removed,
+    ...over,
+  };
+}
+
+const full = ['gdi32.dll', 'glu32.dll', 'kernel32.dll', 'late.dll'];
+const gdiOnly = ['gdi32.dll', 'kernel32.dll'];
+
+describe('the candidate list', () => {
+  it('is one file, first the Windows Server base, then the Windows image, each with sizes and a disk threshold', () => {
+    assert.deepEqual(bases.candidates.map((c) => c.ref), [SERVER, CLIENT]);
+    for (const c of bases.candidates) {
+      assert.ok(c.minFreeGB > c.compressedGB * 2, `${c.ref}: the threshold is more than twice the compressed size`);
+    }
+    assert.ok(bases.buildFreeGB > 0);
+    assert.deepEqual(bases.installedByDockerfile, ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll']);
+  });
+
+  it('refuses a file with no candidate, a name that is not a Microsoft Windows image, or no thresholds', () => {
+    const load = (json) => loadBases('x.json', () => JSON.stringify(json));
+    const ok = { candidates: [{ ref: SERVER, compressedGB: 1, minFreeGB: 5 }], buildFreeGB: 5, installedByDockerfile: [] };
+    assert.equal(load(ok).candidates.length, 1);
+    assert.throws(() => load({ ...ok, candidates: [] }), /lists no candidate/);
+    assert.throws(() => load({ ...ok, candidates: [{ ref: 'docker.io/library/alpine:3', compressedGB: 1, minFreeGB: 5 }] }), /not a Microsoft Container Registry Windows image/);
+    assert.throws(() => load({ ...ok, candidates: [{ ref: SERVER, compressedGB: 1 }] }), /with sizes/);
+    assert.throws(() => load({ ...ok, buildFreeGB: undefined }), /buildFreeGB/);
+  });
+});
+
+describe('what a container lists', () => {
+  it('is one short Hyper-V container, removed when it ends, named in the check container family, that lists System32 and the .NET Framework 4 folder', () => {
+    const args = listingArgs({ ref: SERVER, name: NAME, runFlags: RUN_FLAGS });
+    assert.deepEqual(args.slice(0, 4), ['run', '--rm', '--name', NAME]);
+    assert.ok(args.includes('--isolation=hyperv'));
+    assert.deepEqual(args.slice(-3, -1), ['cmd', '/c']);
+    assert.match(args.at(-1), /dir \/b C:\\Windows\\System32 & echo ---- & dir \/b C:\\Windows\\Microsoft\.NET\\Framework64\\v4\.0\.30319 2>nul & echo END$/);
+    assert.equal(args.at(-4), SERVER);
+    assert.match(NAME, /^aim-ci-win-[0-9a-f]{8}$/);
+  });
+
+  it('is read as two sets of lower-case names; an answer without its end marker is refused', () => {
+    const parsed = parseListing(`GDI32.dll\r\nkernel32.DLL\r\nmscoree.dll\r\n---- \r\nCLR.dll\r\nEND \r\n`);
+    assert.deepEqual([...parsed.system].sort(), ['gdi32.dll', 'kernel32.dll', 'mscoree.dll']);
+    assert.deepEqual([...parsed.dotnet], ['clr.dll']);
+    assert.throws(() => parseListing('gdi32.dll\r\n----\r\nclr.dll'), /cut short/);
+    assert.throws(() => parseListing('gdi32.dll'), /cut short/);
+  });
+
+  it('is judged: the needed names that are missing, the wanted ones, and whether the .NET Framework 4 CLR is there', () => {
+    const verdict = assess({ needed, wanted, listing: parseListing(listing({ system: gdiOnly, dotnet: false })) });
+    assert.deepEqual(verdict, { missingNeeded: ['glu32.dll'], missingWanted: ['late.dll'], dotnet: false });
+    assert.deepEqual(assess({ needed, wanted, listing: parseListing(listing({ system: full })) }), { missingNeeded: [], missingWanted: [], dotnet: true });
+  });
+});
+
+describe('choosing the base', () => {
+  it('tries the candidates in order and takes the first with every needed DLL: the first one when it has them, and the second is never touched', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full }), [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    const chosen = chooseBase(d);
+    assert.equal(chosen.ref, SERVER);
+    assert.deepEqual(w.verbs(), ['image inspect', 'info --format', 'pull mcr.microsoft.com/windows/server:ltsc2025', 'info --format', 'run --rm']);
+    assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)));
+    assert.ok(w.images.has(SERVER), 'the chosen base stays on the agent');
+    assert.ok(d.logged.some((l) => l === `base check: ${SERVER} has every DLL the shipped programs need`));
+  });
+
+  it('a candidate missing a needed DLL is rejected in words with its names, removed because this build pulled it, and the next one is tried', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: gdiOnly }), [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    const chosen = chooseBase(d);
+    assert.equal(chosen.ref, CLIENT);
+    assert.ok(d.logged.includes(`base check: ${SERVER} is missing 1 DLL(s) the shipped programs need: glu32.dll`));
+    assert.ok(w.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`), 'the rejected base is removed by name');
+    assert.ok(!w.calls.some((c) => c.args.join(' ') === `image rm ${CLIENT}`));
+    assert.deepEqual(chosen.results.map((r) => [r.ref, r.ok, r.pulledByUs]), [[SERVER, false, true], [CLIENT, true, true]]);
+    const table = d.logged.filter((l) => l.startsWith('base candidates:')).at(-1);
+    assert.match(table, /glu32\.dll .*MISSING +present/);
+    assert.match(table, /gdi32\.dll .*present +present/);
+  });
+
+  it('a rejected candidate that was on the agent before this build is NOT removed', () => {
+    const w = world({ present: [SERVER], lists: { [SERVER]: listing({ system: gdiOnly }), [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    assert.equal(chooseBase(d).ref, CLIENT);
+    assert.ok(!w.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`));
+    assert.ok(!w.calls.some((c) => c.args[0] === 'pull' && c.args[1] === SERVER), 'and it is not pulled again');
+    assert.ok(w.images.has(SERVER));
+    assert.ok(d.logged.some((l) => l.includes('already on the agent, not pulled')));
+  });
+
+  it('no candidate satisfies: it throws with the whole table (every needed DLL, each candidate, present or MISSING) and has removed what it pulled', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: gdiOnly }), [CLIENT]: listing({ system: ['kernel32.dll'] }) } });
+    assert.throws(
+      () => chooseBase(deps(w)),
+      (error) => {
+        assert.match(error.message, /none of the candidate bases has every system DLL the shipped programs need/);
+        assert.match(error.message, /windows\/server:ltsc2025 +windows:ltsc2019/);
+        assert.match(error.message, /gdi32\.dll .*present +MISSING/);
+        assert.match(error.message, /glu32\.dll .*MISSING +MISSING/);
+        assert.match(error.message, /late\.dll .*wanted, delay-load.*MISSING +MISSING/);
+        assert.match(error.message, /\.NET Framework 4 CLR .*present +present/);
+        return true;
+      },
+    );
+    assert.deepEqual([...w.images], [], 'both rejected bases were pulled by this build and are gone');
+  });
+
+  it('a base that cannot be pulled or whose container cannot start is rejected in words and the next is tried; "not tested" in the table', () => {
+    const w = world({ pullFails: [SERVER], lists: { [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    assert.equal(chooseBase(d).ref, CLIENT);
+    assert.ok(d.logged.some((l) => /^base check: mcr\.microsoft\.com\/windows\/server:ltsc2025 could not be used: pull access denied/.test(l)));
+    assert.match(d.logged.find((l) => l.startsWith('base candidates:')), /not tested/);
+
+    const started = world({ startFails: [SERVER], lists: { [CLIENT]: listing({ system: full }) } });
+    const e = deps(started);
+    assert.equal(chooseBase(e).ref, CLIENT);
+    assert.ok(e.logged.some((l) => /could not be used: docker: Error response from daemon: the operating system of the container does not match/.test(l)));
+    assert.ok(started.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`));
+  });
+
+  it('a listing that was cut short rejects the candidate (it is not read as "everything is missing")', () => {
+    const w = world({ lists: { [SERVER]: 'gdi32.dll\r\n----\r\nclr.dll', [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    assert.equal(chooseBase(d).ref, CLIENT);
+    assert.ok(d.logged.some((l) => /could not be used: the container's listing is cut short/.test(l)));
+  });
+
+  it('refuses before the pull when the drive of Docker\'s data root has less than the threshold, saying the numbers, and pulls nothing', () => {
+    const w = world({ free: 12e9, lists: { [SERVER]: listing({ system: full }) } });
+    const d = deps(w);
+    assert.throws(() => chooseBase(d), (error) => {
+      assert.ok(error instanceof DiskError);
+      assert.match(error.message, /only 12\.0 GB is free on the drive of C:\\ProgramData\\docker, and pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 \(6\.7 GB compressed\) needs at least 25 GB/);
+      assert.match(error.message, /an estimate/);
+      return true;
+    });
+    assert.ok(!w.calls.some((c) => c.args[0] === 'pull'));
+    assert.ok(d.logged.some((l) => l.startsWith('base check: free space on C:\\ProgramData\\docker') && l.includes('12.0 GB')));
+  });
+
+  it('a disk that is too full stops the stage even after a rejected candidate (the next pull is not tried)', () => {
+    const w = world({ free: 30e9, size: 15e9, lists: { [SERVER]: listing({ system: gdiOnly }), [CLIENT]: listing({ system: full }) } });
+    assert.throws(() => chooseBase(deps(w)), DiskError);
+    assert.equal(w.calls.filter((c) => c.args[0] === 'pull').length, 1);
+  });
+
+  it('prints the free space before and after each pull, so the first run gives real numbers', () => {
+    const w = world({ free: 80e9, size: 14e9, lists: { [SERVER]: listing({ system: full }) } });
+    const d = deps(w);
+    chooseBase(d);
+    assert.ok(d.logged.some((l) => /free space on C:\\ProgramData\\docker's drive before pulling .*: 80\.0 GB/.test(l)));
+    assert.ok(d.logged.includes('base check: free space after the pull: 66.0 GB (the pull took 14.0 GB of the drive)'));
+  });
+
+  it('a base already on the agent needs only the build\'s space; under it the stage stops, over it nothing is pulled', () => {
+    const lists = { [SERVER]: listing({ system: full }) };
+    const low = world({ present: [SERVER], free: 3e9, lists });
+    assert.throws(() => chooseBase(deps(low)), /needs at least 5 GB/);
+    const enough = world({ present: [SERVER], free: 9e9, lists });
+    assert.equal(chooseBase(deps(enough)).ref, SERVER);
+    assert.ok(!enough.calls.some((c) => c.args[0] === 'pull'));
+  });
+
+  it('the container is removed by name after the listing, as the sweep would (its name is in the check container family)', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const d = deps(w);
+    chooseBase(d);
+    assert.deepEqual(d.removed, [NAME]);
+    const run = w.calls.find((c) => c.args[0] === 'run');
+    assert.equal(run.args[run.args.indexOf('--name') + 1], NAME);
+    assert.ok(run.opts.timeoutMs > 0, 'bounded by a timeout');
+  });
+
+  it('says without failing when a base has no .NET Framework 4 CLR: aim-helper.exe is wanted, not needed', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full, dotnet: false }) } });
+    const d = deps(w);
+    assert.equal(chooseBase(d).ref, SERVER);
+    assert.ok(d.logged.some((l) => /has no \.NET Framework 4 CLR: aim-helper\.exe cannot run there, and AIM goes on without it with one alert/.test(l)));
+    assert.match(d.logged.at(-1), /\.NET Framework 4 CLR .*MISSING/);
+  });
+});
+
+describe('the table', () => {
+  it('has a row per needed DLL (with who needs it), per wanted DLL and the .NET Framework, and a column per candidate', () => {
+    const table = renderTable(
+      [
+        { ref: SERVER, listed: true, missingNeeded: ['glu32.dll'], missingWanted: [], dotnet: true },
+        { ref: CLIENT, listed: false, reason: 'x' },
+      ],
+      { needed, wanted },
+    );
+    const lines = table.split('\n');
+    assert.equal(lines[0], 'base candidates:');
+    assert.match(lines[1], /^ +DLL +windows\/server:ltsc2025 +windows:ltsc2019$/);
+    assert.match(table, /gdi32\.dll {2}\(needed: ffmpeg\.exe, cpfind\.exe, enfuse\.exe and 1 more\) +present +not tested/);
+    assert.match(table, /glu32\.dll {2}\(needed: cpfind\.exe\) +MISSING +not tested/);
+    assert.match(table, /late\.dll {2}\(wanted, delay-load: ffmpeg\.exe\) +present +not tested/);
+    assert.equal(lines.length, 2 + 3 + 1 + 1);
+  });
+});
+
+describe('what the programs need, from the fetched tools folder', () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'aim-base-'));
+  after(() => rmSync(temp, { recursive: true, force: true }));
+  const put = (relative, bytes) => {
+    mkdirSync(path.dirname(path.join(temp, relative)), { recursive: true });
+    writeFileSync(path.join(temp, relative), bytes);
+  };
+  const manifest = {
+    platforms: {
+      'win32-x64': {
+        tools: {
+          ffmpeg: { ships: true, provides: ['ffmpeg', 'ffprobe'] },
+          hugin: { ships: true, provides: ['cpfind'] },
+          ascmhl: { ships: false, provides: ['ascmhl'] },
+        },
+      },
+    },
+  };
+
+  it('finds each program a shipped tool provides under the tool\'s folder (a bin folder too), skips a tool that is not shipped, and names a program that is missing', () => {
+    put('ffmpeg/bin/ffmpeg.exe', fakePe({ imports: ['gdi32.dll', 'vcruntime140.dll'] }));
+    put('ffmpeg/bin/ffprobe.exe', fakePe({ imports: ['gdi32.dll'] }));
+    put('hugin/bin/cpfind.exe', fakePe({ imports: ['huginbase.dll', 'kernel32.dll'], delay: ['late.dll'] }));
+    put('hugin/bin/huginbase.dll', fakePe({ imports: ['opengl32.dll', 'msvcp140.dll'] }));
+    const found = shippedPrograms({ manifest, toolsDir: temp });
+    assert.deepEqual(found.programs.map((p) => path.relative(temp, p).split(path.sep).join('/')), ['ffmpeg/bin/ffmpeg.exe', 'ffmpeg/bin/ffprobe.exe', 'hugin/bin/cpfind.exe']);
+    assert.deepEqual(found.missing, []);
+    const missing = shippedPrograms({ manifest: { platforms: { 'win32-x64': { tools: { rclone: { ships: true, provides: ['rclone'] } } } } }, toolsDir: temp });
+    assert.match(missing.missing[0], /^rclone \(in .*rclone\)$/);
+  });
+
+  it('the stage\'s needs leave out the Visual C++ runtime DLLs the Dockerfile installs, and a missing program fails with the list', () => {
+    const needs = shippedNeeds({ manifest, toolsDir: temp, installedByDockerfile: bases.installedByDockerfile });
+    assert.deepEqual([...needs.needed.keys()].sort(), ['gdi32.dll', 'kernel32.dll', 'opengl32.dll']);
+    assert.deepEqual([...needs.wanted.keys()], ['late.dll']);
+    assert.equal(needs.programs.length, 3);
+    assert.throws(() => shippedNeeds({ manifest: { platforms: { 'win32-x64': { tools: { rclone: { ships: true, provides: ['rclone'] } } } } }, toolsDir: temp }), /not in the fetched tools folder/);
+  });
+});
+
+describe('the choice is handed to the build', () => {
+  it('reads the base from the file the choice was written to, and says to run `base win` first when there is none or it is not a base', () => {
+    assert.equal(readChosenBase(() => JSON.stringify({ ref: CLIENT })), CLIENT);
+    assert.throws(() => readChosenBase(() => { throw new Error('ENOENT'); }), /run 'node scripts\/ci-images\.mjs base win' before 'build win'/);
+    assert.throws(() => readChosenBase(() => JSON.stringify({ ref: 'docker.io/x:1' })), /does not name a base image/);
+  });
+});

@@ -280,7 +280,7 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 - (1.18.2) The video transform's Hardware encoding option says "Linux only" in Settings, and on Windows and macOS (macOS: same code, not tried on a Mac) always encodes in software. Nothing changes in how it encodes on Linux.
 - (1.18.2) Additive API: an entry of `health.tools` can carry `bundled`, `builtIn` and `fetchable`; an item of `GET /api/jobs/{id}/strip` carries `skipped`, and each folder of `GET /api/jobs/{id}/files?view=tree`
   carries `skipped`, the number of its files that are skipped ([api.md](api.md), [openapi.yaml](openapi.yaml)).
-- (1.18.2) Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) as well, and to publish them beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. Two Jenkins runs (builds 3 and 5) have built both new images: the arm64 image passed its start check, with the sign-in, in build 5; the Windows image, then on Server Core, started and signed in but nine of its programs could not start, and its base image has changed since, which no run has tried; nothing was pushed: see [The three images](#the-three-images).
+- (1.18.2) Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) as well, and to publish them beside the Linux x64 image; `:<version>`, `:<sha8>` and `:latest` are that x64 image, exactly as before, so a box that pulls `:<version>` notices nothing. Two Jenkins runs (builds 3 and 5) have built both new images: the arm64 image passed its start check, with the sign-in, in build 5; the Windows image, then on Server Core, started and signed in but nine of its programs could not start, and its base image is now chosen at build time among two candidates, neither of which has run; nothing was pushed: see [The three images](#the-three-images).
 
 ### To 1.17
 
@@ -301,20 +301,20 @@ AIM now also runs natively on Windows ([Windows](#windows)). On a Linux install 
 
 Every release (a green build of `main`, or of the current sprint's `sprint-<N>/<name>` branch) builds three images of the same commit and version
 and publishes them to the registry under `<registry>/hotdogstudio/aim`, the registry named in [versioning.md](versioning.md). Only
-the first of the three has been in use. Two Jenkins runs (builds 3 and 5 of the Sprint 18 branch) have built the other two: the arm64 image passed its start check, including the sign-in, in build 5; the Windows image failed its own twice (build 5: on Server Core, nine programs could not start), and its base image has changed since; neither has been pushed.
+the first of the three has been in use. Two Jenkins runs (builds 3 and 5 of the Sprint 18 branch) have built the other two: the arm64 image passed its start check, including the sign-in, in build 5; the Windows image failed its own twice (build 5: on Server Core, nine programs could not start), and its base image is now chosen at build time among two candidates (neither has run); neither has been pushed.
 
 | Image | Tags | Pull | Status |
 | --- | --- | --- | --- |
 | Linux x64 (linux/amd64) | `:<version>`, `:<sha8>`, and on `main` `:latest` | `docker pull <registry>/hotdogstudio/aim:<version>` | In use, and exactly as before |
 | Linux arm64 (linux/arm64) | `:<version>-arm64`, and on `main` `:latest-arm64` | `docker pull <registry>/hotdogstudio/aim:<version>-arm64` | Built and started by a Jenkins run (v1.18.2, build 5), whose start check passed, with the sign-in; not pushed yet |
-| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Built by two Jenkins runs (builds 3 and 5); its start check failed both times. Build 5 (on Server Core): it started and signed in, but nine programs could not start (see the Windows image below). The base image has changed since; that has not run yet |
+| Windows x64 (windows/amd64) | `:<version>-win`, and on `main` `:latest-win` | `docker pull <registry>/hotdogstudio/aim:<version>-win`, on a Windows host that runs Windows containers | Built by two Jenkins runs (builds 3 and 5); its start check failed both times. Build 5 (on Server Core): it started and signed in, but nine programs could not start (see the Windows image below). The base is now chosen at build time among two candidates; neither has run |
 
 **Status of the arm64 and Windows images, as of this writing.** Two Jenkins runs (v1.18.2, builds 3 and 5) have built both, and nothing has been pushed. The arm64 image:
 build 3 passed its start check but did not check the password hash properly (the check looked in a place the web does not use); build 5 passed completely: health answered 200 after 4 s,
 15 programs and 2 modules were proven, and the check signed in as a throwaway first user (setup 201, login 200). The Windows image, on Server Core: build 3 never answered
 `/api/health` (the web could not load `@node-rs/argon2`; the Visual C++ runtime was added after it); build 5 answered health 200 after 44 s, signed in (setup 201, login 200), loaded `sharp` and
 `@node-rs/argon2` and started with `--memory=2g`, and failed because nine programs (ffmpeg, ffprobe and Hugin's align_image_stack, pto_gen, cpfind, cpclean, autooptimiser, pano_modify and hugin_executor)
-ended with 0xC0000135, "a DLL was not found". Its worker also raised the "config folder can be read by other accounts" alert on the fresh volume. The base image has been changed to Windows Server (below)
+ended with 0xC0000135, "a DLL was not found". Its worker also raised the "config folder can be read by other accounts" alert on the fresh volume. The base image is now chosen at build time (below),
 and the config-folder alert is no longer raised inside the image; neither change has run on an agent. Everything below about the Windows image says what the build files and the pipeline are written to do,
 plus those two results, not more. Do not rely on them until a release has pushed them and you have started one yourself.
 
@@ -343,7 +343,7 @@ pushes all three.
 
 The start check is not a test lane: no test suite, no SonarQube and no Cypress run on an agent, and the check does not import anything, read a card
 or run a transform. It shows that the image starts and that its programs start inside it. `scripts/ci-images.test.mjs` tests the logic against a
-recorded Docker; the real engines have run it twice (builds 3 and 5: arm64 passed in build 5, Windows failed both times), and not since the change of the Windows base. When a program ends with a Windows loader
+recorded Docker; the real engines have run it twice (builds 3 and 5: arm64 passed in build 5, Windows failed both times), and not since the change of the Windows base. The Windows stage now also chooses the base before the build (a base check, below). When a program ends with a Windows loader
 status the check says what the number means (0xC0000135 is "a DLL was not found"), and then asks the container which DLLs are missing: it reads the program's import table, and those of the DLLs it finds, and names every DLL
 that is neither next to the program nor in System32 (the one extra `docker exec` is made only after that failure).
 
@@ -354,7 +354,7 @@ stage. It is there for an agent that is down for days, and is not a setting to l
 
 ### The Windows image
 
-It runs `node start.mjs`, the native Windows start, in a Windows Server container (the `windows/server` base image): the web UI on port 8000 and the worker on the container's own
+It runs `node start.mjs`, the native Windows start, in a Windows container on a Microsoft base image chosen at build time (below): the web UI on port 8000 and the worker on the container's own
 loopback. It is built from the output of `corepack pnpm build:app` (the worker, the web app, the helper and the programs `corepack pnpm tools:fetch`
 puts in the folder: ffmpeg, rclone, restic, dnglab and Hugin, not ASC MHL). Two Jenkins runs have built it and its start check failed both times; it has not been started successfully (see the status in [The three images](#the-three-images)).
 
@@ -369,23 +369,31 @@ Server Core, Windows Server and Windows.
 - **What it needs.** A Windows host that runs Windows containers: Docker in Windows-container mode (not the Linux-container mode most Docker Desktop
   installs use). The pipeline builds it and starts it (its start check) with `--isolation=hyperv --memory=2g` on a Windows 11 machine (the memory a Hyper-V isolated container gets without `--memory` is not documented, so the check sets one), and that is the only way it is written
   for; other hosts and isolation modes are not promised.
-- **Base.** `mcr.microsoft.com/windows/server:ltsc2025`, Microsoft's "Windows Server" base image, which Microsoft says provides the full Windows API set (Server Core and Nano Server do not; Nano Server cannot run the
-  Windows helper at all, a .NET Framework program). It is the nearest thing to a desktop Windows a container can be: its build line is 10.0.26100, the one of Windows 11 24H2 and Windows Server 2025, and it is the
-  larger of the two bases Microsoft publishes for ltsc2025 (the `windows` base, the other full one, is published up to ltsc2019 and Microsoft says it is not available for Windows Server 2025).
-  It replaces Server Core because build 5 showed Server Core too small: nine programs ended 0xC0000135, "a DLL was not found". The DLLs each program names (read from their import tables, not run)
-  point at one: gdi32.dll is the only system DLL that all nine import and that none of the programs that did start (dnglab, enfuse, rclone, restic, sharp, the password hash, SQLite) imports, and Microsoft's own advice for a Server Core image that is
-  missing a dependency is the larger base, "which carries many of the core Windows libraries (such as the graphics device interface library)". That is the expected cause; **no container has confirmed it**, and Microsoft publishes no list of a base
-  image's DLLs. The start check now says which DLL is missing if one still is. On top of the base the image has Node 24 from the official zip and the Visual C++ runtime (the v14 Redistributable, x64), each pinned in `Dockerfile.windows` by
-  version and SHA-256 and checked before it is used; whether the Windows Server base already carries the runtime is not known (the installer's exit 1638, "already installed", is accepted). The runtime is Microsoft's, under its own licence terms
-  (<https://aka.ms/VCRedistLicense>); like the base layers it is in the image for the owner's private registry, and whether the image may be offered for public pulls stays the open question.
-  The base image is Microsoft's, under its supplemental licence terms for the Windows container base image (<https://aka.ms/mcr/osslegalnotice>, printed on the Docker Hub page `microsoft/windows-server`): the image may be used only with a validly
-  licensed Windows Server, Windows 10 or 11, or Windows IoT host, and on a Windows 10 or 11 host only for testing or development, not in production. Read the terms before you run it. The project's registry holds the base layers too (the owner accepted that
-  for the Server Core base; the new base is larger, see Size).
-  The build agent is a Windows 11 machine (build 26300); Microsoft's compatibility table lists a Windows Server 2025 base on a Windows 11 host with Hyper-V isolation as supported (and process isolation from Windows 11 24H2 on), which is the way this
-  image is written for. No run has started this base on that host yet.
-- **Size.** Several gigabytes. The registry's manifests (read 2026-11-14) give the compressed layers: `windows/server:ltsc2025` two layers of 4.5 and 2.2 GB, 6.7 GB together; `windows/servercore:ltsc2025` 1.5 and 0.9 GB, 2.3 GB together, so the new
-  base is about three times the old one. (Microsoft's overview page gives 3.1 GB for the Windows Server image, which does not agree with the registry's layer sizes; that figure is not used.) The size on disk after unpacking is larger and has not been measured, and AIM with its
-  `node_modules` and the programs comes on top. The first push of a base version uploads the base layers as well, so it is slow, and a pull downloads them all.
+- **Base: chosen at build time, from two candidates, by what the shipped programs import.** The pipeline does not fix the base image. Before the long part of the Windows build it reads the PE import tables of every program the image
+  ships (ffmpeg, ffprobe, rclone, restic, dnglab and Hugin's; nothing is run) and lists the system DLLs they need that are not shipped beside them (the Visual C++ runtime DLLs, which the Dockerfile installs, are left out; names only a
+  delay-load table holds are "wanted", not "needed": they matter only when a program calls into them). Then, for each candidate in order, it checks the free disk, pulls the base (unless it is already on the agent), starts one short
+  Hyper-V container that lists `C:\Windows\System32`, prints a table (each needed DLL present or MISSING per candidate) and takes the first candidate that holds every needed DLL; it is passed to `docker build` as `--build-arg BASE` and
+  recorded as the image label `org.opencontainers.image.base.name`. A rejected candidate that this build pulled is removed again; if no candidate holds them all the stage stops there, in minutes, with the whole table. The candidates, in
+  order (`scripts/windows-bases.json`): **`mcr.microsoft.com/windows/server:ltsc2025`** (Microsoft's "Windows Server" base: "full Windows API support" per Microsoft; build line 10.0.26100, the one of Windows 11 24H2 and Windows Server 2025), then
+  **`mcr.microsoft.com/windows:ltsc2019`** (Microsoft's "Windows" base, "the largest image ... full Windows API support"; older, build 17763; the page that recommends it for "a Server Core image missing a dependency" is the base-images overview). Both
+  are Microsoft's; Nano Server cannot run the Windows helper (a .NET Framework program) and Server Core is what build 5 ran. A file listing says a DLL is there, not that a program starts with it: the start check stays the proof.
+  **As of build 5 neither candidate has been run.** Why the base is not fixed: on Server Core (builds 3 and 5) nine programs (ffmpeg, ffprobe and seven of Hugin's) ended 0xC0000135, "a DLL was not found", and nobody knows which DLL: Microsoft documents no
+  list of the DLLs a base image holds, and the import tables point at different DLLs per group (ffmpeg and ffprobe: the video-capture library `avicap32.dll`, among others; six Hugin tools: `opengl32.dll` and `glu32.dll`; `hugin_executor`: also
+  `gdiplus.dll` and the GUI set), none confirmed; third-party reports say some of these are absent from Server Core, and nothing Microsoft publishes says either candidate has them. On top of the base the image has Node 24 from the official zip and
+  the Visual C++ runtime (the v14 Redistributable, x64), each pinned in `Dockerfile.windows` by version and SHA-256 and checked before it is used; whether a candidate already carries the runtime is not known (the installer's exit 1638, "already
+  installed", is accepted). The runtime is Microsoft's, under its own licence terms (<https://aka.ms/VCRedistLicense>); like the base layers it is in the image for the owner's private registry, and whether the image may be offered for public pulls stays the open question.
+- **Licence of the base images.** Both are Microsoft's, under its "Microsoft Software Supplemental License for the Windows Container Base Image" (<https://aka.ms/mcr/osslegalnotice>, printed on each image's Docker Hub page). The page of `microsoft/windows`
+  says: "The Container Image may only be used with a validly licensed copy of: Windows Server Standard or Windows Server Datacenter software ..., or Microsoft Windows Operating System (version 10 and 11) software ("Client Host Software"), or Windows 10 and 11 IoT
+  Enterprise and Windows 10 and 11 IoT Core", and "When running a Container Image on Client Host Software you may run any number of the Container Image instantiated as Windows containers for test or development purposes only. You may not use these Windows containers
+  in a production environment on Client Host Software." The page of `microsoft/windows-server` carries the same terms (the client-host sentence was read there as well). The build agent is a Windows 11 machine, so the build and the start check are test use; running
+  the image in production on a Windows 10 or 11 host is not allowed by those terms. Read them before you run it. The project's registry holds the base layers too (the owner accepted that for the Server Core base, D88; it covers whichever base is chosen, and public pulls stay the open question).
+- **Host.** The build agent is a Windows 11 machine (build 26300). Microsoft's compatibility table lists, for a Windows 11 host with Hyper-V isolation, Windows Server 2025 and Windows Server 2019 base images as supported (process isolation only for 2022 and 2025,
+  from Windows 11 24H2); Hyper-V isolation "does not depend on the version of the host". Microsoft's base-images overview says "To use the latest Windows Server image, you need a Windows Server 2025 installation", which reads as a statement about server hosts and
+  conflicts with the table for a client host: it is the first thing a run settles (a refusal would be `docker run` failing with "the operating system of the container does not match the operating system of the host", and the stage then tries the next candidate).
+- **Size.** Several gigabytes. The registry's compressed layers (read 2026-11-14): `windows/server:ltsc2025` 4.5 + 2.2 = 6.7 GB; `windows:ltsc2019` 3.6 + 1.9 = 5.4 GB; `windows/servercore:ltsc2025` (build 5's base) 1.5 + 0.9 = 2.3 GB. (Microsoft's overview page gives
+  3.1 GB for the Windows Server image and 3.4 GB for the Windows image, which does not agree with the registry; those figures are not used.) The size on disk after unpacking is larger and has **not been measured** (the stage asks for 25 GB free before pulling the first
+  candidate and 20 GB before the second, about 2.5 times the compressed size plus 3 GB for the build: estimates, written in `windows-bases.json`, and it prints the free space before and after each pull). AIM with its `node_modules` and the programs comes on top.
+  The first push of a base version uploads the base layers as well, so it is slow, and a pull downloads them all.
 - **Folders and variables.** `C:\config` (the database, the settings, the worker token, thumbnails, the work files, `plugins\`, `scripts\`, `tools\`)
   and `C:\import` are declared volumes. The image sets `PORT=8000`, `HOSTNAME=0.0.0.0` (a native run listens on `127.0.0.1`; a container must
   listen on every interface for its published port), `AIM_CONFIG_DIR=C:\config`, `AIM_ALLOWED_ROOTS=C:\import` (more roots are separated by `;`)
@@ -406,12 +414,12 @@ Server Core, Windows Server and Windows.
   AIM is ended before it finishes, the next start recovers as after a crash.
 - **The Windows helper may not start.** It puts the worker in a job object, and a container's processes already live in one. If Windows refuses, AIM
   raises one alert ("The Windows helper could not be started") and goes on without it. The one Windows container that was started and asked (build 5, on Server Core) held no such alert;
-  that is the only look at it, and the Windows Server base has not been started.
+  that is the only look at it, and neither candidate base has been started.
 - **The config folder's access list is not read inside the image.** On a native Windows install AIM reads the config folder's access list at every start and raises
   "The AIM config folder can be read by other accounts: <names>" if an account other than yours, SYSTEM and Administrators is allowed in. In build 5 that alert appeared at the first
   start of a fresh volume (`NT AUTHORITY\Authenticated Users`): the folder was there already, with the volume's default list, so AIM did not make it private as it does for a folder it creates.
   The image sets `AIM_IN_CONTAINER=1`, which makes the worker skip that read-back (one log line says so); no other account runs in a container, and who can read the volume is decided on the host.
-  Native installs, and any other value of the variable, check as before. AIM never rewrites the list of a folder that exists: with a bind mount of a host folder that would lock the host's own account out. The change has not run in a container.
+  Native installs, and any other value of the variable, check as before. The variable is set by the image and is not for a native install: setting it there only turns the check off. AIM never rewrites the list of a folder that exists: with a bind mount of a host folder that would lock the host's own account out. The change has not run in a container.
 - **Build it yourself.** These are the pipeline's steps, by hand, on a Windows machine with Node 24 and Docker in Windows-container mode, with no
   other container running. Nobody has run them by hand:
 
@@ -441,7 +449,7 @@ is the first step of Windows support, and what it covers is narrower than the im
 - **Not yet.** Cameras (USB and network) do not work on Windows yet, so there is nothing to list for them. The programs the transforms and some destinations start (ffmpeg, rclone, restic and the rest) come with a build
   folder only if you fetched them before you built it: one command fetches them ([Tools on Windows](#tools-on-windows)), and `build:app` copies what was fetched into the folder. The Electron builds planned for every system
   (Linux and macOS included) are meant to carry their tools, so a fresh machine needs nothing else; none exists yet.
-- **Not offered.** A Windows service and an installer do not exist. A Windows container image is built by the release pipeline (two runs have built it and its start check failed both times; the base has changed since and that has not run: [The three images](#the-three-images)); it is expected to see no card reader or camera. macOS and Windows on
+- **Not offered.** A Windows service and an installer do not exist. A Windows container image is built by the release pipeline (two runs have built it and its start check failed both times; the base is now chosen at build time and neither candidate has run: [The three images](#the-three-images)); it is expected to see no card reader or camera. macOS and Windows on
   Arm are not supported. Video transforms encode in software only, with no hardware encoder. WSL2 with `usbipd` is neither supported nor
   tested. The Cypress end-to-end suite and the loop-device suite stay on the Linux image.
 - **The image on Docker Desktop** still works as a second way to run AIM, with the same limit as before: it reaches network sources (the

@@ -888,8 +888,15 @@ stops releases until the suite runs again instead of shipping a version whose ca
 A build that will release (`main`, or the current sprint's branch) also builds the Linux arm64 image on the `linux-arm64` agent and the Windows image
 on the `windows-x64` agent, after the quality gate and before the Release stage, and pushes them after it ([deploy.md](deploy.md#the-three-images) has
 what the images are). **Status: two Jenkins runs (v1.18.2, builds 3 and 5) have built both.** The arm64 image passed its start check in build 5, with the sign-in (in build 3 its password-hash check looked where the web does not look, and only warned); the Windows image,
-on Server Core, failed both times: in build 3 the web could not load `@node-rs/argon2`, and in build 5 it started and signed in but nine programs (ffmpeg, ffprobe and Hugin's) could not start (0xC0000135, a DLL not found). Nothing was pushed. The image is now built
-on `windows/server:ltsc2025`, and the check explains a loader status and names missing DLLs (below); none of that has run on an agent, and the next release run that includes the images is its test.
+on Server Core, failed both times: in build 3 the web could not load `@node-rs/argon2`, and in build 5 it started and signed in but nine programs (ffmpeg, ffprobe and Hugin's) could not start (0xC0000135, a DLL not found). Nothing was pushed. The Windows stage now chooses the base image at build time (`windows/server:ltsc2025`, else `windows:ltsc2019`: a base check before `build:app`, below), and the start check explains a loader status and names missing DLLs; none of that has run on an agent, and the next release run that includes the images is its test.
+
+The Windows stage first runs a **base check** (`scripts/ci-images.mjs base win`, `scripts/ci-images-base.mjs`), after `tools:fetch` and before `build:app`: it reads the PE import tables of every shipped program (`scripts/pe-imports.mjs`;
+nothing is run) and computes the system DLLs they need and that are not shipped beside them (needed: static imports; wanted: names only a delay-load table holds; the Visual C++ runtime DLLs the Dockerfile installs and the `api-ms-win-*` names are left out). Then,
+for each candidate base in `scripts/windows-bases.json` in order (`windows/server:ltsc2025`, then `windows:ltsc2019`): it prints the free space of Docker's drive and refuses under the file's threshold (an estimate), pulls the base unless it is on the agent already, prints the
+free space again (the first run gives real numbers), starts ONE `--rm` Hyper-V container named like the check container (so the sweep covers it) that lists `C:\Windows\System32` and the .NET Framework 4 folder, and prints a table of each needed and wanted DLL present or MISSING.
+The first candidate with every needed DLL wins and goes to `docker build` as `--build-arg BASE` (and as the label `org.opencontainers.image.base.name`); a rejected candidate that this build pulled is removed by name, one that was there before is not. No fit: the stage fails there, in
+minutes, with the table. A listing says a DLL is present, not that a program starts with it: the start check below stays the proof. The .NET Framework 4 CLR (which `aim-helper.exe` runs on) is reported but is not a requirement: without the helper the worker raises one alert and goes on.
+Tests: `scripts/ci-images-base.test.mjs`, `scripts/pe-imports.test.mjs`, `scripts/ci-images.test.mjs` and the stage order in `scripts/jenkinsfile.test.mjs`.
 
 Each image is started once, as a **start check**. It is not a test lane: no unit, integration, real-tool, Cypress or SonarQube run happens on an
 agent. The check is `scripts/ci-images.mjs check`:
@@ -913,7 +920,7 @@ or that a folder of the host can hold the Windows image's config folder. It does
 stand-in of the web server's rules), `scripts/jenkinsfile.test.mjs` (the stage order, that nothing is tagged unless both images started, the
 timeouts, the cleanup by name, that the Linux x64 build and push are unchanged, and a lexical check that the Groovy closes: it is not a parser) and
 `scripts/dockerfile-windows.test.mjs` run in `test:scripts`. They run no engine. What only a real Jenkins run can show, for the first run to
-settle (build 5 settled some on Server Core: the Visual C++ runtime installs, `@node-rs/argon2`, `sharp`, dnglab and enfuse start, and the database on the config volume took the first sign-in): the Groovy itself, the agents' checkouts, the Windows Server base image's pull, build, start and push (never run), whether ffmpeg, ffprobe and Hugin's programs start on it (they did not on Server Core), and every program's answer inside the container.
+settle (build 5 settled some on Server Core: the Visual C++ runtime installs, `@node-rs/argon2`, `sharp`, dnglab and enfuse start, and the database on the config volume took the first sign-in): the Groovy itself, the agents' checkouts, the pull, build, start and push of the base the base check chooses (never run: neither candidate has been), whether ffmpeg, ffprobe and Hugin's programs start on it (they did not on Server Core), and every program's answer inside the container.
 
 ### The nightly job
 

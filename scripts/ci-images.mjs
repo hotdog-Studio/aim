@@ -2,7 +2,8 @@
 //
 //   node scripts/ci-images.mjs engine <arm64|win>   the Docker engine here must answer as linux/arm64 (win: windows/amd64), else exit 1
 //   node scripts/ci-images.mjs stamp                put VERSION into the root package.json, so build:app (and the web bundle) carry the exact build
-//   node scripts/ci-images.mjs build <arm64|win>    build the image; win first checks the build folder and puts Dockerfile.windows in dist/
+//   node scripts/ci-images.mjs base win             choose the Windows image's base from the candidates by what the shipped programs import (scripts/ci-images-base.mjs)
+//   node scripts/ci-images.mjs build <arm64|win>    build the image; win first checks the build folder and puts Dockerfile.windows in dist/, on the base `base win` chose
 //   node scripts/ci-images.mjs check <arm64|win>    run the image once, wait for GET /api/health, remove the container (by its id, always)
 //   node scripts/ci-images.mjs push <arm64|win>     tag and push the platform tags (the release's git tag exists by then)
 //   node scripts/ci-images.mjs tags <arm64|win>     print the tags the push would make
@@ -23,7 +24,7 @@
 // recorded fakes; `main` wires the real ones. No shell string is built: docker gets an argument array.
 import { execFileSync, spawnSync } from 'node:child_process';
 import console from 'node:console';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
@@ -79,12 +80,14 @@ const labels = ({ version, commit }) => [
  * The `docker build` arguments. arm64: the repo's own Dockerfile, exactly the build arguments of the amd64 image (no memory cap: the owner chose none), the checkout as
  * the context. win: Dockerfile.windows in `dist/`, which is the context (it holds the build folder `aim/` beside it), under Hyper-V isolation.
  */
-export function buildArgs({ platform, version, sha, commit }) {
+export function buildArgs({ platform, version, sha, commit, base }) {
   const common = ['--build-arg', `APP_VERSION=${version}`, ...labels({ version, commit }), '-t', localRef(platform, sha)];
   if (platform === 'arm64') {
     return ['build', '-f', 'Dockerfile', '--build-arg', `NEXT_PUBLIC_APP_VERSION=${version}`, ...common, '.'];
   }
-  return ['build', '--isolation=hyperv', '-f', path.join('dist', IMAGE_FILE), ...common, 'dist'];
+  if (!base) throw new Error('the Windows image has no chosen base: run `base win` before `build win`');
+  // the base the stage chose by what the programs import (ARG BASE of Dockerfile.windows), also kept as the OCI label for the image's base
+  return ['build', '--isolation=hyperv', '-f', path.join('dist', IMAGE_FILE), '--build-arg', `BASE=${base}`, '--label', `org.opencontainers.image.base.name=${base}`, ...common, 'dist'];
 }
 
 /**
@@ -413,6 +416,7 @@ export function platformImagesMode(value) {
 const VARS = {
   engine: [],
   stamp: ['VERSION'],
+  base: ['SHA'],
   build: ['VERSION', 'SHA', 'COMMIT'],
   check: ['VERSION', 'SHA'],
   push: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
@@ -490,11 +494,18 @@ async function dispatch(command, input, deps) {
       log(`package.json version is now ${input.version}`);
       break;
     }
-    case 'build':
-      if (platform === 'win') await prepareWindowsContext(input, deps);
-      run(buildArgs(input), { show: true });
-      log(`built ${localRef(platform, input.sha)} (${checkImagePlatform({ platform, ref: localRef(platform, input.sha), run })})`);
+    case 'base':
+      await chooseWindowsBase(input, deps);
       break;
+    case 'build': {
+      const base = platform === 'win' ? await chosenBase(deps) : undefined;
+      if (platform === 'win') await prepareWindowsContext(input, deps);
+      run(buildArgs({ ...input, base }), { show: true });
+      const os = checkImagePlatform({ platform, ref: localRef(platform, input.sha), run });
+      const described = [os, base && `on ${base}`].filter(Boolean).join(', ');
+      log(`built ${localRef(platform, input.sha)} (${described})`);
+      break;
+    }
     case 'check': {
       const now = deps.now ?? (() => Date.now());
       const sleep = deps.sleep ?? sleepMs;
@@ -538,6 +549,49 @@ async function provingOf({ platform, now, sleep, log, deps }) {
   const pins = deps.pins ?? pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
   const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest(), pins });
   return { prove: (exec) => probe.proveImage({ spec, exec, now, sleep, log }), diagnose: (exec) => probe.diagnoseModules({ spec, exec, log }) };
+}
+
+/** The base `base win` chose (dist/win-base.json), for `build win`. */
+async function chosenBase(deps) {
+  if (deps.baseRef !== undefined) return deps.baseRef;
+  const { readChosenBase } = await import('./ci-images-base.mjs');
+  const read = deps.readFile ?? readFileSync;
+  return readChosenBase((f) => read(path.join(ROOT, f), 'utf8'));
+}
+
+/** The record of the choice, for `build win` and for whoever reads the workspace. */
+function writeChoice(chosen, deps) {
+  const write = deps.writeFile ?? writeFileSync;
+  const file = path.join(ROOT, 'dist', 'win-base.json');
+  if (deps.writeFile === undefined) mkdirSync(path.dirname(file), { recursive: true });
+  const tried = chosen.results.map(({ ref, ok, listed, missingNeeded, reason }) => ({ ref, ok, listed, missingNeeded, reason }));
+  write(file, `${JSON.stringify({ ref: chosen.ref, tried }, null, 2)}\n`);
+}
+
+/**
+ * `base win`: the Windows image's base, chosen by evidence (scripts/ci-images-base.mjs): the system DLLs the shipped programs import, from their PE
+ * import tables on this host, against each candidate base in order (disk first, a pull, one short container that lists System32).
+ */
+async function chooseWindowsBase({ platform, sha }, deps) {
+  if (platform !== 'win') throw new Error('only the Windows image has a base to choose: base win');
+  const base = await import('./ci-images-base.mjs');
+  const { loadManifest, platformKey, VENDOR_TOOLS } = await import('./tools-manifest.mjs');
+  const toolsDir = deps.toolsDir ?? path.join(ROOT, VENDOR_TOOLS, platformKey('win32', 'x64'));
+  const bases = deps.bases ?? base.loadBases();
+  const needs = deps.needs ?? base.shippedNeeds({ manifest: deps.manifest ?? loadManifest(), toolsDir, installedByDockerfile: bases.installedByDockerfile });
+  deps.log(base.needsLine(needs));
+  const chosen = base.chooseBase({
+    ...bases,
+    ...needs,
+    run: deps.run,
+    statfs: deps.statfs ?? statfsSync,
+    log: deps.log,
+    name: containerName(platform, sha),
+    runFlags: PLATFORMS.win.runFlags,
+    removeContainer,
+  });
+  writeChoice(chosen, deps);
+  deps.log(`base check: the base for this build is ${chosen.ref}`);
 }
 
 /** The Windows context: the build folder checked, then Dockerfile.windows beside it in dist/. */

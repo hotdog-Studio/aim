@@ -25,9 +25,19 @@ describe('Dockerfile.windows', () => {
     assert.equal(windows.split('\n')[0], '# escape=`');
   });
 
-  it('is built on the Windows Server base image (the full Windows API set, with the GDI and graphics DLLs ffmpeg and Hugin import), tag ltsc2025, which the Windows agent runs under Hyper-V (the engine takes ltsc2025 or older)', () => {
-    assert.deepEqual(of('FROM'), ['FROM mcr.microsoft.com/windows/server:ltsc2025']);
-    assert.ok(!/nanoserver|servercore/i.test(instructions.join('\n')), 'aim-helper.exe is a .NET Framework program, which Nano Server cannot run; on Server Core nine shipped programs ended 0xC0000135 (build 5)');
+  it('takes its base from ARG BASE, whose default is the first candidate of scripts/windows-bases.json (the Windows stage chooses among the candidates by what the shipped programs import)', () => {
+    const bases = JSON.parse(read('scripts/windows-bases.json'));
+    assert.deepEqual(of('FROM'), ['FROM ${BASE}']);
+    assert.equal(of('ARG')[0], `ARG BASE=${bases.candidates[0].ref}`, 'the default base is the first candidate, and the ARG comes before FROM (the only ARG that may)');
+    assert.ok(windows.indexOf('ARG BASE=') < windows.indexOf('FROM ${BASE}'));
+    assert.ok(!/nanoserver|servercore/i.test(instructions.join('\n')), 'aim-helper.exe is a .NET Framework program, which Nano Server cannot run; Server Core left nine shipped programs unable to start (build 5)');
+    assert.ok(bases.candidates.every((c) => /^mcr\.microsoft\.com\/windows(?:\/server)?:ltsc20\d\d$/.test(c.ref)), 'Windows Server or Windows images of a long-term release');
+  });
+
+  it('leaves the Visual C++ runtime DLLs out of what a candidate base is asked to hold: they are the four the Dockerfile installs and checks', () => {
+    const bases = JSON.parse(read('scripts/windows-bases.json'));
+    const checked = [...(of('RUN').find((l) => l.includes('vc_redist')) ?? '').matchAll(/'((?:vcruntime140|vcruntime140_1|msvcp140|vcomp140)\.dll)'/g)].map((m) => m[1]);
+    assert.deepEqual(bases.installedByDockerfile, checked);
   });
 
   it('uses classic-builder syntax only', () => {
@@ -48,7 +58,7 @@ describe('Dockerfile.windows', () => {
     assert.ok(!/msiexec|\.msi|Start-Process|\.exe\s+\/(?:s|quiet)/i.test(run.replace('node.exe', '')), 'no installer is run');
   });
 
-  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (Server Core had no current one in builds 3 and 5; argon2, dnglab and Hugin import it)', () => {
+  it('installs the Visual C++ runtime from the versioned download address Microsoft publishes, pinned by SHA-256 and verified before it runs, and checks the DLLs are there (argon2, dnglab and Hugin import it; build 3 showed the Server Core base without a working one for argon2)', () => {
     const run = of('RUN').find((l) => l.includes('vc_redist'));
     assert.match(windows, /^ARG VCREDIST_VERSION=14\.\d+\.\d+\.\d+$/m);
     const sha = /^ARG VCREDIST_SHA256_X64=([0-9a-f]{64})$/m.exec(windows)?.[1];

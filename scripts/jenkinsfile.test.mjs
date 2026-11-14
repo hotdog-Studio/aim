@@ -133,6 +133,7 @@ describe('the platform images', () => {
       "bat 'node scripts/ci-images.mjs sweep win'",
       "bat 'corepack pnpm install --frozen-lockfile'",
       "bat 'corepack pnpm tools:fetch --skip=ascmhl'",
+      "bat 'node scripts/ci-images.mjs base win'",
       "bat 'node scripts/ci-images.mjs stamp'",
       "bat 'corepack pnpm build:app'",
       "bat 'node scripts/ci-images.mjs build win'",

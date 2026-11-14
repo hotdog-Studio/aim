@@ -36,6 +36,8 @@ const TARGET = 'registry.example/hotdogstudio/aim';
 const ID = 'f'.repeat(64);
 const NAME = `aim-ci-arm64-${SHA}`;
 
+const BASE = 'mcr.microsoft.com/windows:ltsc2019';
+
 const CASES = {
   main: { branch: 'main', version: '1.18.1' },
   sprint: { branch: 'sprint-18/windows', version: '1.18.0' },
@@ -157,12 +159,20 @@ describe('the build arguments', () => {
   });
 
   it('win builds Dockerfile.windows from dist/ under Hyper-V isolation, with classic-builder options only', () => {
-    const args = buildArgs({ platform: 'win', ...input });
+    const args = buildArgs({ platform: 'win', ...input, base: BASE });
     assert.deepEqual(args.slice(0, 4), ['build', '--isolation=hyperv', '-f', path.join('dist', 'Dockerfile.windows')]);
     assert.equal(args.at(-1), 'dist');
     assert.equal(args[args.indexOf('APP_VERSION=1.18.1') - 1], '--build-arg');
     assert.equal(args[args.indexOf('-t') + 1], `aim-ci-win:${SHA}`);
     assert.ok(!args.some((a) => /buildx|--platform|--mount|--secret|--progress/.test(a)), 'no BuildKit-only option');
+  });
+
+  it("win passes the chosen base to docker build as the BASE build argument and records it as the image's base label; without a chosen base it refuses", () => {
+    const args = buildArgs({ platform: 'win', ...input, base: BASE });
+    assert.equal(args[args.indexOf(`BASE=${BASE}`) - 1], '--build-arg');
+    assert.equal(args[args.indexOf(`org.opencontainers.image.base.name=${BASE}`) - 1], '--label');
+    assert.throws(() => buildArgs({ platform: 'win', ...input }), /no chosen base: run `base win` before `build win`/);
+    assert.ok(!buildArgs({ platform: 'arm64', ...input }).some((a) => a.startsWith('BASE=')), 'arm64 has no base argument');
   });
 
   it('the start check command has no double quote (Windows command lines) and asks /api/health inside the container', () => {
@@ -509,6 +519,43 @@ describe('the command line', () => {
     assert.equal(await runCommand(['engine', 'win'], env, { log, run: fakeDocker({ version: 'windows/amd64' }).run }), 0);
   });
 
+  it('base win reads the shipped programs\' needs, tries the candidates with the check container named for this build, writes the choice for build win, and fails with the table when none fits', async () => {
+    const SERVER = 'mcr.microsoft.com/windows/server:ltsc2025';
+    const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
+    const lists = { [SERVER]: 'kernel32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n', [CLIENT]: 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nEND\r\n' };
+    const images = new Set();
+    const docker = fakeDocker({
+      info: 'C:\\ProgramData\\docker\n',
+      'image inspect': (args) => {
+        if (!images.has(args.at(-1))) throw new Error('No such image');
+        return 'x';
+      },
+      pull: (args) => images.add(args[1]) && '',
+      'image rm': (args) => images.delete(args[2]) && '',
+      'container inspect': new Error('No such container'),
+      run: (args) => lists[args[args.indexOf('cmd') - 1]],
+    });
+    const needs = { needed: new Map([['gdi32.dll', ['ffmpeg.exe']], ['kernel32.dll', ['ffmpeg.exe']]]), wanted: new Map(), apiSets: 3, programs: ['ffmpeg.exe'], installedByDockerfile: [] };
+    const written = [];
+    const said = [];
+    const deps = { log: (l) => said.push(l), run: docker.run, needs, statfs: () => ({ bsize: 1, bavail: 200e9 }), writeFile: (file, text) => written.push([path.basename(file), JSON.parse(text)]) };
+    assert.equal(await runCommand(['base', 'win'], env, deps), 0);
+    assert.deepEqual(written.map(([file, state]) => [file, state.ref, state.tried.map((t) => [t.ref, t.ok])]), [['win-base.json', CLIENT, [[SERVER, false], [CLIENT, true]]]]);
+    const runCall = docker.calls.find((c) => c.args[0] === 'run');
+    assert.equal(runCall.args[runCall.args.indexOf('--name') + 1], `aim-ci-win-${SHA}`);
+    assert.ok(runCall.args.includes('--isolation=hyperv') && runCall.args.includes('--rm'));
+    assert.ok(said.includes(`base check: the base for this build is ${CLIENT}`));
+    assert.ok(said.some((l) => /^base check: 1 shipped programs read: 2 system DLL name\(s\) needed/.test(l)));
+
+    const none = [];
+    const all = fakeDocker({ info: 'C:\\x\n', 'image inspect': new Error('No such image'), run: () => 'kernel32.dll\r\n----\r\nEND\r\n' });
+    assert.equal(await runCommand(['base', 'win'], env, { ...deps, run: all.run, log: (l) => none.push(l), writeFile: () => assert.fail('nothing is written when no base fits') }), 1);
+    assert.match(none.at(-1), /^ci-images: base win failed: none of the candidate bases has every system DLL/);
+    assert.match(none.at(-1), /gdi32\.dll .*MISSING +MISSING/);
+    assert.equal(await runCommand(['base', 'arm64'], env, { log: () => undefined, run: fakeDocker().run }), 1, 'only the Windows image has a base to choose');
+    assert.equal(await runCommand(['base', 'win'], { ...env, SHA: '' }, { log: () => undefined, run: fakeDocker().run }), 2);
+  });
+
   it('build arm64 builds, then checks the image platform; build win checks the folder and copies Dockerfile.windows into dist/ first', async () => {
     const arm = fakeDocker({ 'image inspect': 'linux/arm64' });
     assert.equal(await runCommand(['build', 'arm64'], env, { log: () => undefined, run: arm.run }), 0);
@@ -523,11 +570,16 @@ describe('the command line', () => {
       run: win.run,
       manifest: { platforms: { 'win32-x64': { tools: { ffmpeg: { ships: true }, ascmhl: { ships: false } } } } },
       files: { exists: (p) => present.has(p), read: () => '1.18.1\n' },
+      baseRef: BASE,
       copyFile: (from, to) => copies.push([path.basename(from), to.split(path.sep).slice(-2).join('/')]),
     };
     assert.equal(await runCommand(['build', 'win'], env, deps), 0);
     assert.deepEqual(copies, [['Dockerfile.windows', 'dist/Dockerfile.windows']]);
     assert.equal(win.lines()[0].split(' ')[0], 'build');
+    assert.ok(win.lines()[0].includes(`--build-arg BASE=${BASE}`), 'the base the stage chose reaches docker build');
+    const noBase = fakeDocker({ 'image inspect': 'windows/amd64' });
+    assert.equal(await runCommand(['build', 'win'], env, { ...deps, baseRef: undefined, readFile: () => { throw new Error('ENOENT'); }, run: noBase.run, copyFile: () => assert.fail('no copy without a chosen base') }), 1);
+    assert.deepEqual(noBase.lines(), [], 'docker is not asked to build without a chosen base');
 
     present.delete(path.join('dist', 'aim', 'tools', 'win32-x64', 'ffmpeg'));
     const refused = fakeDocker();

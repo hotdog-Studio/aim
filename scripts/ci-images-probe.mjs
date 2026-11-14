@@ -22,6 +22,7 @@ import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
 import { probesFor } from './lane-tools.mjs';
+import { peImportsSource } from './pe-imports.mjs';
 
 /** Lane probes the image does not hold (the lane installs ascmhl itself; the Immich CLI is a package the exporter starts with AIM's own Node, not a program to start by path). */
 const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich']);
@@ -216,14 +217,8 @@ const DLL_SCRIPT = [
   "const sys=slash(process.env.SystemRoot||'C:/Windows')+'/System32';",
   "const files=(d)=>{try{return new Map(fs.readdirSync(d).map(n=>[n.toLowerCase(),d+'/'+n]))}catch(e){return new Map()}};const sysFiles=files(sys);",
   "const cache=new Map();",
-  'const importsOf=(f)=>{if(cache.has(f))return cache.get(f);const out={s:[],d:[]};cache.set(f,out);',
-  'const b=fs.readFileSync(f);const pe=b.readUInt32LE(60);if(b.readUInt32LE(pe)!==17744)return out;',
-  'const n=b.readUInt16LE(pe+6),o=pe+24,dd=o+(b.readUInt16LE(o)===523?112:96),secs=[];',
-  'for(let i=0;i<n;i++){const s=o+b.readUInt16LE(pe+20)+i*40;secs.push([b.readUInt32LE(s+12),Math.max(b.readUInt32LE(s+8),b.readUInt32LE(s+16)),b.readUInt32LE(s+20)])}',
-  'const off=(r)=>{for(const[v,z,w]of secs)if(r>=v&&r<v+z)return r-v+w;return -1};',
-  "const str=(p)=>{let e=p;while(b[e]!==0)e++;return b.toString('latin1',p,e).toLowerCase()};",
-  'const table=(rva,size,at,key)=>{let p=rva===0?-1:off(rva);while(p>=0&&p+size<=b.length){const nm=b.readUInt32LE(p+at);const q=nm===0?-1:off(nm);if(q<0)break;out[key].push(str(q));p+=size}};',
-  "table(b.readUInt32LE(dd+8),20,12,'s');table(b.readUInt32LE(dd+104),32,4,'d');return out};",
+  `const peImports=${peImportsSource()};`,
+  'const importsOf=(f)=>{if(cache.has(f))return cache.get(f);const out=peImports(fs.readFileSync(f));cache.set(f,out);return out};',
   'const check=(prog)=>{const exe=slash(prog);const dir=exe.split(\'/\').slice(0,-1).join(\'/\');const own=files(dir);',
   'const seen=new Set();const missing=new Map();const later=new Set();let virtual=0;let walked=0;',
   'const visit=(file,label)=>{walked++;let tab={s:[],d:[]};try{tab=importsOf(file)}catch(e){return}const list=tab.s;',
@@ -243,6 +238,9 @@ export function dllCommand(programs) {
   return ['node', '-e', DLL_SCRIPT.replace('__SPEC__', encoded)];
 }
 
+/** How many missing DLLs the log names per program (a base that lacks a whole family would fill the console). */
+const MISSING_SHOWN = 10;
+
 /** The log lines for one program of the import walk's answer: the DLLs that are nowhere, or the statement that no name is missing. */
 export function dllLines(entry) {
   const exe = String(entry.program).split(/[\\/]/).pop();
@@ -250,7 +248,8 @@ export function dllLines(entry) {
   const lines =
     entry.missing.length === 0
       ? [`${head} every DLL its import tables name at load time (${entry.walked - 1} DLL(s) read after it, ${entry.virtual} api-ms-win-*/ext-ms-win-* name(s) the loader resolves itself) is next to it or in System32; the cause is not a missing file by name (a DLL that is there but fails to start, or an api-ms-win-* set this image lacks)`]
-      : entry.missing.map((m) => `${head} needs ${m.dll} (imported by ${m.by.join(', ')}), which is neither next to it nor in System32`);
+      : entry.missing.slice(0, MISSING_SHOWN).map((m) => `${head} needs ${m.dll} (imported by ${m.by.join(', ')}), which is neither next to it nor in System32`);
+  if (entry.missing.length > MISSING_SHOWN) lines.push(`${head} ${entry.missing.length - MISSING_SHOWN} more DLL(s) are missing (the first ${MISSING_SHOWN} are shown)`);
   if ((entry.later ?? []).length > 0) lines.push(`${head} also names ${entry.later.join(', ')} as delay-loaded (not needed to start, only when a function from it is called)`);
   return lines;
 }

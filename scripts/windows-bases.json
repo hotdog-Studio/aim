@@ -1,0 +1,9 @@
+{
+  "comment": "The Windows image's candidate base images, in the order scripts/ci-images-base.mjs tries them (Dockerfile.windows's ARG BASE default is the first; scripts/dockerfile-windows.test.mjs pins that). compressedGB is the sum of the layers in the registry's manifest (read 2026-11-14). minFreeGB is the free space on the drive of Docker's data root that must be there BEFORE the base is pulled: the unpacked layers are larger than the compressed ones (ESTIMATE: 2 to 3 times, not measured), so about 2.5 times the compressed size, plus about 3 GB for what the build adds (the 0.6 GB build context, the app, Node, the Visual C++ runtime) and a margin. buildFreeGB is the same for a base that is already on the agent. installedByDockerfile: the Visual C++ runtime DLLs Dockerfile.windows installs on every base (its DLL check lists the same four), so a base is not asked to hold them.",
+  "candidates": [
+    { "ref": "mcr.microsoft.com/windows/server:ltsc2025", "compressedGB": 6.7, "minFreeGB": 25 },
+    { "ref": "mcr.microsoft.com/windows:ltsc2019", "compressedGB": 5.4, "minFreeGB": 20 }
+  ],
+  "buildFreeGB": 5,
+  "installedByDockerfile": ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "vcomp140.dll"]
+}
