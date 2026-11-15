@@ -43,7 +43,8 @@ const listing = ({ system = [], dotnet = true } = {}) =>
  * to the error), a call with it says "docker <verb> exited N: <the daemon's first line>" (scripts/ci-images.mjs runTool); a timeout is spawnSync's own.
  */
 /** The error a failed pull or container makes: the real runner's shape (see above). */
-const failure = (verb, text, { both }, ref) => (both ? new Error(`docker ${verb} exited ${verb === 'run' ? 125 : 1}: ${text}`) : new Error(`Command failed: docker ${verb} ${ref}`));
+const EXIT = { run: 125, pull: 1 };
+const failure = (verb, text, { both }, ref) => new Error(both ? `docker ${verb} exited ${EXIT[verb]}: ${text}` : `Command failed: docker ${verb} ${ref}`);
 const REFUSAL = 'Error response from daemon: container x encountered an error during CreateContainer: The operating system of the container does not match the operating system of the host. (0xc0370101)';
 
 /** How a base's listing container ends: the listing, or the failure the world was told to make. */
