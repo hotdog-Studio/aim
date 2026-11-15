@@ -98,8 +98,9 @@ def stopIfFailed(String what) {
     }
 }
 
-// A stage on a build agent: the node is waited for AND used inside one timeout, so an offline or busy agent fails the build in `minutes` with a
-// line that names it, and never holds a release for hours. What it caught is thrown again (an abort stays an abort).
+// A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
+// release for ever. It does NOT fail an offline agent quickly: Jenkins queues the `node(label)` request ("Still waiting to schedule task ... is offline") until the agent
+// is back, and that wait counts against the same `minutes`; an offline agent holds the build for up to `minutes`. What it caught is thrown again (an abort stays an abort).
 def onAgent(String label, int minutes, Closure body) {
     try {
         timeout(time: minutes, unit: 'MINUTES') {
@@ -111,6 +112,35 @@ def onAgent(String label, int minutes, Closure body) {
         echo "agent '${label}': the stage failed or did not finish within ${minutes} minutes: ${e}"
         throw e
     }
+}
+
+// onAgent plus a SHORT bound on getting the node, separate from the bound on the work: the build fails with a line that says the agent did not answer when the stage has not started
+// on it within `answerMinutes` (the agent is offline, or busy with another build, whose stage may itself run for hours: Jenkins shows which under Manage nodes). Core steps only
+// (parallel, timeout, waitUntil): a plugin step such as nodesByLabel could not be shown to be installed (the agents' README lists no plugins), and it could only say "offline", not
+// "busy". The watcher branch ends as soon as the work branch has the node; failFast aborts the queued request when the watcher gives up.
+def onAgentSoon(String label, int answerMinutes, int minutes, Closure body) {
+    def started = false
+    def branches = [
+        work: {
+            onAgent(label, minutes) {
+                started = true
+                body()
+            }
+        },
+        answer: {
+            try {
+                timeout(time: answerMinutes, unit: 'MINUTES') {
+                    waitUntil { started }
+                }
+            } catch (e) {
+                if (!started) {
+                    error "agent '${label}' did not answer: the stage was not started on it within ${answerMinutes} minutes (it is offline, or busy with another build): ${e}"
+                }
+            }
+        },
+    ]
+    branches.failFast = true
+    parallel branches
 }
 
 // What scripts/ci-images.mjs reads, and the settings of a non-interactive pnpm on an agent: no download prompt, no Cypress binary.
@@ -233,20 +263,25 @@ node {
     stage('Windows base') {
         // R1160. The Windows image's base is prepared FIRST, before anything else is built or tested: a release needs the windows/amd64 image, and its base
         // (6.7 GB compressed) is pulled and judged by `node scripts/ci-images.mjs base win` (scripts/ci-images-base.mjs). Build 6 learnt that last, 95 minutes into a
-        // 130-minute build, after the whole quality gate; here a pull that cannot finish, an agent that is offline or a disk that is too full fails the build at minute 2 to
-        // 120, before the quality gate runs. The stage does the least that makes `base win` run: the checkout, the engine check, the sweep and `tools:fetch` (the base
-        // is chosen by what the fetched programs import); no pnpm install. It is skipped exactly when the platform images are (images off, or a build that will not
-        // release: the same two tests as the `Build platform images` stage below). Sequential, not parallel with the gate: no second load on the shared hardware while the
-        // e2e suites run. Its own bound is 300 minutes: one pull of at most 120 minutes plus every other step at its worst is 159; a first candidate that is listed and
-        // rejected, then a second pull of at most 120, is 288 (the arithmetic is in scripts/ci-images-base.mjs), so the stage's timeout is never what ends a pull: the pull's
-        // own 120-minute bound is, and its failure text says so. The base stays on the agent when the stage ends; the Windows image stage below runs `base win` again for
-        // the candidate this stage chose (WIN_BASE), which is on the agent by then, so that is the listing only. Never switches an engine or context, never prunes.
+        // 130-minute build, after the whole quality gate; here a base that cannot be had fails the build before the quality gate runs. An agent that does not start the
+        // stage within 10 minutes (offline, or busy with another build) fails the build there with "agent 'windows-x64' did not answer" (onAgentSoon: a short bound on getting
+        // the node, apart from the bound on the work). The stage runs the checkout, the engine check, the sweep, `pnpm install` (tools:fetch's timeout path loads
+        // apps/worker/src/sys.ts, which needs node_modules), `tools:fetch` (the base is chosen by what the fetched programs import) and `base win`. It is skipped exactly
+        // when the platform images are (images off, or a build that will not release: the same two tests as the `Build platform images` stage below). Sequential, not
+        // parallel with the gate: no second load on the shared hardware while the e2e suites run. What it costs a build: with no pull needed (the base is on the agent) still
+        // the install, the fetch, the listing and the rest of the stage's steps, a few tens of minutes, and the Windows image stage below repeats the checkout, the install and
+        // the fetch after this stage's clean-up (a fresh tree, the tools pinned and hash-checked again: keeping vendor/ across stages would let a tool that is already there
+        // skip that check); a pull adds up to 120 minutes, on the first build after a base change. Its own bound is 360 minutes: one candidate pulled, every step at its
+        // bound, is 203 minutes and both candidates (the second pulled after the first was listed and rejected) 337, so 360 holds both with 23 to spare and the stage's timeout is
+        // never what ends a pull (the pull's own 120-minute bound is, and its failure text says so). The sums are computed in scripts/ci-images-base.mjs (worstCaseMinutes) and a
+        // test holds this file to them. The base stays on the agent when the stage ends; the Windows image stage below runs `base win` again for the candidate this stage chose
+        // (WIN_BASE), which is on the agent by then, so that is its listing and the disk check. Never switches an engine or context, never prunes.
         if (platformImages == 'off') {
             echo 'AIM_PLATFORM_IMAGES=off: no Windows base is prepared (linux/amd64 only)'
         } else if (releasesNow(scmVars, gitCred, version)) {
             def commit = scmVars.GIT_COMMIT
             imageEnv = platformImageEnv(scmVars, version)
-            onAgent('windows-x64', 300) {
+            onAgentSoon('windows-x64', 10, 360) {
                 stage('Windows base: windows-x64') {
                     try {
                         deleteDir()
@@ -257,6 +292,7 @@ node {
                         withEnv(imageEnv) {
                             bat 'node scripts/ci-images.mjs engine win'
                             bat 'node scripts/ci-images.mjs sweep win'
+                            bat 'corepack pnpm install --frozen-lockfile'
                             bat 'corepack pnpm tools:fetch --skip=ascmhl'
                             bat 'node scripts/ci-images.mjs base win'
                             windowsBase = bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()

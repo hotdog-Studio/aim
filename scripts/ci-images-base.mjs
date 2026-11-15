@@ -2,7 +2,7 @@
 //
 //   node scripts/ci-images.mjs base win     (needs SHA)
 //
-// WHEN it runs (R1160): at the START of a releasing build, in the Jenkinsfile's `Windows base` stage (engine check, sweep, tools:fetch, this), so a base that cannot be
+// WHEN it runs (R1160): at the START of a releasing build, in the Jenkinsfile's `Windows base` stage (engine check, sweep, install, tools:fetch, this), so a base that cannot be
 // had fails the build before the quality gate; the `Image: windows-x64` stage runs it again with WIN_BASE set to the base that stage chose, which is on the agent by then,
 // so that second run is the listing and the disk check only. Build 6 (8415c9f) did it last, after the gate, and its pull ran into a 45-minute bound twice, unseen.
 //
@@ -13,7 +13,7 @@
 //    Hyper-V container that lists C:\Windows\System32 (and the .NET Framework 4 folder), a table of what is present and what is MISSING, and the first
 //    candidate with every needed DLL present wins. A candidate that was LISTED and lacks a needed DLL is removed by name when this build pulled it (one that was there before is not).
 //    A pull's output is shown as it comes (every line with the minutes since it began, a line at least every 5 minutes when docker is silent: R1161); a pull has ONE
-//    bound of 120 minutes for both its attempts, is retried once only when it failed quickly with an error, and is never retried when the bound ended it. The free disk
+//    bound of 120 minutes for both its attempts, is retried once only when it failed with an error and at least 60 minutes of the bound are left, and is never retried when the bound ended it. The free disk
 //    is read with up to three `docker info` tries and, failing those, from the workspace's drive (R1162), and `docker system df` / `docker image ls` are shown first.
 //    No candidate: the stage fails here with the whole table: after the pulls, but at the START of the build (the early stage), not after the quality gate.
 //    What moves the check on to the next candidate: the listing shows a needed DLL missing, or the engine answers the container with an error (the client-host
@@ -24,11 +24,8 @@
 //
 // A file listing says that a DLL is THERE, not that a program starts with it (a DLL can be present and fail to initialise): the start check stays the proof.
 // Everything that touches docker, the disk or the clock is injected (scripts/ci-images-base.test.mjs); `main` of ci-images.mjs wires the real ones.
-import { spawn as nodeSpawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import process from 'node:process';
-import { clearTimeout as cancelTimer, setTimeout as startTimer } from 'node:timers';
 import { neededDlls } from './pe-imports.mjs';
 
 export const BASES_FILE = path.join(import.meta.dirname, 'windows-bases.json');
@@ -91,17 +88,15 @@ export function shippedPrograms({ manifest, toolsDir }) {
 const MIN = 60_000;
 /**
  * The bound of ONE pull, both attempts together (R1161): 120 minutes. Build 6 (8415c9f) showed a pull of the 6.7 GB base that did not finish in 45 minutes, twice, on
- * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work. The arithmetic of the stage that holds
- * it (`Jenkinsfile`, the `Windows base` stage, 300 minutes), every step at its worst: once per stage, checkout 5, engine check and sweep 5, tools:fetch 15,
- * `docker system df` and `image ls` 4, the workspace clean-up 1 = 30; per candidate that is pulled, its listing container 5 (bound), a removal of a rejected base 2, the two
- * disk readings 2 (when `docker info` answers; if it never does, three tries of 120 s each are 6 minutes a reading, but then no pull can start either) = 9.
- * ONE candidate: 120 + 9 + 30 = 159. BOTH (the second is pulled only after the first was LISTED and rejected, so the first pull finished inside its 120):
- * 120 + 120 + 2 x 9 + 30 = 288. 300 holds both with 12 to spare, so the stage's own timeout is never what ends a pull: the failure is always this file's words.
- * A real run is far under that (a pull that works is 10 to 25 minutes by estimate, nothing measured); the sums are the bounds, not the expectation.
+ * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work.
  */
 export const PULL_BOUND_MS = 120 * MIN;
-/** A failed attempt is tried once more only when at least this much of the pull's bound is left: a second attempt that cannot finish is the same loss, later. */
-export const PULL_RETRY_MIN_MS = 10 * MIN;
+/**
+ * A failed attempt is tried once more only when at least HALF of the pull's bound is left (60 minutes). Why 60: no pull of this base has been seen to finish (build 6's
+ * did not in 45 minutes, and 10 to 25 minutes for a working one is an unmeasured estimate), so a second attempt given less than the time the first needed is the same
+ * loss, later. With less left the stage stops with the FIRST attempt's error and says so (a judgement, to be replaced by a measured pull time).
+ */
+export const PULL_RETRY_MIN_MS = 60 * MIN;
 /** A line at least this often while a pull runs, even when docker says nothing (it prints no progress when its output is not a terminal). */
 export const QUIET_MS = 5 * MIN;
 const TICK_MS = MIN;
@@ -111,13 +106,31 @@ export const DISK_INFO_MS = 120_000;
 /** `docker system df` and `docker image ls` before the first pull. */
 export const STATE_MS = 120_000;
 
+/**
+ * The stage's worst case, in minutes, computed in ONE place (the Jenkinsfile's bound, its comments, the docs and R1160 quote these numbers and
+ * scripts/ci-images-base.test.mjs checks that they do). Every step is counted at the bound it runs under, and the steps without one at an estimate.
+ * Once per stage: `acquire` 10 (the wait for the agent, which the stage's timeout includes; the Jenkinsfile gives up after that), `checkout` 5, `engineAndSweep` 7
+ * (docker version 2, the sweep's `ps` 1 and a leftover's inspect 1 and removal 2, with a margin), `install` 20 (build 3 measured 12), `fetch` 15 (estimate),
+ * `state` 4 (`docker system df` and `image ls`, 120 s each), `locate` 6 (three `docker info` tries of 120 s, once), `cleanup` 2 (reading the choice, the clean-up).
+ * Per candidate that is pulled: `isLocal` 1 (60 s), `removeContainer` before and after the listing 3 each (inspect 60 s and removal 120 s), `listing` 5 (its bound),
+ * `rejected` 2 (the removal of a rejected base: `image rm` 120 s; a refused base's `image inspect` is 60 s), and the pull itself, `PULL_BOUND_MS`.
+ * The second candidate is pulled only after the first was LISTED and rejected, so the first pull had finished inside its bound.
+ */
+export const STEP_MINUTES = { acquire: 10, checkout: 5, engineAndSweep: 7, install: 20, fetch: 15, state: 4, locate: 6, cleanup: 2, isLocal: 1, removeContainer: 3, listing: 5, rejected: 2 };
+export function worstCaseMinutes(steps = STEP_MINUTES) {
+  const once = steps.acquire + steps.checkout + steps.engineAndSweep + steps.install + steps.fetch + steps.state + steps.locate + steps.cleanup;
+  const perCandidate = steps.isLocal + 2 * steps.removeContainer + steps.listing + steps.rejected;
+  const pull = PULL_BOUND_MS / MIN;
+  return { once, perCandidate, pull, one: once + pull + perCandidate, both: once + 2 * pull + 2 * perCandidate };
+}
+/** The Jenkinsfile's bound for the `Windows base` stage: the worst case of both candidates and a margin of `WORST_CASE_MARGIN` minutes. */
+export const WORST_CASE_MARGIN = 23;
+export const STAGE_BOUND_MINUTES = worstCaseMinutes().both + WORST_CASE_MARGIN;
+
 const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
 const minutesOf = (ms) => `${(ms / MIN).toFixed(1)} min`;
 const firstLine = (error) => String(error.message).split('\n')[0].slice(0, 200);
 
-/** The real clock and the real `docker`, for when nothing is injected: stdout and stderr are pipes, no console window. */
-const REAL_TIMERS = { now: () => Date.now(), setTimeout: startTimer, clearTimeout: cancelTimer };
-const realSpawn = (command, args) => nodeSpawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 
 /**
  * Where free space is read, once per check (`memo` keeps it): Docker's data root (`docker info`, up to `DISK_TRIES` times with a longer bound), or, when it
@@ -396,14 +409,14 @@ function pullAttempt(candidate, deps, boundMs, progress) {
 
 /**
  * After a failed first attempt: a bound ends the stage (no retry); a quick failure with an error is tried once more with what is left of the pull's bound, unless
- * less than `PULL_RETRY_MIN_MS` is left; the second failure ends the stage with the daemon's words and keeps whatever was pulled (it says nothing about the base).
+ * less than `PULL_RETRY_MIN_MS` (half the bound) is left, when it stops with the first error and says why; the second failure ends the stage with the daemon's words and keeps whatever was pulled (it says nothing about the base).
  */
 async function retryOrStop(first, candidate, deps, { began, progress }) {
   const spent = deps.timers.now() - began;
   if (first instanceof PullBound) throw boundFailure(candidate, first, spent);
   const left = PULL_BOUND_MS - spent;
   if (left < PULL_RETRY_MIN_MS) {
-    throw new BaseCheckError(`pulling ${candidate.ref} failed after ${minutesOf(spent)} (${reasonOf(first)}) and only ${minutesOf(left)} of the pull's ${PULL_BOUND_MS / MIN}-minute bound remain, too little for another attempt, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept)`);
+    throw new BaseCheckError(`pulling ${candidate.ref} failed after ${minutesOf(spent)} (${reasonOf(first)}) and only ${minutesOf(left)} of the pull's ${PULL_BOUND_MS / MIN}-minute bound remain, less than the ${PULL_RETRY_MIN_MS / MIN} minutes a second attempt is given at least (it could not finish), so it is not tried again and the stage stops with this first error (a failed pull says nothing about the base, and what was pulled is kept)`);
   }
   deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(first)}); trying once more (${minutesOf(left)} of its ${PULL_BOUND_MS / MIN}-minute bound are left)`);
   try {
@@ -520,15 +533,14 @@ async function tryCandidate(candidate, deps) {
 
 /**
  * Tries the candidates in order and returns `{ ref, results }` for the first with every needed DLL present; throws, with the table of all of them,
- * when none has. `input`: `{ candidates, buildFreeGB, needed, wanted, run, statfs, log, name, runFlags, removeContainer }` and, each with a real default, `spawn`
- * (a child process for `docker pull`), `timers` (`{ now, setTimeout, clearTimeout }`) and `workspace` (a path on the drive read when `docker info` does not answer).
+ * when none has. `input`: `{ candidates, buildFreeGB, needed, wanted, run, statfs, log, name, runFlags, removeContainer, spawn, timers }` and `workspace` (a path on the drive read
+ * when `docker info` does not answer). `spawn` (a child process for `docker pull`) and `timers` (`{ now, setTimeout, clearTimeout }`) have NO default here: a missing one throws.
  */
 export async function chooseBase(input) {
-  // a key that is given as undefined (the caller has no value) takes the default too
+  // nothing here reaches the real docker or the real clock by default: `main` of scripts/ci-images.mjs wires them, and a caller that forgot gets this plain error
+  // before any docker call (a test that forgot once ran a real `docker pull`)
+  if (typeof input.spawn !== 'function' || typeof input.timers?.setTimeout !== 'function') throw new Error('chooseBase needs `spawn` and `timers` (the real ones are wired in scripts/ci-images.mjs `main`; none is defaulted here)');
   const deps = { memo: {}, ...input };
-  deps.spawn ??= realSpawn;
-  deps.timers ??= REAL_TIMERS;
-  deps.workspace ??= process.cwd();
   showDiskState(deps);
   const results = [];
   for (const candidate of deps.candidates) {

@@ -23,11 +23,12 @@
 // Which branches release is scripts/ci-release.mjs's `decide`; the tag names are its `plan`'s image tags with the platform's suffix (the tests
 // compare the two). Everything that touches docker, the file system or the clock is injected, so scripts/ci-images.test.mjs drives it with
 // recorded fakes; `main` wires the real ones. No shell string is built: docker gets an argument array.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import console from 'node:console';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { clearTimeout as cancelTimer, setTimeout as startTimer } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { decide } from './ci-release.mjs';
@@ -461,7 +462,7 @@ export async function runCommand(argv, env, deps = {}) {
   const run = deps.run ?? realDocker;
   const [command, name] = argv;
   if (!Object.hasOwn(VARS, command ?? '')) {
-    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} [<arm64|win>] (stamp and mode take no platform)`);
+    log(`usage: ci-images.mjs ${Object.keys(VARS).join('|')} [<arm64|win>] (stamp, mode and chosen take no platform)`);
     return 2;
   }
   const missing = VARS[command].filter((key) => !env[key]);
@@ -627,5 +628,11 @@ async function prepareWindowsContext({ version }, deps) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = await runCommand(process.argv.slice(2), process.env);
+  // the real docker pull, the real clock and the workspace's own drive are wired HERE and nowhere else: the base check's library has no default for them
+  const real = {
+    spawn: (command, args) => spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }),
+    timers: { now: () => Date.now(), setTimeout: startTimer, clearTimeout: cancelTimer },
+    workspace: process.cwd(),
+  };
+  process.exitCode = await runCommand(process.argv.slice(2), process.env, real);
 }

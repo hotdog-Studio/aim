@@ -91,12 +91,10 @@ describe('the platform images', () => {
   it('use the two agents by label, each inside a timeout that covers the wait for the agent', () => {
     assert.match(code, /def onAgent\(String label, int minutes, Closure body\) \{[\s\S]*timeout\(time: minutes, unit: 'MINUTES'\) \{\s+node\(label\) \{/);
     const labels = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
-    assert.ok(labels.length >= 5, 'the Windows base, and build and push on both');
-    const baseBound = 300;
+    assert.ok(labels.length >= 4, 'build and push on both');
     for (const [label, minutes] of labels) {
       assert.ok(['linux-arm64', 'windows-x64'].includes(label) || label === undefined, label);
-      assert.ok(minutes >= 10 && minutes <= baseBound, `${label}: ${minutes} minutes is a bound, not "for ever"`);
-      if (minutes > 150) assert.equal(minutes, baseBound, 'only the Windows base stage (one pull of up to 120 minutes, twice in the worst case) is over 150 minutes');
+      assert.ok(minutes >= 10 && minutes <= 150, `${label}: ${minutes} minutes is a bound, not "for ever"`);
     }
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     const build = stageText('Build platform images');
@@ -188,30 +186,31 @@ describe('the Windows base stage (R1160: the base is prepared at the start of a 
   it('is skipped exactly when the platform images are: images off, or a build that will not release (the same two tests, in the same order, then the agent)', () => {
     const base = stageText('Windows base');
     assert.match(base, /if \(platformImages == 'off'\) \{\s+echo 'AIM_PLATFORM_IMAGES=off: no Windows base is prepared \(linux\/amd64 only\)'\s+\} else if \(releasesNow\(scmVars, gitCred, version\)\) \{/);
-    assert.ok(base.indexOf('releasesNow(') < base.indexOf("onAgent('windows-x64'"), 'the agent is only asked for after both tests');
+    assert.ok(base.indexOf('releasesNow(') < base.indexOf("onAgentSoon('windows-x64'"), 'the agent is only asked for after both tests');
     assert.match(base, /\} else \{\s+echo 'no Windows base to prepare: this build does not release/);
   });
 
-  it('runs on the Windows agent inside one 300-minute bound, checks out the built commit, and cleans its workspace in a finally', () => {
+  it('runs on the Windows agent through onAgentSoon (10 minutes to get the node, 360 for the whole stage), checks out the built commit, and cleans its workspace in a finally', () => {
     const base = stageText('Windows base');
-    assert.match(base, /onAgent\('windows-x64', 300\) \{/);
+    assert.match(base, /onAgentSoon\('windows-x64', 10, 360\) \{/);
+    assert.ok(!/onAgent\('windows-x64'/.test(base), 'not the plain onAgent, whose wait for the node counts against the long bound');
     assert.match(base, /deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\)/);
     assert.match(base, /\} finally \{\s+deleteDir\(\)/);
     assert.ok(base.includes('imageEnv = platformImageEnv(scmVars, version)'));
     assert.ok(stageText('Build platform images').includes('imageEnv = platformImageEnv(scmVars, version)'), 'one definition of the agents\' environment');
   });
 
-  it('does the least that makes base win run: the engine check, the sweep, tools:fetch, base win, and reads the choice; no install, no stamp, no build', () => {
+  it('does the least that is safe: the engine check, the sweep, the install (tools:fetch\'s timeout path loads a module that needs node_modules), tools:fetch, base win, and reads the choice; no stamp, no build', () => {
     const base = stageText('Windows base');
-    const steps = ["bat 'node scripts/ci-images.mjs engine win'", "bat 'node scripts/ci-images.mjs sweep win'", "bat 'corepack pnpm tools:fetch --skip=ascmhl'", "bat 'node scripts/ci-images.mjs base win'", "bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()"];
+    const steps = ["bat 'node scripts/ci-images.mjs engine win'", "bat 'node scripts/ci-images.mjs sweep win'", "bat 'corepack pnpm install --frozen-lockfile'", "bat 'corepack pnpm tools:fetch --skip=ascmhl'", "bat 'node scripts/ci-images.mjs base win'", "bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()"];
     let from = -1;
     for (const step of steps) {
       const i = base.indexOf(step, from + 1);
       assert.ok(i > from, `${step} comes after the one before it`);
       from = i;
     }
-    assert.ok(!/pnpm install|ci-images\.mjs (stamp|build|check|push|clean)|build:app/.test(base));
-    assert.equal(base.split("bat '").length - 1, 4);
+    assert.ok(!/ci-images\.mjs (stamp|build|check|push|clean)|build:app/.test(base));
+    assert.equal(base.split("bat '").length - 1, 5);
   });
 
   it('hands the base it prepared to the Windows image stage as WIN_BASE, so a candidate it rejected and removed is not pulled a second time', () => {
@@ -219,6 +218,23 @@ describe('the Windows base stage (R1160: the base is prepared at the start of a 
     assert.match(stageText('Windows base'), /windowsBase = bat\(returnStdout: true, script: '@node scripts\/ci-images\.mjs chosen'\)\.trim\(\)/);
     assert.match(stageText('Build platform images'), /withEnv\(imageEnv \+ \["WIN_BASE=\$\{windowsBase\}"\]\) \{\s+bat 'node scripts\/ci-images\.mjs engine win'/);
     assert.equal(code.split("bat 'node scripts/ci-images.mjs base win'").length - 1, 2, 'base win runs in both stages: the first pulls, the second lists');
+  });
+});
+
+describe('onAgentSoon: an agent that does not answer fails the build fast, with core steps only', () => {
+  const soon = code.slice(at('def onAgentSoon('), at('def agentEnv('));
+
+  it('runs the stage in the plain onAgent (the long bound) beside a watcher that gives up when the stage has not started within the short one, and says the agent did not answer', () => {
+    assert.match(soon, /onAgent\(label, minutes\) \{\s+started = true\s+body\(\)/);
+    assert.match(soon, /timeout\(time: answerMinutes, unit: 'MINUTES'\) \{\s+waitUntil \{ started \}/);
+    assert.match(soon, /if \(!started\) \{\s+error "agent '\$\{label\}' did not answer: the stage was not started on it within \$\{answerMinutes\} minutes/);
+    assert.match(soon, /branches\.failFast = true\s+parallel branches/);
+  });
+
+  it('uses no plugin step to ask whether the agent is online (nodesByLabel is in no list of what this Jenkins has), and the onAgent header does not promise a fast failure', () => {
+    assert.ok(!code.includes('nodesByLabel'));
+    assert.match(raw, /It does NOT fail an offline agent quickly/);
+    assert.ok(!/never holds a release for hours/.test(raw));
   });
 });
 

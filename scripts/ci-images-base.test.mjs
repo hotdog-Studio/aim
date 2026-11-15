@@ -12,6 +12,10 @@ import {
   BaseCheckError,
   DiskError,
   PULL_BOUND_MS,
+  PULL_RETRY_MIN_MS,
+  STAGE_BOUND_MINUTES,
+  STEP_MINUTES,
+  WORST_CASE_MARGIN,
   assess,
   chooseBase,
   freeSpace,
@@ -23,6 +27,7 @@ import {
   shippedNeeds,
   shippedPrograms,
   streamPull,
+  worstCaseMinutes,
 } from './ci-images-base.mjs';
 import { fakePe } from './pe-fixture.mjs';
 import { neededDlls } from './pe-imports.mjs';
@@ -450,15 +455,39 @@ describe('the pull is visible and has one bound (R1161)', () => {
     assert.ok(d.logged.some((l) => l.endsWith('trying once more (90.0 min of its 120-minute bound are left)')));
   });
 
-  it('a failure with under 10 minutes of the bound left is not retried (another attempt could not finish), and says the numbers', async () => {
-    const late = { err: [[115 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [115 * MIN + 10, 1] };
+  it('a failure with less than HALF of the bound left (under 60 minutes) is not retried, because a second attempt that short could not finish a pull; it stops with the FIRST error and says the numbers', async () => {
+    const late = { err: [[61 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [61 * MIN + 10, 1] };
     const w = world({ plans: { [SERVER]: [late] }, lists: { [SERVER]: listing({ system: full }) } });
     await assert.rejects(choose(w, deps(w)), (error) => {
       assert.ok(error instanceof BaseCheckError);
-      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed after 115\.0 min \(Error response from daemon: unexpected EOF\) and only 5\.0 min of the pull's 120-minute bound remain, too little for another attempt, so the stage stops/);
+      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed after 61\.0 min \(Error response from daemon: unexpected EOF\) and only 59\.0 min of the pull's 120-minute bound remain, less than the 60 minutes a second attempt is given at least \(it could not finish\), so it is not tried again and the stage stops with this first error/);
       return true;
     });
     assert.equal(pullsOf(w).length, 1);
+  });
+
+  it('a failure with 60 minutes or more of the bound left is retried, with exactly what is left', async () => {
+    const early = { err: [[59 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [59 * MIN + 10, 1] };
+    const w = world({ plans: { [SERVER]: [early, quiet(undefined)] }, lists: { [SERVER]: listing({ system: full }) } });
+    const d = deps(w);
+    await assert.rejects(choose(w, d), (error) => error instanceof BaseCheckError && /ran into the PULL's own bound of 120 minutes/.test(error.message));
+    assert.equal(pullsOf(w).length, 2);
+    assert.equal(pullsOf(w)[1].killedAt, 120 * MIN, 'the second attempt got what was left of the one bound');
+    assert.ok(d.logged.some((l) => l.endsWith('trying once more (61.0 min of its 120-minute bound are left)')));
+  });
+
+  it('the library has no default docker and no default clock: chooseBase without spawn or timers throws a plain error before any docker call, and the source imports no child_process', async () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const { spawn: omitted, ...withoutSpawn } = deps(w);
+    assert.equal(typeof omitted, 'function');
+    await assert.rejects(chooseBase(withoutSpawn), /^Error: chooseBase needs `spawn` and `timers`/);
+    const { timers: omittedTimers, ...withoutTimers } = deps(w);
+    assert.equal(typeof omittedTimers.now, 'function');
+    await assert.rejects(chooseBase(withoutTimers), /chooseBase needs `spawn` and `timers`/);
+    assert.equal(w.calls.length, 0, 'no docker call was made');
+    assert.equal(w.spawns.length, 0);
+    const source = readFileSync(new URL('./ci-images-base.mjs', import.meta.url), 'utf8');
+    assert.ok(!/node:child_process|node:timers'|process\.cwd\(\)/.test(source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'no real spawn, timer or working directory is reachable from the library');
   });
 
   it('a pull that cannot be started rejects with the error of the system', async () => {
@@ -534,6 +563,35 @@ describe('the disk reading does not depend on one docker info (R1162)', () => {
     const pulled = d.logged.findIndex((l) => l.includes('docker pull ['));
     assert.ok(df >= 0 && ls > df && space > ls && pulled > space, `${df} ${ls} ${space} ${pulled}`);
     assert.deepEqual(asked, [['system df', 120_000], ['image ls', 120_000]]);
+  });
+});
+
+describe('the Windows base stage\'s bound is computed in one place and the texts quote it (R1160)', () => {
+  const ROOT = path.join(import.meta.dirname, '..');
+  const text = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
+
+  it('counts every step at its bound: 69 minutes once, 14 per candidate that is pulled, one candidate 203, both 337, and a stage bound of 360 with a margin of 23', () => {
+    assert.deepEqual(worstCaseMinutes(), { once: 69, perCandidate: 14, pull: 120, one: 203, both: 337 });
+    assert.equal(STAGE_BOUND_MINUTES, 360);
+    assert.equal(STAGE_BOUND_MINUTES - worstCaseMinutes().both, WORST_CASE_MARGIN);
+    assert.equal(PULL_RETRY_MIN_MS, PULL_BOUND_MS / 2, 'a retry needs half the bound');
+    // the steps that were left out of the first count (the review's M1): isLocal, the removals of the check container around the listing, the three docker info tries
+    assert.equal(STEP_MINUTES.isLocal, 1);
+    assert.equal(STEP_MINUTES.removeContainer, 3);
+    assert.equal(STEP_MINUTES.locate, 6, 'three tries of 120 seconds');
+    assert.equal(worstCaseMinutes({ ...STEP_MINUTES, install: 21 }).both, 338, 'the sum follows its steps');
+  });
+
+  it('the Jenkinsfile\'s two bounds are the computed ones (the wait for the agent, the whole stage), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
+    const jenkins = text('Jenkinsfile');
+    const given = /onAgentSoon\('windows-x64', (\d+), (\d+)\)/.exec(jenkins);
+    assert.deepEqual([Number(given?.[1]), Number(given?.[2])], [STEP_MINUTES.acquire, STAGE_BOUND_MINUTES]);
+    const { one, both } = worstCaseMinutes();
+    const register = text('docs/superpowers/plans/rulings-register.md');
+    const r1160 = register.slice(register.indexOf('### R1160'), register.indexOf('### R1161'));
+    for (const [name, body] of [['Jenkinsfile', jenkins], ['docs/deploy.md', text('docs/deploy.md')], ['R1160', r1160]]) {
+      for (const figure of [one, both, STAGE_BOUND_MINUTES]) assert.ok(body.includes(String(figure)), `${name} says ${figure}`);
+    }
   });
 });
 

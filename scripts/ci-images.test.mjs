@@ -513,7 +513,10 @@ describe('the command line', () => {
 
   it('exits 2 for an unknown command and for a missing input, and 1 for a failure', async () => {
     const log = () => undefined;
-    assert.equal(await runCommand(['frobnicate', 'win'], env, { log, run: fakeDocker().run }), 2);
+    const usage = [];
+    assert.equal(await runCommand(['frobnicate', 'win'], env, { log: (l) => usage.push(l), run: fakeDocker().run }), 2);
+    assert.match(usage[0], /\(stamp, mode and chosen take no platform\)$/, 'the usage line names every command that takes no platform');
+    assert.match(usage[0], /\|chosen\|/);
     assert.equal(await runCommand(['push', 'win'], { ...env, TARGET: '' }, { log, run: fakeDocker().run }), 2);
     assert.equal(await runCommand(['engine', 'win'], env, { log, run: fakeDocker({ version: 'linux/amd64' }).run }), 1);
     assert.equal(await runCommand(['engine', 'amd64'], env, { log, run: fakeDocker().run }), 1);
@@ -580,6 +583,10 @@ describe('the command line', () => {
     assert.equal(pulled.length, 0);
     assert.ok(said.some((l) => l.startsWith(`base check: the base was prepared at the start of the build: only ${CLIENT} is checked`)));
     assert.ok(!docker.calls.some((c) => c.args.includes(SERVER)), 'the other candidate is never touched');
+    const forgot = [];
+    assert.equal(await runCommand(['base', 'win'], { ...env, WIN_BASE: undefined }, { ...deps, spawn: undefined, log: (l) => forgot.push(l) }), 1, 'no injected spawn is no real docker pull: the library has no default');
+    assert.match(forgot.at(-1), /^ci-images: base win failed: chooseBase needs `spawn` and `timers`/);
+    assert.equal(docker.calls.filter((c) => c.args[0] === 'pull').length, 0);
     const refused = [];
     assert.equal(await runCommand(['base', 'win'], { ...env, WIN_BASE: 'mcr.microsoft.com/windows:other' }, { ...deps, log: (l) => refused.push(l) }), 1);
     assert.match(refused.at(-1), /^ci-images: base win failed: WIN_BASE is 'mcr\.microsoft\.com\/windows:other', which is not one of the candidate bases/);
