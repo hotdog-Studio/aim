@@ -200,8 +200,17 @@ function pullOnce(candidate, deps) {
   // four attempts fit either (4 x 30 + the roughly 50 minutes of the other steps is 170). The fits that matter: one pull that succeeds (any of the first attempts
   // that finishes within 45 minutes) plus the rest is about 80 to 95 minutes, and a first candidate that is rejected with a second pull is about 115 to 120.
   const output = deps.run(['pull', candidate.ref], { both: true, timeoutMs: 45 * 60_000 });
-  const last = String(output).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
+  const last = String(output).split(/\r?\n/).map((l) => l.trim()).findLast(Boolean);
   if (last !== undefined) deps.log(`base check: docker pull: ${last}`);
+}
+
+/** The second and last attempt of a pull: its failure ends the stage with the daemon's words. */
+function pullAgain(candidate, deps) {
+  try {
+    pullOnce(candidate, deps);
+  } catch (error) {
+    throw new BaseCheckError(`pulling ${candidate.ref} failed twice, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept): ${reasonOf(error)}`);
+  }
 }
 
 /**
@@ -212,13 +221,9 @@ function pull(candidate, deps) {
   const before = checkDisk({ needGB: candidate.minFreeGB, what: `pulling ${candidate.ref} (${candidate.compressedGB} GB compressed)` }, deps);
   try {
     pullOnce(candidate, deps);
-  } catch (first) {
-    deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(first)}); trying once more`);
-    try {
-      pullOnce(candidate, deps);
-    } catch (second) {
-      throw new BaseCheckError(`pulling ${candidate.ref} failed twice, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept): ${reasonOf(second)}`);
-    }
+  } catch (error) {
+    deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(error)}); trying once more`);
+    pullAgain(candidate, deps);
   }
   const after = freeSpace(deps).bytes;
   if (before !== undefined && after !== undefined) deps.log(`base check: free space after the pull: ${gb(after)} (the pull took ${gb(before - after)} of the drive)`);
