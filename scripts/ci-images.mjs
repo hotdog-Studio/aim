@@ -580,6 +580,7 @@ async function chooseWindowsBase({ platform, sha }, deps) {
   const bases = deps.bases ?? base.loadBases();
   const needs = deps.needs ?? base.shippedNeeds({ manifest: deps.manifest ?? loadManifest(), toolsDir, installedByDockerfile: bases.installedByDockerfile });
   deps.log(base.needsLine(needs));
+  for (const problem of needs.problems ?? []) deps.log(`WARNING base check: could not read ${problem}`);
   const chosen = base.chooseBase({
     ...bases,
     ...needs,

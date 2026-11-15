@@ -18,7 +18,7 @@ export function peImports(b) {
   const out = { s: [], d: [] };
   if (b.length < 64) return out;
   const pe = b.readUInt32LE(60);
-  if (pe + 24 > b.length || b.readUInt32LE(pe) !== 17744) return out;
+  if (pe + 26 > b.length || b.readUInt32LE(pe) !== 17744) return out;
   const o = pe + 24;
   const dd = o + (b.readUInt16LE(o) === 523 ? 112 : 96);
   if (dd + 108 > b.length) return out;
@@ -65,14 +65,15 @@ function filesOf(dir, readdir) {
 }
 
 /**
- * One program's names: `{ s, d, apiSets }` where `s` and `d` are the static and the delay-load names (lower case, each once) that no file beside the program
- * provides, read through the DLLs that are beside it (transitively), and `apiSets` counts the virtual names left out.
+ * One program's names: `{ s, d, apiSets, problems }` where `s` and `d` are the static and the delay-load names (lower case, each once) that no file beside the program
+ * provides, read through the DLLs that are beside it (transitively), and `apiSets` counts the virtual names left out; a file that cannot be read
+ * or parsed is one line in `problems` and the rest goes on.
  */
 function namesOf(program, read, readdir) {
   const beside = filesOf(path.dirname(program), readdir);
   const seen = new Set([path.resolve(program)]);
   const queue = [program];
-  const found = { s: new Set(), d: new Set(), apiSets: 0 };
+  const found = { s: new Set(), d: new Set(), apiSets: 0, problems: [] };
   const sort = (name, into) => {
     const local = beside.get(name);
     if (isApiSet(name)) found.apiSets += 1;
@@ -83,16 +84,22 @@ function namesOf(program, read, readdir) {
     }
   };
   for (const file of queue) {
-    const { s, d } = peImports(read(file));
-    for (const name of s) sort(name, found.s);
-    for (const name of d) sort(name, found.d);
+    let imports;
+    try {
+      imports = peImports(read(file));
+    } catch (error) {
+      found.problems.push(`${file}: ${String(error.message).split('\n')[0]} (its imports are not counted)`);
+      continue;
+    }
+    for (const name of imports.s) sort(name, found.s);
+    for (const name of imports.d) sort(name, found.d);
   }
   return found;
 }
 
 /**
  * The system DLLs a set of programs need that are not shipped beside them. `programs` are paths; the DLLs beside a program are read on transitively. Returns
- * `{ needed, wanted, apiSets }`: `needed` is a Map name -> the programs (base names) whose static import tables, or those of the DLLs they load, name it;
+ * `{ needed, wanted, apiSets, problems }`: `needed` is a Map name -> the programs (base names) whose static import tables, or those of the DLLs they load, name it;
  * `wanted` is the same for names only a delay-load table names (a program fails only when it calls into them); `apiSets` counts the virtual names left
  * out. `read(file)` returns a Buffer, `readdir(dir)` the names in a folder.
  */
@@ -100,6 +107,7 @@ export function neededDlls({ programs, read = (f) => readFileSync(f), readdir = 
   const needed = new Map();
   const wanted = new Map();
   let apiSets = 0;
+  const problems = [];
   const note = (map, name, by) => map.set(name, [...(map.get(name) ?? []), by]);
   for (const program of programs) {
     const found = namesOf(program, read, readdir);
@@ -107,7 +115,8 @@ export function neededDlls({ programs, read = (f) => readFileSync(f), readdir = 
     for (const name of found.s) note(needed, name, by);
     for (const name of found.d) note(wanted, name, by);
     apiSets += found.apiSets;
+    problems.push(...found.problems);
   }
   for (const name of needed.keys()) wanted.delete(name);
-  return { needed, wanted, apiSets };
+  return { needed, wanted, apiSets, problems };
 }

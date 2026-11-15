@@ -2,6 +2,8 @@
 // The files are built by hand (scripts/pe-fixture.mjs), so nothing here needs Windows or a real program. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
+import process from 'node:process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +47,18 @@ describe('peImports', () => {
   it('its source goes into a one-line script that travels as one argument: no double quote, no backslash, no comment, no line break', () => {
     const source = peImportsSource();
     assert.ok(!source.includes('"') && !source.includes('\\') && !source.includes('//') && !source.includes('\n'));
-    assert.deepEqual(new Function(`return (${source})`)()(fakePe({ imports: ['a.dll'] })), { s: ['a.dll'], d: [] });
+    const run = spawnSync(process.execPath, ['-e', `const peImports=${source};console.log(JSON.stringify(peImports(Buffer.from('${fakePe({ imports: ['a.dll'] }).toString('hex')}','hex'))))`], { encoding: 'utf8' });
+    assert.deepEqual(JSON.parse(run.stdout), { s: ['a.dll'], d: [] }, 'run the way the start check runs it: node -e');
+  });
+
+  it('a header cut at the last bytes the reader needs (right after the PE signature and the machine field) gives nothing and does not throw', () => {
+    const whole = fakePe({ imports: ['kernel32.dll'] });
+    const pe = whole.readUInt32LE(60);
+    for (const length of [pe + 4, pe + 24, pe + 25, pe + 26, pe + 27, 63, 64, 65]) {
+      assert.doesNotThrow(() => peImports(whole.subarray(0, length)), `a file cut at ${length}`);
+    }
+    assert.deepEqual(peImports(whole.subarray(0, pe + 24)), { s: [], d: [] });
+    assert.deepEqual(peImports(whole.subarray(0, pe + 25)), { s: [], d: [] });
   });
 });
 

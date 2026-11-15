@@ -34,10 +34,12 @@ describe('Dockerfile.windows', () => {
     assert.ok(bases.candidates.every((c) => /^mcr\.microsoft\.com\/windows(?:\/server)?:ltsc20\d\d$/.test(c.ref)), 'Windows Server or Windows images of a long-term release');
   });
 
-  it('leaves the Visual C++ runtime DLLs out of what a candidate base is asked to hold: they are the four the Dockerfile installs and checks', () => {
+  it('leaves the Visual C++ runtime family out of what a candidate base is asked to hold: the pattern matches the four names the Dockerfile installs and checks', () => {
     const bases = JSON.parse(read('scripts/windows-bases.json'));
+    assert.equal(typeof bases.installedByDockerfile, 'string');
     const checked = [...(of('RUN').find((l) => l.includes('vc_redist')) ?? '').matchAll(/'((?:vcruntime140|vcruntime140_1|msvcp140|vcomp140)\.dll)'/g)].map((m) => m[1]);
-    assert.deepEqual(bases.installedByDockerfile, checked);
+    assert.equal(checked.length, 4);
+    for (const name of checked) assert.match(name, new RegExp(bases.installedByDockerfile));
   });
 
   it('uses classic-builder syntax only', () => {

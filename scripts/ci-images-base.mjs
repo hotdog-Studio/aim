@@ -8,7 +8,11 @@
 // 2. For each candidate base in scripts/windows-bases.json, in order: free disk first, `docker pull` (unless it is already on the agent), ONE short
 //    Hyper-V container that lists C:\Windows\System32 (and the .NET Framework 4 folder), a table of what is present and what is MISSING, and the first
 //    candidate with every needed DLL present wins. A rejected candidate that this build pulled is removed by name (one that was there before is not).
-//    No candidate: the stage fails here, in minutes, with the whole table.
+//    No candidate: the stage fails here with the whole table. That is after the pulls, not "in minutes": on a fresh agent about 45 to 75 minutes of the stage
+//    have passed by then (install, tools:fetch and up to two pulls of 10 to 25 minutes, estimates), but before the 40-minute build and the start check.
+//    What counts as evidence about a base: the listing shows a needed DLL missing, or the daemon refuses to create or start a container from it on this
+//    host (the client-host refusal 0xc0370101, any HCS error). A failed pull (after one retry), a listing that cannot be read and a container that times out say
+//    nothing about the base: they fail the stage with the daemon's own words and keep whatever was pulled, so the network does not decide the base.
 // 3. The choice is written to dist/win-base.json; `build win` reads it and passes it to `docker build` as `--build-arg BASE=<ref>` and as a label.
 //
 // A file listing says that a DLL is THERE, not that a program starts with it (a DLL can be present and fail to initialise): the start check stays the proof.
@@ -24,16 +28,21 @@ export const STATE_FILE = path.join('dist', 'win-base.json');
 const REF = /^mcr\.microsoft\.com\/windows[\w/.-]*:[\w.-]+$/;
 const GB = 1e9;
 
-/** The candidate list: `{ candidates: [{ ref, compressedGB, minFreeGB }], buildFreeGB }`; a malformed file is a thrown message. */
+const positive = (value) => typeof value === 'number' && value > 0;
+
+/**
+ * The candidate list: `{ candidates: [{ ref, compressedGB, minFreeGB }], buildFreeGB, installedByDockerfile }` where `installedByDockerfile` is a RegExp (the
+ * names of the Visual C++ runtime family the Dockerfile installs); a malformed file is a thrown message.
+ */
 export function loadBases(file = BASES_FILE, read = (f) => readFileSync(f, 'utf8')) {
   const bases = JSON.parse(read(file));
   if (!Array.isArray(bases.candidates) || bases.candidates.length === 0) throw new Error(`${file} lists no candidate base`);
   for (const c of bases.candidates) {
-    if (!REF.test(c.ref ?? '') || !(c.minFreeGB > 0) || !(c.compressedGB > 0)) throw new Error(`${file}: '${c.ref}' is not a Microsoft Container Registry Windows image with sizes`);
+    if (!REF.test(c.ref ?? '') || !positive(c.minFreeGB) || !positive(c.compressedGB)) throw new Error(`${file}: '${c.ref}' is not a Microsoft Container Registry Windows image with sizes`);
   }
-  if (!(bases.buildFreeGB > 0)) throw new Error(`${file} has no buildFreeGB`);
-  if (!Array.isArray(bases.installedByDockerfile)) throw new Error(`${file} has no installedByDockerfile list`);
-  return bases;
+  if (!positive(bases.buildFreeGB)) throw new Error(`${file} has no buildFreeGB`);
+  if (typeof bases.installedByDockerfile !== 'string') throw new Error(`${file} has no installedByDockerfile pattern`);
+  return { ...bases, installedByDockerfile: new RegExp(bases.installedByDockerfile) };
 }
 
 /** The first `<name>.exe` in a tool's folder or below it (four levels at most), or undefined. */
@@ -69,11 +78,20 @@ export function shippedPrograms({ manifest, toolsDir }) {
   return { programs, missing };
 }
 
-/** Free space of the drive Docker's data root is on: `{ dir, bytes }`. `statfs(dir)` is fs.statfsSync's shape. */
+/**
+ * Free space of the drive Docker's data root is on: `{ dir, bytes }`, or `{ dir, error }` when it cannot be read. The data root (`C:\ProgramData\docker`) is
+ * readable by Administrators and SYSTEM only, and `statfs` on a folder the agent's account cannot open fails with EPERM, so the DRIVE ROOT is asked (it answers
+ * for any user, and is the same figure). `statfs(dir)` is fs.statfsSync's shape. A failure is a finding, not a verdict on a base: the caller says it and goes on.
+ */
 export function freeSpace({ run, statfs }) {
-  const dir = run(['info', '--format', '{{.DockerRootDir}}'], { timeoutMs: 60_000 }).trim();
-  const s = statfs(dir);
-  return { dir, bytes: s.bavail * s.bsize };
+  let dir = 'Docker\'s data root';
+  try {
+    dir = run(['info', '--format', '{{.DockerRootDir}}'], { timeoutMs: 60_000 }).trim();
+    const s = statfs(path.win32.parse(dir).root);
+    return { dir, bytes: s.bavail * s.bsize };
+  } catch (error) {
+    return { dir, error: String(error.message).split('\n')[0].slice(0, 200) };
+  }
 }
 
 const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
@@ -129,13 +147,26 @@ export function renderTable(results, { needed, wanted }) {
   return ['base candidates:', line('DLL', heads), ...rows.map(([label, of]) => line(label, results.map((r) => of(r))))].join('\n');
 }
 
-/** A disk that is too full for a pull: ends the stage (a rejected candidate would not help). */
-export class DiskError extends Error {}
+/** Ends the stage with a message that says nothing about any base (a failed pull, a listing that cannot be read, a container that timed out): the network or the engine must not decide which base a release is built on. */
+export class BaseCheckError extends Error {}
 
-/** Free space before a pull or a build: said in the log, refused under `needGB`. Returns the bytes free. */
+/** A disk that is too full for a pull: ends the stage (a rejected candidate would not help). */
+export class DiskError extends BaseCheckError {}
+
+/** The first line of an error's message, as the reason in a log line; the `docker <verb> exited N: ` prefix of the runner is dropped so the daemon's sentence is what is left. */
+const reasonOf = (error) => String(error.message).split('\n')[0].replace(/^docker \w+ exited \d+: /, '').slice(0, 300);
+
+/** The daemon's refusal to create or start a container from this base on this host (the client-host refusal 0xc0370101, any HCS error): evidence about the base. */
+export const isDaemonRefusal = (error) => /Error response from daemon/i.test(String(error.message));
+
+/** Free space before a pull or a build: said in the log, refused under `needGB`. Returns the bytes free, or undefined when they cannot be read (said, not refused). */
 function checkDisk({ needGB, what }, deps) {
   const free = freeSpace(deps);
-  deps.log(`base check: free space on ${free.dir}'s drive before ${what}: ${gb(free.bytes)} (at least ${needGB} GB wanted; an estimate, GB = 10^9 bytes)`);
+  if (free.bytes === undefined) {
+    deps.log(`base check: free space could not be read (${free.error}); ${what} goes ahead without the disk check`);
+    return undefined;
+  }
+  deps.log(`base check: free space on the drive of ${free.dir} before ${what}: ${gb(free.bytes)} (at least ${needGB} GB wanted; an estimate, GB = 10^9 bytes)`);
   if (free.bytes < needGB * GB) {
     throw new DiskError(`only ${gb(free.bytes)} is free on the drive of ${free.dir}, and ${what} needs at least ${needGB} GB (the unpacked layers are larger than the compressed ones; this is an estimate): free some space on the agent (docker image rm of a base you no longer use) and run again`);
   }
@@ -152,23 +183,55 @@ function isLocal(ref, { run }) {
   }
 }
 
-/** Pulls `candidate` after the disk check, and says how much the pull took. */
-function pull(candidate, deps) {
-  const before = checkDisk({ needGB: candidate.minFreeGB, what: `pulling ${candidate.ref} (${candidate.compressedGB} GB compressed)` }, deps);
-  // 45 minutes per pull: two pulls (a rejected first candidate, then the second) are 90, and the rest of the Windows stage is about 55 (install, tools:fetch, build:app, build, check),
+/** One `docker pull`: its output is captured (its stderr's first line is the daemon's own words when it fails) and the last line is said. */
+function pullOnce(candidate, deps) {
+  // 45 minutes per pull: two pulls are 90, and the rest of the Windows stage is about 55 (install, tools:fetch, build:app, build, check),
   // so the worst case stays under the stage's 150-minute bound; 45 minutes is 2.5 MB/s for the 6.7 GB layers (an estimate: no log of a Windows pull has timestamps)
-  deps.run(['pull', candidate.ref], { show: true, timeoutMs: 45 * 60_000 });
-  const after = freeSpace(deps).bytes;
-  deps.log(`base check: free space after the pull: ${gb(after)} (the pull took ${gb(before - after)} of the drive)`);
+  const output = deps.run(['pull', candidate.ref], { both: true, timeoutMs: 45 * 60_000 });
+  const last = String(output).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
+  if (last !== undefined) deps.log(`base check: docker pull: ${last}`);
 }
 
-/** The one short container: lists the candidate's folders. Whatever it leaves behind (a timeout) is removed by name. */
+/**
+ * Pulls `candidate` after the disk check, once more when it fails, and says how much the pull took. A pull that fails twice ends the stage with the daemon's
+ * words and keeps whatever was pulled: it says nothing about the base.
+ */
+function pull(candidate, deps) {
+  const before = checkDisk({ needGB: candidate.minFreeGB, what: `pulling ${candidate.ref} (${candidate.compressedGB} GB compressed)` }, deps);
+  try {
+    pullOnce(candidate, deps);
+  } catch (first) {
+    deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(first)}); trying once more`);
+    try {
+      pullOnce(candidate, deps);
+    } catch (second) {
+      throw new BaseCheckError(`pulling ${candidate.ref} failed twice, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept): ${reasonOf(second)}`);
+    }
+  }
+  const after = freeSpace(deps).bytes;
+  if (before !== undefined && after !== undefined) deps.log(`base check: free space after the pull: ${gb(after)} (the pull took ${gb(before - after)} of the drive)`);
+}
+
+/**
+ * The one short container: lists the candidate's folders. Returns `{ listing }`, or `{ refused }` with the daemon's sentence when the daemon will not create
+ * or start a container from this base on this host (evidence about the base). Any other failure (a timeout, a non-daemon error, a listing that cannot be read)
+ * says nothing about the base and ends the stage. Whatever the container leaves behind is removed by name.
+ */
 function listContainer(candidate, deps) {
   const { run, name, runFlags, removeContainer } = deps;
+  let text;
   try {
-    return parseListing(run(listingArgs({ ref: candidate.ref, name, runFlags }), { timeoutMs: 300_000 }));
+    text = run(listingArgs({ ref: candidate.ref, name, runFlags }), { both: true, timeoutMs: 300_000 });
+  } catch (error) {
+    if (isDaemonRefusal(error)) return { refused: reasonOf(error) };
+    throw new BaseCheckError(`the listing container of ${candidate.ref} failed in a way that says nothing about the base, so the stage stops: ${reasonOf(error)}`);
   } finally {
     removeContainer({ run, name });
+  }
+  try {
+    return { listing: parseListing(text) };
+  } catch (error) {
+    throw new BaseCheckError(`the listing from ${candidate.ref} could not be read (${error.message}), which says nothing about the base, so the stage stops`);
   }
 }
 
@@ -178,34 +241,37 @@ function discard(candidate, { run, log }) {
     run(['image', 'rm', candidate.ref], { timeoutMs: 120_000 });
     log(`base check: ${candidate.ref} removed (this build pulled it and it was rejected)`);
   } catch (error) {
-    log(`WARNING base check: ${candidate.ref} was rejected and could not be removed: ${String(error.message).split('\n')[0]}`);
+    log(`WARNING base check: ${candidate.ref} was rejected and could not be removed: ${reasonOf(error)}`);
   }
 }
 
 const sentence = (result) => {
-  if (result.listed !== true) return `could not be used: ${result.reason}`;
+  if (result.listed !== true) return `was refused by the engine on this host: ${result.reason}`;
   if (result.missingNeeded.length > 0) return `is missing ${result.missingNeeded.length} DLL(s) the shipped programs need: ${result.missingNeeded.join(', ')}`;
   return 'has every DLL the shipped programs need';
 };
 
-/** One candidate: made local (pulled, after the disk check), listed, judged; a pull or a start that fails rejects it in words. */
+/** What is said about a candidate that was listed: the wanted DLLs and the .NET Framework are information, not a verdict. */
+function sayExtras(result, { log }) {
+  if (result.listed !== true) return;
+  if (result.missingWanted.length > 0) log(`base check: ${result.ref} lacks the delay-load (wanted) DLL(s) ${result.missingWanted.join(', ')}: a program fails only when it calls into them`);
+  if (!result.dotnet) log(`base check: ${result.ref} has no .NET Framework 4 CLR: aim-helper.exe cannot run there, and AIM goes on without it with one alert ("The Windows helper could not be started"), which is not a failure of the image`);
+}
+
+/**
+ * One candidate: made local (pulled, after the disk check), listed, judged. Only two outcomes reject a base: the listing shows a needed DLL missing, or the daemon
+ * refuses to create or start a container from it on this host. Everything else that goes wrong ends the stage (BaseCheckError) and keeps what was pulled.
+ */
 function tryCandidate(candidate, deps) {
-  const { log } = deps;
   const local = isLocal(candidate.ref, deps);
-  let result;
-  try {
-    if (local) checkDisk({ needGB: deps.buildFreeGB, what: `building on ${candidate.ref} (already on the agent, not pulled)` }, deps);
-    else pull(candidate, deps);
-    result = { ref: candidate.ref, listed: true, ...assess({ ...deps, listing: listContainer(candidate, deps) }) };
-  } catch (error) {
-    if (error instanceof DiskError) throw error;
-    result = { ref: candidate.ref, listed: false, reason: String(error.message).split('\n')[0].slice(0, 300) };
-  }
+  if (local) checkDisk({ needGB: deps.buildFreeGB, what: `building on ${candidate.ref} (already on the agent, not pulled)` }, deps);
+  else pull(candidate, deps);
+  const got = listContainer(candidate, deps);
+  const result = got.refused === undefined ? { ref: candidate.ref, listed: true, ...assess({ ...deps, listing: got.listing }) } : { ref: candidate.ref, listed: false, reason: got.refused };
   result.ok = result.listed && result.missingNeeded.length === 0;
   result.pulledByUs = !local;
-  log(`base check: ${candidate.ref} ${sentence(result)}`);
-  if (result.listed && result.missingWanted.length > 0) log(`base check: ${candidate.ref} lacks the delay-load (wanted) DLL(s) ${result.missingWanted.join(', ')}: a program fails only when it calls into them`);
-  if (result.listed && !result.dotnet) log(`base check: ${candidate.ref} has no .NET Framework 4 CLR: aim-helper.exe cannot run there, and AIM goes on without it with one alert ("The Windows helper could not be started"), which is not a failure of the image`);
+  deps.log(`base check: ${candidate.ref} ${sentence(result)}`);
+  sayExtras(result, deps);
   if (!result.ok && result.pulledByUs) discard(candidate, deps);
   return result;
 }
@@ -222,7 +288,7 @@ export function chooseBase(deps) {
     deps.log(renderTable(results, deps));
     if (result.ok) return { ref: candidate.ref, results };
   }
-  throw new Error(`none of the candidate bases has every system DLL the shipped programs need (the first column of the table is what a base would have to hold); the stage stops here so the build does not run for an hour on a base that cannot start them:\n${renderTable(results, deps)}`);
+  throw new Error(`none of the candidate bases has every system DLL the shipped programs need (the first column of the table is what a base would have to hold); the stage stops here, after the pulls and before the long build, so it does not run for another hour on a base that cannot start them:\n${renderTable(results, deps)}`);
 }
 
 /** What `build win` reads: the chosen base, or a thrown message that says to run `base win` first. */
@@ -237,18 +303,23 @@ export function readChosenBase(read = (f) => readFileSync(f, 'utf8')) {
   return state.ref;
 }
 
-/** The programs' DLL needs for the stage: `{ needed, wanted, apiSets, programs }`, or a thrown message when a shipped program is not in the tools folder. */
-export function shippedNeeds({ manifest, toolsDir, installedByDockerfile = [] }) {
+/**
+ * The programs' DLL needs for the stage: `{ needed, wanted, apiSets, programs, installed, problems }`, or a thrown message when a shipped program is not in the
+ * fetched tools folder. `installedByDockerfile` is a RegExp over the names of the Visual C++ runtime family: matching names are left out (`installed` lists
+ * them). `problems` are files that could not be read or parsed: said by the caller, never fatal.
+ */
+export function shippedNeeds({ manifest, toolsDir, installedByDockerfile = /$^/ }) {
   const { programs, missing } = shippedPrograms({ manifest, toolsDir });
   if (missing.length > 0) throw new Error(`these shipped programs are not in the fetched tools folder (did corepack pnpm tools:fetch complete?):\n- ${missing.join('\n- ')}`);
   const found = neededDlls({ programs });
-  for (const name of installedByDockerfile) {
+  const installed = [...found.needed.keys(), ...found.wanted.keys()].filter((name) => installedByDockerfile.test(name));
+  for (const name of installed) {
     found.needed.delete(name);
     found.wanted.delete(name);
   }
-  return { ...found, programs, installedByDockerfile };
+  return { ...found, programs, installed: [...new Set(installed)] };
 }
 
 /** The line that says what was read, for the log. */
-export const needsLine = ({ needed, wanted, apiSets, programs, installedByDockerfile = [] }) =>
-  `base check: ${programs.length} shipped programs read: ${needed.size} system DLL name(s) needed, ${wanted.size} only wanted (delay-load), ${apiSets} api-ms-win-*/ext-ms-win-* name(s) and the ${installedByDockerfile.length} Visual C++ runtime DLL(s) the Dockerfile installs left out`;
+export const needsLine = ({ needed, wanted, apiSets, programs, installed = [] }) =>
+  `base check: ${programs.length} shipped programs read: ${needed.size} system DLL name(s) needed, ${wanted.size} only wanted (delay-load), ${apiSets} api-ms-win-*/ext-ms-win-* name(s) and ${installed.length} Visual C++ runtime DLL name(s) (the family the Dockerfile installs) left out`;

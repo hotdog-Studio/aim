@@ -2,12 +2,13 @@
 // check before a pull, the listing container, the first candidate that has every needed DLL winning, a rejected candidate removed only when this build pulled
 // it, and the table. Docker, the disk and the container are fakes; nothing here needs Windows. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 
 import {
+  BaseCheckError,
   DiskError,
   assess,
   chooseBase,
@@ -20,6 +21,7 @@ import {
   shippedPrograms,
 } from './ci-images-base.mjs';
 import { fakePe } from './pe-fixture.mjs';
+import { neededDlls } from './pe-imports.mjs';
 
 const SERVER = 'mcr.microsoft.com/windows/server:ltsc2025';
 const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
@@ -35,35 +37,45 @@ const listing = ({ system = [], dotnet = true } = {}) =>
 
 /**
  * A docker with an engine's memory: images that are on the agent, what a pull adds, what each base lists in its container, the free space (a pull takes
- * `size` of it) and every call, in order. `pullFails` and `startFails` name bases whose pull or container fails.
+ * `size` of it) and every call, in order. `pullFails` maps a base to how many pulls of it fail; `startFails` maps a base to how its container fails: 'refusal'
+ * (the daemon refuses, as for the client-host refusal), 'timeout' or 'crash' (a failure that has no daemon sentence in it).
+ * Errors are shaped like the real runner's: a call made WITHOUT `both: true` can only say "Command failed: docker ..." (docker's stderr goes to the build log, not
+ * to the error), a call with it says "docker <verb> exited N: <the daemon's first line>" (scripts/ci-images.mjs runTool); a timeout is spawnSync's own.
  */
-function world({ present = [], lists = {}, free = 100e9, pullFails = [], startFails = [], size = 15e9 } = {}) {
+/** The error a failed pull or container makes: the real runner's shape (see above). */
+const failure = (verb, text, { both }, ref) => (both ? new Error(`docker ${verb} exited ${verb === 'run' ? 125 : 1}: ${text}`) : new Error(`Command failed: docker ${verb} ${ref}`));
+const REFUSAL = 'Error response from daemon: container x encountered an error during CreateContainer: The operating system of the container does not match the operating system of the host. (0xc0370101)';
+
+/** How a base's listing container ends: the listing, or the failure the world was told to make. */
+function listingOf(ref, how, lists, opts) {
+  if (how === 'refusal') throw failure('run', `docker: ${REFUSAL}`, opts, ref);
+  if (how === 'timeout') throw Object.assign(new Error('spawnSync docker ETIMEDOUT'), { code: 'ETIMEDOUT' });
+  if (how === 'crash') throw new Error('docker run exited 1: the container command failed');
+  return lists[ref];
+}
+
+function world({ present = [], lists = {}, free = 100e9, pullFails = {}, startFails = {}, size = 15e9 } = {}) {
   const images = new Set(present);
   const calls = [];
   const state = { free };
+  const pull = (ref, opts) => {
+    if ((pullFails[ref] ?? 0) > 0) {
+      pullFails[ref] -= 1;
+      throw failure('pull', `Error response from daemon: pull access denied for ${ref}`, opts, ref);
+    }
+    images.add(ref);
+    state.free -= size;
+    return '';
+  };
   const run = (args, opts = {}) => {
     calls.push({ args, opts });
     const [verb, sub] = args;
     if (verb === 'info') return 'C:\\ProgramData\\docker\n';
-    if (verb === 'image' && sub === 'inspect') {
-      if (!images.has(args.at(-1))) throw new Error('No such image');
-      return 'sha256:x';
-    }
-    if (verb === 'pull') {
-      if (pullFails.includes(args[1])) throw new Error(`pull access denied for ${args[1]}`);
-      images.add(args[1]);
-      state.free -= size;
-      return '';
-    }
-    if (verb === 'image' && sub === 'rm') {
-      images.delete(args[2]);
-      return '';
-    }
-    if (verb === 'run') {
-      const ref = args[args.indexOf('cmd') - 1];
-      if (startFails.includes(ref)) throw new Error('docker: Error response from daemon: the operating system of the container does not match the operating system of the host');
-      return lists[ref];
-    }
+    if (verb === 'pull') return pull(args[1], opts);
+    if (verb === 'run') return listingOf(args[args.indexOf('cmd') - 1], startFails[args[args.indexOf('cmd') - 1]], lists, opts);
+    if (verb === 'image' && sub === 'inspect' && !images.has(args.at(-1))) throw new Error('No such image');
+    if (verb === 'image' && sub === 'rm') images.delete(args[2]);
+    if (verb === 'image') return 'sha256:x';
     throw new Error(`unexpected docker call: ${args.join(' ')}`);
   };
   return { run, calls, images, state, verbs: () => calls.map((c) => c.args.slice(0, 2).join(' ')) };
@@ -99,17 +111,26 @@ describe('the candidate list', () => {
       assert.ok(c.minFreeGB > c.compressedGB * 2, `${c.ref}: the threshold is more than twice the compressed size`);
     }
     assert.ok(bases.buildFreeGB > 0);
-    assert.deepEqual(bases.installedByDockerfile, ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'vcomp140.dll']);
+    assert.ok(bases.installedByDockerfile instanceof RegExp);
+    for (const name of ['vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'concrt140.dll', 'vcamp140.dll', 'vccorlib140.dll', 'vcomp140.dll']) {
+      assert.ok(bases.installedByDockerfile.test(name), `${name} is part of the Visual C++ family the Dockerfile installs`);
+    }
+    for (const name of ['kernel32.dll', 'ucrtbase.dll', 'msvcrt.dll', 'vcruntime140x.dll', 'msvcp140.dll.exe', 'gdi32.dll', 'vcomp.dll']) {
+      assert.ok(!bases.installedByDockerfile.test(name), `${name} is not`);
+    }
   });
 
   it('refuses a file with no candidate, a name that is not a Microsoft Windows image, or no thresholds', () => {
     const load = (json) => loadBases('x.json', () => JSON.stringify(json));
-    const ok = { candidates: [{ ref: SERVER, compressedGB: 1, minFreeGB: 5 }], buildFreeGB: 5, installedByDockerfile: [] };
+    const ok = { candidates: [{ ref: SERVER, compressedGB: 1, minFreeGB: 5 }], buildFreeGB: 5, installedByDockerfile: '^vc' };
     assert.equal(load(ok).candidates.length, 1);
     assert.throws(() => load({ ...ok, candidates: [] }), /lists no candidate/);
     assert.throws(() => load({ ...ok, candidates: [{ ref: 'docker.io/library/alpine:3', compressedGB: 1, minFreeGB: 5 }] }), /not a Microsoft Container Registry Windows image/);
     assert.throws(() => load({ ...ok, candidates: [{ ref: SERVER, compressedGB: 1 }] }), /with sizes/);
     assert.throws(() => load({ ...ok, buildFreeGB: undefined }), /buildFreeGB/);
+    assert.throws(() => load({ ...ok, buildFreeGB: 0 }), /buildFreeGB/);
+    assert.throws(() => load({ ...ok, installedByDockerfile: undefined }), /installedByDockerfile pattern/);
+    assert.ok(load(ok).installedByDockerfile.test('vcruntime140.dll'));
   });
 });
 
@@ -192,25 +213,54 @@ describe('choosing the base', () => {
     assert.deepEqual([...w.images], [], 'both rejected bases were pulled by this build and are gone');
   });
 
-  it('a base that cannot be pulled or whose container cannot start is rejected in words and the next is tried; "not tested" in the table', () => {
-    const w = world({ pullFails: [SERVER], lists: { [CLIENT]: listing({ system: full }) } });
+  it('a pull that fails once is tried once more; the second attempt\'s success goes on as if nothing happened', () => {
+    const w = world({ pullFails: { [SERVER]: 1 }, lists: { [SERVER]: listing({ system: full }) } });
     const d = deps(w);
-    assert.equal(chooseBase(d).ref, CLIENT);
-    assert.ok(d.logged.some((l) => /^base check: mcr\.microsoft\.com\/windows\/server:ltsc2025 could not be used: pull access denied/.test(l)));
-    assert.match(d.logged.find((l) => l.startsWith('base candidates:')), /not tested/);
-
-    const started = world({ startFails: [SERVER], lists: { [CLIENT]: listing({ system: full }) } });
-    const e = deps(started);
-    assert.equal(chooseBase(e).ref, CLIENT);
-    assert.ok(e.logged.some((l) => /could not be used: docker: Error response from daemon: the operating system of the container does not match/.test(l)));
-    assert.ok(started.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`));
+    assert.equal(chooseBase(d).ref, SERVER);
+    assert.equal(w.calls.filter((c) => c.args[0] === 'pull').length, 2);
+    assert.ok(d.logged.some((l) => /^base check: pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed \(Error response from daemon: pull access denied.*\); trying once more$/.test(l)));
   });
 
-  it('a listing that was cut short rejects the candidate (it is not read as "everything is missing")', () => {
-    const w = world({ lists: { [SERVER]: 'gdi32.dll\r\n----\r\nclr.dll', [CLIENT]: listing({ system: full }) } });
+  it('a pull that fails twice ends the STAGE with the daemon\'s words, keeps what was pulled and never moves on to the next base (the network must not decide the base)', () => {
+    const w = world({ pullFails: { [SERVER]: 2 }, lists: { [CLIENT]: listing({ system: full }) } });
+    assert.throws(() => chooseBase(deps(w)), (error) => {
+      assert.ok(error instanceof BaseCheckError);
+      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed twice, so the stage stops \(a failed pull says nothing about the base, and what was pulled is kept\): Error response from daemon: pull access denied for /);
+      assert.ok(!error.message.includes('Command failed'), 'the reason is the daemon\'s sentence, not the command line');
+      return true;
+    });
+    assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)), 'the second base is never touched');
+    assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'), 'nothing is removed');
+  });
+
+  it('a container the daemon refuses to create or start from a base on this host IS evidence: rejected with the daemon\'s sentence (not "Command failed: docker run ..."), the image removed, the next base tried', () => {
+    const w = world({ startFails: { [SERVER]: 'refusal' }, lists: { [CLIENT]: listing({ system: full }) } });
     const d = deps(w);
-    assert.equal(chooseBase(d).ref, CLIENT);
-    assert.ok(d.logged.some((l) => /could not be used: the container's listing is cut short/.test(l)));
+    const chosen = chooseBase(d);
+    assert.equal(chosen.ref, CLIENT);
+    const line = d.logged.find((l) => l.startsWith(`base check: ${SERVER} was refused by the engine on this host: `));
+    assert.match(line, /Error response from daemon: container x encountered an error during CreateContainer: The operating system of the container does not match the operating system of the host\. \(0xc0370101\)/);
+    assert.ok(!line.includes('Command failed'));
+    assert.ok(w.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`));
+    assert.match(d.logged.find((l) => l.startsWith('base candidates:')), /not tested/);
+    assert.ok(w.calls.filter((c) => c.args[0] === 'run').every((c) => c.opts.both === true), 'the listing runs with both streams so the daemon\'s words are what an error carries');
+  });
+
+  it('a listing container that times out or fails without a daemon sentence says nothing about the base: the stage stops and keeps the image', () => {
+    for (const how of ['timeout', 'crash']) {
+      const w = world({ startFails: { [SERVER]: how }, lists: { [CLIENT]: listing({ system: full }) } });
+      const d = deps(w);
+      assert.throws(() => chooseBase(d), (error) => error instanceof BaseCheckError && /failed in a way that says nothing about the base, so the stage stops/.test(error.message), how);
+      assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)), how);
+      assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'), how);
+      assert.deepEqual(d.removed, [NAME], 'the container is still removed by name');
+    }
+  });
+
+  it('a listing that was cut short stops the stage (it is not read as "everything is missing" and says nothing about the base)', () => {
+    const w = world({ lists: { [SERVER]: 'gdi32.dll\r\n----\r\nclr.dll', [CLIENT]: listing({ system: full }) } });
+    assert.throws(() => chooseBase(deps(w)), (error) => error instanceof BaseCheckError && /could not be read \(the container's listing is cut short.*says nothing about the base/.test(error.message));
+    assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)));
   });
 
   it('refuses before the pull when the drive of Docker\'s data root has less than the threshold, saying the numbers, and pulls nothing', () => {
@@ -223,7 +273,7 @@ describe('choosing the base', () => {
       return true;
     });
     assert.ok(!w.calls.some((c) => c.args[0] === 'pull'));
-    assert.ok(d.logged.some((l) => l.startsWith('base check: free space on C:\\ProgramData\\docker') && l.includes('12.0 GB')));
+    assert.ok(d.logged.some((l) => l.startsWith('base check: free space on the drive of C:\\ProgramData\\docker') && l.includes('12.0 GB')));
   });
 
   it('a disk that is too full stops the stage even after a rejected candidate (the next pull is not tried)', () => {
@@ -236,8 +286,27 @@ describe('choosing the base', () => {
     const w = world({ free: 80e9, size: 14e9, lists: { [SERVER]: listing({ system: full }) } });
     const d = deps(w);
     chooseBase(d);
-    assert.ok(d.logged.some((l) => /free space on C:\\ProgramData\\docker's drive before pulling .*: 80\.0 GB/.test(l)));
+    assert.ok(d.logged.some((l) => /free space on the drive of C:\\ProgramData\\docker before pulling .*: 80\.0 GB/.test(l)));
     assert.ok(d.logged.includes('base check: free space after the pull: 66.0 GB (the pull took 14.0 GB of the drive)'));
+  });
+
+  it('asks for the free space of the DRIVE ROOT, not of the data root (which an agent that is not an administrator cannot open), and a statfs that fails is said and the stage goes on', () => {
+    const asked = [];
+    const w = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const d = deps(w, { statfs: (dir) => { asked.push(dir); return { bsize: 1, bavail: 80e9 }; } });
+    chooseBase(d);
+    assert.deepEqual([...new Set(asked)], ['C:\\']);
+
+    const blind = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const e = deps(blind, { statfs: () => { throw Object.assign(new Error('EPERM: operation not permitted, statfs \'C:\\ProgramData\\docker\''), { code: 'EPERM' }); } });
+    assert.equal(chooseBase(e).ref, SERVER, 'the base is pulled and chosen: an unreadable disk is no verdict on a base');
+    assert.ok(e.logged.some((l) => /^base check: free space could not be read \(EPERM: operation not permitted.*\); pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 \(6\.7 GB compressed\) goes ahead without the disk check$/.test(l)));
+    assert.ok(!e.logged.some((l) => l.includes('free space after the pull')));
+
+    const noInfo = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const g = deps(noInfo, { run: (args, opts) => { if (args[0] === 'info') throw new Error('docker info exited 1'); return noInfo.run(args, opts); } });
+    assert.equal(chooseBase(g).ref, SERVER);
+    assert.ok(g.logged.some((l) => l.startsWith('base check: free space could not be read (docker info exited 1)')));
   });
 
   it('a base already on the agent needs only the build\'s space; under it the stage stops, over it nothing is pulled', () => {
@@ -321,9 +390,32 @@ describe('what the programs need, from the fetched tools folder', () => {
   it('the stage\'s needs leave out the Visual C++ runtime DLLs the Dockerfile installs, and a missing program fails with the list', () => {
     const needs = shippedNeeds({ manifest, toolsDir: temp, installedByDockerfile: bases.installedByDockerfile });
     assert.deepEqual([...needs.needed.keys()].sort(), ['gdi32.dll', 'kernel32.dll', 'opengl32.dll']);
+    assert.deepEqual(needs.installed, ['vcruntime140.dll', 'msvcp140.dll']);
+    assert.deepEqual(needs.problems, []);
     assert.deepEqual([...needs.wanted.keys()], ['late.dll']);
     assert.equal(needs.programs.length, 3);
     assert.throws(() => shippedNeeds({ manifest: { platforms: { 'win32-x64': { tools: { rclone: { ships: true, provides: ['rclone'] } } } } }, toolsDir: temp }), /not in the fetched tools folder/);
+  });
+});
+
+describe('a file the host cannot read or parse', () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'aim-base-bad-'));
+  after(() => rmSync(temp, { recursive: true, force: true }));
+  const manifest = { platforms: { 'win32-x64': { tools: { ffmpeg: { ships: true, provides: ['ffmpeg', 'ffprobe'] } } } } };
+
+  it('is one logged problem and the other programs are still read: a header cut at the offset that used to throw, and a DLL that cannot be read', () => {
+    mkdirSync(path.join(temp, 'ffmpeg'), { recursive: true });
+    const whole = fakePe({ imports: ['gdi32.dll'] });
+    const pe = whole.readUInt32LE(60);
+    writeFileSync(path.join(temp, 'ffmpeg', 'ffmpeg.exe'), whole.subarray(0, pe + 24));
+    writeFileSync(path.join(temp, 'ffmpeg', 'ffprobe.exe'), fakePe({ imports: ['user32.dll', 'broken.dll'] }));
+    writeFileSync(path.join(temp, 'ffmpeg', 'broken.dll'), whole.subarray(0, pe + 25));
+    const needs = shippedNeeds({ manifest, toolsDir: temp, installedByDockerfile: bases.installedByDockerfile });
+    assert.deepEqual([...needs.needed.keys()], ['user32.dll']);
+    assert.deepEqual(needs.problems, []);
+    const unreadable = neededDlls({ programs: [path.join(temp, 'ffmpeg', 'ffprobe.exe'), path.join(temp, 'ffmpeg', 'ffmpeg.exe')], read: (file) => { if (file.endsWith('broken.dll')) throw new Error('EBUSY: resource busy or locked\nmore'); return readFileSync(file); } });
+    assert.deepEqual(unreadable.problems.map((p) => p.replace(temp, '')), [`${path.sep}ffmpeg${path.sep}broken.dll: EBUSY: resource busy or locked (its imports are not counted)`]);
+    assert.deepEqual([...unreadable.needed.keys()], ['user32.dll']);
   });
 });
 
