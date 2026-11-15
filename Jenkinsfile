@@ -42,7 +42,8 @@
 // will release (main and the current sprint's branch), run no test lane, and each lives inside one timeout. scripts/ci-images.mjs holds
 // their logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins this file's shape).
 //
-// STAGES, in order: Checkout → Version → Install → Lint → Typecheck → Unit & Integration (+ report)
+// STAGES, in order: Checkout → Version → Windows base (a releasing build with the platform images on: the windows-x64 agent pulls and judges the
+// Windows image's base first, so a base that cannot be had fails the build there, not after the quality gate) → Install → Lint → Typecheck → Unit & Integration (+ report)
 // → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and the Immich CLI
 // in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
 // then Cypress against the image (+ report) → SonarQube analysis → quality gate → Build platform images
@@ -118,6 +119,14 @@ def agentEnv(String version, String sha, String commit, String target) {
             'COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
 }
 
+// What scripts/ci-images.mjs reads for a release's platform images, from the checkout's commit and the version. One definition: the `Windows base` stage and
+// the `Build platform images` stage both use it.
+def platformImageEnv(scmVars, String version) {
+    def commit = scmVars.GIT_COMMIT
+    def agentTarget = "${env.AIM_AGENT_REGISTRY ?: 'registry.example.com'}/hotdogstudio/aim"
+    return agentEnv(version, commit.substring(0, 8), commit, agentTarget)
+}
+
 // Removes what a build made on the agents (scripts/ci-images.mjs clean: first its check container by name with its volumes, then its images, each
 // by exact name, never a prune), for the platforms still listed as built, and takes each off the list once done. Runs when the platform build stage
 // fails or is aborted and again in the pipeline's finally, so what a killed agent step left behind goes at once; it never fails the build.
@@ -161,6 +170,7 @@ node {
   def released = false
   def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
   def platformImagesDone = []        // the platforms (arm64, win) whose image was built and passed its start check: the Release stage's gate reads it
+  def windowsBase = ''               // the base image the `Windows base` stage prepared on the windows-x64 agent; the Windows image stage checks only that one
   try {
     def app
     def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
@@ -218,6 +228,48 @@ node {
         env.APP_VERSION = version
         currentBuild.displayName = "#${env.BUILD_NUMBER} v${version}"
         sh 'echo "version: $(bash scripts/ci-version.sh) (counting from $(bash scripts/ci-version.sh --base))"'
+    }
+
+    stage('Windows base') {
+        // R1160. The Windows image's base is prepared FIRST, before anything else is built or tested: a release needs the windows/amd64 image, and its base
+        // (6.7 GB compressed) is pulled and judged by `node scripts/ci-images.mjs base win` (scripts/ci-images-base.mjs). Build 6 learnt that last, 95 minutes into a
+        // 130-minute build, after the whole quality gate; here a pull that cannot finish, an agent that is offline or a disk that is too full fails the build at minute 2 to
+        // 120, before the quality gate runs. The stage does the least that makes `base win` run: the checkout, the engine check, the sweep and `tools:fetch` (the base
+        // is chosen by what the fetched programs import); no pnpm install. It is skipped exactly when the platform images are (images off, or a build that will not
+        // release: the same two tests as the `Build platform images` stage below). Sequential, not parallel with the gate: no second load on the shared hardware while the
+        // e2e suites run. Its own bound is 300 minutes: one pull of at most 120 minutes plus every other step at its worst is 159; a first candidate that is listed and
+        // rejected, then a second pull of at most 120, is 288 (the arithmetic is in scripts/ci-images-base.mjs), so the stage's timeout is never what ends a pull: the pull's
+        // own 120-minute bound is, and its failure text says so. The base stays on the agent when the stage ends; the Windows image stage below runs `base win` again for
+        // the candidate this stage chose (WIN_BASE), which is on the agent by then, so that is the listing only. Never switches an engine or context, never prunes.
+        if (platformImages == 'off') {
+            echo 'AIM_PLATFORM_IMAGES=off: no Windows base is prepared (linux/amd64 only)'
+        } else if (releasesNow(scmVars, gitCred, version)) {
+            def commit = scmVars.GIT_COMMIT
+            imageEnv = platformImageEnv(scmVars, version)
+            onAgent('windows-x64', 300) {
+                stage('Windows base: windows-x64') {
+                    try {
+                        deleteDir()
+                        def got = checkout scm
+                        if (got.GIT_COMMIT != commit) {
+                            error "windows-x64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
+                        }
+                        withEnv(imageEnv) {
+                            bat 'node scripts/ci-images.mjs engine win'
+                            bat 'node scripts/ci-images.mjs sweep win'
+                            bat 'corepack pnpm tools:fetch --skip=ascmhl'
+                            bat 'node scripts/ci-images.mjs base win'
+                            windowsBase = bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()
+                            echo "the Windows base for this build: ${windowsBase}"
+                        }
+                    } finally {
+                        deleteDir()   // vendor/ and dist/ are hundreds of MB; the base is in the engine, not here
+                    }
+                }
+            }
+        } else {
+            echo 'no Windows base to prepare: this build does not release (the Release stage says why)'
+        }
     }
 
     stage('Install') {
@@ -420,9 +472,7 @@ node {
             echo 'AIM_PLATFORM_IMAGES=off: the platform images are skipped (linux/amd64 only)'
         } else if (releasesNow(scmVars, gitCred, version)) {
             def commit = scmVars.GIT_COMMIT
-            def sha = commit.substring(0, 8)
-            def agentTarget = "${env.AIM_AGENT_REGISTRY ?: 'registry.example.com'}/hotdogstudio/aim"
-            imageEnv = agentEnv(version, sha, commit, agentTarget)
+            imageEnv = platformImageEnv(scmVars, version)
             // the push and clean steps run in a fresh workspace with just the script (and the decision it imports)
             stash name: 'aim-ci-images', includes: 'scripts/ci-images.mjs,scripts/ci-release.mjs'
             def agentBuilds = [
@@ -456,14 +506,15 @@ node {
                                 if (got.GIT_COMMIT != commit) {
                                     error "windows-x64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
                                 }
-                                withEnv(imageEnv) {
+                                // WIN_BASE: the base the `Windows base` stage prepared at the start of the build (on the agent by now), so a candidate it rejected and removed is not pulled again
+                                withEnv(imageEnv + ["WIN_BASE=${windowsBase}"]) {
                                     // plain docker is the Windows engine here; the first step fails the stage if it is not (never switched in a build)
                                     bat 'node scripts/ci-images.mjs engine win'
                                     bat 'node scripts/ci-images.mjs sweep win'
                                     bat 'corepack pnpm install --frozen-lockfile'
                                     // every program the build folder ships (ascmhl is the tests' only); Hugin's MSI is unpacked by msiexec /a
                                     bat 'corepack pnpm tools:fetch --skip=ascmhl'
-                                    // the base image, chosen by evidence BEFORE the long part: the system DLLs the fetched programs import, against each candidate base (free disk, pull, one short container); no candidate fails the stage here (after the pulls: on a fresh agent 45 to 75 minutes into the stage by estimate, before the 40-minute build)
+                                    // the base image: the one the `Windows base` stage prepared (WIN_BASE) is on the agent, so this is its listing (one short container) and the disk check only; it still decides the base the build below uses
                                     bat 'node scripts/ci-images.mjs base win'
                                     // the exact build version into the root package.json (this checkout is thrown away): the web bundle and VERSION carry it
                                     bat 'node scripts/ci-images.mjs stamp'

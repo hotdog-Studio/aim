@@ -2,24 +2,33 @@
 //
 //   node scripts/ci-images.mjs base win     (needs SHA)
 //
+// WHEN it runs (R1160): at the START of a releasing build, in the Jenkinsfile's `Windows base` stage (engine check, sweep, tools:fetch, this), so a base that cannot be
+// had fails the build before the quality gate; the `Image: windows-x64` stage runs it again with WIN_BASE set to the base that stage chose, which is on the agent by then,
+// so that second run is the listing and the disk check only. Build 6 (8415c9f) did it last, after the gate, and its pull ran into a 45-minute bound twice, unseen.
+//
 // 1. From the PE import tables of every program the image ships (scripts/pe-imports.mjs, run on the agent's host over vendor/tools/win32-x64, nothing run):
 //    the system DLL names they need and that are not shipped beside them (`needed`: static imports; `wanted`: names only a delay-load table holds, which
 //    fail a program only when it calls into them).
 // 2. For each candidate base in scripts/windows-bases.json, in order: free disk first, `docker pull` (unless it is already on the agent), ONE short
 //    Hyper-V container that lists C:\Windows\System32 (and the .NET Framework 4 folder), a table of what is present and what is MISSING, and the first
 //    candidate with every needed DLL present wins. A candidate that was LISTED and lacks a needed DLL is removed by name when this build pulled it (one that was there before is not).
-//    No candidate: the stage fails here with the whole table. That is after the pulls, not "in minutes": on a fresh agent about 45 to 75 minutes of the stage
-//    have passed by then (install, tools:fetch and up to two pulls of 10 to 25 minutes, estimates), but before the 40-minute build and the start check.
+//    A pull's output is shown as it comes (every line with the minutes since it began, a line at least every 5 minutes when docker is silent: R1161); a pull has ONE
+//    bound of 120 minutes for both its attempts, is retried once only when it failed quickly with an error, and is never retried when the bound ended it. The free disk
+//    is read with up to three `docker info` tries and, failing those, from the workspace's drive (R1162), and `docker system df` / `docker image ls` are shown first.
+//    No candidate: the stage fails here with the whole table: after the pulls, but at the START of the build (the early stage), not after the quality gate.
 //    What moves the check on to the next candidate: the listing shows a needed DLL missing, or the engine answers the container with an error (the client-host
 //    refusal 0xc0370101, any HCS error: see `isDaemonRefusal`). A base the engine refused is KEPT, not removed (a refusal for lack of memory or disk says nothing
-//    against it), and the final message tells apart "every candidate lacks a DLL", "every candidate refused by the engine" and a mix. A failed pull (after one retry), a listing that cannot be read and a container that times out say
+//    against it), and the final message tells apart "every candidate lacks a DLL", "every candidate refused by the engine" and a mix. A failed pull (after one retry), a pull that ran into its bound, a listing that cannot be read and a container that times out say
 //    nothing about the base: they fail the stage with the daemon's own words and keep whatever was pulled, so the network does not decide the base.
 // 3. The choice is written to dist/win-base.json; `build win` reads it and passes it to `docker build` as `--build-arg BASE=<ref>` and as a label.
 //
 // A file listing says that a DLL is THERE, not that a program starts with it (a DLL can be present and fail to initialise): the start check stays the proof.
 // Everything that touches docker, the disk or the clock is injected (scripts/ci-images-base.test.mjs); `main` of ci-images.mjs wires the real ones.
+import { spawn as nodeSpawn } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
+import process from 'node:process';
+import { clearTimeout as cancelTimer, setTimeout as startTimer } from 'node:timers';
 import { neededDlls } from './pe-imports.mjs';
 
 export const BASES_FILE = path.join(import.meta.dirname, 'windows-bases.json');
@@ -79,23 +88,85 @@ export function shippedPrograms({ manifest, toolsDir }) {
   return { programs, missing };
 }
 
+const MIN = 60_000;
 /**
- * Free space of the drive Docker's data root is on: `{ dir, bytes }`, or `{ dir, error }` when it cannot be read. The data root (`C:\ProgramData\docker`) is
- * readable by Administrators and SYSTEM only, and `statfs` on a folder the agent's account cannot open fails with EPERM, so the DRIVE ROOT is asked (it answers
- * for any user, and is the same figure). `statfs(dir)` is fs.statfsSync's shape. A failure is a finding, not a verdict on a base: the caller says it and goes on.
+ * The bound of ONE pull, both attempts together (R1161): 120 minutes. Build 6 (8415c9f) showed a pull of the 6.7 GB base that did not finish in 45 minutes, twice, on
+ * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work. The arithmetic of the stage that holds
+ * it (`Jenkinsfile`, the `Windows base` stage, 300 minutes), every step at its worst: once per stage, checkout 5, engine check and sweep 5, tools:fetch 15,
+ * `docker system df` and `image ls` 4, the workspace clean-up 1 = 30; per candidate that is pulled, its listing container 5 (bound), a removal of a rejected base 2, the two
+ * disk readings 2 (when `docker info` answers; if it never does, three tries of 120 s each are 6 minutes a reading, but then no pull can start either) = 9.
+ * ONE candidate: 120 + 9 + 30 = 159. BOTH (the second is pulled only after the first was LISTED and rejected, so the first pull finished inside its 120):
+ * 120 + 120 + 2 x 9 + 30 = 288. 300 holds both with 12 to spare, so the stage's own timeout is never what ends a pull: the failure is always this file's words.
+ * A real run is far under that (a pull that works is 10 to 25 minutes by estimate, nothing measured); the sums are the bounds, not the expectation.
  */
-export function freeSpace({ run, statfs }) {
-  let dir = 'Docker\'s data root';
+export const PULL_BOUND_MS = 120 * MIN;
+/** A failed attempt is tried once more only when at least this much of the pull's bound is left: a second attempt that cannot finish is the same loss, later. */
+export const PULL_RETRY_MIN_MS = 10 * MIN;
+/** A line at least this often while a pull runs, even when docker says nothing (it prints no progress when its output is not a terminal). */
+export const QUIET_MS = 5 * MIN;
+const TICK_MS = MIN;
+/** `docker info` is asked this many times for the data root (build 6: the one try, 60 s, right after `tools:fetch` on the busy VM, timed out). */
+export const DISK_TRIES = 3;
+export const DISK_INFO_MS = 120_000;
+/** `docker system df` and `docker image ls` before the first pull. */
+export const STATE_MS = 120_000;
+
+const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
+const minutesOf = (ms) => `${(ms / MIN).toFixed(1)} min`;
+const firstLine = (error) => String(error.message).split('\n')[0].slice(0, 200);
+
+/** The real clock and the real `docker`, for when nothing is injected: stdout and stderr are pipes, no console window. */
+const REAL_TIMERS = { now: () => Date.now(), setTimeout: startTimer, clearTimeout: cancelTimer };
+const realSpawn = (command, args) => nodeSpawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+
+/**
+ * Where free space is read, once per check (`memo` keeps it): Docker's data root (`docker info`, up to `DISK_TRIES` times with a longer bound), or, when it
+ * never answers, the drive of the workspace (R1162: said as such, it may not be Docker's). The DRIVE ROOT is what is asked of `statfs`: the data root
+ * (`C:\ProgramData\docker`) is readable by Administrators and SYSTEM only, and `statfs` on a folder the agent's account cannot open fails with EPERM.
+ */
+function locateDrive({ run, workspace }) {
+  const failures = [];
+  for (let attempt = 0; attempt < DISK_TRIES; attempt += 1) {
+    try {
+      const dir = String(run(['info', '--format', '{{.DockerRootDir}}'], { timeoutMs: DISK_INFO_MS })).trim();
+      if (dir !== '') return { dir, root: path.win32.parse(dir).root, whose: 'docker', failures };
+      failures.push('docker info printed no data root');
+    } catch (error) {
+      failures.push(firstLine(error));
+    }
+  }
+  if (typeof workspace === 'string' && workspace !== '') return { dir: workspace, root: path.win32.parse(workspace).root, whose: 'workspace', failures };
+  return { dir: 'Docker\'s data root', failures };
+}
+
+/**
+ * Free space: `{ dir, whose, root, failures, bytes }`, or `{ ..., error }` when it cannot be read. `whose` is 'docker' (the drive of Docker's data root) or
+ * 'workspace' (the drive of the agent's workspace, read because `docker info` did not answer in `DISK_TRIES` tries: "which may not be Docker's"). `statfs(dir)` is
+ * fs.statfsSync's shape. A failure is a finding, not a verdict on a base: the caller says it and goes on.
+ */
+export function freeSpace({ run, statfs, workspace, memo = {} }) {
+  memo.reading ??= locateDrive({ run, workspace });
+  const where = memo.reading;
+  if (where.root === undefined) return { ...where, error: `docker info did not answer in ${DISK_TRIES} tries (${where.failures[0]}) and the workspace is not known` };
   try {
-    dir = run(['info', '--format', '{{.DockerRootDir}}'], { timeoutMs: 60_000 }).trim();
-    const s = statfs(path.win32.parse(dir).root);
-    return { dir, bytes: s.bavail * s.bsize };
+    const s = statfs(where.root);
+    return { ...where, bytes: s.bavail * s.bsize };
   } catch (error) {
-    return { dir, error: String(error.message).split('\n')[0].slice(0, 200) };
+    return { ...where, error: firstLine(error) };
   }
 }
 
-const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
+/** The free bytes of the drive already located, or undefined: asked while a pull runs, so it never starts `docker`. */
+function driveBytes({ statfs, memo }) {
+  const root = memo.reading?.root;
+  if (root === undefined) return undefined;
+  try {
+    const s = statfs(root);
+    return s.bavail * s.bsize;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The `docker run` that lists what the base holds: System32 and the .NET Framework 4 folder, ended by END so a cut answer is known. One short Hyper-V container. */
 export function listingArgs({ ref, name, runFlags }) {
@@ -170,15 +241,34 @@ export const isDaemonRefusal = (error) => /Error response from daemon/i.test(Str
 /** Free space before a pull or a build: said in the log, refused under `needGB`. Returns the bytes free, or undefined when they cannot be read (said, not refused). */
 function checkDisk({ needGB, what }, deps) {
   const free = freeSpace(deps);
+  if (free.whose === 'workspace') deps.log(`base check: docker info did not answer in ${DISK_TRIES} tries (${free.failures.at(-1)}); the drive of the workspace is read instead`);
   if (free.bytes === undefined) {
     deps.log(`base check: free space could not be read (${free.error}); ${what} goes ahead without the disk check`);
     return undefined;
   }
-  deps.log(`base check: free space on the drive of ${free.dir} before ${what}: ${gb(free.bytes)} (at least ${needGB} GB wanted; an estimate, GB = 10^9 bytes)`);
+  const where = free.whose === 'workspace' ? `the workspace's drive (${free.root}), which may not be Docker's` : `the drive of ${free.dir}`;
+  const comma = free.whose === 'workspace' ? ',' : '';
+  deps.log(`base check: free space on ${where}${comma} before ${what}: ${gb(free.bytes)} (at least ${needGB} GB wanted; an estimate, GB = 10^9 bytes)`);
   if (free.bytes < needGB * GB) {
-    throw new DiskError(`only ${gb(free.bytes)} is free on the drive of ${free.dir}, and ${what} needs at least ${needGB} GB (the unpacked layers are larger than the compressed ones; this is an estimate): free some space on the agent (docker image rm of a base you no longer use) and run again`);
+    throw new DiskError(`only ${gb(free.bytes)} is free on ${where}, and ${what} needs at least ${needGB} GB (the unpacked layers are larger than the compressed ones; this is an estimate): free some space on the agent (docker image rm of a base you no longer use) and run again`);
   }
   return free.bytes;
+}
+
+/**
+ * What holds the disk, said before the first pull (R1162): `docker system df` and `docker image ls`, each bounded, a failure of either said and tolerated. It is
+ * the first thing anyone asks after a failure like build 6's, and Docker answers it in seconds.
+ */
+function showDiskState({ run, log }) {
+  for (const args of [['system', 'df'], ['image', 'ls']]) {
+    try {
+      const text = String(run(args, { timeoutMs: STATE_MS })).trimEnd();
+      const indented = text.split(/\r?\n/).map((l) => '  ' + l).join('\n');
+      log(`base check: docker ${args.join(' ')}:\n${indented}`);
+    } catch (error) {
+      log(`base check: docker ${args.join(' ')} could not be read (${reasonOf(error)}); going on`);
+    }
+  }
 }
 
 /** Whether the image is on the agent already (then this build did not pull it and must not remove it). */
@@ -191,39 +281,156 @@ function isLocal(ref, { run }) {
   }
 }
 
-/** One `docker pull`: its output is captured (its stderr's first line is the daemon's own words when it fails) and the last line is said. */
-function pullOnce(candidate, deps) {
-  // 45 minutes per attempt is 2.5 MB/s for the 6.7 GB layers (an estimate: no log of a Windows pull has timestamps). The worst case is FOUR attempts, two per
-  // candidate with the retry, 180 minutes, which is over the stage's 150-minute bound (Jenkinsfile `onAgent('windows-x64', 150)`): the stage timeout ends the
-  // stage first and the build fails with that echo ("agent 'windows-x64': the stage failed or did not finish within 150 minutes: <the abort>"). Not changed: four
-  // attempts that all run to their bound mean a dead link to the registry, the stage fails either way, and a lower bound (30 minutes, 3.7 MB/s) would not make
-  // four attempts fit either (4 x 30 + the roughly 50 minutes of the other steps is 170). The fits that matter: one pull that succeeds (any of the first attempts
-  // that finishes within 45 minutes) plus the rest is about 80 to 95 minutes, and a first candidate that is rejected with a second pull is about 115 to 120.
-  const output = deps.run(['pull', candidate.ref], { both: true, timeoutMs: 45 * 60_000 });
-  const last = String(output).split(/\r?\n/).map((l) => l.trim()).findLast(Boolean);
-  if (last !== undefined) deps.log(`base check: docker pull: ${last}`);
+/** The pull's own bound ended it: `last` is docker's last line, `afterMs` the time into the attempt. */
+export class PullBound extends Error {
+  constructor(last, afterMs) {
+    super(`the pull was ended after ${minutesOf(afterMs)}`);
+    this.last = last;
+    this.afterMs = afterMs;
+  }
 }
 
-/** The second and last attempt of a pull: its failure ends the stage with the daemon's words. */
-function pullAgain(candidate, deps) {
+/** Splits what a stream delivers into lines (docker ends a status line with \n, or \r when it redraws one); `end` passes on the last, unfinished one. */
+function lineSplitter(onLine) {
+  let rest = '';
+  return {
+    write(chunk) {
+      const parts = (rest + String(chunk)).split(/\r\n|\r|\n/);
+      rest = parts.pop();
+      for (const part of parts) onLine(part);
+    },
+    end() {
+      const last = rest;
+      rest = '';
+      onLine(last);
+    },
+  };
+}
+
+/**
+ * One `docker pull <ref>`, its output shown AS IT COMES (R1161): every line docker prints, on either stream, with the minutes since the pull began, and, when docker
+ * has said nothing for a while, a line at least every `QUIET_MS` (5 minutes) that says so, repeats the last thing it said and adds `progress()`'s text. (Docker
+ * prints no progress bars when its output is not a terminal, so a long download is silent: build 6's console showed nothing of two 45-minute pulls.) Resolves
+ * `{ afterMs }` when docker exits 0; rejects with an error that carries the exit code and docker's first stderr line (`docker pull exited N: ...`, like the runner's),
+ * or with `PullBound` when `boundMs` passed: the docker client is ended then, which, per Docker's documentation (the pull reference: "the Engine terminates a pull
+ * when the connection is cut or lost for any reason or the command is manually terminated"), ends the pull in the daemon. `spawn(command, args)` returns a child
+ * process (stdout and stderr with `on('data')`, `on('error')`, `on('close', code)` and `kill()`); `timers` is `{ now, setTimeout, clearTimeout }`.
+ */
+export function streamPull({ ref, spawn, timers, log, boundMs, progress = () => undefined }) {
+  return new Promise((resolve, reject) => {
+    const began = timers.now();
+    const since = () => minutesOf(timers.now() - began);
+    const said = { last: undefined, heardAt: began, loggedAt: began, firstError: undefined };
+    let tickId;
+    let boundId;
+    let over = false;
+    const finish = (settle, value) => {
+      if (over) return;
+      over = true;
+      timers.clearTimeout(tickId);
+      timers.clearTimeout(boundId);
+      settle(value);
+    };
+    const hear = (isError) => (raw) => {
+      const line = raw.trim();
+      if (line === '') return;
+      said.last = line;
+      said.heardAt = timers.now();
+      said.loggedAt = said.heardAt;
+      if (isError) said.firstError ??= line;
+      log(`base check: docker pull [+${since()}]: ${line}`);
+    };
+    const beat = () => {
+      const quiet = minutesOf(timers.now() - said.heardAt);
+      const lastWords = said.last === undefined ? 'it has printed nothing yet' : `its last line was "${said.last}"`;
+      const extra = progress();
+      const progressWords = extra === undefined ? '' : '; ' + extra;
+      log(`base check: docker pull [+${since()}]: still running; nothing from docker for ${quiet}; ${lastWords}${progressWords}`);
+      said.loggedAt = timers.now();
+    };
+    const tick = () => {
+      if (timers.now() - said.loggedAt + TICK_MS > QUIET_MS) beat();
+      tickId = timers.setTimeout(tick, TICK_MS);
+    };
+    const child = spawn('docker', ['pull', ref]);
+    const out = lineSplitter(hear(false));
+    const err = lineSplitter(hear(true));
+    child.stdout.on('data', (chunk) => out.write(chunk));
+    child.stderr.on('data', (chunk) => err.write(chunk));
+    child.on('error', (error) => finish(reject, error));
+    child.on('close', (code, signal) => {
+      out.end();
+      err.end();
+      if (code === 0) finish(resolve, { afterMs: timers.now() - began });
+      else finish(reject, new Error(`docker pull exited ${code ?? '(ended by ' + signal + ')'}: ${said.firstError ?? said.last ?? 'no output'}`));
+    });
+    tickId = timers.setTimeout(tick, TICK_MS);
+    boundId = timers.setTimeout(() => {
+      child.kill();
+      finish(reject, new PullBound(said.last, timers.now() - began));
+    }, boundMs);
+  });
+}
+
+/**
+ * The pull ran into its bound: the stage stops. NOT retried (R1161): the daemon discards what it had not finished registering (below), so another attempt repeats the
+ * same work and doubles the wait. What Docker documents: ending the client ends the pull ("the Engine terminates a pull when the connection is cut or lost for any
+ * reason or the command is manually terminated", docs.docker.com, `docker pull`); it documents nothing about keeping or resuming what was fetched. What the Engine's
+ * source does (moby, distribution/xfer/download.go, read 2026-11-15): a cancelled layer download ends with "layer registration cancelled", keeps no partial data, and a
+ * new pull builds new transfers from scratch. A layer is kept only once it is downloaded AND registered (unpacked), and `windows/server:ltsc2025` is two layers of 4.5 and 2.2 GB, so a
+ * cut pull usually keeps nothing. There is no documented way to keep a timed-out pull's finished layers; the lever that exists is the bound, and the console now shows how far it got.
+ */
+function boundFailure(candidate, bound, elapsedMs) {
+  const lastWords = bound.last === undefined ? 'docker had printed nothing' : `docker's last line was "${bound.last}"`;
+  return new BaseCheckError(
+    `pulling ${candidate.ref} ran into the PULL's own bound of ${PULL_BOUND_MS / MIN} minutes (the bound of one pull, in scripts/ci-images-base.mjs; the stage's timeout did not end it), ${minutesOf(elapsedMs)} after the pull began; ${lastWords}. ` +
+      'The docker client was ended, which ends the pull; the Docker Engine keeps a layer only once it is downloaded and unpacked, so what was cut is pulled again from the start next time (Docker documents no way to keep it). ' +
+      'It is not tried again in this run (the same work would take the same time). Look at the agent\'s disk, memory and network, then run the build again',
+  );
+}
+
+/** One attempt, bounded by what is left of the pull's bound. */
+function pullAttempt(candidate, deps, boundMs, progress) {
+  return streamPull({ ref: candidate.ref, spawn: deps.spawn, timers: deps.timers, log: deps.log, boundMs, progress });
+}
+
+/**
+ * After a failed first attempt: a bound ends the stage (no retry); a quick failure with an error is tried once more with what is left of the pull's bound, unless
+ * less than `PULL_RETRY_MIN_MS` is left; the second failure ends the stage with the daemon's words and keeps whatever was pulled (it says nothing about the base).
+ */
+async function retryOrStop(first, candidate, deps, { began, progress }) {
+  const spent = deps.timers.now() - began;
+  if (first instanceof PullBound) throw boundFailure(candidate, first, spent);
+  const left = PULL_BOUND_MS - spent;
+  if (left < PULL_RETRY_MIN_MS) {
+    throw new BaseCheckError(`pulling ${candidate.ref} failed after ${minutesOf(spent)} (${reasonOf(first)}) and only ${minutesOf(left)} of the pull's ${PULL_BOUND_MS / MIN}-minute bound remain, too little for another attempt, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept)`);
+  }
+  deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(first)}); trying once more (${minutesOf(left)} of its ${PULL_BOUND_MS / MIN}-minute bound are left)`);
   try {
-    pullOnce(candidate, deps);
+    await pullAttempt(candidate, deps, left, progress);
   } catch (error) {
+    if (error instanceof PullBound) throw boundFailure(candidate, error, deps.timers.now() - began);
     throw new BaseCheckError(`pulling ${candidate.ref} failed twice, so the stage stops (a failed pull says nothing about the base, and what was pulled is kept): ${reasonOf(error)}`);
   }
 }
 
 /**
- * Pulls `candidate` after the disk check, once more when it fails, and says how much the pull took. A pull that fails twice ends the stage with the daemon's
- * words and keeps whatever was pulled: it says nothing about the base.
+ * Pulls `candidate` after the disk check, once more when it fails quickly, and says how much the pull took. The 120 minutes of `PULL_BOUND_MS` are the whole
+ * pull's (both attempts). Its output is live in the log, with a line at least every 5 minutes that also says how much of the drive the pull has taken so far
+ * (the download and the unpacking take the disk: the one progress figure that exists while docker is silent).
  */
-function pull(candidate, deps) {
+async function pull(candidate, deps) {
   const before = checkDisk({ needGB: candidate.minFreeGB, what: `pulling ${candidate.ref} (${candidate.compressedGB} GB compressed)` }, deps);
+  const progress = () => {
+    const now = driveBytes(deps);
+    if (now === undefined) return undefined;
+    return before === undefined ? `${gb(now)} free on the drive` : `${gb(now)} free on the drive, ${gb(before - now)} less than before the pull`;
+  };
+  const began = deps.timers.now();
   try {
-    pullOnce(candidate, deps);
+    await pullAttempt(candidate, deps, PULL_BOUND_MS, progress);
   } catch (error) {
-    deps.log(`base check: pulling ${candidate.ref} failed (${reasonOf(error)}); trying once more`);
-    pullAgain(candidate, deps);
+    await retryOrStop(error, candidate, deps, { began, progress });
   }
   const after = freeSpace(deps).bytes;
   if (before !== undefined && after !== undefined) deps.log(`base check: free space after the pull: ${gb(after)} (the pull took ${gb(before - after)} of the drive)`);
@@ -296,10 +503,10 @@ function sayExtras(result, { log }) {
  * is removed if this build pulled it), or the daemon answers the container with an error (the base is KEPT). Everything else that goes wrong ends the stage
  * (BaseCheckError) and keeps what was pulled.
  */
-function tryCandidate(candidate, deps) {
+async function tryCandidate(candidate, deps) {
   const local = isLocal(candidate.ref, deps);
   if (local) checkDisk({ needGB: deps.buildFreeGB, what: `building on ${candidate.ref} (already on the agent, not pulled)` }, deps);
-  else pull(candidate, deps);
+  else await pull(candidate, deps);
   const got = listContainer(candidate, deps);
   const result = got.refused === undefined ? { ref: candidate.ref, listed: true, ...assess({ ...deps, listing: got.listing }) } : { ref: candidate.ref, listed: false, reason: got.refused };
   result.ok = result.listed && result.missingNeeded.length === 0;
@@ -313,12 +520,19 @@ function tryCandidate(candidate, deps) {
 
 /**
  * Tries the candidates in order and returns `{ ref, results }` for the first with every needed DLL present; throws, with the table of all of them,
- * when none has. `deps`: `{ candidates, buildFreeGB, needed, wanted, run, statfs, log, name, runFlags, removeContainer }`.
+ * when none has. `input`: `{ candidates, buildFreeGB, needed, wanted, run, statfs, log, name, runFlags, removeContainer }` and, each with a real default, `spawn`
+ * (a child process for `docker pull`), `timers` (`{ now, setTimeout, clearTimeout }`) and `workspace` (a path on the drive read when `docker info` does not answer).
  */
-export function chooseBase(deps) {
+export async function chooseBase(input) {
+  // a key that is given as undefined (the caller has no value) takes the default too
+  const deps = { memo: {}, ...input };
+  deps.spawn ??= realSpawn;
+  deps.timers ??= REAL_TIMERS;
+  deps.workspace ??= process.cwd();
+  showDiskState(deps);
   const results = [];
   for (const candidate of deps.candidates) {
-    const result = tryCandidate(candidate, deps);
+    const result = await tryCandidate(candidate, deps);
     results.push(result);
     deps.log(renderTable(results, deps));
     if (result.ok) return { ref: candidate.ref, results };

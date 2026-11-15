@@ -91,10 +91,12 @@ describe('the platform images', () => {
   it('use the two agents by label, each inside a timeout that covers the wait for the agent', () => {
     assert.match(code, /def onAgent\(String label, int minutes, Closure body\) \{[\s\S]*timeout\(time: minutes, unit: 'MINUTES'\) \{\s+node\(label\) \{/);
     const labels = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
-    assert.ok(labels.length >= 4, 'build and push on both');
+    assert.ok(labels.length >= 5, 'the Windows base, and build and push on both');
+    const baseBound = 300;
     for (const [label, minutes] of labels) {
       assert.ok(['linux-arm64', 'windows-x64'].includes(label) || label === undefined, label);
-      assert.ok(minutes >= 10 && minutes <= 150, `${label}: ${minutes} minutes is a bound, not "for ever"`);
+      assert.ok(minutes >= 10 && minutes <= baseBound, `${label}: ${minutes} minutes is a bound, not "for ever"`);
+      if (minutes > 150) assert.equal(minutes, baseBound, 'only the Windows base stage (one pull of up to 120 minutes, twice in the worst case) is over 150 minutes');
     }
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     const build = stageText('Build platform images');
@@ -159,7 +161,7 @@ describe('the platform images', () => {
   });
 
   it('never switch an engine or context, never prune on an agent, never run a test lane or Sonar there', () => {
-    const agentCode = ['Build platform images', 'Push platform images'].map(stageText).join('\n') + code.slice(at('def cleanPlatformImages'), at('properties([disableConcurrentBuilds()])'));
+    const agentCode = ['Windows base', 'Build platform images', 'Push platform images'].map(stageText).join('\n') + code.slice(at('def cleanPlatformImages'), at('properties([disableConcurrentBuilds()])'));
     assert.ok(!/docker context|DockerCli|--context|prune/.test(agentCode));
     assert.ok(!/vitest|cypress|sonar|test:ci|test:scripts|preflight|lint|typecheck/i.test(agentCode), 'no test lane on an agent');
   });
@@ -174,6 +176,49 @@ describe('the platform images', () => {
   it('the agent registry is its own global with the tailnet default, apart from the controller\'s loopback AIM_REGISTRY', () => {
     assert.match(code, /AIM_AGENT_REGISTRY \?: 'registry\.example\.com'/);
     assert.match(code, /def registry\s+= env\.AIM_REGISTRY \?: '127\.0\.0\.1:5000'/);
+  });
+});
+
+describe('the Windows base stage (R1160: the base is prepared at the start of a releasing build)', () => {
+  it('comes after Version and before Install, so before the lint, the tests, the images and the quality gate', () => {
+    const positions = ['Version', 'Windows base', 'Install', 'Lint', 'SonarQube Quality Gate', 'Build platform images'].map((name) => at(`stage('${name}') {`));
+    assert.deepEqual([...positions].sort((a, b) => a - b), positions);
+  });
+
+  it('is skipped exactly when the platform images are: images off, or a build that will not release (the same two tests, in the same order, then the agent)', () => {
+    const base = stageText('Windows base');
+    assert.match(base, /if \(platformImages == 'off'\) \{\s+echo 'AIM_PLATFORM_IMAGES=off: no Windows base is prepared \(linux\/amd64 only\)'\s+\} else if \(releasesNow\(scmVars, gitCred, version\)\) \{/);
+    assert.ok(base.indexOf('releasesNow(') < base.indexOf("onAgent('windows-x64'"), 'the agent is only asked for after both tests');
+    assert.match(base, /\} else \{\s+echo 'no Windows base to prepare: this build does not release/);
+  });
+
+  it('runs on the Windows agent inside one 300-minute bound, checks out the built commit, and cleans its workspace in a finally', () => {
+    const base = stageText('Windows base');
+    assert.match(base, /onAgent\('windows-x64', 300\) \{/);
+    assert.match(base, /deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\)/);
+    assert.match(base, /\} finally \{\s+deleteDir\(\)/);
+    assert.ok(base.includes('imageEnv = platformImageEnv(scmVars, version)'));
+    assert.ok(stageText('Build platform images').includes('imageEnv = platformImageEnv(scmVars, version)'), 'one definition of the agents\' environment');
+  });
+
+  it('does the least that makes base win run: the engine check, the sweep, tools:fetch, base win, and reads the choice; no install, no stamp, no build', () => {
+    const base = stageText('Windows base');
+    const steps = ["bat 'node scripts/ci-images.mjs engine win'", "bat 'node scripts/ci-images.mjs sweep win'", "bat 'corepack pnpm tools:fetch --skip=ascmhl'", "bat 'node scripts/ci-images.mjs base win'", "bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()"];
+    let from = -1;
+    for (const step of steps) {
+      const i = base.indexOf(step, from + 1);
+      assert.ok(i > from, `${step} comes after the one before it`);
+      from = i;
+    }
+    assert.ok(!/pnpm install|ci-images\.mjs (stamp|build|check|push|clean)|build:app/.test(base));
+    assert.equal(base.split("bat '").length - 1, 4);
+  });
+
+  it('hands the base it prepared to the Windows image stage as WIN_BASE, so a candidate it rejected and removed is not pulled a second time', () => {
+    assert.match(code, /def windowsBase = ''/);
+    assert.match(stageText('Windows base'), /windowsBase = bat\(returnStdout: true, script: '@node scripts\/ci-images\.mjs chosen'\)\.trim\(\)/);
+    assert.match(stageText('Build platform images'), /withEnv\(imageEnv \+ \["WIN_BASE=\$\{windowsBase\}"\]\) \{\s+bat 'node scripts\/ci-images\.mjs engine win'/);
+    assert.equal(code.split("bat 'node scripts/ci-images.mjs base win'").length - 1, 2, 'base win runs in both stages: the first pulls, the second lists');
   });
 });
 
@@ -192,8 +237,9 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
   it('has ONE copy of "will this build release" (releasesNow); the Build stage calls it, and a second copy of its conditions fails this test', () => {
     assert.equal(code.split('scmVars?.GIT_COMMIT && gitCred').length - 1, 1, 'the conditions are written once');
     assert.equal(code.split('def releasesNow(').length - 1, 1);
-    assert.equal(code.split('releasesNow(scmVars, gitCred, version)').length - 1, 1, 'called once, by the Build platform images stage');
+    assert.equal(code.split('releasesNow(scmVars, gitCred, version)').length - 1, 2, 'called twice: by the Windows base stage and by the Build platform images stage');
     assert.ok(stageText('Build platform images').includes('releasesNow(scmVars, gitCred, version)'));
+    assert.ok(stageText('Windows base').includes('releasesNow(scmVars, gitCred, version)'));
     assert.ok(!/def willRelease/.test(code));
   });
 

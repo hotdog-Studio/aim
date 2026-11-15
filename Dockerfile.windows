@@ -15,7 +15,8 @@
 # seven of Hugin's) ended 0xC0000135, a DLL not found, and Microsoft documents no list of the DLLs a base image holds, so nobody could say which of the
 # other bases has them without trying one (a run costs about 95 minutes). Microsoft publishes no Windows Home or other client base image: the bases are
 # Nano Server, Server Core, Windows Server and Windows, the last two with "full Windows API support" (learn.microsoft.com, "Overview of Windows
-# Container Base Images"), which also offers the Windows image when Server Core is missing a dependency. No candidate has been run yet.
+# Container Base Images"), which also offers the Windows image when Server Core is missing a dependency. No candidate has been pulled to the end or run yet (Jenkins build 6
+# stopped in the first candidate's pull); the stage prepares the base at the start of a release build, before anything is built or tested.
 # Both are Microsoft's, under its supplemental licence terms for the Windows container base image (docs/deploy.md). A Windows container image is never
 # what a Windows Home user runs (the native install is, docs/deploy.md).
 #

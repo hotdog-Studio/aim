@@ -29,6 +29,7 @@ import {
   sweepLeftovers,
   waitHealthy,
 } from './ci-images.mjs';
+import { fakeClock, fakeSpawn } from './pull-fixture.mjs';
 
 const SHA = 'abcdef12';
 const COMMIT = 'a'.repeat(40);
@@ -524,13 +525,17 @@ describe('the command line', () => {
     const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
     const lists = { [SERVER]: 'kernel32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n', [CLIENT]: 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nEND\r\n' };
     const images = new Set();
+    const clock = fakeClock();
+    const pulled = [];
+    // the pull is a child process, never the real docker: it says one line and ends, and the image is then on the agent
+    const spawn = fakeSpawn({ clock, calls: pulled, plan: (args) => ({ out: [[100, `${args[1]}: Pull complete
+`]], end: [200, 0], done: () => images.add(args[1]) }) });
     const docker = fakeDocker({
       info: 'C:\\ProgramData\\docker\n',
       'image inspect': (args) => {
         if (!images.has(args.at(-1))) throw new Error('No such image');
         return 'x';
       },
-      pull: (args) => images.add(args[1]) && '',
       'image rm': (args) => images.delete(args[2]) && '',
       'container inspect': new Error('No such container'),
       run: (args) => lists[args[args.indexOf('cmd') - 1]],
@@ -538,9 +543,11 @@ describe('the command line', () => {
     const needs = { needed: new Map([['gdi32.dll', ['ffmpeg.exe']], ['kernel32.dll', ['ffmpeg.exe']]]), wanted: new Map(), apiSets: 3, programs: ['ffmpeg.exe'], installedByDockerfile: [] };
     const written = [];
     const said = [];
-    const deps = { log: (l) => said.push(l), run: docker.run, needs, statfs: () => ({ bsize: 1, bavail: 200e9 }), writeFile: (file, text) => written.push([path.basename(file), JSON.parse(text)]) };
-    assert.equal(await runCommand(['base', 'win'], env, deps), 0);
+    const deps = { log: (l) => said.push(l), run: docker.run, spawn, timers: clock.timers, workspace: 'C:\\agent\\work', needs, statfs: () => ({ bsize: 1, bavail: 200e9 }), writeFile: (file, text) => written.push([path.basename(file), JSON.parse(text)]) };
+    assert.equal(await clock.drive(runCommand(['base', 'win'], env, deps)), 0);
     assert.deepEqual(written.map(([file, state]) => [file, state.ref, state.tried.map((t) => [t.ref, t.ok])]), [['win-base.json', CLIENT, [[SERVER, false], [CLIENT, true]]]]);
+    assert.deepEqual(pulled.map((c) => c.args), [['pull', SERVER], ['pull', CLIENT]], 'both pulls went through the injected child process');
+    assert.ok(said.some((l) => l === `base check: docker pull [+0.0 min]: ${SERVER}: Pull complete`), 'its lines are in the log');
     const runCall = docker.calls.find((c) => c.args[0] === 'run');
     assert.equal(runCall.args[runCall.args.indexOf('--name') + 1], `aim-ci-win-${SHA}`);
     assert.ok(runCall.args.includes('--isolation=hyperv') && runCall.args.includes('--rm'));
@@ -549,11 +556,40 @@ describe('the command line', () => {
 
     const none = [];
     const all = fakeDocker({ info: 'C:\\x\n', 'image inspect': new Error('No such image'), run: () => 'kernel32.dll\r\n----\r\nEND\r\n' });
-    assert.equal(await runCommand(['base', 'win'], env, { ...deps, run: all.run, log: (l) => none.push(l), writeFile: () => assert.fail('nothing is written when no base fits') }), 1);
+    assert.equal(await clock.drive(runCommand(['base', 'win'], env, { ...deps, run: all.run, log: (l) => none.push(l), writeFile: () => assert.fail('nothing is written when no base fits') })), 1);
     assert.match(none.at(-1), /^ci-images: base win failed: none of the candidate bases has every system DLL/);
     assert.match(none.at(-1), /gdi32\.dll .*MISSING +MISSING/);
     assert.equal(await runCommand(['base', 'arm64'], env, { log: () => undefined, run: fakeDocker().run }), 1, 'only the Windows image has a base to choose');
     assert.equal(await runCommand(['base', 'win'], { ...env, SHA: '' }, { log: () => undefined, run: fakeDocker().run }), 2);
+  });
+
+  it('base win with WIN_BASE (the base the early stage prepared) checks only that candidate, which is on the agent, so nothing is pulled; a value that is no candidate is refused; chosen prints the recorded base and nothing else', async () => {
+    const SERVER = 'mcr.microsoft.com/windows/server:ltsc2025';
+    const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
+    const clock = fakeClock();
+    const pulled = [];
+    const spawn = fakeSpawn({ clock, calls: pulled, plan: () => assert.fail('a prepared base is not pulled') });
+    const docker = fakeDocker({ info: 'C:\\ProgramData\\docker\n', 'image inspect': 'x', 'container inspect': new Error('No such container'), run: () => 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nEND\r\n' });
+    const needs = { needed: new Map([['gdi32.dll', ['ffmpeg.exe']]]), wanted: new Map(), apiSets: 0, programs: ['ffmpeg.exe'], installedByDockerfile: [] };
+    const written = [];
+    const said = [];
+    const deps = { log: (l) => said.push(l), run: docker.run, spawn, timers: clock.timers, workspace: 'C:\\agent\\work', needs, statfs: () => ({ bsize: 1, bavail: 200e9 }), writeFile: (file, text) => written.push(JSON.parse(text).ref) };
+    const env = { BRANCH_NAME: 'main', VERSION: '1.18.1', SHA, COMMIT, TARGET, WIN_BASE: CLIENT };
+    assert.equal(await clock.drive(runCommand(['base', 'win'], env, deps)), 0);
+    assert.deepEqual(written, [CLIENT]);
+    assert.equal(pulled.length, 0);
+    assert.ok(said.some((l) => l.startsWith(`base check: the base was prepared at the start of the build: only ${CLIENT} is checked`)));
+    assert.ok(!docker.calls.some((c) => c.args.includes(SERVER)), 'the other candidate is never touched');
+    const refused = [];
+    assert.equal(await runCommand(['base', 'win'], { ...env, WIN_BASE: 'mcr.microsoft.com/windows:other' }, { ...deps, log: (l) => refused.push(l) }), 1);
+    assert.match(refused.at(-1), /^ci-images: base win failed: WIN_BASE is 'mcr\.microsoft\.com\/windows:other', which is not one of the candidate bases/);
+
+    const printed = [];
+    assert.equal(await runCommand(['chosen'], {}, { log: (l) => printed.push(l), run: docker.run, readFile: () => JSON.stringify({ ref: CLIENT, tried: [] }) }), 0);
+    assert.deepEqual(printed, [CLIENT]);
+    const missing = [];
+    assert.equal(await runCommand(['chosen'], {}, { log: (l) => missing.push(l), run: docker.run, readFile: () => { throw new Error('ENOENT'); } }), 1);
+    assert.match(missing.at(-1), /run 'node scripts\/ci-images\.mjs base win' before 'build win'/);
   });
 
   it('build arm64 builds, then checks the image platform; build win checks the folder and copies Dockerfile.windows into dist/ first', async () => {
