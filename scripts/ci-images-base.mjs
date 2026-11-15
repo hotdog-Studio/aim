@@ -7,11 +7,12 @@
 //    fail a program only when it calls into them).
 // 2. For each candidate base in scripts/windows-bases.json, in order: free disk first, `docker pull` (unless it is already on the agent), ONE short
 //    Hyper-V container that lists C:\Windows\System32 (and the .NET Framework 4 folder), a table of what is present and what is MISSING, and the first
-//    candidate with every needed DLL present wins. A rejected candidate that this build pulled is removed by name (one that was there before is not).
+//    candidate with every needed DLL present wins. A candidate that was LISTED and lacks a needed DLL is removed by name when this build pulled it (one that was there before is not).
 //    No candidate: the stage fails here with the whole table. That is after the pulls, not "in minutes": on a fresh agent about 45 to 75 minutes of the stage
 //    have passed by then (install, tools:fetch and up to two pulls of 10 to 25 minutes, estimates), but before the 40-minute build and the start check.
-//    What counts as evidence about a base: the listing shows a needed DLL missing, or the daemon refuses to create or start a container from it on this
-//    host (the client-host refusal 0xc0370101, any HCS error). A failed pull (after one retry), a listing that cannot be read and a container that times out say
+//    What moves the check on to the next candidate: the listing shows a needed DLL missing, or the engine answers the container with an error (the client-host
+//    refusal 0xc0370101, any HCS error: see `isDaemonRefusal`). A base the engine refused is KEPT, not removed (a refusal for lack of memory or disk says nothing
+//    against it), and the final message tells apart "every candidate lacks a DLL", "every candidate refused by the engine" and a mix. A failed pull (after one retry), a listing that cannot be read and a container that times out say
 //    nothing about the base: they fail the stage with the daemon's own words and keep whatever was pulled, so the network does not decide the base.
 // 3. The choice is written to dist/win-base.json; `build win` reads it and passes it to `docker build` as `--build-arg BASE=<ref>` and as a label.
 //
@@ -156,7 +157,14 @@ export class DiskError extends BaseCheckError {}
 /** The first line of an error's message, as the reason in a log line; the `docker <verb> exited N: ` prefix of the runner is dropped so the daemon's sentence is what is left. */
 const reasonOf = (error) => String(error.message).split('\n')[0].replace(/^docker \w+ exited \d+: /, '').slice(0, 300);
 
-/** The daemon's refusal to create or start a container from this base on this host (the client-host refusal 0xc0370101, any HCS error): evidence about the base. */
+/**
+ * What moves the check on to the next candidate: ANY answer of the daemon to `docker run` ("Error response from daemon"), not only the client-host refusal
+ * (0xc0370101, "the operating system of the container does not match the operating system of the host"). It is broad on purpose: nobody has seen the wording
+ * of the real refusal on this engine, and a refusal that a narrow match missed would stop the stage and never reach the second candidate, which costs a 95-minute
+ * run. The price is that an answer that says nothing about the base (out of memory or disk at container creation, an HCS error) also counts. That is why a
+ * leftover container of the same name is removed BEFORE the listing (no name conflict), why a refused base is KEPT (never removed: only a base that was
+ * LISTED and lacks a needed DLL is), and why the final message tells "every candidate refused by the engine" apart from "every candidate lacks a DLL".
+ */
 export const isDaemonRefusal = (error) => /Error response from daemon/i.test(String(error.message));
 
 /** Free space before a pull or a build: said in the log, refused under `needGB`. Returns the bytes free, or undefined when they cannot be read (said, not refused). */
@@ -185,8 +193,12 @@ function isLocal(ref, { run }) {
 
 /** One `docker pull`: its output is captured (its stderr's first line is the daemon's own words when it fails) and the last line is said. */
 function pullOnce(candidate, deps) {
-  // 45 minutes per pull: two pulls are 90, and the rest of the Windows stage is about 55 (install, tools:fetch, build:app, build, check),
-  // so the worst case stays under the stage's 150-minute bound; 45 minutes is 2.5 MB/s for the 6.7 GB layers (an estimate: no log of a Windows pull has timestamps)
+  // 45 minutes per attempt is 2.5 MB/s for the 6.7 GB layers (an estimate: no log of a Windows pull has timestamps). The worst case is FOUR attempts, two per
+  // candidate with the retry, 180 minutes, which is over the stage's 150-minute bound (Jenkinsfile `onAgent('windows-x64', 150)`): the stage timeout ends the
+  // stage first and the build fails with that echo ("agent 'windows-x64': the stage failed or did not finish within 150 minutes: <the abort>"). Not changed: four
+  // attempts that all run to their bound mean a dead link to the registry, the stage fails either way, and a lower bound (30 minutes, 3.7 MB/s) would not make
+  // four attempts fit either (4 x 30 + the roughly 50 minutes of the other steps is 170). The fits that matter: one pull that succeeds (any of the first attempts
+  // that finishes within 45 minutes) plus the rest is about 80 to 95 minutes, and a first candidate that is rejected with a second pull is about 115 to 120.
   const output = deps.run(['pull', candidate.ref], { both: true, timeoutMs: 45 * 60_000 });
   const last = String(output).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).at(-1);
   if (last !== undefined) deps.log(`base check: docker pull: ${last}`);
@@ -219,6 +231,7 @@ function pull(candidate, deps) {
  */
 function listContainer(candidate, deps) {
   const { run, name, runFlags, removeContainer } = deps;
+  removeContainer({ run, name });
   let text;
   try {
     text = run(listingArgs({ ref: candidate.ref, name, runFlags }), { both: true, timeoutMs: 300_000 });
@@ -233,6 +246,21 @@ function listContainer(candidate, deps) {
   } catch (error) {
     throw new BaseCheckError(`the listing from ${candidate.ref} could not be read (${error.message}), which says nothing about the base, so the stage stops`);
   }
+}
+
+/** The size on disk of an image, from `docker image inspect`, as words; "its size is not known" when the engine does not say. */
+function sizeWords(ref, { run }) {
+  try {
+    const bytes = Number(String(run(['image', 'inspect', '--format', '{{.Size}}', ref], { timeoutMs: 60_000, quiet: true })).trim());
+    return bytes > 0 ? `${gb(bytes)} on disk` : 'its size is not known';
+  } catch {
+    return 'its size is not known';
+  }
+}
+
+/** A candidate the engine refused is KEPT: a refusal for lack of memory or disk says nothing against the base, and removing a 6.7 GB pull to pull it again next run is the wrong default. */
+function keepRefused(candidate, deps) {
+  deps.log(`base check: ${candidate.ref} is KEPT on the agent (${sizeWords(candidate.ref, deps)}): a refusal by the engine says nothing against the base; free the space by hand with \`docker image rm ${candidate.ref}\` if it is not wanted`);
 }
 
 /** Removes a rejected candidate this build pulled; a failed removal is a WARNING (the disk is what is at stake). */
@@ -259,8 +287,9 @@ function sayExtras(result, { log }) {
 }
 
 /**
- * One candidate: made local (pulled, after the disk check), listed, judged. Only two outcomes reject a base: the listing shows a needed DLL missing, or the daemon
- * refuses to create or start a container from it on this host. Everything else that goes wrong ends the stage (BaseCheckError) and keeps what was pulled.
+ * One candidate: made local (pulled, after the disk check), listed, judged. Only two outcomes move the check on: the listing shows a needed DLL missing (the base
+ * is removed if this build pulled it), or the daemon answers the container with an error (the base is KEPT). Everything else that goes wrong ends the stage
+ * (BaseCheckError) and keeps what was pulled.
  */
 function tryCandidate(candidate, deps) {
   const local = isLocal(candidate.ref, deps);
@@ -272,7 +301,8 @@ function tryCandidate(candidate, deps) {
   result.pulledByUs = !local;
   deps.log(`base check: ${candidate.ref} ${sentence(result)}`);
   sayExtras(result, deps);
-  if (!result.ok && result.pulledByUs) discard(candidate, deps);
+  if (!result.listed) keepRefused(candidate, deps);
+  else if (!result.ok && result.pulledByUs) discard(candidate, deps);
   return result;
 }
 
@@ -288,7 +318,24 @@ export function chooseBase(deps) {
     deps.log(renderTable(results, deps));
     if (result.ok) return { ref: candidate.ref, results };
   }
-  throw new Error(`none of the candidate bases has every system DLL the shipped programs need (the first column of the table is what a base would have to hold); the stage stops here, after the pulls and before the long build, so it does not run for another hour on a base that cannot start them:\n${renderTable(results, deps)}`);
+  throw new Error(`${failureHeadline(results)}\n${renderTable(results, deps)}`);
+}
+
+/** Each candidate, in the daemon's own sentences or as the DLLs it lacks, one line apiece. */
+const perCandidate = (results) => results.map((r) => `- ${r.ref}: ${sentence(r)}`).join('\n');
+
+/**
+ * What the failure says, by what happened: every candidate listed and lacking a DLL (the table is the answer), every candidate refused by the engine (nothing is
+ * known about the DLLs: the agent's engine or resources are the subject), or a mix (both are said). Never "none has every DLL" when no candidate was listed.
+ */
+export function failureHeadline(results) {
+  const refused = results.filter((r) => r.listed !== true);
+  const when = 'the stage stops here, after the pulls and before the long build, so it does not run for another hour on a base that cannot start the programs';
+  if (refused.length === 0) return `none of the candidate bases has every system DLL the shipped programs need (the table is what a base would have to hold); ${when}:\n${perCandidate(results)}`;
+  if (refused.length === results.length) {
+    return `the engine refused to create or start a container from EVERY candidate base, so no base could be listed and nothing is known about their DLLs: this is about the agent's engine, its host or its resources (memory, disk, Hyper-V, the client-host rule), not about DLLs; the refused bases were kept on the agent; ${when}:\n${perCandidate(results)}`;
+  }
+  return `no candidate base is usable: some were listed and lack DLLs the shipped programs need, and some were refused by the engine (so nothing is known about their DLLs; they were kept on the agent); ${when}:\n${perCandidate(results)}`;
 }
 
 /** What `build win` reads: the chosen base, or a thrown message that says to run `base win` first. */

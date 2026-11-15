@@ -50,6 +50,7 @@ const REFUSAL = 'Error response from daemon: container x encountered an error du
 /** How a base's listing container ends: the listing, or the failure the world was told to make. */
 function listingOf(ref, how, lists, opts) {
   if (how === 'refusal') throw failure('run', `docker: ${REFUSAL}`, opts, ref);
+  if (how === 'oom') throw failure('run', 'docker: Error response from daemon: hcs::CreateComputeSystem x: not enough memory resources are available to process this command.', opts, ref);
   if (how === 'timeout') throw Object.assign(new Error('spawnSync docker ETIMEDOUT'), { code: 'ETIMEDOUT' });
   if (how === 'crash') throw new Error('docker run exited 1: the container command failed');
   return lists[ref];
@@ -76,6 +77,7 @@ function world({ present = [], lists = {}, free = 100e9, pullFails = {}, startFa
     if (verb === 'run') return listingOf(args[args.indexOf('cmd') - 1], startFails[args[args.indexOf('cmd') - 1]], lists, opts);
     if (verb === 'image' && sub === 'inspect' && !images.has(args.at(-1))) throw new Error('No such image');
     if (verb === 'image' && sub === 'rm') images.delete(args[2]);
+    if (verb === 'image' && args.includes('{{.Size}}')) return '6700000000\n';
     if (verb === 'image') return 'sha256:x';
     throw new Error(`unexpected docker call: ${args.join(' ')}`);
   };
@@ -234,7 +236,7 @@ describe('choosing the base', () => {
     assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'), 'nothing is removed');
   });
 
-  it('a container the daemon refuses to create or start from a base on this host IS evidence: rejected with the daemon\'s sentence (not "Command failed: docker run ..."), the image removed, the next base tried', () => {
+  it('a container the daemon refuses to create or start from a base on this host moves the check on, with the daemon\'s sentence (not "Command failed: docker run ..."); the base is KEPT, with its size, and the next base is tried', () => {
     const w = world({ startFails: { [SERVER]: 'refusal' }, lists: { [CLIENT]: listing({ system: full }) } });
     const d = deps(w);
     const chosen = chooseBase(d);
@@ -242,7 +244,9 @@ describe('choosing the base', () => {
     const line = d.logged.find((l) => l.startsWith(`base check: ${SERVER} was refused by the engine on this host: `));
     assert.match(line, /Error response from daemon: container x encountered an error during CreateContainer: The operating system of the container does not match the operating system of the host\. \(0xc0370101\)/);
     assert.ok(!line.includes('Command failed'));
-    assert.ok(w.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`));
+    assert.ok(!w.calls.some((c) => c.args.join(' ') === `image rm ${SERVER}`), 'a refused base is kept even though this build pulled it');
+    assert.ok(w.images.has(SERVER));
+    assert.ok(d.logged.includes(`base check: ${SERVER} is KEPT on the agent (6.7 GB on disk): a refusal by the engine says nothing against the base; free the space by hand with \`docker image rm ${SERVER}\` if it is not wanted`));
     assert.match(d.logged.find((l) => l.startsWith('base candidates:')), /not tested/);
     assert.ok(w.calls.filter((c) => c.args[0] === 'run').every((c) => c.opts.both === true), 'the listing runs with both streams so the daemon\'s words are what an error carries');
   });
@@ -254,7 +258,7 @@ describe('choosing the base', () => {
       assert.throws(() => chooseBase(d), (error) => error instanceof BaseCheckError && /failed in a way that says nothing about the base, so the stage stops/.test(error.message), how);
       assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)), how);
       assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'), how);
-      assert.deepEqual(d.removed, [NAME], 'the container is still removed by name');
+      assert.deepEqual(d.removed, [NAME, NAME], 'the container is removed by name before the listing and after it');
     }
   });
 
@@ -323,10 +327,35 @@ describe('choosing the base', () => {
     const w = world({ lists: { [SERVER]: listing({ system: full }) } });
     const d = deps(w);
     chooseBase(d);
-    assert.deepEqual(d.removed, [NAME]);
+    assert.deepEqual(d.removed, [NAME, NAME]);
     const run = w.calls.find((c) => c.args[0] === 'run');
     assert.equal(run.args[run.args.indexOf('--name') + 1], NAME);
     assert.ok(run.opts.timeoutMs > 0, 'bounded by a timeout');
+  });
+
+  it('a leftover container of the same name is removed BEFORE the listing container is started (so a name conflict cannot refuse a base), and again after it', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full }) } });
+    const events = [];
+    const d = deps(w, { removeContainer: ({ name }) => events.push(`rm ${name}`), run: (args, opts) => { if (args[0] === 'run') events.push('run'); return w.run(args, opts); } });
+    chooseBase(d);
+    assert.deepEqual(events, [`rm ${NAME}`, 'run', `rm ${NAME}`]);
+  });
+
+  it('a pull that ends by its time bound is the same as a pull that fails: once more, then the stage stops with that error and keeps the image, and no further base is tried', () => {
+    const w = world({ lists: { [CLIENT]: listing({ system: full }) } });
+    const timeout = () => Object.assign(new Error('spawnSync docker ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    const run = (args, opts) => {
+      if (args[0] === 'pull') {
+        w.calls.push({ args, opts });
+        throw timeout();
+      }
+      return w.run(args, opts);
+    };
+    assert.throws(() => chooseBase(deps(w, { run })), (error) => error instanceof BaseCheckError && /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed twice, so the stage stops .*: spawnSync docker ETIMEDOUT$/.test(error.message));
+    const pulls = w.calls.filter((c) => c.args[0] === 'pull');
+    assert.equal(pulls.length, 2);
+    assert.ok(pulls.every((c) => c.opts.timeoutMs === 45 * 60_000 && c.opts.both === true), 'each attempt is bounded at 45 minutes');
+    assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)));
   });
 
   it('says without failing when a base has no .NET Framework 4 CLR: aim-helper.exe is wanted, not needed', () => {
@@ -335,6 +364,53 @@ describe('choosing the base', () => {
     assert.equal(chooseBase(d).ref, SERVER);
     assert.ok(d.logged.some((l) => /has no \.NET Framework 4 CLR: aim-helper\.exe cannot run there, and AIM goes on without it with one alert/.test(l)));
     assert.match(d.logged.at(-1), /\.NET Framework 4 CLR .*MISSING/);
+  });
+});
+
+describe('what the failure says when no candidate is chosen', () => {
+  it('every candidate listed and lacking a DLL: the "none has every DLL" headline, with each base\'s missing names, and the removed bases', () => {
+    const w = world({ lists: { [SERVER]: listing({ system: gdiOnly }), [CLIENT]: listing({ system: ['kernel32.dll'] }) } });
+    assert.throws(() => chooseBase(deps(w)), (error) => {
+      assert.match(error.message, /^none of the candidate bases has every system DLL the shipped programs need/);
+      assert.match(error.message, /- mcr\.microsoft\.com\/windows\/server:ltsc2025: is missing 1 DLL\(s\) the shipped programs need: glu32\.dll/);
+      assert.match(error.message, /- mcr\.microsoft\.com\/windows:ltsc2019: is missing 2 DLL\(s\)/);
+      return true;
+    });
+    assert.deepEqual([...w.images], [], 'listed bases that lack a DLL and were pulled by this build are removed');
+  });
+
+  it('every candidate refused by the engine: says so, says it is about the engine or its resources and not about DLLs, gives each daemon sentence, keeps both bases (never the DLL headline)', () => {
+    const w = world({ startFails: { [SERVER]: 'oom', [CLIENT]: 'refusal' } });
+    assert.throws(() => chooseBase(deps(w)), (error) => {
+      assert.match(error.message, /^the engine refused to create or start a container from EVERY candidate base, so no base could be listed and nothing is known about their DLLs: this is about the agent's engine, its host or its resources/);
+      assert.ok(!error.message.includes('none of the candidate bases has every system DLL'));
+      assert.match(error.message, /- mcr\.microsoft\.com\/windows\/server:ltsc2025: was refused by the engine on this host: docker: Error response from daemon: hcs::CreateComputeSystem x: not enough memory resources/);
+      assert.match(error.message, /- mcr\.microsoft\.com\/windows:ltsc2019: was refused by the engine on this host: docker: Error response from daemon: container x encountered an error during CreateContainer/);
+      assert.match(error.message, /not tested +not tested/);
+      return true;
+    });
+    assert.deepEqual([...w.images].sort(), [SERVER, CLIENT], 'both refused bases were kept (the worst case on the disk: two bases)');
+    assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'));
+  });
+
+  it('a mix (one listed and lacking a DLL, one refused): says both, removes only the listed one', () => {
+    const w = world({ startFails: { [CLIENT]: 'oom' }, lists: { [SERVER]: listing({ system: gdiOnly }) } });
+    assert.throws(() => chooseBase(deps(w)), (error) => {
+      assert.match(error.message, /^no candidate base is usable: some were listed and lack DLLs the shipped programs need, and some were refused by the engine/);
+      assert.ok(!error.message.startsWith('none of the candidate bases'));
+      assert.match(error.message, /server:ltsc2025: is missing 1 DLL/);
+      assert.match(error.message, /windows:ltsc2019: was refused by the engine/);
+      return true;
+    });
+    assert.deepEqual([...w.images], [CLIENT], 'the refused base stays, the listed one that lacked a DLL is gone');
+  });
+
+  it('a base that was on the agent before is kept whatever happens, and a refused one says its size is unknown when the engine does not say', () => {
+    const w = world({ present: [SERVER], startFails: { [SERVER]: 'refusal' }, lists: { [CLIENT]: listing({ system: full }) } });
+    const d = deps(w, { run: (args, opts) => (args.includes('{{.Size}}') ? (() => { throw new Error('inspect failed'); })() : w.run(args, opts)) });
+    assert.equal(chooseBase(d).ref, CLIENT);
+    assert.ok(d.logged.some((l) => l.startsWith(`base check: ${SERVER} is KEPT on the agent (its size is not known)`)));
+    assert.ok(w.images.has(SERVER));
   });
 });
 
