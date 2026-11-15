@@ -21,22 +21,19 @@ export function fakeClock() {
   };
   const earliest = () => [...queue.entries()].sort(([ia, a], [ib, b]) => a.at - b.at || ia - ib)[0];
   async function drive(promise) {
-    let settled = false;
-    promise.then(
-      () => { settled = true; },
-      () => { settled = true; },
-    );
-    for (let turns = 0; !settled; turns += 1) {
+    const state = { settled: false };
+    const settle = () => { state.settled = true; };
+    promise.then(settle, settle);
+    for (let turns = 0; turns <= 200_000; turns += 1) {
       await nextTurn();
-      if (settled) break;
-      if (turns > 200_000) throw new Error('the clock was driven 200000 times and the promise is still open');
-      const next = earliest();
-      if (next === undefined) throw new Error('nothing is scheduled and the promise is still open: it waits for something that never happens');
-      queue.delete(next[0]);
-      t = Math.max(t, next[1].at);
-      next[1].fn();
+      if (state.settled) return promise;
+      if (queue.size === 0) throw new Error('nothing is scheduled and the promise is still open: it waits for something that never happens');
+      const [id, timer] = earliest();
+      queue.delete(id);
+      t = Math.max(t, timer.at);
+      timer.fn();
     }
-    return promise;
+    throw new Error('the clock was driven 200000 times and the promise is still open');
   }
   return { timers, drive, at: () => t };
 }
