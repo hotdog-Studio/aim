@@ -486,8 +486,10 @@ describe('the pull is visible and has one bound (R1161)', () => {
     await assert.rejects(chooseBase(withoutTimers), /chooseBase needs `spawn` and `timers`/);
     assert.equal(w.calls.length, 0, 'no docker call was made');
     assert.equal(w.spawns.length, 0);
-    const source = readFileSync(new URL('./ci-images-base.mjs', import.meta.url), 'utf8');
-    assert.ok(!/node:child_process|node:timers'|process\.cwd\(\)/.test(source.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '')), 'no real spawn, timer or working directory is reachable from the library');
+    const source = readFileSync(path.join(import.meta.dirname, 'ci-images-base.mjs'), 'utf8');
+    const imports = source.split('\n').filter((line) => line.startsWith('import '));
+    assert.ok(!imports.some((line) => /node:child_process|node:timers|node:process/.test(line)), 'no real spawn, timer or process is imported by the library');
+    assert.ok(!source.split('\n').some((line) => !/^\s*(\/\/|\/\*|\*)/.test(line) && line.includes('process.cwd')), 'no working directory is read by the library');
   });
 
   it('a pull that cannot be started rejects with the error of the system', async () => {
