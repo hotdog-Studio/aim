@@ -20,6 +20,7 @@ import {
   settleInterruptedDeliveries,
   shutdown,
   sweepPartFiles,
+  stopOnceOf,
   sweepPartRoots,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
@@ -249,6 +250,30 @@ describe('sweepPartRoots on Windows (fix round 1, Task 184)', () => {
     rm.mockClear();
     expect((await sweepPartRoots(roots, () => {}, 'linux')).removed).toBe(2);
     expect(rm).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('stopOnceOf: the stop request of a worker with no process around it (ledger 299)', () => {
+  it('starts the shutdown once, says every later request is ignored, and reports a shutdown that fails', async () => {
+    const lines: string[] = [];
+    let begun = 0;
+    let fail!: (e: Error) => void;
+    const request = stopOnceOf(
+      (line) => lines.push(line),
+      () => {
+        begun += 1;
+        return new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        });
+      },
+    );
+    expect(request('POST /shutdown')).toBe(true);
+    expect(request('POST /shutdown')).toBe(false);
+    expect(request('SIGTERM')).toBe(false);
+    expect(begun).toBe(1);
+    expect(lines).toEqual(['POST /shutdown received; shutting down', 'POST /shutdown received during shutdown; ignored', 'SIGTERM received during shutdown; ignored']);
+    fail(new Error('disk gone'));
+    await vi.waitFor(() => expect(lines.at(-1)).toBe('shutdown failed: disk gone'));
   });
 });
 

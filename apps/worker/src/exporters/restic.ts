@@ -64,7 +64,7 @@ export function repositoryProblem(repository: string): string | undefined {
   if (repository.startsWith('sftp:')) return SFTP_REFUSED;
   if (isLocalRepository(repository)) return undefined;
   if (!isRemoteRepository(repository)) return SHAPES;
-  if (repository.startsWith('rclone:') && !REMOTE_NAME.test(RCLONE_REPOSITORY.exec(repository)?.[1] ?? '')) return RCLONE_REMOTE_REFUSED;
+  if (usesRclone({ repository }) && !REMOTE_NAME.test(RCLONE_REPOSITORY.exec(repository)?.[1] ?? '')) return RCLONE_REMOTE_REFUSED;
   return USERINFO.test(repository) ? USERINFO_REFUSED : undefined;
 }
 
@@ -154,11 +154,12 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
  * backslash and any white space separate the words, a quote mark that does not follow a backslash opens or closes a quoted run (and is
  * itself a separator), and inside a run every character, a backslash and a space included, is kept as it is. So a path with a space
  * or a Windows path with backslashes breaks when bare, and is whole inside double quotes. A path holding a double quote goes in single
- * quotes; one holding both kinds cannot be written, and neither can one ending in a backslash (it would escape the closing quote):
- * those come back undefined.
+ * quotes; one holding both kinds cannot be written, and neither can one ending in a backslash (it would escape the closing quote), nor
+ * one holding a line break (the CSV reading of `-o` before the split is by line, and a folder named so is not worth a guess): those come
+ * back undefined.
  */
 export function quoteForRestic(file: string): string | undefined {
-  if (file === '' || file.endsWith('\\')) return undefined;
+  if (file === '' || file.endsWith('\\') || /[\r\n]/.test(file)) return undefined;
   const double = file.includes('"');
   if (double && file.includes("'")) return undefined;
   const mark = double ? "'" : '"';
@@ -198,7 +199,7 @@ async function rcloneOptions(config: ResticConfig): Promise<string[]> {
   if (found.via === 'path') return [];
   const option = rcloneProgramOption(found.path);
   if (option === undefined) {
-    const why = 'its path holds both kinds of quote mark or ends in a backslash';
+    const why = 'its path holds both kinds of quote mark or a line break, or ends in a backslash';
     throw new SysError('rclone', [], null, '', `The rclone at ${found.path} cannot be given to restic: ${why}. Move it to a folder without them.`, 'failed');
   }
   return ['-o', option];

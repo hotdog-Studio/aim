@@ -689,6 +689,13 @@ describe('quoteForRestic: the rclone path as restic splits it (Task 186)', () =>
     expect(quoteForRestic('/data/odd\\')).toBeUndefined();
     expect(quoteForRestic('')).toBeUndefined();
   });
+
+  it('is undefined for a path with a line break in it: the CSV layer of -o reads by line (ledger 277)', () => {
+    for (const odd of ['/data/a' + String.fromCharCode(10) + 'b/rclone', '/data/a' + String.fromCharCode(13) + '/rclone', 'C:/a' + String.fromCharCode(13, 10) + 'b/rclone.exe']) {
+      expect(quoteForRestic(odd), JSON.stringify(odd)).toBeUndefined();
+      expect(rcloneProgramOption(odd), JSON.stringify(odd)).toBeUndefined();
+    }
+  });
 });
 
 describe('the rclone that restic starts is the one AIM resolved (Task 186, design 5.5)', () => {

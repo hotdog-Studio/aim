@@ -43,6 +43,7 @@ import {
   pruneJobLog,
   settleInterruptedDeliveries,
   shutdown,
+  stopOnceOf,
   sweepPartRoots,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
@@ -634,17 +635,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     undo.push(() => health.stop(), onPausedChange(settings, pushState));
 
     const configDir = opts.configDir;
-    let stopRequested = false;
-    const stopOnce = (source: string): boolean => {
-      if (stopRequested) {
-        log(`${source} received during shutdown; ignored`);
-        return false;
-      }
-      stopRequested = true;
-      log(`${source} received; shutting down`);
-      shutdown(handle, DEFAULT_GRACE_MS).catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
-      return true;
-    };
+    const stopOnce = stopOnceOf(log, () => shutdown(handle, DEFAULT_GRACE_MS));
     const api = buildApi({
       token,
       version,

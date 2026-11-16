@@ -336,6 +336,24 @@ export async function shutdown(target: Stoppable, graceMs: number): Promise<void
   await target.close();
 }
 
+/**
+ * The stop request a worker without a process around it answers (`WorkerOptions.requestStop` left out): the first request starts
+ * `begin()`, any later one is logged and ignored. True when this request started it.
+ */
+export function stopOnceOf(log: (line: string) => void, begin: () => Promise<void>): (source: string) => boolean {
+  let requested = false;
+  return (source) => {
+    if (requested) {
+      log(`${source} received during shutdown; ignored`);
+      return false;
+    }
+    requested = true;
+    log(`${source} received; shutting down`);
+    begin().catch((e: unknown) => log(`shutdown failed: ${messageOf(e)}`));
+    return true;
+  };
+}
+
 /** R161: what a crash gives running jobs before they are marked interrupted. */
 export const CRASH_GRACE_MS = 5000;
 /** The whole crash shutdown (unmounts, rcd) is cut here, so a hung close still exits. */
