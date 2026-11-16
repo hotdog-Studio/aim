@@ -324,20 +324,24 @@ interface ChainedList {
  * rows show than a page holds, the next page is asked for through the pager's own request, one at a time (the effect runs
  * again for the page that arrives), aborted when the tab goes, when skipped files stop being hidden and when the filters,
  * the view or the page change; its requests are marked automatic. Pages are kept per url, each row once, and dropped when
- * skipped files show again.
+ * skipped files show again. While a page loads `url` is that of the list still drawn (`current` is false and nothing is
+ * asked), so the rows drawn keep the pages the chain held for them.
  */
 function useChainedList(o: {
   jobId: number;
   url: string;
   status: string | undefined;
   q: string;
+  /** The list drawn: the answer to `url`, or the one before it while that loads (`current` says which). */
   list: ListBody | undefined;
+  /** `list` answers `url`: only then does the chain look on. */
+  current: boolean;
   listView: boolean;
   hide: boolean;
   looksOn: boolean;
   opened: number | undefined;
 }): ChainedList {
-  const { jobId, url, status, q, list, listView, hide, looksOn, opened } = o;
+  const { jobId, url, status, q, list, current, listView, hide, looksOn, opened } = o;
   /** The pages the list asked for by itself after the page of `url`, in order; they belong to that url alone. */
   const [chained, setChained] = useState<{ url: string; pages: ListBody[] }>();
   const [chainError, setChainError] = useState<{ url: string; message: string }>();
@@ -347,7 +351,7 @@ function useChainedList(o: {
   const shown = hide ? withoutSkipped(rows, (item) => isHiddenFile(isSkippedRow(item), item.id, opened)) : rows;
   const failed = chainError?.url === url ? chainError : undefined;
   const more = last !== undefined && last.page * last.per_page < last.total;
-  const wants = listView && failed === undefined && list !== undefined && needsMore({ hiding: looksOn, more, visible: shown.length, wanted: list.per_page });
+  const wants = listView && current && failed === undefined && list !== undefined && needsMore({ hiding: looksOn, more, visible: shown.length, wanted: list.per_page });
   const nextPage = last === undefined ? 0 : last.page + 1;
   useEffect(() => {
     if (!hide) setChained(undefined);
@@ -468,15 +472,35 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
     };
   }, [url]);
 
-  const list = loaded?.url === url && 'list' in loaded ? loaded.list : undefined;
+  // The list drawn is the last list answered, whatever its url, while the view is the list: the table and the pager stay on
+  // screen under "Loading…" until the next page arrives, so the keyboard focus stays on the button pressed and the page does not
+  // collapse. Only the list that answers `url` (`current`) is acted on: the pager's buttons, the chain, what the box is told.
+  const answered = view === 'list' && loaded !== undefined && 'list' in loaded ? loaded : undefined;
+  const current = answered?.url === url;
+  const list = current ? answered.list : undefined;
   const treeBody = loaded !== undefined && 'tree' in loaded ? loaded.tree : undefined;
   const openedPath = useOpenedDirs(jobId, opened, hide && view === 'tree');
   const treeAllHidden = treeBody !== undefined && everyFolderHidden(treeBody, hide, openedPath);
-  const { rows, shown, last, wants, failed, retry } = useChainedList({ jobId, url, status, q, list, listView: view === 'list', hide, looksOn, opened });
+  const { rows, shown, last, wants, failed, retry } = useChainedList({
+    jobId,
+    url: answered?.url ?? url,
+    status,
+    q,
+    list: answered?.list,
+    current,
+    listView: view === 'list',
+    hide,
+    looksOn,
+    opened,
+  });
   useReportFiles({
     skippedSelected: status === 'skipped',
     tree: view === 'tree',
-    ...whatShows(view === 'tree' ? { tree: true, hide, openedFolders: openedPath?.length ?? 0, allHidden: treeAllHidden } : { tree: false, hide, opened, rows, shown, wants }),
+    ...whatShows(
+      view === 'tree'
+        ? { tree: true, hide, openedFolders: openedPath?.length ?? 0, allHidden: treeAllHidden }
+        : { tree: false, hide, opened, rows: current ? rows : NO_ROWS, shown: current ? shown : NO_ROWS, wants },
+    ),
     ...(wants ? { looking: { looked: last === undefined ? 0 : Math.min(last.page * last.per_page, last.total), total: last?.total ?? 0 } } : {}),
   });
 
@@ -549,7 +573,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
         </p>
       )}
       {treeBody !== undefined && <FileTree tree={treeBody} hide={hide} opened={openedPath} />}
-      {list !== undefined && last !== undefined && (
+      {answered !== undefined && last !== undefined && (
         <>
           <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />
           {failed !== undefined && (
@@ -561,7 +585,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
             </p>
           )}
           {last.total > last.per_page && (
-            <Pager list={list} last={last} hidden={rows.length - shown.length} onPrev={prev} onNext={next} />
+            <Pager list={answered.list} last={last} hidden={rows.length - shown.length} onPrev={prev} onNext={next} />
           )}
         </>
       )}

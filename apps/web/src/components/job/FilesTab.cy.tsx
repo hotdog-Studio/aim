@@ -591,6 +591,28 @@ describe('<FilesTab>', () => {
     cy.contains('button', 'Prev').should('be.enabled');
   });
 
+  // Sprint 18 final review I1: the table and the pager were unmounted from the click until the next page answered, which dropped the
+  // keyboard focus to the page and collapsed the page under the reader.
+  it('keeps the table, the pager and the keyboard focus on the Next button while the next page loads', () => {
+    cy.intercept(FILES, (req) => {
+      const second = req.query.page === '2';
+      req.reply({ body: page([file({ id: second ? 207 : 7 })], { total: 600, page: second ? 2 : 1 }), delay: second ? 600 : 0 });
+    });
+    mountTab();
+    cy.get('#file-7').should('exist');
+    cy.contains('button', 'Next').focus();
+    cy.focused().click();
+    cy.contains('Loading…').should('be.visible');
+    cy.get('#file-7').should('exist');
+    cy.contains('Showing 1–200 of 600').should('be.visible');
+    cy.focused().should('have.text', 'Next');
+    cy.contains('Showing 201–400 of 600').should('be.visible');
+    cy.get('#file-207').should('exist');
+    cy.get('#file-7').should('not.exist');
+    cy.contains('Loading…').should('not.exist');
+    cy.focused().should('have.text', 'Next');
+  });
+
   it('shows a failed list fetch inline', () => {
     cy.intercept(FILES, { statusCode: 503, body: { error: 'Database busy' } });
     mountTab();
