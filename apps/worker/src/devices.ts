@@ -126,6 +126,13 @@ export const EJECT_DEADLINE_MS = 15_000;
 /** What a second Unmount, an Import, a retry or a session open says while the card's eject is under way. */
 export const UNMOUNTING_MESSAGE = 'Unmount in progress';
 
+/**
+ * How long an eject given up on at its deadline blocks a second one if its source never settles it: a source with no bound of its own (a drop-in
+ * with `eject`) must not keep a card un-unmountable until the worker restarts. The Windows volumes source settles well inside it (its own bound is
+ * a few seconds under `EJECT_DEADLINE_MS`); the hold also ends with the card (`forget`).
+ */
+export const EJECT_STALL_HOLD_MS = 2 * EJECT_DEADLINE_MS;
+
 /** What the card reads after an eject that did not answer in `EJECT_DEADLINE_MS`: Windows may still be at it, which is not the same as "in use". */
 export const EJECT_TIMEOUT_MESSAGE = 'Windows did not finish ejecting this card in time. Try again in a moment.';
 
@@ -662,6 +669,8 @@ export class DeviceManager {
   /** Takes the card off the dashboard. */
   private forget(key: string, device: Device): void {
     this.devices.delete(key);
+    // An eject given up on belongs to the card that was there: a card plugged back in is a new one and may be unmounted at once.
+    this.stalledEjects.delete(device.info.id);
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
   }
 
@@ -846,8 +855,14 @@ export class DeviceManager {
       cancel = this.pollTimer(
         () => {
           this.stalledEjects.add(id);
-          const settled = (): void => void this.stalledEjects.delete(id);
-          asked.then(settled, settled);
+          // Held until the source settles the call, but never longer than `EJECT_STALL_HOLD_MS`.
+          let cancelHold: (() => void) | undefined;
+          const release = (): void => {
+            cancelHold?.();
+            this.stalledEjects.delete(id);
+          };
+          cancelHold = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
+          asked.then(release, release);
           reject(new EjectDeadline(`the source did not answer the eject within ${EJECT_DEADLINE_MS / 1000} s`));
         },
         EJECT_DEADLINE_MS,
@@ -952,8 +967,10 @@ export class DeviceManager {
     const { camera } = device.entry.capabilities;
     const hadSession = device.session !== undefined;
     // The eject sequence starts here, before the release awaits, so a user's Unmount meanwhile is refused instead of racing it.
-    const mayEject =
-      typeof device.entry.source.eject === 'function' && unmountWhenDone && isFinished(device) && device.ejecting !== true && !this.stalledEjects.has(device.info.id);
+    const ejectable = typeof device.entry.source.eject === 'function' && unmountWhenDone && isFinished(device) && device.ejecting !== true;
+    // An eject given up on is still out: a second would overlap it, and the card is not known to be safe to remove.
+    const stalled = ejectable && this.stalledEjects.has(device.info.id);
+    const mayEject = ejectable && !stalled;
     if (mayEject) device.ejecting = true;
     let released: boolean;
     try {
@@ -963,6 +980,10 @@ export class DeviceManager {
       throw e;
     }
     const safe = camera || released;
+    if (stalled) {
+      device.message = message === undefined ? EJECT_STALLED_MESSAGE : `${message}. ${EJECT_STALLED_MESSAGE}`;
+      return false;
+    }
     if (!mayEject) return safe;
     // Read afresh: the state may have moved while the release awaited. A session that would not close is no eject.
     const holdsNothing = released || !hadSession;

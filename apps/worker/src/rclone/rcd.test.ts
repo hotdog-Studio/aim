@@ -13,7 +13,7 @@ import { SLOW_CALL_TIMEOUT_MS } from '@aim/core/util';
 import { createToolResolver } from '../tools.ts';
 import { commandExists, KILL_GRACE_MS, SysError } from '../sys.ts';
 import type { EndTreeOptions } from '../sys.ts';
-import { READY_TIMEOUT_MS, Rcd, RcloneError, STOP_GRACE_MS } from './rcd.ts';
+import { RCD_END_LIST_MS, READY_TIMEOUT_MS, Rcd, RcloneError, STOP_GRACE_MS } from './rcd.ts';
 import type { JobStatus, RcdOptions } from './rcd.ts';
 
 const ADDR = '127.0.0.1:5999';
@@ -760,7 +760,7 @@ describe('Rcd.stop', () => {
     expect(stopped).toBe(true);
     expect(h.ends).toHaveLength(1);
     expect(h.ends[0]?.pid).toBe(h.children[0].pid);
-    expect(h.ends[0]?.opts).toMatchObject({ platform: currentPlatform(), grace: true });
+    expect(h.ends[0]?.opts).toMatchObject({ platform: currentPlatform(), grace: true, listTimeoutMs: RCD_END_LIST_MS });
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 
@@ -1224,9 +1224,16 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
 describe('the start bound against the web timer', () => {
   // The calls that start rcd for a page (the remote picker, the exporter's Test button) are given SLOW_CALL_TIMEOUT_MS by the web. A start that runs out is
   // followed by the end of the child: on POSIX the grace before SIGKILL, then the wait for it to close. If the web's timer fired first, the page would
-  // say the import service is restarting. Windows ends the child with one process list and one taskkill, which answer in well under a second (a taskkill measured up to 4 s
-  // under load), inside the POSIX figure. Only a wedged taskkill (TASKKILL_TIMEOUT_MS 10 s) or a wedged list (5 s) goes past it: the pin is for an end that answers.
+  // say the import service is restarting. Windows ends the child with ONE process list, asked for at most RCD_END_LIST_MS, and one taskkill: together inside the
+  // POSIX figure (KILL_GRACE_MS), and before the web's timer even at the heaviest taskkill measured (4 s). Only a wedged taskkill (TASKKILL_TIMEOUT_MS 10 s) goes past it.
   const SPARE_MS = 5_000;
+  const HEAVIEST_TASKKILL_MS = 4_000;
+  const TASKKILL_THAT_ANSWERS_MS = 1_000;
+
+  it('ends a Windows start that never answers inside the same figure: one list of at most RCD_END_LIST_MS and a taskkill that answers fit in KILL_GRACE_MS, and the heaviest measured end still beats the web', () => {
+    expect(RCD_END_LIST_MS + TASKKILL_THAT_ANSWERS_MS).toBeLessThanOrEqual(KILL_GRACE_MS);
+    expect(READY_TIMEOUT_MS + RCD_END_LIST_MS + HEAVIEST_TASKKILL_MS + STOP_GRACE_MS).toBeLessThan(SLOW_CALL_TIMEOUT_MS);
+  });
 
   it('ends a start that never answers, and its child, at least 5 s before the web gives up on the call', () => {
     const worst = READY_TIMEOUT_MS + KILL_GRACE_MS + STOP_GRACE_MS;

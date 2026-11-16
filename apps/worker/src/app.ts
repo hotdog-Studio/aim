@@ -462,14 +462,14 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           systemDrive: env.SystemDrive || 'C:',
         }),
       // The USB camera of Windows (Task 205): registered on every win32 worker, as the card reader is.
-      wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log }),
+      wpd: (platform) => wpdTypeFor(platform, { helper: () => deviceHelper, log, tz: env.TZ }),
       mountRoot: MOUNT_ROOT,
       allowLoop: env.AIM_ALLOW_LOOP === '1',
       // AIM_PTP=1 forces cameras on; otherwise they are polled while gphoto2 is installed.
       ptpAvailable: env.AIM_PTP === '1' ? undefined : gphoto2Installed(),
       drop: { settings: () => settings.get(), storedState: storedDropStates(db, log), now: opts.dropNow },
       // The network camera keeps the GUID it presents to a camera with the camera's card.
-      ptpip: { guids: dbGuids(db), platform },
+      ptpip: { guids: dbGuids(db), platform, tz: env.TZ },
     });
     const pluginsDir = path.join(opts.configDir, 'plugins');
     // The worker's own node_modules: /app/worker/node_modules beside dist/ in the image,

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
 import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
-import { commandExists, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
+import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import type { ListedProcess } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
 
@@ -591,10 +591,17 @@ describe('endTree (Task 187)', () => {
       { pid: 4500, ppid: 4400, started: '1600' },
     ];
     const toolOnly: ListedProcess[] = [{ pid: tool, ppid: 100, started: '1000' }];
-    const listing = (...lists: ListedProcess[][]): NonNullable<EndTreeOptions['listProcesses']> => {
-      let at = 0;
-      // The list after the last one given is empty: the processes ended.
-      return async () => lists[at++] ?? [];
+    /** A list that answers with `lists` in turn and counts how often (and with what bound) it was asked. */
+    const listing = (...lists: ListedProcess[][]) => {
+      const asked: number[] = [];
+      const read: NonNullable<EndTreeOptions['listProcesses']> = async (_env, timeoutMs) => {
+        asked.push(timeoutMs);
+        return lists[asked.length - 1] ?? [];
+      };
+      return Object.assign(read, { asked });
+    };
+    const unreadable = async (): Promise<ListedProcess[]> => {
+      throw new Error('powershell did not answer');
     };
 
     it.each([true, false])('ends the tool and the descendants the list proves with <SystemRoot>\\System32\\taskkill.exe /F /PID ..., and never /T (grace %s)', async (grace) => {
@@ -613,6 +620,16 @@ describe('endTree (Task 187)', () => {
       expect(calls).toEqual([['D:\\Win\\System32\\taskkill.exe', ['/F', '/PID', '4321', '/PID', '4400', '/PID', '4500']]]);
       expect(signals).toEqual([]);
       expect(wait).not.toHaveBeenCalled();
+    });
+
+    it('starts PowerShell once per end, with the bound it was given, even for a tool whose list shows no descendants (final review I2 (4))', async () => {
+      const { taskkill } = fakeTaskkill();
+      const once = listing(toolOnly, family);
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: once, fallback: () => undefined, listTimeoutMs: 1234 });
+      expect(once.asked).toEqual([1234]);
+      const byDefault = listing(family, family);
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: byDefault });
+      expect(byDefault.asked).toEqual([5000]);
     });
 
     it('never ends a stranger that recorded the tool’s pid as its parent but began before the tool (the parent that held the pid had ended)', async () => {
@@ -643,51 +660,61 @@ describe('endTree (Task 187)', () => {
       expect(calls).toEqual([]);
     });
 
-    it('reads the list again after the end and ends what the tool started meanwhile, though the tool itself is gone from it', async () => {
+    it('still ends the tool through its handle when a list that read cleanly does not hold it (a line with no readable creation time is left out) (final review I2 (2))', async () => {
       const { calls, taskkill } = fakeTaskkill();
-      const late: ListedProcess[] = [
-        { pid: 4600, ppid: tool, started: '1700' },
-        { pid: 4999, ppid: tool, started: '40' },
-      ];
-      await endTree(tool, { platform: 'win32', grace: false, taskkill, listProcesses: listing(family, late) });
-      expect(calls.map(([, args]) => args)).toEqual([
-        ['/F', '/PID', '4321', '/PID', '4400', '/PID', '4500'],
-        ['/F', '/PID', '4600'],
-      ]);
-    });
-
-    it('does not take a later process that reused the tool’s pid for the tool in that second list', async () => {
-      const { calls, taskkill } = fakeTaskkill();
-      // After the end the pid belongs to a new process (started at 5000) whose own child began at 5100: not the tool's tree.
-      const reused: ListedProcess[] = [
-        { pid: tool, ppid: 100, started: '5000' },
-        { pid: 6000, ppid: tool, started: '5100' },
-      ];
-      await endTree(tool, { platform: 'win32', grace: false, taskkill, listProcesses: listing(family, reused) });
-      expect(calls).toHaveLength(1);
-    });
-
-    it('ends nothing for a tool the list does not hold, or that has exited while the list was made: its pid may be another process’s', async () => {
-      const gone = fakeTaskkill();
-      await endTree(tool, { platform: 'win32', grace: true, taskkill: gone.taskkill, listProcesses: listing([{ pid: 100, ppid: 4, started: '10' }]) });
-      const exited = fakeTaskkill();
       const killed: string[] = [];
-      await endTree(tool, { platform: 'win32', grace: true, taskkill: exited.taskkill, listProcesses: listing(family), exited: () => true, fallback: (signal) => killed.push(signal) });
-      expect([gone.calls, exited.calls, killed]).toEqual([[], [], []]);
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing([{ pid: 100, ppid: 4, started: '10' }]), fallback: (signal) => killed.push(signal) });
+      expect(killed).toEqual(['SIGKILL']);
+      expect(calls).toEqual([]);
     });
 
-    it('ends the tool alone, and says what it did not do, when the list cannot be read', async () => {
+    it('ends nothing by pid for a tool a clean list does not hold when no handle proves the pid is the tool’s', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing([{ pid: 100, ppid: 4, started: '10' }]) });
+      expect(calls).toEqual([]);
+    });
+
+    it('takes a process on the tool’s pid that began after the end was asked for as a later process, not the tool: its children are not ended, the handle still ends the tool', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const killed: string[] = [];
+      // The end is asked for at epoch ms 0, which is .NET tick 621355968000000000; the entry on the tool's pid began ten seconds later.
+      const later: ListedProcess[] = [
+        { pid: tool, ppid: 100, started: '621355968100000000' },
+        { pid: 6000, ppid: tool, started: '621355968100000001' },
+      ];
+      await endTree(tool, { platform: 'win32', grace: false, taskkill, listProcesses: listing(later), now: () => 0, fallback: (signal) => killed.push(signal) });
+      expect(killed).toEqual(['SIGKILL']);
+      expect(calls).toEqual([]);
+    });
+
+    it('still ends the descendants the list proved when the tool exited while the list was made, and does not end the tool by its pid (final review I2 (3))', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const killed: string[] = [];
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(family), exited: () => true, fallback: (signal) => killed.push(signal) });
+      expect(killed).toEqual([]);
+      expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400', '/PID', '4500']]);
+      const direct = fakeTaskkill();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill: direct.taskkill, listProcesses: listing(family), exited: () => true });
+      expect(direct.calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400', '/PID', '4500']]);
+    });
+
+    it('ends the tool through its handle, and says in words that what it started may be left running, when the list cannot be read (final review I2 (1))', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const warn = vi.fn();
-      const unreadable = async (): Promise<ListedProcess[]> => {
-        throw new Error('powershell did not answer');
-      };
-      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: unreadable, warn });
-      expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4321']]);
-      expect(String(warn.mock.calls[0]?.[0])).toContain('powershell did not answer');
       const killed: string[] = [];
       await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: unreadable, warn, fallback: (signal) => killed.push(signal) });
       expect(killed).toEqual(['SIGKILL']);
+      expect(calls).toEqual([]);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('powershell did not answer');
+      expect(String(warn.mock.calls[0]?.[0])).toContain('may be left running');
+    });
+
+    it('ends the tool alone by pid when the list cannot be read and there is no handle, and not a tool that exited meanwhile', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const warn = vi.fn();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: unreadable, warn });
+      expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4321']]);
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: unreadable, warn, exited: () => true });
       expect(calls).toHaveLength(1);
     });
 
@@ -718,11 +745,26 @@ describe('endTree (Task 187)', () => {
       expect(String(warnAgain.mock.calls[0]?.[0])).toContain('spawn ENOENT');
     });
 
-    it('reads the list text PowerShell prints, and leaves out a line that is not three whole numbers', () => {
-      expect(parseWindowsListing('4,0,1\r\n100,4,639000000000000000\r\nnot,a,line\r\n7,8\r\n\r\n')).toEqual([
+    it('reads the list text PowerShell prints, and leaves out a line that is not three whole numbers (a process whose creation time could not be read prints none)', () => {
+      expect(parseWindowsListing('4,0,1\r\n100,4,639000000000000000\r\nnot,a,line\r\n7,8\r\n9,2,\r\n\r\n')).toEqual([
         { pid: 4, ppid: 0, started: '1' },
         { pid: 100, ppid: 4, started: '639000000000000000' },
       ]);
+    });
+
+    /** The `CIM_UTC_TICKS` text of the native supervisor's reader, read from its source (the script is untyped JavaScript). */
+    const supervisorsConversion = (): string => {
+      const source = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'scripts', 'start.mjs'), 'utf8');
+      const found = /export const CIM_UTC_TICKS = "([^"]+)";/.exec(source);
+      if (found === null) throw new Error('scripts/start.mjs no longer exports CIM_UTC_TICKS as one string');
+      return found[1]!;
+    };
+
+    it('reads creation times as UTC ticks from the raw CIM date, with the very conversion the native supervisor’s reader uses, so the two cannot disagree (final review I1)', () => {
+      expect(WINDOWS_LISTING).toContain(supervisorsConversion());
+      expect(CIM_UTC_TICKS).toBe(supervisorsConversion());
+      expect(WINDOWS_LISTING).toContain('Get-WmiObject Win32_Process');
+      expect(WINDOWS_LISTING).not.toContain('CreationDate.Ticks');
     });
 
     it('proves a tree by creation times as whole ticks (past 2^53, where a number would round)', () => {
@@ -733,6 +775,16 @@ describe('endTree (Task 187)', () => {
         { pid: 4, ppid: 2, started: String(big - 1n) },
       ];
       expect(provenDescendants(list, { pid: 2, started: String(big) })).toEqual([3]);
+    });
+
+    it('keeps a child that began in the second pass of the repeated autumn hour, which a local reading would call older than its parent', () => {
+      // 01:50 EDT (UTC-4) is 05:50 UTC; 01:10 EST (UTC-5), 25 real minutes later, is 06:10 UTC. As LOCAL ticks the child (01:10) is the older.
+      const tick = (iso: string): string => String((BigInt(Date.parse(iso)) * 10_000n) + 621_355_968_000_000_000n);
+      const list: ListedProcess[] = [
+        { pid: 10, ppid: 1, started: tick('2026-11-01T05:50:00Z') },
+        { pid: 11, ppid: 10, started: tick('2026-11-01T06:10:00Z') },
+      ];
+      expect(provenDescendants(list, { pid: 10, started: list[0]!.started })).toEqual([11]);
     });
   });
 
@@ -778,6 +830,28 @@ describe('endTree (Task 187)', () => {
         [child, 'SIGKILL'],
         [grandchild, 'SIGKILL'],
       ]);
+    });
+
+    it('at SIGKILL signals an old pid only while the fresh table still shows it under the parent it had, or under init: a pid a stranger took is left alone (worker M2, POSIX)', async () => {
+      const sent: Array<[number, string]> = [];
+      let reads = 0;
+      const stranger = 5003;
+      const orphan = 5004;
+      setProcessTable({
+        proc: () => {
+          reads += 1;
+          if (reads === 1) return new Map([[child, tool], [grandchild, child], [stranger, child], [orphan, child]]);
+          // Later: the grandchild is gone, 5003 is another program (its parent is not the one it had), 5004 was adopted by init.
+          return new Map([[child, tool], [stranger, 77], [orphan, 1]]);
+        },
+        ps: () => {
+          throw new Error('ps ran');
+        },
+      });
+      await endTree(tool, { platform, grace: true, signalProcess: (pid, signal) => sent.push([pid, signal]), wait: async () => undefined });
+      const killed = sent.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid);
+      expect(killed).toEqual([-tool, child, orphan]);
+      expect(sent.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid)).toEqual([-tool, child, grandchild, stranger, orphan]);
     });
 
     it('without grace: one SIGKILL at once, no wait', async () => {
@@ -930,6 +1004,24 @@ describe.skipIf(process.platform !== 'win32')('and what the tool started, on Win
     'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)',
   ];
 
+  it('turns the raw CIM date into UTC ticks with the offset it carries, so the repeated autumn hour keeps its order (final review I1, run by the real PowerShell)', async () => {
+    // 01:50 on 1 Nov 2026 at UTC-4 (the first pass of the hour) and 01:10 at UTC-5 (the second, 25 real minutes later): 05:50 UTC and 06:10 UTC.
+    const convert = async (raw: string): Promise<bigint> => {
+      const { stdout } = await run(
+        path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-Command', `$s='${raw}'; ${CIM_UTC_TICKS}; $t`],
+      );
+      return BigInt(stdout.trim());
+    };
+    const first = await convert('20261101015000.000000-240');
+    const second = await convert('20261101011000.000000-300');
+    const epochTicks = (iso: string): bigint => BigInt(Date.parse(iso)) * 10_000n + 621_355_968_000_000_000n;
+    expect(first).toBe(epochTicks('2026-11-01T05:50:00Z'));
+    expect(second).toBe(epochTicks('2026-11-01T06:10:00Z'));
+    expect(second).toBeGreaterThan(first);
+    expect((await run(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$s=''; ${CIM_UTC_TICKS}; "[$t]"`])).stdout.trim()).toBe('[]');
+  }, 20_000);
+
   it('reads the real process list with creation times, and proves a child of this process by them', async () => {
     const child = spawn(node, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
     started.push(child.pid!);
@@ -1059,6 +1151,21 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     expect(ended).not.toHaveBeenCalled();
     expect(kills).toEqual([]);
     expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
+  });
+
+  it('hands the killer a warning that reaches the caller’s note as well as stderr, so a list that could not be read is in the job log (final review I2 (1))', () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    const { child } = standIn({ exitCode: null, signalCode: null });
+    const notes: string[] = [];
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    treeKiller(child, true, (line) => notes.push(line)).start();
+    const given = ended.mock.calls[0] as unknown as [number, EndTreeOptions];
+    given[1].warn?.('the process list could not be read');
+    expect(notes).toEqual(['the process list could not be read']);
+    expect(stderr).toHaveBeenCalledWith('the process list could not be read');
+    stderr.mockRestore();
   });
 
   it('on win32 a child still running is handed to the killer with the fallback and a cancel, and its stdio is left alone', () => {

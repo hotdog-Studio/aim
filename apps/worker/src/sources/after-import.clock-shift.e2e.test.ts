@@ -14,7 +14,7 @@ const SETTLE_MS = 5000;
 const GENERAL = { auto_import: true, poll_interval_s: 1, drop_settle_s: SETTLE_MS / 1000, drop_rescan_s: 30 };
 const REC001 = path.join(fixtureCard('nodcim'), 'REC001.MP4');
 const HOUR = 3_600_000;
-const LINE = /files recognised by content after a clock or time-zone change$/;
+const LINE = /files? recognised by content after a clock or time-zone change$/;
 
 describe('a re-sent drop file whose time moved by an hour (after_import delete)', () => {
   let worker: TestWorker;
@@ -77,7 +77,7 @@ describe('a re-sent drop file whose time moved by an hour (after_import delete)'
     await resend('proven', HOUR);
     const second = await worker.finishedJob(id, 2);
     expect(second).toMatchObject({ status: 'success', files_done: 0 });
-    expect(linesOf(second.id).filter((l) => LINE.test(l))).toEqual(['1 files recognised by content after a clock or time-zone change']);
+    expect(linesOf(second.id).filter((l) => LINE.test(l))).toEqual(['1 file recognised by content after a clock or time-zone change']);
     expect(await tree(nasRoot())).toEqual(before);
     expect(await tree(path.join(dropDir, 'proven')).catch(() => [])).not.toContain('REC001.MP4');
     expect(worker.db.select().from(importedFiles).where(eq(importedFiles.volume_id, id)).all()).toHaveLength(2);

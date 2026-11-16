@@ -23,8 +23,8 @@ const intervalScheduler: CancelScheduler = (poll, everyMs) => {
 };
 
 export interface RunToolOptions {
-  /** `signal` aborts the child when set (the worker's contexts always have it); else `cancelled()` is polled. */
-  ctx: Pick<ExportContext, 'cancelled'> & Partial<Pick<ExportContext, 'signal'>>;
+  /** `signal` aborts the child when set (the worker's contexts always have it); else `cancelled()` is polled. `log` takes a note on how the tool was ended (what was left running). */
+  ctx: Pick<ExportContext, 'cancelled'> & Partial<Pick<ExportContext, 'signal' | 'log'>>;
   timeoutMs?: number;
   cwd?: string;
   env?: Record<string, string | undefined>;
@@ -64,6 +64,7 @@ export async function runTool(tool: string, args: string[], opts: RunToolOptions
       onStdoutLine: opts.onProgress,
       onStderrLine: opts.onStderr,
       stderrTailLines: STDERR_TAIL_LINES,
+      onNote: (line) => ctx.log?.('warn', line),
     });
   } catch (e) {
     throw ctx.cancelled() ? new Error(`${tool} cancelled`, { cause: e }) : failure(tool, e, opts.timeoutMs);

@@ -94,14 +94,18 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
  * idle Windows PC but 2 to 9 s, and once 16 s, when every core is busy (measured with 24 busy processes on 12 cores, and under the worker's own test
  * run), and AIM itself keeps the cores busy while it transcodes an import. A child that dies, or is stopped, ends the wait at once, so a long bound
  * costs nothing but the time a child that is alive and silent is given. What follows a bound that runs out is the end of the child (on POSIX
- * KILL_GRACE_MS, then up to STOP_GRACE_MS; on Windows one process list and one taskkill, which answer in well under a second, and measured up to 4 s
- * under load): bound plus that end must stay under the web's SLOW_CALL_TIMEOUT_MS, which the remotes route and the exporter's Test button use, with 5 s
- * to spare (pinned in rcd.test.ts, for an end that answers). A wedged end is bounded by sys.ts (TASKKILL_TIMEOUT_MS 10 s, LIST_TIMEOUT_MS 5 s, twice) and
- * then by STOP_GRACE_MS, which can pass the web's 30 s; only a wedged taskkill or PowerShell reaches that, and it is said so here. Were the web's timer to fire
+ * KILL_GRACE_MS, then up to STOP_GRACE_MS; on Windows ONE process list, asked for at most RCD_END_LIST_MS, and one taskkill, which answers in
+ * about a tenth of a second and was measured up to 4 s under the heaviest load): bound plus that end must stay under the web's SLOW_CALL_TIMEOUT_MS, which
+ * the remotes route and the exporter's Test button use. The arithmetic, pinned in rcd.test.ts: an end that answers is RCD_END_LIST_MS (1 s) and a taskkill
+ * (1 s) inside KILL_GRACE_MS, so 20 + 2 + 3 (STOP_GRACE_MS) = 25 s with 5 s to spare; at the heaviest measured taskkill, 20 + 1 + 4 + 3 = 28 s, still
+ * before the web's 30 s. A list that does not answer in RCD_END_LIST_MS ends rcd through its handle alone (it has no children to speak of), so the list
+ * never adds more than that second. A wedged taskkill (TASKKILL_TIMEOUT_MS 10 s in sys.ts) can pass the web's 30 s: only that reaches it. Were the web's timer to fire
  * first the page would say the import service is restarting, which is not what happened. The worker answers 500 "Internal error" for the failure
  * either way; rclone's own words (`did not answer on <addr> within 20 s`, its stderr) reach the worker log and a failed job, not that page.
  */
 export const READY_TIMEOUT_MS = 20_000;
+/** How long ending rcd on Windows waits for the process list: rcd has no children to speak of, so a slow list costs nothing but the handle-only end (see READY_TIMEOUT_MS). */
+export const RCD_END_LIST_MS = 1_000;
 const POLL_MS = 100;
 /** How long one `core/pid` probe may take, so a probe left hanging does not use up READY_TIMEOUT_MS. */
 const PROBE_TIMEOUT_MS = 1_000;
@@ -422,7 +426,7 @@ export class Rcd {
     if (pid !== undefined && !proc.ended && !proc.exited) {
       const closed = new AbortController();
       proc.closed.then(() => closed.abort(), () => undefined);
-      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited });
+      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited, listTimeoutMs: RCD_END_LIST_MS });
     }
     await settlesWithin(proc.closed, STOP_GRACE_MS);
   }

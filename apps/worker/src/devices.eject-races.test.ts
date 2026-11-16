@@ -9,7 +9,7 @@ import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
-import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS, EJECT_STALLED_MESSAGE, EJECT_TIMEOUT_MESSAGE } from './devices.ts';
+import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS, EJECT_STALL_HOLD_MS, EJECT_STALLED_MESSAGE, EJECT_TIMEOUT_MESSAGE } from './devices.ts';
 import type { PollTimer } from './devices.ts';
 
 /**
@@ -467,6 +467,45 @@ describe('an eject that never answers (the deadline)', () => {
     await dm.jobFinished(ID, 'success');
     expect(ejects).toHaveLength(1);
     expect(dm.get(ID)?.ejecting).toBeFalsy();
+    // The row does not claim the card is safe to remove: no card.removable, and the message says why.
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: EJECT_STALLED_MESSAGE });
+    expect(notified.map((n) => n.name)).not.toContain('card.removable');
+  });
+
+  it('holds the block for EJECT_STALL_HOLD_MS at most when the source never settles the call (a drop-in with eject), and not past the card’s unplug', async () => {
+    const dm = await plugged();
+    const { done: first } = await unmounting(dm);
+    fire();
+    await first;
+    const hold = scheduled.find((s) => s.what === `the stalled eject of ${ID}` && s.live);
+    expect(hold?.ms).toBe(EJECT_STALL_HOLD_MS);
+    await expect(dm.unmount(ID)).rejects.toMatchObject({ message: EJECT_STALLED_MESSAGE });
+    hold!.fn();
+    const second = dm.unmount(ID);
+    await flush();
+    expect(ejects).toHaveLength(2);
+    ejects[1]!.resolve({ ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE });
+    await second;
+  });
+
+  it('forgets the block with the card: the card plugged back in is a new one and may be unmounted at once', async () => {
+    const dm = await plugged();
+    const { done: first } = await unmounting(dm);
+    fire();
+    await first;
+    const ticking = dm.tick();
+    await answerPoll(1, []);
+    await ticking;
+    expect(dm.get(ID)).toBeUndefined();
+    const again = dm.tick();
+    await answerPoll(2, [info()]);
+    await again;
+    const second = dm.unmount(ID);
+    await flush();
+    expect(ejects).toHaveLength(2);
+    ejects[1]!.resolve({ ejected: true });
+    await second;
+    expect(stateOf(dm)).toBe('ejected');
   });
 });
 
