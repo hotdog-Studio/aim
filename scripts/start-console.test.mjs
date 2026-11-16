@@ -21,6 +21,7 @@ import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { endTree } from './start.mjs';
 import { knownAlive, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
@@ -179,7 +180,13 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
   });
 
   after(async () => {
-    for (const { child } of started) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    // A case that failed half way leaves the supervisor's tree running on its hidden console: end it by the pids proven to be below the program the
+    // launcher started (the launcher is that program's parent, so a pid that was reused since is left alone), then the launcher itself.
+    for (const { child, out } of started) {
+      const program = /ctl: started (\d+)/.exec(out.stderr)?.[1];
+      if (program !== undefined) await endTree(Number(program), { platform: 'win32', grace: false, parentPid: child.pid }); // NOSONAR S9382: a cleanup, one tree at a time
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
     await sleep(200);
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });

@@ -7,6 +7,7 @@
 // C# compiler. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import console from 'node:console';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -71,7 +72,14 @@ async function waitUntil(check, what, ms = 15_000) {
 
 /** `taskkill /F` on those of `pids` that are still the test's own process: a pid a later process took is left alone (R1109). */
 async function endWhatIsOurs(known, pids) {
-  const ours = new Set(await stillOurs(known));
+  let ours;
+  try {
+    ours = new Set(await stillOurs(known));
+  } catch (e) {
+    // A PowerShell that stalls must not hide the failure that brought the test here: the processes are left, and the line says so.
+    console.error(`cleanup: could not tell which of ${pids.join(', ')} are the test's own (${e.message}): they are left running`);
+    return;
+  }
   for (const pid of pids.filter((p) => ours.has(p))) await run(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true }).catch(() => undefined); // NOSONAR S9382: a cleanup, one process at a time
 }
 

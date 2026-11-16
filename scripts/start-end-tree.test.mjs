@@ -4,11 +4,12 @@
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import console from 'node:console';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import process from 'node:process';
-import { endChild, endTree, runTaskkill } from './start.mjs';
+import { endChild, endTree, listWindowsProcesses, pidsToEnd, runTaskkill } from './start.mjs';
 import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
@@ -22,13 +23,21 @@ function fakeTaskkill(answer = { code: 0, stderr: '' }) {
   return { calls, run };
 }
 
+/** One listed process: `started` is its creation time (a whole number that grows). */
+const proc = (pid, ppid, started, name = `p${pid}`) => ({ pid, ppid, started: String(started), name });
+
+/** A listing in which 100 has the children 101 and 102, 101 has 103, and nothing else names them. */
+const TREE = [proc(1, 0, 10), proc(100, 1, 100), proc(101, 100, 110), proc(102, 100, 120), proc(103, 101, 130), proc(200, 1, 105)];
+const listing = (processes) => async () => processes;
+
 describe('endTree on win32', () => {
   for (const grace of [true, false]) {
-    it(`runs <SystemRoot>\\System32\\taskkill.exe /PID <pid> /T /F once and nothing else (grace ${grace})`, async () => {
+    it(`runs <SystemRoot>\\System32\\taskkill.exe /F with one /PID per process of the tree, deepest first, and never /T (grace ${grace})`, async () => {
       const { calls, run } = fakeTaskkill();
       const signals = [];
-      await endTree(4321, { platform: 'win32', grace, run, env: { SystemRoot: 'D:\\Win' }, kill: (...args) => signals.push(args) });
-      assert.deepEqual(calls, [['D:\\Win\\System32\\taskkill.exe', ['/PID', '4321', '/T', '/F']]]);
+      await endTree(100, { platform: 'win32', grace, run, list: listing(TREE), env: { SystemRoot: 'D:\\Win' }, kill: (...args) => signals.push(args) });
+      assert.deepEqual(calls, [['D:\\Win\\System32\\taskkill.exe', ['/F', '/PID', '103', '/PID', '102', '/PID', '101', '/PID', '100']]]);
+      assert.ok(!calls[0][1].includes('/T'), 'a tree end that taskkill builds from the parent pids would meet a stranger');
       assert.deepEqual(signals, []);
     });
   }
@@ -36,30 +45,86 @@ describe('endTree on win32', () => {
   it('falls back to C:\\Windows when SystemRoot is unset or empty', async () => {
     for (const env of [{}, { SystemRoot: '' }]) {
       const { calls, run } = fakeTaskkill();
-      await endTree(7, { platform: 'win32', grace: true, run, env });
+      await endTree(100, { platform: 'win32', grace: true, run, list: listing(TREE), env });
       assert.equal(calls[0][0], 'C:\\Windows\\System32\\taskkill.exe');
     }
   });
 
+  it('leaves out a process that names a tree pid as its parent but began before it (a stranger of a reused pid, I1)', async () => {
+    const { calls, run } = fakeTaskkill();
+    // 999 is the system's orphan: its parent (once pid 101) ended long ago, and the pid went to the process that is 101 now.
+    const withStranger = [...TREE, proc(999, 101, 50, 'MoNotificationUx.exe')];
+    await endTree(100, { platform: 'win32', grace: false, run, list: listing(withStranger) });
+    assert.deepEqual(calls[0][1], ['/F', '/PID', '103', '/PID', '102', '/PID', '101', '/PID', '100']);
+  });
+
+  it('ends nothing when the pid is not listed (the tree has ended by itself)', async () => {
+    const { calls, run } = fakeTaskkill();
+    await endTree(4444, { platform: 'win32', grace: false, run, list: listing(TREE) });
+    assert.deepEqual(calls, []);
+  });
+
+  it('given a parent pid, ends the tree only when the process is that parent\u2019s child and not older than it', async () => {
+    const mine = proc(50, 0, 1000, 'supervisor');
+    const ok = fakeTaskkill();
+    await endTree(100, { platform: 'win32', grace: false, run: ok.run, list: listing([mine, proc(100, 50, 1100)]), parentPid: 50 });
+    assert.deepEqual(ok.calls[0][1], ['/F', '/PID', '100']);
+
+    // 100 is somebody else's now (another parent): the pid of the child that ended was reused.
+    const other = fakeTaskkill();
+    await endTree(100, { platform: 'win32', grace: false, run: other.run, list: listing([mine, proc(100, 7, 1100), proc(7, 0, 5)]), parentPid: 50 });
+    assert.deepEqual(other.calls, []);
+
+    // 100 names 50 as its parent but began before 50: the parent pid is a reused one too.
+    const older = fakeTaskkill();
+    await endTree(100, { platform: 'win32', grace: false, run: older.run, list: listing([mine, proc(100, 50, 900)]), parentPid: 50 });
+    assert.deepEqual(older.calls, []);
+  });
+
+  it('ends only the pid itself, with a warning, when the listing fails', async () => {
+    const { calls, run } = fakeTaskkill();
+    const warnings = [];
+    await endTree(100, {
+      platform: 'win32',
+      grace: false,
+      run,
+      list: () => Promise.reject(new Error('powershell timed out')),
+      warn: (m) => warnings.push(m),
+    });
+    assert.deepEqual(calls[0][1], ['/F', '/PID', '100']);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes('powershell timed out'), warnings[0]);
+  });
+
   it('takes a pid that is already gone (exit 128) as the tree having ended by itself: no warning', async () => {
     const warnings = [];
-    await endTree(7, { platform: 'win32', grace: false, run: fakeTaskkill({ code: 128, stderr: 'not found' }).run, warn: (m) => warnings.push(m) });
+    await endTree(100, { platform: 'win32', grace: false, run: fakeTaskkill({ code: 128, stderr: 'not found' }).run, list: listing(TREE), warn: (m) => warnings.push(m) });
     assert.deepEqual(warnings, []);
   });
 
   it('logs any other failure once and still resolves', async () => {
     const refused = [];
-    await endTree(7, { platform: 'win32', grace: false, run: fakeTaskkill({ code: 1, stderr: 'ERROR: Access is denied.\n' }).run, warn: (m) => refused.push(m) });
+    await endTree(100, { platform: 'win32', grace: false, run: fakeTaskkill({ code: 1, stderr: 'ERROR: Access is denied.\n' }).run, list: listing(TREE), warn: (m) => refused.push(m) });
     assert.equal(refused.length, 1);
     assert.ok(refused[0].includes('Access is denied'), refused[0]);
 
     const thrown = [];
-    await endTree(7, { platform: 'win32', grace: false, run: fakeTaskkill(new Error('spawn ENOENT')).run, warn: (m) => thrown.push(m) });
+    await endTree(100, { platform: 'win32', grace: false, run: fakeTaskkill(new Error('spawn ENOENT')).run, list: listing(TREE), warn: (m) => thrown.push(m) });
     assert.equal(thrown.length, 1);
     assert.ok(thrown[0].includes('spawn ENOENT'), thrown[0]);
   });
 });
 
+describe('pidsToEnd', () => {
+  it('is empty for an unlisted pid and the root alone for a process with no children', () => {
+    assert.deepEqual(pidsToEnd(TREE, 4444), []);
+    assert.deepEqual(pidsToEnd(TREE, 200), [200]);
+  });
+
+  it('lists the tree deepest first', () => {
+    assert.deepEqual(pidsToEnd(TREE, 100), [103, 102, 101, 100]);
+  });
+});
 describe('endTree off Windows', () => {
   for (const platform of ['linux', 'darwin']) {
     it(`${platform}: sends the signal to the pid (SIGTERM with grace, SIGKILL without) and ignores a process that is gone`, async () => {
@@ -109,8 +174,24 @@ describe('endChild', () => {
     });
     assert.ok(promise instanceof Promise);
     await promise;
-    assert.deepEqual(ended, [[99, { platform: 'win32', grace: false }]]);
+    // The child is the supervisor's own: its tree is ended only while the pid is still a child of this process.
+    assert.deepEqual(ended, [[99, { platform: 'win32', grace: false, parentPid: process.pid }]]);
     assert.deepEqual(c.signals, []);
+  });
+
+  it('on win32 leaves a child that has already exited alone: its pid is free and may be a stranger’s now', async () => {
+    for (const gone of [{ exitCode: 0 }, { exitCode: 1 }, { signalCode: 'SIGKILL' }]) {
+      const c = { ...child(99), ...gone };
+      const ended = [];
+      await endChild(c, 'SIGTERM', 'win32', (pid, opts) => ended.push([pid, opts]));
+      assert.deepEqual(ended, [], JSON.stringify(gone));
+      assert.deepEqual(c.signals, []);
+    }
+    // A child that is still running reports null for both, as Node does.
+    const running = { ...child(99), exitCode: null, signalCode: null };
+    const ended = [];
+    await endChild(running, 'SIGTERM', 'win32', (pid, opts) => ended.push([pid, opts]));
+    assert.equal(ended.length, 1);
   });
 
   it('elsewhere forwards the signal to the child itself, as before', () => {
@@ -147,8 +228,20 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
       await gone;
       assert.deepEqual(await goneWithin(known, 20_000), [], 'the grandchild is not left running');
     } finally {
-      if ((await stillOurs(known)).length > 0) process.kill(grandchild);
+      // A failing helper (PowerShell stalled) must not hide the assertion that brought the test here, nor skip the parent's end.
+      try {
+        if ((await stillOurs(known)).length > 0) process.kill(grandchild);
+      } catch (e) {
+        console.error(`cleanup: could not check the grandchild: ${e.message}`);
+      }
       parent.kill();
     }
+  });
+
+  it('lists this process with its parent and a creation time, from PowerShell', { timeout: 30_000 }, async () => {
+    const me = (await listWindowsProcesses(process.env)).find((p) => p.pid === process.pid);
+    assert.ok(me, 'this process is in the listing');
+    assert.equal(me.ppid, process.ppid);
+    assert.match(me.started, /^\d+$/);
   });
 });

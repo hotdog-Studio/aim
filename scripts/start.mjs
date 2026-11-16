@@ -79,14 +79,93 @@ export function runTaskkill(file, args) {
   });
 }
 
+/** `<SystemRoot>\System32\<tail>` for a Windows system program; `C:\Windows` when the variable is missing. */
+export function systemTool(env, ...tail) {
+  return win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', ...tail);
+}
+
+/** The PowerShell command that prints the Windows process listing: `pid,parent pid,creation time in ticks,name` per line. */
+export const WINDOWS_LISTING = "Get-CimInstance Win32_Process | ForEach-Object { '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.Ticks, $_.Name }";
+
+/** The processes of the text `WINDOWS_LISTING` prints, as `{ pid, ppid, started, name }`; a line that is not one is left out. */
+export function parseWindowsListing(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    const [pid, ppid, started, ...name] = line.trim().split(',');
+    if (/^\d+$/.test(pid ?? '') && /^\d+$/.test(ppid ?? '')) out.push({ pid: Number(pid), ppid: Number(ppid), started: started ?? '', name: name.join(',') });
+  }
+  return out;
+}
+
+/** Every process on this Windows machine, listed by PowerShell from its absolute path (tasklist has no parents). Rejects when PowerShell fails or takes more than 30 s. */
+export function listWindowsProcesses(env) {
+  const file = systemTool(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const args = ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTING];
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(parseWindowsListing(stdout));
+    });
+  });
+}
+
+/**
+ * Whether `child` began before `parent` did, by their creation times (ticks on Windows, clock ticks since boot on Linux; both whole numbers that
+ * grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
+ * for ever; the gate on f259341 counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
+ */
+export function olderThan(child, parent) {
+  const NUMBER = /^\d+$/;
+  return NUMBER.test(child.started) && NUMBER.test(parent.started) && BigInt(child.started) < BigInt(parent.started);
+}
+
+/**
+ * The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
+ * that names one of them as its parent but began before it is left out (`olderThan`).
+ */
+export function descendants(list, rootPid) {
+  const root = list.find((p) => p.pid === rootPid);
+  if (root === undefined) return [];
+  const out = [root];
+  const seen = new Set([rootPid]);
+  // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
+  for (const current of out) {
+    for (const p of list) {
+      if (p.ppid === current.pid && !seen.has(p.pid) && !olderThan(p, current)) {
+        seen.add(p.pid);
+        out.push(p);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The pids to end for the tree of `pid`, deepest first (a parent that watches its child, as `node --watch` does, is ended after it): the process and
+ * the processes PROVEN to be below it (`descendants`: a process that began before its listed parent is a stranger that names a reused pid). When
+ * `parentPid` is given the process itself must be that parent's child and not older than it, or `pid` has been reused since and nothing is ended.
+ * Empty when `pid` is not listed.
+ */
+export function pidsToEnd(list, pid, parentPid) {
+  const tree = descendants(list, pid);
+  if (tree.length === 0) return [];
+  if (parentPid !== undefined) {
+    const parent = list.find((p) => p.pid === parentPid);
+    if (tree[0].ppid !== parentPid || (parent !== undefined && olderThan(tree[0], parent))) return [];
+  }
+  return tree.map((p) => p.pid).reverse();
+}
+
 /**
  * The scripts' tree killer (Task 187, design 5.4): the contract of `endTree` in apps/worker/src/sys.ts, which these plain .mjs
- * files cannot import. On win32 it is one `<SystemRoot>\System32\taskkill.exe /PID <pid> /T /F` (no grace; Windows has no SIGTERM for a
- * console program), and a pid that is already gone is not an error; any other failure is logged once, never thrown. Elsewhere it
- * sends one signal to the pid: `signal`, else SIGTERM with `grace` and SIGKILL without. The supervisor owns the wait between the
- * two (its kill delay), unlike the worker's, which waits 2 s itself. `run`, `env`, `kill` and `warn` are test seams.
+ * files cannot import. On win32 it lists the processes, takes the tree of `pid` by `pidsToEnd` and runs one
+ * `<SystemRoot>\System32\taskkill.exe /F /PID a /PID b ...` for exactly those. It never passes `/T`: taskkill builds its tree from the parent pids
+ * alone, which Windows never clears, so it would end a stranger that still names a reused pid. No grace: Windows has no SIGTERM for a console
+ * program. A pid that is already gone is not an error; any other failure is logged once, never thrown. When the listing fails only `pid` itself is
+ * ended (the caller started it). Elsewhere it sends one signal to the pid: `signal`, else SIGTERM with `grace` and SIGKILL without. The supervisor
+ * owns the wait between the two (its kill delay), unlike the worker's, which waits 2 s itself. `run`, `list`, `env`, `kill` and `warn` are test seams.
  */
-export async function endTree(pid, { platform, grace, signal, run = runTaskkill, env = process.env, kill = process.kill, warn = console.error }) {
+export async function endTree(pid, { platform, grace, signal, parentPid, run = runTaskkill, list = listWindowsProcesses, env = process.env, kill = process.kill, warn = console.error }) {
   if (platform !== 'win32') {
     try {
       kill(pid, signal ?? (grace ? 'SIGTERM' : 'SIGKILL'));
@@ -95,8 +174,15 @@ export async function endTree(pid, { platform, grace, signal, run = runTaskkill,
     }
     return;
   }
-  const args = ['/PID', String(pid), '/T', '/F'];
-  const file = win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', 'taskkill.exe');
+  let pids = [pid];
+  try {
+    pids = pidsToEnd(await list(env), pid, parentPid);
+  } catch (err) {
+    warn(`start: could not list the processes (${err.message}); ending only pid ${pid}`);
+  }
+  if (pids.length === 0) return;
+  const args = ['/F', ...pids.flatMap((one) => ['/PID', String(one)])];
+  const file = systemTool(env, 'taskkill.exe');
   let failure;
   try {
     const { code, stderr } = await run(file, args);
@@ -107,15 +193,20 @@ export async function endTree(pid, { platform, grace, signal, run = runTaskkill,
   if (failure !== undefined) warn(`${file} ${args.join(' ')} ${failure}`);
 }
 
+/** True once the child has ended (a number or a signal is recorded): its pid is free and may belong to another process by now. */
+const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
+
 /**
- * Ends a supervised child the way its platform ends a process: on win32 its whole tree at once (`node --watch` and the Next server
- * run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
- * (the worker's own handler then runs its 30 s grace). A child without a pid never started: the signal is a no-op on it. Returns the
- * promise of the tree killer on win32 (a caller that must not outlive the `taskkill` awaits it), else undefined.
+ * Ends a supervised child the way its platform ends a process: on win32 its tree at once, by pids proven to be below it (`node --watch` and the
+ * Next server run their work in children that a plain kill would leave behind); elsewhere the signal goes to the child itself, as it always did
+ * (the worker's own handler then runs its 30 s grace). A child that has already exited is left alone on win32: its pid is free and may be a
+ * stranger's. A child without a pid never started: the signal is a no-op on it. Returns the promise of the tree killer on win32 (a caller that
+ * must not outlive the `taskkill` awaits it), else undefined.
  */
 export function endChild(child, signal, platform, end = endTree) {
   if (platform === 'win32' && child.pid !== undefined) {
-    return end(child.pid, { platform, grace: false });
+    if (hasExited(child)) return Promise.resolve();
+    return end(child.pid, { platform, grace: false, parentPid: process.pid });
   }
   child.kill(signal);
   return undefined;
@@ -608,7 +699,18 @@ async function supervise() {
       const child = spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit', env });
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
       const signalChild = child.kill.bind(child);
-      child.kill = (signal) => endChild({ pid: child.pid, kill: signalChild }, signal, platform);
+      // The tree killer is also told whether the child has ended: the pid of one that has is free for another process (win32 leaves it alone).
+      const ending = {
+        pid: child.pid,
+        get exitCode() {
+          return child.exitCode;
+        },
+        get signalCode() {
+          return child.signalCode;
+        },
+        kill: signalChild,
+      };
+      child.kill = (signal) => endChild(ending, signal, platform);
       return child;
     },
     now: () => performance.now(),
