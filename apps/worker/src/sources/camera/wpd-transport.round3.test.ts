@@ -104,7 +104,9 @@ describe('the restart waits for an eject that may still be running on the helper
   });
 
   it('gives up after the rechecks when an eject is somehow in flight for ever: no restart, said in the log, the line is freed so the next copy goes on', async () => {
-    helper.ejectMayBeRunning = () => true;
+    // An eject is "running" for as many looks as the first restart makes, and no more: M9, the next copy asks again and finds it ended.
+    let looks = 0;
+    helper.ejectMayBeRunning = () => looks++ <= WPD_RESTART_RECHECKS;
     const [port] = await transport.detect();
     const { done } = await wedged();
     const next = collect(transport.fetch(port!, [file('DCIM/N.JPG')], work));
@@ -115,7 +117,9 @@ describe('the restart waits for an eject that may still be running on the helper
     expect(await done).toMatchObject({ message: NO_ANSWER_MESSAGE });
     expect(asked).toEqual([]);
     expect(said.join('\n')).toMatch(/not restarted.*eject/);
+    // The next copy asked for the restart again before it was sent, and the helper was restarted then.
     await helper.whenCopies(2);
+    expect(asked).toHaveLength(1);
     helper.copies[1]!.done(0);
     expect(await next).toEqual([]);
     // The rechecks together are longer than the helper's worst case for an eject, so one that really is running has ended by then.

@@ -390,6 +390,8 @@ export class WpdTransport implements CameraTransport {
   /** The one `wpd.list` that is outstanding, if any. */
   private listing: Promise<void> | undefined;
   private tags = 0;
+  /** A restart the transport gave up on (a card reader eject that never ended): asked again before the next copy (M9). */
+  private restartOwed: { helper: WpdHelper; afterAllDone: boolean } | undefined;
   /** What was last said about the helper being unavailable or a list failing, so a poll every few seconds says it once. */
   private said: string | undefined;
 
@@ -430,7 +432,9 @@ export class WpdTransport implements CameraTransport {
   /**
    * The cameras plugged in, from the helper's list. While the helper is down or restarting, or a list is slow, the last list stands
    * (so nothing is announced as gone); a list that worked and no longer holds a camera is what takes it away. At most one list is asked
-   * at a time: a poll that finds one outstanding waits for it, and a camera that hangs the helper in `Open` is not asked again meanwhile.
+   * at a time, and only the poll that STARTED a list waits for it (`WPD_LIST_TIMEOUT_MS`): a later poll that finds it still outstanding goes on with
+   * the last list at once, so a camera that hangs the helper in `Open` does not make every poll of every source take that long (I3). The late
+   * reply is still accepted when it comes.
    */
   async detect(): Promise<CameraPort[]> {
     const helper = this.helper();
@@ -438,7 +442,9 @@ export class WpdTransport implements CameraTransport {
       this.say('wpd: the Windows helper is not running; the cameras listed before stay listed and a new one waits for it');
       return this.ports();
     }
-    await this.within(this.refresh(helper), WPD_LIST_TIMEOUT_MS, () => this.say('wpd: the camera list did not answer in time; the last list stands'));
+    const outstanding = this.listing !== undefined;
+    const list = this.refresh(helper);
+    if (!outstanding) await this.within(list, WPD_LIST_TIMEOUT_MS, () => this.say('wpd: the camera list did not answer in time; the last list stands'));
     return this.ports();
   }
 
@@ -578,7 +584,10 @@ export class WpdTransport implements CameraTransport {
     }
     try {
       if (signal?.aborted === true) yield* files.map((f) => cancelled(f));
-      else yield* this.copy(this.usable('wpd.copy'), device.id, files, workDir, signal);
+      else {
+        await this.restartIfOwed();
+        yield* this.copy(this.usable('wpd.copy'), device.id, files, workDir, signal);
+      }
     } finally {
       turn();
     }
@@ -704,9 +713,12 @@ export class WpdTransport implements CameraTransport {
    */
   private async restartHelper(helper: WpdHelper, afterAllDone: boolean): Promise<void> {
     if (helper.restart === undefined) return;
+    this.restartOwed = undefined;
     let looks = 0;
     while (helper.ejectMayBeRunning?.() === true) {
       if (looks++ >= WPD_RESTART_RECHECKS) {
+        // The helper still has the wedged copy: the next copy would be refused as busy. It is asked again before that copy starts (M9).
+        this.restartOwed = { helper, afterAllDone };
         this.say('wpd: a copy did not answer its cancel and the Windows helper was not restarted: the card reader may still be ejecting a card');
         return;
       }
@@ -721,6 +733,13 @@ export class WpdTransport implements CameraTransport {
     } catch (e) {
       this.say(`wpd: a copy did not answer its cancel and the Windows helper could not be restarted: ${failureOf(e).message}`);
     }
+  }
+
+  /** A restart that was given up on is asked again here, before the next copy is sent. */
+  private async restartIfOwed(): Promise<void> {
+    const owed = this.restartOwed;
+    if (owed === undefined) return;
+    await this.restartHelper(owed.helper, owed.afterAllDone);
   }
 
   private async *copy(helper: WpdHelper, device: string, files: CameraFile[], workDir: string, signal: AbortSignal | undefined): AsyncGenerator<Materialized> {
@@ -774,6 +793,11 @@ export class WpdTransport implements CameraTransport {
 
   /** The copy is a file of the size the helper wrote, at the path the core asked for; its time becomes the camera's. A problem in words, or undefined. */
   private async accepted(file: CameraFile, target: string, size: unknown): Promise<string | undefined> {
+    // The helper reads the object's name and size again at copy time: when the listing knew the size and the helper wrote another, the object id
+    // names another file now (a card changed behind a cable that stayed in), and this copy must not enter the history under the listed key (I5).
+    if (typeof size === 'number' && file.size !== SIZE_UNKNOWN && size !== file.size) {
+      return `the file on the camera is no longer the one that was listed (listed ${file.size} bytes, the camera gave ${size})`;
+    }
     const problem = await problemWith(target, size, this.stat);
     if (problem !== undefined || file.mtime <= 0) return problem;
     try {

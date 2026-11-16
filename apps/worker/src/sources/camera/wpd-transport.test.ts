@@ -164,10 +164,12 @@ describe('detect and identify', () => {
     const first = transport.detect();
     await timers.whenArmed(WPD_LIST_TIMEOUT_MS);
     const second = transport.detect();
+    // I3: the poll that found the list outstanding does not wait for it: it has the last list at once, with no timer of its own.
+    expect(await second).toEqual([]);
+    expect(timers.pending.filter((ms) => ms === WPD_LIST_TIMEOUT_MS)).toHaveLength(1);
     timers.fire(WPD_LIST_TIMEOUT_MS);
     // Neither poll got an answer, so nothing is listed yet; neither asked twice.
     expect(await first).toEqual([]);
-    expect(await second).toEqual([]);
     expect(helper.commandsSent()).toEqual(['wpd.list']);
     answer(listOf([CAMERA]));
     await Promise.resolve();
@@ -410,6 +412,23 @@ describe('fetch', () => {
     const [first, second] = await run;
     expect(first).toEqual({ file: a, path: target });
     expect(second).toMatchObject({ file: b, error: expect.stringContaining('not in the work folder') });
+  });
+
+  it('I5: fails a file the helper wrote at another size than its listing gave (the object id names another file now), and keeps one whose size the listing did not know', async () => {
+    const port = await camera();
+    const swapped = file('DCIM/100CANON/IMG_0001.JPG', { size: 11 });
+    const unknown = file('DCIM/100CANON/IMG_0002.MP4', { size: SIZE_UNKNOWN });
+    const run = collect(transport.fetch(port, [swapped, unknown], work));
+    await helper.whenCopies(1);
+    const copy = helper.copies[0]!;
+    // The card behind the cable changed: the helper read the object again and wrote a file of 14 bytes where 11 were listed.
+    await land(copy, swapped, 14);
+    await land(copy, unknown, 5);
+    copy.done(2);
+    const [first, second] = await run;
+    expect(first).toMatchObject({ file: swapped, error: expect.stringContaining('no longer the one that was listed') });
+    expect('path' in first!).toBe(false);
+    expect(second).toEqual({ file: unknown, path: cameraLocalPath(work, unknown) });
   });
 
   it('fails a file whose bytes on disk are not the size the helper wrote, and one that is not a plain file', async () => {
