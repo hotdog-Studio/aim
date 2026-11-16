@@ -616,16 +616,16 @@ describe('<DeviceCard> of a source that ejects (Task 192)', () => {
     cy.contains('button', 'Unmount').click();
     buttonsShouldBe(['The card is ejected']);
     cy.focused().should('have.prop', 'tagName', 'LI').and('contain.text', 'Ejected — safe to remove');
-    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+    cy.get('output.sr-only').should('have.text', 'SONY_A7 was ejected: safe to remove');
   });
 
   it('leaves the focus alone when the card is ejected by something else, and still says so', () => {
     cy.mount(<Ejects answers={false} />);
-    cy.get('[role=status]').should('have.text', '');
+    cy.get('output.sr-only').should('have.text', '');
     cy.contains('button', 'The card is ejected').click();
     buttonsShouldBe(['The card is ejected']);
     cy.focused().should('have.text', 'The card is ejected');
-    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+    cy.get('output.sr-only').should('have.text', 'SONY_A7 was ejected: safe to remove');
   });
 
   it('moves nothing when the card is ejected with the focus on the page and no Unmount pressed for it', () => {
@@ -649,7 +649,7 @@ describe('<DeviceCard> of a source that ejects (Task 192)', () => {
       );
     }
     cy.mount(<EjectsLater />);
-    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+    cy.get('output.sr-only').should('have.text', 'SONY_A7 was ejected: safe to remove');
     buttonsShouldBe([]);
     cy.focused().should('not.exist'); // the focus was on the page and stays there: only a press of Unmount moves it to the row
   });

@@ -250,9 +250,9 @@ export function DeviceCard({
   return (
     <li ref={row} tabIndex={-1} className="rounded-sm border border-zinc-300 px-2 py-1.5 dark:border-zinc-700">
       {/* Always mounted, so a screen reader hears it when the card is ejected (an ejected card has no button left to say so). */}
-      <span role="status" className="sr-only">
+      <output className="sr-only">
         {ejected ? `${name} was ejected: safe to remove` : ''}
-      </span>
+      </output>
       <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="font-semibold">{name}</span>
