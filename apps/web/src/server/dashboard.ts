@@ -37,6 +37,8 @@ const isTool = (v: unknown): v is ToolView =>
   (v['problem'] === undefined || v['problem'] === 'cmd-shim') &&
   (v['unavailable'] === undefined || v['unavailable'] === true) &&
   (v['builtIn'] === undefined || v['builtIn'] === true) &&
+  (v['bundled'] === undefined || v['bundled'] === true) &&
+  (v['fetchable'] === undefined || v['fetchable'] === true) &&
   (v['runs'] === undefined || typeof v['runs'] === 'string') &&
   Array.isArray(v['neededBy']) &&
   v['neededBy'].every((need) => isNeed(need));
