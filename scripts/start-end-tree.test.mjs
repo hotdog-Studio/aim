@@ -166,7 +166,7 @@ describe('a process whose creation time cannot be read is not proven (the script
   it('ends a root whose own time cannot be read alone (the supervisor holds it and checked its parent pid): nothing below it is proven, as with the worker’s tool whose time cannot be read', () => {
     const list = parseWindowsListing('1,0,10,system\n100,1,,root\n101,100,120,child');
     assert.deepEqual(pidsToEnd(list, 100, 1), [100]);
-    const worker = workerParse(['1,0,10,system', '100,1,,root', '101,100,120,child'].join(String.fromCharCode(10)));
+    const worker = workerParse(['1,0,10,system', '100,1,,root', '101,100,120,child'].join(String.fromCodePoint(10)));
     assert.equal(worker.find((p) => p.pid === 100)?.started, '', 'the worker keeps it with an empty time');
     assert.deepEqual(provenDescendants(worker, { pid: 100, started: '' }), [], 'and has no proof for anything below a root whose time is unread');
   });
