@@ -116,7 +116,8 @@ const skipLines = (jobId: number): string[] => logOf(jobId).filter((l) => l.incl
 /** The variants the job's exporters reported a result for: '' is an original. */
 const variantsOf = (jobId: number): string[] => [...new Set(worker.db.select().from(exportResults).where(eq(exportResults.job_id, jobId)).all().map((r) => r.variant ?? ''))].sort();
 
-describe('the work-space estimate before the transforms (D5, C4-04)', () => {
+// A real worker, a real import and the transforms' child processes: the 20 s the conventions give such a case, not vitest's 5 s a loaded machine runs out of.
+describe('the work-space estimate before the transforms (D5, C4-04)', { timeout: 20_000 }, () => {
   it('skips the transforms and exports the originals, with one warning that names the estimate and the free space, when the outputs do not fit', async () => {
     configure(false);
     space.free = WORK_RESERVE_BYTES; // nothing beyond the reserve is free

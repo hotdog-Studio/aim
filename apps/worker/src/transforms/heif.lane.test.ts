@@ -414,9 +414,11 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
 
 /**
  * The built-in decoder against libheif's own tools, over the files heif-enc makes (the only place a 10-bit file exists): the same
- * pixels, to a tolerance. Both are libheif (the tools are the image's Debian package, the built-in one the `libheif-js` build), both
- * write a JPEG at quality 90, so what differs is the libjpeg encoder and the libheif and libde265 versions. The mean absolute
- * difference over a 320x240 scene of flat colours stays under 2 of 255, and the middle of each quarter within 8 per channel.
+ * pixels, to a tolerance. Both are libheif (the tools are the image's Debian package, which is what the Linux product runs: `toolsDecoder`
+ * in heif.ts; the built-in one the `libheif-js` build), both write a JPEG at quality 90, so what differs is the libjpeg encoder and the
+ * libheif and libde265 versions. For the files heif-enc makes (and the 10-bit one) the mean absolute difference over a 320x240 scene of
+ * flat colours stays under 2 of 255, and the middle of each quarter within 8 per channel. The grid cases below hold the built-in decoder
+ * to the SOURCE picture with their own limits (a mean under 1.5 and a quarter under 2) and record how far the tools are from it.
  */
 describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture for picture', { timeout: SLOW }, () => {
   let dir: string;
@@ -486,10 +488,14 @@ describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture f
   // THE GRID (the shape of a phone photo; the colour description is on the grid item and not on the tiles). Measured in the Linux lane on the
   // first run of this case: heif-convert (Debian's libheif 1.15.1) and the built-in decoder (libheif 1.23.5) differed by a mean of 12.33 and a
   // worst quarter of 30.0. On the same file on Windows the built-in decoder is within 1 of the source picture (mean 0.72) while Windows' own
-  // decoder (WIC) is off by 12.06, like heif-convert. Cause, reproduced: heif-convert ignores the grid item's colour description and converts
-  // YCbCr with libheif's default (BT.601, full range); the built-in decoder reading the same file with that description removed is 12.33 from
-  // the right picture, exactly the gap measured. So the built-in decoder is the one that is right and heif-convert 1.15.1 gives wrong colours
-  // for such a file: a finding about the Linux transform, not fixed here. These cases hold the built-in decoder to the SOURCE and record
+  // decoder (WIC) is off by 12.06, like heif-convert. Cause (the numbers agree, the libheif source was not read): heif-convert ignores the grid
+  // item's colour description and converts YCbCr with libheif's default (BT.601, full range); the built-in decoder reading the same file without
+  // that description (the committed scene-grid.heic has none: heif-wasm.test.ts, "would catch a wrong colour matrix", asserts it is over 8 from the
+  // source, and it was 12.33 when measured) is as far from the right picture as heif-convert is here: the two gaps are equal. In THIS lane the
+  // made file's grid item gets its description from the fixtures' patch (test/helpers/heic-fixtures.ts, `grid`: an nclx box added to
+  // scene-grid.heic), not from the encoder. See libheif issue #1417 (named by the final review for this behaviour; not read from here). So the
+  // built-in decoder is the one that is right and heif-convert 1.15.1 gives wrong colours for such a file: a finding about the Linux transform
+  // (`toolsDecoder` in heif.ts, the Linux product path), not fixed here. These cases hold the built-in decoder to the SOURCE and record
   // heif-convert's measured behaviour, so a Debian libheif that fixes it fails the second case loudly and is noticed.
   it('makes a grid of tiles the colours of its source picture, the built-in decoder to within 1.5 of 255 (the same file Windows itself and heif-convert get wrong)', async () => {
     const { wasm, wasmQuarter } = await againstSource('grid', await makeWicHeic(path.join(dir, 'card'), 'grid'));

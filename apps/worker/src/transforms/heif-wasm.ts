@@ -138,8 +138,8 @@ const sizeOf = (bytes: number): string => (bytes >= 1024 * 1024 ? `${(bytes / (1
  * pinned package version (heif-wasm.test.ts asserts it) and the truncated-file cases there are what keep this offset true.
  *
  * What the decode asks for, so that a 10-bit file has one stated behaviour: 8-bit interleaved RGBA, `strict_decoding` set, and every other
- * option (`ignore_transformations`, `convert_hdr_to_8bit` at byte 20) left at libheif's default of 0, which are the options `heif-convert`
- * runs with. A 10-bit file is therefore DECODED, and libheif reduces its samples to the 8-bit target in its own colour conversion. WHY that
+ * option (`ignore_transformations`, `convert_hdr_to_8bit` at byte 20) left at libheif's default of 0 (nobody read what options `heif-convert` runs
+ * with; the lane case below compares the pictures, not the settings). A 10-bit file is therefore DECODED, and libheif reduces its samples to the 8-bit target in its own colour conversion. WHY that
  * comes out right with byte 20 at 0 was not read in libheif's source: the evidence is the Linux lane's case "makes the picture heif-convert
  * makes of a 10-bit file" (heif.lane.test.ts), where this decoder and `heif-convert` made the same picture of the lane's real 10-bit file
  * (mean difference under 2 of 255, each quarter within 8). No 10-bit file can be made on Windows, so that case is the only proof, and it

@@ -10,7 +10,7 @@ describe('the worker project is hermetic about the programs that ship with AIM',
     expect(process.env.AIM_BUNDLED_TOOLS_DIR).toBe('');
   });
 
-  it('therefore finds no program of the fetched folder: rclone is nowhere, or on PATH or in a tools folder, never bundled', async () => {
+  it('therefore never resolves a program as bundled: a lookup of rclone answers nothing, or PATH, or a tools folder, whichever of those holds it here', async () => {
     const found = await resolveTool('rclone');
     expect(found?.via).not.toBe('bundled');
   });
