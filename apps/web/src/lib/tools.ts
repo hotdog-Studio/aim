@@ -34,10 +34,14 @@ function listed(names: readonly string[]): string {
 
 /**
  * The lines on an instance of the feature `kind`/`typeId`: what it needs that is not installed, and what it needs that is a
- * `.cmd` shim AIM cannot run. Shown whether the instance is on or off. Empty when nothing it needs is missing.
+ * `.cmd` shim AIM cannot run. Shown whether the instance is on or off. Empty when nothing it needs is missing. While the
+ * feature is on (one of its needs is `enabled`), a need that is not is a condition that does not hold (Restic needs rclone
+ * only for an `rclone:` repository) and is left out; while it is off every need is named, as the instance may be switched on.
  */
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
-  const needed = tools.filter((tool) => !tool.found && tool.neededBy.some((need) => need.kind === kind && need.typeId === typeId));
+  const needsOf = (tool: ToolView): Need[] => tool.neededBy.filter((need) => need.kind === kind && need.typeId === typeId);
+  const on = tools.some((tool) => needsOf(tool).some((need) => need.enabled));
+  const needed = tools.filter((tool) => !tool.found && needsOf(tool).some((need) => need.enabled || !on));
   const notes: string[] = [];
   const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true && tool.name !== HELPER);
   const absent = absentTools.map((tool) => tool.name);

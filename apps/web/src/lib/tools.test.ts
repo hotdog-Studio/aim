@@ -76,6 +76,30 @@ describe('needsNotes (the line on a feature that needs a tool that is not usable
   });
 });
 
+describe('needsNotes on a feature with a conditional need (Restic needs rclone only for an rclone: repository)', () => {
+  const restic = (enabled: boolean, rclone: boolean): ToolView[] => [
+    found('restic', need('exporter', 'restic', enabled)),
+    missing('rclone', need('exporter', 'rclone', enabled && rclone), need('exporter', 'restic', enabled && rclone)),
+  ];
+
+  it('leaves out the tool whose condition does not hold while the feature itself is on', () => {
+    expect(needsNotes(restic(true, false), 'exporter', 'restic')).toEqual([]);
+  });
+
+  it('names it when the condition holds', () => {
+    expect(needsNotes(restic(true, true), 'exporter', 'restic')).toEqual(['Needs rclone, which is not installed']);
+  });
+
+  it('names every missing tool of a feature that is off (the instance may be switched on)', () => {
+    expect(needsNotes(restic(false, false), 'exporter', 'restic')).toEqual(['Needs rclone, which is not installed']);
+  });
+
+  it('still names an unconditional tool that is missing while the feature is on', () => {
+    const tools = [missing('restic', need('exporter', 'restic')), missing('rclone', need('exporter', 'restic', false))];
+    expect(needsNotes(tools, 'exporter', 'restic')).toEqual(['Needs restic, which is not installed']);
+  });
+});
+
 describe('a tool with no Windows build (unavailable)', () => {
   const lsblk: ToolView = { name: 'lsblk', found: false, unavailable: true, neededBy: [need('source', 'block')] };
   const blkid: ToolView = { name: 'blkid', found: false, unavailable: true, neededBy: [need('source', 'block')] };
