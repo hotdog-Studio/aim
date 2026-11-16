@@ -967,3 +967,61 @@ describe('small things of the final review', () => {
     assert.equal(inspect.opts.quiet, true);
   });
 });
+
+describe('a failed push is tried once more before the release is called incomplete (m4)', () => {
+  const input = { ...CASES.main, sha: SHA, target: TARGET, platform: 'arm64' };
+
+  it('pushes once and does not wait when the first push works', async () => {
+    const d = fakeDocker();
+    const waits = [];
+    await pushWithRetry({ ...input, run: d.run, sleep: async (ms) => void waits.push(ms) });
+    assert.deepEqual(waits, []);
+    assert.equal(d.lines().filter((l) => l.startsWith('push ')).length, 2);
+  });
+
+  it('waits and pushes everything again after one failure, says so in the log, and then succeeds', async () => {
+    let pushes = 0;
+    const d = fakeDocker({
+      push: () => {
+        pushes += 1;
+        if (pushes === 1) throw new Error('received unexpected HTTP status: 503\nmore');
+        return '';
+      },
+    });
+    const waits = [];
+    const said = [];
+    await pushWithRetry({ ...input, run: d.run, log: (l) => said.push(l), sleep: async (ms) => void waits.push(ms) });
+    assert.deepEqual(waits, [PUSH_RETRY_WAIT_MS]);
+    assert.ok(said.some((l) => /^push failed \(received unexpected HTTP status: 503\); trying once more in 30 s$/.test(l)), said.join('\n'));
+    assert.equal(pushes, 3, 'the failed push, then the two tags again');
+  });
+
+  it('a second failure is thrown as it is (the Jenkinsfile then says the release is incomplete), after exactly one retry', async () => {
+    let pushes = 0;
+    const d = fakeDocker({
+      push: () => {
+        pushes += 1;
+        throw new Error(`denied ${pushes}`);
+      },
+    });
+    await assert.rejects(pushWithRetry({ ...input, run: d.run, sleep: async () => undefined }), /denied 2/);
+    assert.equal(pushes, 2);
+  });
+
+  it('the push command goes through it (the second attempt is the same code path as the first)', async () => {
+    let pushes = 0;
+    const d = fakeDocker({
+      version: 'linux/arm64\n',
+      'image inspect': 'linux/arm64\n',
+      push: () => {
+        pushes += 1;
+        if (pushes === 1) throw new Error('refused');
+        return '';
+      },
+    });
+    const env = { BRANCH_NAME: 'sprint-18/windows', VERSION: '1.18.0', SHA, COMMIT, TARGET };
+    const code = await runCommand(['push', 'arm64'], env, { log: () => undefined, run: d.run, sleep: async () => undefined });
+    assert.equal(code, 0);
+    assert.equal(pushes, 2);
+  });
+});
