@@ -232,7 +232,7 @@ describe('scanVolume: a file whose time moved by whole quarter-hours', () => {
   it('stops under the job’s cancel instead of importing it again', async () => {
     const controller = new AbortController();
     controller.abort();
-    await expect(scan(REMEMBERED + HOUR, await rowAt(REMEMBERED), BYTES, { signal: controller.signal })).rejects.toThrow();
+    await expect(scan(REMEMBERED + HOUR, await rowAt(REMEMBERED), BYTES, { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('matches when the file is remembered at two times with one checksum, and reads it once', async () => {
@@ -346,7 +346,7 @@ describe('scanVolume: a file whose time moved by whole quarter-hours', () => {
     expect(reads).toEqual(names);
   });
 
-  it.each([undefined, 'America/New_York', 'Pacific/Kiritimati'])('does not depend on the process’s time zone (TZ=%s)', async (zone) => {
+  it.each([undefined, 'America/New_York', 'Pacific/Kiritimati'])('decides on instants alone, so the process’s time zone (TZ=%s) changes no answer: the rule reads no zone, and this guards it staying so', async (zone) => {
     const before = process.env.TZ;
     if (zone === undefined) delete process.env.TZ;
     else process.env.TZ = zone;

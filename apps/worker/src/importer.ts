@@ -369,7 +369,7 @@ function rememberShifted(st: JobState, listed: readonly ScannedFile[]): void {
   const found = listed.flatMap((s): ShiftedFile[] => (s.shiftedFrom === undefined ? [] : [{ relpath: s.relpath, size: s.size, mtime: s.mtime, shiftedFrom: s.shiftedFrom }]));
   if (found.length === 0) return;
   recordShifted(st.deps.db, st.job.volumeId, found);
-  st.log('info', `${found.length} files recognised by content after a clock or time-zone change`);
+  st.log('info', `${found.length} ${found.length === 1 ? 'file' : 'files'} recognised by content after a clock or time-zone change`);
 }
 
 /**

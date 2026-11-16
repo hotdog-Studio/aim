@@ -17,7 +17,7 @@ import { DirSession } from './sources/dir-session.ts';
 const HOUR = 3_600_000;
 const MIN = 60_000;
 const T0 = Date.parse('2026-10-23T10:00:00.000Z');
-const LINE = /files recognised by content after a clock or time-zone change$/;
+const LINE = /files? recognised by content after a clock or time-zone change$/;
 
 describe('a card file whose time moved after a clock or time-zone change', () => {
   let worker: TestWorker;
@@ -63,7 +63,7 @@ describe('a card file whose time moved after a clock or time-zone change', () =>
     worker.settings.reload();
   }
 
-  const CARDS = ['shifty', 'reused', 'beyond'] as const;
+  const CARDS = ['shifty', 'reused', 'beyond', 'single'] as const;
 
   beforeAll(async () => {
     vi.spyOn(DirSession.prototype, 'materialize').mockImplementation(function (this: DirSession, f, ...rest) {
@@ -151,6 +151,16 @@ describe('a card file whose time moved after a clock or time-zone change', () =>
     expect(lineCount(second.job)).toEqual([]);
     // Only the import itself read them (once each), not a scan looking for a proof.
     expect(second.read.toSorted()).toEqual(['DCIM/100/IMG_0001.JPG', 'DCIM/100/IMG_0002.JPG']);
+  });
+
+  it('says "1 file", not "1 files", when one file is recognised', { timeout: 60_000 }, async () => {
+    configure('single');
+    await writeCard('single', { 'IMG_0001.JPG': 'only-shot' });
+    expect((await importCard('single')).job).toMatchObject({ status: 'success', files_done: 1 });
+    await move('single', 'IMG_0001.JPG', HOUR);
+    const again = await importCard('single');
+    expect(again.job).toMatchObject({ status: 'success', files_done: 0, files_skipped: 1 });
+    expect(lineCount(again.job)).toEqual(['1 file recognised by content after a clock or time-zone change']);
   });
 
   it('leaves the card as it found it: no file is written, renamed or touched by the scan', async () => {
