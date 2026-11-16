@@ -7,7 +7,7 @@ import { describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createdAt, goneWithin, isRunningPosix, knownAlive, knownAliveWhenWritten, readWindows, stillOurs } from './test-processes.mjs';
+import { createdAt, goneWithin, isRunningPosix, knownAlive, knownAliveWhenWritten, READ_TIMEOUT_MS, readWindows, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -45,6 +45,18 @@ describe('createdAt and stillOurs with a Windows reader', () => {
 describe('readWindows asks the PowerShell it is given (the command locates it from the system directory the loader reports, not from SystemRoot)', () => {
   it('starts that file: a path that is not there fails naming it', async () => {
     await assert.rejects(readWindows([1], String.raw`C:\no-such-folder\powershell.exe`), /no-such-folder/);
+  });
+
+  it('gives PowerShell a bounded time: a stalled CIM service must not hang the test run or tools:fetch for ever (M7)', async () => {
+    const calls = [];
+    const answer = await readWindows([7], 'powershell.exe', async (file, args, options) => {
+      calls.push({ file, options });
+      return { stdout: '7 1000\n' };
+    });
+    assert.equal(answer, '7 1000\n');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].options.timeout, READ_TIMEOUT_MS);
+    assert.ok(READ_TIMEOUT_MS > 0 && READ_TIMEOUT_MS <= 60_000, `${READ_TIMEOUT_MS}`);
   });
 });
 
