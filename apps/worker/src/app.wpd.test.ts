@@ -8,6 +8,7 @@ import type { Platform } from '@aim/core/platform';
 import { createWorker } from './app.ts';
 import type { WorkerHandle, WorkerOptions } from './app.ts';
 import { OLD_HELPER_MESSAGE } from './sources/wpd.ts';
+import { createToolResolver, setToolResolver } from './tools.ts';
 import { spawnHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
@@ -38,6 +39,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await worker?.stop(1000).catch(() => {});
   worker = undefined;
+  setToolResolver(null);
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -173,5 +175,37 @@ describe('the helper in the tools report (Task 205)', { timeout: 20_000 }, () =>
     worker = await createWorker(options({ platform }));
     await expect.poll(async () => (await health(worker!)).tools.length).toBeGreaterThan(0);
     expect(helperTool(await health(worker))).toBeUndefined();
+  });
+});
+
+describe('the helper in the save-time warnings (Task 205)', { timeout: 20_000 }, () => {
+  // The module-level resolver is pinned to Linux, as it is on the Linux lane: the route must take its platform from the worker, not from it.
+  beforeEach(() => setToolResolver(createToolResolver({ platform: 'linux', env: { PATH: '' }, toolsDir: undefined })));
+
+  /** What saving the worker's own settings (a new Windows install seeds the card reader and the USB camera) says about the helper. */
+  async function helperWarnings(w: WorkerHandle): Promise<string[]> {
+    const res = await fetch(`http://127.0.0.1:${w.port}/settings/tool-warnings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${w.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(w.settings.get()),
+    });
+    return ((await res.json()) as { warnings: string[] }).warnings.filter((line) => line.includes('aim-helper'));
+  }
+
+  it('on win32 asks the worker’s own lookup, which finds the helper by its path: no warning for a helper that is there', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperSpawn: spawner('job', false), deviceHelperSpawn: spawner('device', true) }));
+    expect(await helperWarnings(worker)).toEqual([]);
+  });
+
+  it('on win32 says, for each of the two sources that are on, that the helper is missing from this AIM build when the lookup does not find it', async () => {
+    worker = await createWorker(options({ platform: 'win32', helperPath: path.join(dir, 'nope', 'aim-helper.exe') }));
+    const names = worker.settings.get().sources.map((s) => s.name);
+    expect(await helperWarnings(worker)).toEqual(names.map((name) => `${name} is on but needs aim-helper, which is missing from this AIM build.`));
+    expect(names).toHaveLength(2);
+  });
+
+  it.each(['linux', 'darwin'] satisfies Platform[])('on %s says nothing of the helper', async (platform) => {
+    worker = await createWorker(options({ platform }));
+    expect(await helperWarnings(worker)).toEqual([]);
   });
 });

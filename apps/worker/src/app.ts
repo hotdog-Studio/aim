@@ -653,6 +653,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       validateInstanceConfig: (kind, typeId, config, settings) =>
         plugins.validateInstanceConfig(kind, typeId, config, settings),
       toolLookup,
+      platform: opts.platform,
       commands: makeCommands({
         db,
         devices,

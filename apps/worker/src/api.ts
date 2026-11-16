@@ -7,6 +7,7 @@ import { schemaVersion } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { AimEvent, ImportCommand, LayoutPreviewBody, PluginTestBody, StateSnapshot } from '@aim/core/events';
 import { LayoutError } from '@aim/core/layout';
+import type { Platform } from '@aim/core/platform';
 import type { VolumePatch } from '@aim/core/rules';
 import { AppSettingsSchema } from '@aim/core/settings';
 import { MAX_CHUNK_BYTES, MAX_MANIFEST_BYTES } from '@aim/core/upload';
@@ -47,6 +48,8 @@ export interface ApiDeps {
   commands: WorkerCommands;
   /** Where a tool is, for the save-time warnings; default `resolveTool` (the tools folder, then PATH). The Windows worker adds its helper (Task 205). */
   toolLookup?: ToolLookup;
+  /** The platform the worker was built for (`WorkerOptions.platform`), which the save-time warnings read the tool needs for; default the tool resolver's own. */
+  platform?: Platform;
   /** What the test hooks act on; they are only routed when `env.AIM_TEST_HOOKS` is '1'. */
   testHooks: TestHookDeps;
   /** `AIM_DROP_DIR`, when set: a folder exporter root may neither lie inside it nor hold it. */
@@ -352,7 +355,8 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   // The warnings a save answers: each enabled instance in the document whose tool is not installed. Never an error (Task 190).
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
-    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, toolsPlatform(), notUnpackedTools(process.env, toolsPlatform())) : [] };
+    const platform = deps.platform ?? toolsPlatform();
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(process.env, platform)) : [] };
   });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
