@@ -126,7 +126,7 @@ Three shapes stay out of lint, because the tree has too many of them: S9382 (an 
 promise rejected with something that may not be an `Error`; ESLint's core `prefer-promise-reject-errors` lets any variable through and
 `@typescript-eslint/prefer-promise-reject-errors` would flag 5 places, two of them in `exporters/http.ts` where a timeout's `reason` is
 rejected as it comes) means: reject with `new Error(…)`, or use `util.promisify` over a callback API and let it do the rejecting. A line that has to break a rule carries `// eslint-disable-next-line <rule> -- <reason>` and the `// NOSONAR` Sonar needs.
-S6582 (an undefined check followed by a member of the same value) is not in lint either, because typescript-eslint's `prefer-optional-chain` is not turned on: `loaded === undefined || loaded.url !== url`
+S6819 (a `role="status"` on an element: use `<output>`, which has the implicit status role and is a polite live region; the ejected card's line and the toasts are `<output>`, and its spec selects `output.sr-only`) is in no lint rule either. S6582 (an undefined check followed by a member of the same value) is not in lint either, because typescript-eslint's `prefer-optional-chain` is not turned on: `loaded === undefined || loaded.url !== url`
 passes `lint`, and Sonar flags it (the fix was `1184a92`). Write `loaded?.url !== url` when `url` cannot be `undefined`, so a missing `loaded` still takes the early return.
 `corepack pnpm lint` and `lint:report` start ESLint as `node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js` (R1111): the type-reading
 `@typescript-eslint/no-floating-promises` needs more than the 2 GB heap a Linux container's Node allows by default, and without the bound `eslint .` aborts with a V8
