@@ -147,7 +147,7 @@ describe('a file that is not a picture it can make', () => {
 });
 
 describe('the limits, which a hostile file runs into', () => {
-  it('refuses a picture of more pixels than the cap, before it makes the pixels, and says both numbers', async () => {
+  it('refuses a picture of more pixels than the cap, says both numbers, and leaves no file (that the pixels are never made is the code’s order, not asserted here)', async () => {
     const req = request(heics.grid, { maxPixels: 3_000_000 });
     await expect(convertFile(req)).rejects.toThrow('the picture is 3.1 megapixels (2048x1536); the built-in HEIC decoder takes up to 3.0 megapixels');
     expect(await gone(req.out)).toBe(true);
@@ -162,7 +162,7 @@ describe('the limits, which a hostile file runs into', () => {
     await expect(convertFile(request(heics.rotated, { maxPixels: 100 }))).rejects.toThrow('megapixels');
   });
 
-  it('refuses a file larger than the size cap without reading it', async () => {
+  it('refuses a file larger than the size cap, and says both sizes (that it is not read is the code’s order, not asserted here)', async () => {
     const req = request(heics.plain, { maxFileBytes: 100 });
     await expect(convertFile(req)).rejects.toThrow(/^the file is \d+ bytes; the built-in HEIC decoder takes files up to 100 bytes$/);
   });
