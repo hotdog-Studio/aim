@@ -120,12 +120,16 @@ interface Place {
   via: ToolSource;
 }
 
-/** PATH split by the machine's delimiter; Windows lets an entry be quoted. */
-function pathEntries(env: NodeJS.ProcessEnv, platform: Platform): string[] {
+/**
+ * PATH split by the machine's delimiter (the variable is the host's own, whatever platform a resolver is built for: the entries are read
+ * from this machine's disk); Windows lets an entry be quoted. An entry that is not an absolute path (`.`, `bin`, a variable left
+ * unexpanded) is left out: it would be read against the working folder, and a name never reaches a search there (`sys.ts`).
+ */
+export function pathEntries(env: NodeJS.ProcessEnv, platform: Platform): string[] {
   return (envValue(env, 'PATH', platform) ?? '')
     .split(path.delimiter)
     .map((entry) => (platform === 'win32' ? entry.trim().replaceAll('"', '') : entry))
-    .filter((entry) => entry !== '');
+    .filter((entry) => entry !== '' && path.isAbsolute(entry));
 }
 
 /** What `createToolResolver` needs. */

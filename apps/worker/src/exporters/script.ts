@@ -7,6 +7,7 @@ import { configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { messageOf } from '../errors.ts';
 import { underAllowedRoots } from '../fsdirs.ts';
+import { pathFor } from '../root-compare.ts';
 import { stream, SysError } from '../sys.ts';
 import { buildManifest, nameOf } from './manifest-data.ts';
 import type { JobManifest } from './manifest-data.ts';
@@ -28,7 +29,7 @@ const hostPlatform = (): Platform => platformOverride ?? currentPlatform();
 
 /** The folder scripts live in: `scripts/` beside `aim.db` on the config volume, read when a job runs, so a script can be dropped in while AIM is up. */
 export function scriptsDir(env: NodeJS.ProcessEnv = process.env, platform: Platform = currentPlatform()): string {
-  return path.join(configDirOf(env, platform), 'scripts');
+  return pathFor(platform).join(configDirOf(env, platform), 'scripts');
 }
 
 /** The scripts folder as the Script field names it: the real path for this platform and environment, or its place when a system has no default config folder (macOS). */
@@ -116,17 +117,26 @@ const KEPT_ENV = new Set([
   'CURL_CA_BUNDLE',
   'REQUESTS_CA_BUNDLE',
   'AIM_PUBLIC_URL',
-  ...(process.platform === 'win32' ? ['SYSTEMROOT'] : []),
 ]);
 
 /**
- * The environment of a hook (R609): the worker's own `env` reduced to `KEPT_ENV` and every `LC_*`, then `AIM_CONFIG_DIR`, the
+ * What a hook on Windows also keeps: the system's root (a program that loads a system DLL needs it), where a program keeps its settings
+ * (`APPDATA`, `LOCALAPPDATA`) and what finds a program by its name (`COMSPEC`, `PATHEXT`). The POSIX "who runs it" names above have
+ * no Windows twin of their own: the system adds `USERPROFILE`, `USERNAME` and the like to any process it starts.
+ */
+const WINDOWS_KEPT_ENV = ['SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PATHEXT'] as const;
+
+const keptEnv = (platform: Platform): ReadonlySet<string> => (platform === 'win32' ? new Set([...KEPT_ENV, ...WINDOWS_KEPT_ENV]) : KEPT_ENV);
+
+/**
+ * The environment of a hook (R609): the worker's own `env` reduced to `KEPT_ENV` (and on Windows `WINDOWS_KEPT_ENV`) and every `LC_*`, then `AIM_CONFIG_DIR`, the
  * job's idempotency key (R606) and `AIM_JOB_ID`. `stream` overlays what it is given on `process.env`, so every other inherited
  * variable is unset (`undefined`, as `cliEnv` does): a hook never sees `AIM_PASSWORD`, `AIM_USERNAME` or anything else the
  * worker was started with.
  */
 export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId: number, platform: Platform = currentPlatform()): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
+  const kept = keptEnv(platform);
   for (const key of Object.keys(env)) {
     const name = key.toUpperCase();
     // AIM_PUBLIC_URL reaches a hook as the parsed base (origin + path prefix), and not at all when it is not a full
@@ -134,7 +144,7 @@ export function scriptEnv(env: NodeJS.ProcessEnv, idempotencyKey: string, jobId:
     if (name === 'AIM_PUBLIC_URL') {
       const base = publicBase(env[key]);
       if (base !== env[key]) out[key] = base; // an already-clean value stays inherited
-    } else if (!KEPT_ENV.has(name) && !name.startsWith('LC_')) out[key] = undefined;
+    } else if (!kept.has(name) && !name.startsWith('LC_')) out[key] = undefined;
   }
   return { ...out, AIM_CONFIG_DIR: configDirOf(env, platform), AIM_IDEMPOTENCY_KEY: idempotencyKey, AIM_JOB_ID: String(jobId) };
 }
@@ -209,7 +219,7 @@ async function runScript(config: ScriptConfig, file: string, manifest: JobManife
   try {
     const { code, stderrTail } = await stream(cmd, args, {
       cwd: scriptsDir(),
-      env: scriptEnv(process.env, manifest.job.idempotency_key, ctx.jobId),
+      env: scriptEnv(process.env, manifest.job.idempotency_key, ctx.jobId, hostPlatform()),
       stdin: JSON.stringify(manifest),
       timeoutMs: config.timeout_s * 1000,
       signal: ctx.signal,
@@ -264,7 +274,7 @@ function problemsOf(config: ScriptConfig): SourceConfigProblem[] {
 }
 
 /**
- * Runs an executable from `/config/scripts` once per job (Task 113): the job manifest on its stdin, the job's idempotency key in
+ * Runs an executable from the scripts folder (`scriptsDir`: `/config/scripts` in the container) once per job (Task 113): the job manifest on its stdin, the job's idempotency key in
  * `AIM_IDEMPOTENCY_KEY`. Exit 0 marks every file done; a script may instead print one JSON line per file to say `skipped` or
  * `failed` or give a location. A non-zero exit, or a timeout, fails the files it named no verdict for, with the last stderr lines.
  */

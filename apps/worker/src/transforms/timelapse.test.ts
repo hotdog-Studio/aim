@@ -40,6 +40,13 @@ describe('the arguments', () => {
     );
   });
 
+  it('writes forward slashes into the list for a Windows target, and a POSIX path as it is, whatever machine builds it', () => {
+    expect(concatList([String.raw`C:\in\a.jpg`, String.raw`D:\x y\b.jpg`], 24, 'win32')).toBe(
+      "ffconcat version 1.0\nfile 'C:/in/a.jpg'\nduration 0.041667\nfile 'D:/x y/b.jpg'\nduration 0.041667\n",
+    );
+    expect(concatList([String.raw`/in/a\b.jpg`], 24, 'linux')).toContain(String.raw`file '/in/a\b.jpg'`);
+  });
+
   it('quotes a single quote in a path for the concat demuxer', () => {
     expect(concatList(["/in/it's.jpg"], 25)).toContain(String.raw`file '/in/it'\''s.jpg'`);
   });

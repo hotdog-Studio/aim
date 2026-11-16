@@ -50,15 +50,15 @@ const quoted = (file: string): string => "'" + file.replaceAll("'", String.raw`'
 const LINE_BREAK = /[\r\n]/;
 
 /** The path as ffmpeg's list wants it: forward slashes on Windows (the list's quotes make a backslash literal, and a drive letter's colon is no problem to the demuxer). */
-const listed = (file: string): string => (path.sep === '\\' ? file.replaceAll('\\', '/') : file);
+const listed = (file: string, platform: Platform): string => (platform === 'win32' ? file.replaceAll('\\', '/') : file);
 
 /**
  * The concat list: every frame shown for one frame period, so a constant `-r` finds exactly one video frame per entry (proven with
  * Debian's ffmpeg 5.1: 30 entries give 30 frames; repeating the last entry would add a 31st).
  */
-export function concatList(frames: readonly string[], fps: number): string {
+export function concatList(frames: readonly string[], fps: number, platform: Platform = currentPlatform()): string {
   const lines = ['ffconcat version 1.0'];
-  for (const frame of frames) lines.push(`file ${quoted(listed(frame))}`, `duration ${(1 / fps).toFixed(6)}`);
+  for (const frame of frames) lines.push(`file ${quoted(listed(frame, platform))}`, `duration ${(1 / fps).toFixed(6)}`);
   return `${lines.join('\n')}\n`;
 }
 

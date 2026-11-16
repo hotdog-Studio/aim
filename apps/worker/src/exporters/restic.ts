@@ -11,6 +11,7 @@ import { messageOf } from '../errors.ts';
 import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
 import { resolveTool, shimRefusal } from '../tools.ts';
+import { pathFor } from '../root-compare.ts';
 import { REMOTE_NAME } from './rclone.ts';
 
 const RESTIC = 'restic';
@@ -116,10 +117,13 @@ export type ResticConfig = z.infer<typeof ResticConfigSchema>;
 type ResticEnv = Record<string, string | undefined>;
 
 /** What restic is told to open: a local folder as the absolute, `..`-free path the root check judged, so it cannot check as one path and open as another. */
-const repositoryArg = (repository: string): string => (path.isAbsolute(repository) ? path.resolve(repository) : repository);
+const repositoryArg = (repository: string, platform: Platform): string => {
+  const paths = pathFor(platform);
+  return paths.isAbsolute(repository) ? paths.resolve(repository) : repository;
+};
 
 /** `<AIM_CONFIG_DIR>/rclone/rclone.conf`, the config the worker's own rclone uses (app.ts). */
-const rcloneConfigPath = (env: NodeJS.ProcessEnv, platform: Platform): string => path.join(configDirOf(env, platform), 'rclone', 'rclone.conf');
+const rcloneConfigPath = (env: NodeJS.ProcessEnv, platform: Platform): string => pathFor(platform).join(configDirOf(env, platform), 'rclone', 'rclone.conf');
 
 /**
  * Every restic call's environment. Each inherited `RESTIC_*` and `RCLONE_*` setting is unset (the ones an encrypted rclone.conf needs
@@ -136,9 +140,9 @@ export function resticEnv(config: ResticConfig, env: NodeJS.ProcessEnv = process
   }
   return {
     ...out,
-    RESTIC_REPOSITORY: repositoryArg(config.repository),
+    RESTIC_REPOSITORY: repositoryArg(config.repository, platform),
     RESTIC_PASSWORD: config.password,
-    RESTIC_CACHE_DIR: path.join(configDirOf(env, platform), 'restic-cache'),
+    RESTIC_CACHE_DIR: pathFor(platform).join(configDirOf(env, platform), 'restic-cache'),
     ...(usesRclone(config) ? { RCLONE_CONFIG: rcloneConfigPath(env, platform) } : {}),
     ...(config.rest_user ? { RESTIC_REST_USERNAME: config.rest_user } : {}),
     ...(config.rest_password ? { RESTIC_REST_PASSWORD: config.rest_password } : {}),

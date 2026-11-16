@@ -246,11 +246,11 @@ describe('restic environment and arguments', () => {
 
   it("keeps the cache and the rclone.conf in the platform's config folder when AIM_CONFIG_DIR is not set", () => {
     const linux = resticEnv(configOf({ repository: 'rclone:nas:photos' }), {}, 'linux');
-    expect(linux.RESTIC_CACHE_DIR).toBe(path.join('/config', 'restic-cache'));
-    expect(linux.RCLONE_CONFIG).toBe(path.join('/config', 'rclone', 'rclone.conf'));
+    expect(linux.RESTIC_CACHE_DIR).toBe('/config/restic-cache');
+    expect(linux.RCLONE_CONFIG).toBe('/config/rclone/rclone.conf');
     const windows = resticEnv(configOf({ repository: 'rclone:nas:photos' }), { ProgramData: 'D:\\PD' }, 'win32');
-    expect(windows.RESTIC_CACHE_DIR).toBe(path.join('D:\\PD\\AIM', 'restic-cache'));
-    expect(windows.RCLONE_CONFIG).toBe(path.join('D:\\PD\\AIM', 'rclone', 'rclone.conf'));
+    expect(windows.RESTIC_CACHE_DIR).toBe('D:\\PD\\AIM\\restic-cache');
+    expect(windows.RCLONE_CONFIG).toBe('D:\\PD\\AIM\\rclone\\rclone.conf');
   });
 
   it('groups a card\'s snapshots by host, ignores inodes and lists the files on stdin', () => {

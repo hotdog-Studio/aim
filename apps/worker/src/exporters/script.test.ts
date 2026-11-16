@@ -108,7 +108,7 @@ describe('the script exporter: what the script is given', () => {
     const kept =
       'PATH|HOME|TMPDIR|TEMP|TMP|TZ|LANG|LC_\\w+|SYSTEMROOT|USER|LOGNAME|SHELL|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CURL_CA_BUNDLE|REQUESTS_CA_BUNDLE|NODE_USE_ENV_PROXY|AIM_PUBLIC_URL|AIM_CONFIG_DIR|AIM_IDEMPOTENCY_KEY|AIM_JOB_ID';
     // Windows itself puts its per-user variables into any process it starts, whatever env it was given.
-    const system = process.platform === 'win32' ? '|HOMEDRIVE|HOMEPATH|LOGONSERVER|SYSTEMDRIVE|USERDOMAIN|USERNAME|USERPROFILE|WINDIR' : '';
+    const system = process.platform === 'win32' ? '|HOMEDRIVE|HOMEPATH|LOGONSERVER|SYSTEMDRIVE|USERDOMAIN|USERNAME|USERPROFILE|WINDIR|APPDATA|LOCALAPPDATA|COMSPEC|PATHEXT' : '';
     const allowed = new RegExp(`^(?:${kept}${system})$`, 'i');
     expect(Object.keys(env).filter((key) => !allowed.test(key))).toEqual([]);
   });
@@ -128,6 +128,17 @@ describe('the script exporter: what the script is given', () => {
     });
     expect(scriptEnv({}, 'k', 1, 'linux').AIM_CONFIG_DIR).toBe('/config');
     expect(scriptEnv({ ProgramData: 'D:\\PD' }, 'k', 1, 'win32').AIM_CONFIG_DIR).toBe('D:\\PD\\AIM');
+  });
+
+  it.each(['win32', 'linux'] as const)('keeps SYSTEMROOT, APPDATA, LOCALAPPDATA, COMSPEC and PATHEXT for a win32 hook only, whatever machine builds it (%s)', (platform) => {
+    const env = scriptEnv({ SystemRoot: 'C:\Windows', AppData: 'C:\Users\a\AppData\Roaming', LOCALAPPDATA: 'L', ComSpec: 'cmd.exe', PATHEXT: '.EXE', Other: 'x' }, 'k', 1, platform);
+    const windows = platform === 'win32';
+    for (const key of ['SystemRoot', 'AppData', 'LOCALAPPDATA', 'ComSpec', 'PATHEXT']) {
+      // A kept name is simply not in the answer (it stays inherited); one that is not kept is in it, unset.
+      expect(key in env, key).toBe(!windows);
+      expect(env[key], key).toBeUndefined();
+    }
+    expect(env).toHaveProperty('Other', undefined);
   });
 
   it('keeps the user, the proxy, the CA and the public-URL variables (any case), and still unsets the secrets and NODE_OPTIONS', () => {
@@ -458,8 +469,8 @@ describe('the script exporter: validate() and Test', () => {
 
   it("reads the scripts folder from AIM_CONFIG_DIR, and the platform's config folder without it", () => {
     expect(scriptsDir({ AIM_CONFIG_DIR: '/data' })).toBe(path.join('/data', 'scripts'));
-    expect(scriptsDir({}, 'linux')).toBe(path.join('/config', 'scripts'));
-    expect(scriptsDir({ ProgramData: 'D:\\PD' }, 'win32')).toBe(path.join('D:\\PD\\AIM', 'scripts'));
+    expect(scriptsDir({}, 'linux')).toBe('/config/scripts');
+    expect(scriptsDir({ ProgramData: 'D:\\PD' }, 'win32')).toBe('D:\\PD\\AIM\\scripts');
     expect(scriptsDir({})).toBe(path.join(configDirOf({}), 'scripts'));
   });
 });
@@ -577,9 +588,9 @@ describe('hook scripts by platform (Task 186, design 5.4)', () => {
   });
 
   it('the Script field names the real scripts folder: /config/scripts on Linux, the platform\'s config folder elsewhere', () => {
-    expect(scriptsFolderText({}, 'linux')).toBe(path.join('/config', 'scripts'));
-    expect(scriptsFolderText({ ProgramData: 'D:\\PD' }, 'win32')).toBe(path.join('D:\\PD\\AIM', 'scripts'));
-    expect(scriptsFolderText({ AIM_CONFIG_DIR: '/data' }, 'darwin')).toBe(path.join('/data', 'scripts'));
+    expect(scriptsFolderText({}, 'linux')).toBe('/config/scripts');
+    expect(scriptsFolderText({ ProgramData: 'D:\\PD' }, 'win32')).toBe('D:\\PD\\AIM\\scripts');
+    expect(scriptsFolderText({ AIM_CONFIG_DIR: '/data' }, 'darwin')).toBe('/data/scripts');
     expect(scriptsFolderText({}, 'darwin')).toBe("the scripts folder in AIM's config folder");
     const description = (ScriptConfigSchema.shape.script.meta() as { description: string }).description;
     // Read when the module loaded, so this test's own AIM_CONFIG_DIR is not in it.

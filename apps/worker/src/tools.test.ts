@@ -18,6 +18,7 @@ import {
   isShimName,
   locateCommand,
   nodeEntryOf,
+  pathEntries,
   resolveTool,
   setToolResolver,
   shimRefusal,
@@ -256,6 +257,19 @@ describe('POSIX lookups', () => {
     const exe = touch('onpath/tool');
     expect(await createToolResolver({ platform: 'linux', env: { Path: path.join(root, 'onpath') }, toolsDir: undefined }).resolve('tool')).toBeUndefined();
     expect(await createToolResolver({ platform: 'linux', env: { PATH: `${path.join(root, 'empty')}${path.delimiter}${path.join(root, 'onpath')}` }, toolsDir: undefined }).resolve('tool')).toMatchObject({ path: exe });
+  });
+});
+
+describe('pathEntries: a PATH entry that is not an absolute path is never searched (final review M7)', () => {
+  it.each<Platform>(['linux', 'win32'])('drops ., a bare folder name, an unexpanded variable and empty entries, keeps the absolute ones (%s)', (platform) => {
+    const here = path.resolve('keep-me');
+    const entries = ['.', '', 'bin', '..', `%${'SystemRoot'}%`, here].join(path.delimiter);
+    expect(pathEntries({ PATH: entries }, platform)).toEqual([here]);
+  });
+
+  it('strips the quotes Windows allows around an entry before it tests it, and trims it', () => {
+    const here = path.resolve('keep-me');
+    expect(pathEntries({ Path: ` "${here}" ${path.delimiter}"."` }, 'win32')).toEqual([here]);
   });
 });
 
