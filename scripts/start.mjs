@@ -176,12 +176,22 @@ export function pidsToEnd(list, pid, parentPid) {
 }
 
 /**
+ * The processes below `pid` that `pidsToEnd` leaves running because they are not proven (the creation time of the process or of its parent cannot be read): what the
+ * default rule of `descendants` finds below `pid` that `proven` does not. Said once per stop by `endTree`.
+ */
+export function unprovenBelow(list, pid) {
+  const proven = new Set(descendants(list, pid, { proven: true }).map((p) => p.pid));
+  return descendants(list, pid).filter((p) => !proven.has(p.pid));
+}
+
+/**
  * The scripts' tree killer (Task 187, design 5.4): the contract of `endTree` in apps/worker/src/sys.ts, which these plain .mjs
  * files cannot import. On win32 it lists the processes, takes the tree of `pid` by `pidsToEnd` and runs one
  * `<SystemRoot>\System32\taskkill.exe /F /PID a /PID b ...` for exactly those. It never passes `/T`: taskkill builds its tree from the parent pids
  * alone, which Windows never clears, so it would end a stranger that still names a reused pid. No grace: Windows has no SIGTERM for a console
  * program. A pid that is already gone is not an error; any other failure is logged once, never thrown. When the listing fails only `pid` itself is
- * ended (the caller started it). Elsewhere it sends one signal to the pid: `signal`, else SIGTERM with `grace` and SIGKILL without. The supervisor
+ * ended (the caller started it). A process below `pid` that is left running because its creation time (or its parent's) cannot be read is said once, through `warn`
+ * with the list failure's, by pid and name. Elsewhere it sends one signal to the pid: `signal`, else SIGTERM with `grace` and SIGKILL without. The supervisor
  * owns the wait between the two (its kill delay), unlike the worker's, which waits 2 s itself. `run`, `list`, `env`, `kill` and `warn` are test seams.
  */
 export async function endTree(pid, { platform, grace, signal, parentPid, run = runTaskkill, list = listWindowsProcesses, env = process.env, kill = process.kill, warn = console.error }) {
@@ -194,10 +204,17 @@ export async function endTree(pid, { platform, grace, signal, parentPid, run = r
     return;
   }
   let pids = [pid];
+  let left = [];
   try {
-    pids = pidsToEnd(await list(env), pid, parentPid);
+    const listed = await list(env);
+    pids = pidsToEnd(listed, pid, parentPid);
+    if (pids.length > 0) left = unprovenBelow(listed, pid);
   } catch (err) {
     warn(`start: could not list the processes (${err.message}); ending only pid ${pid}`);
+  }
+  if (left.length > 0) {
+    const named = left.map((p) => `${p.pid} (${p.name})`).join(', ');
+    warn(`start: left running, because the creation time of the process or of its parent could not be read and nothing proves it is below pid ${pid}: ${named}`);
   }
   if (pids.length === 0) return;
   const args = ['/F', ...pids.flatMap((one) => ['/PID', String(one)])];
@@ -222,10 +239,10 @@ const hasExited = (child) => typeof child.exitCode === 'number' || typeof child.
  * stranger's. A child without a pid never started: the signal is a no-op on it. Returns the promise of the tree killer on win32 (a caller that
  * must not outlive the `taskkill` awaits it), else undefined.
  */
-export function endChild(child, signal, platform, end = endTree) {
+export function endChild(child, signal, platform, end = endTree, extra = {}) {
   if (platform === 'win32' && child.pid !== undefined) {
     if (hasExited(child)) return Promise.resolve();
-    return end(child.pid, { platform, grace: false, parentPid: process.pid });
+    return end(child.pid, { platform, grace: false, parentPid: process.pid, ...extra });
   }
   child.kill(signal);
   return undefined;

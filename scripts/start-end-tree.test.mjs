@@ -168,6 +168,43 @@ describe('a process whose creation time cannot be read is not proven (the script
   });
 });
 
+describe('what is left running because its creation time cannot be read is said, once per stop', () => {
+  const stopOf = async (rows, parentPid) => {
+    const { calls, run } = fakeTaskkill();
+    const warnings = [];
+    await endTree(100, { platform: 'win32', grace: false, parentPid, run, list: async () => parseWindowsListing(rows.join('\n')), env: { SystemRoot: 'D:\\Win' }, warn: (line) => warnings.push(line) });
+    return { calls, warnings };
+  };
+
+  it('a grandchild without a time: the root and the proven are ended, the grandchild and what is below it are named in one warning', async () => {
+    const { calls, warnings } = await stopOf(['1,0,10,system', '100,1,100,root', '101,100,110,child', '102,101,,grandchild.exe', '103,102,130,below-it'], 1);
+    assert.deepEqual(calls[0][1], ['/F', '/PID', '101', '/PID', '100']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /left running.*creation time.*could not be read.*102 \(grandchild\.exe\), 103 \(below-it\)/);
+    assert.ok(!warnings[0].includes('101 ('), 'the proven child is not named');
+  });
+
+  it('a root without a time: the root is ended alone and what is below it is named', async () => {
+    const { calls, warnings } = await stopOf(['1,0,10,system', '100,1,,root', '101,100,120,child.exe', '102,101,130,grandchild.exe'], 1);
+    assert.deepEqual(calls[0][1], ['/F', '/PID', '100']);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /101 \(child\.exe\), 102 \(grandchild\.exe\)/);
+  });
+
+  it('says nothing when every process below the root is proven, or when nothing is ended because the pid was reused', async () => {
+    assert.deepEqual((await stopOf(['1,0,10,system', '100,1,100,root', '101,100,110,child'], 1)).warnings, []);
+    const reused = await stopOf(['1,0,10,system', '100,555,100,root', '101,100,,child'], 1); // 100 does not have the supervisor as its parent: nothing is ended
+    assert.deepEqual([reused.calls.length, reused.warnings], [0, []]);
+  });
+
+  it('endChild hands the sink on', async () => {
+    const seen = [];
+    await endChild({ pid: 100, exitCode: null, signalCode: null }, 'SIGKILL', 'win32', async (pid, options) => void seen.push(options), { warn: () => undefined });
+    assert.equal(typeof seen[0].warn, 'function');
+    assert.equal(seen[0].parentPid, process.pid);
+  });
+});
+
 describe('the creation time is read in UTC (m6)', () => {
   it('the listing is Windows PowerShell\'s Get-WmiObject over the raw CIM date, converted by CIM_UTC_TICKS (the CIM cmdlets drop the offset)', () => {
     assert.match(WINDOWS_LISTING_TEXT, /^Get-WmiObject Win32_Process/);
