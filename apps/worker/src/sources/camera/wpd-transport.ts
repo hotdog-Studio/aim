@@ -218,7 +218,7 @@ function foldersOf(files: readonly CameraFile[], storages: unknown): string[] {
 function emptyListingNote(reply: Json): string | undefined {
   const count = reply.storageCount;
   if (typeof count !== 'number') return undefined;
-  if (count === 0) return 'shows no storage at all';
+  if (count === 0) return 'shows no storage at all'; // Defensive: the helper answers BUSY first for a device with no storage, so this is not reached today.
   const storages = `${count} ${count === 1 ? 'storage' : 'storages'}`;
   return reply.whole === true ? `shows ${storages}, none with a DCIM folder, and no file on any of them` : `shows ${storages} and no file on them`;
 }

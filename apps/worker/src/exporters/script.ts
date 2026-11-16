@@ -122,7 +122,7 @@ const KEPT_ENV = new Set([
 /**
  * What a hook on Windows also keeps: the system's root (a program that loads a system DLL needs it), where a program keeps its settings
  * (`APPDATA`, `LOCALAPPDATA`) and what finds a program by its name (`COMSPEC`, `PATHEXT`). The POSIX "who runs it" names above have
- * no Windows twin of their own: the system adds `USERPROFILE`, `USERNAME` and the like to any process it starts.
+ * no Windows twin of their own: Node copies `USERPROFILE`, `USERNAME` and the like from the worker's environment into any process it starts.
  */
 const WINDOWS_KEPT_ENV = ['SYSTEMROOT', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PATHEXT'] as const;
 

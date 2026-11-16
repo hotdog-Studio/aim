@@ -566,8 +566,8 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * second snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not
  * found. A pid in `known` whose process exits during the 2 s grace could be handed to an unrelated process before the SIGKILL reaches
  * it; the SIGKILL therefore signals an old pid only while the fresh table still shows it under the parent it had (or init).
- * Limit: an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`) is not signalled at the SIGKILL; pid 1 is the adopter in the
- * image and on macOS.
+ * Limit, a price of that guard (added in Sprint 18's final wave, R1214): an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`)
+ * is no longer signalled at the SIGKILL; pid 1 is the adopter in the image and on macOS.
  */
 async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
   const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => {
