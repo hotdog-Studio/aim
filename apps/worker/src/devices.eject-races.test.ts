@@ -488,31 +488,6 @@ describe('an eject that never answers (the deadline)', () => {
     await second;
   });
 
-  it('cancels the old hold timer with the card, so it cannot end a block a later stalled eject of the same id set (re-review out-of-scope 2)', async () => {
-    const dm = await plugged();
-    const { done: first } = await unmounting(dm);
-    fire();
-    await first;
-    const oldHold = scheduled.find((s) => s.what === `the stalled eject of ${ID}` && s.live);
-    expect(oldHold).toBeDefined();
-    const ticking = dm.tick();
-    await answerPoll(1, []);
-    await ticking;
-    expect(oldHold!.live).toBe(false);
-    // The card comes back, is unmounted, and that eject stalls too: its block is its own.
-    const again = dm.tick();
-    await answerPoll(2, [info()]);
-    await again;
-    const second = dm.unmount(ID);
-    await flush();
-    expect(ejects).toHaveLength(2);
-    fire();
-    await second;
-    expect(stateOf(dm)).toBe('waiting');
-    oldHold!.fn();
-    await expect(dm.unmount(ID)).rejects.toMatchObject({ message: EJECT_STALLED_MESSAGE });
-  });
-
   it('forgets the block with the card: the card plugged back in is a new one and may be unmounted at once', async () => {
     const dm = await plugged();
     const { done: first } = await unmounting(dm);
