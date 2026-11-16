@@ -916,7 +916,11 @@ paths:
                   remotes: {type: array, items: {type: string}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '502': {$ref: '#/components/responses/BadGateway'}
-        '503': {$ref: '#/components/responses/WorkerDown'}
+        '503':
+          description: rclone could not start or list its remotes (the body says why, in rclone's own words, with any `user:pass@` of an address removed and at most 500 characters), or the import service is restarting or did not answer in time.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
   /api/layout/preview:
     post:
       operationId: previewLayout
@@ -1830,9 +1834,10 @@ components:
                 label: {type: string}
     DirListing:
       type: object
-      required: [path, dirs, free_bytes, is_mountpoint, roots]
+      required: [path, dirs, free_bytes, is_mountpoint, roots, platform]
       properties:
         path: {type: string}
+        platform: {type: string, enum: [linux, win32, darwin], description: The system the worker runs on; the picker does not say "not a mountpoint" for a Windows worker.}
         dirs:
           type: array
           items:

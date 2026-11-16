@@ -409,7 +409,7 @@ The Settings form for an instance is generated from the input JSON Schema of `co
   once the job has landed it, so an exporter may put the file in place WITHOUT copying it, but only when `source.only` includes
   the file's kind (another destination that fails for the file would leave a Retry without the original),
   `file.path === file.sourcePath` (no earlier instance made a copy) and both sit on one device (`stat().dev`). Do it so that a
-  crash loses nothing: hard-link the original to a hidden `.part` beside the destination (any link error means copy instead),
+  crash leaves either the original or the finished file, never a partial file under the final name: hard-link the original to a hidden `.part` beside the destination (any link error means copy instead),
   check it is still the size and mtime the job read (`file.size`, `file.mtime`), hash and verify the link, give it the final name,
   and remove the original's name LAST, after everything else of the file's export succeeded (a name that cannot be removed leaves
   the file done and the original for the after-import step). Do not link a file whose `fileRowId` is in `source.derived`, and do
@@ -659,12 +659,13 @@ The rules:
   marked safe. `reason: 'unsupported'` says the volume cannot be ejected, and AIM then treats the
   card like one of a source without `eject`: the session is closed and the card reads "Unmounted".
   A throw counts as `in_use`, with the message `Windows could not eject this card: another program is using it` (`EJECT_IN_USE_MESSAGE`
-  in `@aim/core/plugins`), and so does an `eject` that has not answered in 15 seconds: its late answer is ignored. Ask for the one volume only, never for the device behind it.
+  in `@aim/core/plugins`). An `eject` that has not answered in 15 seconds reads `Windows did not finish ejecting this card in time. Try again in a moment.` (`EJECT_TIMEOUT_MESSAGE`; not "in use", because the system may still be at it): its late answer is ignored, and a second Unmount of that card is refused with `The last eject of this card has not answered yet. Try again in a moment.` until your promise settles, for at most 30 seconds and not past the card's unplug, so an `eject` that never settles holds the block for 30 seconds. A session that does not close within 15 seconds inside an Unmount answers a 409 `The card could not be released in time. Try again in a moment.` and your `eject` is not called. Ask for the one volume only, never for the device behind it.
   A source without `eject` behaves as before. While an `eject` runs the card is busy: a second Unmount, an Import and a Retry of its jobs
   answer 409 `Unmount in progress`, so `eject` is not called twice for one card.
   - **Answer `unsupported` only for a card that can never be ejected.** An eject you could not confirm now (your helper is down, no
     answer in time, the slot changed) is `in_use`, with a message that says what to do; `unsupported` makes AIM call the card "Unmounted"
     and announce it safe to remove. The built-in Windows card reader never answers `unsupported`: a volume stays mounted until Windows ejects it.
+  - **Never list a volume after ejecting it, and settle every call.** A card that your `eject` has answered must not come back from `poll()` until it has media again (below), and an `eject` that you start must settle or reject at some point, because the card cannot be ejected again until it does (the built-in Windows source gives its helper call a client timeout of at least 3 seconds under the 15).
   - **Do not list the volume again until it has media again.** After you answer `{ ejected: true }`, the next `poll()` must not list that
     volume (its letter is gone, or the slot has no media). A listing at the card's key, or of its id under another key, is a new plug and
     brings the card back as a waiting card: with Auto-import on that is a new job, and with "Unmount when done" on an eject, a relist and

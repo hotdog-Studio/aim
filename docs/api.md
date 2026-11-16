@@ -245,7 +245,7 @@ Helpers for the settings forms.
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `GET /api/fs/dirs` | session | Browse the server's folders |
-| `GET /api/rclone/remotes` | session | The rclone remotes |
+| `GET /api/rclone/remotes` | session | The rclone remotes; a 503 `{ error }` with rclone's own words when rclone could not start or list |
 | `POST /api/layout/preview` | session + CSRF | Preview a destination layout |
 
 ### Test hooks

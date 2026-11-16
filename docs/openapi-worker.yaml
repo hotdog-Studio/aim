@@ -431,6 +431,11 @@ paths:
                 properties:
                   remotes: { type: array, items: { type: string } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: rclone could not start or list its remotes; `error` is rclone's own words, with any `user:pass@` of an address removed and at most 500 characters.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /thumbs/clear:
     post:
       operationId: clearThumbnails
