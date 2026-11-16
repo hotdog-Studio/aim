@@ -202,9 +202,25 @@ function uncheckWhenLoaded(): void {
   cy.get(BOX).uncheck();
 }
 
+/**
+ * The page's own `fetch`, spied from before the mount (alias `fetch`): what the page SENT. The intercepts' lists (`@x.all`) are what
+ * Cypress's proxy heard, which comes a moment later and was once listed twice for one request (the first files request, one run in
+ * about eighty), so the assertions on how many requests and which ones read this, and the lists only for what was answered.
+ */
+let pageFetch: sinon.SinonSpy | undefined;
+
+/** The requests the page sent to `path` so far (`/api/jobs/1/files` is the list, `/api/jobs/1/strip` the strip), in the order sent. */
+const sentTo = (path: string): URL[] =>
+  (pageFetch?.getCalls() ?? []).map((c) => new URL(String(c.args[0]), 'http://aim.test')).filter((u) => u.pathname === path);
+const FILES_PATH = '/api/jobs/1/files';
+const STRIP_PATH = '/api/jobs/1/strip';
+
 describe('Hide skipped on the job page', () => {
   beforeEach(() => {
-    cy.window().then((win) => win.localStorage.removeItem(HIDE_SKIPPED_KEY));
+    cy.window().then((win) => {
+      win.localStorage.removeItem(HIDE_SKIPPED_KEY);
+      pageFetch = cy.spy(win, 'fetch').as('fetch') as unknown as sinon.SinonSpy;
+    });
   });
 
   afterEach(() => {
@@ -531,28 +547,41 @@ describe('Hide skipped on the job page', () => {
       filesOf(count, 0).map((f) => (shown.includes(f.id) ? { ...f, status: 'imported', reason: null } : f));
     const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
-    /** `name` in the query of each of the requests `calls` holds, in the order sent. */
-    const asked = (calls: unknown, name: string): Array<string | null> =>
-      (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).searchParams.get(name));
     /** The URLs' queries of the requests `calls` holds, for the message of a failed assertion on them (a stray request shows by its query). */
     const urlsOf = (calls: unknown): string => (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).search || '(none)').join(' ');
-    /** The `page` of each files request made so far (null for the first, which sends none): a snapshot, it does not wait. */
-    const pagesAsked = () =>
-      cy.get('@files.all').then((calls) => asked(calls, 'page'));
+    /** `name` in the query of each request the page sent to `path`, in the order sent. */
+    const pageAsked = (path: string, name: string): Array<string | null> => sentTo(path).map((u) => u.searchParams.get(name));
     /**
-     * Waits until the strip requests made so far have the `after`s `expected`, in the order sent. A request the page sends is known to
-     * the alias a moment after the page has sent it (it comes through Cypress's proxy), so a tile that shows when an answer renders can
-     * be read before the request that the same render sends (the chain's next page) is listed: asserting on a snapshot of the list
-     * failed two runs in twelve on that (gate 8fa4cdd).
+     * What a failed assertion on the page's requests says: what the page sent, and what the proxy heard, which is longer when the proxy
+     * listed a request twice (the harness, not the product: the page's own count is the product's).
      */
-    const aftersAre = (expected: ReadonlyArray<string | null>) =>
-      cy.get('@strip.all').should((calls) => {
-        expect(asked(calls, 'after'), `strip requests: ${urlsOf(calls)}`).to.deep.equal(expected);
+    const sentText = (path: string, heard: unknown): string => {
+      const sent = sentTo(path).length;
+      const listed = (heard as unknown[]).length;
+      const extra = listed > sent ? ` The proxy listed ${listed - sent} more than the page sent: a duplicate at the harness, not the product.` : '';
+      return `the page sent ${sent} request(s) to ${path}: ${sentTo(path).map((u) => u.search || '(none)').join(' ')}; the proxy listed ${listed}: ${urlsOf(heard)}.${extra}`;
+    };
+    /**
+     * Waits until the requests the page has sent to `path` have the `name` values `expected`, in the order sent. The page's own spy
+     * answers at once; waiting is for the chain's next request, which the render that shows a tile sends a moment after the test saw
+     * the tile (reading the proxy's list instead failed two runs in twelve on that, gate 8fa4cdd). `alias` is the intercept whose
+     * list is printed when it fails.
+     */
+    const sentAre = (path: string, alias: string, name: string, expected: ReadonlyArray<string | null>) =>
+      cy.get(alias).should((heard) => {
+        expect(pageAsked(path, name), sentText(path, heard)).to.deep.equal(expected);
       });
-    /** `aftersAre` for the files list's `page`s (null for the first, which sends none). */
-    const pagesAre = (expected: ReadonlyArray<string | null>) =>
-      cy.get('@files.all').should((calls) => {
-        expect(asked(calls, 'page'), `files requests: ${urlsOf(calls)}`).to.deep.equal(expected);
+    /** `sentAre` for the strip's `after`s. */
+    const aftersAre = (expected: ReadonlyArray<string | null>) => sentAre(STRIP_PATH, '@strip.all', 'after', expected);
+    /** `sentAre` for the files list's `page`s (null for the first, which sends none). */
+    const pagesAre = (expected: ReadonlyArray<string | null>) => sentAre(FILES_PATH, '@files.all', 'page', expected);
+    /**
+     * The page has sent exactly `count` requests to `path` by now. A snapshot, for after the state that ends the sequence (the chain's
+     * end, the disabled Next, the count line), so that a request that arrives later and should not is seen by the ones that follow it.
+     */
+    const sentCountIs = (path: string, alias: string, count: number) =>
+      cy.get(alias).should((heard) => {
+        expect(sentTo(path), sentText(path, heard)).to.have.length(count);
       });
 
     /** The held request has reached the route: only then does leaving, unchecking or replacing test the aborting of it. */
@@ -565,10 +594,9 @@ describe('Hide skipped on the job page', () => {
       cy.then(() => hold.run?.());
     }
 
-    /** Spies on `fetch`, which carries the signal the page aborts a request with, and on the console's errors. */
+    /** Spies on the console's errors; `fetch` is spied for every test (`pageFetch`, alias `fetch`), and carries the signal the page aborts a request with. */
     function watchFetch(): void {
       cy.window().then((win) => {
-        cy.spy(win, 'fetch').as('fetch');
         cy.spy(win.console, 'error').as('consoleError');
       });
     }
@@ -625,9 +653,10 @@ describe('Hide skipped on the job page', () => {
         cy.mount(<JobView files={files} />);
         cy.get(TILES).should('have.length', 4);
         aftersAre(['60', '260']);
-        cy.get('@strip.all').then((calls) => expect(asked(calls, 'limit')).to.deep.equal(['200', '200']));
+        sentAre(STRIP_PATH, '@strip.all', 'limit', ['200', '200']);
         cy.get('[data-strip-end]').should('not.exist');
         cy.contains('446 skipped files hidden').should('be.visible');
+        sentCountIs(STRIP_PATH, '@strip.all', 2); // the chain has ended: nothing more was sent after the count line showed
       });
 
       it('says how far it has looked while it does, and the count line takes over when it is done', () => {
@@ -746,7 +775,7 @@ describe('Hide skipped on the job page', () => {
         silenceObserver();
         cy.mount(<JobView files={none} />);
         cy.get(TILES).should('have.length', 60);
-        cy.get('@strip.all').should('have.length', 0);
+        sentCountIs(STRIP_PATH, '@strip.all', 0);
         cy.contains('button', 'Load more (60 left to look through)').click();
         cy.get(TILES).should('have.length', 120);
         aftersAre(['60']);
@@ -758,7 +787,7 @@ describe('Hide skipped on the job page', () => {
         silenceObserver();
         cy.mount(<JobView files={files} />);
         cy.get(TILES).should('have.length', 60);
-        cy.get('@strip.all').should('have.length', 0);
+        sentCountIs(STRIP_PATH, '@strip.all', 0);
         cy.contains('Looking through').should('not.exist');
       });
 
@@ -787,7 +816,7 @@ describe('Hide skipped on the job page', () => {
           </HideSkippedProvider>,
         );
         cy.get('[data-strip-end]').should('not.exist'); // the strip ended
-        cy.get('@strip.all').should('have.length', 1);
+        sentCountIs(STRIP_PATH, '@strip.all', 1);
       });
 
       describe('when the page hands over other data (the job ended and the page refreshed in place)', () => {
@@ -917,6 +946,7 @@ describe('Hide skipped on the job page', () => {
         cy.contains('Showing 1–15 of 15, 11 skipped hidden').should('be.visible');
         cy.contains('button', 'Next').should('be.disabled');
         cy.contains('11 skipped files hidden').should('be.visible');
+        sentCountIs(FILES_PATH, '@files.all', 3); // the end of the list is shown: nothing more was sent
       });
 
       it('says how far it has looked while it does', () => {
@@ -942,6 +972,7 @@ describe('Hide skipped on the job page', () => {
         cy.contains('No files to show: every file listed here was skipped.').should('be.visible');
         pagesAre([null, '2', '3', '4']);
         cy.contains('Showing 16–20 of 20, 5 skipped hidden').should('be.visible');
+        sentCountIs(FILES_PATH, '@files.all', 4);
       });
 
       it('stops when the box is unchecked mid-way: the request in flight is aborted and the rows loaded stay', () => {
@@ -1008,7 +1039,7 @@ describe('Hide skipped on the job page', () => {
         serveList(shown);
         cy.mount(<ListOnly rows={shown} />);
         cy.get(ROWS).should('have.length', 3);
-        cy.get('@files.all').should('have.length', 1);
+        sentCountIs(FILES_PATH, '@files.all', 1);
       });
 
       it('does not look on while the box is off', () => {
@@ -1016,8 +1047,8 @@ describe('Hide skipped on the job page', () => {
         serveList(rows15);
         cy.mount(<ListOnly rows={rows15} />);
         cy.get(ROWS).should('have.length', 5);
-        cy.get('@files.all').should('have.length', 1);
         cy.contains('Showing 1–5 of 15').should('be.visible');
+        sentCountIs(FILES_PATH, '@files.all', 1);
       });
 
       it('marks the requests it sends by itself automatic, and the list\'s own first request not', () => {
@@ -1052,7 +1083,7 @@ describe('Hide skipped on the job page', () => {
         cy.contains('button', 'Skipped 154').click();
         aborted('page=2');
         releaseHeld(hold);
-        pagesAsked().should('not.include', '3');
+        cy.then(() => expect(pageAsked(FILES_PATH, 'page')).not.to.include('3')); // a snapshot: a negative has nothing to wait for
       });
 
       it('sends nothing for the list still drawn while the answer to a filter loads: the chain asks no further page of it', () => {
@@ -1079,7 +1110,7 @@ describe('Hide skipped on the job page', () => {
         cy.wrap(null).should(() => expect(held, 'the request of the filter has reached it').to.have.length(2));
         // Two frames on, the stale list (still under the old filter, with pages to look through) has asked for nothing.
         cy.window().then((win) => new Cypress.Promise<void>((resolve) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => resolve()))));
-        cy.get('@files.all').should('have.length', 3);
+        sentCountIs(FILES_PATH, '@files.all', 3);
         cy.then(() => held.forEach((release) => release()));
       });
 
@@ -1394,8 +1425,10 @@ describe('Hide skipped on the job page', () => {
         cy.intercept({ method: 'GET', pathname: `/api/jobs/1/files/${rowid}` }, item).as(`file${rowid}`);
       }
     }
-    const treeRequests = () =>
-      cy.get('@files.all').then((calls) => (calls as Array<{ request: { url: string } }>).filter((c) => c.request.url.includes('view=tree')));
+    /** The tree requests the page has sent (its own `fetch`, see `pageFetch`: the proxy's list is a moment late and was once listed twice). */
+    const treeRequests = () => cy.then(() => sentTo(FILES_PATH).filter((u) => u.searchParams.get('view') === 'tree'));
+    /** The page has sent exactly `count` files requests, the list and the tree together. */
+    const filesSent = (count: number) => cy.then(() => expect(sentTo(FILES_PATH).map((u) => u.search || '(none)'), 'what the page sent').to.have.length(count));
     const linkTo = (rowid: number): void => {
       cy.window().then((win) => {
         win.location.hash = `#file-${rowid}`;
@@ -1457,7 +1490,7 @@ describe('Hide skipped on the job page', () => {
 
       it('asked for the tree once and asks for nothing more to do it', () => {
         treeRequests().should('have.length', 1);
-        cy.get('@files.all').should('have.length', 2); // the list, then the tree
+        filesSent(2); // the list, then the tree
       });
 
       it('no longer says the box does not apply to the tree', () => {
@@ -1499,7 +1532,7 @@ describe('Hide skipped on the job page', () => {
         cy.get(TREE_ITEMS).should('have.length', 5);
         cy.get('[data-files-tree]').invoke('text').should('equal', 'A/ 3B/ 4C/ 4inner/ 3D/ 2');
         cy.contains('hidden').should('not.exist');
-        cy.get('@files.all').should('have.length', 2);
+        filesSent(2);
         cy.get('@file100.all').should('have.length', 0);
       });
 
@@ -1692,7 +1725,6 @@ describe('Hide skipped on the job page', () => {
             };
           });
         }).as('file100');
-        cy.window().then((win) => cy.spy(win, 'fetch').as('fetch'));
         linkTo(100);
         cy.mount(<TreeView />);
         cy.get(ROWS).should('have.length', 2);

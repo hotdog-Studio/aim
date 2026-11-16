@@ -372,6 +372,15 @@ describe('command routes', () => {
     expect(await res.json()).toEqual({ error: 'Card is still being detected' });
   });
 
+  // The picker's "Could not load the choices: <this text>": when rclone cannot start the worker answers 503 with rclone's own words.
+  it("relays the rclone picker's 503 and rclone's words verbatim, not the 'service restarting' text of a worker that is down", async () => {
+    const words = 'rclone rcd could not start: spawn rclone ENOENT';
+    await startStub({ 'GET /rclone/remotes': () => ({ status: 503, body: { error: words } }) });
+    const res = await call(rcloneRemotes.GET, 'GET', '/api/rclone/remotes', {});
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: words });
+  });
+
   it("relays the worker's 409 and 404 for a card delete verbatim", async () => {
     await startStub({
       'DELETE /volumes/v1': () => ({ status: 409, body: { error: 'Unplug it first' } }),
