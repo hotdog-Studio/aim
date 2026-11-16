@@ -20,7 +20,7 @@ const FLAGS: ReadonlyArray<{ key: GeneralFlag; label: string; help: string }> = 
     label: 'Only camera folders',
     help: 'Only treat volumes with a known camera folder as camera cards (DCIM, PRIVATE/M4ROOT, PRIVATE/AVCHD, XDROOT, CONTENTS, a RED .RDM folder or a Blackmagic .braw file), and import only the files in them. Does not apply to drop folders and uploads.',
   },
-  { key: 'unmount_when_done', label: 'Unmount when done', help: 'Unmount the card after every exporter finishes.' },
+  { key: 'unmount_when_done', label: 'Unmount when done', help: 'Unmount the card (on Windows, eject it) after every exporter finishes.' },
   {
     key: 'ask_on_new_card',
     label: 'Ask on new card',

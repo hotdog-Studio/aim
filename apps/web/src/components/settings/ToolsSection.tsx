@@ -21,8 +21,9 @@ export function ToolsSection({ tools, plugins }: Readonly<ToolsSectionProps>): R
         Tools
       </h2>
       <p className={HINT}>
-        Programs AIM starts for some features. Install one, or put it in the tools folder, and it is found within a minute. A missing tool stops
-        only the features that need it.
+        Programs AIM starts for some features. Install one, or put it in the tools folder, and AIM finds it within a minute; this list is as the
+        page loaded, so reload the page to see it here. Where a missing one can be fetched, its row says which command does it. A missing tool
+        stops only the features that need it.
       </p>
       {tools.length === 0 ? (
         <p className={MUTED}>The worker has not reported its tools yet.</p>

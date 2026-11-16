@@ -135,6 +135,7 @@ describe('<SettingsPage>', () => {
   it('saves Import behaviour as the whole document, then says Saved until the next edit', () => {
     cy.intercept(PUT, { body: { ok: true, reloaded: true } }).as('put');
     mount();
+    cy.get(section('Import behaviour')).should('contain.text', 'Unmount the card (on Windows, eject it) after every exporter finishes.');
     cy.get(section('Import behaviour')).contains('label', 'Auto-import').find('input').should('be.checked').uncheck();
     cy.get(section('Import behaviour')).contains('button', 'Save').should('be.enabled').click();
     cy.wait('@put').its('request.body').should('deep.equal', { ...doc, general: { ...doc.general, auto_import: false }, revision: REVISION });
@@ -754,6 +755,11 @@ describe('<SettingsPage>', () => {
       cy.get('section#tools li:contains("immich")')
         .should('contain.text', 'immich was found at C:\\npm\\immich.cmd, but it is a .cmd shim AIM cannot run')
         .and('contain.text', 'immich-cli (off)');
+    });
+
+    it('tells the reader the list is as the page loaded, so a tool installed since needs a reload to show (final review M4)', () => {
+      mountWithTools();
+      cy.get('section#tools').should('contain.text', 'AIM finds it within a minute').and('contain.text', 'reload the page to see it here');
     });
 
     it('names each feature that needs a tool by its display name, the core one included', () => {
