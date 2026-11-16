@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 
 import { plan } from './ci-release.mjs';
 import {
@@ -946,7 +947,7 @@ describe('small things of the final review', () => {
     const fakeProcess = { exitCode: undefined };
     // The script is `fetch(...).then(...)`: run it with a fetch that answers 304, which has no body at all.
     new Function('fetch', 'console', 'process', script)(() => Promise.resolve({ ok: false, status: 304, body: null }), { log: (l) => printed.push(l) }, fakeProcess);
-    await new Promise((resolve) => setImmediate(resolve));
+    await nextTurn();
     assert.deepEqual(printed, ['HTTP 304']);
     assert.equal(fakeProcess.exitCode, 1);
   });
