@@ -14,10 +14,11 @@ const actualFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 const win = 'win32';
 
 describe('roots on Windows are compared case-insensitively, with / the same as \\ (Task 184)', () => {
-  // A share is not looked up: on a Windows host that would ask the network.
+  // A share is not looked up: on a Windows host that would ask the network. Drive Q: is refused by the mock itself, so a PC that has a Q: (a mapped
+  // share) answers as one that has not.
   beforeEach(() => {
     vi.mocked(realpathSync.native).mockImplementation(((p: string) => {
-      if (p.startsWith('\\\\')) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+      if (p.startsWith('\\\\') || /^q:/i.test(p)) throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
       return actualFs.realpathSync.native(p);
     }) as typeof realpathSync.native);
   });

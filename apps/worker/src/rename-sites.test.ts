@@ -113,6 +113,11 @@ describe('no product code renames a finished file around renameRetry', () => {
   const ALLOWED = new Set(['apps/worker/src/fsutil.ts', 'apps/worker/src/config-dir.ts']);
   /** A member call on any identifier (`fsp.rename(`, `fs.promises.renameSync(`) or a bare imported `rename(`. */
   const RENAME_CALL = /(?:\.|(?<![\w$]))rename(?:Sync)?\(/;
+  /** An import under another name (`import { rename as mv }`), which `mv(a, b)` would hide from `RENAME_CALL`. */
+  const RENAME_ALIAS = /\brename(?:Sync)?\s+as\s+\w+/;
+  /** A reference to the file system's rename that is not a call (`const mv = fs.promises.rename;`), which is called by another name later. */
+  const RENAME_REFERENCE = /\b(?:fs|fsp|promises)\.(?:promises\.)?rename(?:Sync)?\b(?!\()/;
+  const renamesAround = (text: string): boolean => RENAME_CALL.test(text) || RENAME_ALIAS.test(text) || RENAME_REFERENCE.test(text);
   /** A `.ts`/`.tsx` file that is not a unit test (`.test.`) or a component spec (`.cy.`). */
   const isProductSource = (name: string): boolean => /\.tsx?$/.test(name) && !/\.(?:test|cy)\.tsx?$/.test(name);
 
@@ -137,7 +142,7 @@ describe('no product code renames a finished file around renameRetry', () => {
     const texts = await Promise.all(files.map((file) => readFile(file, 'utf8')));
     const offenders = files
       .map((file) => path.relative(repo, file).split(path.sep).join('/'))
-      .filter((rel, i) => !ALLOWED.has(rel) && RENAME_CALL.test(texts[i] ?? ''));
+      .filter((rel, i) => !ALLOWED.has(rel) && renamesAround(texts[i] ?? ''));
     expect(files.length).toBeGreaterThan(100);
     expect(offenders).toEqual([]);
   }, 20_000);
@@ -149,5 +154,15 @@ describe('no product code renames a finished file around renameRetry', () => {
     expect(RENAME_CALL.test('  fs.renameSync(a, b);')).toBe(true);
     expect(RENAME_CALL.test('  await renameRetry(a, b);')).toBe(false);
     expect(RENAME_CALL.test('  const move = deps.rename ?? fs.promises.rename;')).toBe(false);
+  });
+
+  it('the other two patterns catch an aliased import and a reference that is not a call, and leave a seam of the caller and renameRetry alone', () => {
+    expect(renamesAround("import { rename as mv } from 'node:fs/promises';")).toBe(true);
+    expect(renamesAround("import { renameSync as moveFile, rmSync } from 'node:fs';")).toBe(true);
+    expect(renamesAround('  const mv = fs.promises.rename;')).toBe(true);
+    expect(renamesAround('  const mv = fsp.rename;')).toBe(true);
+    expect(renamesAround('  const move = deps.rename ?? opts.rename;')).toBe(false);
+    expect(renamesAround("import { renameRetry as retry } from './fsutil.ts';")).toBe(false);
+    expect(renamesAround('  await renameRetry(a, b);')).toBe(false);
   });
 });
