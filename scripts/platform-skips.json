@@ -315,6 +315,12 @@
       "cases": 15
     },
     {
+      "file": "apps/worker/src/win-helper-wpd.windows.test.ts",
+      "title": "beforeAll",
+      "group": "skip-reason-helper",
+      "cases": 0
+    },
+    {
       "file": "apps/worker/src/win-helper.windows.test.ts",
       "title": "the real aim-helper.exe (Windows only, with the in-box C# compiler)",
       "group": "windows-real-helper",
