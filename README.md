@@ -105,7 +105,7 @@ The first build takes several minutes. Open `http://<host>:8090`. Once the worke
 database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
 answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
 
-Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Jenkins build 8 (`v1.18.2`) is the first to have built all three, started each once (the arm64 image's start check, with the sign-in, passed; the Windows image's, on `mcr.microsoft.com/windows/server:ltsc2025`, passed after 50 seconds with 13 programs and the sign-in) and pushed them; it has happened once, and nobody is recorded as having run the pushed images. A Windows container is expected to see no card reader or camera. See [Deploying](docs/deploy.md#the-three-images).
+Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Jenkins build 8 (`v1.18.2`) was the first to build all three, start each once (the arm64 image's start check, with the sign-in, passed after 4 seconds; the Windows image's, on `mcr.microsoft.com/windows/server:ltsc2025`, passed after 50 seconds with 13 programs and the sign-in) and push them, and build 10 (`v1.18.3`) did it a second time (arm64 after 4 seconds, Windows after 84 seconds); each figure is one measurement on one agent, and nobody is recorded as having run the pushed images beyond that check. A Windows container is expected to see no card reader or camera. See [Deploying](docs/deploy.md#the-three-images).
 
 - `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
   Back it up and keep it across rebuilds.
@@ -119,7 +119,7 @@ Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a
 
 ## Quick start on Windows
 
-AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. This is the first part of Windows support, and
+AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. Windows support arrived in five releases (`v1.18.0` to `v1.18.4`, the last a final fix wave written before its build), and
 it has limits you should know before you start:
 
 - **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a USB camera or phone, from a network camera, from a drop folder and a browser upload, starts the rclone remote source and says whether
@@ -130,7 +130,7 @@ it has limits you should know before you start:
   (owner's checks in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)); USB is the supported way for every maker, and Sony and the current Nikon Z are recorded as not supported over the network. See [Cameras in PTP/MTP mode](#cameras-in-ptpmtp-mode).
 - **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights; whether Windows lets Hugin's installer unpack without them is known only for the development PC); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
   program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself on Windows. The Electron builds planned for every system are meant to carry their tools; none exists yet.
-- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is built by the release pipeline (build 8 built it on `windows/server:ltsc2025`, started it and pushed it, after builds 3 and 5 had failed its start check on Server Core and build 6 had lost the pull of its base: [docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
+- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is built by the release pipeline (builds 8 and 10 built it on `windows/server:ltsc2025`, started it and pushed it, after builds 3 and 5 had failed its start check on Server Core and build 6 had lost the pull of its base: [docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
   on Windows.
 
 1. Install Node 24.2 or later (64-bit), so that `node` runs in a console.
@@ -350,7 +350,7 @@ with any of them yet**: the tests use a fake `gphoto2`, a fake helper and a came
   one that stays busy while it is listed is asked again less often, up to every 5 minutes.
 - Run AIM on a headless host, or turn the desktop's automounter off. A desktop session's `udisks2`
   mounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can.
-- On Windows, set the camera to PTP or MTP (file transfer), and unlock a phone: a locked phone, or a camera another program (Windows Photos' import, a maker's app) is using, shows `Camera busy or locked`. Only a storage that has a `DCIM` folder is read there.
+- On Windows, set the camera to PTP or MTP (file transfer), and unlock a phone: a locked phone, or a camera another program (Windows Photos' import, a maker's app) is using, shows `Camera busy or locked`. When some storage has a `DCIM` folder only the storages that have one are read; when none has (a Sony in MTP mode, whose card has date folders) the whole device is read, as on Linux, and "Only camera folders" decides: a phone with no `DCIM` is walked file by file, which takes minutes. A device that shows no storage at all reads `Camera busy or locked` too (a locked phone and a camera with no card look alike).
   A camera first imported on Linux is read again once on Windows (its files are downloaded again and a destination that has them skips them); see [operations.md](docs/operations.md#cameras-over-usb-on-windows).
 - A camera on Wi-Fi or Ethernet (PTP/IP) is added by address in Settings → Sources → Camera →
   Network cameras (Linux, through `gphoto2`), or, on any system, as a **Network camera** source (Settings → Sources → Add source). One that does not answer shows `Camera not reachable` and is asked again less
