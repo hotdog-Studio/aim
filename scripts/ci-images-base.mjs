@@ -88,13 +88,16 @@ export function shippedPrograms({ manifest, toolsDir }) {
 const MIN = 60_000;
 /**
  * The bound of ONE pull, both attempts together (R1161): 120 minutes. Build 6 (8415c9f) showed a pull of the 6.7 GB base that did not finish in 45 minutes, twice, on
- * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work.
+ * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work. Build 8 (a29ae2e) then pulled the base in 51.9 minutes,
+ * once, so 120 is 2.3 times one measurement.
  */
 export const PULL_BOUND_MS = 120 * MIN;
 /**
- * A failed attempt is tried once more only when at least HALF of the pull's bound is left (60 minutes). Why 60: no pull of this base has been seen to finish (build 6's
- * did not in 45 minutes, and 10 to 25 minutes for a working one is an unmeasured estimate), so a second attempt given less than the time the first needed is the same
- * loss, later. With less left the stage stops with the FIRST attempt's error and says so (a judgement, to be replaced by a measured pull time).
+ * A failed attempt is tried once more only when at least HALF of the pull's bound is left (60 minutes). Why 60: a second attempt given less than the time the first
+ * needed is the same loss, later. With less left the stage stops with the FIRST attempt's error and says so. What is known now: build 6's pulls did not finish in 45
+ * minutes, and build 8 (a29ae2e) pulled `windows/server:ltsc2025` in 51.9 minutes, once, on one agent (both layers downloaded by minute 2.8, unpacked by minute 51.9,
+ * 16.4 GB of the drive taken), so 60 minutes is 8 more than that one measurement and 120 is 2.3 times it. The 60 is still a judgement resting on one pull, not a measured
+ * threshold; `windows:ltsc2019` has never been pulled.
  */
 export const PULL_RETRY_MIN_MS = 60 * MIN;
 /** A line at least this often while a pull runs, even when docker says nothing (it prints no progress when its output is not a terminal). */
@@ -115,6 +118,7 @@ export const STATE_MS = 120_000;
  * Per candidate that is pulled: `isLocal` 1 (60 s), `removeContainer` before and after the listing 3 each (inspect 60 s and removal 120 s), `listing` 5 (its bound),
  * `rejected` 2 (the removal of a rejected base: `image rm` 120 s; a refused base's `image inspect` is 60 s), and the pull itself, `PULL_BOUND_MS`.
  * The second candidate is pulled only after the first was LISTED and rejected, so the first pull had finished inside its bound.
+ * Measured so far (build 8, one run): the pull, 51.9 minutes. The other steps' figures are bounds and estimates: that console records no per-step times.
  */
 export const STEP_MINUTES = { acquire: 10, checkout: 5, engineAndSweep: 7, install: 20, fetch: 15, state: 4, locate: 6, cleanup: 2, isLocal: 1, removeContainer: 3, listing: 5, rejected: 2 };
 export function worstCaseMinutes(steps = STEP_MINUTES) {
