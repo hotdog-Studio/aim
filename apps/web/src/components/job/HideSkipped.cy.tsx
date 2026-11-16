@@ -903,15 +903,17 @@ describe('Hide skipped on the job page', () => {
       /** Counts for a list of `total` rows. */
       const counts = (total: number) => ({ ...COUNTS, all: total });
 
-      /** The list's pages of `rows`, `PER_PAGE` to a page, answered by the `page` asked for; the second request waits for `hold.run`. */
+      /**
+       * The list's pages of `rows`, `PER_PAGE` to a page, answered by the `page` asked for; the first request for page 2 waits for
+       * `hold.run`. Chosen by what is asked for, not by its place in the order: a request of the test before, listed late by the proxy,
+       * must not take the place of the one that is held.
+       */
       function serveList(rows: JobFileItem[], hold?: { run?: () => void }): void {
-        let calls = 0;
         cy.intercept(FILES, (req) => {
-          calls += 1;
           const n = Number(req.query.page ?? 1);
           const answer = (): void =>
             req.reply({ items: rows.slice((n - 1) * PER_PAGE, n * PER_PAGE), total: rows.length, counts: counts(rows.length), page: n, per_page: PER_PAGE });
-          if (hold === undefined || calls !== 2) {
+          if (hold === undefined || hold.run !== undefined || n !== 2 || req.query.status !== undefined) {
             answer();
             return;
           }
@@ -1092,7 +1094,8 @@ describe('Hide skipped on the job page', () => {
           const n = Number(req.query.page ?? 1);
           const answer = (): void =>
             req.reply({ items: rows15.slice((n - 1) * PER_PAGE, n * PER_PAGE), total: rows15.length, counts: counts(rows15.length), page: n, per_page: PER_PAGE });
-          if (held.length === 0 && req.query.status === undefined && req.query.page === undefined) {
+          // The chain's page 2 and the filter's own request are held; anything else (the first page, a late request of the test before) is answered.
+          if (!(req.query.status === undefined && n === 2) && req.query.status !== 'imported') {
             answer();
             return;
           }
