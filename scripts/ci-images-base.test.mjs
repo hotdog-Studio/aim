@@ -602,11 +602,17 @@ describe('the Windows base stage\'s bound is computed in one place and the texts
     assert.equal(worstCaseMinutes({ ...STEP_MINUTES, install: 21 }).both, 398, 'the sum follows its steps');
   });
 
-  it('the Jenkinsfile\'s bounds are the computed ones (the wait for the agent, the base stage; the node block adds the image stage\'s 150 minutes), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
+  it('the Jenkinsfile\'s bounds are the computed ones (the wait for the agent, the base stage; the node block adds the node wait, the checkout, the image stage and a slack), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
     const jenkins = text('Jenkinsfile');
     const given = /onAgentSoon\('windows-x64', (\d+), (\d+)\)/.exec(jenkins);
-    // D100: the base and the image are ONE node block on the agent, so the block's bound is the base stage's computed bound plus the image stage's 150 minutes, and each stage keeps its own timeout inside it
-    assert.deepEqual([Number(given?.[1]), Number(given?.[2])], [STEP_MINUTES.acquire, STAGE_BOUND_MINUTES + 150]);
+    // D100: the base and the image are ONE node block on the agent. Its bound is the wait for the node (10) and the checkout (5), the base stage's computed bound (420), the image stage's 150 and
+    // 15 of slack (the stamps and the finally): 600, so an inner timeout, never the block's own, ends a slow stage. Each stage keeps its own timeout inside the block.
+    const IMAGE_STAGE_MINUTES = 150;
+    const BLOCK_SLACK_MINUTES = 15;
+    const blockBound = STEP_MINUTES.acquire + STEP_MINUTES.checkout + STAGE_BOUND_MINUTES + IMAGE_STAGE_MINUTES + BLOCK_SLACK_MINUTES;
+    assert.equal(blockBound, 600);
+    assert.deepEqual([Number(given?.[1]), Number(given?.[2])], [STEP_MINUTES.acquire, blockBound]);
+    assert.ok(jenkins.includes(`timeout(time: ${IMAGE_STAGE_MINUTES}, unit: 'MINUTES')`), 'the image stage\'s own timeout');
     assert.ok(jenkins.includes(`timeout(time: ${STAGE_BOUND_MINUTES}, unit: 'MINUTES')`), 'the base stage\'s own timeout is the computed bound');
     const { one, both } = worstCaseMinutes();
     const register = text('docs/superpowers/plans/rulings-register.md');

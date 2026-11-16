@@ -121,7 +121,9 @@ describe('the platform images (D100: on main or on request, beside the tests, pu
     assert.ok(!/node\(|onAgent|ci-images|linux-arm64|windows-x64|stash|unstash/.test(controllerText), 'the controller\'s closure knows nothing of the agents');
     const version = stageText('Version');
     assert.ok(version.indexOf('if (platformsNow) {') < version.indexOf("stash name: 'aim-ci-images'"), 'the stash is made only for a build with platform images');
-    assert.match(version, /\} else if \(platformImages != 'off'\) \{\s+currentBuild\.description = 'no platform images \(built on main, or on request: BUILD_PLATFORM_IMAGES\); a release of this branch is the linux\/amd64 image only'/);
+    assert.match(version, /\} else if \(platformImages != 'off'\) \{\s+if \(releasingBranch\(version\)\) \{\s+currentBuild\.description = 'no platform images \(built on main, or on request: BUILD_PLATFORM_IMAGES\); a release of this branch is the linux\/amd64 image only'/);
+    // a branch that never releases does not claim a release (M7)
+    assert.match(version, /\} else \{\s+currentBuild\.description = 'no platform images, and this branch does not release \(platform images are built on main, or on request: BUILD_PLATFORM_IMAGES\)'/);
   });
 
   it('are built IN PARALLEL with the controller\'s stages, from right after Version, one top-level parallel with failFast', () => {
@@ -134,7 +136,9 @@ describe('the platform images (D100: on main or on request, beside the tests, pu
     // the controller's failure: parallel throws it, the catch cleans by name and throws it again
     assert.match(code, /\} catch \(e\) \{\s+echo "[^"]*"\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+throw e\s+\}\s+if \(platformFailure != null\) \{/);
     // the platforms' failure: caught inside their own branch (so failFast is not triggered by it), kept, cleaned
-    assert.match(platformText, /\} catch \(e\) \{\s+echo "platform images: the build ended early: \$\{e\}"\s+platformFailure = e\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+\}\s+\}/);
+    assert.match(platformText, /\} catch \(e\) \{\s+echo "platform images: the build ended early: \$\{e\}"\s+platformFailure = e\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+stage\('Platform images failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}\s+\}\s+\}/);
+    // the stage view shows the failure, and the marker never touches the build result (a result is only ever made worse): the failure is still thrown after the join
+    assert.ok(!/buildResult: '(FAILURE|UNSTABLE)'/.test(platformText));
     assert.ok(!/throw/.test(platformText), 'the platforms\' branch never throws: only the join does');
     // the join throws it before anything is released
     assert.match(code, /if \(platformFailure != null\) \{\s+echo '[^']*'\s+throw platformFailure\s+\}/);
@@ -163,7 +167,7 @@ describe('the platform images (D100: on main or on request, beside the tests, pu
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30], ['windows-x64', 90]], 'only the pushes use the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['linux-arm64', 10, 120], ['windows-x64', 10, 570], ['linux-arm64', 10, 30], ['windows-x64', 10, 30]], 'the builds, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['linux-arm64', 10, 120], ['windows-x64', 10, 600], ['linux-arm64', 10, 30], ['windows-x64', 10, 30]], 'the builds, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.match(platformText, /agentBuilds\.failFast = true\s+parallel agentBuilds/);
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -178,6 +182,12 @@ describe('the platform images (D100: on main or on request, beside the tests, pu
   it('each agent checks out its own tree, at the controller\'s commit', () => {
     assert.equal(platformText.split('def got = checkout scm').length - 1, 2);
     assert.equal(platformText.split('if (got.GIT_COMMIT != commit)').length - 1, 2);
+  });
+
+  it('each agent\'s work lists its platform as built before anything else, so the clean-up finds what a failed or aborted step left (arm64 and win)', () => {
+    assert.match(armText, /stage\('Image: linux-arm64'\) \{\s+platformsBuilt << 'arm64'\s+deleteDir\(\)/);
+    assert.match(winText, /platformsBuilt << 'win'\s+try \{\s+deleteDir\(\)/);
+    assert.equal(code.split('platformsBuilt << ').length - 1, 2);
   });
 
   it('arm64 starts with the Docker engine check, then the sweep, the build and the start check', () => {
@@ -197,7 +207,8 @@ describe('the platform images (D100: on main or on request, beside the tests, pu
   it('are cleaned in the pipeline\'s finally, whatever the result, and a clean never fails the build', () => {
     assert.match(code, /\} finally \{\s+cleanPlatformImages\(platformsBuilt, imageEnv\)\s+notifyNtfy\(\)/);
     const clean = code.slice(at('def cleanPlatformImages'), at('def platformsWanted'));
-    assert.match(clean, /try \{[\s\S]*onAgent\(labels\[key\], 10\)[\s\S]*\} catch \(e\) \{\s+echo/);
+    assert.match(clean, /try \{[\s\S]*onAgentSoon\(labels\[key\], 2, 10\)[\s\S]*\} catch \(e\) \{\s+built\.remove\(key\)\s+echo/, 'one short attempt per platform: 2 minutes to start, 10 to clean, and a failed one leaves the list (M3)');
+    assert.ok(!/onAgent\(/.test(clean), 'the clean-up has no plain onAgent: its wait for the node was 10 minutes, up to three times');
     assert.match(clean, /clean \$\{key\}/);
   });
 
@@ -231,8 +242,8 @@ describe('the Windows agent\'s work (R1160: the base first; D100: one node block
     assert.ok(!controllerText.includes('Windows base'));
   });
 
-  it('runs on the Windows agent through onAgentSoon (10 minutes to get the node, 570 for the node block: the base\'s 420 and the image\'s 150), in ONE block with one checkout, cleaned in a finally', () => {
-    assert.match(winText, /onAgentSoon\('windows-x64', 10, 570\) \{/);
+  it('runs on the Windows agent through onAgentSoon (10 minutes to get the node, 600 for the node block: 10 + 5 + the base\'s 420 + the image\'s 150 + 15 of slack), in ONE block with one checkout, cleaned in a finally', () => {
+    assert.match(winText, /onAgentSoon\('windows-x64', 10, 600\) \{/);
     assert.equal(winText.split('onAgentSoon(').length - 1, 1, 'one node block for both stages: the executor is never released between them');
     assert.equal(winText.split('def got = checkout scm').length - 1, 1);
     assert.match(winText, /platformsBuilt << 'win'\s+try \{\s+deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\)/);
@@ -253,7 +264,11 @@ describe('the Windows agent\'s work (R1160: the base first; D100: one node block
   });
 
   it('pnpm install runs ONCE on the Windows agent per build: the image stage reuses the base stage\'s install, in the same workspace at the same commit', () => {
-    assert.equal(code.split("bat 'corepack pnpm install --frozen-lockfile'").length - 1, 1, 'one install in the whole file for the agent');
+    // any spelling of an install on the agent (install, i, add, ci), not one literal: the platform lane has exactly one, in the base stage
+    const installs = (text) => [...text.matchAll(/\bpnpm\s+(?:install|i|add|ci)\b/g)].length;
+    assert.equal(installs(platformText), 1, 'one install in the whole platform lane');
+    assert.equal(installs(base), 1, 'and it is the base stage\'s');
+    assert.equal(installs(armText), 0, 'the arm64 build installs nothing on the host (the Dockerfile builds in the image)');
     assert.ok(!/install/.test(image), 'the image stage installs nothing');
     assert.ok(!/deleteDir|checkout/.test(image), 'and does not clear or re-check-out the workspace its install is in');
     assert.ok(winText.indexOf("stage('Windows base: windows-x64')") < winText.indexOf("stage('Image: windows-x64')"));
@@ -332,6 +347,9 @@ describe('a tag never goes up with a platform image that cannot be pushed, and a
     assert.match(push, /bat 'node scripts\/ci-images\.mjs push win'\s+\}\s+platformsPushed << 'win'/);
     assert.match(push, /\} catch \(e\) \{[\s\S]*RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the \$\{missing\} image was NOT pushed[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
     assert.match(push, /run this build again on the SAME commit/);
+    // M1: main rebuilds with Build Now; a branch build that asked must ask again, a plain Build Now would make no platform images
+    assert.match(push, /def again = env\.BRANCH_NAME == 'main' \? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORM_IMAGES ticked before the branch moves \(a plain Build Now would make no platform images\)'/);
+    assert.match(push, /def repair = "run this build again on the SAME commit \(\$\{again\}\)/);
     // m2: when both pushes finished and something after them failed, no image is missing, and the text says so instead of naming an empty one
     assert.match(push, /if \(notPushed\.isEmpty\(\)\) \{[\s\S]*both platform images were pushed; the build failed after them[\s\S]*\} else \{\s+echo "RELEASE v\$\{version\} IS INCOMPLETE/);
     assert.ok(push.indexOf('notPushed.isEmpty()') < push.indexOf('the ${missing} image was NOT pushed'), 'the missing-image text lives only in the branch that has a missing image');

@@ -174,12 +174,14 @@ def platformImageEnv(scmVars, String version) {
 
 // Removes what a build made on the agents (scripts/ci-images.mjs clean: first its check container by name with its volumes, then its images, each
 // by exact name, never a prune), for the platforms still listed as built, and takes each off the list once done. Runs when the platform build stage
-// fails or is aborted and again in the pipeline's finally, so what a killed agent step left behind goes at once; it never fails the build.
+// fails or is aborted and again in the pipeline's finally, so what a killed agent step left behind goes at once; it never fails the build. ONE short attempt per
+// platform: the agent has 2 minutes to start the clean (onAgentSoon) and 10 for the clean itself, and a platform whose attempt failed also leaves the list, so an offline agent
+// costs a failed build at most that once per agent, not once per call site.
 def cleanPlatformImages(List built, List imageEnv) {
     def labels = [arm64: 'linux-arm64', win: 'windows-x64']
     for (def key : built.toList()) {
         try {
-            onAgent(labels[key], 10) {
+            onAgentSoon(labels[key], 2, 10) {
                 deleteDir()
                 unstash 'aim-ci-images'
                 withEnv(imageEnv) {
@@ -192,7 +194,8 @@ def cleanPlatformImages(List built, List imageEnv) {
             }
             built.remove(key)
         } catch (e) {
-            echo "could not remove the ${key} containers and images on ${labels[key]}: ${e}"
+            built.remove(key)
+            echo "could not remove the ${key} containers and images on ${labels[key]} (not tried again: remove aim-ci-${key}-<sha8> and the aim-ci-${key}:<sha8> image there by hand): ${e}"
         }
     }
 }
@@ -297,8 +300,13 @@ node {
             def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORM_IMAGES was ticked for this build'
             echo "platform images: ${why}; they are built on the agents beside the tests and pushed only after the quality gate and the tag"
         } else if (platformImages != 'off') {
-            currentBuild.description = 'no platform images (built on main, or on request: BUILD_PLATFORM_IMAGES); a release of this branch is the linux/amd64 image only'
-            echo "no platform images for branch '${env.BRANCH_NAME}': they are built on main, or on request (BUILD_PLATFORM_IMAGES). A release of this branch is the linux/amd64 image only."
+            if (releasingBranch(version)) {
+                currentBuild.description = 'no platform images (built on main, or on request: BUILD_PLATFORM_IMAGES); a release of this branch is the linux/amd64 image only'
+                echo "no platform images for branch '${env.BRANCH_NAME}': they are built on main, or on request (BUILD_PLATFORM_IMAGES). This branch's release is the linux/amd64 image only."
+            } else {
+                currentBuild.description = 'no platform images, and this branch does not release (platform images are built on main, or on request: BUILD_PLATFORM_IMAGES)'
+                echo "no platform images for branch '${env.BRANCH_NAME}', which does not release: they are built on main, or on request (BUILD_PLATFORM_IMAGES)."
+            }
         }
     }
 
@@ -530,11 +538,11 @@ node {
                     }
                 },
                 'windows-x64': {
-                    // ONE node block for the Windows base and the Windows image (570 = the base's 420 and the image's 150 minutes): one checkout and ONE `pnpm install` on the agent. Reusing
+                    // ONE node block for the Windows base and the Windows image (600 minutes): one checkout and ONE `pnpm install` on the agent. The arithmetic: the outer bound also covers the wait for the node (10), the checkout (5) and the work between the stages, so it is 10 + 5 + the base's 420 + the image's 150 = 585, plus 15 of slack = 600; an inner timeout, never the outer one, is what ends a slow stage (a test ties 600 to the computed figures). Reusing
                     // the install is safe because nothing separates the two stages: the same node block, so the same executor and workspace, never released to another build in between (a
                     // second block would have to queue again, and the 10-minute bound would fail the build if another build held the agent), at the commit checked once and compared to the built one,
                     // with `--frozen-lockfile` the only install. The workspace is removed once, in the finally.
-                    onAgentSoon('windows-x64', 10, 570) {
+                    onAgentSoon('windows-x64', 10, 600) {
                         platformsBuilt << 'win'
                         try {
                             deleteDir()
@@ -596,6 +604,13 @@ node {
             platformFailure = e
             // an aborted or failed agent step never ran its own cleanup: remove its check container and images now, from here
             cleanPlatformImages(platformsBuilt, imageEnv)
+            // show it in the stage view: this lane ends normally (the failure is thrown after the join), so a red marker stage says it. buildResult 'SUCCESS' never changes the build
+            // result (a result is only ever made worse); the marker's own `error` is caught here, never thrown, so the failure semantics stay as they are.
+            stage('Platform images failed') {
+                catchError(buildResult: 'SUCCESS', stageResult: 'FAILURE') {
+                    error "the platform images did not get built: ${e}"
+                }
+            }
         }
     }
 
@@ -761,7 +776,9 @@ node {
                     if (!platformsPushed.contains(key)) { notPushed << key }
                 }
                 def missing = notPushed.join(' and ')
-                def repair = "run this build again on the SAME commit (Replay it, or Build Now before the branch moves): it finds v${version} on HEAD, treats it as a rebuild, builds all three images again and pushes all three"
+                // main builds all three images by itself; a branch build got them only because BUILD_PLATFORM_IMAGES was ticked, and a plain Build Now would run with the default (false) and push the amd64 image only
+                def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORM_IMAGES ticked before the branch moves (a plain Build Now would make no platform images)'
+                def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, builds all three images again and pushes all three"
                 if (notPushed.isEmpty()) {
                     // Both pushes finished and something after them failed (an agent lost in its finally): no image is missing, and the text must not say one is.
                     echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and both platform images were pushed; the build failed after them (${e}). Check the registry for :${version}-arm64 and :${version}-win: if both are there, nothing needs repair."
