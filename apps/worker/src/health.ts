@@ -30,6 +30,8 @@ export interface HealthMonitorDeps {
   now?: () => Date;
   /** The worker's operating system: how roots are compared and what a mountpoint is. This machine's when omitted. */
   platform?: Platform;
+  /** The environment the worker was built with: the one its tool lookups read (`AIM_BUNDLED_TOOLS_DIR`, the mounts' system drive). Default `process.env`. */
+  env?: NodeJS.ProcessEnv;
   /** What the default probes ask of a Windows drive or share root (`fs.stat` by default; it is bounded by `ROOT_STAT_TIMEOUT_MS`). A test passes its own. */
   statRoot?: RootStat;
   /** A root's free space in bytes. Default: the filesystem's (`statfs`). */
@@ -171,7 +173,7 @@ export class HealthMonitor {
     this.freeBytes = deps.freeBytes ?? freeBytes;
     this.platform = deps.platform ?? currentPlatform();
     this.onMounted = deps.onMounted ?? ((p) => onMountedFilesystem(p, undefined, this.platform, deps.statRoot));
-    this.isMountpoint = deps.isMountpoint ?? ((p) => mountedNow(p, this.platform, process.env, deps.statRoot));
+    this.isMountpoint = deps.isMountpoint ?? ((p) => mountedNow(p, this.platform, deps.env ?? process.env, deps.statRoot));
     this.shown = comparable(this.view());
   }
 
@@ -277,7 +279,7 @@ export class HealthMonitor {
   /** The tools report for the stored settings (the lookups are file-system reads); the last one stands when it cannot be made. */
   private async checkTools(): Promise<HealthView['tools']> {
     try {
-      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(process.env, this.platform)))());
+      return await toolsReport(this.deps.settings(), this.deps.resolveTool ?? resolveTool, this.platform, (this.deps.notUnpacked ?? (() => notUnpackedTools(this.deps.env ?? process.env, this.platform)))());
     } catch {
       return this.last.tools;
     }

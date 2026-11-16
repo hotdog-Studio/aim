@@ -617,7 +617,7 @@ class LineSplitter {
  * Runs a command with spawn (never a shell) and hands its output over line by line as it arrives,
  * for the tools that report progress while they work (ffmpeg's `-progress pipe:1`). Resolves once
  * the child exited 0 (any code with `allowNonZero`); rejects with a SysError on a non-zero exit,
- * an abort or a timeout, and with a plain "<cmd> not found" when no such command is on the PATH.
+ * an abort or a timeout, and with a plain "<cmd> not found" when no tool of that name is found (the tools folder, the folders that ship with AIM, then PATH).
  */
 async function realStream(cmd: string, args: string[], opts: StreamOptions = {}): Promise<StreamResult> {
   const base = `${cmd} ${args.join(' ')}`;
@@ -704,7 +704,7 @@ export function setStreamRunner(fn: StreamRunner | null): void {
 async function isFile(p: string): Promise<boolean> {
   try {
     if (!(await stat(p)).isFile()) return false;
-    if (process.platform !== 'win32') await access(p, constants.X_OK);
+    if (currentPlatform() !== 'win32') await access(p, constants.X_OK);
     return true;
   } catch {
     return false;

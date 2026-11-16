@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -258,6 +258,19 @@ describe('HealthMonitor', () => {
       const linux = monitorWith([], { platform: 'linux', notUnpacked: () => new Set(['hugin']) });
       await linux.check();
       expect(linux.view().tools.some((t) => t.unavailable === true)).toBe(false);
+    });
+
+    it('reads the fetch record from the environment the monitor was built with, as the lookups do, not from the process (final review M8)', async () => {
+      const bundled = await mkdtemp(path.join(tmpdir(), 'aim-health-bundled-'));
+      try {
+        await writeFile(path.join(bundled, '.fetch-state.json'), JSON.stringify({ schema: 1, tools: { hugin: { status: 'not-unpacked' } } }));
+        settings = AppSettingsSchema.parse({});
+        const m = monitorWith([], { platform: 'win32', env: { AIM_BUNDLED_TOOLS_DIR: bundled } });
+        await m.check();
+        expect(m.view().tools.filter((t) => t.unavailable === true).map((t) => t.name)).toContain('enfuse');
+      } finally {
+        await rm(bundled, { recursive: true, force: true });
+      }
     });
 
     it('uses the worker’s own resolver when none is injected (nothing is started: no throw, one entry per tool)', async () => {

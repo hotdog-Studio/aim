@@ -525,6 +525,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       notify,
       version,
       schema: schemaVersion(db),
+      env,
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
       platform,
@@ -657,6 +658,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         plugins.validateInstanceConfig(kind, typeId, config, settings),
       toolLookup,
       platform,
+      env,
       commands: makeCommands({
         db,
         devices,

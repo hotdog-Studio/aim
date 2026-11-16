@@ -50,6 +50,8 @@ export interface ApiDeps {
   toolLookup?: ToolLookup;
   /** The platform the worker was built for (`WorkerOptions.platform`), which the save-time warnings read the tool needs for; default the tool resolver's own. */
   platform?: Platform;
+  /** The environment the worker was built with, which the tools report reads like the lookups do (`AIM_BUNDLED_TOOLS_DIR`). Default `process.env`. */
+  env?: NodeJS.ProcessEnv;
   /** What the test hooks act on; they are only routed when `env.AIM_TEST_HOOKS` is '1'. */
   testHooks: TestHookDeps;
   /** `AIM_DROP_DIR`, when set: a folder exporter root may neither lie inside it nor hold it. */
@@ -356,7 +358,7 @@ export function buildApi(deps: ApiDeps): FastifyInstance {
   app.post('/settings/tool-warnings', async (request) => {
     const parsed = AppSettingsSchema.safeParse(request.body);
     const platform = deps.platform ?? toolsPlatform();
-    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(process.env, platform)) : [] };
+    return { warnings: parsed.success ? await missingToolWarnings(parsed.data, deps.toolLookup ?? resolveTool, platform, notUnpackedTools(deps.env ?? process.env, platform)) : [] };
   });
 
   app.get('/plugins', () => ({ plugins: deps.plugins(), errors: deps.pluginErrors() }));
