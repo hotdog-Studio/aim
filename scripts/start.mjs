@@ -111,7 +111,7 @@ export function listWindowsProcesses(env) {
   const args = ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTING];
   return new Promise((resolve, reject) => {
     execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
-      if (error) reject(error instanceof Error ? error : new Error(String(error)));
+      if (error) reject(error instanceof Error ? error : new Error('PowerShell could not list the processes'));
       else resolve(parseWindowsListing(stdout));
     });
   });
