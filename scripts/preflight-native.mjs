@@ -181,7 +181,20 @@ export async function commandLineOf(platform, env, io, pid) {
   }
 }
 
-/** The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. */
+/**
+ * Whether `child` began before `parent` did, by their creation times (ticks on Windows, clock ticks since boot on Linux; both whole numbers that
+ * grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
+ * for ever; the gate on f259341 counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
+ */
+export function olderThan(child, parent) {
+  const NUMBER = /^\d+$/;
+  return NUMBER.test(child.started) && NUMBER.test(parent.started) && BigInt(child.started) < BigInt(parent.started);
+}
+
+/**
+ * The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
+ * that names one of them as its parent but began before it is left out (`olderThan`).
+ */
 export function descendants(list, rootPid) {
   const root = list.find((p) => p.pid === rootPid);
   if (root === undefined) return [];
@@ -190,7 +203,7 @@ export function descendants(list, rootPid) {
   // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
   for (const current of out) {
     for (const p of list) {
-      if (p.ppid === current.pid && !seen.has(p.pid)) {
+      if (p.ppid === current.pid && !seen.has(p.pid) && !olderThan(p, current)) {
         seen.add(p.pid);
         out.push(p);
       }

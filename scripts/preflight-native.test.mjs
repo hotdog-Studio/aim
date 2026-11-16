@@ -285,6 +285,21 @@ describe('descendants and survivors', () => {
     assert.deepEqual(descendants(list, 777), []);
   });
 
+  it('leaves out a process that names a pid of the tree as its parent but began before it: the pid was taken again (the gate on f259341)', () => {
+    const reused = [p(10, 1, 'node.exe', '500'), p(11, 10, 'aim-helper.exe', '600'), p(12, 10, 'MoNotificationUx.exe', '100'), p(13, 12, 'child-of-the-stranger', '700')];
+    assert.deepEqual(
+      descendants(reused, 10).map((x) => x.name),
+      ['node.exe', 'aim-helper.exe'],
+    );
+  });
+
+  it('keeps a child whose creation time cannot be read, or equals its parent’s', () => {
+    assert.deepEqual(
+      descendants([p(10, 1, 'a', '500'), p(11, 10, 'b', ''), p(12, 10, 'c', '500')], 10).map((x) => x.name),
+      ['a', 'b', 'c'],
+    );
+  });
+
   it('survives a cycle in the listing', () => {
     assert.equal(descendants([p(1, 2), p(2, 1)], 1).length, 2);
   });
