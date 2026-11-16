@@ -735,6 +735,23 @@ describe('worker commands', { timeout: 20_000 }, () => {
       }
     });
 
+    it('GET /rclone/remotes answers a 503 with rclone’s own words when rclone would not start, not "Internal error" (ledger 861)', async () => {
+      const failing = await startWorker({
+        rcloneAddr: () => {
+          throw new Error('rclone rcd did not answer on 127.0.0.1:5572 within 20 s (stderr: boom)');
+        },
+      });
+      setCommandExists(() => Promise.resolve(true));
+      try {
+        const res = await failing.get('/rclone/remotes');
+        expect(res.status).toBe(503);
+        expect(await res.json()).toEqual({ error: expect.stringContaining('did not answer on 127.0.0.1:5572') });
+      } finally {
+        setCommandExists(null);
+        await failing.stop();
+      }
+    });
+
     it('POST /thumbs/clear removes thumbs/ and resets job_files.thumb', async () => {
       const thumbs = path.join(worker.configDir, 'thumbs');
       await mkdir(path.join(thumbs, '7'), { recursive: true });

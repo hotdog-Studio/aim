@@ -557,7 +557,9 @@ export class RcloneExport {
     if (claim === undefined) return refusedSidecar(essential, 'sidecar');
     // A clip of this job that took the name and has not landed is not on the remote for the probe to find: a second copy there would replace one of the two.
     const location = locationOf(this.dstFs, candidate);
-    const refusal = this.claims.claimedByClip(location) ? 'clip' : this.claims.claimShared(location) ? undefined : 'elsewhere';
+    let refusal: 'clip' | 'elsewhere' | undefined;
+    if (this.claims.claimedByClip(location)) refusal = 'clip';
+    else if (!this.claims.claimShared(location)) refusal = 'elsewhere';
     if (refusal !== undefined) {
       claim.settle(false);
       return refusedSidecar(essential, refusal);

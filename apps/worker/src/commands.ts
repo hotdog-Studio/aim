@@ -22,7 +22,7 @@ import type { UploadCheck, UploadManifest, UploadOffsets } from '@aim/core/uploa
 import type { Bus } from './bus.ts';
 import { EJECTED_MESSAGE, UNMOUNTING_MESSAGE, showsSettling } from './devices.ts';
 import type { DeviceManager } from './devices.ts';
-import { ConflictError, NotFoundError, ValidationError, fieldErrors, messageOf } from './errors.ts';
+import { ConflictError, NotFoundError, UnavailableError, ValidationError, fieldErrors, messageOf } from './errors.ts';
 import type { FieldError } from '@aim/core/util';
 import { rcloneInstalled } from './exporters/rclone.ts';
 import { keepCameraState } from './sources/ptpip-guids.ts';
@@ -486,8 +486,13 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
     async rcloneRemotes() {
       if (!(await rcloneInstalled())) return [];
       const rcd = deps.rcd();
-      await rcd.ensure();
-      return rcd.listRemotes();
+      try {
+        await rcd.ensure();
+        return await rcd.listRemotes();
+      } catch (e) {
+        // rclone would not start or did not answer: its own words (the address, its last error lines) reach the page, as a 503 and not "Internal error".
+        throw new UnavailableError(messageOf(e));
+      }
     },
 
     clearThumbs: () => clearThumbs(db, deps.configDir),

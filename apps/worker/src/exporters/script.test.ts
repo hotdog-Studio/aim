@@ -131,7 +131,7 @@ describe('the script exporter: what the script is given', () => {
   });
 
   it.each(['win32', 'linux'] as const)('keeps SYSTEMROOT, APPDATA, LOCALAPPDATA, COMSPEC and PATHEXT for a win32 hook only, whatever machine builds it (%s)', (platform) => {
-    const env = scriptEnv({ SystemRoot: 'C:\Windows', AppData: 'C:\Users\a\AppData\Roaming', LOCALAPPDATA: 'L', ComSpec: 'cmd.exe', PATHEXT: '.EXE', Other: 'x' }, 'k', 1, platform);
+    const env = scriptEnv({ SystemRoot: 'C:/Windows', AppData: 'C:/Users/a/AppData/Roaming', LOCALAPPDATA: 'L', ComSpec: 'cmd.exe', PATHEXT: '.EXE', Other: 'x' }, 'k', 1, platform);
     const windows = platform === 'win32';
     for (const key of ['SystemRoot', 'AppData', 'LOCALAPPDATA', 'ComSpec', 'PATHEXT']) {
       // A kept name is simply not in the answer (it stays inherited); one that is not kept is in it, unset.

@@ -16,6 +16,14 @@ export class NotFoundError extends Error {
   }
 }
 
+/** Thrown when a service AIM needs is not there to answer (rclone would not start): the message says what the service itself said. */
+export class UnavailableError extends Error {
+  constructor(message?: string) {
+    super(message);
+    this.name = 'UnavailableError';
+  }
+}
+
 /** Thrown when an operation names something it may not touch (a folder outside the allowed roots). */
 export class ForbiddenError extends Error {
   constructor(message?: string) {

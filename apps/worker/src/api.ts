@@ -20,6 +20,7 @@ import {
   ForbiddenError,
   NotFoundError,
   TooLargeError,
+  UnavailableError,
   ValidationError,
   fieldErrors,
   messageOf,
@@ -145,6 +146,7 @@ const STATUS_OF: ReadonlyArray<readonly [new (...args: never[]) => Error, number
   [ConflictError, 409],
   [NotFoundError, 404],
   [ForbiddenError, 403],
+  [UnavailableError, 503],
   [ChunkRangeError, 416],
   [TooLargeError, 413],
 ];
