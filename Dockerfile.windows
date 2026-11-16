@@ -67,6 +67,23 @@ RUN [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tl
 # A literal PATH (no dependence on what the base image's configuration holds): Node first, then the system folders a shell needs.
 ENV PATH="C:\node;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0"
 
+# How long Windows lets a stopping container's processes run. `docker stop` shuts the container's compute system down (moby, libcontainerd:
+# hcsContainer.Shutdown() for any signal but SIGKILL) and Windows sends CTRL_SHUTDOWN_EVENT, then ends the processes after WaitToKillServiceTimeout,
+# 5 s in a Server Core family image (hcsshim, internal/hcsoci/hcsdoc_wcow.go, which overrides it for containerd; Docker Engine's own path does not).
+# 120 s is longer than `docker stop -t 60` and the entry's 55 s budget (tools/win-helper/Entry.cs), so those two are what bound a stop. The
+# application time (WaitToKillAppTimeout, Microsoft's HandlerRoutine "Timeouts" table: the time a non-service process gets) is raised too, for the
+# account the image runs as and for the default profile, since which of the two applies inside a container is not documented; the entry prints the
+# values in effect at its start, so the release build's log shows them. (After ENV PATH: a RUN of its own, not merged into the runtime's.)
+RUN $wait = '120000'; `
+    $control = 'HKLM:\SYSTEM\CurrentControlSet\Control'; `
+    New-ItemProperty -Force -Path $control -Name 'WaitToKillServiceTimeout' `
+        -PropertyType String -Value $wait | Out-Null; `
+    $desktops = 'HKCU:\Control Panel\Desktop', 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop'; `
+    foreach ($desktop in $desktops) { `
+        New-ItemProperty -Force -Path $desktop -Name 'WaitToKillAppTimeout' `
+            -PropertyType String -Value $wait | Out-Null `
+    }
+
 # The build folder: start.mjs, worker\, web\, helper\aim-helper.exe, tools\win32-x64\ and VERSION. The programs the worker starts are looked
 # up in its own tools\ folder first, so none of them needs PATH.
 WORKDIR C:\aim
@@ -94,6 +111,11 @@ ENV NODE_ENV=production `
 VOLUME ["C:\\config", "C:\\import"]
 EXPOSE 8000
 
-# node start.mjs, the native start. The supervisor stops on SIGTERM, SIGINT, SIGBREAK and SIGHUP alike, and asks the worker to finish, when Node hands it one of them: a Windows container is stopped by a console control event, not a POSIX signal, and which of the four `docker stop` gives it was never established (docs/deploy.md); the start check logs what `docker stop -t 60` does (scripts/ci-images.mjs).
-CMD ["C:\\node\\node.exe", "start.mjs"]
+# node start.mjs, the native start, run by the helper's entry (tools/win-helper/Entry.cs). `docker stop` gives a Windows container CTRL_SHUTDOWN_EVENT,
+# which Node cannot see: libuv returns FALSE for it and Windows' default handler ends node at once with 0xC000013A (Jenkins build 11, v1.18.4). The entry
+# takes the event (and the end-session window messages), asks Windows to shut it down before AIM, hands the supervisor the line "stop" on its stdin and
+# holds until the supervisor's orderly stop is done, then exits with its code; a stop that takes more than 55 s is cut and said to be. The start check
+# requires exit 0 and "start: stopped, exit 0" after `docker stop -t 60` (scripts/ci-images.mjs). Stop the container with -t 60 (or run it with
+# --stop-timeout 60): Docker's default wait is shorter than AIM's 30 s grace for an import.
+CMD ["C:\\aim\\helper\\aim-helper.exe", "entry", "C:\\node\\node.exe", "start.mjs"]
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["C:\\node\\node.exe", "-e", "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
