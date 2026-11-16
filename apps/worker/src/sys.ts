@@ -462,18 +462,28 @@ const CLOCK_SLACK_TICKS = 500_000n;
 async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> {
   const env = opts.env ?? process.env;
   const file = taskkillPath(env);
-  const warn = opts.warn ?? console.error;
+  const say = opts.warn ?? console.error;
+  // A sink that throws (a log that cannot be written) must never stop the tool from being ended.
+  const warn = (message: string): void => {
+    try {
+      say(message);
+    } catch {
+      // The note is lost; the end goes on.
+    }
+  };
   const read = opts.listProcesses ?? runWindowsListing;
   const bound = ticksOf(opts.startedAt ?? Date.now()) + CLOCK_SLACK_TICKS;
   let list: ListedProcess[] | undefined;
   try {
-    list = await read(env, opts.listTimeoutMs ?? LIST_TIMEOUT_MS);
+    // A reader that hands over a creation time that is not whole digits (the PowerShell one never does) has that entry left out, not thrown on.
+    list = (await read(env, opts.listTimeoutMs ?? LIST_TIMEOUT_MS)).filter((p) => /^\d+$/.test(p.started));
   } catch (e) {
     warn(`The process list could not be read (${(e as Error).message}): only the tool itself is ended, what it started may be left running.`);
   }
   const tool = list?.find((p) => p.pid === pid && BigInt(p.started) <= bound);
   if (list !== undefined && tool === undefined) {
-    warn('The tool is not in the process list (it had ended, or its pid is another program\'s now): what it started may still be running, and none of it is ended by guesswork.');
+    // Not knowing which of the causes it was (the tool ended, its pid is another program's now, or the clocks disagree about when it began), it names them all.
+    warn('The tool could not be matched to an entry of the process list (it had ended, its pid is another program\'s now, or the clock moved): what it started may still be running, and none of it is ended by guesswork.');
   }
   const descendants = tool === undefined || list === undefined ? [] : provenDescendants(list, { pid, started: tool.started });
   const alive = opts.exited?.() !== true;
@@ -613,6 +623,18 @@ export interface TreeKiller {
 export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (line: string) => void): TreeKiller {
   // Built right after the spawn, before any event can be seen: the tool was created before this instant (the bound `EndTreeOptions.startedAt` wants).
   const spawnedAt = Date.now();
+  // The caller's note and the worker's own log (a caller that passes no `note`, a helper with no job, cannot make it vanish); a sink that throws
+  // never keeps the tool from being ended.
+  const sayEnd = (line: string): void => {
+    console.error(line);
+    for (const sink of [note, killNote]) {
+      try {
+        sink?.(line);
+      } catch {
+        // The note is lost; the end goes on.
+      }
+    }
+  };
   const cancel = new AbortController();
   let started = false;
   return {
@@ -635,6 +657,7 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (lin
         child.stdin?.destroy();
         child.stdout?.destroy();
         child.stderr?.destroy();
+        sayEnd('The tool had already ended when it was to be stopped: what it started may still be running.');
         return true;
       }
       // A streamed tool that has exited is still handed to the killer on POSIX: it led a group, and the group id cannot be recycled while
@@ -646,12 +669,7 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (lin
         fallback: (signal) => child.kill(signal),
         exited: () => hasExited(child),
         startedAt: spawnedAt,
-        warn: (line) => {
-          console.error(line);
-          note?.(line);
-          // Whoever ended the tool, the worker's own log has it too: a caller that passes no `note` (a helper with no job) cannot make it vanish.
-          killNote?.(line);
-        },
+        warn: sayEnd,
       }).catch(() => undefined);
       return false;
     },

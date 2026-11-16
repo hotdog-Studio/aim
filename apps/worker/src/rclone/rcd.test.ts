@@ -767,6 +767,31 @@ describe('Rcd.stop', () => {
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 
+  it('hands the tree killer a warning that reaches the worker’s log (its `log` option) and stderr, and a log that throws loses the line, never the end (re-review 2)', async () => {
+    const lines: string[] = [];
+    const logged = harness({
+      route: ignoresQuit,
+      log: (line) => {
+        if (line.startsWith('the log is closed')) throw new Error('the log is closed');
+        lines.push(line);
+      },
+    });
+    await logged.rcd.ensure();
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    logged.children[0].diesOn = ['SIGKILL'];
+    vi.useFakeTimers();
+    const done = logged.rcd.stop();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await done;
+    const warn = logged.ends[0]?.opts.warn;
+    expect(warn).toBeDefined();
+    warn!('the process list could not be read');
+    expect(lines).toContain('the process list could not be read');
+    expect(stderr).toHaveBeenCalledWith('the process list could not be read');
+    expect(() => warn!('the log is closed: this line cannot be written')).not.toThrow();
+    stderr.mockRestore();
+  });
+
   it('ends a daemon whose SIGTERM it ignores too, through the tree killer\'s own SIGKILL', async () => {
     const h = harness({ route: ignoresQuit });
     await h.rcd.ensure();

@@ -428,9 +428,19 @@ export class Rcd {
     if (pid !== undefined && !proc.ended && !proc.exited) {
       const closed = new AbortController();
       proc.closed.then(() => closed.abort(), () => undefined);
-      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited, listTimeoutMs: RCD_END_LIST_MS, startedAt: proc.spawnedAt });
+      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited, listTimeoutMs: RCD_END_LIST_MS, startedAt: proc.spawnedAt, warn: (line) => this.say(line) });
     }
     await settlesWithin(proc.closed, STOP_GRACE_MS);
+  }
+
+  /** How the child was ended (what was left running): stderr and the worker's log; a log that throws loses the line, never the end. */
+  private say(line: string): void {
+    console.error(line);
+    try {
+      this.log(line);
+    } catch {
+      // The note is lost; the end goes on.
+    }
   }
 
   /** Posts `core/quit`; whether rcd accepted it. A daemon that cannot be reached, or does not answer in QUIT_TIMEOUT_MS, is ended instead. */

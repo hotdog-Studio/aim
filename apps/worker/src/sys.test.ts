@@ -755,6 +755,29 @@ describe('endTree (Task 187)', () => {
       expect(String(warn.mock.calls[0]?.[0])).toContain('may be left running');
     });
 
+    it('never lets a note that throws keep the tool from being ended (a log that cannot be written)', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const killed: string[] = [];
+      const warn = vi.fn(() => {
+        throw new Error('the log is closed');
+      });
+      await expect(endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: unreadable, warn, fallback: (signal) => killed.push(signal) })).resolves.toBeUndefined();
+      expect(killed).toEqual(['SIGKILL']);
+      expect(warn).toHaveBeenCalled();
+      // And the descendants a clean list proved are still ended when the tool is not matched and the note throws.
+      await expect(endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing([{ pid: 100, ppid: 4, started: '10' }]), warn, fallback: (signal) => killed.push(signal) })).resolves.toBeUndefined();
+      expect(killed).toEqual(['SIGKILL', 'SIGKILL']);
+      expect(calls).toEqual([]);
+    });
+
+    it('leaves out an entry whose creation time is not whole digits instead of throwing on it', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const odd = [...family, { pid: 4700, ppid: tool, started: 'x1' }] as ListedProcess[];
+      await expect(endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(odd), startedAt: Date.now() })).resolves.toBeUndefined();
+      expect(calls.flatMap(([, args]) => args)).not.toContain('4700');
+      expect(calls.flatMap(([, args]) => args)).toContain('4400');
+    });
+
     it('ends the tool alone by pid when the list cannot be read and there is no handle, and not a tool that exited meanwhile', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const warn = vi.fn();
@@ -1211,6 +1234,35 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     const given = ended.mock.calls[0] as unknown as [number, EndTreeOptions];
     expect(given[1].startedAt).toBeGreaterThanOrEqual(before);
     expect(given[1].startedAt).toBeLessThanOrEqual(after);
+  });
+
+  it('keeps a note or a worker sink that throws from stopping the end: the other sink still gets the line (re-review 2)', () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    const { child } = standIn({ exitCode: null, signalCode: null });
+    const worker: string[] = [];
+    setKillNote((line) => worker.push(line));
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    treeKiller(child, true, () => {
+      throw new Error('the job log is closed');
+    }).start();
+    const given = ended.mock.calls[0] as unknown as [number, EndTreeOptions];
+    expect(() => given[1].warn?.('what was left running')).not.toThrow();
+    expect(worker).toEqual(['what was left running']);
+    setKillNote(null);
+    stderr.mockRestore();
+  });
+
+  it('says in the log that what a tool left running may still run when the tool had already exited, on the paths that release it unsignalled', () => {
+    setTreeEnd(vi.fn(async () => {}));
+    setTreePlatform('win32');
+    const { child } = standIn({ exitCode: 0, signalCode: null });
+    const notes: string[] = [];
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    treeKiller(child, true, (line) => notes.push(line)).start();
+    stderr.mockRestore();
+    expect(notes).toEqual(['The tool had already ended when it was to be stopped: what it started may still be running.']);
   });
 
   it('hands the killer a warning that reaches the caller’s note as well as stderr, so a list that could not be read is in the job log (final review I2 (1))', () => {
