@@ -74,6 +74,8 @@ export interface PtpIpContext {
   timers?: Timers;
   store?: LocalStore;
   platform?: Platform;
+  /** The zone the worker renders dates in (its `TZ`); default this process's own. */
+  tz?: string;
 }
 
 export const ptpipType = (ctx: PtpIpContext = {}): SourceType<typeof PtpIpConfigSchema> => ({
@@ -94,5 +96,6 @@ export const ptpipType = (ctx: PtpIpContext = {}): SourceType<typeof PtpIpConfig
       log: deps.log,
       reprobeMs: config.reprobe_s * 1000,
       platform: ctx.platform,
+      tz: ctx.tz,
     }),
 });

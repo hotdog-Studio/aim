@@ -71,6 +71,8 @@ export interface WpdContext {
   log: (line: string) => void;
   timers?: WpdClock;
   platform?: Platform;
+  /** The zone the worker renders dates in (its `TZ`); default this process's own. */
+  tz?: string;
   /** The helper that started has no portable-device commands (an older exe): `create` then refuses with `OLD_HELPER_MESSAGE`. Decided when the type is registered. */
   tooOld?: boolean;
 }
@@ -83,7 +85,7 @@ export const wpdType = (ctx: WpdContext): SourceType<typeof WpdConfigSchema> => 
   capabilities: WPD_CAPABILITIES,
   create: (instanceId, _config, deps) => {
     if (ctx.tooOld === true) throw new Error(OLD_HELPER_MESSAGE);
-    return new WpdSource({ helper: ctx.helper, timers: ctx.timers, log: deps.log, instance: instanceId, platform: ctx.platform });
+    return new WpdSource({ helper: ctx.helper, timers: ctx.timers, log: deps.log, instance: instanceId, platform: ctx.platform, tz: ctx.tz });
   },
 });
 
