@@ -17,7 +17,9 @@
 // and not required (design 5.3 is a Windows job); what the proper stop does with them is required on both platforms: the last start is stopped
 // with an encode running and nothing may be left. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
 // missing: they are looked up with the worker's resolver, in the places the AIM under test looks (the tools folder, the bundled folder, PATH;
-// AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it).
+// AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it). In a checkout that fetched no tools of its own (the gate checkout, which has no vendor/)
+// the build folder carries none (build:app says so) and the programs come from another checkout by that variable: "the way a user would" is then true
+// of everything but the folder's own tools/, whose real placement and lookup only Jenkins' Windows image stage proves.
 //
 // It leaves nothing behind: every start is followed by the stop command or an end of its tree, and the temp folder is removed, also when a
 // step fails (the `finally`). It takes two free ports (port 0) so it runs beside the dev stack and the e2e stack. It runs in `preflight` on
@@ -41,7 +43,10 @@ import { promisify } from 'node:util';
 import { buildApp } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
-import { endTree, lockPidOf } from './start.mjs';
+import { descendants, endTree, lockPidOf, parseWindowsListing, systemTool, WINDOWS_LISTING } from './start.mjs';
+
+// The listing, the parent test and the tree are start.mjs's (that file is copied alone and cannot import them); the harness and its tests use them from here.
+export { descendants, olderThan, parseWindowsListing, systemTool } from './start.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -114,19 +119,6 @@ export async function freePorts(count) {
   }
 }
 
-/**
- * The lines of the Windows listing (`pid,ppid,creation ticks,name` per line) as processes. A line that is not one is skipped. `started` is
- * the creation time, which tells a process from a later one that took its pid.
- */
-export function parseWindowsListing(text) {
-  const out = [];
-  for (const line of text.split(/\r?\n/)) {
-    const [pid, ppid, started, ...name] = line.trim().split(',');
-    if (/^\d+$/.test(pid ?? '') && /^\d+$/.test(ppid ?? '')) out.push({ pid: Number(pid), ppid: Number(ppid), started: started ?? '', name: name.join(',') });
-  }
-  return out;
-}
-
 /** One process from the text of `/proc/<pid>/stat` (`pid (name) state ppid ... starttime ...`); undefined when it is not one. */
 export function parseProcStat(text) {
   const open = text.indexOf('(');
@@ -138,14 +130,6 @@ export function parseProcStat(text) {
   if (!Number.isInteger(pid) || !Number.isInteger(ppid)) return undefined;
   // starttime is field 22 of the line, which is fields[19] once pid and name are cut off.
   return { pid, ppid, started: fields[19] ?? '', name: text.slice(open + 1, close), state: fields[0] };
-}
-
-/** The PowerShell command that prints the Windows listing. */
-const WINDOWS_LISTING = "Get-CimInstance Win32_Process | ForEach-Object { '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.Ticks, $_.Name }";
-
-/** `<SystemRoot>\System32\<tail>` for a Windows system program; `C:\Windows` when the variable is missing. */
-export function systemTool(env, ...tail) {
-  return path.win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', ...tail);
 }
 
 /**
@@ -181,37 +165,6 @@ export async function commandLineOf(platform, env, io, pid) {
   }
 }
 
-/**
- * Whether `child` began before `parent` did, by their creation times (ticks on Windows, clock ticks since boot on Linux; both whole numbers that
- * grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
- * for ever; the gate on f259341 counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
- */
-export function olderThan(child, parent) {
-  const NUMBER = /^\d+$/;
-  return NUMBER.test(child.started) && NUMBER.test(parent.started) && BigInt(child.started) < BigInt(parent.started);
-}
-
-/**
- * The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
- * that names one of them as its parent but began before it is left out (`olderThan`).
- */
-export function descendants(list, rootPid) {
-  const root = list.find((p) => p.pid === rootPid);
-  if (root === undefined) return [];
-  const out = [root];
-  const seen = new Set([rootPid]);
-  // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
-  for (const current of out) {
-    for (const p of list) {
-      if (p.ppid === current.pid && !seen.has(p.pid) && !olderThan(p, current)) {
-        seen.add(p.pid);
-        out.push(p);
-      }
-    }
-  }
-  return out;
-}
-
 /** The processes of `before` that `now` still lists with the same pid and creation time; a zombie (state Z: ended, waiting to be reaped) is not one. */
 export function survivors(before, now) {
   return before.filter((b) => now.some((p) => p.pid === b.pid && p.started === b.started && p.state !== 'Z'));
@@ -241,10 +194,13 @@ export function killTarget(shape, { tree, supervisorPid, lockPid }) {
 /** True for the process of ffmpeg itself (not ffprobe, not a program whose name merely contains it). */
 export const isFfmpeg = (p) => /^ffmpeg(\.exe)?$/i.test(p.name);
 
+/** True for the process of rclone itself (the exporter's `rcd`). */
+export const isRclone = (p) => /^rclone(\.exe)?$/i.test(p.name);
+
 /** True when `commandLine` is the encode of the long clip: x264 asked for, and the clip named (case does not matter on Windows). */
 export const isLongEncode = (commandLine) => commandLine.includes('libx264') && commandLine.toLowerCase().includes(LONG_CLIP_NAME.toLowerCase());
 
-/** The arguments of the ffmpeg that makes the long clip: a synthetic 1080p picture, encoded fast and small (the file is about 25 MB). */
+/** The arguments of the ffmpeg that makes the long clip: a synthetic 1080p picture, encoded fast and small (the file is about 16 MB). */
 export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
   return ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30:duration=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '45', '-pix_fmt', 'yuv420p', out];
 }
@@ -404,7 +360,8 @@ export async function runNative(deps) {
    */
   async function judgeEnd({ shape, pid, left, took, encode, tree }) {
     const below = new Set(shape === 'worker' ? descendants(tree, pid).map((p) => p.pid) : []);
-    const tools = toolsEndWithAim(d.platform) ? [] : left.filter((p) => p.pid !== pid && below.has(p.pid));
+    // Only the two programs the worker is known to start and not to end with it are excused; any other process below it is a failure.
+    const tools = toolsEndWithAim(d.platform) ? [] : left.filter((p) => p.pid !== pid && below.has(p.pid) && (isFfmpeg(p) || isRclone(p)));
     const others = left.filter((p) => !tools.includes(p));
     if (mustLeaveNothing(d.platform, shape)) {
       check(others.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(others)} still run(s) after ${took} s${await commandLines(others)}`);
@@ -425,7 +382,8 @@ export async function runNative(deps) {
       `preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${found} (${describeAll(left)}) after ${took} s${await commandLines(left)}; a known limit of a native Linux run ` +
         `(nothing outside a container ends what a killed worker or supervisor started: the web, an ffmpeg that was encoding, the rclone rcd; the image's init does), measured and not required; this script ends them`,
     );
-    for (const p of left) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
+    // The report took a while (a command line is asked for each): only a process that is still the one that was listed is ended, never a later one that took its pid.
+    for (const p of survivors(left, await listed())) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
   }
 
   /**

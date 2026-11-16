@@ -428,6 +428,8 @@ function makeWorld(platform, faults = {}) {
         [names.ffmpeg, `${names.ffmpeg} -ss 1 -i ${LONG_CLIP_NAME} -frames:v 1 -c:v libwebp thumb.webp`],
         [names.rclone, `${names.rclone} rcd --rc-addr 127.0.0.1:5572 --config rclone.conf`],
         faults.noEncode ? [names.ffprobe, `${names.ffprobe} -v error ${LONG_CLIP_NAME}`] : [names.ffmpeg, encodeLine],
+        // `workerChild`: a program of another name that the worker started (a helper script): not one of the tools the Linux limit excuses.
+        ...(faults.workerChild ? [[names.supervisor, 'node some-helper.mjs']] : []),
       ]) {
         const proc = add(name, worker.pid, worker.group);
         commandLines.set(proc.pid, line);
@@ -444,6 +446,8 @@ function makeWorld(platform, faults = {}) {
     commandLine(pid) {
       const proc = procs.get(pid);
       const line = proc?.alive ? (commandLines.get(pid) ?? '') : '';
+      // `rcloneEndsWhenAsked`: the rcd ends by itself while the report is being written (its pid is free from then on).
+      if (faults.rcloneEndsWhenAsked && proc?.alive && proc.name === names.rclone && world.kills.length > 0) end(pid);
       // A thumbnail's ffmpeg is over once asked about; `encodeEndsAtOnce`: so is the encode, before the tree is taken again.
       if (proc?.shortLived || (faults.encodeEndsAtOnce && line === encodeLine)) end(pid);
       return Promise.resolve(line);
@@ -717,6 +721,22 @@ describe('runNative', () => {
     assert.equal(code, 0, text);
     assert.doesNotMatch(text, /FINDING|known limit/);
     assert.match(text, /the worker ended hard with ffmpeg\(\d+\) encoding: nothing left after/);
+  });
+
+  it('on linux only the ffmpeg and the rclone rcd are excused when they outlive a killed worker: any other process below it fails the run (M8c)', async () => {
+    const { world, code, text } = await run('linux', { workerChild: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the end of the worker \(pid \d+\) node\(\d+\) still run\(s\) after 10\.\d s/);
+    assert.deepEqual(world.alive(), []);
+  });
+
+  it('on linux the report ends a survivor only if it is still the process that was listed: one that ended while the report was written is left alone (M8c)', async () => {
+    const { world, code, text } = await run('linux', { rcloneEndsWhenAsked: true });
+    assert.equal(code, 0, text);
+    const rcd = [...world.procs.values()].filter((p) => p.name === 'rclone');
+    assert.ok(rcd.length > 0);
+    for (const p of rcd.filter((q) => !q.alive)) assert.ok(!world.ended.includes(p.pid), `pid ${p.pid} had ended by itself and must not be ended again`);
+    assert.deepEqual(world.alive(), []);
   });
 
   it('on linux anything the worker did not start (the web) that outlives a killed worker still fails the run', async () => {
