@@ -151,9 +151,11 @@ describe('the Sonar rules that failed gates are lint errors', () => {
 
   it('S7780, S7776 and S5843 are errors in product code and the scripts and are off in the test files, where Sonar raised none', async () => {
     const ids = ['unicorn/prefer-string-raw', 'unicorn/prefer-set-has', 'sonarjs/regex-complexity'];
-    const text = "const KINDS = ['a'];\nexport const root = 'C:\\\\Windows';\nexport const has = (k) => KINDS.includes(k);\n";
+    // The regex is the S5843 sample of the list above: without one in the text, "off in the test files" would hold of a rule that never had anything to report there.
+    const complexRegex = SONAR_RULES.find(([key]) => key === 'S5843')[2];
+    const text = "const KINDS = ['a'];\nexport const root = 'C:\\\\Windows';\nexport const has = (k) => KINDS.includes(k);\n" + complexRegex;
     const flagged = async (file) => (await lint(text, file)).filter((m) => ids.includes(m.ruleId));
-    assert.deepEqual((await flagged('scripts/start.mjs')).map((m) => m.ruleId).toSorted((a, b) => a.localeCompare(b, 'en')), ['unicorn/prefer-set-has', 'unicorn/prefer-string-raw']);
+    assert.deepEqual((await flagged('scripts/start.mjs')).map((m) => m.ruleId).toSorted((a, b) => a.localeCompare(b, 'en')), ['sonarjs/regex-complexity', 'unicorn/prefer-set-has', 'unicorn/prefer-string-raw']);
     assert.deepEqual(await flagged('scripts/start.test.mjs'), []);
     assert.deepEqual(await flagged('apps/worker/src/bus.test.ts'), []);
   });

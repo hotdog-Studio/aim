@@ -62,7 +62,13 @@ const [marker, watch = '', code = ''] = process.argv.slice(2);
 appendFileSync(marker + '.log', process.pid + '\\n');
 writeFileSync(marker + '.env', JSON.stringify({ HOSTNAME: process.env.HOSTNAME ?? null, AIM_HELPER_PATH: process.env.AIM_HELPER_PATH ?? null }));
 // A port only this process holds: the test asks it, not the pid, whether the web is gone (Windows hands a dead pid to the next process).
-const server = createServer().listen(0, '127.0.0.1', () => {
+// A connection is answered by closing it and its errors are ignored: a probe that connects and resets must not end this process with an unhandled 'error' event.
+const server = createServer((socket) => {
+  socket.on('error', () => {});
+  socket.end();
+});
+server.on('error', () => {});
+server.listen(0, '127.0.0.1', () => {
   writeFileSync(marker + '.port', String(server.address().port));
   writeFileSync(marker + '.ready', String(process.pid));
 });

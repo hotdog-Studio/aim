@@ -184,8 +184,11 @@ describe('the recorded platform skips', () => {
     }
     assert.equal(rows.size, Object.keys(LIST.groups).length, 'a row in docs/testing.md names a group that is not on the list');
     for (const machine of ['windows', 'linux']) {
-      const cases = LIST.skips.filter((e) => ['either', machine].includes(LIST.groups[e.group].skippedOn)).reduce((n, e) => n + e.cases, 0);
-      assert.ok(section.includes(`Skipped on ${machine === 'windows' ? 'Windows' : 'Linux'}: **${cases}** cases`), `docs/testing.md: Skipped on ${machine}: **${cases}** cases`);
+      const skipped = LIST.skips.filter((e) => ['either', machine].includes(LIST.groups[e.group].skippedOn));
+      const cases = skipped.reduce((n, e) => n + e.cases, 0);
+      // The "places" are the listed skips of that machine: pinned like the cases (they were kept by hand and could drift without a red test).
+      const places = skipped.length;
+      assert.ok(section.includes(`Skipped on ${machine === 'windows' ? 'Windows' : 'Linux'}: **${cases}** cases in ${places} places`), `docs/testing.md: Skipped on ${machine}: **${cases}** cases in ${places} places`);
     }
   });
 });
