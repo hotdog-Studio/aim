@@ -429,6 +429,19 @@ describe('push and clean', () => {
     assert.ok(said.some((l) => l.startsWith(`WARNING ${TARGET}:1.18.1-win was not removed (in use`) && l.includes('container abc is using')));
   });
 
+  it('a build of a branch that does not release (a branch build that asked for the platform images) removes its check container and its LOCAL image, and never throws for the tags it does not have', () => {
+    const d = fakeDocker({ 'container inspect': 'abc', 'image inspect': 'sha256:1' });
+    const said = [];
+    assert.deepEqual(cleanImages({ branch: 'feature/x', version: '1.18.1', sha: SHA, target: TARGET, platform: 'win', run: d.run, log: (l) => said.push(l) }), []);
+    assert.deepEqual(d.lines(), [
+      `container inspect --format {{.Id}} aim-ci-win-${SHA}`,
+      `rm -f -v aim-ci-win-${SHA}`,
+      `image inspect --format {{.Id}} aim-ci-win:${SHA}`,
+      `image rm aim-ci-win:${SHA}`,
+    ]);
+    assert.ok(said.includes(`removed aim-ci-win:${SHA}`));
+  });
+
   it('says before a Windows push that the base layers go up too (a large first push), and not for arm64', () => {
     const win = [];
     pushImages({ ...input, platform: 'win', run: fakeDocker().run, log: (l) => win.push(l) });

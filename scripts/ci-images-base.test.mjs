@@ -602,10 +602,12 @@ describe('the Windows base stage\'s bound is computed in one place and the texts
     assert.equal(worstCaseMinutes({ ...STEP_MINUTES, install: 21 }).both, 398, 'the sum follows its steps');
   });
 
-  it('the Jenkinsfile\'s two bounds are the computed ones (the wait for the agent, the whole stage), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
+  it('the Jenkinsfile\'s bounds are the computed ones (the wait for the agent, the base stage; the node block adds the image stage\'s 150 minutes), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
     const jenkins = text('Jenkinsfile');
     const given = /onAgentSoon\('windows-x64', (\d+), (\d+)\)/.exec(jenkins);
-    assert.deepEqual([Number(given?.[1]), Number(given?.[2])], [STEP_MINUTES.acquire, STAGE_BOUND_MINUTES]);
+    // D100: the base and the image are ONE node block on the agent, so the block's bound is the base stage's computed bound plus the image stage's 150 minutes, and each stage keeps its own timeout inside it
+    assert.deepEqual([Number(given?.[1]), Number(given?.[2])], [STEP_MINUTES.acquire, STAGE_BOUND_MINUTES + 150]);
+    assert.ok(jenkins.includes(`timeout(time: ${STAGE_BOUND_MINUTES}, unit: 'MINUTES')`), 'the base stage\'s own timeout is the computed bound');
     const { one, both } = worstCaseMinutes();
     const register = text('docs/superpowers/plans/rulings-register.md');
     const r1160 = register.slice(register.indexOf('### R1160'), register.indexOf('### R1161'));

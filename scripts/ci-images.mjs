@@ -509,11 +509,14 @@ export async function pushWithRetry({ sleep = sleepMs, ...input }) {
  * Removes what this build made on the agent: FIRST its check container (by name, with its volumes: an image a container uses cannot be removed),
  * THEN the images (the local name and each registry reference), each by exact name. "Not here" and "could not be removed" are told apart: a
  * removal that failed (an image still in use) is a WARNING with the reason, not a quiet "not here". Returns the references that were not removed.
+ * A build of a branch that does not release (its platform images were built on request, never pushed) has only its local image to remove.
  */
 export function cleanImages({ branch, version, sha, target, platform, run, log }) {
   reportContainer(log, containerName(platform, sha), removeContainer({ run, name: containerName(platform, sha) }));
+  // a branch build that asked for the platform images but does not release has no registry tags (imageTags throws for it): only the local image exists
+  const refs = decide({ branch, version }).release ? imageRefs({ branch, version, sha, target, platform }) : [localRef(platform, sha)];
   const stuck = [];
-  for (const ref of imageRefs({ branch, version, sha, target, platform })) {
+  for (const ref of refs) {
     try {
       run(['image', 'inspect', '--format', '{{.Id}}', ref], { timeoutMs: 60_000, quiet: true });
     } catch {

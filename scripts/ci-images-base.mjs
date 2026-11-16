@@ -2,8 +2,9 @@
 //
 //   node scripts/ci-images.mjs base win     (needs SHA)
 //
-// WHEN it runs (R1160): at the START of a releasing build, in the Jenkinsfile's `Windows base` stage (engine check, sweep, install, tools:fetch, this), so a base that cannot be
-// had fails the build before the quality gate; the `Image: windows-x64` stage runs it again with WIN_BASE set to the base that stage chose, which is on the agent by then,
+// WHEN it runs (R1160, D100): at the START of the Windows agent's work in a build that makes the platform images (main, or a branch build that asked), in the Jenkinsfile's
+// `Windows base: windows-x64` stage (engine check, sweep, install, tools:fetch, this), beside the controller's tests, so a base that cannot be had fails the platform build early;
+// the `Image: windows-x64` stage, in the same node block and workspace, runs it again with WIN_BASE set to the base that stage chose, which is on the agent by then,
 // so that second run is the listing and the disk check only. Build 6 (8415c9f) did it last, after the gate, and its pull ran into a 45-minute bound twice, unseen.
 //
 // 1. From the PE import tables of every program the image ships (scripts/pe-imports.mjs, run on the agent's host over vendor/tools/win32-x64, nothing run):
