@@ -66,7 +66,7 @@ The wiring order is the way to read it:
 | --- | --- | --- |
 | Settings | `settings-store.ts` | Loads the one settings document (first run: seeded from `AIM_*` variables), repairs what it can, and tells listeners when `reload()` changes it |
 | Plugins | `plugins/load.ts`, `plugins/registry.ts` | A registry of exporter, transform, notifier and source types: the built-ins, then the `.mjs` drop-ins in `/config/plugins` |
-| Sources | `sources/*` | `block` (card readers) and `ptp` (cameras through gphoto2), registered on Linux only; `volumes` (the Windows card reader, [below](#the-windows-card-reader)); `drop` (watched folders), `rclone` (a remote as a source), `upload` (browser uploads), and `fake` (a folder standing in for cards). `SourceSet` builds an instance of each from the settings |
+| Sources | `sources/*` | `block` (card readers) and `ptp` (cameras through gphoto2), registered on Linux only; `volumes` (the Windows card reader, [below](#the-windows-card-reader)) and `wpd` (the Windows USB camera); `ptpip` (a network camera, every system); the three cameras share [the camera core](#the-camera-core-and-its-transports); `drop` (watched folders), `rclone` (a remote as a source), `upload` (browser uploads), and `fake` (a folder standing in for cards). `SourceSet` builds an instance of each from the settings |
 | Devices | `devices.ts`, `devices-gate.ts`, `devices-session.ts`, `devices-drop.ts` | The `DeviceManager` polls the sources, keeps one `Device` per card, applies the per-card rules and decides whether an import starts |
 | Job queue | `jobs.ts` | Runs jobs: one per card, at most `max_concurrent_jobs` at once, PTP one at a time; handles Cancel |
 | Importer | `importer.ts`, `importer/*` | One job from mount to finish; see "The import pipeline" |
@@ -122,7 +122,7 @@ scripts' entry points pass it down. A few existing defaults still read `process.
 and the `SYSTEMROOT` entry of the Script exporter's environment in `apps/worker/src/exporters/script.ts`. `packages/core/src/platform.ts` is the one place for the default folders (Linux `/config` and
 `/import`; Windows `%ProgramData%\AIM` and `%SystemDrive%\AIM\import`; none on macOS, which refuses to start until `AIM_CONFIG_DIR` and
 `AIM_ALLOWED_ROOTS` are set) and for the delimiter of `AIM_ALLOWED_ROOTS`; a test fails when a quoted `'/config'` or `'/import'` appears in
-product source anywhere else. A new install's sources and its `unmount_when_done` depend on the platform too: `defaultSourceInstances(platform)` and `defaultGeneral(platform)` in `packages/core/src/settings.ts` (Linux `block` and `ptp`; Windows one `volumes` and "Unmount when done" off; macOS none), called by `SettingsStore.seed` only with the platform the worker passes, so no parse of a stored document ever applies a platform and the browser never guesses it. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
+product source anywhere else. A new install's sources and its `unmount_when_done` depend on the platform too: `defaultSourceInstances(platform)` and `defaultGeneral(platform)` in `packages/core/src/settings.ts` (Linux `block` and `ptp`; Windows one `volumes`, one `wpd` named Camera, and "Unmount when done" off; macOS none; `ptpip` is seeded nowhere), called by `SettingsStore.seed` only with the platform the worker passes, so no parse of a stored document ever applies a platform and the browser never guesses it. `apps/worker/src/root-compare.ts` is the one comparison of two roots (on Windows without regard to case, `/`
 as `\`, no trailing separator). Anything that touches the real operating system (`icacls`, `taskkill`, the helper) sits behind an injected
 runner with a fake in the tests and one small real test that skips on the other platform.
 
@@ -135,20 +135,20 @@ production deploy, `dist/main.mjs` and `node_modules`), `web/` (Next's standalon
 folders, the same locked versions the image installs with its isolated linker, and the build checks every deployed package against the lockfile. Next's standalone output
 holds absolute junctions that break Next's own dependency lookup when copied as folders, so the build flattens it into one `web/node_modules` (a package present in two
 versions fails the build) and removes the `.bin` folders. Any link left under the folder, and any `.env` or log file copied into it, fails the build. The Linux Dockerfile does not
-use this script. `Dockerfile.windows` copies its output into the Windows container image, which the release pipeline builds on its Windows agent (two runs built it and its start check failed both times, a third failed in the pull of its base; its base is now chosen at build time, at the start of the release build, among two candidates, and neither has been pulled to the end or run: [deploy.md](deploy.md#the-three-images)). See [deploy.md](deploy.md#build-the-folder-from-a-clone).
+use this script. `Dockerfile.windows` copies its output into the Windows container image, which the release pipeline builds on its Windows agent (Jenkins build 8, `v1.18.2`, built it on a base chosen at build time, `mcr.microsoft.com/windows/server:ltsc2025`, the first of two candidates, started it and pushed it once; builds 3 and 5 had failed its start check on Server Core, build 6 lost the pull of its base to a 45-minute bound and build 7 found the agent offline: [deploy.md](deploy.md#the-three-images)). See [deploy.md](deploy.md#build-the-folder-from-a-clone).
 
 ### The Windows helper
 
-`aim-helper.exe` is one console program in C# (`tools/win-helper`), compiled by `scripts/build-win-helper.mjs` with the C# compiler of the .NET
+`aim-helper.exe` is one console program in C# (`tools/win-helper`; `Dispatcher.cs`, `Job.cs`, `Volumes.cs`, `Wpd.cs`, `WpdCopy.cs` and `WpdLocalFiles.cs` beside `Program.cs` and `Json.cs`), compiled by `scripts/build-win-helper.mjs` with the C# compiler of the .NET
 Framework that ships with Windows, so it needs no SDK and no NuGet. The worker and the supervisor each talk to a copy of it over its
 standard streams: one JSON object per line, UTF-8, ASCII on the wire (every other character leaves as `\uXXXX`).
 
 - A request is `{ id, cmd, ...args }`; the reply is `{ id, ok: true, ...result }` or `{ id, ok: false, code, message }`. A command that
   streams sends `{ id, event, ... }` lines before its final reply. A line that is not a request is answered with `id: null` and
   `BAD_REQUEST`, and the helper goes on. The codes are `BAD_REQUEST`, `UNKNOWN_COMMAND`, `NOT_FOUND` and `FAILED` (its message holds
-  `Win32 error N`), and for `volume.eject` also `REFUSED`, `IN_USE` and `ACCESS_DENIED`; the client adds `HELPER_DIED`, `HELPER_UNAVAILABLE`, `TIMEOUT` and `ABORTED`.
-- Commands: `hello`, `job.adopt { pid }`, `job.release`, and the two device commands `volume.info` and `volume.eject` ([below](#the-device-helper)); `job.adopt` is
-  sent to the job helper only and the volume commands to the device helper only. `hello` answers its version and the sorted list of commands. `job.adopt` creates a
+  `Win32 error N`), for `volume.eject` also `REFUSED`, `IN_USE` and `ACCESS_DENIED`, and for the `wpd.*` commands also `BUSY`, `CANCELLED` and `DEVICE_GONE`; the client adds `HELPER_DIED`, `HELPER_UNAVAILABLE`, `TIMEOUT` and `ABORTED`.
+- Commands: `hello`, `job.adopt { pid }`, `job.release`, and the device commands `volume.info`, `volume.eject`, `wpd.list`, `wpd.files`, `wpd.copy` and `wpd.cancel` ([below](#the-device-helper)); `job.adopt` is
+  sent to the job helper only and the volume and portable-device commands to the device helper only. `hello` answers its version and the sorted list of commands. `job.adopt` creates a
   job object once per helper, with kill-on-close set, and assigns the named process to it; the helper is not in the job. `job.release` only
   clears the kill-on-close flag: it ends no process and takes no pid.
 - The supervisor starts its helper first, `hello`, then `job.adopt` with its own pid, and only then spawns the worker and the web server, which
@@ -172,8 +172,8 @@ standard streams: one JSON object per line, UTF-8, ASCII on the wire (every othe
 
 ### The device helper
 
-The commands that ask Windows about drives run in a second instance of `aim-helper.exe` that holds no job (R1076). Wave 2 (v1.18.1) uses it for
-`volume.info` and `volume.eject`; the portable-device commands of the camera wave will join them.
+The commands that ask Windows about drives and about portable devices run in a second instance of `aim-helper.exe` that holds no job (R1076). Wave 2 (v1.18.1) uses it for
+`volume.info` and `volume.eject`; the camera wave (v1.18.3) adds `wpd.list`, `wpd.files`, `wpd.copy` and `wpd.cancel` ([below](#the-portable-device-commands)).
 
 - **Who starts it.** `createWorker` starts it with `startDeviceHelper` right after the job helper and only when the job helper is running, from the
   same path (`AIM_HELPER_PATH` or the build folder's), so a missing or broken exe has already raised its one alert and there is no second one. It is
@@ -241,6 +241,68 @@ the sources and fails on a write call, an `unsupported` eject answer, or a `volu
   none under 5 seconds), and the stat that confirms a `NOT_FOUND`. The helper's codes become refusals: `IN_USE` is `EJECT_IN_USE_MESSAGE`; the others have
   messages of their own ([operations.md](operations.md#unmount-and-eject-on-windows)); `NOT_FOUND` is an eject only if AIM's own stat then fails. This
   source never answers `unsupported` (R1119): a volume stays mounted until Windows ejects it, so every case that is not a confirmed eject is `in_use`.
+
+### The portable-device commands
+
+The USB camera's four commands run in the device helper and are served by `Wpd.cs`, `WpdCopy.cs` and `WpdLocalFiles.cs`. The device argument is `device`, not `id`, because `id` is the request number that the client overwrites. **None of them has been run against a real device**: the tests use a fake helper
+executable and, on Windows, the real helper with no device present (`wpd.list` is `[]`, an unknown device is `NOT_FOUND`).
+
+- **`wpd.list`** answers `devices`: each portable device whose protocol starts `MTP` or `PTP` (never `MSC`, so a card reader or stick is never one), as `{ id, vendor, model, serial, name }`, found by opening the device once read-only and remembering what it said for the life of the helper;
+  and `unreadable`, devices Windows lists but would not let the helper open (a locked phone), with a code. One request asks at most one outstanding list; it cannot be cancelled in the helper (a camera hung in `Open` pins its thread), so a list given up on costs a thread.
+- **`wpd.files { device }`** answers every file under each storage that has a top-level `DCIM` (any case): `{ handle, relpath, store, size, modified }`, `relpath` the object names from the storage down joined with `/` with the storage's own name dropped, `store` a token that tells the device's storages apart (made from the storage's name by the file-name rule, or replaced by its position),
+  `size` 64-bit (`null` when the device gave none; the `0xFFFFFFFF` MTP size of a clip of 4 GiB or more is resolved from the stream's own length where it opens), `modified` the device's own clock as text (`yyyy-MM-ddTHH:mm:ss`) or `null`. A device that shows no storage is `BUSY`. It costs one property read per object and one listing call per 32 objects; the bulk property interface
+  would be faster but needs a callback that cannot be tried without a device, so it is not used.
+- **`wpd.copy { device, handles, dir, tag }`** streams each named file to `<dir>/<store>/<relpath>.part` and renames it when whole, and sends one event per file, `{ id, event: 'file', handle, path | error }`, before the final reply. `dir` is an existing absolute folder. It never replaces a file and never touches a `.part` it did not make (that file is an error and the batch goes on),
+  refuses a device file name that is not a legal Windows name (or is over 240 bytes, or is a device name) as that file's error instead of changing it, removes the `.part` of a cancelled, cut-short or interrupted file, and is written to remove it within about five seconds when the helper's standard input closes (the owner's check looks). A device lost or locked as a whole, judged by a probe of the device, ends the copy `DEVICE_GONE` or `BUSY`;
+  anything else is that file's error and the reply is ok.
+- **`wpd.cancel { request | tag }`** tells a running copy to stop (`cancelled: true` means the request was told, its own reply is the outcome). A duplicate live tag is `BAD_REQUEST`.
+- **Threads.** The commands that talk to a device run on their own MTA threads through the dispatcher, so a cancel is read while a copy runs and a camera that hangs cannot hold up `hello` or the card reader's `volume.*`, which stay inline and in order.
+- **Read-only by construction.** The device is opened with read access only (`GENERIC_READ`) and never again with write access, whatever Windows answers; files are read from streams opened for reading; no Windows Portable Devices command is sent. A test reads the source and fails if it contains `Delete`, `CreateObjectWith`, `SetValues`, `WPD_COMMAND_STORAGE_FORMAT` or `WPD_COMMAND_OBJECT_MANAGEMENT_DELETE`.
+  With `AIM_HELPER_TRACE=1` the helper writes every `wpd open … access=0x80000000`, `wpd enum`, `wpd values` and `wpd stream … STGM_READ` it makes, which is how the owner's check sees that nothing else reached the camera.
+- **The COM declarations** (`IPortableDeviceManager`, `IPortableDevice`, `IPortableDeviceContent`, `IPortableDeviceProperties`, `IPortableDeviceResources`, `IPortableDeviceDataStream`, the value and key collections) are declared by hand, and only up to the methods the helper calls: `Delete`, `SetValues`, `CreateObjectWith…`, `Move` and `Copy` are not declared at all, and an unused slot is a `ReservedN`
+  that cannot be called by mistake. A self-test that runs with no device compares each interface with the type library of `PortableDeviceApi.dll` (the IID, and every named method at its slot) and the 25 property keys with `PortableDevice.h`. It proves the declarations match Windows's own; it proves nothing about a camera.
+- **A restart on request.** `WinHelper.restart()` ends the device helper and starts it as after a crash, only for a helper started with the once-a-minute rule (never the job helper), only while up, and never while a `volume.eject` has been sent to it and not answered, for 30 seconds (the worst case of an eject by `Volumes.cs`'s own windows and an allowance for its blocking calls); the old process is waited for at most five seconds, and if it does not end
+  the restart is reported failed and the helper is treated as down. The worker asks for it only when a copy's reply is overdue after a cancel ([below](#the-camera-core-and-its-transports)).
+
+### The camera core and its transports
+
+Cameras are one source with three transports. `sources/camera/core.ts` holds `CameraSource` and `CameraSession`, which implement the `Source` contract once for every camera; `sources/camera/transport.ts` is the five-operation interface a transport implements, and a transport knows only its own wire:
+
+```
+CameraTransport { detect(): CameraPort[]; identify(port, timeoutMs): CameraIdentity; list(port, signal?): CameraFile[] | CameraListing; fetch(port, files, workDir, signal?): AsyncIterable<Materialized>; release(port) }
+```
+
+- **Transports.** `camera/gphoto2-transport.ts` (Linux, the `gphoto2` command line; `sources/ptp.ts` is the wiring of it: `PtpSource`, `PtpSession`, the `ptp` type), `sources/ptpip/transport.ts` (PTP/IP, `sources/ptpip.ts`, the `ptpip` type) and `camera/wpd-transport.ts` (Windows Portable Devices over the device helper, `sources/wpd.ts`, the `wpd` type).
+  The interface has three widenings of what a first design had, for behaviour that must not change: `CameraPort.model` and `.address` are optional, `CameraFile.folder` and `.name` are required, and `list` may return a `CameraListing` (files and the folder names it saw) as well as a list. `list` takes an optional `signal` so a cancel reaches a listing.
+- **What the core owns**, so that every transport has it and none can lack it. The probe cache and the busy and failed back-offs (a busy listing 30, 60, 120 and 300 seconds; an unreachable network camera the same, its connection step bounded at 10 seconds); the idle re-probe of a network camera (`reprobe_s`);
+  batching (20 files and 256 MiB, a file of unknown size or 4 GiB alone in a batch); the card's id, `ptp-<serial>` whatever the transport (a blank serial is no serial; then `ptp-<model>-<port>`), so history, nickname and rules carry across transports; the tool-installed gate (the `gphoto2` command, the Windows helper); and the path rules.
+  The core decides *busy* by `instanceof BusyError` and *unreachable* by `port.network`, not by which error a transport threw.
+- **The path rules**, all in the core, all before a transport is asked for a file and re-checked after: a folder or name that is not a safe path is `unsafe path` (on Windows also a name Windows cannot hold, judged by the platform the copy lands on, passed down as a parameter: Linux and macOS keep the old three checks and are proved unchanged on every platform by a test that runs the Windows-only names under `linux` and `darwin`);
+  for a transport that stages a copy as `<name>.part` (the helper and the PTP/IP transport pass `stagingSuffix`; `gphoto2` stages nothing and is judged as before) a name ending in the suffix is `reserved name` and a name that folds equal to an earlier one's (`foldName`: NFC, upper then lower case, on Windows and macOS only; wide on purpose, exact on Linux) is `duplicate name`, the first listed wins; and
+  after the copy every `Materialized.path` must be under the work folder (`within`), or the file is refused as `unsafe path`. The USB transport yields the path it computed under the work folder after checking the file on disk, never the helper's spelling of it (the helper reports long names, the work folder may be in 8.3 form).
+- **Errors.** A transport that throws from `fetch`, or yields fewer results than files, fails the unanswered files with `Download failed: <reason>` or `The camera did not hand over this file`; a cancel reads `Cancelled`.
+- **Timeouts and bounds are on an injected clock** (`test/helpers/manual-timers.ts` in the tests), so the tests prove a stalled camera without waiting.
+
+#### The PTP/IP client
+
+`sources/ptpip/packets.ts` encodes and decodes the packets and datasets of PTP/IP and holds every bound of what a camera may send (a string of at most 255 characters, 16 storages, 100,000 handles in one answer, an object of at most 2^44 bytes: a camera's data is hostile, so a malformed packet ends the session and a listing with one corrupt object information fails whole instead of dropping the file),
+and **the allow-list**: `ALLOWED_OPERATIONS` is GetDeviceInfo, OpenSession, CloseSession, GetStorageIDs, GetStorageInfo, GetObjectHandles, GetObjectInfo, GetObject and GetObjectPropValue, and `send` throws on any other code before a byte leaves, so no operation with a data phase from the initiator exists. `ptpip/session.ts` runs the two
+TCP connections (command and event) and the transactions with their timeouts (connect 10 s, handshake 10 s, an operation's answer 30 s, a transaction 60 s, a minimum of 32 KiB/s averaged over 60 s, writes to the local disk 10 s) on the injected clock, streams an object to a sink, cancels by the Cancel packet on the event connection and closes after two seconds, and runs the maker hooks. `ptpip/transport.ts` lists (GetObjectHandles for the whole store, the tree rebuilt from each object's parent,
+a folder the answer left without children walked by its handle, bounded, and a short answer never shown as the whole card), reads each object's size (`ObjectSize` 0xDC04 when offered, else the 32 bits of its object information), writes `<name>.part` through the local store and renames it with the work folder's `renameRetry`, and opens a session for each identify, listing and fetch batch (a batch reopens its session up to three times when a connection dies mid-file).
+The listing has its own caps (30 minutes, 200,000 objects, 64 folders deep). The initiator's number (a GUID) is kept in the card's `source_state` (`ptpip-guids.ts`; `{"ptpip":{"guid","port"}}`), found by port before the card exists and saved at the first connection after its row exists. **Forget history** keeps that one key (`keepCameraState` in `ptpip-guids.ts`, called by `commands.ts`) and clears the rest, a change to a code path that Linux reaches only for a card whose state carries it.
+A file's time is read from ObjectInfo's modification date, else its capture date, as if UTC whatever the suffix or the PC's zone, and a time that does not parse is 0.
+
+`sources/ptpip/session.ts` also defines `MakerSteps` (`name`, `matches(deviceInfo)`, `extraOperations`, and the optional `beforeOpen`, `afterInit` and `beforeList` hooks, each bounded at 90 seconds on the injected clock): a maker's extra operation codes would join the allow-list for that maker's session only, none may write or delete, and `makers/guard.test.ts` makes any file under `makers/` fail until
+its codes are pinned in the guard. **No maker module exists** (the owner's D76: USB is the priority and the network is best effort with the standard client), so `PINNED` is empty and the hooks are unused; a maker whose network transfer cannot be done without data sent to the camera is recorded as "not supported over the network; use USB" ([operations.md](operations.md#network-cameras-what-each-maker-needs)).
+
+#### The USB transport
+
+`WpdTransport` sends four commands to the device helper (`wpd.list`, `wpd.files`, `wpd.copy`, `wpd.cancel`) and no other (a source guard pins them; a camera is never ejected). The helper identifies devices; its absence is not an unplug: while the helper is down or restarting the cameras already listed stay listed and a new one waits (R1118, R1119). A copy is one request per folder batch, one at a time across
+cameras; its per-file events become results as they arrive. It is bounded by progress, not size (R1137): a window of two minutes is armed when the copy is sent and again after each event, and when it runs out the transport looks at the in-flight files' `.part` and finished path under the work folder and re-arms if one grew or appeared, else cancels; a clip of unknown size or a slow link therefore
+completes while bytes arrive, and a wedged driver is noticed within about two minutes. A cancel sends `wpd.cancel` by the copy's tag and waits up to 10 seconds for the copy's own reply, because the next copy would be refused as busy; if the reply never comes, or never comes after every file was done, the device helper (never the job helper) is asked to restart, once per batch, holding the camera's line until it is up.
+A file's time is the helper's `modified` text turned into the PTP form and read as the PTP/IP source reads it, and the copy's own time is set to it (the importer dates a file with no date of its own from the local copy). A size the device did not say is `0xFFFFFFFF`, as for PTP/IP. The camera's port key is `wpd:<first 16 hex digits of the SHA-256 of the lower-cased device id>`, since the device id is a long path with `\`, `#` and `?`.
+The type is registered on every `win32` worker, as the card reader is: with no device helper it lists nothing; with a helper that has no `wpd.list` an instance is refused once with "The Windows helper (aim-helper.exe) is older than this AIM and cannot read USB cameras; build AIM again to replace it" (R1134). `aim-helper` is a need of the card reader and the camera in `tool-needs.ts` (flag `windowsOnly`, found by its own path in `helper-tool.ts`),
+which is how Settings, Tools, the Dashboard strip and the save-time warnings name it.
 
 ### Eject
 
@@ -416,6 +478,7 @@ running job keeps the settings it started with.
 | Add a worker command | `commands.ts` and a route in `api.ts`, then a forwarding route in the web app |
 | Behave differently on Windows (or another system) | Take a `Platform` from `@aim/core/platform` as a parameter and test every value on every machine ("Where the platform matters"); the default folders are in `packages/core/src/platform.ts` and nowhere else |
 | Support a new camera or card layout | The scan's folder and sidecar rules in `apps/worker/src/scan.ts` and `scan-pairing.ts`, and a fixture card in `test/fixtures/cards.ts` |
+| Read cameras another way (a new transport) | Implement `CameraTransport` (`sources/camera/transport.ts`) and wire it as `PtpIpSource` and `WpdSource` are; every camera rule lives in `sources/camera/core.ts` and is tested there with a fake transport (`core.test.ts`); [the camera core](#the-camera-core-and-its-transports) |
 
 Run the tests that sit beside the code you change, then the whole set in [CONTRIBUTING.md](../CONTRIBUTING.md#before-you-open-a-pull-request).
 

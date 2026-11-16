@@ -835,7 +835,7 @@ above and below it keep the loaded page's numbers until you reload.
 
 ## Network cameras: what each maker needs
 
-The "Network camera" source reads a camera over Wi-Fi or Ethernet and never writes to it. It speaks the standard picture-transfer protocol (PTP/IP) and no step that a maker added to it. **Nothing in this table has been tried on any camera, and nothing here says that a maker's cameras work over the network.** USB is what AIM supports for every maker: the USB camera source reads the camera as a USB device, and the network source is best effort.
+The "Network camera" source reads a camera over Wi-Fi or Ethernet and never writes to it. It speaks the standard picture-transfer protocol (PTP/IP) and no step that a maker added to it. **Nothing in this table has been tried on any camera, and nothing here says that a maker's cameras work over the network.** USB is what AIM supports for every maker: the Camera (PTP/MTP) source on Linux and the Camera (USB) source on Windows read the camera as a USB device, and the Network camera source is best effort. It was written from the protocol's own packet layouts and tested against a camera stand-in written from them as well, which shares no code with the client; that shows the client does what it was written to do and nothing about a maker's camera.
 
 The sources AIM could read give two different answers:
 
@@ -857,7 +857,7 @@ Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumb
 converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows decodes HEIC itself, and macOS runs the same code, not tried on a Mac), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
 (`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
-install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which the pipeline builds (two runs built it; its start check failed both times and a third run failed in the pull of its base; its base is now chosen at build time, at the start of the release build, among two candidates, and neither has been pulled to the end or run), carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
+install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which the pipeline builds and, in Jenkins build 8 (`v1.18.2`), started and pushed once, on `windows/server:ltsc2025`, carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
 and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEIF pictures need no program there.
 
 ### The tools report
@@ -876,8 +876,11 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
   (on Windows `npm install -g --prefix "$env:ProgramData\AIM\tools\immich" @immich/cli@<release>`): the tools folder is read first. npm leaves `immich.cmd` there, which AIM never runs; it finds the package's JavaScript entry beside it
   (`node_modules\@immich\cli`, from the `bin` of its `package.json`) and runs it with its own Node, so the section reads "Found at <shim>, started through <entry>". If the package is not beside the shim (pnpm or yarn global, a moved
   folder) the shim message applies: put the CLI's own install next to the shim, or remove the copy from the tools folder.
+- **The Windows helper.** On Windows the list also has one row, `aim-helper`, which is not a program you install: `aim-helper.exe` is built with AIM (by `corepack pnpm build:app`, from `tools\win-helper`) and is found by its own path (`helperim-helper.exe` in the build folder, or `AIM_HELPER_PATH`), never in the tools folder or on `PATH`. It is needed by the Card reader and
+  Camera (USB) sources and is the only tool that exists on Windows alone: on any other system there is no row and no warning for it. Present, the row reads "Found at <path>"; missing, "Missing from this AIM build: the helper is built with AIM, not installed separately; build AIM again, or point AIM_HELPER_PATH at aim-helper.exe — needed by <features>",
+  the strip counts it, and saving Settings with such a source on says "<name> is on but needs aim-helper, which is missing from this AIM build." The row looks at the file only, so an `aim-helper.exe` from an older build reads "Found" although it has no camera commands (the camera source then says so itself).
 - **Linux tools on Windows.** The card-reader and camera programs (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`, `gphoto2`) have no build for
-  Windows. They are listed as "Not available on Windows — needed by <features>", in the muted colour, and are never counted as missing. With
+  Windows (their work is the Card reader, Camera (USB) and Network camera sources there). They are listed as "Not available on Windows — needed by <features>", in the muted colour, and are never counted as missing. With
   the default settings and nothing installed, a Windows run counts one tool missing (`ffmpeg`, for thumbnails) and a Linux one counts seven. Every other program is in the list with its Windows build and what the fetch command does for it in
   [deploy.md](deploy.md#tools-on-windows) (libheif's tools are not used on Windows).
 - **Hugin on Windows.** Its three transforms (HDR merge, focus stack, panorama) read "Not available on Windows" when `tools:fetch` ran and recorded that Hugin's installer did not unpack and the tools a transform needs are not all there; they are then not counted as missing. A Hugin that was never fetched is a missing tool and the
@@ -1389,7 +1392,7 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 - Devices are polled every `general.poll_interval_s` seconds (1 to 30, default 3).
 - The sources are the instances in the settings' `sources` list. A new install on Linux gets one
   `block` (Card reader) and one `ptp` (Camera), both on; on Windows one `volumes` (Card reader,
-  [below](#card-readers-on-windows)), on; on macOS none. Only a new install is seeded by platform: the sources an existing install stored are never
+  [below](#card-readers-on-windows)) and one `wpd` (Camera, shown as Camera (USB), [below](#cameras-over-usb-on-windows)), both on; on macOS none. A Network camera is added by hand on any system. Only a new install is seeded by platform: the sources an existing install stored are never
   changed. A settings change is applied from the next poll; an
   instance whose type and settings did not change keeps its source, so a card on it is not pulled.
   `AIM_FAKE_DEVICES` and `AIM_PTP` replace the list, as they always did. `AIM_DROP_DIR` adds a drop
@@ -1503,12 +1506,12 @@ An unhandled promise rejection or an uncaught exception in the worker is treated
 
 ### Card readers on Windows
 
-On Windows the source type `volumes`, shown as **Card reader**, takes the place of `block` and `ptp`, which are registered on Linux only. It
+On Windows the source type `volumes`, shown as **Card reader**, takes the place of `block`, and the Camera (USB) source of `ptp`; `block` and `ptp` are registered on Linux only. It
 mounts nothing: Windows has already put the card under a drive letter, and AIM reads it in place, as it reads a drop folder. The type has no
 settings of its own. AIM writes nothing to a card ([AIM never writes to a card](#aim-never-writes-to-a-card)); the card's folders `System Volume Information`,
 `$RECYCLE.BIN` and `RECYCLER` are not read.
 
-- **Which install gets it.** A new Windows install has one Card reader, on (a new Linux install keeps `block` and `ptp`, macOS gets none). An install that
+- **Which install gets it.** A new Windows install has one Card reader and one Camera (USB), both on (a new Linux install keeps `block` and `ptp`, macOS gets none). An install that
   already stores its sources keeps them. The first run of 1.18.0 on Windows stored a `block` and a `ptp`; Windows has neither type, so after the
   upgrade each raises one alert, `Source "Card reader" (block): unknown source type "block"` and the same for `ptp`. Remove both under
   Settings, Sources, and add a Card reader. That install also keeps `Unmount when done` on (only a new install starts with it off), so once a Card reader is added every finished card is ejected by itself: turn it off under Settings, Import behaviour, if you want to press Unmount yourself.
@@ -2950,15 +2953,30 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
 
 ## Cameras (PTP/MTP)
 
-- Cameras, and phones in file-transfer mode, are read with `gphoto2` over USB or PTP/IP.
-- The camera source (the `ptp` instance, on by default) polls while `gphoto2` is on `PATH` and
+Cameras, and phones in file-transfer mode, come into AIM through three sources. They share one set of rules (the camera core, `apps/worker/src/sources/camera/core.ts`: ids, the camera-folder rule, the busy and
+unreachable back-offs, batches, path safety, the duplicate and `.part` rules below) and differ only in how they talk to the camera:
+
+| Source | Where | How it reads the camera | Added to a new install |
+| --- | --- | --- | --- |
+| **Camera (PTP/MTP)** (`ptp`) | Linux | `gphoto2`, over USB, and over PTP/IP for the addresses in its own list | yes, as `Camera` |
+| **Camera (USB)** (`wpd`) | Windows | Windows Portable Devices, through the device helper ([below](#cameras-over-usb-on-windows)) | yes, as `Camera`; an install made before 1.18.3 has to add it |
+| **Network camera** (`ptpip`) | every system | PTP/IP, by address, with a client written inside AIM and no program ([below](#network-cameras-ptpip)) | no |
+
+**None of the three has been tried on a real camera or phone.** What exists is tests: `gphoto2` is exercised through a fake `gphoto2` script, the USB camera through a fake helper and, on Windows, the real helper
+against a machine with no device, and the network camera through a camera stand-in written from the PTP/IP packet layouts. The owner's hardware checks are in
+[testing.md](testing.md#checks-only-the-owner-can-make).
+
+- The Linux bullets below that name `gphoto2` are about the Camera (PTP/MTP) source; the rest (ids, names, the camera-folder rule, importing, two slots) hold for all three.
+- The camera source (the `ptp` instance, on by default on Linux) polls while `gphoto2` is on `PATH` and
   `AIM_FAKE_DEVICES` is unset. `AIM_PTP=1` polls it in any case. Without `gphoto2` it lists nothing
   and the log says so once.
-- A camera's id is `ptp-<serial>`. A camera that reports no serial number is `ptp-<model>-<port>`,
-  which changes when it is plugged into another port.
+- A camera's id is `ptp-<serial>`, whichever source read it. A camera that reports no serial number is `ptp-<model>-<port>`,
+  which changes when it is plugged into another port (over USB on Windows the port is a digest of the device's path, `wpd:<16 hex digits>`).
+  The three sources give one camera one id, so its card, nickname, rules and history carry from one source to another; what that means for
+  files already imported is under [Switching a camera between sources](#switching-a-camera-between-sources).
 - A camera's card shows its name, not its id: the make and model `gphoto2 --summary` reports, without the
   maker's company suffix (`Sony Corporation` and `ZV-E10` give `Sony ZV-E10`), else the model `--auto-detect`
-  printed, else the id. The name is set at each detection, so a card seen before takes it at its next plug.
+  printed, else the id. The other two sources name a camera the same way from what the camera reports about itself. The name is set at each detection, so a card seen before takes it at its next plug.
   The id, history and rules keep their key, and a nickname still wins.
 - "Only camera folders" applies to a camera only when its store holds a known camera folder (`DCIM`,
   `PRIVATE/M4ROOT`, … as for a card). A phone, a Canon or a Nikon then gives its camera folders and never
@@ -2970,7 +2988,12 @@ A field recorder is a card like any other: AIM reads it read-only and imports wh
 - A Sony camera's USB mode decides what AIM sees: Mass Storage presents a card reader (AIM mounts it as a
   card), MTP is this source, and PC Remote lists no files.
 - AIM runs `gphoto2` with `LC_ALL=C`, so its messages in the log are in English.
-- AIM never deletes, uploads, configures or captures on a camera.
+- AIM never deletes, uploads, configures or captures on a camera. For the two sources written inside AIM that is built in, not only promised: the network camera's client has nine operations and refuses any other
+  code before a byte is sent, and the USB camera's helper opens a device for reading only, reads files from streams opened for reading and sends no command that writes, formats or deletes; a test of each source file fails on the names of such calls.
+- **File names.** A camera file whose folder or name is not a safe path is listed with the read error `unsafe path` and is never fetched. On Windows that includes a name Windows cannot hold (`:`, `<>"|?*`,
+  a control character, a trailing dot or space, a device name such as `NUL` or `CON.jpg`); on Linux the same name is legal and imports. Where a source writes each file as `<name>.part` and renames it (the USB camera and
+  the network camera), a camera file whose own name ends in `.part` is refused (`reserved name`), and a second file whose folder and name differ from an earlier one's only by case or Unicode form (on Windows and macOS) is refused (`duplicate name`; the first listed is the one that imports), because it
+  could be written over the first. Refusing one file is the safe side; the rest of the card imports.
 
 ### "Camera busy or locked"
 
@@ -2990,12 +3013,34 @@ A camera shows `Camera busy or locked` when `gphoto2` cannot claim it.
 
 ### Network cameras (PTP/IP)
 
-A camera on Wi-Fi or Ethernet is added by address: Settings → Sources → the camera instance →
+A camera on Wi-Fi or Ethernet is added by address, in one of two sources. On Linux the Camera (PTP/MTP) source has a list for it: Settings → Sources → the camera instance →
 **Network cameras**. Enter `host` or `host:port`, one address per line (the field is a list; a list
 saved earlier as text, with commas, reads as the same list); IPv6 as `[address]:port`. AIM polls each
 with `gphoto2 --port ptpip:<address> --summary`, and from there the
 camera is a camera like any other: the same folders check, downloads, one job at a time. USB cameras
 need no entry. An address another camera instance already lists is refused when you save.
+
+**The Network camera source** (`ptpip`, from 1.18.3) is the same idea on every system, Windows included, with no `gphoto2`: AIM speaks PTP/IP to the camera itself. Add it under Settings → Sources → Add source →
+**Network camera** (no install has one until you do), and enter the same addresses (`host`, or `host:port`; port 15740 unless given) and the same **Re-probe idle network cameras after (s)**. Everything above and
+below about a network camera's behaviour holds for it: the card, its name and id (`ptp-<serial>`), the folders check, the busy and unreachable states and their back-off, one job at a time. **It has not been tried on any camera.** What differs:
+
+- **It never writes.** Its client has nine operations (GetDeviceInfo, OpenSession, CloseSession, GetStorageIDs, GetStorageInfo, GetObjectHandles, GetObjectInfo, GetObject and GetObjectPropValue) and refuses any
+  other code before it leaves, so a camera's card is read-only to AIM by construction. It runs no step that a camera maker added to the protocol; what each maker needs is in
+  [Network cameras: what each maker needs](#network-cameras-what-each-maker-needs), where Sony and a current Nikon Z are recorded as "not supported over the network; use USB" and Canon as untried.
+- **The camera must be in its network transfer mode**, on the same network as AIM, awake, and not held by another program: most cameras hold one connection at a time, so a camera that another app is connected to reads "Camera busy or locked". AIM connects out; nothing listens for the camera.
+  A camera that asks the user to approve a new connection shows "AIM" as the computer's name. It does not answer within 10 seconds for the whole connection step (connect, handshake, device information, session) reads "Camera not reachable", and is asked again after 30 seconds, then 60, 120 and 300, as above.
+- **The pairing key stays.** The camera knows AIM by a number AIM made for it, kept with the camera's card (in the card's stored state, as `{"ptpip":{"guid","port"}}`; it crosses the network in clear and is not a secret), so after a restart of AIM the camera does not ask to pair again. **Forget history** on the card keeps it;
+  **Delete card** removes it. Two AIM installs that present the same number to one camera look like one computer to it, and the second may be refused as busy while the first is connected.
+- **Dates are the camera's clock.** A file's date is read as the camera's wall-clock time, as if it were UTC, whatever zone the camera's text carries and whatever zone the PC is in, so a file has the same date on every machine and through every source. A date that does not exist, or one before 1970,
+  gives no date at all (a file listed with time 0, as `gphoto2` lists them); if the camera gives one later the file is imported again rather than skipped by a wrong match.
+- **Sizes.** A file's size is the camera's 64-bit object size when it offers one, else the 32-bit size of its object information; a size the camera cannot say (all ones) is kept as that stable value and the copy is checked against the size the camera announces at the start of the data. A clip of 4 GiB or more arrives whole:
+  a test sends a sparse object of 4 GiB and one byte through the real client and checks its size and hash.
+- **Limits, every one of which fails the card with a message and never shows a short list as the whole card.** The listing must finish within 30 minutes (a card of about 50,000 files can be too big for a slow link: two requests per file, and it then reads "Camera not reachable", which is the wrong wording for a card that is merely too large); one answer may hold at most
+  100,000 object handles; at most 200,000 files and folders are read; folders nest at most 64 deep. A camera that answers "everything" to the first request with a short list is walked folder by folder, and one that refuses reads "The camera refused GetObjectHandles" with its response code. A camera that lists a folder without its files and also reports the folder empty cannot be told from an empty folder: if a count looks wrong, open the card on a computer and compare the files in each folder.
+- **A copy ends** when the camera sends less than 32 KiB a second on average over 60 seconds, or says nothing for 30 seconds, or closes the connection; the file is then an error ("The camera closed the connection", "did not answer in time"), no `.part` or short file is left, and a dropped connection is reopened up to three times within one batch. A slow disk on the PC never ends a copy.
+  A **Cancel** stops a listing at once and a copy through the protocol's own cancel; if the camera keeps sending for 2 seconds, the connection is closed.
+- **One session per step.** AIM opens a session for each identify, listing and batch and closes it, so a camera that asks to approve every connection asks more often.
+- **The same address cannot be on both** the Camera (PTP/MTP) list and a Network camera that are enabled (the same host and port, the port left out meaning 15740): Settings refuses the save.
 
 - Find the camera's address in its network menu, or in the router's client list. Give it a fixed
   address (a DHCP reservation), or use its host name, because a changed address is a different,
@@ -3038,6 +3083,32 @@ need no entry. An address another camera instance already lists is refused when 
     one camera over Wi-Fi and settles it; a camera that stays `Camera not reachable` with the right
     address and the right network is the sign that it refuses the client.
 - IPv6 and non-default ports are passed to `gphoto2` as written and have not been tried on a camera.
+
+### Cameras over USB on Windows
+
+On Windows the **Camera (USB)** source (`wpd`) reads a camera, or a phone in file-transfer mode, plugged in over USB, through Windows Portable Devices. It asks the second copy of `aim-helper.exe`, the device helper
+that also serves the card reader ([architecture.md](architecture.md#the-device-helper)), and needs nothing installed. The type has no settings of its own: every device that speaks PTP or MTP is a camera, and one can be ignored per card as any card can. **It has not been tried on any real
+camera or phone.**
+
+- **Which devices.** A device whose Windows protocol is PTP or MTP. A camera set to its card-reader (mass storage) mode, a card reader and a USB stick are the **Card reader** source's and are never listed here, so no card shows twice. Set the camera to PTP or MTP (file transfer).
+- **Which files.** The files under each storage of the device that has a `DCIM` folder at its top (any case). **A device with no `DCIM` lists no files on Windows**, where the Linux Camera (PTP/MTP) reads a device with no known camera folder whole (a Sony in MTP mode that lists date folders is read whole on Linux): that is the Windows source's rule as designed (§8.3 of the design) and has not been tried on a device.
+  The camera-folder rule ("Only camera folders") then applies as for any card.
+- **A new Windows install has a source called Camera; an install made before this release has none until you add one:** Settings, Sources, Add source, **Camera (USB)**. If `aim-helper.exe` is missing, the card reader and the camera are both unlisted and the worker raises its one alert about the helper; Settings, Tools shows `aim-helper` as "Missing from this AIM build", needed by Card reader and Camera (USB), and saving with such a source on warns
+  "<name> is on but needs aim-helper, which is missing from this AIM build." A helper older than this release (no camera commands) leaves the source unusable: it is reported once, "The Windows helper (aim-helper.exe) is older than this AIM and cannot read USB cameras; build AIM again to replace it". Tools can not tell: it looks for the file, not for what it can do.
+- **A phone must be unlocked** while AIM reads it; a locked phone shows as a busy card ("Camera busy or locked") and imports nothing until it is unlocked, when it becomes a normal card on a following poll. A camera another program is using (Windows Photos' import, a maker's app, another importer) is busy the same way: close it and AIM reads the camera.
+  A phone locked during a copy ends the copy "busy" if the helper's check of the whole device fails, and otherwise shows as a run of per-file errors.
+- **Nothing is written to the camera**, not even a "last connected" mark. If you pull the cable during an import, the files already copied stay, the file in flight and the rest fail with "The camera was disconnected", no `.part` is left in the job's work folder, the card goes at the next poll, and the next import copies only what is left.
+- **A cancel** ends the copy within a few seconds ("Cancelled"). If the camera does not answer the cancel, AIM waits 10 seconds and then asks the device helper to restart (never while the card reader may still be ejecting a card, never the helper that holds the job), so later copies are not left "busy"; the user gets one notification "The Windows helper stopped and was restarted" for a stalled copy.
+  A camera that is listed stays listed while the helper restarts, and a new one waits for it.
+- **A copy is bounded by progress, not by size.** While bytes keep arriving (the `.part` file growing) a copy of any length goes on, so a clip of tens of gigabytes over USB 2 completes; if nothing arrives for 2 minutes the file fails with "The camera did not answer in time" and the camera's line is given back. A clip of 4 GiB or more is supported (sizes are 64-bit through the helper); one whose stream will not open lists with no size and is copied in a batch of its own, checked against the bytes written.
+- **Dates and ids.** A file is dated by the camera's own clock, read as the PTP/IP source reads it (as if UTC, whatever zone the PC is in), and the copy's own time is set to it. The id is `ptp-<serial>`, as over Linux USB and the network.
+- **Two card slots.** A camera with two storages that both hold `DCIM` is listed with the files of both, and a file with the same path on both is read from each (each storage has its own folder in the work folder, so they never meet). Backup-mode twins are then skipped as duplicates by the rules in [Cameras with two card slots](#cameras-with-two-card-slots).
+- **The same camera reached two ways.** A camera over USB and over the network at once, or in a reader and over USB, gives the same id: one card is shown and the other is held with "Another connected card has the same ID".
+
+#### Switching a camera between sources
+
+Because the id is the same, a camera that was imported over Linux USB (`gphoto2`) and is now read over Windows USB or the network keeps its card, nickname and rules. Its files are known to the history by path, size and modified time, and `gphoto2` reports a size rounded to a kilobyte and no modified time, while the
+other two report the exact size and the camera's time: so **a camera first imported on Linux is read again once on Windows** (every file is downloaded to the work folder again and judged new), and a destination that already holds an identical file skips it as it does for any file imported twice (the job's file rows read `skipped`, "An identical file was already at every destination", as in [the Jobs page](#the-jobs-page-and-a-jobs-page)). This has not been tried with a real camera.
 
 ### Importing from a camera
 

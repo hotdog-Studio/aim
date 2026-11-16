@@ -5,7 +5,7 @@ server. It copies every new file to the destinations you choose (a folder or NAS
 any rclone remote), sorted into dated folders, and remembers what each destination has, so a card
 plugged in again copies nothing twice and a destination you add later still gets the earlier files.
 It runs as one Docker container on a Linux host, or natively on Windows ([Quick start on Windows](#quick-start-on-windows):
-card readers work there, cameras not yet), and its web UI shows each import live, keeps a catalogue of past
+card readers and cameras are built there, none yet tried on real hardware), and its web UI shows each import live, keeps a catalogue of past
 imports and holds the settings. A bell in the top bar counts what needs a look, and a Notifications
 page keeps a history of finished imports, problems and system errors, with or without a push
 notifier.
@@ -105,7 +105,7 @@ The first build takes several minutes. Open `http://<host>:8090`. Once the worke
 database, `docker compose ps` shows the container as `healthy` and `http://<host>:8090/api/health`
 answers `{"status":"ok", …}`. To update, `git pull` and run the same command again.
 
-Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Two Jenkins runs have built both (the arm64 image passed its start check, with the sign-in; the Windows image failed its own both times, in the second on Server Core with nine programs that could not start, a third run failed in the Windows stage before it built, when the pull of its base ran into a time bound, and the base is now chosen at build time among two candidates, prepared at the start of the release build; neither has been pulled to the end or run; nothing was pushed), and a Windows container is expected to see no card reader or camera (not seen yet). See [Deploying](docs/deploy.md#the-three-images).
+Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a Windows image (`:<version>-win`) beside the Linux x64 one (`:<version>`, unchanged). Jenkins build 8 (`v1.18.2`) is the first to have built all three, started each once (the arm64 image's start check, with the sign-in, passed; the Windows image's, on `mcr.microsoft.com/windows/server:ltsc2025`, passed after 50 seconds with 13 programs and the sign-in) and pushed them; it has happened once, and nobody is recorded as having run the pushed images. A Windows container is expected to see no card reader or camera. See [Deploying](docs/deploy.md#the-three-images).
 
 - `./config`, beside the compose file, holds the database, the settings and the drop-in plugins.
   Back it up and keep it across rebuilds.
@@ -122,14 +122,15 @@ Every release is written to build a Linux arm64 image (`:<version>-arm64`) and a
 AIM also runs natively on Windows 10 or 11 (x64), directly on Node, with no Docker. This is the first part of Windows support, and
 it has limits you should know before you start:
 
-- **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a drop folder and a browser upload, starts the rclone remote source and says whether
+- **What this release delivers.** AIM starts, imports from a card reader (a USB card reader or stick that Windows mounts, read in place, with Unmount ejecting it), from a USB camera or phone, from a network camera, from a drop folder and a browser upload, starts the rclone remote source and says whether
   rclone is installed, takes a folder on a drive letter or a network share as a destination root, says in Settings which of the programs it can
   use are missing, and stops cleanly. The code paths for those are built, and tested on Windows with stand-ins. The programs that transforms and destinations start were run on the development PC, a Windows 11 machine, by the real-tool tests, against the builds the fetch command below downloads (ffmpeg 9.0.2, rclone 1.75.2, restic 0.19.1, dnglab 0.8.0, Hugin 2025.0.1, ASC MHL 1.2); no other build is promised, and a real network share has not been tried. The Docker image on Docker Desktop stays a second way to run it, for the same network sources.
 - **The card reader is new and unproven on hardware.** It is tested with a fake Windows helper and without a card; the first real eject on a card is still to be made (an owner's check in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)). If a row says Windows would not let AIM eject a card, eject it in Windows.
-- **Not yet.** Cameras (USB and network) do not work on Windows yet: use the Linux image for those.
+- **The cameras are new and unproven on hardware.** A camera or phone in PTP/MTP (file transfer) mode over USB is read through Windows Portable Devices by `aim-helper.exe`, and a network camera by address over PTP/IP; neither needs a program installed and both only read. They are tested with a fake helper and a camera stand-in written from the protocol, and **no real USB camera, phone or network camera has been tried**
+  (owner's checks in [docs/testing.md](docs/testing.md#checks-only-the-owner-can-make)); USB is the supported way for every maker, and Sony and the current Nikon Z are recorded as not supported over the network. See [Cameras in PTP/MTP mode](#cameras-in-ptpmtp-mode).
 - **The programs.** Transforms and some destinations start programs of other projects (ffmpeg, rclone, restic and the rest). On Windows one command fetches them, pinned and hash-checked, into the clone: `corepack pnpm tools:fetch` (it changes no `PATH` and never asks for administrator rights; whether Windows lets Hugin's installer unpack without them is known only for the development PC); what it downloads, what it does and does not do, and where each program ends up are in [docs/deploy.md](docs/deploy.md#tools-on-windows). Without them AIM still starts, and Settings, Tools says which
   program each feature is missing. The Immich CLI ships inside AIM, and HEIC photos are decoded by AIM itself on Windows. The Electron builds planned for every system are meant to carry their tools; none exists yet.
-- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is built by the release pipeline (two runs have built it and its start check failed both times, a third failed in the pull of its base; the base has changed since, and is now prepared at the start of the build, and that has not run: [docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
+- **Not offered.** A Windows service, an installer, macOS, Windows on Arm. A Windows container image is built by the release pipeline (build 8 built it on `windows/server:ltsc2025`, started it and pushed it, after builds 3 and 5 had failed its start check on Server Core and build 6 had lost the pull of its base: [docs/deploy.md](docs/deploy.md#the-three-images)). Video transforms encode in software
   on Windows.
 
 1. Install Node 24.2 or later (64-bit), so that `node` runs in a console.
@@ -149,7 +150,7 @@ it has limits you should know before you start:
 A card in a reader, or a USB stick, shows on the Dashboard once Windows has mounted it, if it is a removable drive or sits on a USB, SD or MMC bus (AIM never offers the system drive, or a
 disk that holds AIM's own folders). **Unmount** closes AIM's reading and asks Windows to eject that one volume; the row then reads `Ejected — safe to remove`, or says why Windows refused
 (a program has a file open on the card). **Unmount when done** is off on a new Windows install, so nothing ejects by itself and a finished card reads `Imported`. A computer that ran 1.18.0
-keeps its old card-reader and camera entries, which no longer exist on Windows: remove them under Settings, Sources and add a Card reader, and keeps Unmount when done on, so it then ejects finished cards by itself until you turn that off in Settings
+keeps its old card-reader and camera entries, which no longer exist on Windows: remove them under Settings, Sources and add a Card reader (and a Camera (USB), which an install made before 1.18.3 lacks), and keeps Unmount when done on, so it then ejects finished cards by itself until you turn that off in Settings
 ([docs/operations.md](docs/operations.md#card-readers-on-windows)).
 
 Then follow [First run](#first-run), with `C:\AIM\import` where it says `/import`. To start AIM when you log on, see
@@ -339,16 +340,20 @@ for them; when it has not, the job skips its transforms, exports the originals a
 
 ## Cameras in PTP/MTP mode
 
-AIM reads cameras, and phones in file-transfer mode, over USB with `gphoto2`, which the image
-includes. Nothing has to be turned on.
+AIM reads cameras, and phones in file-transfer mode, over USB. On Linux it uses `gphoto2`, which the image
+includes, and nothing has to be turned on. On Windows the **Camera (USB)** source reads them through Windows Portable Devices (a new install has one; an older install adds it under Settings, Sources) and needs
+nothing installed beyond AIM's own `aim-helper.exe`. A camera on Wi-Fi or Ethernet can also be read by the **Network camera** source on any system, which speaks PTP/IP itself. **No real camera, phone or network camera has been tried
+with any of them yet**: the tests use a fake `gphoto2`, a fake helper and a camera stand-in written from the PTP/IP packet layouts ([operations.md](docs/operations.md#cameras-ptpmtp)).
 
 - Unlock the phone and choose "File transfer" (MTP) in its USB prompt. A camera that `gphoto2`
   cannot claim, because it is locked or another program holds it, shows `Camera busy or locked`;
   one that stays busy while it is listed is asked again less often, up to every 5 minutes.
 - Run AIM on a headless host, or turn the desktop's automounter off. A desktop session's `udisks2`
   mounts cards, and `gvfs-gphoto2-volume-monitor` claims cameras, before AIM can.
+- On Windows, set the camera to PTP or MTP (file transfer), and unlock a phone: a locked phone, or a camera another program (Windows Photos' import, a maker's app) is using, shows `Camera busy or locked`. Only a storage that has a `DCIM` folder is read there.
+  A camera first imported on Linux is read again once on Windows (its files are downloaded again and a destination that has them skips them); see [operations.md](docs/operations.md#cameras-over-usb-on-windows).
 - A camera on Wi-Fi or Ethernet (PTP/IP) is added by address in Settings → Sources → Camera →
-  Network cameras. One that does not answer shows `Camera not reachable` and is asked again less
+  Network cameras (Linux, through `gphoto2`), or, on any system, as a **Network camera** source (Settings → Sources → Add source). One that does not answer shows `Camera not reachable` and is asked again less
   and less often. Some makers need a one-time pairing first; see
   [operations.md](docs/operations.md#network-cameras-ptpip).
 - Over PTP/MTP "Only camera folders" applies only when the device's store holds a known camera
@@ -381,7 +386,7 @@ listed under [Pro media](docs/operations.md#pro-media), and each row says what i
 | Video cameras: Sony XAVC S and XAVC HS, AVCHD, GoPro, DJI, 360° cameras | `PRIVATE/M4ROOT`, `PRIVATE/AVCHD` or `DCIM` on the card | Clips (`mp4 mov mts m2ts avi mkv 3gp insv insp 360`) with Sony's `M01.XML` and its `SUB` proxy, GoPro's `.THM` and `.LRV` proxy, DJI's `.SRT` and `.LRF` proxy. An AVCHD card's index and playlists are copied only by the card mirror | On by default; `sidecars` for the extras; the **Card mirror** layout for the whole card. Not verified on hardware |
 | Cinema cameras: Canon Cinema EOS (XF-AVC), Sony XDCAM and XAVC, Panasonic P2, RED, Blackmagic | `CONTENTS`, `XDROOT`, a top-level `.RDM` folder, or `.braw` files at the card's top level | Clips (`mxf braw r3d crm nev`) with their companions: Canon and Sony's `.XML`, a Sony `Sub` proxy, a P2 clip's audio channels (always) and its `CLIP` XML, `ICON` and `PROXY`, RED's `.RMD`, Blackmagic's `.sidecar`. The card mirror also keeps the maker's other files (`MEDIAPRO.XML`, `LASTCLIP.TXT`) | On by default; `sidecars` for the extras; the **Card mirror** layout and **Copy every file of the card** (`copy_all_files`) for the card's tree; a Folder destination with `asc_mhl` on writes ASC MHL generations. Not verified on hardware |
 | Audio recorders (Zoom, Tascam) | A Zoom's `FOLDER01` to `FOLDER10`, `STEREO`, `4CH` or `MULTI`. A Tascam keeps its takes in `MUSIC`, which is no known camera folder | `wav bwf flac mp3 m4a`, a Broadcast Wave dated from its `bext` origination date and time. Folder and rclone take audio; Immich does not. Other files on the card only with the card mirror | On by default. For a Tascam, press **Import ▾** on its row, or turn **Only camera folders** off for that card (its rules, on the Cards page). Not verified on hardware |
-| Network cameras (PTP/IP) | Added by address in Settings, Sources, Camera, Network cameras | As for the same camera over USB. Some makers need a one-time pairing first | Add the address. Not verified on hardware: whether a paired camera lets `gphoto2` in |
+| Network cameras (PTP/IP) | Added by address: the Network camera source (any system), or Settings, Sources, Camera, Network cameras (Linux, `gphoto2`) | As for the same camera over USB. Some makers need a one-time pairing first; Sony and a current Nikon Z are recorded as not supported over the network (use USB) | Add the address. Not tried on any camera, and not verified: whether a paired camera lets a different client in |
 | Servers and cloud folders (SFTP, FTP, SMB, WebDAV, HyperDeck, camera-upload folders) | A folder under an rclone remote's path, once it has stopped changing for `settle_s` | The folder's files, downloaded first and paired with their sidecars as on any card; no camera-folder check | Settings, Sources, **rclone remote**. Tested against an SFTP server in the test suite; not verified against a HyperDeck, an FTP or SMB server or a cloud camera-upload folder |
 | Cameras that push over FTP | A folder under the drop folder that the companion FTP container writes into, one per camera user | Each file once it has stopped growing, in batches | Uncomment the `ftp` service in `docker-compose.yml`, and add a drop folder source with **Keeps receiving files**. Not verified on hardware |
 

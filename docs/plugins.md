@@ -164,7 +164,7 @@ interface SourceSession {
   volumeId: string;
   root?: string;         // set when files are read in place
   hasCameraFolders(): Promise<boolean>;  // asked only when `capabilities.cameraFolders`
-  list(): AsyncIterable<SourceFile>;     // { relpath, size, mtime }, '/'-separated, relative to the card
+  list(signal?: AbortSignal): AsyncIterable<SourceFile>;  // { relpath, size, mtime }, '/'-separated, relative to the card; the signal is the job's cancel, which a source may ignore (a camera's listing honours it)
   materialize(f: SourceFile, workDir: string): Promise<string>;  // a local path to read it from
   close(): Promise<void>;
 }
