@@ -1224,7 +1224,8 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
 describe('the start bound against the web timer', () => {
   // The calls that start rcd for a page (the remote picker, the exporter's Test button) are given SLOW_CALL_TIMEOUT_MS by the web. A start that runs out is
   // followed by the end of the child: on POSIX the grace before SIGKILL, then the wait for it to close. If the web's timer fired first, the page would
-  // say the import service is restarting. Windows ends the child with one taskkill, measured up to 4 s under load, inside the POSIX figure.
+  // say the import service is restarting. Windows ends the child with one process list and one taskkill, which answer in well under a second (a taskkill measured up to 4 s
+  // under load), inside the POSIX figure. Only a wedged taskkill (TASKKILL_TIMEOUT_MS 10 s) or a wedged list (5 s) goes past it: the pin is for an end that answers.
   const SPARE_MS = 5_000;
 
   it('ends a start that never answers, and its child, at least 5 s before the web gives up on the call', () => {

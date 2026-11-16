@@ -280,12 +280,76 @@ const unionOf = (a: readonly number[], b: readonly number[]): number[] => [...ne
 const TASKKILL_TIMEOUT_MS = 10_000;
 /** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
 const TASKKILL_NOT_FOUND = 128;
+/** How long the Windows process list may take (PowerShell starts in about 0.3 s); it only bounds a wedged one. */
+const LIST_TIMEOUT_MS = 5_000;
+
+/** One process of the Windows process list: its pid, its parent's pid, and its creation time (.NET ticks, a whole number as text). */
+export interface ListedProcess {
+  pid: number;
+  ppid: number;
+  started: string;
+}
+
+/** The PowerShell command that prints the list: `pid,ppid,creation ticks` per line (the same facts the native gate's list reads). */
+const WINDOWS_LISTING =
+  "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { '{0},{1},{2}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.Ticks }";
+
+/** The processes in the text `WINDOWS_LISTING` prints; a line that is not three whole numbers is left out. */
+export function parseWindowsListing(text: string): ListedProcess[] {
+  const out: ListedProcess[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const [pid, ppid, started] = line.trim().split(',');
+    if (/^\d+$/.test(pid ?? '') && /^\d+$/.test(ppid ?? '') && /^\d+$/.test(started ?? '')) out.push({ pid: Number(pid), ppid: Number(ppid), started: started! });
+  }
+  return out;
+}
+
+/**
+ * Whether `child` began before `parent` did (creation ticks). A process that names `parent` as its parent but is older is not its child: its
+ * real parent ended and a later process took the pid, and Windows keeps the parent pid it recorded for ever (the native gate counted the
+ * system's own program as AIM's that way, and `taskkill /T` would end it with the tool that drew the pid).
+ */
+const startedBefore = (child: ListedProcess, parent: { started: string }): boolean => BigInt(child.started) < BigInt(parent.started);
+
+/**
+ * The processes of `list` that provably descend from `root` (children, their children, ...), not `root` itself: each names its parent by
+ * pid and did not begin before it. `root.started` is the creation time of the tool, read while it was alive; a process of that pid with
+ * another creation time is a stranger's, not the tool's, and has no descendants of the tool's.
+ */
+export function provenDescendants(list: readonly ListedProcess[], root: { pid: number; started: string }): number[] {
+  // The pid now belongs to a process that began at another time: the tool ended and a later one took the pid, whose children are not its.
+  if (list.some((p) => p.pid === root.pid && p.started !== root.started)) return [];
+  const members: Array<{ pid: number; started: string }> = [root];
+  const seen = new Set([root.pid]);
+  // The loop reads `members` while it grows: a for...of over an array also visits what is pushed meanwhile.
+  for (const current of members) {
+    for (const p of list) {
+      if (p.ppid === current.pid && !seen.has(p.pid) && !startedBefore(p, current)) {
+        seen.add(p.pid);
+        members.push(p);
+      }
+    }
+  }
+  return members.slice(1).map((m) => m.pid);
+}
+
+/** Every process of the machine with its creation time, from PowerShell at its fixed path (never a shell, never a PATH lookup). Rejects when that cannot be done. */
+export function runWindowsListing(env: NodeJS.ProcessEnv): Promise<ListedProcess[]> {
+  const root = env.SystemRoot === undefined || env.SystemRoot === '' ? String.raw`C:\Windows` : env.SystemRoot;
+  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise((resolve, reject) => {
+    execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTING], { windowsHide: true, timeout: LIST_TIMEOUT_MS }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr.trim() || error.message));
+      else resolve(parseWindowsListing(stdout));
+    });
+  });
+}
 
 export interface EndTreeOptions {
   platform: Platform;
   /**
    * POSIX: SIGTERM, then SIGKILL after 2 s when true; SIGKILL at once when false. Windows has no SIGTERM for a console program, so
-   * its one `taskkill /T /F` ignores it.
+   * its `taskkill /F` ignores it.
    */
   grace: boolean;
   /** Aborting it cancels the pending SIGKILL: the tool closed during the grace by itself. */
@@ -296,6 +360,13 @@ export interface EndTreeOptions {
   signalProcess?: (pid: number, signal: NodeJS.Signals) => void;
   wait?: (ms: number, cancel?: AbortSignal) => Promise<void>;
   taskkill?: (file: string, args: string[]) => Promise<{ code: number | null; stderr: string }>;
+  /** Windows: the process list with creation times, read before the tool is ended (default PowerShell); rejects when it cannot be read. */
+  listProcesses?: (env: NodeJS.ProcessEnv) => Promise<ListedProcess[]>;
+  /**
+   * Windows: whether the tool has ended meanwhile (the list takes a moment). Its pid may then be another process's, and nothing is
+   * ended by it: default never.
+   */
+  exited?: () => boolean;
   env?: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }
@@ -331,9 +402,50 @@ function taskkillPath(env: NodeJS.ProcessEnv): string {
   return path.win32.join(root, 'System32', 'taskkill.exe');
 }
 
+/**
+ * Windows: ends the tool and the processes that provably descend from it. `taskkill /T` is not used: it finds a tool's children by the
+ * parent pid they recorded and never compares creation times, so a stranger that recorded the pid the tool now has would be ended with
+ * it. The list is read first (`listProcesses`), the tool's creation time with it; a descendant is proven by `provenDescendants`, and the
+ * tool and those are ended by pid in one `taskkill /F` (the tool itself through `fallback` when the caller holds its handle, which
+ * Windows cannot hand to another process). A second list, after the first end, catches what the tool started in between.
+ *
+ * What stays (R582, as on POSIX): a proven descendant that exits in the moment between the list and `taskkill` could be handed to
+ * another process, and one started after the second list is missed (the job object ends it with AIM). A tool whose list cannot be read
+ * is ended alone, with a warning, and what it started is left running.
+ */
 async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> {
-  const args = ['/PID', String(pid), '/T', '/F'];
-  const file = taskkillPath(opts.env ?? process.env);
+  const env = opts.env ?? process.env;
+  const file = taskkillPath(env);
+  const warn = opts.warn ?? console.error;
+  const read = opts.listProcesses ?? runWindowsListing;
+  let first: ListedProcess[];
+  try {
+    first = await read(env);
+  } catch (e) {
+    warn(`The process list could not be read (${(e as Error).message}): only the tool itself is ended, what it started is not.`);
+    if (opts.exited?.() === true) return;
+    if (opts.fallback) opts.fallback('SIGKILL');
+    else await taskkillPids(file, [pid], opts, warn);
+    return;
+  }
+  const tool = first.find((p) => p.pid === pid);
+  // Not in the list, or ended while it was made: its pid may belong to someone else by now.
+  if (tool === undefined || opts.exited?.() === true) return;
+  const root = { pid, started: tool.started };
+  const direct = opts.fallback === undefined;
+  if (opts.fallback) opts.fallback('SIGKILL');
+  await taskkillPids(file, [...(direct ? [pid] : []), ...provenDescendants(first, root)], opts, warn);
+  try {
+    await taskkillPids(file, provenDescendants(await read(env), root), opts, warn);
+  } catch {
+    // Nothing more is known: the first end stands.
+  }
+}
+
+/** One `taskkill /F` for `pids` (no `/T`); never thrown: the caller reports its own aborted or timeout error, and a tree that would not end is not worth replacing it. */
+async function taskkillPids(file: string, pids: readonly number[], opts: EndTreeOptions, warn: (message: string) => void): Promise<void> {
+  if (pids.length === 0) return;
+  const args = ['/F', ...pids.flatMap((p) => ['/PID', String(p)])];
   let failure: string | undefined;
   try {
     const { code, stderr } = await (opts.taskkill ?? runTaskkill)(file, args);
@@ -341,8 +453,7 @@ async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> 
   } catch (e) {
     failure = (e as Error).message;
   }
-  // Never thrown: the caller reports its own aborted or timeout error, and a tree that would not end is not worth replacing it.
-  if (failure !== undefined) (opts.warn ?? console.error)(`${file} ${args.join(' ')} ${failure}`);
+  if (failure !== undefined) warn(`${file} ${args.join(' ')} ${failure}`);
 }
 
 /**
@@ -397,8 +508,8 @@ async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
 
 /**
  * The one tree killer (design 5.4): ends the process `pid` and everything it started. Every place that ends a tool goes through it.
- * On win32 that is one `taskkill /PID <pid> /T /F` at its fixed path, with no grace; elsewhere SIGTERM, 2 s, SIGKILL (see
- * `endPosixTree`), or the SIGKILL alone without `grace`. Never rejects.
+ * On win32 that is `taskkill /F` at its fixed path for the tool and the descendants the process list proves, with no grace (see
+ * `endWindowsTree`); elsewhere SIGTERM, 2 s, SIGKILL (see `endPosixTree`), or the SIGKILL alone without `grace`. Never rejects.
  */
 export async function endTree(pid: number, opts: EndTreeOptions): Promise<void> {
   if (opts.platform === 'win32') await endWindowsTree(pid, opts);
@@ -473,6 +584,7 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean): TreeKiller
         grace: true,
         cancel: cancel.signal,
         fallback: (signal) => child.kill(signal),
+        exited: () => hasExited(child),
       }).catch(() => undefined);
       return false;
     },
