@@ -192,7 +192,7 @@ describe('a camera through the source', () => {
   it('I1: the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
     listing([{ relpath: 'DCIM/A.JPG', modified: '2026-03-15T05:00:00' }]);
     const type = wpdType({ helper: () => helper, log: (l) => lines.push(l), tz: 'Europe/Berlin' });
-    const source = type.create('usb', {}, { run: () => Promise.reject(new Error('no commands')), log: (l) => lines.push(l) });
+    const source = type.create('usb', {}, { run: () => Promise.reject(new Error('no commands')), log: (l) => lines.push(l) }) as unknown as WpdSource;
     const [device] = await source.poll();
     const session = await source.open(device as DeviceInfo);
     const listed: SourceFile[] = await collect(session.list());

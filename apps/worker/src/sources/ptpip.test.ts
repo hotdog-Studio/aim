@@ -176,7 +176,7 @@ describe('a camera through the source, end to end', () => {
   it('I1: the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
     await start({ objects: [folder(1, 'DCIM'), { ...jpg(2, 'A.JPG', 'abc', 1), modificationDate: '20260315T050000' }], serial: 'SN77' });
     const type = ptpipType({ guids: memoryGuids(), timers, tz: 'America/Los_Angeles' });
-    const source = type.create('wifi', PtpIpConfigSchema.parse({ cameras: [responder.address] }), { run: () => Promise.reject(new Error('no commands')), log: () => undefined });
+    const source = type.create('wifi', PtpIpConfigSchema.parse({ cameras: [responder.address] }), { run: () => Promise.reject(new Error('no commands')), log: () => undefined }) as unknown as PtpIpSource;
     const [device] = await source.poll();
     const session = await source.open(device as DeviceInfo);
     const listed: SourceFile[] = await collect(session.list());
