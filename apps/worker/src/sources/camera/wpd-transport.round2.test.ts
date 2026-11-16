@@ -145,7 +145,7 @@ describe('a copy that makes progress is never cut short', () => {
     expect(helper.sent.some((s) => s.cmd === 'wpd.cancel')).toBe(false);
     helper.copies[0]!.done(0);
     await done;
-  });
+  }, 30_000); // forty real file writes: 2.5 s alone, past the 5 s default when the whole worker project runs at once
 
   it('counts the finished file appearing (its .part already renamed, its event not yet read) as progress', async () => {
     const a = file('DCIM/A.JPG');
