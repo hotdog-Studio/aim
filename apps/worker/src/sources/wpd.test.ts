@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { BusyError } from '@aim/core/plugins';
@@ -186,6 +186,22 @@ describe('a camera through the source', () => {
       'DCIM/100CANON/IMG_0002.JPG',
       'DCIM/101CANON/IMG_0003.JPG',
     ]);
+    await session.close();
+  });
+
+  it('I1: the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
+    listing([{ relpath: 'DCIM/A.JPG', modified: '2026-03-15T05:00:00' }]);
+    const type = wpdType({ helper: () => helper, log: (l) => lines.push(l), tz: 'Europe/Berlin' });
+    const source = type.create('usb', {}, { run: () => Promise.reject(new Error('no commands')), log: (l) => lines.push(l) });
+    const [device] = await source.poll();
+    const session = await source.open(device as DeviceInfo);
+    const listed: SourceFile[] = await collect(session.list());
+    expect(listed[0]?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    const running = collect(session.materializeMany(listed, work));
+    await helper.whenCopies(1);
+    await landAll(helper.copies[0]!, listed as CameraFile[]);
+    const [result] = await running;
+    expect((await stat((result as { path: string }).path)).mtimeMs).toBe(Date.UTC(2026, 2, 15, 4, 0, 0));
     await session.close();
   });
 

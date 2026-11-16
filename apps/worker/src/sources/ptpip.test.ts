@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -171,6 +171,19 @@ describe('a camera through the source, end to end', () => {
     expect(device).toEqual({ id: 'ptp-1234567', sourceKind: 'ptpip', sourceInstance: 'ptpip', port: `ptpip:127.0.0.1:${responder.port}`, model: 'Sony ZV-E10', label: 'Sony ZV-E10' });
     await source.poll();
     expect(responder.seen.filter((s) => s.op === 0x1001)).toHaveLength(1);
+  });
+
+  it('I1: the worker’s zone given to the type reaches the copy’s time: 05:00 on the camera is 05:00 in that zone', async () => {
+    await start({ objects: [folder(1, 'DCIM'), { ...jpg(2, 'A.JPG', 'abc', 1), modificationDate: '20260315T050000' }], serial: 'SN77' });
+    const type = ptpipType({ guids: memoryGuids(), timers, tz: 'America/Los_Angeles' });
+    const source = type.create('wifi', PtpIpConfigSchema.parse({ cameras: [responder.address] }), { run: () => Promise.reject(new Error('no commands')), log: () => undefined });
+    const [device] = await source.poll();
+    const session = await source.open(device as DeviceInfo);
+    const listed: SourceFile[] = await collect(session.list());
+    expect(listed[0]?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    const [result] = await collect(session.materializeMany(listed, work));
+    expect((await stat((result as { path: string }).path)).mtimeMs).toBe(Date.UTC(2026, 2, 15, 12, 0, 0));
+    await session.close();
   });
 
   it('opens the camera, lists its camera folders and files, and copies them whole into the work folder', async () => {
