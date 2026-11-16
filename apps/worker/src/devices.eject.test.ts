@@ -420,6 +420,25 @@ describe('an ejected card in the polls', () => {
   });
 });
 
+describe('a source that changes to one that cannot eject while the card is being unmounted (ledger 457 M1)', () => {
+  it('leaves the card unmounted and not ejecting, so its Import is not refused for ever', async () => {
+    let entries = [declared(ejecting(), { capabilities: CAPS, instance: 'volumes', name: 'Card reader' })];
+    const dm = make(undefined, () => entries);
+    await dm.tick();
+    expect(stateOf(dm)).toBe('waiting');
+    // The settings change swaps the instance for one whose source has no eject while the session is closing.
+    closeWith = async () => {
+      entries = [declared(plain(), { capabilities: CAPS, instance: 'volumes', name: 'Card reader' })];
+      await dm.tick();
+    };
+    await dm.unmount('1A2B-3C4D');
+    expect(dm.get('1A2B-3C4D')?.ejecting).toBeFalsy();
+    expect(stateOf(dm)).toBe('done');
+    expect(dm.get('1A2B-3C4D')?.message).toBe('Unmounted');
+    await expect(dm.openSession('1A2B-3C4D')).resolves.toBeDefined();
+  });
+});
+
 describe('a poll that runs while the eject is in flight', () => {
   /** An eject that answers when the test says so. */
   function held(): { release: (r: EjectResult) => void; started: Promise<void> } {

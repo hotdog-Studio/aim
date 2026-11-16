@@ -9,7 +9,7 @@ import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
 import { declared } from '../test/helpers/entries.ts';
 import { Bus } from './bus.ts';
-import { ConflictError, DeviceManager, EJECT_DEADLINE_MS } from './devices.ts';
+import { CLOSE_TIMEOUT_MESSAGE, ConflictError, DeviceManager, EJECT_DEADLINE_MS, EJECT_STALLED_MESSAGE, EJECT_TIMEOUT_MESSAGE } from './devices.ts';
 import type { PollTimer } from './devices.ts';
 
 /**
@@ -388,20 +388,42 @@ describe('an eject that never answers (the deadline)', () => {
     expect(scheduled.find((s) => s.what === label)?.live).toBe(false);
   });
 
-  it('reads as a thrown eject: the card keeps its state with the generic message, is not ejecting any more, and can be unmounted again', async () => {
+  it('reads as a refused eject with its own words, not "in use": the card keeps its state, is not ejecting any more, and is not unmounted again over the stalled eject', async () => {
     const dm = await plugged();
     const { done: first } = await unmounting(dm);
     fire();
     await first;
-    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: EJECT_IN_USE_MESSAGE });
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: EJECT_TIMEOUT_MESSAGE });
+    expect(EJECT_TIMEOUT_MESSAGE).not.toBe(EJECT_IN_USE_MESSAGE);
     expect(dm.get(ID)?.ejecting).toBeFalsy();
     expect(log.some((line) => line.includes('did not answer'))).toBe(true);
+    // The source was asked once and has not answered: a second Unmount would overlap it, so it is refused until the first settles.
+    await expect(dm.unmount(ID)).rejects.toMatchObject({ message: EJECT_STALLED_MESSAGE });
+    await expect(dm.unmount(ID)).rejects.toBeInstanceOf(ConflictError);
+    expect(ejects).toHaveLength(1);
+    ejects[0]!.resolve({ ejected: true });
+    await flush();
     const second = dm.unmount(ID);
     await flush();
     expect(ejects).toHaveLength(2);
     ejects[1]!.resolve({ ejected: true });
     await second;
     expect(stateOf(dm)).toBe('ejected');
+  });
+
+  it('lets a second Unmount through after the stalled eject failed late, too', async () => {
+    const dm = await plugged();
+    const { done: first } = await unmounting(dm);
+    fire();
+    await first;
+    ejects[0]!.reject(new Error('the helper went away'));
+    await flush();
+    const second = dm.unmount(ID);
+    await flush();
+    expect(ejects).toHaveLength(2);
+    ejects[1]!.resolve({ ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE });
+    await second;
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: EJECT_IN_USE_MESSAGE });
   });
 
   it('a late answer after the deadline is ignored, even an ejected one: the card is never marked safe on it', async () => {
@@ -411,7 +433,7 @@ describe('an eject that never answers (the deadline)', () => {
     await first;
     ejects[0]!.resolve({ ejected: true });
     await flush();
-    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: EJECT_IN_USE_MESSAGE });
+    expect(dm.get(ID)).toMatchObject({ state: 'waiting', message: EJECT_TIMEOUT_MESSAGE });
   });
 
   it('a late rejection after the deadline is no unhandled rejection', async () => {
@@ -432,7 +454,80 @@ describe('an eject that never answers (the deadline)', () => {
     expect(ejects).toHaveLength(1);
     fire();
     await finishing;
-    expect(dm.get(ID)).toMatchObject({ state: 'done', message: EJECT_IN_USE_MESSAGE });
+    expect(dm.get(ID)).toMatchObject({ state: 'done', message: EJECT_TIMEOUT_MESSAGE });
     expect(notified.map((n) => n.name)).toEqual(['card.detected']);
+  });
+
+  it('refuses the automatic eject after a job while an earlier one, given up on, has not answered', async () => {
+    const dm = await plugged();
+    const { done: first } = await unmounting(dm);
+    fire();
+    await first;
+    dm.jobStarted(ID, 5);
+    await dm.jobFinished(ID, 'success');
+    expect(ejects).toHaveLength(1);
+    expect(dm.get(ID)?.ejecting).toBeFalsy();
+  });
+});
+
+describe('a session that will not close (the eject window is bounded)', () => {
+  const label = `closing the card ${ID}`;
+  const fire = (): void => {
+    const entry = scheduled.find((s) => s.what === label && s.live);
+    if (entry === undefined) throw new Error('no live bound for the close');
+    entry.fn();
+  };
+
+  it('is bounded at the eject deadline: Unmount is refused with its own words, nothing is ejected, and the card is not left ejecting', async () => {
+    const dm = await plugged();
+    closeGate = deferred<void>();
+    const unmount = dm.unmount(ID);
+    const refused = unmount.catch((e: unknown) => e);
+    await flush();
+    expect(scheduled.filter((s) => s.what === label).map((s) => s.ms)).toEqual([EJECT_DEADLINE_MS]);
+    expect(dm.get(ID)?.ejecting).toBe(true);
+    fire();
+    expect(await refused).toMatchObject({ message: CLOSE_TIMEOUT_MESSAGE });
+    expect(await refused).toBeInstanceOf(ConflictError);
+    expect(dm.get(ID)?.ejecting).toBeFalsy();
+    expect(ejects).toHaveLength(0);
+    // The close ends later by itself: a late settle is no unhandled rejection.
+    closeGate.resolve();
+    await flush();
+  });
+
+  it('is bounded after a job too: a card whose session did not close is not ejected and reads as it did', async () => {
+    const dm = await plugged();
+    closeGate = deferred<void>();
+    dm.jobStarted(ID, 5);
+    const finishing = dm.jobFinished(ID, 'success');
+    await flush();
+    fire();
+    await finishing;
+    expect(ejects).toHaveLength(0);
+    expect(dm.get(ID)?.ejecting).toBeFalsy();
+    closeGate.resolve();
+    await flush();
+  });
+});
+
+describe('a listing taken before the eject, with a second card in it (ledger 457 M4)', () => {
+  const OTHER = '9Z8Y-7X6W';
+
+  it('keeps the ejected card out of the dashboard and the other card in it, and lists both again afterwards without a second admission', async () => {
+    const dm = await plugged();
+    const { done: pending } = await unmounting(dm);
+    const ticking = dm.tick();
+    await flush();
+    // The stale listing: begun before the eject answered, so it still shows the ejected card, and now a second one beside it.
+    polls[1]!.resolve([info(), info(OTHER, 'volume:F')]);
+    await flush();
+    ejects[0]!.resolve({ ejected: true });
+    await pending;
+    await ticking;
+    expect(stateOf(dm)).toBe('ejected');
+    expect(opened).toBe(2);
+    expect(stateOf(dm, OTHER)).toBe('waiting');
+    expect(removed()).toEqual([]);
   });
 });

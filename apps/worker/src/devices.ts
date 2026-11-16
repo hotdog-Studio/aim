@@ -126,6 +126,18 @@ export const EJECT_DEADLINE_MS = 15_000;
 /** What a second Unmount, an Import, a retry or a session open says while the card's eject is under way. */
 export const UNMOUNTING_MESSAGE = 'Unmount in progress';
 
+/** What the card reads after an eject that did not answer in `EJECT_DEADLINE_MS`: Windows may still be at it, which is not the same as "in use". */
+export const EJECT_TIMEOUT_MESSAGE = 'Windows did not finish ejecting this card in time. Try again in a moment.';
+
+/** What an Unmount says while an earlier eject of the same card, given up on at its deadline, has still not answered (a second one would overlap it). */
+export const EJECT_STALLED_MESSAGE = 'The last eject of this card has not answered yet. Try again in a moment.';
+
+/** What an Unmount says of a card whose session would not close within `EJECT_DEADLINE_MS`: nothing was ejected. */
+export const CLOSE_TIMEOUT_MESSAGE = 'The card could not be released in time. Try again in a moment.';
+
+/** The rejection of `ejectWithin` for an eject that did not answer in time, told apart from one that failed. */
+class EjectDeadline extends Error {}
+
 /** What Unmount, an import or a session open says of a card that was ejected: it is no longer there to use. */
 export const EJECTED_MESSAGE = 'This card was ejected';
 
@@ -203,6 +215,8 @@ export class DeviceManager {
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
   private readonly pollTimer: PollTimer;
+  /** The cards (by id) whose eject passed `EJECT_DEADLINE_MS` and has not settled since: another eject would overlap it. */
+  private readonly stalledEjects = new Set<string>();
   /** Opens the cards' sessions (`devices-session.ts`). */
   private readonly sessions: SessionOpener;
   /** The add-time gate (`devices-gate.ts`): who is queued for admission or in a gate, and what a gate does. */
@@ -745,17 +759,19 @@ export class DeviceManager {
     const ejectable = typeof device.entry.source.eject === 'function';
     // The add-time gate is still opening the card: an eject would race its session (a source that cannot eject is unmounted as ever).
     if (ejectable && device.state === 'detected') throw new ConflictError('Card is still being detected');
+    if (ejectable && this.stalledEjects.has(device.info.id)) throw new ConflictError(EJECT_STALLED_MESSAGE);
     if (ejectable) device.ejecting = true;
     const before = device.state;
     let outcome: EjectOutcome;
     try {
       const session = device.session;
       device.session = undefined;
-      await session?.close();
+      // Bounded while the card is `ejecting`: a close that never answers would hold every other command off it for ever.
+      if (session !== undefined) await (ejectable ? this.closeWithin(session, device.info.id) : session.close());
       outcome = await this.ejectCard(device);
-    } catch (e) {
+    } finally {
+      // Whatever came back (an answer, a throw, a source that changed to one that cannot eject meanwhile) the card is not ejecting any more.
       device.ejecting = false;
-      throw e;
     }
     if (outcome.kind === 'gone') return;
     if (outcome.kind === 'refused') {
@@ -787,14 +803,18 @@ export class DeviceManager {
    */
   private async ejectCard(device: Device): Promise<EjectOutcome> {
     const { source } = device.entry;
-    if (typeof source.eject !== 'function') return { kind: 'unsupported' };
+    if (typeof source.eject !== 'function') {
+      // The source was replaced by one that cannot eject while the caller set `ejecting` (a settings change mid-Unmount): nothing is left to wait for.
+      device.ejecting = false;
+      return { kind: 'unsupported' };
+    }
     device.ejecting = true;
     let result: EjectResult;
     try {
       result = await this.ejectWithin(source, device.info.id);
     } catch (e) {
       this.log('warn', `eject of ${device.info.id} failed: ${messageOf(e)}`);
-      result = { ejected: false, reason: 'in_use', message: EJECT_IN_USE_MESSAGE };
+      result = { ejected: false, reason: 'in_use', message: e instanceof EjectDeadline ? EJECT_TIMEOUT_MESSAGE : EJECT_IN_USE_MESSAGE };
     }
     device.ejecting = false;
     if (!this.sessions.isConnected(device)) return { kind: 'gone' };
@@ -808,15 +828,38 @@ export class DeviceManager {
     return result.reason === 'unsupported' ? { kind: 'unsupported' } : { kind: 'refused', message: result.message };
   }
 
-  /** `source.eject(id)`, or a rejection once `EJECT_DEADLINE_MS` has passed; an answer after that is dropped, a late rejection handled. */
+  /**
+   * `source.eject(id)`, or an `EjectDeadline` rejection once `EJECT_DEADLINE_MS` has passed; an answer after that is dropped, a late rejection
+   * handled. The card is in `stalledEjects` from the deadline until the call settles, so no second eject overlaps it.
+   */
   private ejectWithin(source: Source, id: string): Promise<EjectResult> {
     let cancel: (() => void) | undefined;
     const asked = Promise.resolve().then(() => source.eject?.(id) ?? Promise.reject(new Error('the source cannot eject')));
     void asked.catch(() => undefined);
     const late = new Promise<never>((_, reject) => {
-      cancel = this.pollTimer(() => reject(new Error(`the source did not answer the eject within ${EJECT_DEADLINE_MS / 1000} s`)), EJECT_DEADLINE_MS, `the eject of ${id}`);
+      cancel = this.pollTimer(
+        () => {
+          this.stalledEjects.add(id);
+          const settled = (): void => void this.stalledEjects.delete(id);
+          asked.then(settled, settled);
+          reject(new EjectDeadline(`the source did not answer the eject within ${EJECT_DEADLINE_MS / 1000} s`));
+        },
+        EJECT_DEADLINE_MS,
+        `the eject of ${id}`,
+      );
     });
     return Promise.race([asked, late]).finally(() => cancel?.());
+  }
+
+  /** `session.close()`, or a `ConflictError` once `EJECT_DEADLINE_MS` has passed (the close is left to end on its own, a late rejection handled). */
+  private closeWithin(session: SourceSession, id: string): Promise<void> {
+    let cancel: (() => void) | undefined;
+    const closing = session.close();
+    void closing.catch(() => undefined);
+    const late = new Promise<never>((_, reject) => {
+      cancel = this.pollTimer(() => reject(new ConflictError(CLOSE_TIMEOUT_MESSAGE)), EJECT_DEADLINE_MS, `closing the card ${id}`);
+    });
+    return Promise.race([closing, late]).finally(() => cancel?.());
   }
 
   setState(id: string, state: DeviceState, message?: string): void {
@@ -903,9 +946,16 @@ export class DeviceManager {
     const { camera } = device.entry.capabilities;
     const hadSession = device.session !== undefined;
     // The eject sequence starts here, before the release awaits, so a user's Unmount meanwhile is refused instead of racing it.
-    const mayEject = typeof device.entry.source.eject === 'function' && unmountWhenDone && isFinished(device) && device.ejecting !== true;
+    const mayEject =
+      typeof device.entry.source.eject === 'function' && unmountWhenDone && isFinished(device) && device.ejecting !== true && !this.stalledEjects.has(device.info.id);
     if (mayEject) device.ejecting = true;
-    const released = (camera || unmountWhenDone) && (await this.gate.release(device));
+    let released: boolean;
+    try {
+      released = (camera || unmountWhenDone) && (await (mayEject ? this.releaseWithin(device) : this.gate.release(device)));
+    } catch (e) {
+      device.ejecting = false;
+      throw e;
+    }
     const safe = camera || released;
     if (!mayEject) return safe;
     // Read afresh: the state may have moved while the release awaited. A session that would not close is no eject.
@@ -917,6 +967,17 @@ export class DeviceManager {
     const outcome = await this.ejectCard(device);
     if (outcome.kind === 'refused') device.message = message === undefined ? outcome.message : `${message}. ${outcome.message}`;
     return outcome.kind === 'ejected' || (outcome.kind === 'unsupported' && safe);
+  }
+
+  /** `gate.release(device)` for a card that is `ejecting`, bounded like the eject: a session that will not close in time is a card that was not released (false). */
+  private async releaseWithin(device: Device): Promise<boolean> {
+    let cancel: (() => void) | undefined;
+    const releasing = this.gate.release(device);
+    void releasing.catch(() => undefined);
+    const late = new Promise<boolean>((resolve) => {
+      cancel = this.pollTimer(() => resolve(false), EJECT_DEADLINE_MS, `closing the card ${device.info.id}`);
+    });
+    return Promise.race([releasing, late]).finally(() => cancel?.());
   }
 
   /**
