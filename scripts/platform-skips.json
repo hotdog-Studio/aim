@@ -417,6 +417,12 @@
       "cases": 3
     },
     {
+      "file": "scripts/start-entry.test.mjs",
+      "title": "the real aim-helper.exe entry over the real tree (Windows)",
+      "group": "windows-real-os",
+      "cases": 5
+    },
+    {
       "file": "scripts/start-end-tree.test.mjs",
       "title": "endTree for real",
       "group": "windows-real-os",

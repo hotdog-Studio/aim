@@ -16,6 +16,7 @@
 // running AIM found through `aim.lock` in the config folder and waits up to 45 s for it to be gone. The supervisor puts itself in the
 // Windows helper's kill-on-close job first (design 5.4), so a killed supervisor leaves nothing running. The children run with this
 // Node (`process.execPath`); the web server listens on 127.0.0.1 unless HOSTNAME says otherwise (the image sets 0.0.0.0).
+// In the Windows image `aim-helper.exe entry` starts this file and hands it `docker stop` as the line "stop" on stdin (`underEntry`).
 //
 //   node start.mjs                                        # in the image
 //   node start.mjs stop                                   # stops a running AIM, from another console
@@ -331,6 +332,43 @@ export function bufferStopSignals(signals, on, codeOf) {
   };
 }
 
+/**
+ * Set to 1 by `aim-helper.exe entry` (tools/win-helper/Entry.cs), the Windows image's entry, for the supervisor it starts. Docker stops a Windows
+ * container with CTRL_SHUTDOWN_EVENT, which libuv leaves to Windows' default handler (an immediate exit 0xC000013A), so the entry takes the event
+ * and passes it on as the line `stop` on the supervisor's stdin; stdin closing (the entry is gone) is a stop too. A native start never has it.
+ */
+export const ENTRY_ENV = 'AIM_HELPER_ENTRY';
+
+/** What a stop from the entry is called among the stop signals (`bufferStopSignals`, the supervisor's log). */
+export const ENTRY_STOP = 'the entry\'s stop';
+
+/** Whether this supervisor was started by the entry: win32 and `AIM_HELPER_ENTRY=1`. */
+export const underEntry = (platform, env) => platform === 'win32' && env[ENTRY_ENV] === '1';
+
+/** The exit code a stop by `signal` counts as (128 + its number); the entry's stop counts as SIGTERM's. */
+export const stopCodeOf = (signal) => 128 + (constants.signals[signal] ?? constants.signals.SIGTERM);
+
+/** Calls `onStop(reason)` once: when the line `stop` arrives on `input`, or when `input` ends or fails (the entry that holds its other end is gone). */
+export function watchStopLines(input, onStop) {
+  let buffer = '';
+  let done = false;
+  const fire = (reason) => {
+    if (done) return;
+    done = true;
+    onStop(reason);
+  };
+  input.setEncoding('utf8');
+  input.on('data', (chunk) => {
+    buffer += chunk;
+    for (let end = buffer.indexOf('\n'); end !== -1; end = buffer.indexOf('\n')) {
+      if (buffer.slice(0, end).trim() === 'stop') fire('the line "stop" on stdin');
+      buffer = buffer.slice(end + 1);
+    }
+  });
+  input.on('end', () => fire('stdin closed: the entry is gone'));
+  input.on('error', (error) => fire(`stdin failed (${error.message}): the entry is gone`));
+}
+
 /** The helper's line protocol: one JSON request per line out, one JSON reply with the same `id` back. Event lines and noise are skipped. */
 function helperLink(child, setTimer, clearTimer) {
   let nextId = 1;
@@ -555,6 +593,10 @@ function stopFailure(error) {
  * exit on the interrupt itself (the three share the console) and is ended once the worker has gone; the web's exit code does not
  * count against a stop. The worker ending with 0 by itself there is a stop too (the stop command asked it); any other code is a
  * crash. Only when the kill delay runs out is anything ended by force.
+ *
+ * `stopLog(line)` is told each step of a stop with the milliseconds since it began (the request to the worker and its answer, each child's end,
+ * the kill delay running out, the exit code): the Windows image's start check reads them when a stop goes wrong. Only the entry's supervisor
+ * passes it (`underEntry`); elsewhere it says nothing, as before.
  */
 export function createSupervisor({
   spawnChild,
@@ -569,6 +611,7 @@ export function createSupervisor({
   stableMs,
   platform = 'linux',
   askWorkerToStop = () => Promise.resolve(),
+  stopLog = () => undefined,
 }) {
   const windows = platform === 'win32';
   const running = new Set();
@@ -583,8 +626,11 @@ export function createSupervisor({
   let stopping = false;
   /** How the worker ended (a number, or null for a signal); win32 reads its stop result from it. */
   let workerCode;
+  /** When the stop began (`now()`), for `stopLog`. */
+  let stopBegan;
 
   const stoppedCleanly = (code) => code === 0 || forwardedCodes.has(code);
+  const sinceStop = () => Math.round(now() - stopBegan);
 
   function clearRestarts() {
     for (const timer of restarts) clearTimer(timer);
@@ -594,6 +640,7 @@ export function createSupervisor({
   /** The first stop arms the SIGKILL escalation. */
   function armKill() {
     killTimer ??= setTimer(() => {
+      stopLog(`start: stop: the kill delay (${killAfterMs} ms) ran out: ending ${running.size} child(ren) by force`);
       for (const child of running) child.kill('SIGKILL');
     }, killAfterMs);
   }
@@ -601,18 +648,24 @@ export function createSupervisor({
   /** Sends `signal` to every child still running; the first call arms the SIGKILL escalation. */
   function stopAll(signal) {
     stopping = true;
+    stopBegan ??= now();
     clearRestarts();
     for (const child of running) child.kill(signal);
     armKill();
   }
 
   /** win32: the worker is asked to stop through its route, once; the kill delay is the only force. */
-  function stopWindows() {
+  function stopWindows(signal) {
     if (stopping) return;
     stopping = true;
+    stopBegan = now();
     clearRestarts();
     armKill();
-    askWorkerToStop().catch((err) => log(`start: could not ask the worker to stop (${err.message}); waiting for it`));
+    stopLog(`start: stop: ${signal} received; asking the worker to stop (POST /shutdown)`);
+    askWorkerToStop().then(
+      () => stopLog(`start: stop: the worker took the stop request (${sinceStop()} ms)`),
+      (err) => log(`start: could not ask the worker to stop (${err.message}); waiting for it`),
+    );
   }
 
   /** 0 when a forwarded signal stopped every child cleanly; else the first failing exit code, or 1. On win32 only the worker's code counts. */
@@ -620,7 +673,9 @@ export function createSupervisor({
     clearTimer(killTimer);
     clearRestarts();
     if (windows) {
-      exit(workerCode === 0 ? 0 : (workerCode ?? 1));
+      const code = workerCode === 0 ? 0 : (workerCode ?? 1);
+      if (stopBegan !== undefined) stopLog(`start: stop: every child has ended (${sinceStop()} ms); letting the helper's job go, exit ${code}`);
+      exit(code);
       return;
     }
     if (forwardedCodes.size > 0 && exitCodes.every((code) => stoppedCleanly(code))) exit(0);
@@ -646,6 +701,7 @@ export function createSupervisor({
         return;
       }
       exitCodes.push(code);
+      stopLog(`start: stop: the ${role} ${how} (${sinceStop()} ms)`);
       // win32: the worker is down, so the web is ended now (a web that exited on the interrupt is already gone).
       if (windows && role === 'worker') for (const other of running) other.kill('SIGTERM');
       if (running.size === 0) finish();
@@ -688,7 +744,7 @@ export function createSupervisor({
     /** A SIGTERM or SIGINT came in; `code` is 128 + its number. */
     forward(signal, code) {
       forwardedCodes.add(code);
-      if (windows) stopWindows();
+      if (windows) stopWindows(signal);
       else stopAll(signal);
     },
   };
@@ -718,8 +774,18 @@ async function supervise() {
   // On Windows the supervisor joins the helper's kill-on-close job before it starts anything, so a killed supervisor takes the worker,
   // the web server and their tools with it. A build without the helper still starts, with one line.
   // The stop signals are taken first: a Ctrl+C while the helper is still being started must not end the process by Node's default.
+  // Under the image's entry (`underEntry`) a stop also comes as a line on stdin, and the supervisor says each step of it.
+  const entry = underEntry(platform, process.env);
   const stopSignals = platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT'];
-  const stops = bufferStopSignals(stopSignals, (signal, fn) => process.on(signal, fn), (signal) => 128 + constants.signals[signal]);
+  const listen = (signal, fn) => {
+    if (signal !== ENTRY_STOP) process.on(signal, fn);
+    else
+      watchStopLines(process.stdin, (reason) => {
+        log(`start: stop: ${reason}`);
+        fn();
+      });
+  };
+  const stops = bufferStopSignals(entry ? [...stopSignals, ENTRY_STOP] : stopSignals, listen, stopCodeOf);
   const helper = supervisorHelperPath({ platform, env: process.env, dir: import.meta.dirname });
   if (platform === 'win32' && helper === undefined) {
     log('start: the Windows helper is missing (AIM_HELPER_PATH, or helper/aim-helper.exe beside start.mjs): tools may be left running after a crash');
@@ -766,6 +832,7 @@ async function supervise() {
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
     platform,
     askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
+    stopLog: entry ? log : undefined,
   });
   // A stop that came during the handshake: nothing has been started, so there is nothing to stop. The job is let go and AIM ends.
   const early = stops.attach((signal, code) => supervisor.forward(signal, code));
