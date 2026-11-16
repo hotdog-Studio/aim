@@ -225,6 +225,8 @@ async function runScript(config: ScriptConfig, file: string, manifest: JobManife
       signal: ctx.signal,
       stderrTailLines: STDERR_LINES,
       allowNonZero: true,
+      // How the hook was ended (a process list that could not be read: its children may still run) goes to the job's log.
+      onNote: (line) => ctx.log('warn', line),
       onStdoutLine: (text) => {
         const line = parseLine(text);
         if (line !== undefined) verdicts.add(line);

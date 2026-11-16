@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
 import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
-import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
+import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import type { ListedProcess } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
 
@@ -674,17 +674,63 @@ describe('endTree (Task 187)', () => {
       expect(calls).toEqual([]);
     });
 
-    it('takes a process on the tool’s pid that began after the end was asked for as a later process, not the tool: its children are not ended, the handle still ends the tool', async () => {
+    it('takes a process on the tool’s pid that began after the tool was spawned as a stranger that recycled the pid: its children are not ended, the handle still ends a live tool', async () => {
       const { calls, taskkill } = fakeTaskkill();
       const killed: string[] = [];
-      // The end is asked for at epoch ms 0, which is .NET tick 621355968000000000; the entry on the tool's pid began ten seconds later.
+      // The tool was spawned at epoch ms 0, which is .NET tick 621355968000000000; the entry on its pid began ten seconds later.
       const later: ListedProcess[] = [
         { pid: tool, ppid: 100, started: '621355968100000000' },
         { pid: 6000, ppid: tool, started: '621355968100000001' },
       ];
-      await endTree(tool, { platform: 'win32', grace: false, taskkill, listProcesses: listing(later), now: () => 0, fallback: (signal) => killed.push(signal) });
+      await endTree(tool, { platform: 'win32', grace: false, taskkill, listProcesses: listing(later), startedAt: 0, warn: () => undefined, fallback: (signal) => killed.push(signal) });
       expect(killed).toEqual(['SIGKILL']);
       expect(calls).toEqual([]);
+    });
+
+    it('ends nothing of a stranger that recycled the pid of a tool that has exited: the tool is gone, and its entry and its children are the stranger’s (final review N1)', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const killed: string[] = [];
+      const warn = vi.fn();
+      const recycled: ListedProcess[] = [
+        { pid: tool, ppid: 100, started: '621355968100000000' },
+        { pid: 6000, ppid: tool, started: '621355968100000001' },
+      ];
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(recycled), startedAt: 0, exited: () => true, warn, fallback: (signal) => killed.push(signal) });
+      expect(killed).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(String(warn.mock.calls[0]?.[0])).toContain('may still be running');
+    });
+
+    it('ends none of the children of a tool that is gone from the snapshot, whatever their recorded parent pid and time, and says they may still run (final review N1)', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const warn = vi.fn();
+      // The tool began at tick 1000 and ended before the list was read; two processes still name its pid as their parent, one born after it, one before.
+      const orphans: ListedProcess[] = [
+        { pid: 4400, ppid: tool, started: '1500' },
+        { pid: 4401, ppid: tool, started: '500' },
+      ];
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(orphans), startedAt: Date.now(), exited: () => true, warn });
+      expect(calls).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('may still be running'));
+    });
+
+    it('accepts an entry that began within the clock slack of the spawn bound and refuses one tick past it', async () => {
+      const bound = 621_355_968_000_000_000n + 500_000n;
+      for (const [started, ends] of [[bound, true], [bound + 1n, false]] as const) {
+        const { calls, taskkill } = fakeTaskkill();
+        const list: ListedProcess[] = [
+          { pid: tool, ppid: 100, started: String(started) },
+          { pid: 4400, ppid: tool, started: String(started + 10n) },
+        ];
+        await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(list), startedAt: 0, exited: () => true, warn: () => undefined });
+        expect(calls.length > 0, String(started)).toBe(ends);
+      }
+    });
+
+    it('proves descendants of a tool that exited after the list was read against its own entry when that entry is not later than the spawn bound (final review I2 (3))', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(family), startedAt: Date.now(), exited: () => true });
+      expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400', '/PID', '4500']]);
     });
 
     it('still ends the descendants the list proved when the tool exited while the list was made, and does not end the tool by its pid (final review I2 (3))', async () => {
@@ -1153,6 +1199,20 @@ describe('a tool that has already exited is never aimed at (Task 187 fix round 1
     expect(destroyed.toSorted()).toEqual(['stderr', 'stdin', 'stdout']);
   });
 
+  it('takes the creation bound right after the spawn and hands it to the killer as startedAt (final review N1)', () => {
+    const ended = vi.fn(async () => {});
+    setTreeEnd(ended);
+    setTreePlatform('win32');
+    const { child } = standIn({ exitCode: null, signalCode: null });
+    const before = Date.now();
+    const killer = treeKiller(child, true);
+    const after = Date.now();
+    killer.start();
+    const given = ended.mock.calls[0] as unknown as [number, EndTreeOptions];
+    expect(given[1].startedAt).toBeGreaterThanOrEqual(before);
+    expect(given[1].startedAt).toBeLessThanOrEqual(after);
+  });
+
   it('hands the killer a warning that reaches the caller’s note as well as stderr, so a list that could not be read is in the job log (final review I2 (1))', () => {
     const ended = vi.fn(async () => {});
     setTreeEnd(ended);
@@ -1508,4 +1568,46 @@ describe('tools resolve through the one resolver (Task 186, design 5.4, 5.5)', (
     expect(await commandExists('immich')).toBe(false);
     expect(await commandExists(node)).toBe(true);
   });
+});
+
+describe('how a tool was ended reaches its caller, on every path (final review I2 (1), N2)', () => {
+  /** A killer that says what a failed process list says, then really ends the child. */
+  const sayingKiller = (): void => {
+    setTreeEnd(async (_pid, opts) => {
+      opts.warn?.('The process list could not be read: what it started may be left running.');
+      opts.fallback?.('SIGKILL');
+    });
+  };
+  afterEach(() => {
+    setTreeEnd(null);
+    setKillNote(null);
+  });
+
+  it('stream: a timeout hands the killer the caller’s note and the worker’s default one', async () => {
+    sayingKiller();
+    const notes: string[] = [];
+    const worker: string[] = [];
+    setKillNote((line) => worker.push(line));
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(stream(node, ['-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300, onNote: (line) => notes.push(line) })).rejects.toMatchObject({ kind: 'timeout' });
+    stderr.mockRestore();
+    expect(notes).toEqual(['The process list could not be read: what it started may be left running.']);
+    expect(worker).toEqual(notes);
+  }, 20_000);
+
+  it('run: an abort does the same, and a caller with no note still reaches the worker’s log', async () => {
+    sayingKiller();
+    const notes: string[] = [];
+    const worker: string[] = [];
+    setKillNote((line) => worker.push(line));
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const controller = new AbortController();
+    const withNote = run(node, ['-e', 'setTimeout(() => {}, 30000)'], { signal: controller.signal, onNote: (line) => notes.push(line) });
+    setTimeout(() => controller.abort(), 200);
+    await expect(withNote).rejects.toMatchObject({ kind: 'aborted' });
+    await expect(run(node, ['-e', 'setTimeout(() => {}, 30000)'], { timeoutMs: 300 })).rejects.toMatchObject({ kind: 'timeout' });
+    stderr.mockRestore();
+    expect(notes).toHaveLength(1);
+    expect(worker).toHaveLength(2);
+  }, 20_000);
 });

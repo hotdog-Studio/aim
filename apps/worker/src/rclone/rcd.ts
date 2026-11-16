@@ -196,6 +196,8 @@ type RcdProcess = ChildProcessByStdio<null, Readable, Readable>;
 /** One spawned `rclone rcd`: whether it answered, how it ended, and the tail of its stderr. */
 class RcdChild {
   readonly child: RcdProcess;
+  /** The instant just after the spawn: an upper bound of the child's creation (`EndTreeOptions.startedAt`). Built right after the spawn. */
+  readonly spawnedAt = Date.now();
   /** Settles once the child has closed its pipes, or failed to spawn. */
   readonly closed: Promise<void>;
   ready = false;
@@ -426,7 +428,7 @@ export class Rcd {
     if (pid !== undefined && !proc.ended && !proc.exited) {
       const closed = new AbortController();
       proc.closed.then(() => closed.abort(), () => undefined);
-      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited, listTimeoutMs: RCD_END_LIST_MS });
+      await this.endTreeFn(pid, { platform: this.platform, grace: true, cancel: closed.signal, fallback: (signal) => proc.child.kill(signal), exited: () => proc.ended || proc.exited, listTimeoutMs: RCD_END_LIST_MS, startedAt: proc.spawnedAt });
     }
     await settlesWithin(proc.closed, STOP_GRACE_MS);
   }

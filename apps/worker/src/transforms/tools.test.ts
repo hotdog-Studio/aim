@@ -147,6 +147,15 @@ describe('ffmpegLines', () => {
 });
 
 describe('runTool', () => {
+  it('gives the stream a note that lands in the job log as a warning: how the tool was ended, what was left running (final review I2 (1))', async () => {
+    fake(async (opts) => {
+      opts.onNote?.('The process list could not be read: what it started may be left running.');
+      return ok;
+    });
+    await runTool('ffmpeg', ['-i', 'x'], { ctx });
+    expect(ctx.logs).toContain('warn: The process list could not be read: what it started may be left running.');
+  });
+
   it('runs the tool with the arguments as given and hands every stdout line to onProgress', async () => {
     fake(async (opts) => {
       opts.onStdoutLine?.('out_time_ms=1000');

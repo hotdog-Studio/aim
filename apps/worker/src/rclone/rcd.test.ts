@@ -761,6 +761,9 @@ describe('Rcd.stop', () => {
     expect(h.ends).toHaveLength(1);
     expect(h.ends[0]?.pid).toBe(h.children[0].pid);
     expect(h.ends[0]?.opts).toMatchObject({ platform: currentPlatform(), grace: true, listTimeoutMs: RCD_END_LIST_MS });
+    // The creation bound is taken at the spawn: not later than now, and after the test began (final review N1).
+    expect(h.ends[0]?.opts.startedAt).toEqual(expect.any(Number));
+    expect(h.ends[0]!.opts.startedAt!).toBeLessThanOrEqual(Date.now());
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
 

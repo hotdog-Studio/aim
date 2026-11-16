@@ -381,8 +381,13 @@ export interface EndTreeOptions {
   listProcesses?: (env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<ListedProcess[]>;
   /** Windows: how long the list may take before the tool is ended alone (default `LIST_TIMEOUT_MS`); a caller with a tool that has no children and little time gives less. */
   listTimeoutMs?: number;
-  /** Windows: the clock the tool's creation time is held against (ms since the epoch; default `Date.now`). */
-  now?: () => number;
+  /**
+   * Windows: an UPPER BOUND of the tool's creation, in ms since the epoch: the instant just after it was spawned (`treeKiller` and the rcd take it
+   * there). The tool was created before `spawn` returned, and its pid cannot be handed to another process while the caller's handle to it is open,
+   * which is until the exit event is seen, long after that instant; so an entry on the pid that began LATER is a stranger that took the pid
+   * after the tool ended, never the tool. Default: the moment the end is asked for, which is a weaker bound (callers with no spawn to take it at).
+   */
+  startedAt?: number;
   /**
    * Windows: whether the tool has ended meanwhile (the list takes a moment). Its pid may then be another process's, so it is not
    * ended by pid (the descendants the list proved still are): default never.
@@ -425,21 +430,30 @@ function taskkillPath(env: NodeJS.ProcessEnv): string {
 
 /** .NET ticks (100 ns since 0001-01-01 UTC) of the instant `ms` since the epoch. */
 const ticksOf = (ms: number): bigint => BigInt(Math.trunc(ms)) * 10_000n + 621_355_968_000_000_000n;
-/** A tool is no younger than the moment its end was asked for, give or take this much of clock granularity (one second). */
-const CLOCK_SLACK_TICKS = 10_000_000n;
+/** The system's file-time clock moves in steps of up to 15.6 ms, and the spawn bound is read from another clock call: 50 ms of slack, far below what a pid takes to be recycled AFTER its tool ended. */
+const CLOCK_SLACK_TICKS = 500_000n;
 
 /**
  * Windows: ends the tool and the processes that provably descend from it, never less than what is held and proven. `taskkill /T` is not
  * used: it finds a tool's children by the parent pid they recorded and never compares creation times, so a stranger that recorded the pid
- * the tool now has would be ended with it. The list is read ONCE (`listProcesses`, one PowerShell start), the tool's creation time with
- * it (a tool that began after this end was asked for is a later process on a reused pid, not the tool); a descendant is proven by
- * `provenDescendants`. Then:
+ * the tool now has would be ended with it. The list is read ONCE (`listProcesses`, one PowerShell start). The entry on the tool's pid is the
+ * tool only if it began no later than `startedAt` (the bound taken at spawn, see `EndTreeOptions.startedAt`, plus 50 ms of clock slack): a
+ * later one is a stranger that took the pid after the tool ended. A descendant is proven by `provenDescendants` against that entry. Then:
  * - the tool itself is ended through the handle the caller holds (`fallback`: exact, Windows cannot hand that pid to another process
  *   while the handle lives) whenever it has not exited, whether the list read, failed, timed out or left the tool out; with no handle, by
  *   pid only when the list failed (nothing proves otherwise) or lists it;
- * - the proven descendants are ended by pid in one `taskkill /F`, also when the tool exited while the list was made (they hold the card's
- *   files, and their pids cannot be reused while they live);
+ * - the proven descendants are ended by pid in one `taskkill /F`, also when the tool exited after the list was read (or while it was made):
+ *   the entry passes the bound above, so it is the tool's own, read while it ran, and its creation time is what the children are proven
+ *   against (a recycler's entry cannot pass the bound, whatever `exited` says);
+ * - a tool whose entry is NOT in the list (it ended before the list was read, or its pid is a stranger's now) has no creation time to prove
+ *   children against, and none is ended. A child whose recorded parent pid is the tool's and that began between the spawn bound and the tool's
+ *   exit would be sound only if no other process held the pid in that span; the span includes the lag between the tool's real exit and the
+ *   exit event the caller sees, in which a recycler can hold it, so that proof is NOT used. `warn` says that the tool's own children may still run;
  * - a list that cannot be read says so through `warn` (the job log): the tool is ended alone and what it started may be left running.
+ *
+ * Also not covered: a descendant is found only through a recorded parent pid, so what the tool's child started after the child itself ended
+ * (its own child's parent is gone from the list) is not proven, and `Get-WmiObject` is a Windows PowerShell 5.1 cmdlet at its fixed path: a machine
+ * with no WMI service fails every list, which is the failed-list path above.
  *
  * What stays (R582, as on POSIX): a proven descendant that exits in the moment between the list and `taskkill` could be handed to
  * another process, and what the tool started after the list is missed (the job object ends it with AIM): one list and no second one
@@ -450,14 +464,17 @@ async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> 
   const file = taskkillPath(env);
   const warn = opts.warn ?? console.error;
   const read = opts.listProcesses ?? runWindowsListing;
-  const calledAt = ticksOf((opts.now ?? Date.now)());
+  const bound = ticksOf(opts.startedAt ?? Date.now()) + CLOCK_SLACK_TICKS;
   let list: ListedProcess[] | undefined;
   try {
     list = await read(env, opts.listTimeoutMs ?? LIST_TIMEOUT_MS);
   } catch (e) {
     warn(`The process list could not be read (${(e as Error).message}): only the tool itself is ended, what it started may be left running.`);
   }
-  const tool = list?.find((p) => p.pid === pid && BigInt(p.started) <= calledAt + CLOCK_SLACK_TICKS);
+  const tool = list?.find((p) => p.pid === pid && BigInt(p.started) <= bound);
+  if (list !== undefined && tool === undefined) {
+    warn('The tool is not in the process list (it had ended, or its pid is another program\'s now): what it started may still be running, and none of it is ended by guesswork.');
+  }
   const descendants = tool === undefined || list === undefined ? [] : provenDescendants(list, { pid, started: tool.started });
   const alive = opts.exited?.() !== true;
   // By its handle the tool is always safe to end; by pid only when the list proves it is the tool or could not be asked.
@@ -495,6 +512,8 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * second snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not
  * found. A pid in `known` whose process exits during the 2 s grace could be handed to an unrelated process before the SIGKILL reaches
  * it; the SIGKILL therefore signals an old pid only while the fresh table still shows it under the parent it had (or init).
+ * Limit: an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`) is not signalled at the SIGKILL; pid 1 is the adopter in the
+ * image and on macOS.
  */
 async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
   const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => {
@@ -567,6 +586,13 @@ function hostTreePlatform(): Platform {
   return platformOverride ?? currentPlatform();
 }
 
+let killNote: ((line: string) => void) | null = null;
+
+/** The worker's log line for how a tool was ended (what was left running), given to every `treeKiller` besides its caller's own note; null removes it. */
+export function setKillNote(fn: ((line: string) => void) | null): void {
+  killNote = fn;
+}
+
 /** Whether the process has ended (its `close` may still wait for stdio that a grandchild holds). */
 const hasExited = (child: ChildProcess): boolean => typeof child.exitCode === 'number' || typeof child.signalCode === 'string';
 
@@ -585,6 +611,8 @@ export interface TreeKiller {
  * the tests, which hand it stand-in children.
  */
 export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (line: string) => void): TreeKiller {
+  // Built right after the spawn, before any event can be seen: the tool was created before this instant (the bound `EndTreeOptions.startedAt` wants).
+  const spawnedAt = Date.now();
   const cancel = new AbortController();
   let started = false;
   return {
@@ -617,9 +645,12 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean, note?: (lin
         cancel: cancel.signal,
         fallback: (signal) => child.kill(signal),
         exited: () => hasExited(child),
+        startedAt: spawnedAt,
         warn: (line) => {
           console.error(line);
           note?.(line);
+          // Whoever ended the tool, the worker's own log has it too: a caller that passes no `note` (a helper with no job) cannot make it vanish.
+          killNote?.(line);
         },
       }).catch(() => undefined);
       return false;

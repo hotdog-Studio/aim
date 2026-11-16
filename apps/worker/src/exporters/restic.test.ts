@@ -430,6 +430,18 @@ describe('restic backup', () => {
     expect(failed.map((r) => r.error)).toEqual(Array(3).fill('boom ***'));
   });
 
+  it('gives the backup stream a note that lands in the job log as a warning: how restic was ended, what was left running (final review N2)', async () => {
+    const ctx = contextOf();
+    setStreamRunner(async (_cmd, _args, opts = {}): Promise<StreamResult> => {
+      opts.onNote?.('The process list could not be read: what it started may be left running.');
+      for (const f of files) opts.onStdoutLine?.(verbose(f, 'new'));
+      opts.onStdoutLine?.(summary());
+      return { code: 0, stderrTail: [] };
+    });
+    await exportFiles(configOf(), files, ctx);
+    expect(ctx.logs).toContain('warn: The process list could not be read: what it started may be left running.');
+  });
+
   it('opens the repository first, and with init_if_missing creates a missing one before the backup (cat config, init, backup)', async () => {
     const order: string[] = [];
     setRunner(async (_cmd, args): Promise<RunResult> => {

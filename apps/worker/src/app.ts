@@ -65,7 +65,7 @@ import { UploadSource } from './sources/upload.ts';
 import { ownRootsOf } from './sources/volume-own-roots.ts';
 import { volumesTypeFor } from './sources/volumes.ts';
 import { wpdTypeFor } from './sources/wpd.ts';
-import { run } from './sys.ts';
+import { run, setKillNote } from './sys.ts';
 import type { ToolLookup } from './tool-needs.ts';
 import { resolveTool } from './tools.ts';
 import { thumbsForJob } from './thumbs.ts';
@@ -416,7 +416,9 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   // Each part pushes its undo as it starts; stop() runs them newest first, so a start-up that fails part way
   // still releases what it got, above all the DB file, and the lock after them. The helper goes after the lock, last of
   // all: its job releases the worker only when the daemon, the tools, the database and the lock are done.
-  const undo: Array<() => unknown> = [() => helper?.stop(), () => deviceHelper?.stop(), releaseLock, () => db.sqlite.close(), () => endExiftool()];
+  // How a tool was ended (what was left running) reaches the worker's log whoever ended it, as well as its caller's job log.
+  setKillNote((line) => log(line));
+  const undo: Array<() => unknown> = [() => setKillNote(null), () => helper?.stop(), () => deviceHelper?.stop(), releaseLock, () => db.sqlite.close(), () => endExiftool()];
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= (async () => {

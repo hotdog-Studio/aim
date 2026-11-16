@@ -259,6 +259,17 @@ describe('the script exporter: how it ended', () => {
     for (const r of results) expect(r.error).toMatch(/^script timed out after 2 s(?:: waiting)?$/);
   }, 20_000);
 
+  it('gives the stream a note that lands in the job log as a warning: how the hook was ended, what was left running (final review N2)', async () => {
+    await addScript('ok.mjs', 'process.exit(0);');
+    const ctx = contextOf();
+    setStreamRunner(async (_cmd, _args, opts = {}) => {
+      opts.onNote?.('The process list could not be read: what it started may be left running.');
+      return { code: 0, stderrTail: [] };
+    });
+    await run('ok.mjs', { ctx });
+    expect(ctx.logs).toContain('warn: The process list could not be read: what it started may be left running.');
+  });
+
   it('classifies a timeout and an abort by the error kind, not by its message text', async () => {
     await addScript('ok.mjs', 'process.exit(0);');
     setStreamRunner((cmd, args) => Promise.reject(new SysError(cmd, args, null, 'waiting', 'the clock ran out', 'timeout')));

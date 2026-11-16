@@ -223,7 +223,7 @@ export class DeviceManager {
   private readonly log: (level: LogLevel, line: string) => void;
   private readonly pollTimer: PollTimer;
   /** The cards (by id) whose eject passed `EJECT_DEADLINE_MS` and has not settled since: another eject would overlap it. */
-  private readonly stalledEjects = new Set<string>();
+  private readonly stalledEjects = new Map<string, () => void>();
   /** Opens the cards' sessions (`devices-session.ts`). */
   private readonly sessions: SessionOpener;
   /** The add-time gate (`devices-gate.ts`): who is queued for admission or in a gate, and what a gate does. */
@@ -670,7 +670,7 @@ export class DeviceManager {
   private forget(key: string, device: Device): void {
     this.devices.delete(key);
     // An eject given up on belongs to the card that was there: a card plugged back in is a new one and may be unmounted at once.
-    this.stalledEjects.delete(device.info.id);
+    this.stalledEjects.get(device.info.id)?.();
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
   }
 
@@ -866,12 +866,14 @@ export class DeviceManager {
 
   /** Blocks a second eject of the card `id` until `asked` settles, but never longer than `EJECT_STALL_HOLD_MS` (and `forget` ends it with the card). */
   private holdStalled(id: string, asked: Promise<unknown>): void {
-    this.stalledEjects.add(id);
+    this.stalledEjects.get(id)?.();
     const holdTimer: { cancel?: () => void } = {};
     const release = (): void => {
       holdTimer.cancel?.();
-      this.stalledEjects.delete(id);
+      // Only this hold's own entry: a later stalled eject of the same id has its own.
+      if (this.stalledEjects.get(id) === release) this.stalledEjects.delete(id);
     };
+    this.stalledEjects.set(id, release);
     holdTimer.cancel = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
     asked.then(release, release);
   }

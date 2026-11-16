@@ -500,6 +500,8 @@ async function backupRun(config: ResticConfig, files: readonly MediaFile[], ctx:
       signal: ctx.signal,
       stderrTailLines: STDERR_LINES,
       allowNonZero: true,
+      // How restic was ended (what was left running) goes to the job's log.
+      onNote: (line) => ctx.log('warn', line),
       onStdoutLine: (line) => log.feed(line),
       onStderrLine: (line) => log.feed(line),
     });
