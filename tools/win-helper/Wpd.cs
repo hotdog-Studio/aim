@@ -617,7 +617,25 @@ namespace AimHelper
             }
         }
 
+        /// <summary>
+        /// The identity of a device for wpd.list, the idle poll: a device that refused to open a moment ago is not opened again before RetryAfterMs.
+        /// A user-started wpd.files or wpd.copy does not go through here (CameraId asks IdentityNow), so it is never held back by that wait.
+        /// </summary>
         private static Identity IdentityOf(IPortableDeviceManager manager, string id)
+        {
+            lock (Identities)
+            {
+                Refusal refused;
+                if (!Identities.ContainsKey(id) && Refusals.TryGetValue(id, out refused) && !RetryDue(refused.At, Environment.TickCount))
+                {
+                    throw new HelperException(refused.Code, refused.Message);
+                }
+            }
+            return IdentityNow(manager, id);
+        }
+
+        /// <summary>The identity of a device: the remembered one, else opened now (once at a time per device; a refusal is remembered for the list's sake).</summary>
+        private static Identity IdentityNow(IPortableDeviceManager manager, string id)
         {
             lock (Identities)
             {
@@ -625,11 +643,6 @@ namespace AimHelper
                 if (Identities.TryGetValue(id, out known))
                 {
                     return known;
-                }
-                Refusal refused;
-                if (Refusals.TryGetValue(id, out refused) && !RetryDue(refused.At, Environment.TickCount))
-                {
-                    throw new HelperException(refused.Code, refused.Message);
                 }
                 if (!Opening.Add(id))
                 {
@@ -766,7 +779,7 @@ namespace AimHelper
                 {
                     if (string.Equals(id, wanted, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (!IdentityOf(manager, id).IsCamera)
+                        if (!IdentityNow(manager, id).IsCamera)
                         {
                             throw new HelperException(ErrorCodes.NotFound, "that device does not speak MTP or PTP; card readers and USB sticks are the card reader source's");
                         }

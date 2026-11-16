@@ -170,3 +170,23 @@ describe('every C# file of the helper (the self-test folder excluded)', () => {
     for (const token of ['IPortableDevice', 'ComImport', 'WPD_', 'PortableDevice', 'IEnumPortableDevice']) expect(code, token).not.toContain(token);
   });
 });
+
+describe('the refusal wait (M3) delays only the idle list, never a copy or a listing the user started', () => {
+  const code = codeOf(readFileSync(path.join(DIR, 'Wpd.cs'), 'utf8'));
+  const bodyOf = (signature: string): string => {
+    const at = code.indexOf(signature);
+    const next = code.indexOf('\n        public static', at + 1);
+    return at < 0 ? '' : code.slice(at, next < 0 ? undefined : next);
+  };
+
+  it('wpd.list asks IdentityOf (which honours a refusal made less than RetryAfterMs ago) and CameraId, behind wpd.files and wpd.copy, asks IdentityNow (which never does)', () => {
+    expect(bodyOf('public static Dictionary<string, object> List(Request request)')).toContain('IdentityOf(manager, id)');
+    const cameraId = bodyOf('private static string CameraId(string wanted)');
+    expect(cameraId).toContain('IdentityNow(manager, id)');
+    expect(cameraId).not.toContain('IdentityOf(');
+    const now = bodyOf('private static Identity IdentityNow(');
+    expect(now).toContain('Opening.Add(id)');
+    expect(now).not.toContain('RetryDue');
+    expect(now).not.toContain('Refusals.TryGetValue');
+  });
+});
