@@ -257,7 +257,7 @@ delete something ask first, inline, on the same line.
 - `remote` is a bare remote name. It starts with an ASCII letter, digit or `_`, and holds only
   those, spaces, `.`, `@`, `+` and `-`.
 - A name `rclone.conf` does not hold fails with `Unknown rclone remote "<name>"`.
-- When the Settings page cannot load the remote list, it says why and offers Try again.
+- When the Settings page cannot load the remote list, it says why and offers Try again. Since `v1.18.4` the reason is rclone's own: `GET /api/rclone/remotes` answers a 503 `{ error }` when rclone could not start or list (for example `rclone rcd did not start: ...`), with any `user:pass@` of an address removed and at most 500 characters; before, the page read "Could not load the choices: Internal error" and the cause was in the worker's log only. Shown with an address function that throws, not with a real rclone that fails to start.
 
 ### Copies
 
@@ -273,7 +273,7 @@ delete something ask first, inline, on the same line.
   is copied after the clip lands, to beside it under the same naming as the Folder exporter's. A sidecar whose name
   holds a different file is not overwritten; one that cannot be read or copied is a warning in the job log
   (`Sidecar <relpath> not copied: <reason>`) and never fails the clip. Sidecars add no bytes to the progress. It is
-  off by default.
+  off by default. A sidecar never shares a name with a clip of its OWN job that has not landed yet, and a clip never takes a name a sidecar holds (since `v1.18.4`; before, a photo's voice memo `100X/IMG_0001.WAV` and a standalone `101X/IMG_0001.WAV` of the same job could both be written to one name and one file lost): an optional sidecar whose name a clip of the job has claimed is left out with the info line `<relpath> is the name of a file of this job`, an essential one takes the next free `_n`, and the clip takes `_n` where a sidecar got the name first. So "rclone never overwrites a file" holds inside one job as well as against another job. The Folder exporter places exclusively and is unchanged. Shown with held stats; the real rclone was not run for it.
 - A cancelled copy may leave a partial file at the destination (seen with rclone 1.60).
 - When rcd will not stop a cancelled copy, AIM does not wait for it. The job log says
   `rclone job N was not stopped: …`, and the file may still appear at the destination.
@@ -410,9 +410,9 @@ Settings lists this exporter as "Webhook (job manifest)", because the generic we
 - `timeout_s` (10 to 3600, default 600) bounds the run. A script that outlives it is killed with everything it started, and the
   files fail with `script timed out after N s` and the last stderr lines. Cancelling the job kills it the same way.
 - The Test button checks that the file is there, is a file and, for a script that runs directly, is executable. It runs nothing.
-- A script runs as the worker's user in the container, so only put there what you would run yourself. It does not get the
+- A script runs as the worker's user (in the container on Linux), so only put there what you would run yourself. It does not get the
   worker's environment: it sees `PATH`, `HOME`, `TMPDIR`/`TEMP`/`TMP`, `TZ`, `LANG` and every `LC_*` the worker has,
-  `USER`, `LOGNAME` and `SHELL`, `SYSTEMROOT` (Windows only), the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
+  `USER`, `LOGNAME` and `SHELL`, on Windows also `SYSTEMROOT`, `APPDATA`, `LOCALAPPDATA`, `COMSPEC` and `PATHEXT` (decided by the platform AIM is given, not read at load; the system itself adds `USERPROFILE`, `USERNAME`, `SYSTEMDRIVE`, `WINDIR`, `HOMEDRIVE`, `HOMEPATH`, `USERDOMAIN` and `LOGONSERVER` to any program it starts), the proxy settings (`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in either case, and
   `NODE_USE_ENV_PROXY`), the certificate settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE` and
   `REQUESTS_CA_BUNDLE`) and AIM's `AIM_PUBLIC_URL` when it is set (a link to `<url>/jobs/<AIM_JOB_ID>` takes you to the job). A hook receives the
   address as AIM reads it, with no trailing slash (`https://aim.example/` arrives as `https://aim.example`); a value that is
@@ -857,7 +857,7 @@ Some features start programs that are not part of AIM: ffmpeg and ffprobe (thumb
 converter (`heif-convert`, or `heif-dec` in newer libheif) and `heif-info` (on Linux; Windows decodes HEIC itself, and macOS runs the same code, not tried on a Mac), `align_image_stack` and `enfuse` (HDR, focus stacking), Hugin's tools
 (`pano_modify`, `pto_gen`, `cpfind`, `cpclean`, `autooptimiser` and `hugin_executor`, for panoramas), rclone, restic, gphoto2
 (cameras on Linux) and the Linux block tools (`lsblk`, `blkid`, `mount`, `umount`, `blockdev`). exiftool is not among them: it comes inside the
-install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which the pipeline builds and, in Jenkins build 8 (`v1.18.2`), started and pushed once, on `windows/server:ltsc2025`, carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
+install, and neither is the Immich CLI, which ships with AIM as a Node package. The Linux image carries all of these (the Windows image, which the pipeline builds and, in Jenkins builds 8 (`v1.18.2`) and 10 (`v1.18.3`), started and pushed, once each, on `windows/server:ltsc2025`, carries the Windows programs below and none of the card and camera ones: [deploy.md](deploy.md#the-three-images)). On Windows `corepack pnpm tools:fetch` fetches ffmpeg, rclone, restic, dnglab and Hugin into the clone,
 and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEIF pictures need no program there.
 
 ### The tools report
@@ -867,7 +867,7 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
   Windows a missing program that `tools:fetch` fetches also says `Run corepack pnpm tools:fetch to get it`. A program AIM does not need on this system, because AIM does its work itself (libheif's tools on Windows, and on macOS by the same code, not tried on a Mac: AIM decodes HEIC and HEIF itself), reads
   `Built in on this system: AIM does not use this program`, followed by the features, whether or not one is installed, and is never counted as missing. A tool that is missing turns off only the features that
   need it: a video transform fails its files with "ffmpeg not found" and the rest of the import carries on. A tool is looked at again
-  after at most about a minute (lookups are remembered for 30 seconds and the report is refreshed with the 60 second health check), and at once after a save of Settings. The section is the page as it loaded; it does not update live.
+  after at most about a minute (lookups are remembered for 30 seconds and the report is refreshed with the 60 second health check), and at once after a save of Settings. The section is the page as it loaded; it does not update live, so after you install a program (or put it in the tools folder) AIM finds it within a minute but the section shows it only once you reload the page, and its hint says so (on Windows a row that can be fetched also names `corepack pnpm tools:fetch`).
 - **A `.cmd` shim.** A tool whose only match is a `.cmd` or `.bat` file reads "`<tool>` was found at `<path>`, but it is a .cmd shim AIM cannot run.
   Install the program itself or put its .exe in the tools folder." Typical cases are npm's and Scoop's shims. The `.exe` shims that Scoop and
   Chocolatey leave are real executables, so AIM starts them, but each starts the real program as a child: rclone's daemon then fails to start
@@ -888,9 +888,9 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
 - **The strip.** The Dashboard's status strip shows "N tools missing" with a "see Tools" link to `/settings#tools`, only while a feature that is
   switched on needs a tool that is not installed. N counts tools, not features; a `.cmd` shim counts; a tool with no build for this system does
   not. It shows nothing when every tool a switched-on feature needs is there. A tool counts as needed when any instance of its type is
-  enabled; thumbnails always count.
+  enabled; thumbnails always count. A need can be conditional: restic needs rclone only for an `rclone:` repository.
 - **Each instance.** A source, transform or exporter whose tool is missing shows "Needs <tool>, which is not installed" (several: "Needs a and b,
-  which are not installed"; a shim: "which is a .cmd shim AIM cannot run") under its header, switched on or off, in the warning colour.
+  which are not installed"; a shim: "which is a .cmd shim AIM cannot run") under its header, switched on or off, in the warning colour. While the instance is on, a need whose condition does not hold is left out (a Restic destination with a local or sftp repository is not told it needs rclone); an instance that is off, or not yet saved as on, names every need, so the warning shows before Save. The rule is one for all instances of a type, so with several of them it shows the union (the worker could send the per-instance answer, which it does not).
 - **Saving.** Saving Settings with an enabled transform, exporter or source that needs a missing tool still saves, and the Sources and Pipeline
   sections say which, beside "Saved" ("Proxy is on but needs ffmpeg and ffprobe, which are not installed."); the next edit drops the note. A
   restic exporter with an `rclone:` repository also needs rclone, and says so.
@@ -900,7 +900,7 @@ and AIM finds them there ([deploy.md](deploy.md#tools-on-windows)); HEIC and HEI
 - **Where.** `AIM_TOOLS_DIR`, else `tools` in the config folder (`/config/tools` in the image, `%ProgramData%\AIM\tools` on Windows). Empty or
   unset means the default. The folder need not exist.
 - **Order.** For every tool name AIM looks in the tools folder itself; in each folder directly inside it, sorted by name; in each of those
-  folders' `bin` folder; then at what ships with AIM (the Immich CLI package, and on Windows the folder of programs `tools:fetch` filled, searched the same way); and then on `PATH`. The first match wins, so several unzipped programs can sit side by side
+  folders' `bin` folder; then at what ships with AIM (the Immich CLI package, and on Windows the folder of programs `tools:fetch` filled, searched the same way); and then on `PATH` (an entry of `PATH` that is not an absolute path, such as `.`, `bin` or `%SystemRoot%`, is never searched, so a program is never found by a folder relative to the working directory). The first match wins, so several unzipped programs can sit side by side
   (`tools\ffmpeg\bin\ffmpeg.exe`, `tools\hugin\hugin_executor.exe`). The order is literal: with two layouts side by side the flat one wins.
   The same on Linux; with the tools folder empty nothing changes there, and every tool but the Immich CLI is started from its `PATH` location as before. The Immich CLI is the one change on Linux: the copy that ships with AIM is found before `PATH`, so a copy on `PATH` no longer
   wins over it (in the image both are the same release); put the release you want in the tools folder. A folder that is a link counts as a folder here: on
@@ -1102,7 +1102,7 @@ A job's page (`/jobs/<n>`) reads from the top:
   tree shows the folders of every match, each with its number of files), and **Download CSV** saves the list under the filter in force. The list pages 200 at a
   time. A row is the path, size, state and reason, and **See details…** opens the capture date, camera, checksum, and for each
   destination the result: its status, the location (an Immich asset is a link to its page in Immich), whether it was verified and
-  its error.
+  its error. While a page, a filter or a search loads, the table stays on screen under a polite "Loading…" line (a live region, so a screen reader hears it) with the rows marked busy, and the pager stays mounted and does nothing until the answer arrives, so the keyboard focus stays on **Next** or **Prev**; before `v1.18.4` the table and the pager vanished while the next page loaded and the focus fell to the page. A link `#file-<rowid>` that is in the address when the job page opens makes the first request ask for the page that holds that row and scrolls to it (it used to open page 1).
 - The log: one line per step with its time and level, live while the job runs, and **Download log** for the whole text.
 
 The state and the reason of a file:
@@ -1121,7 +1121,7 @@ The state and the reason of a file:
 | `ignored` | `file_type` | An extension that is not in the import list, or a file outside the camera folders. |
 | `ignored` | `sidecar` | A file that belongs to a clip (an `.xmp`, a camera's proxy); copied with the clip by a destination whose `sidecars` option is on. |
 | `ignored` | `support` | A file of a camera folder that is neither media nor a sidecar; copied only by `copy_all_files`. |
-| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all (a card or camera read whole, an upload, a drop folder not in continuous mode; [AIM never writes to a card](#aim-never-writes-to-a-card)). |
+| `ignored` | `hidden` | A hidden or system file (`._*`, `.Trashes`), or a file under `System Volume Information`, `$RECYCLE.BIN` or `RECYCLER` at the top of the card, where the scan lists it at all (a card or camera read whole, an upload, an rclone remote, a drop folder not in continuous mode; [AIM never writes to a card](#aim-never-writes-to-a-card)). |
 | `skipped` | `merged` | A transform with **Keep the original** off replaced the file with a merged one; the row names it (`Merged into …`). |
 | `cancelled` | | Not reached before the job was cancelled. |
 
@@ -1135,8 +1135,8 @@ A job that finds mostly files it already imported has pages of tiles and rows no
 - **Looking further.** The server sends the thumbnails 60 at a time (a page of 200 when the page asks for itself) and the Files list 200 rows a page, whatever the box says, and the filtering is in the browser. So while skipped files are hidden and fewer than a screenful of files show, the page asks for the next page by itself, one at a time, and says `Looking through 120 of 158 files…` until a page's worth shows or the last page is reached;
   unchecking the box, or leaving the page, stops it. A job of 10,000 skipped files and 4 new ones takes about 50 further requests for the thumbnails and 51 pages in all for the list (the count follows from the page sizes; the server side of those answers took 18 ms and 436 ms in a test against a real database file, and the round trips were not timed). A job with nothing skipped makes the requests it always did.
 - **Asking for skipped files wins.** With **Skipped** selected among the Files list's state links the box reads unchecked and disabled, with the line `Skipped files show while Skipped is selected in Files.`: the thumbnails, the list and the tree show them, and the stored choice is not changed. Selecting another state brings the choice back.
-- **A file you open is never hidden.** Click a thumbnail of a skipped file, or follow a `#file-<n>` link to one, and that file's row shows although it is skipped, the line says `1 skipped file shown because you opened it`, and the other skipped files stay hidden. The exception ends when you open another file or change the Files filter or the search. A thumbnail clicked while Skipped is selected keeps that selection. In the tree the folders on the way to a skipped file you opened stay, and a file at the top level, which has no folder, leaves nothing to show.
-- **Screen readers** get one polite status line: it says when the page starts looking for files that show and what it found, and not each page it loads. The box is a plain checkbox.
+- **A file you open is never hidden.** Click a thumbnail of a skipped file, or follow a `#file-<n>` link to one (also when the page opens with it: the page that holds the row is asked for, and the line says so; a link typed while Skipped is selected keeps Skipped for a skipped row the list holds and clears it for one it does not), and that file's row shows although it is skipped, the line says `1 skipped file shown because you opened it`, and the other skipped files stay hidden. The exception ends when you open another file or change the Files filter or the search. A thumbnail clicked while Skipped is selected keeps that selection. In the tree the folders on the way to a skipped file you opened stay (the lookup that finds them is the page's own request, marked automatic, so it does not extend the sign-in session; the tree request itself still does), and a file at the top level, which has no folder, leaves nothing to show. A folder hidden at the top level leaves no trace in the tree; the box's line carries the count (the owner's wording, D84).
+- **Screen readers** get one polite status line: it says when the page starts looking for files that show and what it found, and not each page it loads. The box is a plain checkbox. A folder's count in the tree reads `B/ 2 of 4` with a text space after the slash so a screen reader hears a separator, and the tree's list carries `data-files-tree`.
 - **Over the API** (the page does the hiding, not the server): each item of `GET /api/jobs/<n>/strip` carries `skipped`, and each folder of `GET /api/jobs/<n>/files?view=tree` carries `skipped`, the number of its files that are skipped, next to `count`; an older server's tree without it is shown whole ([api.md](api.md)).
 
 ### The Dashboard's card rows
@@ -1157,6 +1157,8 @@ id), a `rules` tag when the card has [rules](#a-cards-rules), what it is, its si
 
 - A note under the name says more when there is more (`Unmounted`, `Settling…`, or the reason Windows would not eject a card). After a job the row says `N new files`: how many files that
   job's scan found to import.
+- While a job copies, the row's line reads `copying · 118/340 · 84 MB/s · ETA 51 s`: the first count is of files every destination has settled (copied, skipped or failed), not of files copied to the first destination, so with several destinations it moves when the slowest one finishes a file.
+- An ejected row keeps the keyboard focus (since `v1.18.4`): when you press Unmount and the answer is that card's ejection, its buttons go and the row itself (focusable by script only) takes the focus if it was lost, and a status line that is always on the page, hidden visually, says "<name> was ejected: safe to remove" for a screen reader. An eject you did not ask for (Windows', or the automatic one) moves nothing; an Unmount that changes neither the state nor the message leaves the wait open, so a later unasked ejection with the focus on the page then takes the focus, which does no harm. The ejected row has an axe check in light and dark. No screen reader was run.
 - The buttons: **Import ▾** (see below), **Set rules first** (a link to Cards, on every card that waits, such as a new card held by **Ask on new card**), **Unmount** (a card that is mounted and
   idle, or for the Windows Card reader a card that is not ejected yet), **Ignore**, and **Cancel** while it imports. An ejected card has none of them.
 
@@ -1302,18 +1304,25 @@ its own lock, so several AIMs on different folders do not interfere.
   boot is taken over whatever its process id says (the ten minutes allow for a clock that was corrected after boot). Where the system can
   tell exactly, that outranks the clock: on Linux a lock written under another boot id is stale, and one with the same boot id and start
   time is held; a process id that another program has been given since is told apart by its start time.
-- **The case that can still refuse a start wrongly** is a process id that another program has been given since the lock was written, in the same boot.
-  On Windows and macOS the lock has no process start time and no boot id, so nothing tells that program from the dead worker, and a lock whose process is alive
-  and whose `started` is after the boot reads as a running AIM: any kill or crash on Windows can do it, and a "shutdown" with Fast Startup on (Windows 11's
-  default, which does not reset the machine's uptime) makes it likelier. AIM then exits with code 3 and the message names the pid; if you know no AIM is running
+- **On Windows the holder is asked, not trusted (since `v1.18.4`).** A running AIM on Windows listens on a named pipe, `\\.\pipe\aim-lock-<token>`, under its lock's token BEFORE it
+  publishes the lock, and the lock records `"proof": "pipe"`. A start that finds a lock with a proof asks the holder over that pipe instead of reading the process id: nobody
+  answers (the pipe does not exist) means the holder is gone and the lock is taken over, which is what a crash, Task Manager, a power cut or a Fast Startup "shutdown" (Windows 11's default, which does not reset the machine's uptime, so
+  a stranger may have been given the old process id) leaves; an answer, a busy pipe, "access denied" or silence for 2 seconds all count as alive, and the start exits with code 3. The token is random and part of the pipe's name, so the name
+  cannot be guessed, but **any local account can list `\\.\pipe\` and read it**: after the AIM that held it has ended, another account could listen on that name and make a later start refuse with code 3 until you delete
+  `aim.lock` and end that account's process. Node cannot set a pipe's access list and a secret in the lock file would prove nothing (a squatter can stay silent, and silence counts as alive), so this is a stated limit (R1175). A pipe that fails while AIM runs is logged ("the next start may
+  take the lock over this running AIM"). A real Fast Startup shut-down has not been tried; the pipe goes with its process, which is the system's doing.
+- **The case that can still refuse a start wrongly** is a lock WITHOUT a proof (written by an older AIM, or by one whose pipe could not be made) whose process id another program has been given since, in the same boot.
+  On Windows and macOS such a lock has no process start time and no boot id, so nothing tells that program from the dead worker, and a lock whose process is alive
+  and whose `started` is after the boot reads as a running AIM: any kill or crash can do it, and a Fast Startup "shutdown" makes it likelier. AIM then exits with code 3 and the message names the pid; if you know no AIM is running
   (the pid is some other program, which Task Manager shows), delete `aim.lock` in the config folder and start again. On Linux the start time and the boot id tell the
-  two apart.
+  two apart. On macOS (not tried on a Mac) there is no pipe proof yet.
 - **A lock file that cannot be read** is waited for a few seconds (another start may be writing it) and then taken over; one with a
   modification time in the future counts as old.
 - **The token.** The lock also carries a random token that the starting AIM reads back, to be sure that the lock it wrote is the one on disk;
   a start that finds another token is refused as above. The lock appears whole (it is written under a temporary name and linked into place),
   and a stale one is moved aside in one step; a crash in between can leave a small `aim.lock.*.tmp` or `aim.lock.stale.*` file, which is
-  harmless and not swept.
+  harmless. A start that holds the lock removes such files older than a minute (it never fails for it). If a displaced lock cannot be put back (the put-back throws), the start fails with that error and the moved file stays as `aim.lock.stale.<uuid>`: a refusal is better than a
+  second AIM, and the kept copy is an aid for a person, because a start a minute or more later finds no `aim.lock`, takes the lock freely and sweeps it. On Windows two renames can both succeed, which is why the take-over is checked by the token.
 
 ### Shutdown
 
@@ -1354,11 +1363,19 @@ types.
 ### How a tool is ended
 
 When a job is cancelled, a tool passes its time-out or AIM shuts down, AIM ends the tool and everything it started. On Linux and macOS it sends
-SIGTERM to the tool's process group and to every process below it, waits two seconds, then sends SIGKILL. On Windows it runs `taskkill /PID <pid> /T /F`
-from `%SystemRoot%\System32` once; a console program has no SIGTERM there, so there is no grace step. The tools AIM runs write only `.part` or scratch
+SIGTERM to the tool's process group and to every process below it, waits two seconds, then sends SIGKILL; at the SIGKILL an old process id is signalled only while a fresh process table
+still shows it under the parent it had (or under init), so a process id that a stranger took during the grace is left (an orphan adopted by a subreaper that is not
+process 1, such as a Linux user's `systemd --user`, is not signalled: Linux behaviour that predates Windows support). On Windows AIM no longer runs `taskkill /T`, which walks parent process ids with no check of creation times, and
+Windows keeps a dead parent's id in its children, so a process id that a stranger had been given could be ended with the tree. It asks Windows PowerShell (from `%SystemRoot%`) ONCE for the process list with each creation time (`Get-WmiObject Win32_Process`; the raw CIM
+date converted to UTC, so the repeated autumn hour cannot reorder anything), proves the descendants of the tool (a process that began before the one it names as its parent is a stranger and is left), ends the tool
+through the handle AIM holds and the proven descendants by process id in one `taskkill /F /PID ...` (no `/T`), and reads nothing again: what a tool started after that one read is missed. The entry on the tool's own id counts as the tool only if it began no later than the
+instant just after AIM spawned it (plus 50 ms of clock slack); an entry that began later is a stranger that took the id after the tool ended, and then the tool is ended through its handle if AIM still holds one, no child is ended as a
+descendant, and the job log says "the tool is not in the process list ... what it started may still be running". A tool that has exited while the list was made is never ended by its id. A list that cannot be read in 5 seconds (the rclone daemon asks for at most 1 second, so
+its stop stays inside the web's 30 seconds) ends the tool through its handle alone and says "what it started may be left running" in the job log of a transform, a hook or a restic backup and in the worker's log on every other path: the price of never
+ending a stranger, where `taskkill /T` would have ended the children. A console program has no SIGTERM on Windows, so there is no grace step. The tools AIM runs write only `.part` or scratch
 files that AIM discards, so nothing is lost. A `run` that hits its own time-out ends the whole tool tree on both platforms (it used to end only the
 tool). If `taskkill` fails for any reason other than the process already being gone, AIM logs one warning and goes on. A tool that outlives AIM
-itself is ended by the helper's job on Windows when AIM dies, however it dies.
+itself is ended by the helper's job on Windows when AIM dies, however it dies. `taskkill` ending a stranger whose recorded parent is a tool's id has been tried by no test (no test can make Windows hand out a given id); the rule is shown on injected lists and a real list and grandchild tree on Windows, and a PC in a non-UTC zone was not tried.
 
 The rclone daemon is asked first. On shutdown, when a settings change restarts it, or after a failed start, AIM posts rclone's own `core/quit`
 (one second to be accepted) and waits up to three seconds for the daemon to exit; only a daemon that is still running, or could not be asked, is
@@ -1571,13 +1588,15 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
   card was ejected` (a Retry says `Card not connected`), and Unmount answers `This card was ejected`. The row stays although the volume has left the poll,
   and a poll that lists nothing, or fails, keeps it. It goes when a poll lists any volume at its drive letter (the same card or another put in: a new
   plug, a new row), or the same card id under another letter, or 24 hours after the eject. It is kept in memory only, so a restart of AIM forgets it, and
-  a source that is switched off meanwhile leaves it until the 24 hours pass. While it stays, Delete card on the Cards page answers `Unplug it first`.
+  a source that is switched off meanwhile leaves it until the 24 hours pass, but one whose source INSTANCE has been removed from the settings goes at the next poll (compared by instance id: a rebuilt entry of the same id keeps it). While it stays, Delete card on the Cards page answers `Unplug it first`.
 - **Refused.** The card keeps its state, the row shows the reason, nothing is marked safe, and the command still answers 204 (a refusal is not an error);
   press Unmount again once it is dealt with. The reasons, as the row reads them:
 
   | The row says | Why |
   | --- | --- |
-  | `Windows could not eject this card: another program is using it` | The volume could not be locked within 2 seconds: a program has a file open on it (a File Explorer window sitting in the card, for one). Also what an eject that threw, or that did not answer in 15 seconds, reads |
+  | `Windows could not eject this card: another program is using it` | The volume could not be locked within 2 seconds: a program has a file open on it (a File Explorer window sitting in the card, for one). Also what an eject that threw reads |
+  | `Windows did not finish ejecting this card in time. Try again in a moment.` | The eject did not answer within its 15 second deadline: Windows may still be at it, so this is not "in use" (a late answer is still ignored and never marks the card safe) |
+  | `The last eject of this card has not answered yet. Try again in a moment.` | A second Unmount (or an automatic eject) of a card whose first eject missed its deadline and has not settled: two ejects never overlap. The block lasts until the first call settles, at most 30 seconds, and not past the card's unplug |
   | `Windows did not let AIM eject this card. Eject it in Windows before removing it.` | Windows refused to open the volume for the eject, which the account AIM runs as may not be allowed ([testing.md](testing.md#checks-only-the-owner-can-make)) |
   | `AIM does not eject this drive. Eject it in Windows before removing it.` | The helper's refusal list above: a drive that is not a card, or a fixed disk on a bus AIM does not trust |
   | `Windows could not eject this card. Eject it in Windows before removing it.` | The dismount or the eject call failed, Windows would not open the volume for a reason other than a refusal, or the eject was accepted and the volume still had media after 3 seconds |
@@ -1590,7 +1609,7 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
   AIM never says `Unmounted` or `safe to remove` for a Card reader's card it did not eject: Windows keeps the volume mounted until Windows ejects it, so
   when AIM cannot confirm an eject it says so and leaves the card as it was. The text the user then follows is Windows' own: File Explorer's Eject, or
   the tray's Safely Remove Hardware.
-- **Under way.** While an eject runs the card is busy: a second Unmount, an Import and a Retry of its jobs answer 409 `Unmount in progress`, no
+- **Under way.** While an eject runs the card is busy (the window is always closed again, also when the source is swapped for one that cannot eject in the middle of an Unmount, and the session close inside an Unmount is bounded by the same 15 seconds: a card that will not release answers 409 `The card could not be released in time. Try again in a moment.` and nothing is ejected; the release after a job is bounded the same way): a second Unmount, an Import and a Retry of its jobs answer 409 `Unmount in progress`, no
   session is opened on it, a poll cannot drop it, and only the first Unmount decides the row. A listing that was begun before the eject answered is
   ignored, so a card AIM has just ejected does not come back as a new plug. An Unmount of a card still being checked answers 409 `Card is still being
   detected`.
@@ -1598,7 +1617,7 @@ the row shows; the whole eject has one budget of 11 seconds, and the device mana
   remove`, until Unmount ejects it. An install that exists keeps its value; `AIM_UNMOUNT_WHEN_DONE` seeds a new one and wins over the platform's default.
   With it on, a job that did not fail (success, partial or cancelled) closes the session and ejects the card the same way: ejected, the row reads `Ejected
   — safe to remove` and `card.removable` is sent; refused, the card stays `Imported` with the reason added to the job's message, and no notification says
-  it is safe.
+  it is safe. A job that finishes while an earlier eject of that card has not answered (the stalled block above) leaves the card `done` with `The last eject of this card has not answered yet. Try again in a moment.` appended and sends no `card.removable`.
 
 ### AIM never writes to a card
 
@@ -1678,7 +1697,7 @@ so the next plug matches by time as usual and reads nothing.
 - Any doubt means "new": an earlier import that recorded no checksum (some exporters report none), earlier entries that disagree about
   the bytes, a file that cannot be read, a time that moved by something other than whole quarter-hours or by more than 26 hours.
 - The reads cost time, once per file: a card of large clips whose times all moved is read in full once. The job log says so in one line,
-  `N files recognised by content after a clock or time-zone change`, and nothing is copied again. A recognised file is remembered under its new
+  `N files recognised by content after a clock or time-zone change` (`1 file recognised ...` for one), and nothing is copied again. A recognised file is remembered under its new
   time, so later plugs match it by time and read nothing. A file that was read and did not match is imported, and is then known by its
   own time too; if that import did not finish, the checksum AIM computed stays in memory (for that path, size and time) until the worker
   restarts, so another job in the same run does not read it again, and the first job after a restart does. The cache keeps at most 50,000
@@ -3029,9 +3048,9 @@ below about a network camera's behaviour holds for it: the card, its name and id
   [Network cameras: what each maker needs](#network-cameras-what-each-maker-needs), where Sony and a current Nikon Z are recorded as "not supported over the network; use USB" and Canon as untried.
 - **The camera must be in its network transfer mode**, on the same network as AIM, awake, and not held by another program: most cameras hold one connection at a time, so a camera that another app is connected to reads "Camera busy or locked". AIM connects out; nothing listens for the camera.
   A camera that asks the user to approve a new connection shows "AIM" as the computer's name. It does not answer within 10 seconds for the whole connection step (connect, handshake, device information, session) reads "Camera not reachable", and is asked again after 30 seconds, then 60, 120 and 300, as above.
-- **The pairing key stays.** The camera knows AIM by a number AIM made for it, kept with the camera's card (in the card's stored state, as `{"ptpip":{"guid","port"}}`; it crosses the network in clear and is not a secret), so after a restart of AIM the camera does not ask to pair again. **Forget history** on the card keeps it;
-  **Delete card** removes it. Two AIM installs that present the same number to one camera look like one computer to it, and the second may be refused as busy while the first is connected.
-- **Dates are the camera's clock.** A file's date is read as the camera's wall-clock time, as if it were UTC, whatever zone the camera's text carries and whatever zone the PC is in, so a file has the same date on every machine and through every source. A date that does not exist, or one before 1970,
+- **The pairing key stays.** The camera knows AIM by a number AIM made for it, kept with the camera's card (in the card's stored state, as `{"ptpip":{"guid","port"}}`; it crosses the network in clear and is not a secret), so after a restart of AIM the camera does not ask to pair again. **Forget history** on the card keeps it (the owner's decision D93: the camera does not ask to pair again after it);
+  **Delete card** removes it, in the running AIM too: the next connection presents a NEW number, as after a restart (a connection already open when the card is deleted finishes with the old one, and the new number is stored with the new card when the camera is listed again). A store that is busy or locked for a moment, when the number is saved or when AIM asks whether the card is still there, is logged (`... the GUID could not be offered to the store (...); this connection goes on`) and never fails a connection that works; a store that fails before the number has ever been saved fails that connection and closes its session. At each connection's identify AIM logs once, and again only when it changes, what the camera says it is: `ptpip: <address> says its maker is "..." and its model "...", with vendor extension 0x... "..."` (no serial number), for the first hardware check to read. Two AIM installs that present the same number to one camera look like one computer to it, and the second may be refused as busy while the first is connected.
+- **Dates are the camera's clock.** A file's date is read as the camera's wall-clock time, as if it were UTC, whatever zone the camera's text carries and whatever zone the PC is in: that is the LISTING's time, which is part of the history key (volume, path, size, time), so a file has the same key on every machine and through every source. The COPY's own time is the instant at which the worker's zone (`TZ`) shows that wall clock, so the date folder, the file name and the destination's "Date modified" show the camera's wall clock through every source (through USB and the network they were shifted by the PC's UTC offset before `v1.18.4`; through `gphoto2` they were right). A wall clock the zone skips (02:30 where the clocks go from 02:00 to 03:00) is shown an hour later, on the same calendar day (a skipped hour that ends at midnight keeps the clock on its own day), and one the zone shows twice gets its first instant; this assumes the camera's clock follows the change or not at all, and nothing else. A date that does not exist, or one before 1970,
   gives no date at all (a file listed with time 0, as `gphoto2` lists them); if the camera gives one later the file is imported again rather than skipped by a wrong match.
 - **Sizes.** A file's size is the camera's 64-bit object size when it offers one, else the 32-bit size of its object information; a size the camera cannot say (all ones) is kept as that stable value and the copy is checked against the size the camera announces at the start of the data. A clip of 4 GiB or more arrives whole:
   a test sends a sparse object of 4 GiB and one byte through the real client and checks its size and hash.
@@ -3090,24 +3109,23 @@ that also serves the card reader ([architecture.md](architecture.md#the-device-h
 camera or phone.**
 
 - **Which devices.** A device whose Windows protocol is PTP or MTP. A camera set to its card-reader (mass storage) mode, a card reader and a USB stick are the **Card reader** source's and are never listed here, so no card shows twice. Set the camera to PTP or MTP (file transfer).
-- **Which files.** The files under each storage of the device that has a `DCIM` folder at its top (any case). **A device with no `DCIM` lists no files on Windows**, where the Linux Camera (PTP/MTP) reads a device with no known camera folder whole (a Sony in MTP mode that lists date folders is read whole on Linux): that is the Windows source's rule as designed (§8.3 of the design) and has not been tried on a device.
-  The camera-folder rule ("Only camera folders") then applies as for any card.
+- **Which files.** The files under each storage of the device that has a `DCIM` folder at its top (any case). **A device on which NO storage has a `DCIM` is read whole**, every storage, as the Linux Camera (PTP/MTP) reads a device with no known camera folder (the owner's decision D92, from `v1.18.4`; the design's §8.3 said the Windows source lists nothing for it, and `v1.18.3` did): a Sony in MTP mode, which lists date folders, now imports over this source. A device with a `DCIM` on some storage still lists only the storages that have one. The camera-folder rule ("Only camera folders") then applies as for any card. The log tells the cases apart: `shows no storage at all` (a locked phone, a camera with no card, a device another program holds: it reads busy, see below) and `shows N storages and no file on them` (or `... none with a DCIM folder, and no file on any of them`). A phone with no `DCIM` is walked file by file, one property read per object: minutes on a large phone. None of it has been tried on a device.
 - **A new Windows install has a source called Camera; an install made before this release has none until you add one:** Settings, Sources, Add source, **Camera (USB)**. If `aim-helper.exe` is missing, the card reader and the camera are both unlisted and the worker raises its one alert about the helper; Settings, Tools shows `aim-helper` as "Missing from this AIM build", needed by Card reader and Camera (USB), and saving with such a source on warns
   "<name> is on but needs aim-helper, which is missing from this AIM build." A helper older than this release (no camera commands) leaves the source unusable: it is reported once, "The Windows helper (aim-helper.exe) is older than this AIM and cannot read USB cameras; build AIM again to replace it". Tools can not tell: it looks for the file, not for what it can do.
-- **A phone must be unlocked** while AIM reads it; a locked phone shows as a busy card ("Camera busy or locked") and imports nothing until it is unlocked, when it becomes a normal card on a following poll. A camera another program is using (Windows Photos' import, a maker's app, another importer) is busy the same way: close it and AIM reads the camera.
+- **A phone must be unlocked** while AIM reads it; a locked phone shows as a busy card ("Camera busy or locked") and imports nothing until it is unlocked, when it becomes a normal card on a following poll. Two different waits apply. A device that Windows refused to OPEN is opened again by the idle poll at most every 10 seconds (a copy or a listing you start is never held back by that wait). A phone that opens but shows NO storage reads busy as well, because AIM cannot tell a locked phone from a camera with no card, and busy is what makes it look again after the 30, 60, 120 and 300 second back-off or a re-plug (a camera with no card therefore reads "Camera busy or locked" rather than empty: the owner is told of it as a judgement, R1177). A camera another program is using (Windows Photos' import, a maker's app, another importer) is busy the same way: close it and AIM reads the camera.
   A phone locked during a copy ends the copy "busy" if the helper's check of the whole device fails, and otherwise shows as a run of per-file errors.
 - **Nothing is written to the camera**, by design (by construction and by tests with a stand-in; owner checks 14.6 and 14.11 are the proof): not even a "last connected" mark. If you pull the cable during an import, the files already copied should stay, the file in flight and the rest fail with "The camera was disconnected", no `.part` is left in the job's work folder, the card goes at the next poll, and the next import copies only what is left.
 - **A cancel** ends the copy within a few seconds ("Cancelled"). If the camera does not answer the cancel, AIM waits 10 seconds and then asks the device helper to restart (never while the card reader may still be ejecting a card, never the helper that holds the job), so later copies are not left "busy"; the user gets one notification, "The Windows helper was restarted (a copy did not answer its cancel).", for that (a helper that dies on its own gives "The Windows helper stopped and was restarted."; a restart after a missing final reply, with every file done, is only logged).
   A camera that is listed stays listed while the helper restarts, and a new one waits for it.
 - **A copy is bounded by progress, not by size.** While bytes keep arriving (the `.part` file growing) a copy of any length goes on, so a clip of tens of gigabytes over USB 2 completes; if nothing arrives for 2 minutes the file fails with "The camera did not answer in time" and the camera's line is given back. A clip of 4 GiB or more is supported (sizes are 64-bit through the helper); one whose stream will not open lists with no size and is copied in a batch of its own, checked against the bytes written.
-- **Dates and ids.** A file is dated by the camera's own clock, read as the PTP/IP source reads it (as if UTC, whatever zone the PC is in), and the copy's own time is set to it. The id is `ptp-<serial>`, as over Linux USB and the network.
+- **Dates and ids.** A file is dated by the camera's own clock, read as the PTP/IP source reads it (as if UTC, whatever zone the PC is in) for the listing and the history, and the copy's own time is the instant at which the worker's zone shows that wall clock (see "Dates are the camera's clock" above). A listed size that differs from the copy's own announcement is that file's error. A helper that loses a device from Windows's list forgets what it knew of it, so a different body that gets the same id is identified afresh. The id is `ptp-<serial>`, as over Linux USB and the network.
 - **Two card slots.** A camera with two storages that both hold `DCIM` is listed with the files of both, and a file with the same path on both is read from each (each storage has its own folder in the work folder, so they never meet). Backup-mode twins are then skipped as duplicates by the rules in [Cameras with two card slots](#cameras-with-two-card-slots).
 - **The same camera reached two ways.** A camera over USB and over the network at once, or in a reader and over USB, gives the same id: one card is shown and the other is held with "Another connected card has the same ID".
 
 #### Switching a camera between sources
 
 Because the id is the same, a camera that was imported over Linux USB (`gphoto2`) and is now read over Windows USB or the network keeps its card, nickname and rules. Its files are known to the history by path, size and modified time, and `gphoto2` reports a size rounded to a kilobyte and no modified time, while the
-other two report the exact size and the camera's time: so **a camera first imported on Linux is read again once on Windows** (every file is downloaded to the work folder again and judged new), and a destination that already holds an identical file skips it as it does for any file imported twice (the job's file rows read `skipped`, "An identical file was already at every destination", as in [the Jobs page](#the-jobs-page-and-a-jobs-page)). This has not been tried with a real camera.
+other two report the exact size and the camera's time: so **a camera first imported on Linux is read again once on Windows** (every file is downloaded to the work folder again and judged new), and a destination that already holds an identical file skips it as it does for any file imported twice (the job's file rows read `skipped`, "An identical file was already at every destination", as in [the Jobs page](#the-jobs-page-and-a-jobs-page)). This has not been tried with a real camera. One exception to "the id is the same": a camera that reports no serial number is keyed by its address, `ptpip:<host>` through `gphoto2` and `ptpip:<host>:15740` through the PTP/IP source, so its card id differs between the two and each has its own card.
 
 ### Importing from a camera
 
