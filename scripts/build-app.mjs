@@ -329,16 +329,21 @@ function describePlaced({ name, files, linked, copied }) {
  * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
  * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
  */
-export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined }) {
+export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined, env = process.env }) {
   const key = platformKey(platform, arch);
+  const listed = Object.entries(toolsOf(manifest, key));
   const placed = [];
-  for (const [name, tool] of Object.entries(toolsOf(manifest, key))) {
+  for (const [name, tool] of listed) {
     const src = path.join(vendorToolsDir(root, key), name);
     if (tool.ships !== true || !existsSync(path.join(src, MARKER))) continue;
     placed.push({ name, ...placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1) }) });
   }
-  if (placed.length === 0) log(`build-app: no fetched tools in ${path.join('vendor', 'tools', key)} (run corepack pnpm tools:fetch): the app looks for its programs on PATH and in the tools folder`);
-  else log(`build-app: tools: ${placed.map((p) => describePlaced(p)).join(', ')}`);
+  if (placed.length > 0) log(`build-app: tools: ${placed.map((p) => describePlaced(p)).join(', ')}`);
+  else if (listed.length === 0) log(`build-app: the manifest lists no fetched tools for ${key}: the app looks for its programs on PATH and in the tools folder`);
+  else {
+    const variable = env.AIM_BUNDLED_TOOLS_DIR ? `; AIM_BUNDLED_TOOLS_DIR is set (${env.AIM_BUNDLED_TOOLS_DIR}), so a run from this folder finds them there and this folder carries none of its own` : '';
+    log(`build-app: no fetched tools in ${path.join('vendor', 'tools', key)} (run corepack pnpm tools:fetch): the app looks for its programs on PATH and in the tools folder${variable}`);
+  }
   return { key, placed };
 }
 

@@ -491,6 +491,24 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
     assert.ok(lines.some((l) => /tools: rclone \(\d+ files, \d+ linked, \d+ copied\)/.test(l)), lines.join('\n'));
   });
 
+  it('on a platform whose manifest lists no tools it does not tell the reader to run tools:fetch (a command that refuses that platform), and it names AIM_BUNDLED_TOOLS_DIR when that stands in for the folder\u2019s own tools (M5)', () => {
+    const lines = [];
+    const none = copyTools({ root, out: path.join(dir, 'none'), platform: 'linux', arch: 'x64', manifest, log: (l) => lines.push(l), env: {} });
+    assert.deepEqual(none.placed, []);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /the manifest lists no fetched tools for linux-x64/);
+    assert.doesNotMatch(lines[0], /tools:fetch/);
+
+    lines.length = 0;
+    copyTools({ root, out: path.join(dir, 'unset'), platform: 'win32', arch: 'x64', manifest, log: (l) => lines.push(l), env: {} });
+    assert.match(lines[0], /no fetched tools in .*corepack pnpm tools:fetch/);
+    assert.doesNotMatch(lines[0], /AIM_BUNDLED_TOOLS_DIR/);
+
+    lines.length = 0;
+    copyTools({ root, out: path.join(dir, 'set'), platform: 'win32', arch: 'x64', manifest, log: (l) => lines.push(l), env: { AIM_BUNDLED_TOOLS_DIR: 'D:\\other\\tools' } });
+    assert.match(lines[0], /no fetched tools in .*AIM_BUNDLED_TOOLS_DIR is set \(D:\\other\\tools\).*carries none of its own/);
+  });
+
   it('hard-links a big file where the volume allows (no copy of hundreds of MB), copies the small ones, and copies the big one where it cannot link', () => {
     const big = 'B'.repeat(LINK_MIN_BYTES);
     fetched('rclone', { 'rclone.exe': big, 'sub/x.dll': 'DLL' });

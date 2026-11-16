@@ -174,7 +174,7 @@ export function probesForHost(pins, platform) {
 }
 
 /**
- * The Windows install groups (Task 197, D66): the tools that come from one install, in the order the owner installs them. `label` is
+ * The Windows install groups (Task 197, D66): the tools that come from one install, in the order `tools:fetch` fetches them (D75; they were the owner's installs before). `label` is
  * the first cell of the group's row in docs/deploy.md's "Tools on Windows" table; `names` are the tool names the row covers (the lane's
  * probes and the names of TOOL_NEEDS). scripts/preflight-lane-native.mjs sends the reader to that row for every tool it did not find, and
  * scripts/lane-tools.test.mjs fails when a probe or a tool of TOOL_NEEDS is in no group or a group has no row.

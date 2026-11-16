@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The native real-tool gate (Task 197, design 7, D66, D68): the worker's real-tool suites (scripts/lane-suites.mjs, the same list Jenkins'
-// "Run Real-Tool Tests" stage and `preflight:lane` run in the Linux lane image) run on THIS Windows machine, against the tools the owner
-// installed (docs/deploy.md, "Tools on Windows"). It is part of `preflight` on Windows and does nothing elsewhere:
+// "Run Real-Tool Tests" stage and `preflight:lane` run in the Linux lane image) run on THIS Windows machine, against the tools `corepack pnpm tools:fetch` put in
+// vendor/tools (D75; the table is docs/deploy.md, "Tools on Windows"), or that are already in AIM's tools folder or on PATH. It is part of `preflight` on Windows and does nothing elsewhere:
 //
 //   corepack pnpm preflight:lane:native
 //
