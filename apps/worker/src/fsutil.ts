@@ -63,7 +63,12 @@ const unrefTimer: StatTimer = (fn, ms) => {
 export async function boundedStat<T>(root: string, stat: (root: string) => Promise<T>, timeoutMs: number, timer: StatTimer = unrefTimer): Promise<BoundedStat<T>> {
   let cancel: (() => void) | undefined;
   const silent = new Promise<BoundedStat<T>>((resolve) => {
-    cancel = timer(() => resolve({ kind: 'timeout' }), timeoutMs);
+    // A timer that fires gives the stat one more turn (D94): Node runs due timers before it hands out the file-system calls that finished
+    // meanwhile, so after a long-held event loop a stat whose answer is already there would lose to its own timer. `setImmediate` runs after
+    // that delivery; an answer that has arrived wins the race (it is first in it), a stat that is still open is a timeout one turn later.
+    cancel = timer(() => {
+      setImmediate(() => resolve({ kind: 'timeout' }));
+    }, timeoutMs);
   });
   try {
     const answer = stat(root).then(

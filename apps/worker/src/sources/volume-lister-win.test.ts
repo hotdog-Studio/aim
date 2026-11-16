@@ -142,6 +142,9 @@ describe('R1118 B: a stat that times out is not a card gone', () => {
     world.hang('E');
     const [kept] = await hungPoll(lister);
     expect(kept).toBe(card);
+    // D94: the poll whose timer ran out says nothing; the next one finds the stat still open and says it.
+    expect(log.some((l) => l.includes('did not answer'))).toBe(false);
+    expect((await lister.list())[0]).toBe(card);
     expect(log.some((l) => l.includes('E:\\') && l.includes('did not answer'))).toBe(true);
   });
 
@@ -397,7 +400,23 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     expect(mounts(await poll)).toEqual(['E:\\']);
+    expect(log.some((l) => l.includes('did not answer'))).toBe(false);
+    expect(mounts(await lister.list())).toEqual(['E:\\']);
     expect(log.some((l) => l.includes('Q:\\') && l.includes('did not answer'))).toBe(true);
+  });
+
+  it('D94: a stat that answers after its timer ran out leaves no line at all, once the next poll finds it settled', async () => {
+    world.put('E', CARD);
+    world.hang('E');
+    const lister = makeLister();
+    const first = lister.list();
+    await vi.waitFor(() => expect(timer.size).toBe(1));
+    timer.fire();
+    await first;
+    world.release('E');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mounts(await lister.list())).toEqual(['E:\\']);
+    expect(log.filter((l) => l.includes('did not answer'))).toEqual([]);
   });
 
   it('is not a card while it hangs, is not stat\'d a second time while the first stat is open, and is tried again once that has settled', async () => {
@@ -431,6 +450,8 @@ describe('a letter whose stat never answers (a dead network drive)', () => {
     await vi.waitFor(() => expect(timer.size).toBe(1));
     timer.fire();
     await first;
+    expect(log.filter((l) => l.includes('Q:\\'))).toHaveLength(0);
+    await lister.list();
     await lister.list();
     await lister.list();
     expect(log.filter((l) => l.includes('Q:\\'))).toHaveLength(1);
@@ -692,6 +713,19 @@ describe('eject', () => {
     return lister;
   }
 
+  it('a stat that returns a plain value instead of a promise answers, and does not leave the letter outstanding', async () => {
+    world.put('E', CARD);
+    const lister = listerFor('win32', {
+      helper: () => world.helper,
+      log: (l) => log.push(l),
+      timer: timer.schedule,
+      stat: ((root: string) => (root === 'E:\\' ? { dev: devOf(CARD) } : world.stat(root))) as unknown as (root: string) => Promise<{ dev: number }>,
+    });
+    expect(mounts((await lister?.list()) ?? [])).toEqual(['E:\\']);
+    expect(mounts((await lister?.list()) ?? [])).toEqual(['E:\\']);
+    expect(log.filter((l) => l.includes('did not answer'))).toEqual([]);
+  });
+
   it('R1119 minor 3: a stat that throws synchronously leaves nothing outstanding and is tried again at the next poll', async () => {
     world.put('E', CARD);
     const state = { throwing: true, calls: 0 };
@@ -745,6 +779,7 @@ describe('eject', () => {
       await vi.waitFor(() => expect(timer.size).toBe(1));
       timer.fire();
       await poll;
+      await lister.list(); // the stat is still open: this poll says it
       world.release('E');
       await new Promise((resolve) => setImmediate(resolve));
     };

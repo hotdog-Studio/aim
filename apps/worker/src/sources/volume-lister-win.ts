@@ -289,8 +289,14 @@ class WindowsLister implements VolumeLister {
 
   /** The root of `letter` stat'd within the bound, and never while an earlier stat of it is still open. */
   private async probe(letter: string, timeoutMs: number = this.deps.statTimeoutMs ?? ROOT_STAT_TIMEOUT_MS): Promise<Probe> {
-    if (this.statting.has(letter)) return { kind: 'timeout' };
     const root = rootOfLetter(letter);
+    if (this.statting.has(letter)) {
+      // D94: the line is said only now, when the poll after the one whose timer ran out finds that letter's stat still open: a stat that
+      // answered late (a held event loop, a busy thread pool at start) says nothing; a real hang is reported one poll later.
+      this.said.delete(`${root}:threw`);
+      this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);
+      return { kind: 'timeout' };
+    }
     const tracked = (r: string): Promise<StatAnswer> => {
       const started = attempt(() => this.stat(r));
       if (!started.ok) {
@@ -304,7 +310,7 @@ class WindowsLister implements VolumeLister {
       const release = (): void => {
         this.statting.delete(letter);
       };
-      return started.value.then(
+      return Promise.resolve(started.value).then(
         (answer): StatAnswer => {
           release();
           return answer;
@@ -317,7 +323,6 @@ class WindowsLister implements VolumeLister {
     };
     const outcome = await boundedStat(root, tracked, timeoutMs, this.deps.timer);
     if (outcome.kind === 'timeout') {
-      this.say(`${root}:timeout`, `volumes: ${root} did not answer a stat in time; a card already identified there stays listed, nothing new is admitted until it answers`);
       this.said.delete(`${root}:threw`);
       return { kind: 'timeout' };
     }
