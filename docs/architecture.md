@@ -213,7 +213,7 @@ The commands that ask Windows about drives and about portable devices run in a s
 
 The source is `sources/volumes.ts` (`VolumesSource`, type `volumes`, "Card reader", capabilities `cameraFolders` and `removable`, not `mounts`); the lister
 behind it is `sources/volume-lister-win.ts`, and `sources/volume-lister.ts` holds the interface and `listerFor(platform)`, which gives a lister for
-`win32` only. `builtinSourceTypes` registers `volumes` through that seam and `block` and `ptp` on Linux only. A session is a `DirSession` over the
+`win32` only. `builtinSourceTypes` registers `volumes` through that seam, `wpd` through its own seam (`wpdTypeFor`, every Windows worker), `ptpip` everywhere and `block` and `ptp` on Linux only. A session is a `DirSession` over the
 drive root, closed by doing nothing, so a card is read in place and the source never writes, renames, deletes or sets a time (`volumes.guard.test.ts` reads
 the sources and fails on a write call, an `unsupported` eject answer, or a `volume.eject` request from anywhere but one place).
 
