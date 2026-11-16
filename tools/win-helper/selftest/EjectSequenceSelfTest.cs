@@ -13,6 +13,7 @@ namespace AimHelper
     {
         public readonly List<string> Calls = new List<string>();
         public int LockFailsFirst; // how many Lock calls fail before one succeeds; -1 = never succeeds
+        public int LockError = 5;  // what a failing Lock says: ERROR_ACCESS_DENIED by default, what Windows says when another program has a file open
         public int DismountError;
         public int AllowRemovalError;
         public int EjectError;
@@ -24,7 +25,7 @@ namespace AimHelper
             locks++;
             if (LockFailsFirst < 0 || locks <= LockFailsFirst)
             {
-                return 5; // ERROR_ACCESS_DENIED: what Windows says when another program has a file open
+                return LockError;
             }
             return 0;
         }
@@ -123,6 +124,15 @@ namespace AimHelper
             Check("a lock that never works sends NOTHING but lock requests (no dismount, no removal, no eject)", volume.Calls.Count > 1 && Joined(volume).Replace("lock", "").Replace(",", "") == "", Joined(volume));
             Check("a lock that never works is retried for 2 s and not much longer", clock >= EjectSequence.LockWindowMs && clock <= EjectSequence.LockWindowMs + EjectSequence.LockRetryMs, "waited " + clock + " ms");
             Check("a lock that never works is tried every 100 ms", volume.Calls.Count == (EjectSequence.LockWindowMs / EjectSequence.LockRetryMs) + 1, volume.Calls.Count + " lock calls");
+
+            foreach (int noMedia in new int[] { 21, 1112 })
+            {
+                volume = new FakeVolume();
+                volume.LockFailsFirst = -1;
+                volume.LockError = noMedia;
+                result = Run(volume);
+                Check("a lock that fails because the slot holds no media (error " + noMedia + ") is not retried and not IN_USE: nothing else is sent, the check that follows answers", result == "done" && Joined(volume) == "lock" && clock == 0, result + " " + Joined(volume) + " " + clock + " ms");
+            }
 
             volume = new FakeVolume();
             volume.DismountError = 5;

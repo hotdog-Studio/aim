@@ -1,6 +1,6 @@
 // The real aim-helper.exe's volume commands (Task 194; Windows only, skipped with a reason elsewhere or without the in-box C#
 // compiler). CARD SAFETY: this file must be incapable of locking, dismounting, ejecting or writing to any volume of the machine
-// it runs on. `volume.info` only ever opens a volume with no access at all, and `volume.eject` is only called here on letters
+// it runs on. `volume.info` only ever opens a volume asking for no access rights (desired access 0), and `volume.eject` is only called here on letters
 // that the helper itself classifies (through volume.info) as refused, or that do not exist, so the refusal rule answers before
 // anything is opened. The helper's trace (AIM_HELPER_TRACE=1: every volume open and every control code, on stderr) is what the
 // tests read to prove it. The sequence that follows a successful lock is proven in the helper's self-test, against a fake volume.
@@ -69,6 +69,10 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe volume commands (Wi
       restart: 'once-a-minute',
     });
     helpers.push(h);
+    // The helper's first trace line says the trace is on: a test that expects NO trace line is then not passing on a trace that never worked
+    // (stderr and the reply travel apart, so this waits for it). The tests start from an empty trace.
+    await vi.waitFor(() => expect(trace).toContain('trace on'));
+    trace = [];
     return h;
   }
 
@@ -165,7 +169,7 @@ describe.skipIf(skip !== undefined)('the real aim-helper.exe volume commands (Wi
       }
     });
 
-    it('opens every volume of this machine with no access at all and sends nothing but queries (card safety)', async () => {
+    it('opens every volume of this machine asking for no access rights and sends nothing but queries (card safety)', async () => {
       const h = await startHelper();
       await survey(h);
       const { opens, codes } = traced();

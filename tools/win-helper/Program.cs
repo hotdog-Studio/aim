@@ -125,6 +125,7 @@ namespace AimHelper
             try
             {
                 QuietCrashes();
+                VolumeTrace.Line("trace on"); // the first trace line: a test that finds none knows the trace is not on, not that nothing was opened
                 ctrlHandler = OnConsoleControl;
                 SetConsoleCtrlHandler(ctrlHandler, true);
 

@@ -7,8 +7,9 @@
 //
 // CARD SAFETY, the rules this file keeps (each has a test in apps/worker/src/win-helper-volumes.windows.test.ts or in the
 // helper's self-test, tools/win-helper/selftest):
-//   * volume.info opens the volume (and, for an NTFS serial, the volume's root folder) with NO access at all (desired access 0)
-//     and sends only IOCTL_STORAGE_QUERY_PROPERTY and FSCTL_GET_NTFS_VOLUME_DATA, which ask and change nothing.
+//   * volume.info opens the volume (and, for an NTFS serial, the volume's root folder) asking for NO access rights (desired access 0:
+//     it is still an open, a handle that can be asked questions and cannot read or write a byte) and sends only
+//     IOCTL_STORAGE_QUERY_PROPERTY and FSCTL_GET_NTFS_VOLUME_DATA, which ask and change nothing.
 //   * volume.eject refuses before it opens anything: the system drive, a network, RAM, optical or unknown drive, and a fixed
 //     disk whose bus is not USB, SD or MMC. Only then does it open the volume, and then it sends, in this order and only in this
 //     order: FSCTL_LOCK_VOLUME (retried for 2 s) and, ONLY IF the lock succeeded, FSCTL_DISMOUNT_VOLUME,
@@ -87,11 +88,22 @@ namespace AimHelper
 
     /// <summary>
     /// The only order in which anything is sent to a volume to eject it: lock (retried for 2 s), and only if the lock succeeded,
-    /// dismount, allow removal, eject. A lock that never succeeds is IN_USE and ends the sequence with nothing else sent.
-    /// The clock and the sleep are parameters so that the self-test runs it without waiting.
+    /// dismount, allow removal, eject. A lock that never succeeds is IN_USE and ends the sequence with nothing else sent; a lock that fails
+    /// because the slot holds no media (NOT_READY, NO_MEDIA) is not another program's doing: it is not retried, nothing else is sent, and
+    /// the caller's check of the volume answers (a slot with no media counts as ejected). The clock and the sleep are parameters so that the
+    /// self-test runs it without waiting.
     /// </summary>
     internal static class EjectSequence
     {
+        public const int ErrorNotReady = 21;
+        public const int ErrorNoMediaInDevice = 1112;
+
+        /// <summary>The Win32 errors that say the slot holds no media.</summary>
+        public static bool IsNoMedia(int error)
+        {
+            return error == ErrorNotReady || error == ErrorNoMediaInDevice;
+        }
+
         public const int LockWindowMs = 2000;
         public const int LockRetryMs = 100;
         public const int VerifyWindowMs = 3000;
@@ -104,6 +116,10 @@ namespace AimHelper
             int lockError = target.Lock();
             while (lockError != 0)
             {
+                if (IsNoMedia(lockError))
+                {
+                    return;
+                }
                 if (now() >= deadline)
                 {
                     throw new HelperException(ErrorCodes.InUse, "Another program is using this volume, so Windows would not lock it (" + Describe(lockError) + ")");
@@ -332,12 +348,13 @@ namespace AimHelper
 
     internal static class Volumes
     {
-        private const int ErrorNotReady = 21;
+        private const int ErrorNotReady = EjectSequence.ErrorNotReady;
         private const int ErrorFileNotFound = 2;
         private const int ErrorPathNotFound = 3;
         private const int ErrorAccessDenied = 5;
+        private const int ErrorSharingViolation = 32;
         private const int ErrorUnrecognizedVolume = 1005;
-        private const int ErrorNoMediaInDevice = 1112;
+        private const int ErrorNoMediaInDevice = EjectSequence.ErrorNoMediaInDevice;
         private const int ErrorDeviceNotConnected = 1167;
 
         private static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -446,6 +463,7 @@ namespace AimHelper
             {
                 reply["size"] = (long)total;
             }
+            // A volume Windows does not recognise (RAW) has no free-space answer: its size stays null, like its label and serial.
             reply["bus"] = BusOf(letter);
             if (recognised)
             {
@@ -507,7 +525,9 @@ namespace AimHelper
                 {
                     if (!IsNoMedia(error) && !IsGone(error))
                     {
-                        throw new HelperException(error == ErrorAccessDenied ? ErrorCodes.AccessDenied : ErrorCodes.Failed, "Windows would not open the volume to eject it (" + EjectSequence.Describe(error) + ")");
+                        // A sharing violation is another program holding the volume: IN_USE, as a lock that does not succeed.
+                        string code = error == ErrorAccessDenied ? ErrorCodes.AccessDenied : (error == ErrorSharingViolation ? ErrorCodes.InUse : ErrorCodes.Failed);
+                        throw new HelperException(code, "Windows would not open the volume to eject it (" + EjectSequence.Describe(error) + ")");
                     }
                     // Nothing is mounted in the slot (or the letter went between the two questions): nothing is sent anywhere.
                 }

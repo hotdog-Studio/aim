@@ -559,8 +559,63 @@ namespace AimHelper
             public string Name;
         }
 
-        /// <summary>Every device already identified in this helper's life: an identity does not change, and opening a device is not free.</summary>
+        /// <summary>
+        /// Every device already identified since it was plugged in: an identity does not change while the device stays plugged in, and opening a
+        /// device is not free. A device that is no longer in Windows's list is forgotten (ForgetUnplugged), so a different body that gets the same
+        /// device id on the same port is asked who it is, not listed under the first body's serial.
+        /// </summary>
         private static readonly Dictionary<string, Identity> Identities = new Dictionary<string, Identity>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Devices whose Open is running on some thread now. An Open that never returns (a driver that hangs) pins its thread; a later list does
+        /// not open that device again but answers BUSY for it, so one hung device costs one thread for as long as the call lasts, not one per list.
+        /// </summary>
+        private static readonly HashSet<string> Opening = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A device Windows listed but would not let AIM identify, with the code and when (Environment.TickCount): asked again after RetryAfterMs.</summary>
+        private sealed class Refusal
+        {
+            public string Code;
+            public string Message;
+            public int At;
+        }
+
+        private static readonly Dictionary<string, Refusal> Refusals = new Dictionary<string, Refusal>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// How long a device that refused to open (locked, in use) is left alone before it is opened again: the list is asked every few seconds,
+        /// and a locked phone should not be opened at every one of them. A phone that is unlocked is noticed within this time and a poll.
+        /// </summary>
+        public const int RetryAfterMs = 10000;
+
+        /// <summary>Whether a refusal made at `failedAt` may be tried again at `now` (both Environment.TickCount; the difference survives the counter's wrap).</summary>
+        public static bool RetryDue(int failedAt, int now)
+        {
+            return unchecked(now - failedAt) >= RetryAfterMs || unchecked(now - failedAt) < 0;
+        }
+
+        /// <summary>The ids that are not in `present` are dropped from what is remembered about devices (identities and refusals).</summary>
+        public static void ForgetUnplugged(IEnumerable<string> present)
+        {
+            lock (Identities)
+            {
+                Prune(Identities, present);
+                Prune(Refusals, present);
+            }
+        }
+
+        /// <summary>Removes from `remembered` every id that is not in `present` (compared without regard to case).</summary>
+        public static void Prune<T>(Dictionary<string, T> remembered, IEnumerable<string> present)
+        {
+            HashSet<string> here = new HashSet<string>(present, StringComparer.OrdinalIgnoreCase);
+            foreach (string id in new List<string>(remembered.Keys))
+            {
+                if (!here.Contains(id))
+                {
+                    remembered.Remove(id);
+                }
+            }
+        }
 
         private static Identity IdentityOf(IPortableDeviceManager manager, string id)
         {
@@ -571,7 +626,43 @@ namespace AimHelper
                 {
                     return known;
                 }
+                Refusal refused;
+                if (Refusals.TryGetValue(id, out refused) && !RetryDue(refused.At, Environment.TickCount))
+                {
+                    throw new HelperException(refused.Code, refused.Message);
+                }
+                if (!Opening.Add(id))
+                {
+                    throw new HelperException(ErrorCodes.Busy, "an earlier open of this device has not returned yet");
+                }
             }
+            try
+            {
+                return OpenForIdentity(manager, id);
+            }
+            catch (HelperException e)
+            {
+                lock (Identities)
+                {
+                    Refusal refused = new Refusal();
+                    refused.Code = e.Code;
+                    refused.Message = e.Message;
+                    refused.At = Environment.TickCount;
+                    Refusals[id] = refused;
+                }
+                throw;
+            }
+            finally
+            {
+                lock (Identities)
+                {
+                    Opening.Remove(id);
+                }
+            }
+        }
+
+        private static Identity OpenForIdentity(IPortableDeviceManager manager, string id)
+        {
             Identity identity = new Identity();
             using (DeviceSession session = DeviceSession.Open(id))
             {
@@ -591,6 +682,7 @@ namespace AimHelper
                 lock (Identities)
                 {
                     Identities[id] = identity;
+                    Refusals.Remove(id);
                 }
             }
             return identity;
@@ -608,7 +700,9 @@ namespace AimHelper
             IPortableDeviceManager manager = NewManager();
             try
             {
-                foreach (string id in DeviceIds(manager))
+                List<string> present = DeviceIds(manager);
+                ForgetUnplugged(present);
+                foreach (string id in present)
                 {
                     if (request.Cancel != null && request.Cancel.IsCancelled)
                     {
@@ -717,6 +811,7 @@ namespace AimHelper
             private IPortableDeviceContent content;
             private IPortableDeviceProperties properties;
             private IPortableDeviceResources resources;
+            private IPortableDeviceKeyCollection objectKeys;
             private volatile IEnumPortableDeviceObjectIDs currentEnum;
             private volatile IPortableDeviceDataStream currentStream;
 
@@ -800,6 +895,16 @@ namespace AimHelper
                 return values;
             }
 
+            /// <summary>The keys every object read asks for, built once per open device (GetValues only reads it) and released with the session.</summary>
+            public IPortableDeviceKeyCollection ObjectKeys()
+            {
+                if (objectKeys == null)
+                {
+                    objectKeys = KeysOf(Keys.ParentId, Keys.ObjectName, Keys.OriginalFileName, Keys.ContentType, Keys.FunctionalCategory, Keys.ObjectSize, Keys.DateModified, Keys.DateCreated);
+                }
+                return objectKeys;
+            }
+
             /// <summary>The ids of an object's children, in the order the device gives them (a read, 32 at a time).</summary>
             public List<string> Children(string parentId)
             {
@@ -878,7 +983,8 @@ namespace AimHelper
                 {
                     device.Close();
                 }
-                ReleaseAll(resources, properties, content, device);
+                ReleaseAll(objectKeys, resources, properties, content, device);
+                objectKeys = null;
                 resources = null;
                 properties = null;
                 content = null;
@@ -996,9 +1102,7 @@ namespace AimHelper
 
         private static ObjectInfo ReadObject(DeviceSession session, string id)
         {
-            IPortableDeviceKeyCollection keys = KeysOf(Keys.ParentId, Keys.ObjectName, Keys.OriginalFileName, Keys.ContentType, Keys.FunctionalCategory, Keys.ObjectSize, Keys.DateModified, Keys.DateCreated);
-            IPortableDeviceValues values = session.Values(id, keys);
-            Marshal.ReleaseComObject(keys);
+            IPortableDeviceValues values = session.Values(id, session.ObjectKeys());
             try
             {
                 ObjectInfo info = new ObjectInfo();
@@ -1027,8 +1131,9 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// wpd.files { device }: every file under each storage that has a top-level DCIM folder (any case), as { handle, relpath, store,
-        /// size, modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
+        /// wpd.files { device }: every file under each storage that has a top-level DCIM folder (any case) or, when NO storage of the device has
+        /// one (a Sony in MTP mode lists date folders; a phone's card may have none), under every storage, as on Linux: the importer's camera-folder
+        /// rule decides what is a camera's (D92). As { handle, relpath, store, size, modified }: relpath is the object names from the storage down joined by "/" (the storage's own name is dropped, as the
         /// worker drops gphoto2's store_ prefix); store is the token of the storage the file is on (StoreTokens: the same for every file of
         /// a storage, different for two storages of one listing, also for a device with one storage), the place wpd.copy puts it under the
         /// target folder: two card slots that hold the same relpath no longer collide; size is 64 bits (null when the device did not say); modified is the device's own
@@ -1036,7 +1141,10 @@ namespace AimHelper
         /// object and one listing call per 32 objects of a folder, each a round trip to the device, so about ten thousand reads and
         /// five hundred listings for ten thousand objects, a few seconds to a few minutes with the device's speed: the bulk
         /// property interface would be faster but needs a COM callback that cannot be tried without a device, so it is not used.
-        /// BUSY when the device shows no storage at all (locked, or no card).
+        /// BUSY when the device shows no storage at all (a locked phone shows none, and so does a camera with no card: the helper cannot tell them
+        /// apart, and BUSY walks the worker's back-off, so a phone that is unlocked is found again; the worker says which in its log). The reply
+        /// also says how many storages the device showed (storageCount) and whether it was read whole (whole), so a device with storages and
+        /// nothing in them is not mistaken for one with no storage.
         /// </summary>
         public static Dictionary<string, object> Files(Request request)
         {
@@ -1045,6 +1153,7 @@ namespace AimHelper
             Listing listing = new Listing();
             int storages = 0;
             int withDcim = 0;
+            bool whole = false;
             using (DeviceSession session = DeviceSession.Open(id))
             {
                 cancel.OnCancel(session.Abort);
@@ -1052,18 +1161,27 @@ namespace AimHelper
                 {
                     List<StoreInfo> stores = StoresOf(session);
                     storages = stores.Count;
-                    foreach (StoreInfo store in stores)
-                    {
-                        if (!HasDcim(session, store.Id))
-                        {
-                            continue;
-                        }
-                        withDcim++;
-                        Collect(session, cancel, store.Id, store.Token, new List<string>(), 0, listing);
-                    }
                     if (storages == 0)
                     {
                         throw new HelperException(ErrorCodes.Busy, "The device shows no storage: it is locked, has no card, or is in use by another program");
+                    }
+                    bool[] hasDcim = new bool[stores.Count];
+                    for (int i = 0; i < stores.Count; i++)
+                    {
+                        hasDcim[i] = HasDcim(session, stores[i].Id);
+                        if (hasDcim[i])
+                        {
+                            withDcim++;
+                        }
+                    }
+                    bool[] read = StoresToRead(hasDcim);
+                    whole = withDcim == 0;
+                    for (int i = 0; i < stores.Count; i++)
+                    {
+                        if (read[i])
+                        {
+                            Collect(session, cancel, stores[i].Id, stores[i].Token, new List<string>(), 0, listing);
+                        }
                     }
                     ResolveLargeSizes(session, cancel, listing);
                 }
@@ -1083,7 +1201,28 @@ namespace AimHelper
             Dictionary<string, object> result = new Dictionary<string, object>();
             result["files"] = listing.Files;
             result["storages"] = withDcim;
+            result["storageCount"] = storages;
+            result["whole"] = whole;
             return result;
+        }
+
+        /// <summary>
+        /// Which storages wpd.files reads, given which have a top-level DCIM: those that do; and when none does, every one (D92), so a device
+        /// whose card has no DCIM is read whole as on Linux, where the importer's camera-folder rule filters. No storage: nothing.
+        /// </summary>
+        public static bool[] StoresToRead(bool[] hasDcim)
+        {
+            bool any = false;
+            foreach (bool has in hasDcim)
+            {
+                any = any || has;
+            }
+            bool[] read = new bool[hasDcim.Length];
+            for (int i = 0; i < hasDcim.Length; i++)
+            {
+                read[i] = any ? hasDcim[i] : true;
+            }
+            return read;
         }
 
         /// <summary>A storage of the device with the token that tells it from the others (StoreTokens).</summary>
@@ -1210,7 +1349,8 @@ namespace AimHelper
                 using (IByteSource bytes = session.OpenBytes(handle))
                 {
                     long length = bytes.Length;
-                    return length > 0 ? (object)length : null;
+                    // A stream that passes the 32-bit "all ones" through as its length has not said the size either (I4).
+                    return length > 0 && length != CopyEngine.SizeUnknown32 ? (object)length : null;
                 }
             }
             catch (HelperException)
@@ -1327,6 +1467,10 @@ namespace AimHelper
                         return DeviceProbe.Busy;
                     }
                     return e.Code == ErrorCodes.DeviceGone ? DeviceProbe.Gone : DeviceProbe.Ok;
+                }
+                catch (Exception)
+                {
+                    return DeviceProbe.Ok; // a probe that cannot tell leaves the failure to the file it came from (M8)
                 }
             }
         }

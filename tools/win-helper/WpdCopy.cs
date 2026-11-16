@@ -414,6 +414,22 @@ namespace AimHelper
         public const int BufferSize = 1048576;
         public const string PartSuffix = ".part";
 
+        /// <summary>MTP's 32-bit "all ones": a size field that says "4 GiB or more", not a size. A stream may pass it through as its length too (I4).</summary>
+        public const long SizeUnknown32 = 0xFFFFFFFFL;
+
+        /// <summary>
+        /// The size a copy is held to: the one the device described; when it described none (-1), the stream's own length, unless that is only the
+        /// 32-bit marker (then -1: the bytes received are the file, as for a PTP/IP camera's clip of 4 GiB or more).
+        /// </summary>
+        public static long ExpectedSize(long described, long streamLength)
+        {
+            if (described >= 0)
+            {
+                return described;
+            }
+            return streamLength == SizeUnknown32 ? -1 : streamLength;
+        }
+
         /// <summary>
         /// Copies one file's bytes to target through "target.part". expected is the size the device gave (-1: the stream's own length is
         /// used, and failing that the bytes received are trusted). Never throws: the result says done, error (this file only), cancelled
@@ -476,7 +492,7 @@ namespace AimHelper
             long total = 0;
             if (expected < 0)
             {
-                expected = source.Length;
+                expected = ExpectedSize(expected, source.Length);
             }
             while (true)
             {
@@ -567,7 +583,7 @@ namespace AimHelper
                 // A file that failed does not say the device did. Only the device-level probe decides that, and only for a failure that could
                 // be the device's (a device error, a read that stopped): Gone and Busy end the copy; Ok (or a probe that cannot tell) makes it
                 // that file's error and the copy goes on, because the next file will show a device that really is gone.
-                string state = result.Kind == CopyKinds.Device ? session.Probe() : DeviceProbe.Ok;
+                string state = result.Kind == CopyKinds.Device ? ProbeOf(session) : DeviceProbe.Ok;
                 Dictionary<string, object> ev = new Dictionary<string, object>();
                 ev["handle"] = handle;
                 if (result.Kind == CopyKinds.Done)
@@ -597,6 +613,19 @@ namespace AimHelper
             return batch;
         }
 
+        /// <summary>The device-level probe, which never throws: a probe that cannot tell leaves the failure to the file it came from (M8).</summary>
+        private static string ProbeOf(ICopySession session)
+        {
+            try
+            {
+                return session.Probe();
+            }
+            catch (Exception)
+            {
+                return DeviceProbe.Ok;
+            }
+        }
+
         /// <summary>One object; a Done result carries the final path in Message.</summary>
         private static CopyResult CopyFile(ICopySession session, string handle, string dir, ILocalFiles files, CancelToken cancel, byte[] buffer)
         {
@@ -622,7 +651,9 @@ namespace AimHelper
             }
             catch (HelperException e)
             {
-                if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy)
+                // A FAILED answer may be the device's too (an HRESULT that is neither gone nor busy, from a device that went away): the probe decides
+                // (M8), and when the device answers it is this file's error as before.
+                if (e.Code == ErrorCodes.DeviceGone || e.Code == ErrorCodes.Busy || e.Code == ErrorCodes.Failed)
                 {
                     return new CopyResult(CopyKinds.Device, e.Message, 0, e.Code);
                 }

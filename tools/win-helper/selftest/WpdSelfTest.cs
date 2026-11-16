@@ -110,6 +110,7 @@ namespace AimHelper
     internal sealed class FakeSource : IByteSource
     {
         public long Total;
+        public long StreamLength = -1;   // what the stream's Stat says its length is (-1: it does not say)
         public long GivesOnly = -1;     // the stream ends after this many bytes although Total were promised
         public long FailAt = -1;        // Read throws a DeviceReadException once this many bytes were given
         public long CancelAt = -1;      // the token is cancelled once this many bytes were given
@@ -141,7 +142,7 @@ namespace AimHelper
 
         public long Length
         {
-            get { return -1; }
+            get { return StreamLength; }
         }
 
         public void Dispose()
@@ -160,6 +161,8 @@ namespace AimHelper
         public bool Present = true;
         /// <summary>The device is plugged in but locked or in use as a whole: a device-level read says BUSY.</summary>
         public bool Busy;
+        /// <summary>The device-level probe itself fails with a COM-style exception (not a HelperException).</summary>
+        public bool ProbeThrows;
 
         public CopyItem Describe(string handle)
         {
@@ -189,6 +192,10 @@ namespace AimHelper
 
         public string Probe()
         {
+            if (ProbeThrows)
+            {
+                throw new COMException("the probe failed", unchecked((int)0x80004005));
+            }
             return !Present ? "gone" : (Busy ? "busy" : "ok");
         }
 
@@ -250,6 +257,7 @@ namespace AimHelper
             OneFile();
             Batches();
             DeviceLevelFailures();
+            FinalWave();
             ObjectVersusDevice();
             Stores();
             RealFiles();
@@ -327,6 +335,67 @@ namespace AimHelper
             {
                 Check("the folder " + (bad == null ? "(null)" : "'" + bad.Replace("\0", "\\0") + "'") + " is BAD_REQUEST even if it exists", DirOrError(bad, true) == "BAD_REQUEST", DirOrError(bad, true));
             }
+        }
+
+        // ---- the final wave of Sprint 18: sizes, whole devices, remembered devices, the probe ----
+        private static void FinalWave()
+        {
+            // I4: a stream that passes the 32-bit "all ones" through as its length does not say the size; the bytes received are the file
+            string target = Work + "\\DCIM\\MVI_0001.MP4";
+            FakeFiles files = new FakeFiles();
+            FakeSource source = new FakeSource();
+            source.Total = 4294967296L + 10;
+            source.StreamLength = CopyEngine.SizeUnknown32;
+            CopyResult r = CopyOne(files, source, -1, target, new CancelToken());
+            Check("a clip of 4 GiB or more whose stream says all ones is copied whole, taking the bytes received", r.Kind == CopyKinds.Done && r.Size == 4294967296L + 10 && files.Written[target] == 4294967296L + 10, r.Kind + " " + r.Message + " " + r.Size);
+
+            files = new FakeFiles();
+            source = new FakeSource();
+            source.Total = 100;
+            source.StreamLength = 90;
+            r = CopyOne(files, source, -1, target, new CancelToken());
+            Check("a stream that says a real length still holds the copy to it", r.Kind == CopyKinds.Error && r.Message.Contains("more bytes"), r.Kind + " " + r.Message);
+            Check("the size a copy is held to: the described one, else the stream's, never the all-ones marker", CopyEngine.ExpectedSize(7, 9) == 7 && CopyEngine.ExpectedSize(-1, 9) == 9 && CopyEngine.ExpectedSize(-1, CopyEngine.SizeUnknown32) == -1 && CopyEngine.ExpectedSize(-1, -1) == -1, "a size is wrong");
+
+            // D92: a device with no top-level DCIM on any storage is read whole; one with a DCIM on some storage reads those only
+            bool[] none = Wpd.StoresToRead(new bool[] { false, false });
+            bool[] some = Wpd.StoresToRead(new bool[] { false, true, false });
+            Check("no storage has a DCIM: every storage is read", none.Length == 2 && none[0] && none[1], "none " + none.Length);
+            Check("some storage has a DCIM: only those storages are read", some.Length == 3 && !some[0] && some[1] && !some[2], "some " + some.Length);
+            Check("no storage at all: nothing is read", Wpd.StoresToRead(new bool[0]).Length == 0, "a storage appeared");
+
+            // I2 and the refusals: what is remembered about a device that is no longer listed is dropped, in any case
+            Dictionary<string, string> remembered = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            remembered["\\\\?\\usb#A"] = "first body";
+            remembered["\\\\?\\usb#B"] = "second";
+            Wpd.Prune(remembered, new string[] { "\\\\?\\USB#b" });
+            Check("a device that is no longer listed is forgotten, one that is stays (compared without regard to case)", remembered.Count == 1 && remembered.ContainsKey("\\\\?\\usb#B"), remembered.Count + " kept");
+
+            // M3: a device that refused to open is not opened again at every list
+            int start = 1000;
+            Check("a refusal is not tried again before the retry time, and is after it", !Wpd.RetryDue(start, start) && !Wpd.RetryDue(start, start + Wpd.RetryAfterMs - 1) && Wpd.RetryDue(start, start + Wpd.RetryAfterMs) && Wpd.RetryDue(start, start + 60000), "the retry time is wrong");
+            Check("the retry time survives the tick counter's wrap", !Wpd.RetryDue(int.MaxValue - 100, int.MinValue + 100) && Wpd.RetryDue(int.MaxValue - 100, unchecked(int.MaxValue - 100 + Wpd.RetryAfterMs + 5)), "the wrap is not handled");
+
+            // M8: a FAILED answer from a device that went away ends the copy as gone, and a probe that fails does not lose the file's event
+            files = new FakeFiles();
+            FakeSession session = new FakeSession();
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.OpenFails["a"] = new HelperException(ErrorCodes.Failed, "Windows could not read the device (0x80004005)");
+            session.Present = false;
+            List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
+            BatchResult result = CopyBatch.Run(session, new string[] { "a", "b" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a FAILED answer from a device that is no longer there ends the copy as gone, with the event of the file it hit", result.Ended == CopyBatch.EndedGone && result.Failed == 1 && events.Count == 1 && events[0].ContainsKey("error") && !session.Opened.Contains("b"), result.Ended + " " + result.Failed + " " + events.Count);
+
+            files = new FakeFiles();
+            session = new FakeSession();
+            session.Add("a", P("DCIM", "a.jpg"), 100, Src(100));
+            session.Add("b", P("DCIM", "b.jpg"), 100, Src(100));
+            session.OpenFails["a"] = new HelperException(ErrorCodes.Failed, "Windows could not read the device (0x80004005)");
+            session.ProbeThrows = true;
+            events = new List<Dictionary<string, object>>();
+            result = CopyBatch.Run(session, new string[] { "a", "b" }, Work, files, new CancelToken(), delegate (Dictionary<string, object> e) { events.Add(e); });
+            Check("a probe that throws is 'cannot tell': the file keeps its own error event and the copy goes on", result.Ended == CopyBatch.EndedDone && result.Copied == 1 && result.Failed == 1 && events.Count == 2 && events[0].ContainsKey("error"), result.Ended + " " + result.Copied + "/" + result.Failed + " " + events.Count);
         }
 
         // ---- one file: part, then rename ----
