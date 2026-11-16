@@ -23,7 +23,13 @@ function TreeItem({ folder }: Readonly<{ folder: ShownFolder }>): ReactElement {
   return (
     <li className="font-mono">
       {isFolderNode(node) ? `${node.name}/` : node.name}
-      {count !== undefined && <span className="ml-2 text-zinc-500 dark:text-zinc-400">{count}</span>}
+      {/* A space before the count, so a screen reader does not run the name into it ("B/2 of 4"). */}
+      {count !== undefined && (
+        <>
+          {' '}
+          <span className="ml-1 text-zinc-500 dark:text-zinc-400">{count}</span>
+        </>
+      )}
       {children.length > 0 && <Branch folders={children} />}
     </li>
   );
@@ -35,7 +41,8 @@ function TreeItem({ folder }: Readonly<{ folder: ShownFolder }>): ReactElement {
  * a folder with some says how many show of how many and how many are hidden (`shownTree`); `opened` is the folders on
  * the way to a skipped file the person opened, which stay. The root itself is not shown, only what it holds. A plain
  * nested list: it holds only what shows, so nothing it says of its own size can be stale, and nothing in it takes the
- * focus. The layout preview uses it without `hide`.
+ * focus. The layout preview uses it without `hide`. `data-files-tree` marks the list (or the line that stands for it) for the
+ * specs and nothing else.
  */
 export function FileTree({ tree, hide = false, opened = NO_FOLDERS }: Readonly<{ tree: TreeNode; hide?: boolean; opened?: readonly string[] }>): ReactElement {
   const folders = useMemo(() => shownTree(tree.children ?? [], hide, opened), [tree, hide, opened]);
@@ -43,12 +50,10 @@ export function FileTree({ tree, hide = false, opened = NO_FOLDERS }: Readonly<{
     return <p data-files-tree className={MUTED}>{everyFolderHidden(tree, hide, opened) ? TREE_ALL_HIDDEN : 'No folders'}</p>;
   }
   return (
-    <div data-files-tree>
-      <ul>
-        {folders.map((folder) => (
-          <TreeItem key={`${isFolderNode(folder.node) ? 'dir' : 'file'}:${folder.node.name}`} folder={folder} />
-        ))}
-      </ul>
-    </div>
+    <ul data-files-tree>
+      {folders.map((folder) => (
+        <TreeItem key={`${isFolderNode(folder.node) ? 'dir' : 'file'}:${folder.node.name}`} folder={folder} />
+      ))}
+    </ul>
   );
 }

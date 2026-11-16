@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TreeNode } from '@aim/core/layout';
 import {
   HIDE_SKIPPED_KEY,
+  LIST_ALL_HIDDEN,
   hiddenCountLine,
   hidesSkipped,
   isHiddenFile,
@@ -11,6 +12,7 @@ import {
   openedDirs,
   readHideSkipped,
   shownTree,
+  skippedHiddenText,
   storeHideSkipped,
   treeCountLabel,
   withoutSkipped,
@@ -291,6 +293,17 @@ describe('treeCountLabel', () => {
 
   it('is nothing for a node with no count', () => {
     expect(treeCountLabel(undefined, 0)).toBeUndefined();
+  });
+});
+
+describe('the wording the grid, the pager and the tree share', () => {
+  it('words the skipped files left out once, for the pager and for a folder', () => {
+    expect(skippedHiddenText(7)).toBe('7 skipped hidden');
+    expect(treeCountLabel(12, 7)).toBe(`5 of 12, ${skippedHiddenText(7)}`);
+  });
+
+  it('says of an emptied list that every file listed was skipped', () => {
+    expect(LIST_ALL_HIDDEN).toBe('No files to show: every file listed here was skipped.');
   });
 });
 

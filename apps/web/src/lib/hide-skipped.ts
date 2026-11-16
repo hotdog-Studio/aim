@@ -72,6 +72,12 @@ export function needsMore({ hiding, more, visible, wanted }: { hiding: boolean; 
 /** Said in place of the folders when skipped files are hidden and every folder holds only skipped files. */
 export const TREE_ALL_HIDDEN = 'No folders to show: every file in them was skipped.';
 
+/** Said in place of the list when skipped files are hidden and every file listed was skipped (the grid, and the box's status region). */
+export const LIST_ALL_HIDDEN = 'No files to show: every file listed here was skipped.';
+
+/** How many skipped files are left out of what shows: the one wording of the list's pager and of a folder's count. */
+export const skippedHiddenText = (hidden: number): string => `${hidden} skipped hidden`;
+
 /** A folder of the job's files tree as the page shows it: the node, how many skipped files beneath it are left out, and the folders in it that show. */
 export interface ShownFolder {
   node: TreeNode;
@@ -116,7 +122,7 @@ export function everyFolderHidden(root: TreeNode, hide: boolean, opened: readonl
  */
 export function treeCountLabel(count: number | undefined, hidden: number): string | undefined {
   if (count === undefined) return undefined;
-  return hidden > 0 ? `${count - hidden} of ${count}, ${hidden} skipped hidden` : String(count);
+  return hidden > 0 ? `${count - hidden} of ${count}, ${skippedHiddenText(hidden)}` : String(count);
 }
 
 /** The folders of a file's path, split as the server builds the tree (empty segments dropped); none for a file at the root. */

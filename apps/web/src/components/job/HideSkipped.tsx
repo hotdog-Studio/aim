@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import { TREE_ALL_HIDDEN, hiddenCountLine, hidesSkipped, lookingLine, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
+import { LIST_ALL_HIDDEN, TREE_ALL_HIDDEN, hiddenCountLine, hidesSkipped, lookingLine, readHideSkipped, storeHideSkipped } from '../../lib/hide-skipped.ts';
 import { MUTED } from '../ui/text.ts';
 
 /**
@@ -162,7 +162,6 @@ export function useReportFiles(report: FilesReport): void {
 }
 
 const REASON = 'Skipped files show while Skipped is selected in Files.';
-const LIST_EMPTY = 'No files to show: every file listed here was skipped.';
 const OPENED = '1 skipped file shown because you opened it';
 /** What the status region says for the whole of a search, whatever pages it has got to: said once when it starts. */
 const SEARCHING = 'Looking for files that show…';
@@ -192,7 +191,7 @@ function notesOf(hiding: boolean, skippedSelected: boolean, skipped: number, { g
   if (files?.exception) said.push(OPENED);
   lines.push(...said);
   if (grid?.empty) said.push('No thumbnails to show: every file was skipped.');
-  if (files?.empty) said.push(files.tree ? TREE_ALL_HIDDEN : LIST_EMPTY);
+  if (files?.empty) said.push(files.tree ? TREE_ALL_HIDDEN : LIST_ALL_HIDDEN);
   return { lines, status: said.map((sentence) => (sentence.endsWith('.') ? sentence : `${sentence}.`)).join(' ') };
 }
 

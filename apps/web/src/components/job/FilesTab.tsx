@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react
 import type { ChangeEvent, ReactElement } from 'react';
 import type { TreeNode } from '@aim/core/layout';
 import { ApiError, api } from '../../lib/api.ts';
-import { everyFolderHidden, isHiddenFile, needsMore, openedDirs, withoutSkipped } from '../../lib/hide-skipped.ts';
+import { LIST_ALL_HIDDEN, everyFolderHidden, isHiddenFile, needsMore, openedDirs, skippedHiddenText, withoutSkipped } from '../../lib/hide-skipped.ts';
 import type { JobFileItem } from '../../server/queries.ts';
 import { Button } from '../ui/Button.tsx';
 import { Table } from '../ui/Table.tsx';
@@ -148,14 +148,15 @@ function useShownRow(
  * The folders of the skipped file the person opened, for the tree: the tree names folders only, so the file's path is
  * read from its own record (`GET /api/jobs/<id>/files/<rowid>`) once, when `wanted` (skipped files are hidden and the
  * tree is showing). Empty when the file is not a skipped one, has no folder, or could not be read; undefined until
- * known. A refusal is not retried and says nothing: the folder simply hides with the others.
+ * known. A refusal is not retried and says nothing: the folder simply hides with the others. The request is marked automatic
+ * (D60): the person asked for the tree, and this lookup is the page's own, so it does not slide the session.
  */
 function useOpenedDirs(jobId: number, opened: number | undefined, wanted: boolean): string[] | undefined {
   const [found, setFound] = useState<{ rowid: number; dirs: string[] }>();
   useEffect(() => {
     if (!wanted || opened === undefined || found?.rowid === opened) return;
     const controller = new AbortController();
-    api<JobFileItem>(`/api/jobs/${jobId}/files/${opened}`, { signal: controller.signal })
+    api<JobFileItem>(`/api/jobs/${jobId}/files/${opened}`, { signal: controller.signal, automatic: true })
       .then((file) => {
         if (!controller.signal.aborted) setFound({ rowid: opened, dirs: file.status === 'skipped' ? openedDirs(file.relpath ?? '') : [] });
       })
@@ -199,7 +200,7 @@ function Pager({
 }: Readonly<{ list: ListBody; last: ListBody; hidden: number; onPrev: () => void; onNext: () => void }>): ReactElement {
   const from = (list.page - 1) * list.per_page + 1;
   const to = Math.min(last.page * last.per_page, last.total);
-  const skippedHidden = hidden > 0 ? `, ${hidden} skipped hidden` : '';
+  const skippedHidden = hidden > 0 ? `, ${skippedHiddenText(hidden)}` : '';
   return (
     <p className="mt-1 flex items-center gap-2">
       <span>{`Showing ${from}–${to} of ${last.total}${skippedHidden}`}</span>
@@ -225,7 +226,7 @@ function FileList({
 }: Readonly<{ rows: readonly JobFileItem[]; items: readonly JobFileItem[]; looking: boolean; exporters: ExporterName[] }>): ReactElement {
   if (rows.length === 0) return <p className={MUTED}>No files</p>;
   if (items.length === 0) {
-    return <p className={MUTED}>{looking ? 'Looking for files that were not skipped…' : 'No files to show: every file listed here was skipped.'}</p>;
+    return <p className={MUTED}>{looking ? 'Looking for files that were not skipped…' : LIST_ALL_HIDDEN}</p>;
   }
   return (
     <Table>

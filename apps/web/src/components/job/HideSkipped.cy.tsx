@@ -1349,11 +1349,11 @@ describe('Hide skipped on the job page', () => {
       });
 
       it('shows a folder with nothing skipped as before: its count, nothing about skipped', () => {
-        cy.contains(TREE_ITEMS, /^D\//).invoke('text').should('equal', 'D/2');
+        cy.contains(TREE_ITEMS, /^D\//).invoke('text').should('equal', 'D/ 2');
       });
 
       it('shows the folders that remain in the server\'s order', () => {
-        cy.get('[data-files-tree] > ul > li').should(($li) => expect([...$li].map((li) => li.textContent?.[0])).to.deep.equal(['B', 'C', 'D']));
+        cy.get('[data-files-tree] > li').should(($li) => expect([...$li].map((li) => li.textContent?.[0])).to.deep.equal(['B', 'C', 'D']));
       });
 
       it('asked for the tree once and asks for nothing more to do it', () => {
@@ -1379,10 +1379,10 @@ describe('Hide skipped on the job page', () => {
         showTree();
         cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
         cy.get(BOX).uncheck();
-        folder('A').invoke('text').should('equal', 'A/3');
-        folder('B').invoke('text').should('equal', 'B/4');
-        folder('C').should('contain.text', 'C/4').and('contain.text', 'inner/3');
-        folder('D').invoke('text').should('equal', 'D/2');
+        folder('A').invoke('text').should('equal', 'A/ 3');
+        folder('B').invoke('text').should('equal', 'B/ 4');
+        folder('C').should('contain.text', 'C/ 4').and('contain.text', 'inner/ 3');
+        folder('D').invoke('text').should('equal', 'D/ 2');
         treeRequests().should('have.length', 1);
         cy.get(BOX).check();
         cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
@@ -1398,7 +1398,7 @@ describe('Hide skipped on the job page', () => {
         cy.get(ROWS).should('have.length', 2);
         cy.contains('button', /^Tree$/).click();
         cy.get(TREE_ITEMS).should('have.length', 5);
-        cy.get('[data-files-tree]').invoke('text').should('equal', 'A/3B/4C/4inner/3D/2');
+        cy.get('[data-files-tree]').invoke('text').should('equal', 'A/ 3B/ 4C/ 4inner/ 3D/ 2');
         cy.contains('hidden').should('not.exist');
         cy.get('@files.all').should('have.length', 2);
         cy.get('@file100.all').should('have.length', 0);
@@ -1409,7 +1409,7 @@ describe('Hide skipped on the job page', () => {
         serveTree({ all: older });
         cy.mount(<TreeView />);
         showTree();
-        folder('DCIM').invoke('text').should('equal', 'DCIM/15');
+        folder('DCIM').invoke('text').should('equal', 'DCIM/ 15');
         cy.contains('not the tree').should('not.exist');
       });
     });
@@ -1421,9 +1421,9 @@ describe('Hide skipped on the job page', () => {
         showTree();
         cy.contains(TREE_ITEMS, /^A\//).should('not.exist');
         cy.contains('button', 'Skipped 8').click();
-        folder('A').invoke('text').should('equal', 'A/3');
-        folder('B').invoke('text').should('equal', 'B/2');
-        folder('C').should('contain.text', 'inner/3');
+        folder('A').invoke('text').should('equal', 'A/ 3');
+        folder('B').invoke('text').should('equal', 'B/ 2');
+        folder('C').should('contain.text', 'inner/ 3');
         cy.get(BOX).should('not.be.checked').and('be.disabled');
         cy.contains('hidden').should('not.exist');
         cy.window().invoke('localStorage.getItem', HIDE_SKIPPED_KEY).should('equal', null);
@@ -1437,7 +1437,7 @@ describe('Hide skipped on the job page', () => {
         cy.mount(<TreeView />);
         showTree();
         cy.contains('button', 'Imported 5').click();
-        folder('B').invoke('text').should('equal', 'B/2');
+        folder('B').invoke('text').should('equal', 'B/ 2');
         cy.get(TREE_ITEMS).should('have.length', 3);
       });
     });
@@ -1569,8 +1569,17 @@ describe('Hide skipped on the job page', () => {
         cy.get(BOX).uncheck();
         cy.contains('button', /^List$/).click();
         cy.contains('button', /^Tree$/).click();
-        folder('A').should('contain.text', 'A/3');
+        folder('A').should('contain.text', 'A/ 3');
         cy.get('@file100.all').should('have.length', 1);
+      });
+
+      it('marks its request for the file automatic (D60): the person asked for the tree, not for this lookup', () => {
+        serveTree({ all: FULL }, { 100: inA });
+        linkTo(100);
+        cy.mount(<TreeView />);
+        cy.get(ROWS).should('have.length', 2);
+        cy.contains('button', /^Tree$/).click();
+        cy.wait('@file100').its('request.headers').should('have.property', AUTOMATIC_HEADER, '1');
       });
 
       it('aborts the request for the file when the tree stops needing it before it answers, and drops a late answer', () => {
@@ -1596,7 +1605,7 @@ describe('Hide skipped on the job page', () => {
           expect((call?.args[1] as RequestInit | undefined)?.signal?.aborted).to.equal(true);
         });
         cy.then(() => hold.run?.());
-        folder('A').invoke('text').should('equal', 'A/3');
+        folder('A').invoke('text').should('equal', 'A/ 3');
       });
 
       it('shows no exception, and says nothing, when the file cannot be read (it asked and was refused)', () => {
