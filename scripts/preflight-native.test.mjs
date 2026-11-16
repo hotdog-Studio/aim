@@ -4,14 +4,20 @@
 // a start that never gets healthy, an interrupt), with the clean-up checked in every case. The real run is `corepack pnpm preflight:native`.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
+import { promisify } from 'node:util';
 import { describe, it } from 'node:test';
 import { lockPidOf } from './start.mjs';
 import {
   ENCODE_LIMIT_MS,
+  HEIC_FIXTURE,
   KILL_LIMIT_MS,
   LONG_CLIP_NAME,
   LONG_CLIP_SECONDS,
@@ -30,6 +36,7 @@ import {
   nativeEnv,
   parseProcStat,
   parseWindowsListing,
+  proveHeifChild,
   runNative,
   survivors,
   systemTool,
@@ -122,6 +129,43 @@ describe('the long clip and the rclone config', () => {
 
   it('writes an rclone config with one remote named local of the local file system', () => {
     assert.equal(RCLONE_CONF, '[local]\ntype = local\n');
+  });
+});
+
+describe('proveHeifChild: the built HEIC decoder is run, not only found (worker2 m1)', () => {
+  const ROOT = path.join(import.meta.dirname, '..');
+  const exec = promisify(execFile);
+
+  it('starts the child with the picture, the output, quality and the two limits, and takes a JPEG as the proof', async () => {
+    const calls = [];
+    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200)]);
+    const size = await proveHeifChild({ run: async (file, args) => void calls.push([file, args]), node: 'NODE', childFile: 'C:\\aim\\worker\\dist\\heif-wasm-child.mjs', src: 'in.heic', out: 'out.jpg', read: () => jpeg });
+    assert.equal(size, jpeg.length);
+    assert.deepEqual(calls, [['NODE', ['--no-warnings', 'C:\\aim\\worker\\dist\\heif-wasm-child.mjs', 'in.heic', 'out.jpg', '80', '64000000', String(256 * 1024 * 1024)]]]);
+  });
+
+  it('fails with the child\'s own words when it cannot start or cannot decode, and when its output is not a JPEG', async () => {
+    const dead = Object.assign(new Error('Command failed'), { stderr: 'Error: Cannot find module libheif-js\n    at x' });
+    await assert.rejects(proveHeifChild({ run: async () => { throw dead; }, node: 'n', childFile: 'c.mjs', src: 's', out: 'o', read: () => Buffer.alloc(0) }), /the built HEIC decoder c\.mjs did not convert s: Error: Cannot find module libheif-js$/);
+    await assert.rejects(proveHeifChild({ run: async () => '', node: 'n', childFile: 'c.mjs', src: 's', out: 'o', read: () => Buffer.from('not a picture, but long enough '.repeat(10)) }), /exited 0 but o is not a JPEG/);
+    await assert.rejects(proveHeifChild({ run: async () => '', node: 'n', childFile: 'c.mjs', src: 's', out: 'o', read: () => Buffer.from([0xff, 0xd8, 0xff]) }), /not a JPEG \(3 bytes\)/);
+  });
+
+  it('really converts the committed picture with the child (the TypeScript source here; the smoke runs the built file) into a JPEG', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-heic-proof-'));
+    try {
+      const size = await proveHeifChild({
+        run: (file, args) => exec(file, args, { encoding: 'utf8', timeout: 50_000 }).then((r) => r.stdout),
+        node: process.execPath,
+        childFile: path.join(ROOT, 'apps', 'worker', 'src', 'transforms', 'heif-wasm-child.ts'),
+        src: path.join(ROOT, HEIC_FIXTURE),
+        out: path.join(dir, 'proof.jpg'),
+        read: (file) => readFileSync(file),
+      });
+      assert.ok(size > 100, `${size} bytes`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

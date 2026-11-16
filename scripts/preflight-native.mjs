@@ -205,6 +205,29 @@ export function longClipArgs(out, seconds = LONG_CLIP_SECONDS) {
   return ['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', `testsrc2=size=1920x1080:rate=30:duration=${seconds}`, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '45', '-pix_fmt', 'yuv420p', out];
 }
 
+/** The committed picture the built HEIC decoder is run on (a 320-pixel scene, 660 bytes). */
+export const HEIC_FIXTURE = path.join('test', 'fixtures', 'heic', 'scene-320.heic');
+
+/**
+ * The built-in HEIC decoder is a child process of its own, `worker/dist/heif-wasm-child.mjs`, which only a BUILT folder has: every test runs its TypeScript source, and
+ * on Windows it is the only HEIC path there is. A packaging change that lost the file, libheif-js or its .wasm would leave every gate green and every HEIC import failing.
+ * This starts the built file with the folder's own arguments (as heif-decode.ts does) on the committed picture and requires a JPEG back. `run(file, args)` resolves with
+ * stdout and rejects with the child's words (`stderr`) on a non-zero exit; `read(file)` gives the bytes of the output. Resolves with the JPEG's size.
+ */
+export async function proveHeifChild({ run, node, childFile, src, out, read }) {
+  try {
+    await run(node, ['--no-warnings', childFile, src, out, '80', '64000000', String(256 * 1024 * 1024)]);
+  } catch (e) {
+    const said = String(e?.stderr ?? '').trim() || (e instanceof Error ? e.message : String(e));
+    throw new Error(`the built HEIC decoder ${childFile} did not convert ${src}: ${said.split(/\r?\n/)[0]}`);
+  }
+  const bytes = read(out);
+  if (bytes.length < 100 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    throw new Error(`the built HEIC decoder ${childFile} exited 0 but ${out} is not a JPEG (${bytes.length} bytes)`);
+  }
+  return bytes.length;
+}
+
 /** The rclone config of the run: one remote named `local` of the local file system, which needs no network and no profile. */
 export const RCLONE_CONF = '[local]\ntype = local\n';
 
@@ -576,6 +599,15 @@ export async function main() {
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
       await buildApp({ root: ROOT, out: appDir, platform });
+      const jpeg = await proveHeifChild({
+        run: execText,
+        node: process.execPath,
+        childFile: path.join(appDir, 'worker', 'dist', 'heif-wasm-child.mjs'),
+        src: path.join(ROOT, HEIC_FIXTURE),
+        out: path.join(workDir(), 'heic-proof.jpg'),
+        read: (file) => readFileSync(file),
+      });
+      console.log(`preflight:native: the built HEIC decoder converted ${HEIC_FIXTURE} to a JPEG of ${jpeg} bytes`);
     },
     prepare() {
       const dir = workDir();

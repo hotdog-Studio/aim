@@ -10,7 +10,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 
 let dir;
 let root;
@@ -59,7 +59,7 @@ function makeStandalone(standalone) {
 /** A stand-in repo: what the web build and the start script leave for build-app to collect. */
 function makeRepo() {
   put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
-  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n");
+  put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n");
   put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
   makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
   put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
@@ -74,8 +74,17 @@ function putBundledCli(modules) {
   return folder;
 }
 
+/** The built-in HEIC decoder as a build leaves it: the child beside main.mjs and libheif-js with its factory and its .wasm in the deployed node_modules. */
+function putBundledHeif(target) {
+  put(path.join(target, 'dist', 'heif-wasm-child.mjs'), '// child');
+  const folder = path.join(target, 'node_modules', 'libheif-js');
+  put(path.join(folder, 'package.json'), JSON.stringify({ name: 'libheif-js', version: '1.23.5', main: 'index.js' }));
+  put(path.join(folder, 'libheif-wasm', 'libheif.js'), 'module.exports = function factory() {};');
+  put(path.join(folder, 'libheif-wasm', 'libheif.wasm'), 'WASM');
+}
+
 /** A runner that records its commands and, for the deploy, writes what pnpm would: the bundle and a compiled better-sqlite3 with build leftovers. */
-function fakeRun(calls, { afterDeploy, withoutCli } = {}) {
+function fakeRun(calls, { afterDeploy, withoutCli, withoutHeif } = {}) {
   return async (argv, { cwd, env }) => {
     calls.push({ argv, cwd, env });
     if (argv.includes('deploy')) {
@@ -87,6 +96,7 @@ function fakeRun(calls, { afterDeploy, withoutCli } = {}) {
       put(path.join(build, 'Release', 'obj', 'sqlite3.o'), 'object');
       put(path.join(build, 'Makefile'), 'makefile');
       if (!withoutCli) putBundledCli(path.join(target, 'node_modules'));
+      if (!withoutHeif) putBundledHeif(target);
       afterDeploy?.(target);
     }
     return 0;
@@ -383,7 +393,7 @@ describe('checkLockedVersions', () => {
   it('is part of the build, read from the root lockfile through an injected reader', async () => {
     const run = fakeRun([], { afterDeploy: (target) => putPackage(path.join(target, 'node_modules', 'zzz'), 'zzz', '2.0.0') });
     const base = { root, out, platform: 'linux', run, buildHelper: fakeHelper, log: () => undefined };
-    const lockWith = (zzz) => `lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n  'zzz@${zzz}': {}\n`;
+    const lockWith = (zzz) => `lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n  'zzz@${zzz}': {}\n`;
     await assert.rejects(buildApp({ ...base, readLock: () => lockWith('1.0.0') }), /zzz@2\.0\.0/);
     await buildApp({ ...base, readLock: () => lockWith('2.0.0') });
     assert.ok(existsSync(path.join(out, 'VERSION')));
@@ -413,6 +423,32 @@ describe('the Immich CLI in the build folder (D74)', () => {
     const worker = path.join(dir, 'aim', 'worker');
     put(path.join(worker, 'dist', 'main.mjs'));
     await assert.rejects(assertBundledCli(worker), /holds no Immich CLI/);
+  });
+});
+
+describe('the built-in HEIC decoder in the build folder (M6, worker2 m1)', () => {
+  it('is in the deployed worker: the child beside main.mjs, libheif-js\'s factory and .wasm resolved from the folder the bundle sits in', async () => {
+    await buildApp({ root, out, platform: 'win32', run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined });
+    assert.equal(assertBundledHeif(path.join(out, 'worker')), path.join(out, 'worker', 'dist', 'heif-wasm-child.mjs'));
+  });
+
+  it('fails the build, naming the folder, when the worker build has no child (a tsup entry lost)', async () => {
+    const run = fakeRun([], { afterDeploy: (target) => rmSync(path.join(target, 'dist', 'heif-wasm-child.mjs')) });
+    await assert.rejects(buildApp({ root, out, platform: 'win32', run, buildHelper: fakeHelper, log: () => undefined }), /holds no heif-wasm-child\.mjs/);
+  });
+
+  it('fails when the deploy left no libheif-js, or left it without its .wasm', async () => {
+    await assert.rejects(buildApp({ root, out, platform: 'win32', run: fakeRun([], { withoutHeif: true, afterDeploy: (target) => put(path.join(target, 'dist', 'heif-wasm-child.mjs'), '// child') }), buildHelper: fakeHelper, log: () => undefined }), /holds no libheif-js\/libheif-wasm\/libheif\.js/);
+    const noWasm = fakeRun([], { afterDeploy: (target) => rmSync(path.join(target, 'node_modules', 'libheif-js', 'libheif-wasm', 'libheif.wasm')) });
+    await assert.rejects(buildApp({ root, out, platform: 'win32', run: noWasm, buildHelper: fakeHelper, log: () => undefined }), /holds no libheif-js\/libheif-wasm\/libheif\.wasm/);
+  });
+
+  it('does not take a libheif-js from above the worker folder for the deployed one', () => {
+    putBundledHeif(dir);
+    const worker = path.join(dir, 'aim', 'worker');
+    put(path.join(worker, 'dist', 'heif-wasm-child.mjs'));
+    put(path.join(worker, 'dist', 'main.mjs'));
+    assert.throws(() => assertBundledHeif(worker), /holds no libheif-js/);
   });
 });
 

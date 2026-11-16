@@ -612,7 +612,13 @@ async function provingOf({ platform, now, sleep, log, deps }) {
   const { pinsOf } = await import('./assert-lane-tools.mjs');
   const pins = deps.pins ?? pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
   const spec = probe.probeSpec({ platform, manifest: deps.manifest ?? loadManifest(), pins });
-  return { prove: (exec) => probe.proveImage({ spec, exec, now, sleep, log }), diagnose: (exec) => probe.diagnoseModules({ spec, exec, log }) };
+  const prove = async (exec) => {
+    const problems = await probe.proveImage({ spec, exec, now, sleep, log });
+    // the Linux image only: the build folder's deploy is proved at build time (build-app's checkLockedVersions); the image's own is asked here, as a warning
+    if (platform === 'arm64') probe.checkImageLock({ exec, dir: '/app/worker', lockText: (deps.readFile ?? readFileSync)(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8'), log });
+    return problems;
+  };
+  return { prove, diagnose: (exec) => probe.diagnoseModules({ spec, exec, log }) };
 }
 
 /** The base `base win` chose (dist/win-base.json), for `build win`. */

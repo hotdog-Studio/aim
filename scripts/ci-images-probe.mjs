@@ -21,6 +21,7 @@
 import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
+import { lockedPackages } from './build-app.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { peImportsSource } from './pe-imports.mjs';
 
@@ -64,6 +65,7 @@ export function probeSpec({ platform, manifest, pins }) {
     modules: [
       { name: 'sharp', from: join(app, 'worker', 'dist', 'main.mjs'), hard: true },
       argon2Module(app, join),
+      ...workerPackages(app, join),
     ],
   };
 }
@@ -79,6 +81,20 @@ function argon2Module(app, join) {
   return { name: '@node-rs/argon2', from: join(next, 'server', 'chunks', 'probe.js'), hashedIn: join(next, 'node_modules', '@node-rs'), scope: '@node-rs/', prefix: 'argon2-', hard: true };
 }
 
+/**
+ * What the worker finds BESIDE its bundle as packages, which no unit test or lane test starts from a build: the built-in HEIC decoder (libheif-js: its factory must
+ * load and its .wasm file be there, as heif-wasm.ts loads them from the child process, which sits next to main.mjs and finds the package the same way) and the Immich
+ * CLI (the package folder the worker finds first, `bundledImmichEntry`, from `worker/dist` upwards). Both are hard: on Windows the decoder is the only HEIC path there is,
+ * and the exporter has no other copy of the CLI. A tsup or deploy change that dropped either would leave every gate green and break an import or an export.
+ */
+function workerPackages(app, join) {
+  const from = join(app, 'worker', 'dist', 'main.mjs');
+  return [
+    { name: 'libheif-js', from, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
+    { name: '@immich/cli', from, folder: '@immich/cli', hard: true },
+  ];
+}
+
 function shippedByManifest(manifest) {
   const tools = Object.entries(manifest?.platforms?.['win32-x64']?.tools ?? {}).filter(([, tool]) => tool.ships === true);
   const groups = Object.fromEntries(tools.map(([name, tool]) => [name, tool.provides ?? [name]]));
@@ -86,7 +102,7 @@ function shippedByManifest(manifest) {
 }
 
 /** The modules as data for the script: what to load and from where; the verdict (`hard`) stays outside. */
-const flatModules = (spec) => spec.modules.map(({ name, from, hashedIn, scope, prefix }) => ({ name, from, hashedIn, scope, prefix }));
+const flatModules = (spec) => spec.modules.map(({ name, from, hashedIn, scope, prefix, factory, wasm, folder }) => ({ name, from, hashedIn, scope, prefix, factory, wasm, folder }));
 
 /** The probe as the argument list of `docker exec <container> ...`: `node -e <script>`. Only data goes in: the lane's expectations stay outside. */
 export function probeCommand(spec) {
@@ -108,14 +124,19 @@ export const CHECK_USER = 'aim-check';
 // The end of both scripts: an END thrown by `end` is the planned way out; anything else is printed and is exit code 1.
 const CATCH_END = '})().catch(e=>{if(e!==END){console.log(String(e));process.exitCode=1}})';
 
-// The module loader, shared by the whole probe and by the module check alone (`moduleCommand`): needs `spec`, `out`, `fs`, `nl`.
+// The module loader, shared by the whole probe and by the module check alone (`moduleCommand`): needs `spec`, `out`, `fs`, `pa` (path), `nl`.
 const MODULES = [
   "const {createRequire}=require('module');",
   // napi-rs's loader throws one 'Cannot find native binding' whose real cause (a missing DLL, the file it tried) is in error.cause, newest attempt first; the chain is returned, each message cut before its 'Require stack'
   "const chain=(e)=>{const o=[];for(let c=e;c&&o.length<10;c=c.cause)o.push(String(c.message).split(String.fromCharCode(13)).join('').split(nl).join(' ').split(' Require stack')[0].slice(0,220));return o.join(' <- ')};",
   'for(const m of spec.modules){try{let name=m.name;',
   "if(m.hashedIn){const f=fs.readdirSync(m.hashedIn).find(n=>n.startsWith(m.prefix));if(!f)throw new Error('no '+m.prefix+'* folder in '+m.hashedIn);name=m.scope+f}",
-  'const mod=createRequire(m.from)(name);',
+  'const rq=createRequire(m.from);',
+  // libheif-js: its factory loads and the .wasm file it reads is there and not empty (nothing is decoded: the committed picture is decoded by the native smoke, from the folder a user gets)
+  "if(m.wasm){if(typeof rq(m.factory)!=='function')throw new Error('libheif.js of the package is not a factory');if(!(fs.statSync(rq.resolve(m.wasm)).size>0))throw new Error('the .wasm file is empty');out.modules.push({name:m.name,status:'ok'});continue}",
+  // a package folder found the way the worker finds it: node_modules/<folder>/package.json in the module's folder or above, and it parses
+  "if(m.folder){let d=pa.dirname(m.from);for(;;){const p=pa.join(d,'node_modules',m.folder,'package.json');if(fs.existsSync(p)){JSON.parse(fs.readFileSync(p,'utf8'));break}const up=pa.dirname(d);if(up===d)throw new Error('no node_modules/'+m.folder+' in or above '+pa.dirname(m.from));d=up}out.modules.push({name:m.name,status:'ok'});continue}",
+  'const mod=rq(name);',
   "if(m.name==='sharp'){await mod({create:{width:1,height:1,channels:3,background:'#ffffff'}}).jpeg().toBuffer()}else{if(!mod.verifySync(mod.hashSync('probe'),'probe'))throw new Error('the hash does not verify')}",
   "out.modules.push({name:m.name,status:'ok'})}catch(e){out.modules.push({name:m.name,status:'fails',error:chain(e)})}}",
 ].join('');
@@ -154,7 +175,7 @@ const SCRIPT = [
 
 const MODULE_SCRIPT = [
   "const END={};(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
-  "const out={modules:[]};const fs=require('fs');const nl=String.fromCharCode(10);",
+  "const out={modules:[]};const fs=require('fs'),pa=require('path');const nl=String.fromCharCode(10);",
   MODULES,
   'console.log(JSON.stringify(out))',
   CATCH_END,
@@ -267,6 +288,40 @@ export function diagnoseImports({ report, exec, log }) {
     for (const entry of answer.programs) for (const line of dllLines(entry)) log(line);
   } catch (error) {
     log(`start check: diagnosis: the import walk could not run (${String(error.message).split(/\r?\n/)[0].slice(0, 200)})`);
+  }
+}
+
+// Every package version the deployed worker holds: the packages of node_modules (links followed) and, in pnpm's isolated layout (the Linux image's deploy), those of
+// the store beside them (node_modules/.pnpm/<id>/node_modules/<name>). One line, single quotes only, no backslash (see the header); the directory travels as base64.
+const INSTALLED_SCRIPT = [
+  "const fs=require('fs'),pa=require('path');const dir=Buffer.from('__SPEC__','base64').toString();const root=pa.join(dir,'node_modules');const found=new Set();",
+  "const pk=(d)=>{try{const j=JSON.parse(fs.readFileSync(pa.join(d,'package.json'),'utf8'));if(typeof j.name==='string'&&typeof j.version==='string')found.add(j.name+'@'+j.version)}catch(e){}};",
+  "const scan=(modules)=>{let names=[];try{names=fs.readdirSync(modules)}catch(e){}for(const n of names){if(n.startsWith('.'))continue;if(n.startsWith('@')){let subs=[];try{subs=fs.readdirSync(pa.join(modules,n))}catch(e){}for(const s of subs)pk(pa.join(modules,n,s))}else pk(pa.join(modules,n))}};",
+  "scan(root);let ids=[];try{ids=fs.readdirSync(pa.join(root,'.pnpm'))}catch(e){}",
+  "for(const id of ids)if(!id.startsWith('.')&&id!=='node_modules')scan(pa.join(root,'.pnpm',id,'node_modules'));",
+  'console.log(JSON.stringify([...found].sort()))',
+].join('');
+
+/** `node -e <script>` that prints the `name@version` of every package the worker folder `dir` holds, as a JSON list. */
+export function installedCommand(dir) {
+  return ['node', '-e', INSTALLED_SCRIPT.replace('__SPEC__', Buffer.from(dir).toString('base64'))];
+}
+
+/**
+ * The Linux image deploys the worker with `pnpm deploy --prod --legacy` and the build folder with the shared-lockfile deploy, which scripts/build-app.mjs
+ * proves installs only locked versions (`checkLockedVersions`); nothing proved it of the image. This asks the running container which versions its worker holds and
+ * compares them with the root pnpm-lock.yaml (`@aim/core`, the workspace package, is exempt). A finding is a WARNING in the log, never a refusal: the check had not run
+ * against a real image when it was written, and a drift is the owner's to judge (the version the tests ran is the one the lockfile names). Never throws.
+ */
+export function checkImageLock({ exec, dir, lockText, log }) {
+  try {
+    const installed = JSON.parse(exec(installedCommand(dir), { timeoutMs: 120_000 }));
+    const locked = lockedPackages(lockText);
+    const unlocked = installed.filter((key) => !key.startsWith('@aim/core@') && !locked.has(key));
+    if (unlocked.length === 0) log(`start check: the worker in the image (${dir}) holds ${installed.length} package version(s), every one the root pnpm-lock.yaml lists`);
+    else log(`start check: WARNING the worker in the image (${dir}) holds ${unlocked.length} package version(s) the root pnpm-lock.yaml does not list, for example ${unlocked.slice(0, 5).join(', ')}: the image's deploy did not install the locked set`);
+  } catch (error) {
+    log(`start check: the lockfile check of the image's worker could not run (${String(error.message).split(/\r?\n/)[0].slice(0, 200)})`);
   }
 }
 

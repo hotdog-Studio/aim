@@ -21,6 +21,7 @@
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
 // to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
 import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL, URL } from 'node:url';
@@ -266,6 +267,38 @@ export async function assertBundledCli(workerDir) {
   return entry;
 }
 
+/** The files of libheif-js the built-in HEIC decoder loads (apps/worker/src/transforms/heif-wasm.ts): its factory and the .wasm it reads. */
+const HEIF_PACKAGE_FILES = ['libheif-js/libheif-wasm/libheif.js', 'libheif-js/libheif-wasm/libheif.wasm'];
+
+/**
+ * The built-in HEIC decoder ships inside AIM as a child process of its own, `<worker>/dist/heif-wasm-child.mjs` (a second tsup entry, found beside main.mjs), which
+ * loads `libheif-js` and its .wasm from the deployed node_modules. On Windows it is the only HEIC path there is, and every unit and lane test runs its TypeScript source,
+ * so a tsup or deploy change that lost the file or the package would leave every gate green and every HEIC import failing. Fails the build when the child is not
+ * in `<workerDir>/dist` or when libheif-js's factory or .wasm does not resolve from there to a file inside `workerDir` (a copy further up the tree is not the deployed one).
+ * Returns the child's file. The native smoke then RUNS it on a committed picture (scripts/preflight-native.mjs `proveHeifChild`).
+ */
+export function assertBundledHeif(workerDir) {
+  const dist = path.join(workerDir, 'dist');
+  const child = path.join(dist, 'heif-wasm-child.mjs');
+  if (!existsSync(child)) {
+    throw new Error(`the worker build (${dist}) holds no heif-wasm-child.mjs: the built-in HEIC decoder's child process (a second entry of apps/worker/tsup.config.ts, started beside main.mjs) is missing`);
+  }
+  const from = createRequire(path.join(dist, 'main.mjs'));
+  for (const file of HEIF_PACKAGE_FILES) {
+    let found;
+    try {
+      found = from.resolve(file);
+    } catch {
+      found = undefined;
+    }
+    const inside = found === undefined ? '..' : path.relative(workerDir, found);
+    if (inside.startsWith('..') || path.isAbsolute(inside)) {
+      throw new Error(`the deployed worker (${workerDir}) holds no ${file}: libheif-js must be a dependency of @aim/worker, and the built-in HEIC decoder loads it from node_modules`);
+    }
+  }
+  return child;
+}
+
 /** The errors that mean "this volume or file system cannot hard-link": the file is copied instead. */
 const LINK_FALLBACK = new Set(['EXDEV', 'EPERM', 'ENOTSUP', 'EMLINK', 'ENOSYS', 'EISDIR']); // EISDIR: libuv's name for what CreateHardLink answers on FAT and exFAT (from its mapping, not seen on such a volume)
 
@@ -404,6 +437,7 @@ export async function buildApp({
   removeBinFolders(workerOut);
   checkLockedVersions(workerOut, readLock(path.join(root, 'pnpm-lock.yaml')));
   await assertBundledCli(workerOut);
+  assertBundledHeif(workerOut);
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });

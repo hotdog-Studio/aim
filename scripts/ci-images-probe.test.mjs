@@ -15,7 +15,7 @@ import vm from 'node:vm';
 import { after, describe, it } from 'node:test';
 
 import { pinsOf } from './assert-lane-tools.mjs';
-import { CHECK_USER, diagnoseImports, diagnoseModules, dllCommand, dllLines, EXIT_HTTP, httpProblem, moduleCommand, ntstatusWords, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
+import { checkImageLock, CHECK_USER, diagnoseImports, diagnoseModules, dllCommand, dllLines, EXIT_HTTP, httpProblem, installedCommand, moduleCommand, ntstatusWords, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { fakePe } from './pe-fixture.mjs';
 import { loadManifest } from './tools-manifest.mjs';
@@ -123,7 +123,7 @@ describe('what is probed', () => {
     assert.equal(pto.expect('cpfind.exe: generate project file from images'), false);
   });
 
-  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks); both hard, per platform', () => {
+  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks), the HEIC decoder libheif-js and the Immich CLI package as the worker finds them; all hard, per platform (M6, ledger 838)', () => {
     assert.deepEqual(probeSpec({ platform: 'arm64', manifest: undefined, pins }).modules, [
       { name: 'sharp', from: '/app/worker/dist/main.mjs', hard: true },
       {
@@ -134,6 +134,8 @@ describe('what is probed', () => {
         prefix: 'argon2-',
         hard: true,
       },
+      { name: 'libheif-js', from: '/app/worker/dist/main.mjs', factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
+      { name: '@immich/cli', from: '/app/worker/dist/main.mjs', folder: '@immich/cli', hard: true },
     ]);
     assert.deepEqual(probeSpec({ platform: 'win', manifest: fakeManifest, pins }).modules, [
       { name: 'sharp', from: String.raw`C:\aim\worker\dist\main.mjs`, hard: true },
@@ -145,6 +147,8 @@ describe('what is probed', () => {
         prefix: 'argon2-',
         hard: true,
       },
+      { name: 'libheif-js', from: String.raw`C:\aim\worker\dist\main.mjs`, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
+      { name: '@immich/cli', from: String.raw`C:\aim\worker\dist\main.mjs`, folder: '@immich/cli', hard: true },
     ]);
   });
 
@@ -170,7 +174,7 @@ describe('what is probed', () => {
       const data = JSON.parse(Buffer.from(encoded, 'base64').toString());
       assert.deepEqual(Object.keys(data).sort(), ['modules', 'tools'], 'the cred file path is only there when a test gives one');
       assert.ok(data.tools.every((t) => Object.keys(t).sort().join() === 'args,name'), 'no expectation travels into the container');
-      assert.deepEqual(data.modules.map((m) => Object.keys(m).sort().join()), ['from,name', 'from,hashedIn,name,prefix,scope'], 'no verdict (hard) travels into the container');
+      assert.deepEqual(data.modules.map((m) => Object.keys(m).sort().join()), ['from,name', 'from,hashedIn,name,prefix,scope', 'factory,from,name,wasm', 'folder,from,name'], 'no verdict (hard) travels into the container');
     }
   });
 });
@@ -308,6 +312,37 @@ describe('the probe script, run against a stand-in app that applies the web serv
     assert.match(wrong.report.modules[0].error, /the hash does not verify/);
     const missing = await runProbe(spec({}, [{ name: 'sharp', from: path.join(ROOT, 'no-such-folder', 'package.json') }]), fakeApp({ tools: listed }).fetch);
     assert.equal(missing.report.modules[0].status, 'fails');
+  });
+
+  it('loads the HEIC decoder the way the child process does (the factory of libheif-js and its .wasm file, from the bundle\'s own folder) and finds the Immich CLI package the way the worker does (node_modules/@immich/cli, from the bundle\'s folder upwards): both for real, from this checkout\'s worker', async () => {
+    const from = path.join(ROOT, 'apps', 'worker', 'dist', 'main.mjs');
+    const packages = [
+      { name: 'libheif-js', from, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm' },
+      { name: '@immich/cli', from, folder: '@immich/cli' },
+    ];
+    const { report } = await runProbe(spec({}, packages), fakeApp({ tools: listed }).fetch);
+    assert.deepEqual(report.modules, [{ name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }]);
+  });
+
+  it('a build folder without the decoder or without the CLI is a named failure: a package that is not there, a package folder that is not above the bundle, a .wasm file that is empty', async () => {
+    const bare = mkdtempSync(path.join(os.tmpdir(), 'aim-no-packages-'));
+    const from = path.join(bare, 'worker', 'dist', 'main.mjs');
+    const packages = [
+      { name: 'libheif-js', from, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm' },
+      { name: '@immich/cli', from, folder: '@immich/cli' },
+    ];
+    const { report } = await runProbe(spec({}, packages), fakeApp({ tools: listed }).fetch);
+    assert.deepEqual(report.modules.map((m) => m.status), ['fails', 'fails']);
+    assert.match(report.modules[0].error, /libheif-js/);
+    assert.match(report.modules[1].error, /^no node_modules\/@immich\/cli in or above /);
+    // an empty .wasm is a failure too, not a file that merely exists
+    const pkg = path.join(bare, 'node_modules', 'libheif-js', 'libheif-wasm');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(path.join(pkg, 'libheif.js'), 'module.exports = function factory() {};');
+    writeFileSync(path.join(pkg, 'libheif.wasm'), '');
+    const empty = await runProbe(spec({}, [packages[0]]), fakeApp({ tools: listed }).fetch);
+    assert.match(empty.report.modules[0].error, /the \.wasm file is empty/);
+    rmSync(bare, { recursive: true, force: true });
   });
 
   it('the module check alone (what runs after a container whose web never answered) loads the same modules without a sign-in and prints them', async () => {
@@ -497,7 +532,7 @@ describe('judging an answer with the lane\'s own rules', () => {
     pano_modify: 'pano_modify.exe: change output parameters',
     hugin_executor: 'usage',
   };
-  const good = () => ({ tools: win.probes.map((p) => answer(p.name, outputs[p.name], p.name === 'hugin_executor' ? 255 : 0)), modules: [{ name: 'sharp', status: 'ok' }, { name: '@node-rs/argon2', status: 'ok' }], login: { setup: 201, login: 200, session: true } });
+  const good = () => ({ tools: win.probes.map((p) => answer(p.name, outputs[p.name], p.name === 'hugin_executor' ? 255 : 0)), modules: [{ name: 'sharp', status: 'ok' }, { name: '@node-rs/argon2', status: 'ok' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }], login: { setup: 201, login: 200, session: true } });
 
   it('has no problem when every program answers as the lane expects on Windows (the .exe banners, hugin_executor exiting 255)', () => {
     assert.deepEqual(probeProblems(good(), win), { problems: [], warnings: [] });
@@ -532,7 +567,7 @@ describe('judging an answer with the lane\'s own rules', () => {
 
   it('sharp and the password hash that do not load are both problems (the hash is hard: nobody could sign in), each naming the module and the path it was loaded from', () => {
     const report = good();
-    report.modules = [{ name: 'sharp', status: 'fails', error: 'The specified module could not be found' }, { name: '@node-rs/argon2', status: 'fails', error: 'Cannot find native binding <- The specified module could not be found' }];
+    report.modules = [{ name: 'sharp', status: 'fails', error: 'The specified module could not be found' }, { name: '@node-rs/argon2', status: 'fails', error: 'Cannot find native binding <- The specified module could not be found' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }];
     const { problems, warnings } = probeProblems(report, win);
     assert.deepEqual(problems, [
       'sharp: does not load in the container (The specified module could not be found), loaded from C:\\aim\\worker\\dist\\main.mjs',
@@ -601,7 +636,7 @@ describe('proveImage', () => {
     });
     assert.deepEqual(problems, []);
     assert.equal(calls, 3);
-    assert.ok(said.some((l) => /probe: \d+ program\(s\) asked, 2 module\(s\) loaded, 0 problem\(s\), 0 warning\(s\)$/.test(l)));
+    assert.ok(said.some((l) => /probe: \d+ program\(s\) asked, 4 module\(s\) loaded, 0 problem\(s\), 0 warning\(s\)$/.test(l)));
     assert.ok(said.includes('start check: probe: signed in as a throwaway first user (setup HTTP 201, login HTTP 200): the password hash works in the web'));
     assert.ok(said.includes('start check: notifications: 200 {"items":[],"total":0}'));
     assert.ok(!said.some((l) => /WARNING/.test(l)));
@@ -703,3 +738,56 @@ describe('proveImage', () => {
   });
 });
 
+
+describe('the image\'s worker against the lockfile (M11)', () => {
+  const lockText = "lockfileVersion: '9.0'\npackages:\n  'sharp@0.34.1': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n";
+
+  /** The isolated layout of `pnpm deploy --legacy`: links at the top, the packages in node_modules/.pnpm/<id>/node_modules. */
+  function isolatedWorker() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'aim-worker-'));
+    const put = (folder, name, version) => {
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(path.join(folder, 'package.json'), JSON.stringify({ name, version }));
+    };
+    const store = path.join(dir, 'node_modules', '.pnpm');
+    put(path.join(store, 'sharp@0.34.1', 'node_modules', 'sharp'), 'sharp', '0.34.1');
+    put(path.join(store, '@immich+cli@3.3.5', 'node_modules', '@immich', 'cli'), '@immich/cli', '3.3.5');
+    put(path.join(dir, 'node_modules', '@aim', 'core'), '@aim/core', '0.0.0');
+    return { dir, put, store };
+  }
+
+  it('lists what a pnpm store holds: the top-level packages and the store\'s, scoped names included', () => {
+    const { dir } = isolatedWorker();
+    try {
+      const [file, flag, script] = installedCommand(dir);
+      assert.deepEqual([file, flag], ['node', '-e']);
+      assert.ok(!script.includes('"') && !script.includes('\\'), 'one line, single quotes, no backslash');
+      const printed = [];
+      vm.runInNewContext(script, { Buffer, require: createRequire(import.meta.url), console: { log: (l) => printed.push(l) } });
+      assert.deepEqual(JSON.parse(printed[0]), ['@aim/core@0.0.0', '@immich/cli@3.3.5', 'sharp@0.34.1']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('says in one line that every version is locked (the workspace package is exempt), or WARNS, naming the versions the lockfile does not list', () => {
+    const run = (installed) => {
+      const said = [];
+      checkImageLock({ exec: () => JSON.stringify(installed), dir: '/app/worker', lockText, log: (l) => said.push(l) });
+      return said;
+    };
+    assert.match(run(['@aim/core@0.0.0', 'sharp@0.34.1', '@immich/cli@3.3.5'])[0], /holds 3 package version\(s\), every one the root pnpm-lock\.yaml lists/);
+    const drift = run(['sharp@0.34.2', 'zzz@1.0.0', 'libheif-js@1.23.5']);
+    assert.equal(drift.length, 1);
+    assert.match(drift[0], /^start check: WARNING the worker in the image \(\/app\/worker\) holds 2 package version\(s\) the root pnpm-lock\.yaml does not list, for example sharp@0\.34\.2, zzz@1\.0\.0: /);
+  });
+
+  it('a check that cannot run says so in the log and never throws or fails the start check', () => {
+    const said = [];
+    checkImageLock({ exec: () => { throw new Error('docker exec exited 1\nmore'); }, dir: '/app/worker', lockText, log: (l) => said.push(l) });
+    assert.deepEqual(said, ['start check: the lockfile check of the image\'s worker could not run (docker exec exited 1)']);
+    const bad = [];
+    checkImageLock({ exec: () => 'not json', dir: '/app/worker', lockText, log: (l) => bad.push(l) });
+    assert.match(bad[0], /could not run/);
+  });
+});
