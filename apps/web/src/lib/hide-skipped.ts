@@ -72,7 +72,7 @@ export function needsMore({ hiding, more, visible, wanted }: { hiding: boolean; 
 /** Said in place of the folders when skipped files are hidden and every folder holds only skipped files. */
 export const TREE_ALL_HIDDEN = 'No folders to show: every file in them was skipped.';
 
-/** Said in place of the list when skipped files are hidden and every file listed was skipped (the grid, and the box's status region). */
+/** Said in place of the list when skipped files are hidden and every file listed was skipped (the Files table, and the box's status region). */
 export const LIST_ALL_HIDDEN = 'No files to show: every file listed here was skipped.';
 
 /** How many skipped files are left out of what shows: the one wording of the list's pager and of a folder's count. */

@@ -1041,6 +1041,34 @@ describe('Hide skipped on the job page', () => {
         pagesAsked().should('not.include', '3');
       });
 
+      it('sends nothing for the list still drawn while the answer to a filter loads: the chain asks no further page of it', () => {
+        const held: Array<() => void> = [];
+        cy.intercept(FILES, (req) => {
+          const n = Number(req.query.page ?? 1);
+          const answer = (): void =>
+            req.reply({ items: rows15.slice((n - 1) * PER_PAGE, n * PER_PAGE), total: rows15.length, counts: counts(rows15.length), page: n, per_page: PER_PAGE });
+          if (held.length === 0 && req.query.status === undefined && req.query.page === undefined) {
+            answer();
+            return;
+          }
+          return new Promise<void>((resolve) => {
+            held.push(() => {
+              answer();
+              resolve();
+            });
+          });
+        }).as('files');
+        cy.mount(<ListOnly rows={rows15} />);
+        cy.contains('Looking through 5 of 15 files…').should('be.visible');
+        cy.wrap(null).should(() => expect(held, 'page 2 of the chain has reached the route').to.have.length(1));
+        cy.contains('button', 'Imported 4').click();
+        cy.wrap(null).should(() => expect(held, 'the request of the filter has reached it').to.have.length(2));
+        // Two frames on, the stale list (still under the old filter, with pages to look through) has asked for nothing.
+        cy.window().then((win) => new Cypress.Promise<void>((resolve) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => resolve()))));
+        cy.get('@files.all').should('have.length', 3);
+        cy.then(() => held.forEach((release) => release()));
+      });
+
       it('stops when the page is changed mid-way: the request in flight is aborted', () => {
         // Four pages of five: Next is there from the first page's answer on, while the chain waits for the second.
         const rows20 = except(20, range(11, 15));

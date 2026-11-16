@@ -100,8 +100,8 @@ interface RowAsk {
  * the list for `url` has loaded with the row in it, the row is scrolled to the middle of the view
  * (the browser's own jump leaves it under the table's sticky header). When that list is already
  * shown (the same tile again) that is at once. The row the hash names as the tab mounts is
- * scrolled to once rows that hold it load (`FilesTab` asks for the page that holds it from its first request). Each ask scrolls once: a later filter or page change
- * does not jump back to it. A file asked for this way is one the person opened: `mark` tells the page, which shows it
+ * scrolled to once rows that hold it load (`FilesTab` asks for the page that holds it from its first request). Each ask scrolls
+ * once: a later filter or page change does not jump back to it. A file asked for this way is one the person opened: `mark` tells the page, which shows it
  * although it is skipped and skipped files are hidden. `rowCount` is how many rows are drawn: rows the list looks on
  * for by itself (pages after the one asked for) can bring the row in later, and then it is scrolled to.
  */
@@ -590,7 +590,10 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
       {treeBody !== undefined && <FileTree tree={treeBody} hide={hide} opened={openedPath} />}
       {drawn !== undefined && last !== undefined && (
         <>
-          <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />
+          {/* While the next answer loads the rows drawn are the last ones answered (under the filters just chosen, perhaps): busy. */}
+          <div aria-busy={list === undefined}>
+            <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />
+          </div>
           {failed !== undefined && (
             <p role="alert" className={`mt-1 ${ERROR}`}>
               {failed.message}{' '}

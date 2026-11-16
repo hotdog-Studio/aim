@@ -37,7 +37,7 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   waiting: { text: 'Waiting', tone: 'info' },
   importing: { text: 'Importing', tone: 'info' },
   done: { text: 'Safe to remove', tone: 'ok' },
-  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays after the card is pulled until a volume is listed at its slot again (a new plug) or a day has passed.
+  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays after the card is pulled until a volume is listed at its slot again (a new plug), the same card is listed under another key, or a day has passed.
   ejected: { text: 'Ejected — safe to remove', tone: 'ok' },
 };
 /** `done` for a source with nothing to remove (a drop folder, an upload), or whose cards are ejected before they are safe (`ejects`). */
@@ -231,8 +231,10 @@ export function DeviceCard({
     couldFinish.current = canFinish;
   }, [canFinish]);
   // Unmount was pressed on a card that is then ejected: Unmount and Ignore are removed and the focus they held would fall to the page. The
-  // row (not focusable by the keyboard, only by this) takes it and reads out as the card now stands. Any answer to the press, an ejection or
-  // not, ends the wait, so a later ejection the person did not ask for moves nothing.
+  // row (not focusable by the keyboard, only by this) takes it and reads out as the card now stands. The press is waited on until the card's
+  // next change of state or message (an ejection, a refusal, a failed press): that ends the wait, so a later ejection the person did not
+  // ask for moves nothing. An Unmount that succeeds and changes neither leaves the wait open; a later ejection with the focus on the page
+  // then takes it too, which is harmless (the row is where it belongs).
   useEffect(() => {
     if (!pressedUnmount.current) return;
     if (ejected && focusLost()) row.current?.focus();

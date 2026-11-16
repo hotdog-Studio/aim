@@ -605,14 +605,36 @@ describe('<FilesTab>', () => {
     // Not `cy.contains('Loading…')`: a closed row's details hold a hidden "Loading…" of their own.
     cy.get('[data-files-loading]').should('have.text', 'Loading…').and('have.attr', 'aria-live', 'polite');
     cy.get('#file-7').should('exist');
+    cy.get('#file-7').closest('[aria-busy]').should('have.attr', 'aria-busy', 'true'); // the rows drawn are the last answered
     cy.contains('Showing 1–200 of 600').should('be.visible');
     cy.focused().should('have.text', 'Next');
     cy.contains('Showing 201–400 of 600').should('be.visible');
     cy.get('#file-207').should('exist');
     cy.get('#file-7').should('not.exist');
     cy.get('[data-files-loading]').should('have.text', '');
+    cy.get('#file-207').closest('[aria-busy]').should('have.attr', 'aria-busy', 'false');
     cy.focused().should('have.text', 'Next');
   });
+
+  // The list still drawn while a page loads is inert: its pager's buttons do nothing until the answer, so a press made on it cannot
+  // send the page somewhere the page it is waiting for did not.
+  it('does nothing when Prev is pressed on the list still drawn while the next page loads', () => {
+    cy.intercept(FILES, (req) => {
+      const n = Number(req.query.page ?? 1);
+      req.reply({ body: page([file({ id: n * 100 })], { total: 600, page: n }), delay: n === 3 ? 600 : 0 });
+    }).as('files');
+    mountTab();
+    cy.get('#file-100').should('exist');
+    cy.contains('button', 'Next').click();
+    cy.get('#file-200').should('exist');
+    cy.contains('button', 'Next').click();
+    cy.get('[data-files-loading]').should('have.text', 'Loading…');
+    cy.contains('button', 'Prev').click(); // page 2 is still the list drawn, and its Prev is enabled
+    cy.get('#file-300').should('exist');
+    cy.contains('Showing 401–600 of 600').should('be.visible');
+    cy.get('@files.all').should('have.length', 3); // pages 1, 2 and 3: Prev asked for nothing
+  });
+
 
   it('shows a failed list fetch inline', () => {
     cy.intercept(FILES, { statusCode: 503, body: { error: 'Database busy' } });

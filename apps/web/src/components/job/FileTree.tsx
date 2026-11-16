@@ -27,7 +27,7 @@ function TreeItem({ folder }: Readonly<{ folder: ShownFolder }>): ReactElement {
       {count !== undefined && (
         <>
           {' '}
-          <span className="ml-1 text-zinc-500 dark:text-zinc-400">{count}</span>
+          <span className="text-zinc-500 dark:text-zinc-400">{count}</span>
         </>
       )}
       {children.length > 0 && <Branch folders={children} />}

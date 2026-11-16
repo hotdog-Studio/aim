@@ -41,6 +41,9 @@ function listed(names: readonly string[]): string {
  * `.cmd` shim AIM cannot run. Shown whether the instance is on or off. Empty when nothing it needs is missing. While the
  * feature is on (one of its needs is `enabled`), a need that is not is a condition that does not hold (Restic needs rclone
  * only for an `rclone:` repository) and is left out; while it is off every need is named, as the instance may be switched on.
+ * One rule for every instance of the type: the report's `enabled` is per type (any instance), so while one instance is on and
+ * saved, another of the same type that is off or not yet saved (an `rclone:` repository, say) is not told of the need its own
+ * condition adds, until the report says an instance that holds the condition is on.
  */
 export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeId: string): string[] {
   const needsOf = (tool: ToolView): Need[] => tool.neededBy.filter((need) => need.kind === kind && need.typeId === typeId);

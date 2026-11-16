@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeviceState, DeviceView, JobView } from '@aim/core/events';
 import { ApiError } from '../../lib/api.ts';
@@ -626,6 +626,32 @@ describe('<DeviceCard> of a source that ejects (Task 192)', () => {
     buttonsShouldBe(['The card is ejected']);
     cy.focused().should('have.text', 'The card is ejected');
     cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+  });
+
+  it('moves nothing when the card is ejected with the focus on the page and no Unmount pressed for it', () => {
+    function EjectsLater(): ReactElement {
+      const [state, setState] = useState<DeviceState>('done');
+      useEffect(() => {
+        const timer = setTimeout(() => setState('ejected'), 300);
+        return () => clearTimeout(timer);
+      }, []);
+      return (
+        <ul>
+          <DeviceCard
+            device={reader({ state })}
+            exporters={exporters}
+            onImport={cy.stub().resolves()}
+            onUnmount={cy.stub().resolves()}
+            onIgnore={cy.stub().resolves()}
+            onCancel={cy.stub().resolves()}
+          />
+        </ul>
+      );
+    }
+    cy.mount(<EjectsLater />);
+    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+    buttonsShouldBe([]);
+    cy.focused().should('not.exist'); // the focus was on the page and stays there: only a press of Unmount moves it to the row
   });
 
   for (const scheme of ['light', 'dark'] as const) {
