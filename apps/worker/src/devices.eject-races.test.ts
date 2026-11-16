@@ -507,6 +507,30 @@ describe('an eject that never answers (the deadline)', () => {
     await second;
     expect(stateOf(dm)).toBe('ejected');
   });
+
+  it('a hold of the card that was there cannot end the block of the card plugged back in: its timer is cancelled with the card, and its late answer changes nothing', async () => {
+    const dm = await plugged();
+    const { done: first } = await unmounting(dm);
+    fire();
+    await first;
+    const oldHold = scheduled.find((s) => s.what === `the stalled eject of ${ID}` && s.live);
+    expect(oldHold).toBeDefined();
+    const ticking = dm.tick();
+    await answerPoll(1, []);
+    await ticking;
+    expect(oldHold!.live).toBe(false); // forgotten with the card
+    const again = dm.tick();
+    await answerPoll(2, [info()]);
+    await again;
+    const secondDone = dm.unmount(ID); // a new card whose eject stalls too
+    await flush();
+    expect(ejects).toHaveLength(2);
+    fire();
+    await secondDone;
+    ejects[0]!.resolve({ ejected: true }); // the first card's call answers late
+    await flush();
+    await expect(dm.unmount(ID)).rejects.toMatchObject({ message: EJECT_STALLED_MESSAGE });
+  });
 });
 
 describe('a session that will not close (the eject window is bounded)', () => {

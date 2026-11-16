@@ -222,8 +222,8 @@ export class DeviceManager {
   private readonly now: () => number;
   private readonly log: (level: LogLevel, line: string) => void;
   private readonly pollTimer: PollTimer;
-  /** The cards (by id) whose eject passed `EJECT_DEADLINE_MS` and has not settled since: another eject would overlap it. */
-  private readonly stalledEjects = new Set<string>();
+  /** The cards (by id) whose eject passed `EJECT_DEADLINE_MS` and has not settled since: another eject would overlap it. The value ends that hold's timer. */
+  private readonly stalledEjects = new Map<string, () => void>();
   /** Opens the cards' sessions (`devices-session.ts`). */
   private readonly sessions: SessionOpener;
   /** The add-time gate (`devices-gate.ts`): who is queued for admission or in a gate, and what a gate does. */
@@ -669,7 +669,9 @@ export class DeviceManager {
   /** Takes the card off the dashboard. */
   private forget(key: string, device: Device): void {
     this.devices.delete(key);
-    // An eject given up on belongs to the card that was there: a card plugged back in is a new one and may be unmounted at once.
+    // An eject given up on belongs to the card that was there: a card plugged back in is a new one and may be unmounted at once, and the old hold's timer
+    // is ended so that it cannot clear the block of a new card's stalled eject.
+    this.stalledEjects.get(device.info.id)?.();
     this.stalledEjects.delete(device.info.id);
     this.deps.bus.emit({ type: 'device_removed', id: device.info.id });
   }
@@ -866,13 +868,13 @@ export class DeviceManager {
 
   /** Blocks a second eject of the card `id` until `asked` settles, but never longer than `EJECT_STALL_HOLD_MS` (and `forget` ends it with the card). */
   private holdStalled(id: string, asked: Promise<unknown>): void {
-    this.stalledEjects.add(id);
-    const holdTimer: { cancel?: () => void } = {};
+    const cancel = this.pollTimer(() => release(), EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
+    // Only the hold that is current for the card ends the block: the answer of an earlier card's call, after `forget`, must not clear a newer one.
     const release = (): void => {
-      holdTimer.cancel?.();
-      this.stalledEjects.delete(id);
+      cancel();
+      if (this.stalledEjects.get(id) === cancel) this.stalledEjects.delete(id);
     };
-    holdTimer.cancel = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
+    this.stalledEjects.set(id, cancel);
     asked.then(release, release);
   }
 
