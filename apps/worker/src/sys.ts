@@ -330,6 +330,9 @@ export function parseWindowsListing(text: string): ListedProcess[] {
   return out;
 }
 
+/** Whether the creation time of `p` was read: whole digits (an empty one is a date PowerShell could not read). */
+const hasTime = (p: { started: string }): boolean => /^\d+$/.test(p.started);
+
 /**
  * Whether `child` began before `parent` did (creation ticks). A process that names `parent` as its parent but is older is not its child: its
  * real parent ended and a later process took the pid, and Windows keeps the parent pid it recorded for ever (the native gate counted the
@@ -343,14 +346,16 @@ const startedBefore = (child: ListedProcess, parent: { started: string }): boole
  * another creation time is a stranger's, not the tool's, and has no descendants of the tool's.
  */
 export function provenDescendants(list: readonly ListedProcess[], root: { pid: number; started: string }): number[] {
+  // Only a time that is all digits proves anything: an entry with none (its creation date could not be read) is skipped as a member and never a parent, whatever BigInt makes of ''.
+  if (!hasTime(root)) return [];
   // The pid now belongs to a process that began at another time: the tool ended and a later one took the pid, whose children are not its.
-  if (list.some((p) => p.pid === root.pid && p.started !== root.started)) return [];
+  if (list.some((p) => p.pid === root.pid && hasTime(p) && p.started !== root.started)) return [];
   const members: Array<{ pid: number; started: string }> = [root];
   const seen = new Set([root.pid]);
   // The loop reads `members` while it grows: a for...of over an array also visits what is pushed meanwhile.
   for (const current of members) {
     for (const p of list) {
-      if (p.ppid === current.pid && !seen.has(p.pid) && !startedBefore(p, current)) {
+      if (hasTime(p) && p.ppid === current.pid && !seen.has(p.pid) && !startedBefore(p, current)) {
         seen.add(p.pid);
         members.push(p);
       }
@@ -365,15 +370,14 @@ export function provenDescendants(list: readonly ListedProcess[], root: { pid: n
  * stranger, not "left running". The same rule as `unprovenBelow` of `scripts/start.mjs`.
  */
 export function unprovenBelow(list: readonly ListedProcess[], root: { pid: number; started: string }): ListedProcess[] {
-  const readable = list.filter((p) => /^\d+$/.test(p.started));
+  const readable = list.filter((p) => hasTime(p));
   const proven = new Set(provenDescendants(readable, root));
-  const known = (p: { started: string }): boolean => /^\d+$/.test(p.started);
   const found: ListedProcess[] = [];
   const members: Array<{ pid: number; started: string }> = [root];
   const seen = new Set([root.pid]);
   for (const current of members) {
     for (const p of list) {
-      const stranger = known(p) && known(current) && BigInt(p.started) < BigInt(current.started);
+      const stranger = hasTime(p) && hasTime(current) && BigInt(p.started) < BigInt(current.started);
       if (p.ppid === current.pid && !seen.has(p.pid) && !stranger) {
         seen.add(p.pid);
         members.push(p);
@@ -514,16 +518,16 @@ async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> 
   } catch (e) {
     warn(`The process list could not be read (${(e as Error).message}): only the tool itself is ended, what it started may be left running.`);
   }
-  const tool = list?.find((p) => p.pid === pid && /^\d+$/.test(p.started) && BigInt(p.started) <= bound);
+  const tool = list?.find((p) => p.pid === pid && hasTime(p) && BigInt(p.started) <= bound);
   if (list !== undefined && tool === undefined) {
     // Not knowing which of the causes it was (the tool ended, its pid is another program's now, or the clocks disagree about when it began), it names them all.
     warn('The tool could not be matched to an entry of the process list (it had ended, its pid is another program\'s now, or the clock moved): what it started may still be running, and none of it is ended by guesswork.');
   }
-  const readable = list?.filter((p) => /^\d+$/.test(p.started));
+  const readable = list?.filter((p) => hasTime(p));
   const descendants = tool === undefined || readable === undefined ? [] : provenDescendants(readable, { pid, started: tool.started });
   const left = tool === undefined || list === undefined ? [] : unprovenBelow(list, { pid, started: tool.started });
   if (left.length > 0) {
-    const named = left.map((p) => `${p.pid} (${p.name ?? '?'})`).join(', ');
+    const named = left.map((p) => `${p.pid} (${p.name ? p.name : '?'})`).join(', ');
     warn(`Left running, because the creation time of the process or of its parent could not be read and nothing proves it is below the tool (pid ${pid}): ${named}`);
   }
   const alive = opts.exited?.() !== true;

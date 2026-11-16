@@ -844,13 +844,34 @@ describe('endTree (Task 187)', () => {
       expect(said[0]).not.toContain('4999');
     });
 
-    it('says nothing of the kind when every creation time could be read, and names an entry with no name by a question mark', async () => {
+    it('skips an entry whose creation time is not all digits as a member and as a parent, whatever BigInt makes of an empty text (round 5)', () => {
+      const list: ListedProcess[] = [
+        { pid: 10, ppid: 1, started: '1000' },
+        { pid: 11, ppid: 10, started: '' },
+        { pid: 12, ppid: 11, started: '1700' },
+        { pid: 13, ppid: 10, started: '1600' },
+      ];
+      expect(provenDescendants(list, { pid: 10, started: '1000' })).toEqual([13]);
+      // An empty-time parent and an empty-time child, and a root whose own time is unread: nothing is proven.
+      const bothUnread: ListedProcess[] = [
+        { pid: 20, ppid: 1, started: '' },
+        { pid: 21, ppid: 20, started: '' },
+      ];
+      expect(provenDescendants(bothUnread, { pid: 20, started: '' })).toEqual([]);
+      expect(provenDescendants([{ pid: 30, ppid: 1, started: '5' }, { pid: 31, ppid: 30, started: '' }], { pid: 30, started: '5' })).toEqual([]);
+    });
+
+    it('says nothing of the kind when every creation time could be read, and names an entry with no name or an empty one by a question mark', async () => {
       const quiet = vi.fn();
       await endTree(tool, { platform: 'win32', grace: true, taskkill: fakeTaskkill().taskkill, listProcesses: listing(family), startedAt: Date.now(), warn: quiet });
       expect(quiet).not.toHaveBeenCalled();
       const loud = vi.fn();
       await endTree(tool, { platform: 'win32', grace: true, taskkill: fakeTaskkill().taskkill, listProcesses: listing([...toolOnly, { pid: 4700, ppid: tool, started: '' }]), startedAt: Date.now(), warn: loud });
       expect(String(loud.mock.calls[0]?.[0])).toContain('4700 (?)');
+      const empty = vi.fn();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill: fakeTaskkill().taskkill, listProcesses: listing([...toolOnly, { pid: 4701, ppid: tool, started: '', name: '' }]), startedAt: Date.now(), warn: empty });
+      expect(String(empty.mock.calls[0]?.[0])).toContain('4701 (?)');
+      expect(String(empty.mock.calls[0]?.[0])).not.toContain('()');
     });
 
     /** The `CIM_UTC_TICKS` text of the native supervisor's reader, read from its source (the script is untyped JavaScript). */
