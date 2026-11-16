@@ -84,8 +84,16 @@ export function systemTool(env, ...tail) {
   return win32.join(env.SystemRoot ? env.SystemRoot : String.raw`C:\Windows`, 'System32', ...tail);
 }
 
-/** The PowerShell command that prints the Windows process listing: `pid,parent pid,creation time in ticks,name` per line. */
-export const WINDOWS_LISTING = "Get-CimInstance Win32_Process | ForEach-Object { '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $_.CreationDate.Ticks, $_.Name }";
+/**
+ * PowerShell that turns `$s`, the raw CIM creation date of a process (`yyyyMMddHHmmss.ffffff` + a signed offset in minutes, as WMI states it: `20261101015000.000000-240`), into
+ * `$t`, its UTC ticks. The CIM cmdlets hand over a LOCAL `DateTime` with the offset dropped, so in the hour the clocks repeat in autumn a child started after the step back reads as
+ * OLDER than its parent, and the creation-time rule (`olderThan`) would drop it from its own tree. The offset in the raw string tells the two apart. An empty date gives an empty `$t`
+ * (a time that cannot be read decides nothing). Needs Windows PowerShell's `Get-WmiObject` (the 5.1 the listing runs under), the one cmdlet that returns the raw string.
+ */
+export const CIM_UTC_TICKS = "$t=''; if ($s) { $d=[DateTime]::ParseExact($s.Substring(0,21),'yyyyMMddHHmmss.ffffff',[Globalization.CultureInfo]::InvariantCulture); $t=$d.AddMinutes(-[int]$s.Substring(21)).Ticks }";
+
+/** The PowerShell command that prints the Windows process listing: `pid,parent pid,creation time in UTC ticks,name` per line. */
+export const WINDOWS_LISTING = `Get-WmiObject Win32_Process | ForEach-Object { $s=$_.CreationDate; ${CIM_UTC_TICKS}; '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $t, $_.Name }`;
 
 /** The processes of the text `WINDOWS_LISTING` prints, as `{ pid, ppid, started, name }`; a line that is not one is left out. */
 export function parseWindowsListing(text) {
@@ -110,8 +118,8 @@ export function listWindowsProcesses(env) {
 }
 
 /**
- * Whether `child` began before `parent` did, by their creation times (ticks on Windows, clock ticks since boot on Linux; both whole numbers that
- * grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
+ * Whether `child` began before `parent` did, by their creation times (UTC ticks on Windows, `CIM_UTC_TICKS`, so the hour the clocks repeat in autumn cannot make a later child
+ * read as older; clock ticks since boot on Linux; both whole numbers that grow). Such a process is not the parent's child: its real parent ended and a later process took the pid (Windows keeps the parent pid of a process
  * for ever; the gate on f259341 counted the system's MoNotificationUx.exe as AIM's that way). A time that cannot be read decides nothing.
  */
 export function olderThan(child, parent) {

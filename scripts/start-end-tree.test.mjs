@@ -3,13 +3,14 @@
 // both machines and nothing real is killed except in the one real case at the end, which runs on Windows only.
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { promisify } from 'node:util';
 import process from 'node:process';
-import { endChild, endTree, listWindowsProcesses, pidsToEnd, runTaskkill } from './start.mjs';
+import { CIM_UTC_TICKS, endChild, endTree, listWindowsProcesses, olderThan, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
 import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
@@ -125,6 +126,28 @@ describe('pidsToEnd', () => {
     assert.deepEqual(pidsToEnd(TREE, 100), [103, 102, 101, 100]);
   });
 });
+describe('the creation time is read in UTC (m6)', () => {
+  it('the listing is Windows PowerShell\'s Get-WmiObject over the raw CIM date, converted by CIM_UTC_TICKS (the CIM cmdlets drop the offset)', () => {
+    assert.match(WINDOWS_LISTING_TEXT, /^Get-WmiObject Win32_Process/);
+    assert.ok(WINDOWS_LISTING_TEXT.includes(CIM_UTC_TICKS));
+    assert.ok(!WINDOWS_LISTING_TEXT.includes('.CreationDate.Ticks'), 'no local-time ticks');
+  });
+
+  it('in the hour the clocks repeat, a child started after the step back is NOT older than its parent in UTC ticks, so it stays in the tree', () => {
+    // parent 01:50 summer time (-240), child 01:10 winter time (-300): the child began 20 minutes AFTER the parent, and its local clock reads 40 minutes before it.
+    const localTicks = (hhmm) => BigInt(Date.UTC(2026, 10, 1, Number(hhmm.slice(0, 2)), Number(hhmm.slice(2)))) * 10_000n;
+    const parentLocal = localTicks('0150');
+    const childLocal = localTicks('0110');
+    assert.ok(olderThan({ started: String(childLocal) }, { started: String(parentLocal) }), 'read in local time the child looks older than its parent (the defect)');
+    const utc = (hhmm, offsetMinutes) => String(localTicks(hhmm) - BigInt(offsetMinutes) * 600_000_000n);
+    const list = [
+      { pid: 10, ppid: 1, started: utc('0150', -240), name: 'supervisor' },
+      { pid: 11, ppid: 10, started: utc('0110', -300), name: 'web' },
+    ];
+    assert.deepEqual(pidsToEnd(list, 10, undefined), [11, 10]);
+  });
+});
+
 describe('endTree off Windows', () => {
   for (const platform of ['linux', 'darwin']) {
     it(`${platform}: sends the signal to the pid (SIGTERM with grace, SIGKILL without) and ignores a process that is gone`, async () => {
@@ -235,6 +258,45 @@ describe('endTree for real', { skip: process.platform !== 'win32' && 'Windows on
         console.error(`cleanup: could not check the grandchild: ${e.message}`);
       }
       parent.kill();
+    }
+  });
+
+  it('converts the raw CIM dates of the repeated hour to UTC ticks that put the later process later, with the real PowerShell (m6)', { timeout: 30_000 }, async () => {
+    const run = promisify(execFile);
+    const convert = async (raw) => {
+      const { stdout } = await run(systemTool(process.env, 'WindowsPowerShell', 'v1.0', 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', `$s='${raw}'; ${CIM_UTC_TICKS}; $t`], { encoding: 'utf8', windowsHide: true });
+      return BigInt(stdout.trim());
+    };
+    const parent = await convert('20261101015000.000000-240');
+    const child = await convert('20261101011000.000000-300');
+    assert.equal(child - parent, 20n * 600_000_000n, 'twenty minutes later, whatever the local clock read');
+  });
+
+  it('a process the test started that is NOT in the stopped tree survives the stop, and a pid claimed with the wrong parent ends nothing (m7)', { timeout: 60_000 }, async () => {
+    const sleeper = 'setTimeout(() => {}, 60000)';
+    const tree = spawn(process.execPath, ['-e', 'const c = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 60000)'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const stranger = spawn(process.execPath, ['-e', sleeper], { stdio: 'ignore' });
+    const grandchild = await new Promise((resolve) => tree.stdout.once('data', (chunk) => resolve(Number(String(chunk)))));
+    const known = knownAlive([grandchild, stranger.pid, tree.pid]);
+    try {
+      assert.deepEqual((await stillOurs(known)).toSorted((a, b) => a - b), [grandchild, stranger.pid, tree.pid].toSorted((a, b) => a - b));
+      // the tree's real parent is this process: claiming the stranger as its parent says the pid was reused, so nothing is ended
+      await endTree(tree.pid, { platform: 'win32', grace: false, parentPid: stranger.pid });
+      assert.deepEqual((await stillOurs(known)).length, 3, 'nothing was ended for a pid with another parent');
+      // the real stop: the tree goes, the process beside it stays
+      const gone = new Promise((resolve) => tree.once('exit', resolve));
+      await endTree(tree.pid, { platform: 'win32', grace: false, parentPid: process.pid });
+      await gone;
+      assert.deepEqual(await goneWithin(knownAlive([grandchild, tree.pid]), 20_000), []);
+      assert.deepEqual(await stillOurs(knownAlive([stranger.pid])), [stranger.pid], 'the stranger beside the tree is still running');
+    } finally {
+      try {
+        if ((await stillOurs(knownAlive([stranger.pid]))).length > 0) process.kill(stranger.pid);
+        if ((await stillOurs(knownAlive([grandchild]))).length > 0) process.kill(grandchild);
+      } catch (e) {
+        console.error(`cleanup: could not check the processes of the stranger case: ${e.message}`);
+      }
+      tree.kill();
     }
   });
 
