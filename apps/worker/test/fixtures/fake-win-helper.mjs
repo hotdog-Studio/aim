@@ -40,9 +40,11 @@
 //   wpd.list                      { devices: [ { id, vendor, model, serial, name, protocol } ], unreadable }. Only protocols that start MTP or
 //                                 PTP are listed (MSC, WIA and the rest are left out, as the real helper does). "listHold": the list never
 //                                 answers (a camera hung in Open), so a test can pile up polls.
-//   wpd.files { device }          { files: [ { handle, relpath, store, size, modified } ], storages: <number of stores with a DCIM> }: the storage counts, and its files
-//                                 are listed, when a file is under a top-level DCIM/, else [] and 0 (the real helper walks only storages with a
-//                                 DCIM). NOT_FOUND for an id that is not a camera of the script; BUSY (or the entry's own code) for an id in
+//   wpd.files { device }          { files: [ { handle, relpath, store, size, modified } ], storages: <number of stores with a DCIM>, storageCount: <number of
+//                                 stores>, whole: <no store has a DCIM> }: the files of the stores that have a file under a top-level DCIM/ are
+//                                 listed; when NO store has one the device is read whole (D92): every store's files are listed, `storages` is 0 and
+//                                 `whole` true, as the real helper answers (Wpd.StoresToRead). A device scripted with no files has one store
+//                                 holding nothing. NOT_FOUND for an id that is not a camera of the script; BUSY (or the entry's own code) for an id in
 //                                 "unreadable" (a locked phone the helper never identified) and for a "busy" or "noStorage" device;
 //                                 "filesHold": waits for a wpd.cancel and then answers CANCELLED.
 //   wpd.copy { device, handles, dir, tag? }   for each handle in order, writes <dir>/<relpath>.part and renames it, sends one event
@@ -263,11 +265,12 @@ async function wpdFiles(id, request, state) {
     return;
   }
   const withDcim = dcimStores(device);
+  const whole = withDcim.size === 0;
   const tokens = storeTokens(device);
   const files = (device.files ?? [])
-    .filter((f) => withDcim.has(rawStoreOf(f)))
+    .filter((f) => whole || withDcim.has(rawStoreOf(f)))
     .map((f) => ({ handle: f.handle, relpath: f.relpath, store: tokens.get(rawStoreOf(f)), size: f.size ?? null, modified: f.modified ?? null }));
-  send({ id, ok: true, files, storages: withDcim.size });
+  send({ id, ok: true, files, storages: withDcim.size, storageCount: Math.max(tokens.size, 1), whole });
 }
 
 /** Validates a wpd.copy request before any device is looked up; returns the folder or undefined after a BAD_REQUEST reply. */

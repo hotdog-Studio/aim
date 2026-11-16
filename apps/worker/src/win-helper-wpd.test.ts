@@ -2,11 +2,12 @@
 // events, a busy device, an unplug in the middle of a copy) and `wpd.cancel` through it, on every platform. The real commands are in
 // win-helper-wpd.windows.test.ts and the helper's self-test. The script format is documented at the top of fake-win-helper.mjs.
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { WpdTransport } from './sources/camera/wpd-transport.ts';
 import { WinHelper } from './win-helper.ts';
 import type { HelperChild } from './win-helper.ts';
 
@@ -238,12 +239,48 @@ describe('the fake helper scripted with --wpd', { timeout: 20_000 }, () => {
       await expect(helper.request('wpd.files', { device: 'wia-scanner' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
 
-    it('counts the storages that have a DCIM: a device with files outside DCIM lists none and says 0; one with no storage is BUSY', async () => {
+    it('D92: counts the storages that have a DCIM; a device with none on any storage is read whole (every file listed, storages 0, whole true); one with no storage is BUSY', async () => {
       const elsewhere = { ...CAMERA, id: 'phone', files: [{ handle: 'p1', relpath: 'Music/song.mp3', size: 3 }] };
-      const helper = await startFake({ devices: [CAMERA, elsewhere, { ...CAMERA, id: 'empty', noStorage: true }] });
-      expect(await helper.request('wpd.files', { device: CAMERA_ID })).toMatchObject({ storages: 1 });
-      expect(await helper.request('wpd.files', { device: 'phone' })).toEqual({ files: [], storages: 0 });
+      const nothing = { ...CAMERA, id: 'blank', files: [] };
+      const helper = await startFake({ devices: [CAMERA, elsewhere, nothing, { ...CAMERA, id: 'empty', noStorage: true }] });
+      expect(await helper.request('wpd.files', { device: CAMERA_ID })).toMatchObject({ storages: 1, storageCount: 1, whole: false });
+      expect(await helper.request('wpd.files', { device: 'phone' })).toEqual({
+        files: [{ handle: 'p1', relpath: 'Music/song.mp3', store: 'store1', size: 3, modified: null }],
+        storages: 0,
+        storageCount: 1,
+        whole: true,
+      });
+      expect(await helper.request('wpd.files', { device: 'blank' })).toEqual({ files: [], storages: 0, storageCount: 1, whole: true });
       await expect(helper.request('wpd.files', { device: 'empty' })).rejects.toMatchObject({ code: 'BUSY' });
+    });
+
+    describe('the keys of the wpd.files reply: the real helper, the fake and the reader of the worker name the same ones', () => {
+      const KEYS = ['files', 'storageCount', 'storages', 'whole'];
+      const realKeys = (): string[] => {
+        const cs = readFileSync(path.join(import.meta.dirname, '..', '..', '..', 'tools', 'win-helper', 'Wpd.cs'), 'utf8');
+        const start = cs.indexOf('public static Dictionary<string, object> Files(Request request)');
+        const end = cs.indexOf('public static bool[] StoresToRead', start);
+        const body = start < 0 || end < 0 ? '' : cs.slice(start, end);
+        return [...body.matchAll(/result\["(\w+)"\]\s*=/g)].map((m) => m[1] as string).toSorted();
+      };
+
+      it('the C# Files() writes exactly files, storages, storageCount and whole', () => {
+        expect(realKeys()).toEqual(KEYS);
+      });
+
+      it('the fake answers with those keys, and the transport reads each of them from the reply', async () => {
+        const helper = await startFake({ devices: [{ ...CAMERA, files: [] }] });
+        const reply = await helper.request<Record<string, unknown>>('wpd.files', { device: CAMERA_ID });
+        expect(Object.keys(reply).toSorted()).toEqual(realKeys());
+        const reader = readFileSync(path.join(import.meta.dirname, 'sources', 'camera', 'wpd-transport.ts'), 'utf8');
+        for (const key of KEYS) expect(reader, key).toMatch(new RegExp(String.raw`reply\.${key}\b`));
+        // And through the reader itself: a renamed key would make the transport say nothing, or the wrong thing.
+        const lines: string[] = [];
+        const transport = new WpdTransport({ helper: () => helper, log: (line) => lines.push(line), tz: 'UTC' });
+        const [port] = await transport.detect();
+        await transport.list(port!);
+        expect(lines).toEqual(['wpd: Canon EOS R5 shows 1 storage, none with a DCIM folder, and no file on any of them: nothing to import from it']);
+      });
     });
 
     it('refuses a target whose .part already exists, and leaves that .part as it is', async () => {
