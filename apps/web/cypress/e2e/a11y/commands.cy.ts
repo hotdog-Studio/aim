@@ -105,11 +105,16 @@ describe('the accessibility commands', () => {
     cy.title().should('not.equal', '');
     // The moment the e2e lane's check hit once: content showing, no <title>, then the page's own again. The one timer is the only
     // thing that brings it back, so the check has to run inside the gap however slowly Cypress gets here.
+    // The timer starts once the gap is seen to be open, so a slow Cypress between the two cannot use up the second.
     cy.window({ log: false }).then((win) => {
       const release = holdTitlesOff(win);
-      win.setTimeout(release, 1000);
+      cy.document({ log: false })
+        .its('title')
+        .should('equal', '')
+        .then(() => {
+          win.setTimeout(release, 1000);
+        });
     });
-    cy.document({ log: false }).its('title').should('equal', '');
     cy.checkA11y();
     cy.title().should('not.equal', '');
   });

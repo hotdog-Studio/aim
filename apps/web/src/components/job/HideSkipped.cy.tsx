@@ -1137,6 +1137,63 @@ describe('Hide skipped on the job page', () => {
         cy.window().invoke('localStorage.getItem', HIDE_SKIPPED_KEY).should('equal', null);
       });
 
+      /** Files 1 to 250 imported, the other 250 skipped, 200 to a page: page 1 is a screenful of rows that show, so nothing looks on, and row 300 is on page 2. */
+      const BIG = filesOf(500, 250);
+      /** The strip as `serve` has it; the list answers by page, and `around` names the page that holds a row. */
+      function serveBig(): void {
+        serve(BIG);
+        cy.intercept(FILES, (req) => {
+          const around = req.query.around === undefined ? undefined : Number(req.query.around);
+          const n = around === undefined ? Number(req.query.page ?? 1) : Math.ceil(around / 200);
+          req.reply({ items: BIG.slice((n - 1) * 200, n * 200), total: 500, counts: { ...COUNTS, all: 500, imported: 250, skipped: 250 }, page: n, per_page: 200 });
+        }).as('files');
+      }
+
+      it('brings the page that holds a skipped file a tile names although the box is on and the page was not loaded: the row shows and the line says so', () => {
+        serveBig();
+        cy.mount(<JobView files={BIG} />);
+        cy.get(ROWS).should('have.length', 200);
+        cy.get('#file-300').should('not.exist');
+        cy.window().then((win) => {
+          win.dispatchEvent(new win.CustomEvent('aim:show-file', { detail: { rowid: 300, skipped: true } }));
+        });
+        cy.get('#file-300').should('be.visible');
+        cy.get(ROWS).should('have.length', 51); // page 2's 50 imported rows and the one opened
+        cy.contains('1 skipped file shown because you opened it').should('be.visible');
+        cy.get(BOX).should('be.checked');
+      });
+
+      it('does the same for a #file link the tab mounts with: its first request asks for the page that holds the row, so the row shows and the line says so', () => {
+        cy.window().then((win) => {
+          win.location.hash = '#file-300';
+        });
+        serveBig();
+        cy.mount(<JobView files={BIG} />);
+        cy.get('#file-300').should('be.visible');
+        cy.contains('1 skipped file shown because you opened it').should('be.visible');
+        cy.get('@files.all').then((calls) => {
+          const first = (calls as Array<{ request: { url: string } }>)[0]!;
+          expect(new URL(first.request.url).searchParams.get('around')).to.equal('300');
+        });
+      });
+
+      it('a #file link typed while Skipped is selected keeps the selection for a skipped file the list holds, and clears it for one it does not', () => {
+        serve(ALL);
+        cy.mount(<JobView files={ALL} />);
+        cy.contains('button', 'Skipped 154').click();
+        cy.get(ROWS).should('have.length', 154);
+        cy.window().then((win) => {
+          win.location.hash = '#file-100';
+        });
+        cy.get('#file-100').should('be.visible');
+        cy.contains('button', 'Skipped 154').should('have.attr', 'aria-pressed', 'true');
+        cy.window().then((win) => {
+          win.location.hash = '#file-2';
+        });
+        cy.contains('button', 'All 158').should('have.attr', 'aria-pressed', 'true');
+        cy.get('#file-2').should('be.visible');
+      });
+
       it('moves to the next file opened: the one before is hidden again', () => {
         cy.window().then((win) => {
           win.location.hash = '#file-100';

@@ -647,9 +647,9 @@ describe('<FilesTab>', () => {
         win.location.hash = hash;
       });
     /** What a strip tile's click sends the Files tab. */
-    const showFile = (rowid: number) =>
+    const showFile = (rowid: number, skipped = false) =>
       cy.window().then((win) => {
-        win.dispatchEvent(new win.CustomEvent('aim:show-file', { detail: { rowid } }));
+        win.dispatchEvent(new win.CustomEvent('aim:show-file', { detail: { rowid, skipped } }));
       });
     /** Two animation frames: React has run the effects of what it rendered last. */
     const settle = () =>
@@ -676,6 +676,35 @@ describe('<FilesTab>', () => {
       mountTab();
       cy.wait('@files');
       cy.get('#file-150').should(inView);
+    });
+
+    // The tab used to open page 1 for a hash it mounted with and never scroll to a row on a later page.
+    it('asks for the page that holds the row the hash names as the tab mounts, in its first request, and scrolls to it', () => {
+      cy.intercept(FILES, (req) =>
+        req.reply(
+          req.query.around === '207' ? page(fullPage('DCIM', 201), { total: 500, page: 2 }) : page(fullPage('DCIM'), { total: 500, page: Number(req.query.page ?? 1) }),
+        ),
+      ).as('paged');
+      setHash('file-207');
+      mountTab();
+      cy.wait('@paged').its('request.query').should('deep.equal', { around: '207' });
+      cy.get('#file-207').should(inView);
+      cy.contains('Showing 201–400 of 500').should('be.visible');
+      cy.get('@paged.all').should('have.length', 1);
+    });
+
+    it('keeps the Skipped selection for a skipped tile clicked in it, and clears it for any other tile', () => {
+      cy.intercept(FILES, (req) => req.reply(page(req.query.status === 'skipped' ? [skipped] : [file(), skipped]))).as('any');
+      mountTab();
+      cy.get('#file-7').should('exist');
+      cy.contains('button', 'Skipped 210').click();
+      cy.get('#file-7').should('not.exist');
+      showFile(8, true);
+      cy.contains('button', 'Skipped 210').should('have.attr', 'aria-pressed', 'true');
+      cy.get('#file-8').should('exist');
+      showFile(7, false);
+      cy.contains('button', 'All 340').should('have.attr', 'aria-pressed', 'true');
+      cy.get('#file-7').should('exist');
     });
 
     it('is scrolled into view, clear of the sticky header, when the hash changes after the rows loaded', () => {

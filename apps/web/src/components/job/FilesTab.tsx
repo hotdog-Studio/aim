@@ -76,6 +76,19 @@ function hashedRowid(): number | undefined {
   return Number.isSafeInteger(rowid) && rowid >= 1 ? rowid : undefined;
 }
 
+/** The row the hash names as the tab mounts, read at the first render so the first request already asks for its page; none on the server. */
+const hashedOnMount = (): number | undefined => (typeof document === 'undefined' ? undefined : hashedRowid());
+
+/**
+ * The list the Files tab draws, in the view `view`: the last list answered, whatever its url, so the table and the pager stay on
+ * screen under "Loading…" until the next page arrives (the keyboard focus stays on the button pressed, and the page does not
+ * collapse). Only `current`, the list that answers `url`, is acted on: the pager's buttons, the chain, what the box is told.
+ */
+function drawnList(loaded: Loaded | undefined, url: string, view: View): { drawn: Loaded & { list: ListBody } | undefined; current: ListBody | undefined } {
+  const drawn = view === 'list' && loaded !== undefined && 'list' in loaded ? loaded : undefined;
+  return { drawn, current: drawn?.url === url ? drawn.list : undefined };
+}
+
 /** One ask to bring a row into view: its own object, so asking for the same row again is a new ask. */
 interface RowAsk {
   rowid: number;
@@ -87,7 +100,7 @@ interface RowAsk {
  * the list for `url` has loaded with the row in it, the row is scrolled to the middle of the view
  * (the browser's own jump leaves it under the table's sticky header). When that list is already
  * shown (the same tile again) that is at once. The row the hash names as the tab mounts is
- * scrolled to once rows that hold it load. Each ask scrolls once: a later filter or page change
+ * scrolled to once rows that hold it load (`FilesTab` asks for the page that holds it from its first request). Each ask scrolls once: a later filter or page change
  * does not jump back to it. A file asked for this way is one the person opened: `mark` tells the page, which shows it
  * although it is skipped and skipped files are hidden. `rowCount` is how many rows are drawn: rows the list looks on
  * for by itself (pages after the one asked for) can bring the row in later, and then it is scrolled to.
@@ -426,7 +439,8 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
   const [q, setQ] = useState(''); // what was typed, once typing settles
   const [view, setView] = useState<View>('list');
   const [page, setPage] = useState(1);
-  const [around, setAround] = useState<number>(); // a strip click's row: the list is the page that holds it
+  // A strip click's row, or the row the URL's hash names as the tab mounts: the list is the page that holds it.
+  const [around, setAround] = useState<number | undefined>(hashedOnMount);
   const [loaded, setLoaded] = useState<Loaded>();
   /** The first page of each run the person left by Next, so Prev goes back to where they were rather than a page they have seen. */
   const [trail, setTrail] = useState<number[]>([]);
@@ -473,34 +487,31 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
     };
   }, [url]);
 
-  // The list drawn is the last list answered, whatever its url, while the view is the list: the table and the pager stay on
-  // screen under "Loading…" until the next page arrives, so the keyboard focus stays on the button pressed and the page does not
-  // collapse. Only the list that answers `url` (`current`) is acted on: the pager's buttons, the chain, what the box is told.
-  const answered = view === 'list' && loaded !== undefined && 'list' in loaded ? loaded : undefined;
-  const current = answered?.url === url;
-  const list = current ? answered.list : undefined;
+  const { drawn, current: list } = drawnList(loaded, url, view);
   const treeBody = loaded !== undefined && 'tree' in loaded ? loaded.tree : undefined;
   const openedPath = useOpenedDirs(jobId, opened, hide && view === 'tree');
   const treeAllHidden = treeBody !== undefined && everyFolderHidden(treeBody, hide, openedPath);
   const { rows, shown, last, wants, failed, retry } = useChainedList({
     jobId,
-    url: answered?.url ?? url,
+    url: drawn?.url ?? url,
     status,
     q,
-    list: answered?.list,
-    current,
+    list: drawn?.list,
+    current: list !== undefined,
     listView: view === 'list',
     hide,
     looksOn,
     opened,
   });
+  // The box is told only of a list that answers `url`: while the next page loads it knows nothing of it.
+  const known = list === undefined ? { rows: NO_ROWS, shown: NO_ROWS } : { rows, shown };
   useReportFiles({
     skippedSelected: status === 'skipped',
     tree: view === 'tree',
     ...whatShows(
       view === 'tree'
         ? { tree: true, hide, openedFolders: openedPath?.length ?? 0, allHidden: treeAllHidden }
-        : { tree: false, hide, opened, rows: current ? rows : NO_ROWS, shown: current ? shown : NO_ROWS, wants },
+        : { tree: false, hide, opened, rows: known.rows, shown: known.shown, wants },
     ),
     ...(wants ? { looking: { looked: last === undefined ? 0 : Math.min(last.page * last.per_page, last.total), total: last?.total ?? 0 } } : {}),
   });
@@ -574,7 +585,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
         </p>
       )}
       {treeBody !== undefined && <FileTree tree={treeBody} hide={hide} opened={openedPath} />}
-      {answered !== undefined && last !== undefined && (
+      {drawn !== undefined && last !== undefined && (
         <>
           <FileList rows={rows} items={shown} looking={wants} exporters={exporters} />
           {failed !== undefined && (
@@ -586,7 +597,7 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
             </p>
           )}
           {last.total > last.per_page && (
-            <Pager list={answered.list} last={last} hidden={rows.length - shown.length} onPrev={prev} onNext={next} />
+            <Pager list={drawn.list} last={last} hidden={rows.length - shown.length} onPrev={prev} onNext={next} />
           )}
         </>
       )}
