@@ -245,6 +245,8 @@ export interface PtpIpTransportDeps {
   makers?: readonly MakerSteps[];
   /** The zone the worker renders dates in (its `TZ`); default this process's own. A copy's time is the camera's wall clock in this zone (`copyTimeOf`). */
   tz?: string;
+  /** Where the one DeviceInfo line of each identify goes (what a first hardware check needs to read); default nowhere. */
+  log?: (line: string) => void;
 }
 
 export class PtpIpTransport implements CameraTransport {
@@ -255,6 +257,7 @@ export class PtpIpTransport implements CameraTransport {
   private readonly store: LocalStore;
   private readonly makers: readonly MakerSteps[];
   private readonly tz: string | undefined;
+  private readonly log: (line: string) => void;
   /** The GUID presented on each port, once chosen. */
   private readonly guidOf = new Map<string, string>();
   /** The ports whose GUID is saved with their card. */
@@ -268,6 +271,7 @@ export class PtpIpTransport implements CameraTransport {
     this.store = deps.store ?? fileStore;
     this.makers = deps.makers ?? [];
     this.tz = deps.tz;
+    this.log = deps.log ?? (() => undefined);
   }
 
   /** The camera behind a card's `port` key. */
@@ -288,20 +292,39 @@ export class PtpIpTransport implements CameraTransport {
     return Buffer.from(hex, 'hex');
   }
 
-  /** Keeps the GUID with the camera's card once the camera has told us which card it is. */
+  /**
+   * Keeps the GUID with the camera's card once the camera has told us which card it is. The store is asked on every connection (it answers at
+   * once when the row already holds this GUID), so a card that was deleted and is listed again gets the GUID saved with its new row; and a
+   * deleted card whose GUID was saved is the camera meeting AIM as a stranger again: the next connection presents a new one (M1).
+   */
   private remember(port: CameraPort, info: DeviceInfo): void {
-    if (this.saved.has(port.key)) return;
     const identity = identityOf(info);
     const id = ptpVolumeId(identity.model ?? NETWORK_MODEL, port.key, identity.serial ?? null);
     const hex = this.guidOf.get(port.key);
-    if (hex !== undefined && this.guids.save(id, port.key, hex)) this.saved.add(port.key);
+    if (hex === undefined) return;
+    if (this.guids.save(id, port.key, hex)) this.saved.add(port.key);
+    else if (this.saved.delete(port.key)) this.guidOf.delete(port.key);
   }
 
   private async openSession(port: CameraPort, signal?: AbortSignal): Promise<PtpIpSession> {
     const { host, port: tcp } = parseAddress(port.address ?? port.key.slice(NETWORK_PORT_PREFIX.length));
     const session = await PtpIpSession.open({ host, port: tcp, guid: this.guidFor(port.key), friendlyName: FRIENDLY_NAME, connect: this.connect, timers: this.timers, signal, makers: this.makers });
-    this.remember(port, session.deviceInfo);
+    try {
+      this.remember(port, session.deviceInfo);
+    } catch (e) {
+      // A store that throws (the database busy, a full disk) must not leave the camera held by a session nobody will close (M2).
+      await session.close().catch(() => undefined);
+      throw e;
+    }
     return session;
+  }
+
+  /** One line per identify: who the camera says it is and which vendor extension it speaks (no serial number). Its own words, quoted. */
+  private logDeviceInfo(port: CameraPort, info: DeviceInfo): void {
+    const extension = `0x${info.vendorExtensionId.toString(16).padStart(8, '0')}`;
+    this.log(
+      `ptpip: ${port.address ?? port.key} says its maker is ${JSON.stringify(info.manufacturer)} and its model ${JSON.stringify(info.model)}, with vendor extension ${extension} ${JSON.stringify(info.vendorExtensionDesc)}`,
+    );
   }
 
   async identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity> {
@@ -310,6 +333,7 @@ export class PtpIpTransport implements CameraTransport {
     let session: PtpIpSession | undefined;
     try {
       session = await this.openSession(port, deadline.signal);
+      this.logDeviceInfo(port, session.deviceInfo);
       return identityOf(session.deviceInfo);
     } catch (e) {
       throw failureOf(e, true);
@@ -378,6 +402,11 @@ export class PtpIpTransport implements CameraTransport {
     return entries;
   }
 
+  private async sizeOf(session: PtpIpSession, handle: number, info: ObjectInfo): Promise<number> {
+    if (info.size32 !== SIZE_UNKNOWN) return info.size32;
+    return (await session.objectSize(handle)) ?? info.size32;
+  }
+
   /** The handles not yet known, read (info and size) and added; the new entries are returned. */
   private async addObjects(session: PtpIpSession, handles: readonly number[], entries: Map<number, Entry>, budget: { objects: number }): Promise<Entry[]> {
     const added: Entry[] = [];
@@ -385,7 +414,8 @@ export class PtpIpTransport implements CameraTransport {
       if (entries.has(handle)) continue;
       if (++budget.objects > MAX_OBJECTS) throw new Error(`The camera lists more than ${MAX_OBJECTS} files and folders`);
       const info = await session.objectInfo(handle); // NOSONAR S9382: one transaction at a time on a session
-      const size = info.format === FORMAT_ASSOCIATION ? 0 : ((await session.objectSize(handle)) ?? info.size32); // NOSONAR S9382: one transaction at a time on a session
+      // The 64-bit size is asked for only when ObjectInfo's 32 bits say "4 GiB or more" (all ones): that halves the requests of a listing (M7).
+      const size = info.format === FORMAT_ASSOCIATION ? 0 : await this.sizeOf(session, handle, info); // NOSONAR S9382: one transaction at a time on a session
       const entry: Entry = { handle, info, size };
       entries.set(handle, entry);
       added.push(entry);

@@ -4,7 +4,7 @@ import { ManualTimers } from '../../../test/helpers/manual-timers.ts';
 import { CODE, T, dataPhase, packet, response, startResponder, u32, u64 } from '../../../test/fixtures/ptpip-responder.ts';
 import type { Responder, ResponderOptions } from '../../../test/fixtures/ptpip-responder.ts';
 import { OP, ProtocolError } from './packets.ts';
-import { CANCEL_GRACE_MS, CancelledError, OPERATION_TIMEOUT_MS, PtpIpSession, RATE_WINDOW_MS } from './session.ts';
+import { CANCEL_GRACE_MS, CancelledError, OPERATION_TIMEOUT_MS, PtpIpSession, RATE_WINDOW_MS, realTimers } from './session.ts';
 import type { ByteSink } from './session.ts';
 
 /**
@@ -151,5 +151,14 @@ describe('a handle list too long for one answer says what happened', () => {
     expect(failure.message).toMatch(/more than 100000 objects in one answer/);
     expect(failure.message).toMatch(/folder/);
     expect(session.alive).toBe(false);
+  });
+});
+
+describe('the real clock of the session', () => {
+  it('M5: measures with a clock that only runs forward, not the wall clock, so a clock change during a transfer cannot miscount the sink', () => {
+    const reading = realTimers.now?.() ?? Number.NaN;
+    // The wall clock reads about 1.7e12 ms; a monotonic one reads the time since the process began.
+    expect(Math.abs(reading - performance.now())).toBeLessThan(1000);
+    expect(reading).toBeLessThan(Date.now() / 2);
   });
 });

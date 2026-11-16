@@ -500,8 +500,10 @@ describe('the initiator GUID', () => {
     expect(used.size).toBe(1);
     const [guid] = [...used] as string[];
     expect(guid).toMatch(/^[\da-f]{32}$/);
-    // Saved once, under the id the core will give the card, as soon as the camera had said who it is.
-    expect(saved).toEqual([[`ptp-SN9`, port.key, guid]]);
+    // Saved under the id the core will give the card, as soon as the camera had said who it is, and offered again at each later connection (the
+    // store answers at once when the row already holds it): every offer is the same one.
+    expect(saved).toHaveLength(3);
+    expect(saved.every((s) => s.join('|') === [`ptp-SN9`, port.key, guid].join('|'))).toBe(true);
   });
 
   it('presents the remembered GUID after a restart, ignores one that is not 32 hex digits, and tries again to save while the card has no row', async () => {
@@ -535,8 +537,72 @@ describe('the initiator GUID', () => {
     rows = true;
     await late.identify(port, 10_000);
     await late.identify(port, 10_000);
-    expect(saves).toHaveLength(2);
+    expect(saves).toHaveLength(3);
     expect(new Set(saves).size).toBe(1);
+  });
+
+  it('M1: a card that is deleted after its GUID was saved makes the camera a stranger again, and the new row of the same camera gets the new GUID', async () => {
+    await start({ serial: 'SN9' });
+    let row = true;
+    const stored = new Map<string, string>();
+    const guids: GuidStore = {
+      lookup: (key) => (row ? stored.get(key) : undefined),
+      save: (_id, key, guid) => {
+        if (!row) return false;
+        stored.set(key, guid);
+        return true;
+      },
+    };
+    const transport = transportOf({ guids });
+    const port = await portOf(transport);
+    await transport.identify(port, 10_000);
+    await transport.identify(port, 10_000);
+    row = false; // Delete card
+    await transport.identify(port, 10_000); // still presents the old one: the deletion is seen when the store is asked
+    await transport.identify(port, 10_000);
+    row = true; // the camera is listed again: a new row
+    await transport.identify(port, 10_000);
+    await transport.identify(port, 10_000);
+    const used = responder.seen.filter((s) => s.type === T.InitCmdReq).map((s) => s.guid) as string[];
+    expect(used).toHaveLength(6);
+    expect(new Set(used.slice(0, 3)).size).toBe(1);
+    expect(used[3]).not.toBe(used[0]);
+    expect(new Set(used.slice(3)).size).toBe(1);
+    expect(stored.get(port.key)).toBe(used[3]);
+  });
+
+  it('M2: a store that throws while saving does not leave the camera held by an open session', async () => {
+    await start({ serial: 'SN9' });
+    const transport = transportOf({
+      guids: {
+        lookup: () => undefined,
+        save: () => {
+          throw new Error('database is locked');
+        },
+      },
+    });
+    await expect(transport.identify(await portOf(transport), 10_000)).rejects.toThrow('database is locked');
+    await vi.waitFor(() => expect(responder.open).toBe(0));
+  });
+});
+
+describe('what the transport says and asks while it lists', () => {
+  it('logs one line per identify with the camera’s own maker, model and vendor extension, and never its serial number', async () => {
+    await start({ serial: 'SN-SECRET-9', objects: [jpg(1, 'A.JPG', 'abc')] });
+    const lines: string[] = [];
+    const transport = transportOf({ log: (line) => lines.push(line) });
+    await transport.identify(await portOf(transport), 10_000);
+    await listOf(transport);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/^ptpip: .+ says its maker is ".*" and its model ".*", with vendor extension 0x[\da-f]{8} ".*"$/);
+    expect(lines[0]).not.toContain('SN-SECRET-9');
+  });
+
+  it('M7: asks for the 64-bit size only of a file whose ObjectInfo size is all ones', async () => {
+    await start({ objects: [jpg(1, 'SMALL.JPG', 'abc'), { handle: 2, storage: STORE, parent: 0, name: 'BIG.MP4', size: 2n ** 32n + 7n }] });
+    const { files } = await listOf(transportOf());
+    expect(files.map((f) => f.size).toSorted((a, b) => a - b)).toEqual([3, 2 ** 32 + 7]);
+    expect(responder.seen.filter((s) => s.op === OP.GetObjectPropValue)).toHaveLength(1);
   });
 });
 

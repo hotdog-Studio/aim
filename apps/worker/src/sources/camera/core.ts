@@ -71,12 +71,12 @@ const foldsCase = (platform: Platform): boolean => platform === 'win32' || platf
 
 /**
  * The fold two names are compared by on a case-folding platform: Unicode NFC (composed and decomposed accents are one name on APFS and HFS+), then
- * upper case, then lower case (the round trip joins what a plain lower-casing leaves apart: final and medial sigma, long s, dotless i, and an
+ * lower case (so the capital sharp s joins the small one before the next step expands it), upper case, then lower case (the round trip joins what a plain lower-casing leaves apart: final and medial sigma, long s, dotless i, and an
  * expansion such as the sharp s, which is SS). NTFS compares by its own upcase table and APFS by its own normalisation, and neither is exactly any
  * JavaScript fold, so this one is deliberately wide: when in doubt two names are treated as twins, because refusing one file is the safe side and
  * overwriting another's copy is not. Used for the twin key and the staging suffix only; the name a file is written under is never changed.
  */
-const foldName = (s: string): string => s.normalize('NFC').toUpperCase().toLowerCase();
+const foldName = (s: string): string => s.normalize('NFC').toLowerCase().toUpperCase().toLowerCase();
 
 /** The text of a failure a transport threw: its own message (what the user may read), not `messageOf`'s code suffix. */
 const detailOf = (e: unknown): string => (e instanceof Error ? e.message : messageOf(e));

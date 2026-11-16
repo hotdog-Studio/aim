@@ -751,6 +751,8 @@ describe('the twin key folds names as far as a file system might (Task 202 fix r
     ['ſ.jpg', 's.jpg'],
     ['ı.jpg', 'I.jpg'],
     ['straße.jpg', 'STRASSE.jpg'],
+    ['STRAẞE.jpg', 'strasse.jpg'],
+    ['STRAẞE.jpg', 'straße.jpg'],
     ['IMG_1.JPG', 'img_1.jpg'],
     ['Å.jpg', 'Å.jpg'],
   ];

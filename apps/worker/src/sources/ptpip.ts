@@ -48,7 +48,7 @@ export interface PtpIpSourceDeps {
 /** Cameras over PTP/IP: the camera core over the PTP/IP transport. Its cards' port keys are `ptpip:<host>:<port>`. */
 export class PtpIpSource extends CameraSource {
   constructor(deps: PtpIpSourceDeps) {
-    const transport = new PtpIpTransport({ cameras: deps.cameras, guids: deps.guids, connect: deps.connect, timers: deps.timers, store: deps.store, tz: deps.tz });
+    const transport = new PtpIpTransport({ cameras: deps.cameras, guids: deps.guids, connect: deps.connect, timers: deps.timers, store: deps.store, tz: deps.tz, log: deps.log });
     super({
       transport,
       kind: 'ptpip',

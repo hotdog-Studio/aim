@@ -111,7 +111,8 @@ export const realTimers: Timers = {
     const timer = setTimeout(fn, ms);
     return () => clearTimeout(timer);
   },
-  now: () => Date.now(),
+  // A clock that only runs forward: a change of the wall clock during a transfer must not miscount the time spent in AIM's own sink (M5).
+  now: () => performance.now(),
 };
 
 // ---- errors ---------------------------------------------------------------------------------------------------------------
