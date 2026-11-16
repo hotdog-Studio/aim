@@ -83,12 +83,13 @@ function ejecting(): Source {
 
 const CAPS = { mounts: false, camera: false, cameraFolders: false, removable: true };
 
-function make(source: Source = ejecting()): DeviceManager {
+/** `sources` is asked at every poll when given (a settings change adds, rebuilds or removes entries); else the one entry of `source`. */
+function make(source: Source = ejecting(), sources?: () => SourceEntry[]): DeviceManager {
   const bus = new Bus();
   bus.on((e) => events.push(e));
   const entry: SourceEntry = declared(source, { capabilities: CAPS, instance: 'volumes', name: 'Card reader' });
   return new DeviceManager({
-    sources: [entry],
+    sources: sources ?? [entry],
     db,
     bus,
     settings: () => settingsDoc,
@@ -375,6 +376,40 @@ describe('an ejected card in the polls', () => {
     await expect(dm.openSession('1A2B-3C4D')).rejects.toBeInstanceOf(ConflictError);
     expect(enqueued).toEqual([]);
     expect(opened).toBe(1);
+  });
+
+  describe('when its source instance is removed in the settings (ledger 445)', () => {
+    /** The instance 'volumes' lists the card; any other lists nothing, so the card is only ever the first one's. */
+    const entryOf = (instance = 'volumes'): SourceEntry =>
+      declared(instance === 'volumes' ? ejecting() : { ...plain(), poll: async () => [] }, { capabilities: CAPS, instance, name: 'Card reader' });
+
+    it('is gone with a device_removed event at the next poll, not 24 hours later', async () => {
+      let entries = [entryOf()];
+      const dm = make(undefined, () => entries);
+      await dm.tick();
+      await dm.unmount('1A2B-3C4D');
+      present = [];
+      await dm.tick();
+      expect(stateOf(dm)).toBe('ejected');
+      entries = [];
+      await dm.tick();
+      expect(dm.get('1A2B-3C4D')).toBeUndefined();
+      expect(removedEvents()).toEqual(['1A2B-3C4D']);
+    });
+
+    it('stays when the instance is rebuilt by a settings change (a new entry of the same instance id), and goes when another instance remains', async () => {
+      let entries = [entryOf(), entryOf('other')];
+      const dm = make(undefined, () => entries);
+      await dm.tick();
+      await dm.unmount('1A2B-3C4D');
+      present = [];
+      entries = [entryOf(), entryOf('other')];
+      await dm.tick();
+      expect(stateOf(dm)).toBe('ejected');
+      entries = [entryOf('other')];
+      await dm.tick();
+      expect(dm.get('1A2B-3C4D')).toBeUndefined();
+    });
   });
 
   it('is not brought back by a settings re-evaluation', async () => {

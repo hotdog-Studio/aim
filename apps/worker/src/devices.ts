@@ -341,7 +341,7 @@ export class DeviceManager {
     // In turn by design (R494), so S9382 (await in a loop) is waived: block and PTP both touch USB, and `present` fills in order.
     for (const entry of entries) await this.pollSource(entry, present); // NOSONAR
 
-    await this.removeGone(present);
+    await this.removeGone(present, entries);
     const admitted: Array<Promise<void>> = [];
     for (const [key, { info, entry }] of present) {
       if (this.staleForEjected(key, info)) continue;
@@ -360,11 +360,11 @@ export class DeviceManager {
    * map, so this walks a snapshot of it. An ejected card is not removed by a poll that no longer lists it (see `ejectedGone`), and a
    * card whose eject is in flight is not removed for being absent: the eject's answer decides what its row reads.
    */
-  private async removeGone(present: Map<string, PolledDevice>): Promise<void> {
+  private async removeGone(present: Map<string, PolledDevice>, entries: readonly SourceEntry[]): Promise<void> {
     const snapshot = [...this.devices];
     for (const [key, d] of snapshot) {
       if (d.state === 'ejected') {
-        if (this.ejectedGone(d, key, present)) this.forget(key, d);
+        if (this.ejectedGone(d, key, present, entries)) this.forget(key, d);
       } else if (d.ejecting !== true || present.has(key)) {
         // The sources are polled in turn and a removal closes a session, so the removals wait for each other.
         if (present.get(key)?.info.id !== d.info.id) await this.handleRemoved(key, d); // NOSONAR
@@ -374,10 +374,12 @@ export class DeviceManager {
 
   /**
    * An ejected card's row goes when a poll lists a volume at its key (a card, the same or another, in the slot again: a new plug) or with
-   * its id (the same card back under another key), or once `EJECTED_KEEP_MS` have passed since the eject; a poll that lists nothing
-   * keeps it. Nothing is closed or unmounted: the card was released before it was ejected.
+   * its id (the same card back under another key), or once `EJECTED_KEEP_MS` have passed since the eject, or when its source instance is
+   * no longer in the settings (compared by instance id: a settings change rebuilds an entry and must not drop the row); a poll that lists
+   * nothing keeps it. Nothing is closed or unmounted: the card was released before it was ejected.
    */
-  private ejectedGone(device: Device, key: string, present: Map<string, PolledDevice>): boolean {
+  private ejectedGone(device: Device, key: string, present: Map<string, PolledDevice>, entries: readonly SourceEntry[]): boolean {
+    if (!entries.some((e) => e.instance === device.entry.instance)) return true;
     // Only a listing asked for after the eject answered can show the card back: an older one still saw the volume the eject was removing.
     const after = (p: PolledDevice): boolean => device.ejectedSeq === undefined || p.listedAt > device.ejectedSeq;
     const here = present.get(key);
