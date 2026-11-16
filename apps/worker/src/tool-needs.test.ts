@@ -90,6 +90,19 @@ describe('TOOL_NEEDS', () => {
       expect(new Set(ids).size).toBe(ids.length);
     }
   });
+
+  it('keeps a windowsOnly need (the helper) apart from the other rules: no windows, fetchedBy or builtIn, and none of its tools is fetched by tools:fetch', () => {
+    const windowsOnly = allNeeds().filter((n) => n.windowsOnly === true);
+    expect(windowsOnly.map((n) => `${n.kind}:${n.typeId}`)).toEqual(['source:volumes', 'source:wpd']);
+    for (const need of windowsOnly) {
+      expect(need.tools).toEqual([HELPER_TOOL]);
+      expect(need.windows).toBeUndefined();
+      expect(need.fetchedBy).toBeUndefined();
+      expect(need.builtIn).toBeUndefined();
+      expect(need.when).toBeUndefined();
+      for (const tool of need.tools) expect(FETCHED_ON_WINDOWS.has(tool)).toBe(false);
+    }
+  });
 });
 
 describe('restic with an rclone: repository needs rclone (the exporter’s own test of the repository)', () => {

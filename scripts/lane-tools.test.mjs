@@ -326,7 +326,7 @@ describe('the lane image', () => {
 
 describe('the Windows tools list (Task 197): docs/deploy.md, the install groups, TOOL_NEEDS and the lane probes agree', async () => {
   const deploy = readFileSync(join(ROOT, 'docs', 'deploy.md'), 'utf8');
-  const { allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+  const { HELPER_TOOL, allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
   /** The lines of the "Tools on Windows" section, up to the next heading of its level or above. */
   const section = (() => {
     const lines = deploy.split('\n');
@@ -345,8 +345,8 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
     const inGroups = WINDOWS_TOOL_GROUPS.flatMap((g) => g.names);
     assert.equal(new Set(inGroups).size, inGroups.length, 'a tool is in two groups');
     for (const { cmd } of probesFor(PINS)) assert.ok(inGroups.includes(cmd), `probe ${cmd} is in no group`);
-    // The Windows helper (`windowsOnly`) is built with AIM, not installed from a group: it has no row in the table.
-    const onWindows = toolNames().filter((name) => allNeeds().some((n) => n.tools.includes(name) && n.windows !== false && n.windowsOnly !== true));
+    // The Windows helper is built with AIM, not installed from a group: it has no row in the table. Any other tool, a Windows-only one too, does.
+    const onWindows = toolNames().filter((name) => name !== HELPER_TOOL && allNeeds().some((n) => n.tools.includes(name) && n.windows !== false));
     for (const name of onWindows) assert.ok(inGroups.includes(name), `${name} (TOOL_NEEDS) is in no group`);
     const known = new Set([...probesFor(PINS).map((p) => p.cmd), ...toolNames()]);
     for (const name of inGroups) assert.ok(known.has(name), `${name} is in a group but is no probe and no TOOL_NEEDS tool`);
