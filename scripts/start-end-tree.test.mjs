@@ -10,7 +10,8 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import process from 'node:process';
-import { CIM_UTC_TICKS, endChild, endTree, listWindowsProcesses, olderThan, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
+import { CIM_UTC_TICKS, descendants, endChild, endTree, listWindowsProcesses, olderThan, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
+import { provenDescendants } from '../apps/worker/src/sys.ts';
 import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
@@ -126,6 +127,26 @@ describe('pidsToEnd', () => {
     assert.deepEqual(pidsToEnd(TREE, 100), [103, 102, 101, 100]);
   });
 });
+describe('the scripts and the worker prove a descendant by the same rule (apps/worker/src/sys.ts provenDescendants)', () => {
+  // The rule lives twice (start.mjs is copied alone and cannot import the worker's TypeScript); these cases hold the two to one answer.
+  const cases = [
+    ['a plain tree', TREE, 100],
+    ['a leaf', TREE, 200],
+    ['a stranger that names a reused parent pid (older than it)', [proc(100, 1, 100), proc(101, 100, 110), proc(102, 100, 50), proc(103, 102, 120)], 100],
+    ['a grandchild older than its own parent', [proc(100, 1, 100), proc(101, 100, 110), proc(103, 101, 105)], 100],
+    ['children that began at the very moment of their parent', [proc(100, 1, 100), proc(101, 100, 100)], 100],
+    ['a listing past 2^53 ticks', [proc(100, 1, '9007199254740993'), proc(101, 100, '9007199254740992'), proc(102, 100, '9007199254740994')], 100],
+    ['a cycle of parent pids', [proc(100, 101, 100), proc(101, 100, 110)], 100],
+  ];
+  for (const [name, list, root] of cases) {
+    it(`gives one answer for ${name}`, () => {
+      const here = descendants(list, root).slice(1).map((p) => p.pid);
+      const there = provenDescendants(list, { pid: root, started: list.find((p) => p.pid === root).started });
+      assert.deepEqual(there.toSorted((a, b) => a - b), here.toSorted((a, b) => a - b));
+    });
+  }
+});
+
 describe('the creation time is read in UTC (m6)', () => {
   it('the listing is Windows PowerShell\'s Get-WmiObject over the raw CIM date, converted by CIM_UTC_TICKS (the CIM cmdlets drop the offset)', () => {
     assert.match(WINDOWS_LISTING_TEXT, /^Get-WmiObject Win32_Process/);

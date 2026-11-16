@@ -8,8 +8,9 @@
 // - `runProgram` (`runInstaller` is the same without output): runs one program with a timeout whose end is the end of the WHOLE tree it started. `spawnSync`'s timeout kills only the
 //   client it started; Windows Installer's client can have children, and so can pip. On the timeout the injected `endTree(pid)` is called once with the pid of
 //   the process this function spawned: the real one is the PRODUCT's tree killer (apps/worker/src/sys.ts `endTree`, `endProcessTree` below): on Windows
-//   `taskkill /PID <pid> /T /F` by that pid (never by image name), elsewhere the process GROUP (the program is started as the leader of one: `detached`) and its
-//   descendants by parent pid, SIGKILL at once; off Windows the run then settles only once the program is gone (bounded), and SIGINT, SIGTERM and SIGHUP
+//   `taskkill /F` of the tool and of the descendants the process list PROVES (one that began before its listed parent is a stranger; no `/T`, no image name), and
+//   nothing at all when the program has already exited (its pid may be a stranger's), elsewhere the process GROUP (the program is started as the leader of one:
+//   `detached`) and its descendants by parent pid, SIGKILL at once; off Windows the run then settles only once the program is gone (bounded), and SIGINT, SIGTERM and SIGHUP
 //   end the tree too while it runs (the detached program no longer gets the terminal's Ctrl+C; fix round 4). What it
 //   does NOT end: the Windows Installer SERVICE (msiserver) that msiexec may have asked to do part of the work is a system service started by
 //   Windows, not a child of the client; it is never touched, and it may finish or time out by itself.
@@ -47,8 +48,9 @@ export function systemDirectory() {
 /**
  * Ends the process `pid` and everything it started with the PRODUCT's tree killer (apps/worker/src/sys.ts `endTree`: one mechanism, not a second one in the
  * scripts), without grace (SIGKILL at once off Windows; `taskkill /F` on Windows has none either). On Windows the system directory (from the process loader,
- * `systemDirectory()`) gives `taskkill`'s place; without it nothing is started and this throws. Off Windows the group of `pid` is signalled (the program leads one,
- * see `runProgram`) and so are the descendants found by parent pid. `endTree` is the test seam.
+ * `systemDirectory()`) gives `taskkill`'s place; without it nothing is started and this throws. The product's tree killer ends the tool and the descendants its process
+ * list proves, never by `taskkill /T`. Off Windows the group of `pid` is signalled (the program leads one, see `runProgram`) and so are the descendants found by parent pid.
+ * `endTree` is the test seam.
  */
 export async function endProcessTree(pid, { platform = process.platform, systemDirectory: directory, endTree }) {
   const end = endTree ?? (await import(new URL('../apps/worker/src/sys.ts', import.meta.url).href)).endTree;
@@ -104,7 +106,7 @@ function endOnSignals(pid, { endTree, signals, raise }) {
 
 /**
  * Runs `file args` (no shell, no input, no window; `env` when given) and resolves with `{ status }` when it exits, `{ status: null, error }` when it cannot start,
- * and, after `timeoutMs`, `{ status: null, error: ETIMEDOUT, ended: true }` once `endTree(pid)` has returned (on Windows: `taskkill /T /F` has finished) and, off
+ * and, after `timeoutMs`, `{ status: null, error: ETIMEDOUT, ended: true }` once `endTree(pid)` has returned (on Windows: `taskkill /F` of the proven pids has finished; with no `endTree` call when the program had already exited) and, off
  * Windows, once the program is gone too: there `endTree` only QUEUES a SIGKILL, so a caller that removes the program's folder next would race a process still
  * being torn down; the wait is bounded by SETTLE_AFTER_END_MS. `capture` also keeps its output as `stdout` and `stderr`. Off Windows the program is started
  * `detached`, the leader of a process group of its own, so that the tree killer can signal the whole group (the way the product starts a streamed tool); on
@@ -118,6 +120,7 @@ export function runProgram(file, args, { timeoutMs, endTree, env, capture = fals
     let timedOut = false;
     let endReturned = false;
     let exited = false;
+    let gone = false;
     let timer;
     let stdout = '';
     let stderr = '';
@@ -141,6 +144,9 @@ export function runProgram(file, args, { timeoutMs, endTree, env, capture = fals
     child.stdout?.setEncoding?.('utf8').on('data', (chunk) => (stdout = keep(stdout, chunk)));
     child.stderr?.setEncoding?.('utf8').on('data', (chunk) => (stderr = keep(stderr, chunk)));
     child.on('error', (error) => done({ status: null, error }));
+    child.on('exit', () => {
+      gone = true;
+    });
     child.on(capture ? 'close' : 'exit', (code) => {
       exited = true;
       if (!timedOut) done({ status: code });
@@ -149,7 +155,9 @@ export function runProgram(file, args, { timeoutMs, endTree, env, capture = fals
     if (platform !== 'win32' && child.pid !== undefined) dropSignals = endOnSignals(child.pid, { endTree, signals, raise });
     timer = timers.set(() => {
       timedOut = true;
-      void endQuietly(endTree, child.pid).then(() => {
+      // On Windows a program that has exited has given its pid back, and its tree is no longer found by it: nothing is ended by that pid (it may be a stranger's by now).
+      const end = platform === 'win32' && gone ? Promise.resolve() : endQuietly(endTree, child.pid);
+      void end.then(() => {
         endReturned = true;
         if (platform === 'win32' || exited) done(timeoutResult);
         else timer = timers.set(() => done(timeoutResult), SETTLE_AFTER_END_MS);

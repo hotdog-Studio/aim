@@ -88,7 +88,7 @@ export const WINDOWS_ALLOWED_SKIPS = [
   {
     suite: 'apps/worker/src/exporters/restic.lane.test.ts',
     title: /fails a file restic cannot read with its message/,
-    reason: 'This case makes the file unreadable with mode 000, which Windows does not have. A file restic cannot read does exist on Windows (a deny entry, an exclusive lock) but is another case, to be written as its own; until then this one has no Windows form.',
+    reason: 'This case makes the file unreadable with mode 000, which Windows does not have. So this case has no Windows form, and no Windows case stands in for it: a file restic cannot read does exist there (a deny entry, an exclusive lock), but nothing here asserts the message restic gives for one.',
   },
 ];
 

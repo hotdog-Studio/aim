@@ -7,7 +7,8 @@ import { describe, it } from 'node:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createdAt, goneWithin, isRunningPosix, knownAlive, knownAliveWhenWritten, READ_TIMEOUT_MS, readWindows, stillOurs } from './test-processes.mjs';
+import { CIM_UTC_TICKS } from './start.mjs';
+import { createdAt, goneWithin, isRunningPosix, knownAlive, knownAliveWhenWritten, READ_TIMEOUT_MS, readScript, readWindows, stillOurs } from './test-processes.mjs';
 
 /** A Windows reader over a table: the creation time (ms) each pid has "now". */
 const table = (rows) => ({ platform: 'win32', read: async () => Object.entries(rows).map(([pid, ms]) => `${pid} ${ms}`).join('\r\n') });
@@ -57,6 +58,27 @@ describe('readWindows asks the PowerShell it is given (the command locates it fr
     assert.equal(calls.length, 1);
     assert.equal(calls[0].options.timeout, READ_TIMEOUT_MS);
     assert.ok(READ_TIMEOUT_MS > 0 && READ_TIMEOUT_MS <= 60_000, `${READ_TIMEOUT_MS}`);
+  });
+});
+
+describe('the creation time is read as UTC, by the same conversion as the supervisor’s process list (scripts/start.mjs)', () => {
+  it('asks PowerShell with CIM_UTC_TICKS over the raw CIM date, never a local DateTime', async () => {
+    const scripts = [];
+    await readWindows([7, 9], 'powershell.exe', async (file, args) => {
+      scripts.push(args.at(-1));
+      return { stdout: '' };
+    });
+    assert.equal(scripts.length, 1);
+    assert.ok(scripts[0].includes(CIM_UTC_TICKS), 'the shared conversion is in the script');
+    assert.ok(scripts[0].includes('Get-WmiObject Win32_Process -Filter "ProcessId=7 OR ProcessId=9"'), scripts[0]);
+    assert.ok(!/Get-CimInstance|DateTimeOffset/.test(scripts[0]), 'no local-time reader');
+    assert.equal(scripts[0], readScript('ProcessId=7 OR ProcessId=9'));
+  });
+
+  it('turns the UTC ticks into epoch milliseconds (the epoch is 621355968000000000 ticks from year 1; the real reader is checked against a real process below)', () => {
+    const script = readScript('ProcessId=1');
+    assert.ok(script.includes('621355968000000000'), script);
+    assert.ok(script.includes('/ 10000'), script);
   });
 });
 

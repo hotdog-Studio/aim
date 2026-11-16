@@ -5,13 +5,15 @@
 // its ready file, or when the test read the pid from something running): a process that took the pid afterwards was created after the
 // first one ended, so after that moment. Off Windows the pid alone is kept (a pid is not reused within milliseconds there).
 // The Windows reader is injectable, so the logic runs on every platform; `readWindows` answers "<pid> <creation time, epoch ms>" lines
-// for the pids that exist.
+// for the pids that exist. It reads the creation time the way scripts/start.mjs does (`CIM_UTC_TICKS`: the raw CIM date and its own offset, to UTC),
+// not as a local `DateTime`, which in the hour the clocks repeat in autumn is one of two instants.
 import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { promisify } from 'node:util';
+import { CIM_UTC_TICKS } from './start.mjs';
 
 const run = promisify(execFile);
 const SYSTEM_ROOT = process.env.SystemRoot || String.raw`C:\Windows`;
@@ -20,10 +22,18 @@ const POWERSHELL = join(SYSTEM_ROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'p
 /** How long PowerShell may take: a stalled CIM service would otherwise hang the test (or `tools:fetch`, which asks the same) until its stage bound. */
 export const READ_TIMEOUT_MS = 30_000;
 
-/** The pid and creation time (epoch ms) of each of these pids that exists, one "<pid> <ms>" line each. `powershell` is the program to ask (default: from SystemRoot); `exec` is the test seam. */
+/** .NET ticks of the Unix epoch (`CIM_UTC_TICKS` counts from year 1), and ticks per millisecond. */
+const EPOCH_TICKS = '621355968000000000';
+const TICKS_PER_MS = 10_000;
+
+/** The PowerShell that prints "<pid> <creation time in UTC epoch ms>" for the processes of `filter`; a process whose date cannot be read prints nothing. Exported for the tests. */
+export const readScript = (filter) =>
+  `Get-WmiObject Win32_Process -Filter "${filter}" | ForEach-Object { $s=$_.CreationDate; ${CIM_UTC_TICKS}; if ($t -ne '') { "$($_.ProcessId) $([long][math]::Floor(($t - ${EPOCH_TICKS}) / ${TICKS_PER_MS}))" } }`;
+
+/** The pid and creation time (epoch ms, UTC) of each of these pids that exists, one "<pid> <ms>" line each. `powershell` is the program to ask (default: from SystemRoot); `exec` is the test seam. */
 export async function readWindows(pids, powershell = POWERSHELL, exec = run) {
   const filter = pids.map((pid) => `ProcessId=${Number(pid)}`).join(' OR ');
-  const script = `Get-CimInstance Win32_Process -Filter "${filter}" | ForEach-Object { "$($_.ProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }`;
+  const script = readScript(filter);
   const { stdout } = await exec(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: READ_TIMEOUT_MS });
   return stdout;
 }

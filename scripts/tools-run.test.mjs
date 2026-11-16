@@ -1,7 +1,7 @@
 // Tests for scripts/tools-run.mjs (Task W3-fetch fix round 1): where Windows' own programs are, found without trusting an environment variable,
 // and the installer run whose timeout ends the whole process tree it started, by the pid it spawned (never by image name). The tree tests
 // start real Node child processes that start a grandchild; the portable ones end them with an injected `endTree`, the Windows one with the
-// real `taskkill /PID <pid> /T /F` through scripts/start.mjs. Run with `corepack pnpm test:scripts`.
+// real `taskkill /F` of the proven pids through apps/worker/src/sys.ts. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -212,7 +212,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     }
   });
 
-  it('on Windows the timeout settles when taskkill /T has returned, without waiting for the program, and not before taskkill returns (fix round 4)', async () => {
+  it('on Windows the timeout settles when the tree end has returned, without waiting for the program, and not before taskkill returns (fix round 4)', async () => {
     const t = timedRun('win32', 779);
     t.timers.fire();
     const result = await t.running;
@@ -225,6 +225,22 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     assert.equal(await settledYet(early.running), false, 'not settled before taskkill has returned');
     gate.release();
     assert.equal((await early.running).error.code, 'ETIMEDOUT');
+  });
+
+  it('on Windows a program that has exited when the timeout comes has its pid left alone (it may be a stranger’s now), also while its output pipes keep the run open; elsewhere the group is still signalled', async () => {
+    for (const [platform, ended] of [['win32', []], ['linux', [781]], ['darwin', [781]]]) {
+      const calls = [];
+      const timers = fakeTimers();
+      const child = fakeChild(781);
+      const endTree = async (pid) => void calls.push(pid);
+      const running = runProgram('prog', [], { timeoutMs: 600_000, timers, endTree, platform, capture: true, spawn: () => child, signals: new EventEmitter() });
+      child.emit('exit', 0, null); // the program is gone, a grandchild holds the output open: `close` has not come
+      timers.fire();
+      await flush();
+      if (platform !== 'win32') timers.fire(); // the bounded wait for a program that is gone already
+      const result = await running;
+      assert.deepEqual([result.error.code, result.ended, calls], ['ETIMEDOUT', true, ended], platform);
+    }
   });
 
   it('off Windows Ctrl+C, a plain kill or the terminal closing ends the tree of the running program, then is raised again; nothing is listened for once it has finished (fix round 4, M-H)', async () => {
@@ -280,7 +296,7 @@ describe('runProgram: one process, output kept when asked, a timeout that ends i
     await assert.rejects(endProcessTree(13, { platform: 'win32', systemDirectory: undefined, endTree }), /Windows directory/);
   });
 
-  it('with the PRODUCT\u2019s tree killer on THIS machine (taskkill /T on Windows, the process group elsewhere) the child AND its grandchild are gone, by identity, within the bound; and nothing is left if this test fails', { timeout: 30_000 }, async () => {
+  it('with the PRODUCT\u2019s tree killer on THIS machine (taskkill /F of the proven pids on Windows, the process group elsewhere) the child AND its grandchild are gone, by identity, within the bound; and nothing is left if this test fails', { timeout: 30_000 }, async () => {
     const file = path.join(dir, 'pids-real.json');
     const timers = fakeTimers();
     const end = (pid) => endProcessTree(pid, { platform: process.platform, systemDirectory: systemDirectory() });

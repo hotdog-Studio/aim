@@ -755,7 +755,7 @@ async function processIdentity(pid) {
 /**
  * The real way to start the two programs the command does not control, on `platform` (the machine's: this is the entry point): the system Python (version check,
  * `venv`, pip) and Windows' installer. Both go through `runProgram`, whose timeout ends the WHOLE tree they started with the product's tree killer: on Windows
- * `taskkill /PID <pid> /T /F` from the system directory the process loader reports (no environment variable is trusted for it), elsewhere the process group the
+ * `taskkill /F` (no `/T`) of the program and the descendants its process list proves, from the system directory the process loader reports (no environment variable is trusted for it), and of nothing when the program has exited already; elsewhere the process group the
  * program leads and its descendants. `msiexec` itself only ever runs on Windows (`unpackMsi` refuses another platform before anything starts).
  */
 function processDeps(platform) {
