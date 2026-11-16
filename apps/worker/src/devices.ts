@@ -868,12 +868,13 @@ export class DeviceManager {
 
   /** Blocks a second eject of the card `id` until `asked` settles, but never longer than `EJECT_STALL_HOLD_MS` (and `forget` ends it with the card). */
   private holdStalled(id: string, asked: Promise<unknown>): void {
-    const cancel = this.pollTimer(() => release(), EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
+    let cancel: () => void = () => undefined;
     // Only the hold that is current for the card ends the block: the answer of an earlier card's call, after `forget`, must not clear a newer one.
     const release = (): void => {
       cancel();
       if (this.stalledEjects.get(id) === cancel) this.stalledEjects.delete(id);
     };
+    cancel = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
     this.stalledEjects.set(id, cancel);
     asked.then(release, release);
   }

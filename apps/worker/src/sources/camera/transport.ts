@@ -120,7 +120,8 @@ export const cameraLocalPath = (workDir: string, file: { folder: string; name: s
  * as the same wall clock moved forward by the skipped hour (03:30). That is what a camera that does not follow the change would have meant (its
  * 02:30 is the PC's 03:30), and, unlike the hour before, it never moves a clock change at midnight back onto the previous day's date folder.
  * Where the skip ENDS at midnight (Nuuk: 23:00 becomes 24:00) that instant would be on the next day's: the instant before the gap is used then,
- * which keeps the clock on its own calendar day.
+ * which keeps the clock on its own calendar day. A zone that skips a WHOLE day (Pacific/Apia, 30 December 2011) has no instant on that day at all: the
+ * clock is then filed on the day before the gap, the nearest day the zone shows.
  * `0` and anything not a time are returned as they are.
  */
 export function copyTimeOf(cameraClockMs: number, tz?: string): number {

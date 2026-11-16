@@ -54,6 +54,11 @@ describe('copyTimeOf', () => {
     expect(wallClockFromEpoch(at, 'America/Godthab')).toMatchObject({ month: 3, day: 28, hour: 22, minute: 30 });
   });
 
+  it('files a clock of a day the zone skips whole (Apia, 30 Dec 2011) on the day before the gap, the nearest day the zone shows', () => {
+    const at = copyTimeOf(asIfUtc(2011, 12, 30, 12), 'Pacific/Apia');
+    expect(wallClockFromEpoch(at, 'Pacific/Apia')).toMatchObject({ year: 2011, month: 12, day: 29, hour: 12 });
+  });
+
   it('leaves 0 (no time) and a value that is no time as they are', () => {
     expect(copyTimeOf(0, 'Europe/Berlin')).toBe(0);
     expect(copyTimeOf(Number.NaN, 'Europe/Berlin')).toBeNaN();

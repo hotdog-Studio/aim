@@ -128,8 +128,17 @@ export function olderThan(child, parent) {
 }
 
 /**
- * The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
- * that names one of them as its parent but began before it is left out (`olderThan`).
+ * Whether `child` is PROVEN to be below `parent`: both creation times are readable and the child did not begin before the parent. A child (or a parent) whose time cannot be
+ * read proves nothing, so it is not ended as a descendant: the rule of `provenDescendants` in apps/worker/src/sys.ts, which drops such a process from its list (a test holds
+ * the two to one answer). `olderThan` alone would let it through, since a time that cannot be read decides nothing there.
+ */
+const provablyBelow = (child, parent) => /^\d+$/.test(child.started) && /^\d+$/.test(parent.started) && !olderThan(child, parent);
+
+/**
+ * The process `rootPid` and everything PROVEN to be below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
+ * that names one of them as its parent but began before it, or whose time (or its parent's) cannot be read, is left out (`provablyBelow`). The root itself is listed
+ * whatever its own time: the caller holds it (the supervisor's child, checked against its parent pid in `pidsToEnd`), so a root whose time cannot be read is ended alone, with nothing below it
+ * (the worker's `endTree` ends such a tool by its handle and likewise finds no descendants).
  */
 export function descendants(list, rootPid) {
   const root = list.find((p) => p.pid === rootPid);
@@ -139,7 +148,7 @@ export function descendants(list, rootPid) {
   // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
   for (const current of out) {
     for (const p of list) {
-      if (p.ppid === current.pid && !seen.has(p.pid) && !olderThan(p, current)) {
+      if (p.ppid === current.pid && !seen.has(p.pid) && provablyBelow(p, current)) {
         seen.add(p.pid);
         out.push(p);
       }

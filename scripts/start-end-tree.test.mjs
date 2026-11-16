@@ -10,8 +10,8 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import process from 'node:process';
-import { CIM_UTC_TICKS, descendants, endChild, endTree, listWindowsProcesses, olderThan, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
-import { provenDescendants } from '../apps/worker/src/sys.ts';
+import { CIM_UTC_TICKS, descendants, endChild, endTree, listWindowsProcesses, olderThan, parseWindowsListing, pidsToEnd, runTaskkill, systemTool, WINDOWS_LISTING as WINDOWS_LISTING_TEXT } from './start.mjs';
+import { parseWindowsListing as workerParse, provenDescendants } from '../apps/worker/src/sys.ts';
 import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 /** A fake taskkill that records its calls and answers `answer` (or throws it). */
@@ -145,6 +145,27 @@ describe('the scripts and the worker prove a descendant by the same rule (apps/w
       assert.deepEqual(there.toSorted((a, b) => a - b), here.toSorted((a, b) => a - b));
     });
   }
+});
+
+describe('a process whose creation time cannot be read is not proven (the scripts and the worker agree)', () => {
+  // The listing prints an empty time for a date PowerShell could not read. The worker's parser drops such a line; the scripts' parser keeps it, so the
+  // rule is in `descendants`: a process (or a parent) with no readable time is not ended as a descendant. A process that cannot be proven below a tool
+  // may be a stranger that names its pid: ending it is the harm, leaving it running the lesser one.
+  const text = ['1,0,10,system', '100,1,100,root', '101,100,,child-unreadable', '102,100,120,child-ok', '103,101,130,under-unreadable', '104,102,,under-ok-unreadable'].join('\n');
+
+  it('gives one answer for a child with an empty time, and for what is below it', () => {
+    const here = descendants(parseWindowsListing(text), 100).slice(1).map((p) => p.pid);
+    const there = provenDescendants(workerParse(text), { pid: 100, started: '100' });
+    assert.deepEqual(here, [102]);
+    assert.deepEqual(there, [102]);
+    assert.ok(!workerParse(text).some((p) => p.pid === 101), 'the worker never lists the unreadable one');
+  });
+
+  it('ends a root whose own time cannot be read alone (the supervisor holds it and checked its parent pid): nothing below it is proven, as with the worker’s tool whose line is dropped', () => {
+    const list = parseWindowsListing('1,0,10,system\n100,1,,root\n101,100,120,child');
+    assert.deepEqual(pidsToEnd(list, 100, 1), [100]);
+    assert.ok(!workerParse('100,1,,root').some((p) => p.pid === 100), 'the worker has no entry for it, so no descendants either');
+  });
 });
 
 describe('the creation time is read in UTC (m6)', () => {
