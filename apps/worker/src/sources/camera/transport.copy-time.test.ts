@@ -35,9 +35,17 @@ describe('copyTimeOf', () => {
     expect(copyTimeOf(asIfUtc(2026, 3, 8, 3, 30), 'America/Los_Angeles')).toBe(asIfUtc(2026, 3, 8, 10, 30));
   });
 
-  it('answers a finite instant for a wall clock the zone skips, and for one it shows twice', () => {
-    expect(Number.isFinite(copyTimeOf(asIfUtc(2026, 3, 8, 2, 30), 'America/Los_Angeles'))).toBe(true);
-    expect(Number.isFinite(copyTimeOf(asIfUtc(2026, 11, 1, 1, 30), 'America/Los_Angeles'))).toBe(true);
+  it('gives a wall clock the zone shows twice its first instant, and one it skips the instant after the skipped hour (the same wall clock moved forward)', () => {
+    // 1 Nov 2026 in Los Angeles: 01:30 happens at 08:30Z (PDT) and again at 09:30Z (PST): the first.
+    expect(copyTimeOf(asIfUtc(2026, 11, 1, 1, 30), 'America/Los_Angeles')).toBe(asIfUtc(2026, 11, 1, 8, 30));
+    // 8 Mar 2026: the clocks go from 02:00 to 03:00 at 10:00Z; 02:30 does not exist and is given 10:30Z, which Los Angeles shows as 03:30.
+    expect(copyTimeOf(asIfUtc(2026, 3, 8, 2, 30), 'America/Los_Angeles')).toBe(asIfUtc(2026, 3, 8, 10, 30));
+    expect(wallClockFromEpoch(asIfUtc(2026, 3, 8, 10, 30), 'America/Los_Angeles')).toMatchObject({ day: 8, hour: 3, minute: 30 });
+  });
+
+  it('keeps a skipped wall clock on its own calendar day where the clocks change at midnight (Havana, 8 Mar 2026: 00:00 becomes 01:00)', () => {
+    const at = copyTimeOf(asIfUtc(2026, 3, 8, 0, 30), 'America/Havana');
+    expect(wallClockFromEpoch(at, 'America/Havana')).toMatchObject({ month: 3, day: 8, hour: 1, minute: 30 });
   });
 
   it('leaves 0 (no time) and a value that is no time as they are', () => {

@@ -56,9 +56,11 @@ describe('boundedStat', () => {
     void result.then(() => {
       ended = true;
     });
-    await Promise.resolve();
+    // Many microtask turns later it is still undecided: the timeout waits for the next macrotask (the old code decided at once, within a few microtasks).
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve(); // NOSONAR S9382: each turn must follow the one before
     expect(ended).toBe(false);
     await expect(result).resolves.toEqual({ kind: 'timeout' });
+    expect(ended).toBe(true);
   });
 
   it('asks the stat for the root it was given', async () => {

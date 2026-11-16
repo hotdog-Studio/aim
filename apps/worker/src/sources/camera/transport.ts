@@ -115,7 +115,10 @@ export const cameraLocalPath = (workDir: string, file: { folder: string; name: s
  * UTC so that the dedupe key does not depend on the PC (the listing's `mtime` is that key and stays as it is). The COPY's time is what the
  * date folders, the file names and the destination's "Date modified" are made from, and those are rendered in the worker's zone: so the
  * copy is stamped with the instant at which `tz` (the worker's zone; this process's own when absent) shows that same wall clock, as gphoto2
- * does on Linux. A wall clock that `tz` never shows (the hour a clock change skips) or shows twice gets the nearest instant that does;
+ * does on Linux. A wall clock that `tz` shows twice (the hour a clock change repeats) gets its first instant. One that `tz` never shows (the
+ * hour a clock change skips: 02:30 where the clocks go from 02:00 to 03:00) gets the instant at the offset BEFORE the change, which `tz` shows
+ * as the same wall clock moved forward by the skipped hour (03:30). That is what a camera that does not follow the change would have meant (its
+ * 02:30 is the PC's 03:30), and, unlike the hour before, it never moves a clock change at midnight back onto the previous day's date folder.
  * `0` and anything not a time are returned as they are.
  */
 export function copyTimeOf(cameraClockMs: number, tz?: string): number {
@@ -125,5 +128,8 @@ export function copyTimeOf(cameraClockMs: number, tz?: string): number {
     return Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second) - Math.floor(instant / 1000) * 1000;
   };
   // The offset at the first guess may be on the other side of a clock change from the answer's: ask again at the answer.
-  return cameraClockMs - offsetAt(cameraClockMs - offsetAt(cameraClockMs));
+  const first = cameraClockMs - offsetAt(cameraClockMs);
+  const second = cameraClockMs - offsetAt(first);
+  // `second` is the answer when `tz` shows it as the camera's wall clock; when it does not, the wall clock was skipped and the later guess is the one.
+  return second + offsetAt(second) === cameraClockMs ? second : Math.max(first, second);
 }

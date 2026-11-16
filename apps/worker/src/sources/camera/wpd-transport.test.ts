@@ -381,14 +381,19 @@ describe('fetch', () => {
   ])('I1: in %s the copy shows the camera’s wall clock there (05:00 on 15 March), while the listing’s time, the dedupe key, stays as it was', async (tz, instant) => {
     const zoned = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line), tz });
     const [port] = await zoned.detect();
-    const f = file('DCIM/A.JPG', { mtime: Date.UTC(2026, 2, 15, 5, 0, 0) });
-    const run = collect(zoned.fetch(port!, [f], work));
+    // The camera's own text goes through the real listing, so the time asserted below is the one that reaches the dedupe key.
+    helper.files = () => Promise.resolve({ files: [{ handle: 'h1', relpath: 'DCIM/A.JPG', size: 11, modified: '2026-03-15T05:00:00' }], storages: 1 });
+    const [f] = ((await zoned.list(port!)) as CameraListing).files;
+    expect(f?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    const run = collect(zoned.fetch(port!, [f!], work));
     await helper.whenCopies(1);
-    await land(helper.copies[0]!, f);
+    await land(helper.copies[0]!, f!);
     helper.copies[0]!.done(1);
     const [result] = await run;
     expect((await stat((result as { path: string }).path)).mtimeMs).toBe(instant);
-    expect(f.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    // The key the index gets is the listing's, before and after the copy, and the same listed again.
+    expect(f?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    expect(((await zoned.list(port!)) as CameraListing).files[0]?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
   });
 
   it('is ok with failed files: each failed file’s own error is its failure, the others land, and the reply’s count is not read as all', async () => {
