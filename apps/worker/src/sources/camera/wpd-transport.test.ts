@@ -244,6 +244,39 @@ describe('list', () => {
     expect(said.join('\n')).toContain('3 entries');
   });
 
+  it('D92: a device read whole (no storage has a DCIM) lists its files and folders, with no DCIM folder invented, for the importer’s camera-folder rule to judge', async () => {
+    const port = await camera();
+    helper.files = () =>
+      Promise.resolve({
+        files: [{ handle: 'm1', relpath: 'DCIM_OLD/A.JPG', size: 1, modified: null }, { handle: 'm2', relpath: 'PRIVATE/M4ROOT/CLIP/C0001.MP4', size: 2, modified: null }],
+        storages: 0,
+        storageCount: 1,
+        whole: true,
+      });
+    const listing = (await transport.list(port)) as CameraListing;
+    expect(listing.files.map((f) => f.relpath)).toEqual(['DCIM_OLD/A.JPG', 'PRIVATE/M4ROOT/CLIP/C0001.MP4']);
+    expect([...listing.folders].toSorted()).toEqual(['DCIM_OLD', 'PRIVATE', 'PRIVATE/M4ROOT', 'PRIVATE/M4ROOT/CLIP']);
+    expect(said).toEqual([]);
+  });
+
+  it('D92: tells a device with storages and nothing on them from one with no storage at all, in the log', async () => {
+    const port = await camera();
+    helper.files = () => Promise.resolve({ files: [], storages: 0, storageCount: 2, whole: true });
+    expect(await transport.list(port)).toEqual({ files: [], folders: [] });
+    expect(said.at(-1)).toBe('wpd: Canon EOS R5 shows 2 storages, none with a DCIM folder, and no file on any of them: nothing to import from it');
+    helper.files = () => Promise.resolve({ files: [], storages: 1, storageCount: 1, whole: false });
+    await transport.list(port);
+    expect(said.at(-1)).toBe('wpd: Canon EOS R5 shows 1 storage and no file on them: nothing to import from it');
+    helper.files = () => Promise.reject(new HelperError('BUSY', 'The device shows no storage: it is locked, has no card, or is in use by another program'));
+    await expect(transport.list(port)).rejects.toBeInstanceOf(BusyError);
+    expect(said.at(-1)).toBe('wpd: Canon EOS R5: The device shows no storage: it is locked, has no card, or is in use by another program');
+    // An older helper that does not count its storages says nothing.
+    said.length = 0;
+    helper.files = () => Promise.resolve({ files: [], storages: 0 });
+    await transport.list(port);
+    expect(said).toEqual([]);
+  });
+
   it('is BusyError when the helper says the device is locked or in use, and a plain message for a camera that went away', async () => {
     const port = await camera();
     helper.files = () => Promise.reject(new HelperError('BUSY', 'locked'));

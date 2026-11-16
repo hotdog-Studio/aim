@@ -210,11 +210,26 @@ function foldersOf(files: readonly CameraFile[], storages: unknown): string[] {
   return [...folders];
 }
 
-function listingOf(reply: unknown, log: (line: string) => void): CameraListing {
+/**
+ * What the helper's list of files says about the device, in words for the log, when there is nothing to import from it: a device with no
+ * storage at all is told apart from one whose storages hold nothing (a card that is empty, or a device that lists no files; `whole`: no storage
+ * has a DCIM, so every storage was read, as on Linux). Undefined when files were listed, or the reply does not say how many storages there are.
+ */
+function emptyListingNote(reply: Json): string | undefined {
+  const count = reply.storageCount;
+  if (typeof count !== 'number') return undefined;
+  if (count === 0) return 'shows no storage at all';
+  const storages = `${count} ${count === 1 ? 'storage' : 'storages'}`;
+  return reply.whole === true ? `shows ${storages}, none with a DCIM folder, and no file on any of them` : `shows ${storages} and no file on them`;
+}
+
+function listingOf(reply: unknown, log: (line: string) => void, who: string): CameraListing {
   if (!isRecord(reply) || !Array.isArray(reply.files)) throw new Error('The Windows helper sent a list of files that AIM could not read');
   const files = reply.files.map((entry) => fileOf(entry));
   const kept = files.filter((f) => f !== undefined);
   if (kept.length < files.length) log(`wpd: ${files.length - kept.length} entries of a camera's file list were skipped: no handle or no path`);
+  const note = kept.length === 0 ? emptyListingNote(reply) : undefined;
+  if (note !== undefined) log(`wpd: ${who} ${note}: nothing to import from it`);
   return { files: kept, folders: foldersOf(kept, reply.storages) };
 }
 
@@ -526,13 +541,16 @@ export class WpdTransport implements CameraTransport {
     if (device instanceof Error) throw device;
     const helper = this.usable('wpd.files');
     if (signal?.aborted === true) throw new Error(CANCELLED_MESSAGE);
+    const who = device.port.model ?? NO_NAME;
     let reply: unknown;
     try {
       reply = await this.ask(helper, { device: device.id, tag: this.makeTag() }, signal);
     } catch (e) {
+      // A device that shows no storage is BUSY (the helper cannot tell a locked phone from a camera with no card): the log says what it said.
+      if (e instanceof HelperError && e.code === 'BUSY') this.say(`wpd: ${who}: ${e.message}`);
       throw failureOf(e);
     }
-    return listingOf(reply, this.log);
+    return listingOf(reply, (line) => this.say(line), who);
   }
 
   /** `wpd.files`, ended by `signal` or by `WPD_FILES_TIMEOUT_MS`: either way the helper is told to cancel (the client's own timeout and signal do not stop it). */
