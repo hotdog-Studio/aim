@@ -15,8 +15,8 @@
 # seven of Hugin's) ended 0xC0000135, a DLL not found, and Microsoft documents no list of the DLLs a base image holds, so nobody could say which of the
 # other bases has them without trying one (a run costs about 95 minutes). Microsoft publishes no Windows Home or other client base image: the bases are
 # Nano Server, Server Core, Windows Server and Windows, the last two with "full Windows API support" (learn.microsoft.com, "Overview of Windows
-# Container Base Images"), which also offers the Windows image when Server Core is missing a dependency. No candidate has been pulled to the end or run yet (Jenkins build 6
-# stopped in the first candidate's pull); the stage prepares the base at the start of a release build, before anything is built or tested.
+# Container Base Images"), which also offers the Windows image when Server Core is missing a dependency. Jenkins builds 8 and 10 pulled and listed windows/server:ltsc2025 (it holds every
+# DLL the shipped programs need) and ran the image built on it; windows:ltsc2019 has never been pulled; the stage prepares the base at the start of a release build, before anything is built or tested.
 # Both are Microsoft's, under its supplemental licence terms for the Windows container base image (docs/deploy.md). A Windows container image is never
 # what a Windows Home user runs (the native install is, docs/deploy.md).
 #
@@ -94,6 +94,6 @@ ENV NODE_ENV=production `
 VOLUME ["C:\\config", "C:\\import"]
 EXPOSE 8000
 
-# node start.mjs, the native start. The supervisor stops on SIGTERM, SIGINT, SIGBREAK and SIGHUP alike, and asks the worker to finish.
+# node start.mjs, the native start. The supervisor stops on SIGTERM, SIGINT, SIGBREAK and SIGHUP alike, and asks the worker to finish, when Node hands it one of them: a Windows container is stopped by a console control event, not a POSIX signal, and which of the four `docker stop` gives it was never established (docs/deploy.md); the start check logs what `docker stop -t 60` does (scripts/ci-images.mjs).
 CMD ["C:\\node\\node.exe", "start.mjs"]
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["C:\\node\\node.exe", "-e", "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

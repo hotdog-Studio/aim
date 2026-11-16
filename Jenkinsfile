@@ -278,9 +278,9 @@ node {
         // parallel with the gate: no second load on the shared hardware while the e2e suites run. What it costs a build: with no pull needed (the base is on the agent) still
         // the install, the fetch, the listing and the rest of the stage's steps, a few tens of minutes, and the Windows image stage below repeats the checkout, the install and
         // the fetch after this stage's clean-up (a fresh tree, the tools pinned and hash-checked again: keeping vendor/ across stages would let a tool that is already there
-        // skip that check); a pull adds up to 120 minutes, on the first build after a base change. Its own bound is 360 minutes: one candidate pulled, every step at its
-        // bound, is 203 minutes and both candidates (the second pulled after the first was listed and rejected) 337, so 360 holds both with 23 to spare and the stage's timeout is
-        // never what ends a pull (the pull's own 120-minute bound is, and its failure text says so). The sums are computed in scripts/ci-images-base.mjs (worstCaseMinutes) and a
+        // skip that check); a pull adds up to 150 minutes, on the first build after a base change. Its own bound is 420 minutes: one candidate pulled, every step at its
+        // bound, is 233 minutes and both candidates (the second pulled after the first was listed and rejected) 397 minutes, so 420 minutes hold both with 23 to spare and the stage's timeout is
+        // never what ends a pull (the pull's own 150-minute bound is, and its failure text says so). The sums are computed in scripts/ci-images-base.mjs (worstCaseMinutes) and a
         // test holds this file to them. The base stays on the agent when the stage ends; the Windows image stage below runs `base win` again for the candidate this stage chose
         // (WIN_BASE), which is on the agent by then, so that is its listing and the disk check. Never switches an engine or context, never prunes.
         if (platformImages == 'off') {
@@ -288,7 +288,7 @@ node {
         } else if (releasesNow(scmVars, gitCred, version)) {
             def commit = scmVars.GIT_COMMIT
             imageEnv = platformImageEnv(scmVars, version)
-            onAgentSoon('windows-x64', 10, 360) {
+            onAgentSoon('windows-x64', 10, 420) {
                 stage('Windows base: windows-x64') {
                     try {
                         deleteDir()

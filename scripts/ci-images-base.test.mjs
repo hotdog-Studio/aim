@@ -145,6 +145,8 @@ describe('the candidate list', () => {
     assert.deepEqual(bases.candidates.map((c) => c.ref), [SERVER, CLIENT]);
     for (const c of bases.candidates) {
       assert.ok(c.minFreeGB > c.compressedGB * 2, `${c.ref}: the threshold is more than twice the compressed size`);
+      // Jenkins build 8 measured the pull of the 6.7 GB base at 21.8 GB of the drive at its peak (3.25 times): the threshold must clear that peak with the build's 3 GB and 5 GB of margin
+      assert.ok(c.minFreeGB >= c.compressedGB * 3.25 + 8, `${c.ref}: ${c.minFreeGB} GB is below 3.25 times ${c.compressedGB} GB plus 8`);
     }
     assert.ok(bases.buildFreeGB > 0);
     assert.ok(bases.installedByDockerfile instanceof RegExp);
@@ -252,7 +254,7 @@ describe('choosing the base', () => {
     const d = deps(w);
     assert.equal((await choose(w, d)).ref, SERVER);
     assert.equal(pullsOf(w).length, 2);
-    assert.ok(d.logged.some((l) => /^base check: pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed \(Error response from daemon: pull access denied.*\); trying once more \(120\.0 min of its 120-minute bound are left\)$/.test(l)));
+    assert.ok(d.logged.some((l) => /^base check: pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed \(Error response from daemon: pull access denied.*\); trying once more \(150\.0 min of its 150-minute bound are left\)$/.test(l)));
   });
 
   it('a pull that fails twice ends the STAGE with the daemon\'s words, keeps what was pulled and never moves on to the next base (the network must not decide the base)', async () => {
@@ -282,6 +284,15 @@ describe('choosing the base', () => {
     assert.ok(w.calls.filter((c) => c.args[0] === 'run').every((c) => c.opts.both === true), 'the listing runs with both streams so the daemon\'s words are what an error carries');
   });
 
+  it('a refused base that was on the agent BEFORE this build does not read as one this build pulled: the advice says someone else may use it', async () => {
+    const w = world({ present: [SERVER], startFails: { [SERVER]: 'refusal' }, lists: { [CLIENT]: listing({ system: full }) } });
+    const d = deps(w);
+    await choose(w, d);
+    const line = d.logged.find((l) => l.startsWith(`base check: ${SERVER} is KEPT on the agent`));
+    assert.match(line, /it was on the agent before this build, so something else may use it: remove it by hand \(`docker image rm .*`\) only if it is not wanted$/);
+    assert.ok(!line.includes('free the space by hand'));
+  });
+
   it('a listing container that times out or fails without a daemon sentence says nothing about the base: the stage stops and keeps the image', async () => {
     for (const how of ['timeout', 'crash']) {
       const w = world({ startFails: { [SERVER]: how }, lists: { [CLIENT]: listing({ system: full }) } });
@@ -304,7 +315,7 @@ describe('choosing the base', () => {
     const d = deps(w);
     await assert.rejects(choose(w, d), (error) => {
       assert.ok(error instanceof DiskError);
-      assert.match(error.message, /only 12\.0 GB is free on the drive of C:\\ProgramData\\docker, and pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 \(6\.7 GB compressed\) needs at least 25 GB/);
+      assert.match(error.message, /only 12\.0 GB is free on the drive of C:\\ProgramData\\docker, and pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 \(6\.7 GB compressed\) needs at least 30 GB/);
       assert.match(error.message, /an estimate/);
       return true;
     });
@@ -432,7 +443,7 @@ describe('the pull is visible and has one bound (R1161)', () => {
     const d = deps(w);
     await assert.rejects(choose(w, d), (error) => {
       assert.ok(error instanceof BaseCheckError);
-      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 ran into the PULL's own bound of 120 minutes \(the bound of one pull, in scripts\/ci-images-base\.mjs; the stage's timeout did not end it\), 120\.0 min after the pull began; docker's last line was "a1b2c3: Pulling fs layer"\./);
+      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 ran into the PULL's own bound of 150 minutes \(the bound of one pull, in scripts\/ci-images-base\.mjs; the stage's timeout did not end it\), 150\.0 min after the pull began; docker's last line was "a1b2c3: Pulling fs layer"\./);
       assert.match(error.message, /Docker documents no way to keep it/);
       assert.match(error.message, /It is not tried again in this run/);
       return true;
@@ -440,40 +451,40 @@ describe('the pull is visible and has one bound (R1161)', () => {
     const pulls = pullsOf(w);
     assert.equal(pulls.length, 1, 'no second attempt');
     assert.ok(pulls[0].killed);
-    assert.equal(pulls[0].killedAt, 120 * MIN);
+    assert.equal(pulls[0].killedAt, 150 * MIN);
     assert.ok(!w.calls.some((c) => c.args.includes(CLIENT)));
     assert.ok(!w.calls.some((c) => c.args[0] === 'image' && c.args[1] === 'rm'));
   });
 
-  it('a first attempt that fails after 30 minutes gets the 90 that remain, and the second runs into the SAME bound: 120 minutes for the whole pull, not per attempt', async () => {
+  it('a first attempt that fails after 30 minutes gets the 120 that remain, and the second runs into the SAME bound: 150 minutes for the whole pull, not per attempt', async () => {
     const first = { out: [[1000, 'a1b2c3: Pulling fs layer\n']], err: [[30 * MIN, 'Error response from daemon: net/http: TLS handshake timeout\n']], end: [30 * MIN + 10, 1] };
     const w = world({ plans: { [SERVER]: [first, quiet(undefined)] }, lists: { [SERVER]: listing({ system: full }) } });
     const d = deps(w);
-    await assert.rejects(choose(w, d), (error) => error instanceof BaseCheckError && /ran into the PULL's own bound of 120 minutes .*, 120\.0 min after the pull began/.test(error.message));
+    await assert.rejects(choose(w, d), (error) => error instanceof BaseCheckError && /ran into the PULL's own bound of 150 minutes .*, 150\.0 min after the pull began/.test(error.message));
     assert.equal(pullsOf(w).length, 2);
-    assert.equal(pullsOf(w)[1].killedAt, 120 * MIN);
-    assert.ok(d.logged.some((l) => l.endsWith('trying once more (90.0 min of its 120-minute bound are left)')));
+    assert.equal(pullsOf(w)[1].killedAt, 150 * MIN);
+    assert.ok(d.logged.some((l) => l.endsWith('trying once more (120.0 min of its 150-minute bound are left)')));
   });
 
-  it('a failure with less than HALF of the bound left (under 60 minutes) is not retried, because a second attempt that short could not finish a pull; it stops with the FIRST error and says the numbers', async () => {
-    const late = { err: [[61 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [61 * MIN + 10, 1] };
+  it('a failure with less than HALF of the bound left (under 75 minutes) is not retried, because a second attempt that short could not finish a pull; it stops with the FIRST error and says the numbers', async () => {
+    const late = { err: [[76 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [76 * MIN + 10, 1] };
     const w = world({ plans: { [SERVER]: [late] }, lists: { [SERVER]: listing({ system: full }) } });
     await assert.rejects(choose(w, deps(w)), (error) => {
       assert.ok(error instanceof BaseCheckError);
-      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed after 61\.0 min \(Error response from daemon: unexpected EOF\) and only 59\.0 min of the pull's 120-minute bound remain, less than the 60 minutes a second attempt is given at least \(it could not finish\), so it is not tried again and the stage stops with this first error/);
+      assert.match(error.message, /^pulling mcr\.microsoft\.com\/windows\/server:ltsc2025 failed after 76\.0 min \(Error response from daemon: unexpected EOF\) and only 74\.0 min of the pull's 150-minute bound remain, less than the 75 minutes a second attempt is given at least \(it could not finish\), so it is not tried again and the stage stops with this first error/);
       return true;
     });
     assert.equal(pullsOf(w).length, 1);
   });
 
-  it('a failure with 60 minutes or more of the bound left is retried, with exactly what is left', async () => {
-    const early = { err: [[59 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [59 * MIN + 10, 1] };
+  it('a failure with 75 minutes or more of the bound left is retried, with exactly what is left', async () => {
+    const early = { err: [[74 * MIN, 'Error response from daemon: unexpected EOF\n']], end: [74 * MIN + 10, 1] };
     const w = world({ plans: { [SERVER]: [early, quiet(undefined)] }, lists: { [SERVER]: listing({ system: full }) } });
     const d = deps(w);
-    await assert.rejects(choose(w, d), (error) => error instanceof BaseCheckError && /ran into the PULL's own bound of 120 minutes/.test(error.message));
+    await assert.rejects(choose(w, d), (error) => error instanceof BaseCheckError && /ran into the PULL's own bound of 150 minutes/.test(error.message));
     assert.equal(pullsOf(w).length, 2);
-    assert.equal(pullsOf(w)[1].killedAt, 120 * MIN, 'the second attempt got what was left of the one bound');
-    assert.ok(d.logged.some((l) => l.endsWith('trying once more (61.0 min of its 120-minute bound are left)')));
+    assert.equal(pullsOf(w)[1].killedAt, 150 * MIN, 'the second attempt got what was left of the one bound');
+    assert.ok(d.logged.some((l) => l.endsWith('trying once more (76.0 min of its 150-minute bound are left)')));
   });
 
   it('the library has no default docker and no default clock: chooseBase without spawn or timers throws a plain error before any docker call, and the source imports no child_process', async () => {
@@ -572,16 +583,16 @@ describe('the Windows base stage\'s bound is computed in one place and the texts
   const ROOT = path.join(import.meta.dirname, '..');
   const text = (relative) => readFileSync(path.join(ROOT, relative), 'utf8');
 
-  it('counts every step at its bound: 69 minutes once, 14 per candidate that is pulled, one candidate 203, both 337, and a stage bound of 360 with a margin of 23', () => {
-    assert.deepEqual(worstCaseMinutes(), { once: 69, perCandidate: 14, pull: 120, one: 203, both: 337 });
-    assert.equal(STAGE_BOUND_MINUTES, 360);
+  it('counts every step at its bound: 69 minutes once, 14 per candidate that is pulled, one candidate 233, both 397, and a stage bound of 420 with a margin of 23', () => {
+    assert.deepEqual(worstCaseMinutes(), { once: 69, perCandidate: 14, pull: 150, one: 233, both: 397 });
+    assert.equal(STAGE_BOUND_MINUTES, 420);
     assert.equal(STAGE_BOUND_MINUTES - worstCaseMinutes().both, WORST_CASE_MARGIN);
     assert.equal(PULL_RETRY_MIN_MS, PULL_BOUND_MS / 2, 'a retry needs half the bound');
     // the steps that were left out of the first count (the review's M1): isLocal, the removals of the check container around the listing, the three docker info tries
     assert.equal(STEP_MINUTES.isLocal, 1);
     assert.equal(STEP_MINUTES.removeContainer, 3);
     assert.equal(STEP_MINUTES.locate, 6, 'three tries of 120 seconds');
-    assert.equal(worstCaseMinutes({ ...STEP_MINUTES, install: 21 }).both, 338, 'the sum follows its steps');
+    assert.equal(worstCaseMinutes({ ...STEP_MINUTES, install: 21 }).both, 398, 'the sum follows its steps');
   });
 
   it('the Jenkinsfile\'s two bounds are the computed ones (the wait for the agent, the whole stage), and the Jenkinsfile, the docs and the register quote the same three figures', () => {
@@ -592,7 +603,7 @@ describe('the Windows base stage\'s bound is computed in one place and the texts
     const register = text('docs/superpowers/plans/rulings-register.md');
     const r1160 = register.slice(register.indexOf('### R1160'), register.indexOf('### R1161'));
     for (const [name, body] of [['Jenkinsfile', jenkins], ['docs/deploy.md', text('docs/deploy.md')], ['R1160', r1160]]) {
-      for (const figure of [one, both, STAGE_BOUND_MINUTES]) assert.ok(body.includes(String(figure)), `${name} says ${figure}`);
+      for (const figure of [one, both, STAGE_BOUND_MINUTES]) assert.match(body, new RegExp(`(?<![\\d.])${figure} minutes`), `${name} says ${figure} minutes`);
     }
   });
 });

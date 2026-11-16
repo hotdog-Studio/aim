@@ -190,9 +190,9 @@ describe('the Windows base stage (R1160: the base is prepared at the start of a 
     assert.match(base, /\} else \{\s+echo 'no Windows base to prepare: this build does not release/);
   });
 
-  it('runs on the Windows agent through onAgentSoon (10 minutes to get the node, 360 for the whole stage), checks out the built commit, and cleans its workspace in a finally', () => {
+  it('runs on the Windows agent through onAgentSoon (10 minutes to get the node, 420 for the whole stage), checks out the built commit, and cleans its workspace in a finally', () => {
     const base = stageText('Windows base');
-    assert.match(base, /onAgentSoon\('windows-x64', 10, 360\) \{/);
+    assert.match(base, /onAgentSoon\('windows-x64', 10, 420\) \{/);
     assert.ok(!/onAgent\('windows-x64'/.test(base), 'not the plain onAgent, whose wait for the node counts against the long bound');
     assert.match(base, /deleteDir\(\)\s+def got = checkout scm\s+if \(got\.GIT_COMMIT != commit\)/);
     assert.match(base, /\} finally \{\s+deleteDir\(\)/);

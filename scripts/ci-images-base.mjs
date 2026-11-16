@@ -87,19 +87,20 @@ export function shippedPrograms({ manifest, toolsDir }) {
 
 const MIN = 60_000;
 /**
- * The bound of ONE pull, both attempts together (R1161): 120 minutes. Build 6 (8415c9f) showed a pull of the 6.7 GB base that did not finish in 45 minutes, twice, on
+ * The bound of ONE pull, both attempts together (R1161): 150 minutes. Build 6 (8415c9f) showed a pull of the 6.7 GB base that did not finish in 45 minutes, twice, on
  * a 2-core VM with 8 GB; a pull cannot be resumed (see `boundFailure`), so a bound that is too short only repeats the work. Build 8 (a29ae2e) then pulled the base in 51.9 minutes,
- * once, so 120 is 2.3 times one measurement.
+ * once, so 150 is 2.9 times one measurement (the unpack is CPU- and disk-bound on that VM and varies with the load; the bound was 120 until the final review of Sprint 18).
  */
-export const PULL_BOUND_MS = 120 * MIN;
+export const PULL_BOUND_MS = 150 * MIN;
 /**
- * A failed attempt is tried once more only when at least HALF of the pull's bound is left (60 minutes). Why 60: a second attempt given less than the time the first
+ * A failed attempt is tried once more only when at least HALF of the pull's bound is left (75 minutes). Why 75: a second attempt given less than the time the first
  * needed is the same loss, later. With less left the stage stops with the FIRST attempt's error and says so. What is known now: build 6's pulls did not finish in 45
  * minutes, and build 8 (a29ae2e) pulled `windows/server:ltsc2025` in 51.9 minutes, once, on one agent (both layers downloaded by minute 2.8, unpacked by minute 51.9,
- * 16.4 GB of the drive taken), so 60 minutes is 8 more than that one measurement and 120 is 2.3 times it. The 60 is still a judgement resting on one pull, not a measured
- * threshold; `windows:ltsc2019` has never been pulled.
+ * 16.4 GB of the drive taken), so 75 minutes is 1.45 times that measurement (the first figure, 60, was 1.16 times it: a retry given 60 to 66 minutes for a pull that needs
+ * 52 plus the load could run into the bound) and 150 is 2.9 times it. The 75 is still a judgement resting on one pull, not a measured threshold; `windows:ltsc2019`
+ * has never been pulled.
  */
-export const PULL_RETRY_MIN_MS = 60 * MIN;
+export const PULL_RETRY_MIN_MS = 75 * MIN;
 /** A line at least this often while a pull runs, even when docker says nothing (it prints no progress when its output is not a terminal). */
 export const QUIET_MS = 5 * MIN;
 const TICK_MS = MIN;
@@ -432,7 +433,7 @@ async function retryOrStop(first, candidate, deps, { began, progress }) {
 }
 
 /**
- * Pulls `candidate` after the disk check, once more when it fails quickly, and says how much the pull took. The 120 minutes of `PULL_BOUND_MS` are the whole
+ * Pulls `candidate` after the disk check, once more when it fails quickly, and says how much the pull took. The 150 minutes of `PULL_BOUND_MS` are the whole
  * pull's (both attempts). Its output is live in the log, with a line at least every 5 minutes that also says how much of the drive the pull has taken so far
  * (the download and the unpacking take the disk: the one progress figure that exists while docker is silent).
  */
@@ -488,8 +489,11 @@ function sizeWords(ref, { run }) {
 }
 
 /** A candidate the engine refused is KEPT: a refusal for lack of memory or disk says nothing against the base, and removing a 6.7 GB pull to pull it again next run is the wrong default. */
-function keepRefused(candidate, deps) {
-  deps.log(`base check: ${candidate.ref} is KEPT on the agent (${sizeWords(candidate.ref, deps)}): a refusal by the engine says nothing against the base; free the space by hand with \`docker image rm ${candidate.ref}\` if it is not wanted`);
+function keepRefused(result, deps) {
+  const advice = result.pulledByUs
+    ? `free the space by hand with \`docker image rm ${result.ref}\` if it is not wanted`
+    : `it was on the agent before this build, so something else may use it: remove it by hand (\`docker image rm ${result.ref}\`) only if it is not wanted`;
+  deps.log(`base check: ${result.ref} is KEPT on the agent (${sizeWords(result.ref, deps)}): a refusal by the engine says nothing against the base; ${advice}`);
 }
 
 /** Removes a rejected candidate this build pulled; a failed removal is a WARNING (the disk is what is at stake). */
@@ -530,7 +534,7 @@ async function tryCandidate(candidate, deps) {
   result.pulledByUs = !local;
   deps.log(`base check: ${candidate.ref} ${sentence(result)}`);
   sayExtras(result, deps);
-  if (!result.listed) keepRefused(candidate, deps);
+  if (!result.listed) keepRefused(result, deps);
   else if (!result.ok && result.pulledByUs) discard(candidate, deps);
   return result;
 }
