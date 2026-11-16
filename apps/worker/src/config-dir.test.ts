@@ -791,6 +791,24 @@ describe('acquireInstanceLock', () => {
       await release();
     });
 
+    it('says it when the listener of a running holder fails after it started: the lock would otherwise still claim a pipe nobody answers (final review m1)', async () => {
+      const logs: string[] = [];
+      let fail: ((error: Error) => void) | undefined;
+      const proof: LockProof = {
+        listen: async (_token, onError) => {
+          fail = onError;
+          return async () => undefined;
+        },
+        answers: async () => true,
+      };
+      await acquireInstanceLock(base, { pid: 100, proof, log: (line) => logs.push(line), ...none });
+      expect(fail).toBeDefined();
+      fail!(new Error('EPIPE the pipe is gone'));
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain('EPIPE the pipe is gone');
+      expect(logs[0]).toContain('may take the lock over');
+    });
+
     it('refuses while the holder answers, and stops its own listener', async () => {
       await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, token: () => 'tok-100', ...none });
       const second = fakeProof(['tok-100']);
@@ -908,6 +926,7 @@ describe('acquireInstanceLock', () => {
       expect(logs).toHaveLength(1);
       expect(logs[0]).toContain(kept);
       expect(logs[0]).toContain('tok-500');
+      expect(logs[0]).toContain('removes it with the other leftovers');
     });
 
     it('goes on when the moved file is gone at the look (another start removed it): nothing to put back, nothing left behind', async () => {

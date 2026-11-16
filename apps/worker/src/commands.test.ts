@@ -735,6 +735,27 @@ describe('worker commands', { timeout: 20_000 }, () => {
       }
     });
 
+    it('GET /rclone/remotes keeps the credentials of an address out of the 503 it answers, and bounds its length (final review m6)', async () => {
+      const failing = await startWorker({
+        rcloneAddr: () => {
+          throw new Error(`rclone rcd failed: could not open sftp://backup:hunter2@nas.lan:22/photos ${'x'.repeat(2000)}`);
+        },
+      });
+      setCommandExists(() => Promise.resolve(true));
+      try {
+        const res = await failing.get('/rclone/remotes');
+        expect(res.status).toBe(503);
+        const { error } = (await res.json()) as { error: string };
+        expect(error).toContain('sftp://nas.lan:22/photos');
+        expect(error).not.toContain('hunter2');
+        expect(error).not.toContain('backup:');
+        expect(error.length).toBeLessThanOrEqual(500);
+      } finally {
+        setCommandExists(null);
+        await failing.stop();
+      }
+    });
+
     it('GET /rclone/remotes answers a 503 with rclone’s own words when rclone would not start, not "Internal error" (ledger 861)', async () => {
       const failing = await startWorker({
         rcloneAddr: () => {

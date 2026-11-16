@@ -259,8 +259,12 @@ export interface LockDeps {
  * carries: false only when nothing listens there, which is a holder that is gone whatever its pid says.
  */
 export interface LockProof {
-  /** Starts answering under `token`: the function that stops, or undefined when it could not (the lock then carries no `proof` and the pid rules decide). */
-  listen(token: string): Promise<(() => Promise<void>) | undefined>;
+  /**
+   * Starts answering under `token`: the function that stops, or undefined when it could not (the lock then carries no `proof` and the pid rules
+   * decide). A failure of the listener AFTER it started goes to `onError`: the lock still says `proof: pipe` and nobody answers any more, so the
+   * next start would take the lock over a live AIM; it is said, not swallowed.
+   */
+  listen(token: string, onError?: (error: Error) => void): Promise<(() => Promise<void>) | undefined>;
   /** Whether a holder answers under `token`. Anything but a clear "nobody listens" counts as an answer: judging a live AIM's lock stale lets two run. */
   answers(token: string): Promise<boolean>;
 }
@@ -273,12 +277,17 @@ export const lockPipeName = (token: string, platform: Platform = currentPlatform
 const PROOF_TIMEOUT_MS = 2000;
 
 /** Starts a server on `name` that takes each connection and drops it; the function that stops it, or undefined when `name` cannot be listened on (taken, or no right to it). */
-function listenOn(name: string): Promise<(() => Promise<void>) | undefined> {
+function listenOn(name: string, onError?: (error: Error) => void): Promise<(() => Promise<void>) | undefined> {
   return new Promise((resolve) => {
     const server = net.createServer((socket) => socket.destroy());
     const stop = (): Promise<void> => new Promise((closed) => server.close(() => closed()));
-    server.on('error', () => resolve(undefined));
+    let listening = false;
+    server.on('error', (error) => {
+      if (listening) onError?.(error);
+      else resolve(undefined);
+    });
     server.listen(name, () => {
+      listening = true;
       server.unref();
       resolve(stop);
     });
@@ -303,9 +312,17 @@ function somethingListensOn(name: string): Promise<boolean> {
 /**
  * The proof on Windows: a named pipe, which the system removes with the process that made it, however it ended (a Fast Startup shutdown
  * included, where the pid and uptime say nothing). The pipe's server takes each connection and drops it.
+ *
+ * ITS LIMIT: the name holds the lock's random token, which cannot be guessed, but any local account can LIST the pipes of the machine and so
+ * read it; Node cannot give a pipe an access list. After the AIM that held it ended, another local account could listen on that name, and the
+ * next start would find "something answers" and refuse (exit 3) for as long as that account keeps it. No cheap sound proof closes this with what
+ * Node offers: a secret kept in the private lock file and asked for in a challenge would make a WRONG answer count as "not AIM", but a squatter
+ * can stay silent, and silence has to count as alive (a worker whose event loop is held for seconds must not lose its lock). The old pid rules
+ * had no such lever, but they could not tell a dead AIM from a stranger on its pid either. Needs a second local account with bad intent;
+ * `docs/operations.md` says so, with the remedy (delete `aim.lock`, end the account's process).
  */
 export const namedPipeProof: LockProof = {
-  listen: (token) => listenOn(lockPipeName(token)),
+  listen: (token, onError) => listenOn(lockPipeName(token), onError),
   answers: (token) => somethingListensOn(lockPipeName(token)),
 };
 
@@ -469,7 +486,9 @@ export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Pro
   const procStart = probes.startTimeOf(probes.pid);
   const token = (deps.token ?? randomUUID)();
   // The proof is answering before the lock is published, so a start that reads the lock never finds a holder that is not yet there to ask.
-  const stopProof = await probes.proof?.listen(token).catch(() => undefined);
+  const stopProof = await probes.proof
+    ?.listen(token, (error) => ops.log(`The pipe this AIM answers on for its lock failed (${error.message}): the next start may take the lock over this running AIM`))
+    .catch(() => undefined);
   const mine = JSON.stringify({
     pid: probes.pid,
     started: probes.now().toISOString(),
@@ -592,7 +611,8 @@ async function isYoung(file: string, now: Date): Promise<boolean> {
  * start replaced it in between), it is put back: by a hard link, or by an exclusive create of the same text where there are none. When
  * another start already took the name, the displaced lock is lost, and the log says whose it was. When the put-back itself fails, the
  * moved file is NOT removed (it may be the only copy of a live holder's lock): it is left under its own name, the log says where, and
- * the start fails with the error rather than go on without that holder's lock.
+ * the start fails with the error rather than go on without that holder's lock. It is an aid for a person, not something read again: a start
+ * that takes the lock freely a minute later sweeps it with the other leftovers (`sweepLockDebris`), and the log line says so.
  */
 async function takeOver(dir: string, file: string, judged: string, ops: Required<Pick<LockDeps, 'link' | 'rename' | 'log' | 'create'>>): Promise<void> {
   const moved = path.join(dir, `${LOCK_FILE}.stale.${randomUUID()}`);
@@ -614,7 +634,9 @@ async function takeOver(dir: string, file: string, judged: string, ops: Required
         }
       } catch (e) {
         keep = true;
-        ops.log(`A lock that another start had just taken could not be put back (${messageOf(e)}); it is left as ${moved}: ${got}`);
+        ops.log(
+          `A lock that another start had just taken could not be put back (${messageOf(e)}); it is left as ${moved} (a start that takes the lock a minute or more from now removes it with the other leftovers: copy it first if it is needed): ${got}`,
+        );
         throw e;
       }
     }

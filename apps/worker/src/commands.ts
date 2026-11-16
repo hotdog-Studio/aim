@@ -28,6 +28,7 @@ import { rcloneInstalled } from './exporters/rclone.ts';
 import { keepCameraState } from './sources/ptpip-guids.ts';
 import { allowedRoots, listDirs } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
+import { scrubUserinfo } from './http-url.ts';
 import { freeBytes } from './fsutil.ts';
 import { pickInstances } from './importer/instances.ts';
 import { cardName } from './importer/state.ts';
@@ -171,6 +172,9 @@ const volumeRow = (db: Db, id: string): VolumeRow | undefined =>
  * not two rows; a file only some instances covered counts too). Asked BEFORE the card's `imported_file_exporters` rows are deleted: the
  * answer of Forget history and Delete card is the number the page showed.
  */
+/** How much of rclone's own words a 503 of `/rclone/remotes` carries. */
+const RCLONE_ERROR_CHARS = 500;
+
 function indexedFiles(db: Db, id: string): number {
   const row = db.sqlite.prepare(`SELECT (${indexedFilesSql('@id', true)}) AS n`).get({ id }) as { n: number };
   return row.n;
@@ -491,7 +495,9 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         return await rcd.listRemotes();
       } catch (e) {
         // rclone would not start or did not answer: its own words (the address, its last error lines) reach the page, as a 503 and not "Internal error".
-        throw new UnavailableError(messageOf(e));
+        // What reaches the browser is rclone's own text, which can repeat an address with `user:pass@` in it, and is bounded: the arguments of its
+        // start hold no credential by design (R115), its stderr is rclone's. `scrubUserinfo` is the repo's means for an address in a text.
+        throw new UnavailableError(scrubUserinfo(messageOf(e)).slice(0, RCLONE_ERROR_CHARS));
       }
     },
 
