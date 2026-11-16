@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -285,10 +285,21 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     expect((healthDeps[0] as HealthMonitorDeps).platform).toBe(platform);
   });
 
-  it('leaves their platform to their own default when the worker is given none', async () => {
+  it.each([
+    ['win32', 'pipe'],
+    ['linux', undefined],
+  ] as const)('%s: the lock records whether its holder answers on a pipe (%s), the proof that tells a holder that ended from a pid a stranger took (final review I1)', async (platform, proof) => {
+    worker = await createWorker(
+      options({ platform, run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: scripted(path.join(configDir, LOCK_FILE)).spawn }),
+    );
+    const lock = JSON.parse(await readFile(path.join(configDir, LOCK_FILE), 'utf8')) as { proof?: string };
+    expect(lock.proof).toBe(proof);
+  });
+
+  it('gives them the worker’s own default, linux, when the worker is given none: one platform for the folder, the settings, the commands and the monitor (final review M9)', async () => {
     worker = await createWorker(options());
-    expect((commandDeps[0] as CommandDeps).platform).toBeUndefined();
-    expect((healthDeps[0] as HealthMonitorDeps).platform).toBeUndefined();
+    expect((commandDeps[0] as CommandDeps).platform).toBe('linux');
+    expect((healthDeps[0] as HealthMonitorDeps).platform).toBe('linux');
   });
 
   /** The scripted helper, with the order in which its two children (the job helper first, the device helper second) were closed. */

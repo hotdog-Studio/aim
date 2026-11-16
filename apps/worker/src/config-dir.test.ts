@@ -17,6 +17,7 @@ import {
   acquireInstanceLock,
   icaclsGrantArgs,
   icaclsPath,
+  namedPipeProof,
   ownSidOf,
   prepareConfigDir,
   processBootId,
@@ -28,6 +29,7 @@ import {
   trusteesOf,
   whoamiPath,
 } from './config-dir.ts';
+import type { LockProof } from './config-dir.ts';
 import { realRun } from './sys.ts';
 
 let base: string;
@@ -736,6 +738,190 @@ describe('acquireInstanceLock', () => {
         expect((await read()).pid).toBe(100);
         await release();
       }
+    });
+  });
+
+  describe('a holder that answers is told alive, and one that does not is gone whatever its pid says (Windows: final review I1)', () => {
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    /** A proof of fakes: the tokens that answer, the ones listened for, and the ones stopped. */
+    const fakeProof = (answering: string[] = [], listens = true) => {
+      const listened: string[] = [];
+      const stopped: string[] = [];
+      const asked: string[] = [];
+      const proof: LockProof = {
+        listen: async (token) => {
+          listened.push(token);
+          return listens
+            ? async () => {
+                stopped.push(token);
+              }
+            : undefined;
+        },
+        answers: async (token) => {
+          asked.push(token);
+          return answering.includes(token);
+        },
+      };
+      return { proof, listened, stopped, asked };
+    };
+
+    it('writes `proof: pipe` into a lock whose holder listens, and stops listening after it removed the file; a listener that could not start leaves the field out', async () => {
+      const a = fakeProof();
+      const release = await acquireInstanceLock(base, { pid: 100, proof: a.proof, token: () => 'tok-100', ...none });
+      expect(await read()).toMatchObject({ pid: 100, token: 'tok-100', proof: 'pipe' });
+      expect(a.listened).toEqual(['tok-100']);
+      expect(a.stopped).toEqual([]);
+      await release();
+      expect(existsSync(lockFile())).toBe(false);
+      expect(a.stopped).toEqual(['tok-100']);
+
+      const b = fakeProof([], false);
+      await acquireInstanceLock(base, { pid: 101, proof: b.proof, ...none });
+      expect(Object.keys(await read())).not.toContain('proof');
+    });
+
+    it('takes over a lock whose pid is alive and whose lock is from this boot when its holder does not answer: Fast Startup kept the uptime and a stranger has the pid', async () => {
+      const first = fakeProof();
+      await acquireInstanceLock(base, { pid: 100, proof: first.proof, token: () => 'tok-100', ...none });
+      // The shutdown ended pid 100 and its pipe; the PC's uptime goes on across a Fast Startup, and now pid 100 is some other program.
+      const second = fakeProof([]);
+      const release = await acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none });
+      expect(second.asked).toEqual(['tok-100']);
+      expect((await read()).pid).toBe(7);
+      await release();
+    });
+
+    it('refuses while the holder answers, and stops its own listener', async () => {
+      await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, token: () => 'tok-100', ...none });
+      const second = fakeProof(['tok-100']);
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
+      expect(second.stopped).toEqual(second.listened);
+      expect((await read()).pid).toBe(100);
+    });
+
+    it('does not ask for a lock that carries no proof (an older AIM, or a holder whose listener did not start), nor when a pid is gone or ours', async () => {
+      await acquireInstanceLock(base, { pid: 100, token: () => 'tok-100', ...none });
+      const second = fakeProof([]);
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
+      expect(second.asked).toEqual([]);
+      await rm(lockFile());
+      await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, ...none });
+      await acquireInstanceLock(base, { pid: 7, isAlive: () => false, proof: second.proof, ...none });
+      await acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: second.proof, ...none });
+      expect(second.asked).toEqual([]);
+    });
+
+    it('is not used by a start that has no proof: the lock of a Windows holder is judged by the pid rules there', async () => {
+      await acquireInstanceLock(base, { pid: 100, proof: fakeProof().proof, ...none });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
+    });
+  });
+
+  describe('the named pipe proof, really (a named pipe on Windows, a socket file in the temp folder elsewhere)', () => {
+    it('answers while its holder listens and stops answering when it stops; a token nobody listens for is not answered', async () => {
+      const token = `test-${process.pid}-${Date.now()}`;
+      expect(await namedPipeProof.answers(token)).toBe(false);
+      const stop = await namedPipeProof.listen(token);
+      expect(stop).toBeDefined();
+      expect(await namedPipeProof.answers(token)).toBe(true);
+      await stop!();
+      expect(await namedPipeProof.answers(token)).toBe(false);
+    });
+
+    it('does not let a second holder listen under a token that is taken', async () => {
+      const token = `test-twice-${process.pid}-${Date.now()}`;
+      const stop = await namedPipeProof.listen(token);
+      try {
+        expect(await namedPipeProof.listen(token)).toBeUndefined();
+      } finally {
+        await stop!();
+      }
+    });
+
+    it('holds a real lock: a second start is refused while the holder lives, and takes over after it released', async () => {
+      const first = await acquireInstanceLock(base, { pid: 100, proof: namedPipeProof, startTimeOf: () => undefined, bootIdOf: () => undefined });
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: namedPipeProof, startTimeOf: () => undefined, bootIdOf: () => undefined })).rejects.toBeInstanceOf(
+        AlreadyRunning,
+      );
+      // A lock that stays behind while the process that wrote it has gone (nothing removed the file): its pipe is gone with it.
+      const text = await readFile(lockFile(), 'utf8');
+      await first();
+      await writeFile(lockFile(), text);
+      const second = await acquireInstanceLock(base, { pid: 7, isAlive: () => true, proof: namedPipeProof, startTimeOf: () => undefined, bootIdOf: () => undefined });
+      expect((await read()).pid).toBe(7);
+      await second();
+    });
+  });
+
+  describe('the files an ended start left behind are swept once a start holds the lock (ledger 188)', () => {
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    const left = async (name: string, ageMs: number) => {
+      const file = path.join(base, name);
+      await writeFile(file, 'x');
+      const at = new Date(Date.now() - ageMs);
+      await utimes(file, at, at);
+    };
+
+    it('removes an old temp file and an old displaced lock, and keeps a young one and anything else', async () => {
+      await left(`${LOCK_FILE}.123.old.tmp`, 120_000);
+      await left(`${LOCK_FILE}.stale.old`, 120_000);
+      await left(`${LOCK_FILE}.456.young.tmp`, 5_000);
+      await left(`${LOCK_FILE}.stale.young`, 5_000);
+      await left(`${LOCK_FILE}.notes`, 120_000);
+      await left('other.tmp', 120_000);
+      const release = await acquireInstanceLock(base, { pid: 100, ...none });
+      expect((await readdir(base)).toSorted()).toEqual([LOCK_FILE, `${LOCK_FILE}.456.young.tmp`, `${LOCK_FILE}.notes`, `${LOCK_FILE}.stale.young`, 'other.tmp'].toSorted());
+      await release();
+    });
+
+    it('does not sweep for a start that is refused', async () => {
+      await acquireInstanceLock(base, { pid: 100, ...none });
+      await left(`${LOCK_FILE}.123.old.tmp`, 120_000);
+      await expect(acquireInstanceLock(base, { pid: 7, isAlive: () => true, ...none })).rejects.toBeInstanceOf(AlreadyRunning);
+      expect(existsSync(path.join(base, `${LOCK_FILE}.123.old.tmp`))).toBe(true);
+    });
+  });
+
+  describe('a displaced lock is never removed while it may be the only copy (ledger 197)', () => {
+    const none = { startTimeOf: () => undefined, bootIdOf: () => undefined };
+    const stale = JSON.stringify({ pid: 9, started: '2026-11-13T11:59:00.000Z', token: 'tok-stale' });
+    const live = JSON.stringify({ pid: 500, started: new Date().toISOString(), token: 'tok-500' });
+    const alive = (p: number) => p !== 9;
+    const stales = async () => (await readdir(base)).filter((n) => n.startsWith(`${LOCK_FILE}.stale.`));
+
+    /** The rename of a start that read the stale lock and moved a live holder's lock instead: another start replaced it in between. */
+    const movesLive = async (from: string, to: string) => {
+      await rm(lockFile());
+      await writeFile(lockFile(), live);
+      await fsRename(from, to);
+    };
+
+    it('keeps the moved file, says where, and refuses the start with the error when the put-back itself fails', async () => {
+      await writeFile(lockFile(), stale);
+      const logs: string[] = [];
+      const noLinks = () => Promise.reject(Object.assign(new Error('no links'), { code: 'EPERM' }));
+      const create = () => Promise.reject(Object.assign(new Error('disk is read-only'), { code: 'EROFS' }));
+      await expect(acquireInstanceLock(base, { pid: 400, rename: movesLive, link: noLinks, create, isAlive: alive, log: (l) => logs.push(l), ...none })).rejects.toThrow('disk is read-only');
+      const [kept] = await stales();
+      expect(kept).toBeDefined();
+      expect(await readFile(path.join(base, kept!), 'utf8')).toBe(live);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain(kept);
+      expect(logs[0]).toContain('tok-500');
+    });
+
+    it('goes on when the moved file is gone at the look (another start removed it): nothing to put back, nothing left behind', async () => {
+      await writeFile(lockFile(), stale);
+      const logs: string[] = [];
+      const vanishes = async (from: string, to: string) => {
+        await fsRename(from, to);
+        await rm(to);
+      };
+      const release = await acquireInstanceLock(base, { pid: 400, rename: vanishes, isAlive: alive, log: (l) => logs.push(l), ...none });
+      expect((await read()).pid).toBe(400);
+      expect(logs).toEqual([]);
+      expect(await stales()).toEqual([]);
+      await release();
     });
   });
 

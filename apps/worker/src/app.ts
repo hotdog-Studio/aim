@@ -14,7 +14,7 @@ import { resolveSettings } from '@aim/core/rules';
 import type { AppSettings } from '@aim/core/settings';
 import { buildApi } from './api.ts';
 import { Bus } from './bus.ts';
-import { acquireInstanceLock, prepareConfigDir } from './config-dir.ts';
+import { acquireInstanceLock, namedPipeProof, prepareConfigDir } from './config-dir.ts';
 import { jobLogger } from './context.ts';
 import { makeCommands } from './commands.ts';
 import { endExiftool } from './dates.ts';
@@ -353,6 +353,8 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const env = opts.env ?? process.env;
   const log = opts.log ?? ((line: string) => console.log(line));
   const version = env.APP_VERSION || 'dev';
+  // One platform for everything below (a test that leaves it out gets Linux throughout, not Linux for the folder and the host's for the rest).
+  const platform = opts.platform ?? 'linux';
 
   // Problems found before the notifications exist: they go out as system errors once those start.
   const earlyProblems: string[] = [];
@@ -360,19 +362,20 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   let reportProblem = (message: string): void => {
     earlyProblems.push(message);
   };
-  await prepareConfigDir(opts.configDir, opts.platform ?? 'linux', {
+  await prepareConfigDir(opts.configDir, platform, {
     run: opts.run ?? run,
     log,
     report: (message) => reportProblem(message),
     env,
   });
   // One AIM per config folder, taken before the database is opened and before recovery empties the work folder (design 5.4).
-  const releaseLock = await acquireInstanceLock(opts.configDir, { log });
+  // On Windows the holder also answers on a named pipe, so the next start can tell a holder that ended from a pid some other program took (a shutdown with Fast Startup).
+  const releaseLock = await acquireInstanceLock(opts.configDir, { log, ...(platform === 'win32' ? { proof: namedPipeProof } : {}) });
   // On Windows the worker joins the helper's kill-on-close job before it opens the database or starts any tool, so a hard end of
   // the worker (a crash, a killed process) ends everything it started (design 5.4). Without the helper it goes on, with one system.error.
   const helperFile = opts.helperPath ?? helperPathOf(appDirOf(import.meta.dirname), env);
   const helper =
-    opts.platform === 'win32'
+    platform === 'win32'
       ? await startOwnHelper({
           file: helperFile,
           spawn: opts.helperSpawn,
@@ -393,7 +396,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
           report: (message) => reportProblem(message),
         });
   // Where a tool is, for the tools report and the save-time warnings: the helper (Windows only) is found by its own path (Task 205).
-  const toolLookup: ToolLookup = opts.platform === 'win32' ? withHelperTool(resolveTool, helperFile) : resolveTool;
+  const toolLookup: ToolLookup = platform === 'win32' ? withHelperTool(resolveTool, helperFile) : resolveTool;
   let db: Db;
   try {
     db = openDb(path.join(opts.configDir, 'aim.db'));
@@ -426,7 +429,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
 
   try {
     migrateDb(db, { migrationsFolder: opts.migrationsFolder ?? migrationsBeside(import.meta.dirname) });
-    const settings = new SettingsStore(db, env, { log: opts.log, platform: opts.platform });
+    const settings = new SettingsStore(db, env, { log: opts.log, platform });
     settings.load();
     // The browser uploads in progress, in memory only; the upload source lists each as a card.
     const uploads = new UploadRegistry({
@@ -443,7 +446,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
     const uploadSource = new UploadSource(uploads);
     // The source types come first: the instances in the settings are built from them, drop-ins included.
     const plugins = builtinRegistry({
-      platform: opts.platform,
+      platform,
       // The card reader of a platform that has a lister (Windows): the device helper lists the volumes, the folders AIM uses keep their drives out.
       volumes: (platform) =>
         volumesTypeFor(platform, {
@@ -460,7 +463,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       ptpAvailable: env.AIM_PTP === '1' ? undefined : gphoto2Installed(),
       drop: { settings: () => settings.get(), storedState: storedDropStates(db, log), now: opts.dropNow },
       // The network camera keeps the GUID it presents to a camera with the camera's card.
-      ptpip: { guids: dbGuids(db), platform: opts.platform },
+      ptpip: { guids: dbGuids(db), platform },
     });
     const pluginsDir = path.join(opts.configDir, 'plugins');
     // The worker's own node_modules: /app/worker/node_modules beside dist/ in the image,
@@ -524,7 +527,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       schema: schemaVersion(db),
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
-      platform: opts.platform,
+      platform,
       resolveTool: toolLookup,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
@@ -653,7 +656,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       validateInstanceConfig: (kind, typeId, config, settings) =>
         plugins.validateInstanceConfig(kind, typeId, config, settings),
       toolLookup,
-      platform: opts.platform,
+      platform,
       commands: makeCommands({
         db,
         devices,
@@ -663,7 +666,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         bus,
         configDir,
         env,
-        platform: opts.platform,
+        platform,
         tz: env.TZ,
         rcd: () => rcd,
         uploads,

@@ -1,11 +1,12 @@
 // The config folder at start-up (design 5.2, 5.4): private on Windows, and one AIM per folder on every platform.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { link, mkdir as fsMkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir as fsMkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { defaultDirs } from '@aim/core/platform';
+import { currentPlatform, defaultDirs } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { messageOf } from './errors.ts';
@@ -242,7 +243,71 @@ export interface LockDeps {
   token?: () => string;
   /** A lock that was displaced and could not be put back is said here. Default `console.warn`. */
   log?: (line: string) => void;
+  /**
+   * An exact proof that the holder of a lock is alive, where the pid and the start time are not one (Windows: `namedPipeProof`). Default
+   * none, and the rules below decide. A lock records that its holder answers (`proof`), and a start that has a proof asks the holder
+   * instead of trusting a pid that any program may have taken since.
+   */
+  proof?: LockProof;
+  /** Creates `file` exclusively with `text` (the put-back of a displaced lock where there are no hard links): false when it is there. Default `fs.writeFile` with `wx`. */
+  create?: (file: string, text: string) => Promise<boolean>;
 }
+
+/**
+ * What a holder does to be told alive for certain, and what a start does to ask. A holder `listen`s under its lock's token before it
+ * publishes the lock and gives the answer up when it releases (or ends: the system closes it); a start `answers` for the token a lock
+ * carries: false only when nothing listens there, which is a holder that is gone whatever its pid says.
+ */
+export interface LockProof {
+  /** Starts answering under `token`: the function that stops, or undefined when it could not (the lock then carries no `proof` and the pid rules decide). */
+  listen(token: string): Promise<(() => Promise<void>) | undefined>;
+  /** Whether a holder answers under `token`. Anything but a clear "nobody listens" counts as an answer: judging a live AIM's lock stale lets two run. */
+  answers(token: string): Promise<boolean>;
+}
+
+/** The name a holder listens on for its lock's token: a named pipe on Windows, where the system removes it with the process; a socket file in the temp folder elsewhere (tests only). */
+export const lockPipeName = (token: string, platform: Platform = currentPlatform()): string =>
+  platform === 'win32' ? String.raw`\\.\pipe\aim-lock-` + token : path.join(os.tmpdir(), `aim-lock-${token}.sock`);
+
+/** How long a start waits for a holder's pipe to answer before it counts as answering (a busy PC is not a dead holder). */
+const PROOF_TIMEOUT_MS = 2000;
+
+/** Starts a server on `name` that takes each connection and drops it; the function that stops it, or undefined when `name` cannot be listened on (taken, or no right to it). */
+function listenOn(name: string): Promise<(() => Promise<void>) | undefined> {
+  return new Promise((resolve) => {
+    const server = net.createServer((socket) => socket.destroy());
+    const stop = (): Promise<void> => new Promise((closed) => server.close(() => closed()));
+    server.on('error', () => resolve(undefined));
+    server.listen(name, () => {
+      server.unref();
+      resolve(stop);
+    });
+  });
+}
+
+/** Whether something listens on `name`: false only when nothing does (ENOENT); an access error, a busy pipe and silence are answers. */
+function somethingListensOn(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.connect(name);
+    const timer = setTimeout(() => done(true), PROOF_TIMEOUT_MS);
+    function done(answered: boolean): void {
+      clearTimeout(timer);
+      socket.destroy();
+      resolve(answered);
+    }
+    socket.once('connect', () => done(true));
+    socket.once('error', (e: NodeJS.ErrnoException) => done(e.code !== 'ENOENT'));
+  });
+}
+
+/**
+ * The proof on Windows: a named pipe, which the system removes with the process that made it, however it ended (a Fast Startup shutdown
+ * included, where the pid and uptime say nothing). The pipe's server takes each connection and drops it.
+ */
+export const namedPipeProof: LockProof = {
+  listen: (token) => listenOn(lockPipeName(token)),
+  answers: (token) => somethingListensOn(lockPipeName(token)),
+};
 
 /**
  * Field 22 of `/proc/<pid>/stat` (`starttime`, in clock ticks since boot). The command name in field 2 may hold spaces and
@@ -301,6 +366,8 @@ interface Holder {
   procStart?: string;
   bootId?: string;
   token?: string;
+  /** 'pipe': the holder answers on `lockPipeName(token)` for as long as it holds the lock. */
+  proof?: string;
 }
 
 /** What a lock file says; undefined when its text is not `{ pid, started, … }` with a positive integer pid. */
@@ -310,7 +377,7 @@ function holderOf(text: string): Holder | undefined {
     const pid = raw.pid;
     if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined;
     const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId), token: str(raw.token) };
+    return { pid, started: str(raw.started), procStart: str(raw.procStart), bootId: str(raw.bootId), token: str(raw.token), proof: str(raw.proof) };
   } catch {
     return undefined;
   }
@@ -323,6 +390,7 @@ interface Probes {
   startTimeOf: (pid: number) => string | undefined;
   bootId: string | undefined;
   uptimeS: () => number;
+  proof: LockProof | undefined;
 }
 
 /** True when the lock says it started before this boot (beyond the slack): the process it names did not survive a reboot. */
@@ -333,13 +401,15 @@ function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
 
 /**
  * Whether the lock's holder is a running AIM other than us. Its pid must be alive and not ours. Then the exact evidence decides, in
- * this order: another boot id means the lock is from before a reboot (stale); two known start times decide whether the pid is still
+ * this order: a holder that listens for its lock (`proof`) is asked, and nobody answering means it is gone, whatever its pid and the
+ * clock say (Windows: a shutdown with Fast Startup keeps the uptime and a stranger may hold the pid); another boot id means the lock is from before a reboot (stale); two known start times decide whether the pid is still
  * that process; the same boot id means the lock is from this boot, so the wall clock is not asked (it may have been corrected since:
  * a live lock must never read as stale because the clock jumped). Only where there is no such evidence (Windows, macOS) the lock
  * counts as stale when its `started` is earlier than the boot by more than the slack.
  */
-function heldBy(holder: Holder, p: Probes): boolean {
+async function heldBy(holder: Holder, p: Probes): Promise<boolean> {
   if (holder.pid === p.pid || !p.isAlive(holder.pid)) return false;
+  if (holder.proof === 'pipe' && holder.token !== undefined && p.proof !== undefined) return await p.proof.answers(holder.token);
   if (holder.bootId !== undefined && p.bootId !== undefined && holder.bootId !== p.bootId) return false;
   const now = p.startTimeOf(holder.pid);
   if (holder.procStart !== undefined && now !== undefined) return now === holder.procStart;
@@ -364,14 +434,19 @@ async function standing(file: string, token: string): Promise<Standing> {
  * running, is this very process, belongs to another boot, is a process that started at another time than the lock says (the pid was
  * reused, as a restarted container does), started before this boot where nothing exact can be read, or is unreadable and older than a
  * few seconds (a younger one may be being written: it is waited for). One held by a running process throws AlreadyRunning. A
- * takeover renames the stale file away first, so two starters cannot both take it over, and puts a lock back that it moved by mistake.
+ * takeover renames the stale file away first, which one starter does on most file systems (on Windows two renames of one file can both
+ * succeed, each opened it before the other moved it, and the one that finds the file not under its name leaves the judging to the other),
+ * and puts a lock back that it moved by mistake.
  *
  * The invariant: every acquisition writes a token of its own, and a start holds the lock only if, after its last write, `aim.lock`
  * is read back carrying THAT token. A start that finds another token is refused (AlreadyRunning); one that finds no lock tries again,
  * a bounded number of times. So the only way two starts can both have held is that a takeover moved a live holder's lock away on a
  * stale reading and the put-back lost to a third start publishing in the gap of two file-system calls; that is logged, never swallowed.
- * Where no start time can be read and nothing else is exact, a live pid counts as the holder, so a pid that a stranger reused reads as
- * running there: delete `aim.lock` by hand. The release removes the file only while it is still ours.
+ * Where no start time can be read and nothing else is exact (Windows without `proof`, macOS), a live pid counts as the holder, so a pid
+ * that a stranger reused reads as running there: delete `aim.lock` by hand. With a `proof` (Windows: a named pipe the holder listens on
+ * under the lock's token) the holder is asked instead, and one that does not answer is gone however a shutdown left the pid and the
+ * uptime. The release removes the file only while it is still ours, then stops answering. A start that holds the lock sweeps the
+ * `aim.lock.*.tmp` and `aim.lock.stale.*` files an ended start left behind (older than a minute).
  */
 export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Promise<() => Promise<void>> {
   const probes: Probes = {
@@ -381,29 +456,63 @@ export async function acquireInstanceLock(dir: string, deps: LockDeps = {}): Pro
     startTimeOf: deps.startTimeOf ?? processStartTime,
     bootId: (deps.bootIdOf ?? processBootId)(),
     uptimeS: deps.uptimeS ?? (() => os.uptime()),
+    proof: deps.proof,
   };
   const ops = {
     link: deps.link ?? link,
     rename: deps.rename ?? rename,
     sleep: deps.sleep ?? ((ms: number) => delay(ms)),
     log: deps.log ?? ((line: string) => console.warn(line)),
+    create: deps.create ?? createExclusive,
   };
   const file = path.join(dir, LOCK_FILE);
   const procStart = probes.startTimeOf(probes.pid);
   const token = (deps.token ?? randomUUID)();
+  // The proof is answering before the lock is published, so a start that reads the lock never finds a holder that is not yet there to ask.
+  const stopProof = await probes.proof?.listen(token).catch(() => undefined);
   const mine = JSON.stringify({
     pid: probes.pid,
     started: probes.now().toISOString(),
     token,
     ...(procStart === undefined ? {} : { procStart }),
     ...(probes.bootId === undefined ? {} : { bootId: probes.bootId }),
+    ...(stopProof === undefined ? {} : { proof: 'pipe' }),
   });
   const round: Round = { dir, file, mine, token, probes, ops };
-  // Rounds: each takeover, release or wait by a racing start may need one more try, and a stuck file must not loop for ever.
-  for (let i = 0; i < LOCK_ROUNDS; i++) {
-    if ((await attempt(round)) === 'held') return () => release(file, mine); // NOSONAR S9382: each round depends on the last
+  try {
+    // Rounds: each takeover, release or wait by a racing start may need one more try, and a stuck file must not loop for ever.
+    for (let i = 0; i < LOCK_ROUNDS; i++) {
+      const outcome = await attempt(round); // NOSONAR S9382: each round depends on the last
+      if (outcome === 'held') {
+        await sweepLockDebris(dir, probes.now);
+        return async () => {
+          await release(file, mine);
+          await stopProof?.().catch(() => undefined);
+        };
+      }
+    }
+    throw new Error(`Could not take the lock ${file}: it keeps changing under us`);
+  } catch (e) {
+    await stopProof?.().catch(() => undefined);
+    throw e;
   }
-  throw new Error(`Could not take the lock ${file}: it keeps changing under us`);
+}
+
+/** A file a start left behind (its own temp name, or a lock moved aside) is not swept before it is this old: a start under way owns a younger one. */
+const DEBRIS_AGE_MS = 60_000;
+
+/** Removes the `aim.lock.*.tmp` and `aim.lock.stale.*` files that a start that was ended in the middle left, once this start holds the lock. Never throws. */
+async function sweepLockDebris(dir: string, now: () => Date): Promise<void> {
+  try {
+    const debris = (await readdir(dir)).filter((name) => name.startsWith(`${LOCK_FILE}.`) && (name.endsWith('.tmp') || name.startsWith(`${LOCK_FILE}.stale.`)));
+    const sweep = async (name: string): Promise<void> => {
+      const old = now().getTime() - (await stat(path.join(dir, name))).mtimeMs > DEBRIS_AGE_MS;
+      if (old) await rm(path.join(dir, name), { force: true });
+    };
+    await Promise.all(debris.map((name) => sweep(name).catch(() => undefined)));
+  } catch {
+    // Housekeeping only: a folder that cannot be listed is left as it is.
+  }
 }
 
 interface Round {
@@ -412,7 +521,7 @@ interface Round {
   mine: string;
   token: string;
   probes: Probes;
-  ops: Required<Pick<LockDeps, 'link' | 'rename' | 'sleep' | 'log'>>;
+  ops: Required<Pick<LockDeps, 'link' | 'rename' | 'sleep' | 'log' | 'create'>>;
 }
 
 /** One try at the lock: 'held' when it is ours and read back as ours, 'again' after a wait, a takeover or a lock that was gone at the look. */
@@ -425,7 +534,7 @@ async function attempt(r: Round): Promise<'held' | 'again'> {
   const text = await readLock(r.file);
   if (text === undefined) return 'again'; // released between the create and the read
   const holder = holderOf(text);
-  if (holder !== undefined && heldBy(holder, r.probes)) throw new AlreadyRunning(holder.pid);
+  if (holder !== undefined && (await heldBy(holder, r.probes))) throw new AlreadyRunning(holder.pid);
   if (holder === undefined && (await isYoung(r.file, r.probes.now()))) {
     await r.ops.sleep(RETRY_MS);
     return 'again';
@@ -479,12 +588,13 @@ async function isYoung(file: string, now: Date): Promise<boolean> {
 }
 
 /**
- * Removes the lock `judged` stale by renaming it to a name of its own, which only one starter can do to a given file. If what was
- * moved is not the text that was judged (another start replaced it in between), it is put back: by a hard link, or by an exclusive
- * create of the same text where there are none. When another start already took the name, the displaced lock is lost, and the log
- * says whose it was.
+ * Removes the lock `judged` stale by renaming it to a name of its own. If what was moved is not the text that was judged (another
+ * start replaced it in between), it is put back: by a hard link, or by an exclusive create of the same text where there are none. When
+ * another start already took the name, the displaced lock is lost, and the log says whose it was. When the put-back itself fails, the
+ * moved file is NOT removed (it may be the only copy of a live holder's lock): it is left under its own name, the log says where, and
+ * the start fails with the error rather than go on without that holder's lock.
  */
-async function takeOver(dir: string, file: string, judged: string, ops: Required<Pick<LockDeps, 'link' | 'rename' | 'log'>>): Promise<void> {
+async function takeOver(dir: string, file: string, judged: string, ops: Required<Pick<LockDeps, 'link' | 'rename' | 'log' | 'create'>>): Promise<void> {
   const moved = path.join(dir, `${LOCK_FILE}.stale.${randomUUID()}`);
   try {
     await ops.rename(file, moved);
@@ -492,26 +602,35 @@ async function takeOver(dir: string, file: string, judged: string, ops: Required
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return; // another starter took it first
     throw e;
   }
+  let keep = false;
   try {
     // On Windows two renames of one file can both succeed (each opened it before the other moved it), the second moving it on to its
     // own name: then the file is not under ours, and the starter that has it does the judging.
     const got = await readLock(moved);
-    if (got !== undefined && got !== judged && !(await putBack(file, moved, got, ops.link))) {
-      ops.log(`A lock that another start had just taken could not be put back, because a third start took its place: ${got}`);
+    if (got !== undefined && got !== judged) {
+      try {
+        if (!(await putBack(file, moved, got, ops))) {
+          ops.log(`A lock that another start had just taken could not be put back, because a third start took its place: ${got}`);
+        }
+      } catch (e) {
+        keep = true;
+        ops.log(`A lock that another start had just taken could not be put back (${messageOf(e)}); it is left as ${moved}: ${got}`);
+        throw e;
+      }
     }
   } finally {
-    await rm(moved, { force: true });
+    if (!keep) await rm(moved, { force: true });
   }
 }
 
 /** Puts the moved lock back under its name; false when the name is taken. */
-async function putBack(file: string, moved: string, text: string, linkFile: NonNullable<LockDeps['link']>): Promise<boolean> {
+async function putBack(file: string, moved: string, text: string, ops: Pick<Required<LockDeps>, 'link' | 'create'>): Promise<boolean> {
   try {
-    await linkFile(moved, file);
+    await ops.link(moved, file);
     return true;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    return createExclusive(file, text);
+    return ops.create(file, text);
   }
 }
 
