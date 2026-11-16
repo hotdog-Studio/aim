@@ -534,12 +534,30 @@ describe('Hide skipped on the job page', () => {
     /** `name` in the query of each of the requests `calls` holds, in the order sent. */
     const asked = (calls: unknown, name: string): Array<string | null> =>
       (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).searchParams.get(name));
-    /** The `after` of each strip request made so far, in the order sent. */
+    /**
+     * The `after` of each strip request made so far, in the order sent. A snapshot: it does not wait, so it is for what has
+     * been sent for good (a `not.include`); to say what was sent, wait for it with `aftersAre`.
+     */
     const afters = () =>
       cy.get('@strip.all').then((calls) => asked(calls, 'after'));
-    /** The `page` of each files request made so far (null for the first, which sends none). */
+    /** The `page` of each files request made so far (null for the first, which sends none): a snapshot, see `afters`. */
     const pagesAsked = () =>
       cy.get('@files.all').then((calls) => asked(calls, 'page'));
+    /**
+     * Waits until the strip requests made so far have the `after`s `expected`, in the order sent. A request the page sends is known to
+     * the alias a moment after the page has sent it (it comes through Cypress's proxy), so a tile that shows when an answer renders can
+     * be read before the request that the same render sends (the chain's next page) is listed: asserting on a snapshot of the list
+     * failed one run in six on that.
+     */
+    const aftersAre = (expected: ReadonlyArray<string | null>) =>
+      cy.get('@strip.all').should((calls) => {
+        expect(asked(calls, 'after')).to.deep.equal(expected);
+      });
+    /** `aftersAre` for the files list's `page`s (null for the first, which sends none). */
+    const pagesAre = (expected: ReadonlyArray<string | null>) =>
+      cy.get('@files.all').should((calls) => {
+        expect(asked(calls, 'page')).to.deep.equal(expected);
+      });
 
     /** The held request has reached the route: only then does leaving, unchecking or replacing test the aborting of it. */
     function heldRequest(hold: { run?: () => void }): void {
@@ -610,7 +628,7 @@ describe('Hide skipped on the job page', () => {
         silenceObserver();
         cy.mount(<JobView files={files} />);
         cy.get(TILES).should('have.length', 4);
-        afters().should('deep.equal', ['60', '260']);
+        aftersAre(['60', '260']);
         cy.get('@strip.all').then((calls) => expect(asked(calls, 'limit')).to.deep.equal(['200', '200']));
         cy.get('[data-strip-end]').should('not.exist');
         cy.contains('446 skipped files hidden').should('be.visible');
@@ -643,7 +661,7 @@ describe('Hide skipped on the job page', () => {
         cy.get(TILES).should('have.length', 60);
         releaseHeld(hold);
         cy.get(TILES).should('have.length', 60);
-        afters().should('deep.equal', ['60']);
+        aftersAre(['60']);
         cy.contains('Looking through').should('not.exist');
       });
 
@@ -660,7 +678,7 @@ describe('Hide skipped on the job page', () => {
         aborted('/strip');
         releaseHeld(hold);
         cy.get(TILES).should('have.length', 60);
-        afters().should('deep.equal', ['60']);
+        aftersAre(['60']);
       });
 
       it('stops when the page is left: the request is aborted, nothing is set after it, the console stays quiet', () => {
@@ -686,7 +704,7 @@ describe('Hide skipped on the job page', () => {
         releaseHeld(hold);
         cy.get('section[aria-label="Thumbnails"]').should('not.exist');
         consoleIsQuiet();
-        afters().should('deep.equal', ['60']);
+        aftersAre(['60']);
       });
 
       it('stops on a failed page and shows the strip\'s own "Could not load more", with "Load more" to try again, which goes on looking', () => {
@@ -703,14 +721,14 @@ describe('Hide skipped on the job page', () => {
         silenceObserver();
         cy.mount(<JobView files={files} />);
         cy.get('[role=alert]').should('contain.text', 'Could not load more: Import service restarting');
-        afters().should('deep.equal', ['60']);
+        aftersAre(['60']);
         cy.get(TILES).should('not.exist');
         cy.contains('Looking through').should('not.exist');
         cy.contains('button', 'Load more (390 left to look through)').click();
         cy.get(TILES).should('have.length', 4);
         cy.get('[role=alert]').should('not.exist');
         // The click asks 60, as "Load more" always did; what it then looks through by itself, 200 at a time.
-        afters().should('deep.equal', ['60', '60', '120', '320']);
+        aftersAre(['60', '60', '120', '320']);
       });
 
       it('"Load more" afterwards looks on for the next screenful: until 60 more files show', () => {
@@ -722,7 +740,7 @@ describe('Hide skipped on the job page', () => {
         cy.get(TILES).should('have.length', 60);
         cy.contains('button', 'Load more (340 left to look through)').click();
         cy.get(TILES).should('have.length', 120);
-        afters().should('deep.equal', ['60', '120']);
+        aftersAre(['60', '120']);
         cy.contains('button', 'Load more (80 left to look through)').should('be.visible');
       });
 
@@ -735,7 +753,7 @@ describe('Hide skipped on the job page', () => {
         cy.get('@strip.all').should('have.length', 0);
         cy.contains('button', 'Load more (60 left to look through)').click();
         cy.get(TILES).should('have.length', 120);
-        afters().should('deep.equal', ['60']);
+        aftersAre(['60']);
       });
 
       it('does not look by itself while the box is off, however many of what it holds are skipped', () => {
@@ -899,7 +917,7 @@ describe('Hide skipped on the job page', () => {
         serveList(rows15);
         cy.mount(<ListOnly rows={rows15} />);
         cy.get(ROWS).should('have.length', 4);
-        pagesAsked().should('deep.equal', [null, '2', '3']);
+        pagesAre([null, '2', '3']);
         cy.contains('Showing 1–15 of 15, 11 skipped hidden').should('be.visible');
         cy.contains('button', 'Next').should('be.disabled');
         cy.contains('11 skipped files hidden').should('be.visible');
@@ -922,11 +940,11 @@ describe('Hide skipped on the job page', () => {
         serveList(rows20);
         cy.mount(<ListOnly rows={rows20} />);
         cy.get(ROWS).should('have.length', 5);
-        pagesAsked().should('deep.equal', [null, '2', '3']);
+        pagesAre([null, '2', '3']);
         cy.contains('Showing 1–15 of 20, 10 skipped hidden').should('be.visible');
         cy.contains('button', 'Next').click();
         cy.contains('No files to show: every file listed here was skipped.').should('be.visible');
-        pagesAsked().should('deep.equal', [null, '2', '3', '4']);
+        pagesAre([null, '2', '3', '4']);
         cy.contains('Showing 16–20 of 20, 5 skipped hidden').should('be.visible');
       });
 
@@ -942,7 +960,7 @@ describe('Hide skipped on the job page', () => {
         cy.get(ROWS).should('have.length', 5);
         releaseHeld(hold);
         cy.get(ROWS).should('have.length', 5);
-        pagesAsked().should('deep.equal', [null, '2']);
+        pagesAre([null, '2']);
       });
 
       it('stops when the page is left: the request is aborted and the console stays quiet', () => {
@@ -981,12 +999,12 @@ describe('Hide skipped on the job page', () => {
         }).as('files');
         cy.mount(<ListOnly rows={rows15} />);
         cy.get('[role=alert]').should('contain.text', 'Could not load more files: Import service restarting');
-        pagesAsked().should('deep.equal', [null, '2']);
+        pagesAre([null, '2']);
         cy.contains('Looking through').should('not.exist');
         cy.contains('button', 'Try again').click();
         cy.get(ROWS).should('have.length', 4);
         cy.get('[role=alert]').should('not.exist');
-        pagesAsked().should('deep.equal', [null, '2', '2', '3']);
+        pagesAre([null, '2', '2', '3']);
       });
 
       it('makes the one request it always made when no file is skipped', () => {
@@ -1116,12 +1134,12 @@ describe('Hide skipped on the job page', () => {
         serveList(rows15);
         cy.mount(<ListOnly rows={rows15} />);
         cy.get(ROWS).should('have.length', 4);
-        pagesAsked().should('deep.equal', [null, '2', '3']);
+        pagesAre([null, '2', '3']);
         cy.get(BOX).uncheck();
         cy.get(ROWS).should('have.length', 5);
         cy.get(BOX).check();
         cy.get(ROWS).should('have.length', 4);
-        pagesAsked().should('deep.equal', [null, '2', '3', '2', '3']);
+        pagesAre([null, '2', '3', '2', '3']);
       });
     });
 
