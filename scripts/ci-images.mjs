@@ -6,6 +6,7 @@
 //   node scripts/ci-images.mjs chosen               print the base `base win` chose (dist/win-base.json), and nothing else: the Jenkinsfile hands it to the later stage as WIN_BASE
 //   node scripts/ci-images.mjs build <arm64|win>    build the image; win first checks the build folder and puts Dockerfile.windows in dist/, on the base `base win` chose
 //   node scripts/ci-images.mjs check <arm64|win>    run the image once, wait for GET /api/health, remove the container (by its id, always)
+//   node scripts/ci-images.mjs ready <arm64|win>    right before the release's tag: the engine answers as this platform and the image this build made is still here, else exit 1 (no version is consumed); the registry's answer is printed, never a reason to refuse
 //   node scripts/ci-images.mjs push <arm64|win>     tag and push the platform tags (the release's git tag exists by then)
 //   node scripts/ci-images.mjs tags <arm64|win>     print the tags the push would make
 //   node scripts/ci-images.mjs clean <arm64|win>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
@@ -34,6 +35,7 @@ import { pathToFileURL } from 'node:url';
 import { decide } from './ci-release.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
+const { AbortSignal, fetch } = globalThis;
 const SOURCE_URL = 'https://github.com/hotdog-Studio/aim';
 const IMAGE_FILE = 'Dockerfile.windows';
 const BUILD_FOLDER = path.join('dist', 'aim');
@@ -100,7 +102,7 @@ export function buildArgs({ platform, version, sha, commit, base }) {
  */
 export function healthCommand(platform) {
   const script =
-    "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok){console.log('HTTP '+r.status);process.exitCode=1;await r.body.cancel();return}console.log(await r.text())},e=>{console.log(String((e.cause&&e.cause.code)||e.message));process.exitCode=1})";
+    "fetch('http://127.0.0.1:8000/api/health').then(async r=>{if(!r.ok){console.log('HTTP '+r.status);process.exitCode=1;await r.body?.cancel();return}console.log(await r.text())},e=>{console.log(String((e.cause&&e.cause.code)||e.message));process.exitCode=1})";
   return [platformOf(platform).node, '-e', script];
 }
 
@@ -187,7 +189,7 @@ export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs,
       if (error instanceof Mismatch) throw error;
       last = failureOf(error);
     }
-    const running = tryRun(run, ['inspect', '--format', '{{.State.Running}}', id]);
+    const running = tryRun(run, ['inspect', '--format', '{{.State.Running}}', id], { quiet: true });
     if (running !== undefined && running.trim() === 'false') {
       throw new Error(`the container stopped before /api/health answered (last poll: ${last})`);
     }
@@ -202,9 +204,9 @@ export function waitHealthy({ platform, id, version, run, now, sleep, timeoutMs,
 
 /** What a failed poll said: the reason `healthCommand` printed, else the first line of the error (docker's own words, when docker itself failed). */
 function failureOf(error) {
-  const printed = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0].slice(0, 200) : '';
+  const printed = typeof error.stdout === 'string' ? error.stdout.trim().split(/\r?\n/)[0].slice(0, 200) : '';
   if (printed !== '') return printed;
-  const first = String(error.message).split('\n')[0];
+  const first = String(error.message).split(/\r?\n/)[0];
   return first.startsWith('Command failed:') ? `the command exited ${error.status ?? 'abnormally'} and printed nothing` : first.slice(0, 200);
 }
 
@@ -214,7 +216,7 @@ function tryDiagnose(diagnose, exec, log) {
   try {
     diagnose(exec);
   } catch (error) {
-    log(`start check: diagnosis failed: ${String(error.message).split('\n')[0]}`);
+    log(`start check: diagnosis failed: ${String(error.message).split(/\r?\n/)[0]}`);
   }
 }
 
@@ -251,7 +253,7 @@ function removeContainer({ run, name }) {
     run(['rm', '-f', '-v', name], { timeoutMs: 120_000 });
     return 'removed';
   } catch (error) {
-    return `could not be removed: ${String(error.message).split('\n')[0]}`;
+    return `could not be removed: ${String(error.message).split(/\r?\n/)[0]}`;
   }
 }
 
@@ -272,7 +274,7 @@ export function sweepLeftovers({ platform, run, log }) {
   try {
     listed = run(['ps', '-a', '--filter', `name=${prefix}`, '--format', '{{.Names}}'], { timeoutMs: 60_000 });
   } catch (error) {
-    log(`sweep: could not list containers (${String(error.message).split('\n')[0]}); nothing removed`);
+    log(`sweep: could not list containers (${String(error.message).split(/\r?\n/)[0]}); nothing removed`);
     return;
   }
   const names = listed.split(/\r?\n/).map((n) => n.trim()).filter((n) => containerPattern(platform).test(n));
@@ -304,6 +306,22 @@ export function summariseLog(text, { head = 15, tail = 25, width = 300 } = {}) {
   const flat = collapsed.flatMap((e) => (e.count === 1 ? e.lines : [...e.lines, `(the same ${e.lines.length > 1 ? 'block' : 'line'} again ${e.count - 1} more time(s))`])).map((l) => clip(l));
   if (flat.length <= head + tail) return flat.join('\n');
   return [...flat.slice(0, head), `... ${flat.length - head - tail} line(s) left out ...`, ...flat.slice(-tail)].join('\n');
+}
+
+/**
+ * A check that passed ends with the stop the image will get in use, and says what it did (a log line, never a refusal): `docker stop -t 60`, the container's exit
+ * code, and whether the supervisor's last lines hold `start: stopped, exit 0` (scripts/start.mjs prints it once the worker is down and the job is let go). A Windows
+ * container gets a console control event on `docker stop`, not a POSIX signal, and whether Node surfaces it as one the supervisor handles was never established
+ * (docs/deploy.md): the first release that runs this settles it either way. A stop that fails or times out is one line, and the check goes on to remove the container.
+ */
+function logStop({ run, id, log }) {
+  if (tryRun(run, ['stop', '-t', '60', id], { timeoutMs: 120_000 }) === undefined) {
+    log('start check: docker stop -t 60 failed or took too long: how this image stops is not shown by this run');
+    return;
+  }
+  const code = tryRun(run, ['inspect', '--format', '{{.State.ExitCode}}', id], { quiet: true })?.trim() || 'unknown';
+  const said = (tryRun(run, ['logs', '--tail', '20', id], { both: true }) ?? '').includes('start: stopped, exit 0');
+  log(`start check: docker stop -t 60: the container exited with ${code}, and the supervisor ${said ? 'said "start: stopped, exit 0": a clean stop' : 'did NOT say "start: stopped, exit 0": the stop was a hard end, or the line was not written'}`);
 }
 
 /**
@@ -344,6 +362,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
       if (problems.length > 0) tryDiagnose(diagnose, exec, log);
       if (problems.length > 0) throw new Error(`the image does not hold what it is meant to ship:\n- ${problems.join('\n- ')}`);
     }
+    logStop({ run, id, log });
   } finally {
     const logs = tryRun(run, ['logs', '--tail', '500', id], { both: true });
     if (logs !== undefined) log(`start check: the container's log (its first and last lines, repeated blocks once):\n${summariseLog(logs)}`);
@@ -353,6 +372,41 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
     } catch (error) {
       log(`WARNING start check: could not remove container ${name}: ${error.message}; the next run on this agent sweeps it`);
     }
+  }
+}
+
+/** The registry host of a push target (`<host>/hotdogstudio/aim`): what comes before the first slash. */
+const registryHost = (target) => target.split('/')[0];
+
+/** One look at the registry: `GET /v2/` over https (http for a loopback registry), and the status line of whatever answers (401 is an answer). Rejects when nothing does. */
+async function registryAnswer(host) {
+  const scheme = /^(localhost|127\.|\[::1\])/.test(host) ? 'http' : 'https';
+  const response = await fetch(`${scheme}://${host}/v2/`, { signal: AbortSignal.timeout(15_000) });
+  await response.body?.cancel();
+  return `HTTP ${response.status}`;
+}
+
+/**
+ * The last look at an agent before the release is tagged (the images are PUSHED only after the tag, so an agent that went away in between would leave a tagged
+ * release without its image): Docker must answer as this platform's engine and the image this build made must still be here, or this throws and no version is
+ * consumed. The registry's answer is only reported: a registry that refuses a plain GET may still take a push, and the push is the proof. `ping(host)` resolves
+ * with a status text or rejects.
+ */
+export async function readyToPush({ platform, sha, target, run, log, ping = registryAnswer }) {
+  const engine = checkEngine({ platform, run });
+  const ref = localRef(platform, sha);
+  let os;
+  try {
+    os = checkImagePlatform({ platform, ref, run });
+  } catch (error) {
+    throw new Error(`${ref} cannot be pushed: ${String(error.message).split(/\r?\n/)[0]} (the image this build made is gone from this agent; no version is consumed)`);
+  }
+  log(`ready: docker answers as ${engine} and ${ref} is here (${os})`);
+  const host = registryHost(target);
+  try {
+    log(`ready: the registry ${host} answered ${await ping(host)}`);
+  } catch (error) {
+    log(`WARNING ready: the registry ${host} did not answer a plain GET /v2/ (${String(error.message).split(/\r?\n/)[0]}): the push may fail; the build goes on`);
   }
 }
 
@@ -387,7 +441,7 @@ export function cleanImages({ branch, version, sha, target, platform, run, log }
       log(`removed ${ref}`);
     } catch (error) {
       stuck.push(ref);
-      log(`WARNING ${ref} was not removed (in use by a container, or the engine refused): ${String(error.message).split('\n')[0]}`);
+      log(`WARNING ${ref} was not removed (in use by a container, or the engine refused): ${String(error.message).split(/\r?\n/)[0]}`);
     }
   }
   return stuck;
@@ -422,6 +476,7 @@ const VARS = {
   chosen: [],
   build: ['VERSION', 'SHA', 'COMMIT'],
   check: ['VERSION', 'SHA'],
+  ready: ['SHA', 'TARGET'],
   push: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
   tags: ['BRANCH_NAME', 'VERSION'],
   clean: ['BRANCH_NAME', 'VERSION', 'SHA', 'TARGET'],
@@ -533,6 +588,9 @@ async function dispatch(command, input, deps) {
     }
     case 'mode':
       log(platformImagesMode(Object.hasOwn(deps, 'modeValue') ? deps.modeValue : process.env.AIM_PLATFORM_IMAGES));
+      break;
+    case 'ready':
+      await readyToPush({ platform, sha: input.sha, target: input.target, run, log, ping: deps.ping });
       break;
     case 'push':
       checkImagePlatform({ platform, ref: localRef(platform, input.sha), run });

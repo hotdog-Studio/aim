@@ -176,7 +176,7 @@ export function diagnoseModules({ spec, exec, log }) {
     const { modules } = JSON.parse(exec(moduleCommand(spec), { timeoutMs: 120_000 }));
     for (const m of modules) log(m.status === 'ok' ? `start check: diagnosis: ${m.name} loads` : `start check: diagnosis: ${m.name} does not load: ${m.error}`);
   } catch (error) {
-    log(`start check: diagnosis: the module check could not run (${String(error.message).split('\n')[0]})`);
+    log(`start check: diagnosis: the module check could not run (${String(error.message).split(/\r?\n/)[0]})`);
   }
 }
 
@@ -266,7 +266,7 @@ export function diagnoseImports({ report, exec, log }) {
     const answer = JSON.parse(exec(dllCommand(programs), { timeoutMs: 180_000 }));
     for (const entry of answer.programs) for (const line of dllLines(entry)) log(line);
   } catch (error) {
-    log(`start check: diagnosis: the import walk could not run (${String(error.message).split('\n')[0].slice(0, 200)})`);
+    log(`start check: diagnosis: the import walk could not run (${String(error.message).split(/\r?\n/)[0].slice(0, 200)})`);
   }
 }
 
@@ -350,9 +350,9 @@ function printedBy(error) {
 function failureWords(error, printed) {
   if (printed?.pending === true) return 'the worker lists no tools yet';
   if (printed?.httpStatus !== undefined) return `HTTP ${printed.httpStatus} at ${printed.step ?? 'state'}`;
-  const out = typeof error.stdout === 'string' ? error.stdout.trim().split('\n')[0].slice(0, 200) : '';
+  const out = typeof error.stdout === 'string' ? error.stdout.trim().split(/\r?\n/)[0].slice(0, 200) : '';
   if (out !== '') return out;
-  const first = String(error.message).split('\n')[0];
+  const first = String(error.message).split(/\r?\n/)[0];
   return first.startsWith('Command failed:') ? `docker exec exited ${error.status ?? 'abnormally'} and printed nothing` : first.slice(0, 200);
 }
 

@@ -47,8 +47,8 @@
 // → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and the Immich CLI
 // in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and
 // then Cypress against the image (+ report) → SonarQube analysis → quality gate → Build platform images
-// (releasing builds only: arm64 and Windows, in parallel on the agents) → Release (main and the current
-// sprint's branch only) → Push platform images → Cleanup. Every stage's inputs are in the repo, so none
+// (releasing builds only: arm64 and Windows, in parallel on the agents) → Platform agents ready (a last look at both agents right before the tag) → Release (main and the current
+// sprint's branch only) → Push platform images (a failed push says in the console and the build description that the release is incomplete, and how to repair it) → Cleanup. Every stage's inputs are in the repo, so none
 // is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 
@@ -98,26 +98,36 @@ def stopIfFailed(String what) {
     }
 }
 
-// A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
+/// A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
 // release for ever. It does NOT fail an offline agent quickly: Jenkins queues the `node(label)` request ("Still waiting to schedule task ... is offline") until the agent
 // is back, and that wait counts against the same `minutes`; an offline agent holds the build for up to `minutes`. What it caught is thrown again (an abort stays an abort).
+// The line it echoes says which of the two it was: a stage that ran and failed (or ran out of the bound), or a request for the node that was stopped before the node came
+// (onAgentSoon's watcher gave up, the bound ran out while it queued, or the build was aborted): there the stage never started, and the line must not claim it ran.
 def onAgent(String label, int minutes, Closure body) {
+    def acquired = false
     try {
         timeout(time: minutes, unit: 'MINUTES') {
             node(label) {
+                acquired = true
                 body()
             }
         }
     } catch (e) {
-        echo "agent '${label}': the stage failed or did not finish within ${minutes} minutes: ${e}"
+        if (acquired) {
+            echo "agent '${label}': the stage failed or did not finish within ${minutes} minutes: ${e}"
+        } else {
+            echo "agent '${label}': the stage was stopped before it got a node (the wait for it counts against the ${minutes} minutes): ${e}"
+        }
         throw e
     }
 }
 
 // onAgent plus a SHORT bound on getting the node, separate from the bound on the work: the build fails with a line that says the agent did not answer when the stage has not started
 // on it within `answerMinutes` (the agent is offline, or busy with another build, whose stage may itself run for hours: Jenkins shows which under Manage nodes). Core steps only
-// (parallel, timeout, waitUntil): a plugin step such as nodesByLabel could not be shown to be installed (the agents' README lists no plugins), and it could only say "offline", not
-// "busy". The watcher branch ends as soon as the work branch has the node; failFast aborts the queued request when the watcher gives up.
+// (parallel, waitUntil): a plugin step such as nodesByLabel could not be shown to be installed (the agents' README lists no plugins), and it could only say "offline", not
+// "busy". The watcher branch ends as soon as the work branch has the node; failFast aborts the queued request when the watcher gives up. The watcher polls against a DEADLINE
+// it computes itself (no `timeout` around the wait, whose expiry and whose abort end the wait with the same exception): only a real expiry says "did not answer", and a build the
+// user aborts while the stage is queued stays an abort. `quiet` keeps waitUntil from printing a line at every poll (a Jenkins without that parameter prints a warning and polls as before).
 def onAgentSoon(String label, int answerMinutes, int minutes, Closure body) {
     def started = false
     def branches = [
@@ -128,14 +138,10 @@ def onAgentSoon(String label, int answerMinutes, int minutes, Closure body) {
             }
         },
         answer: {
-            try {
-                timeout(time: answerMinutes, unit: 'MINUTES') {
-                    waitUntil { started }
-                }
-            } catch (e) {
-                if (!started) {
-                    error "agent '${label}' did not answer: the stage was not started on it within ${answerMinutes} minutes (it is offline, or busy with another build): ${e}"
-                }
+            def deadline = System.currentTimeMillis() + answerMinutes * 60 * 1000L
+            waitUntil(quiet: true) { started || System.currentTimeMillis() > deadline }
+            if (!started) {
+                error "agent '${label}' did not answer: the stage was not started on it within ${answerMinutes} minutes (it is offline, or busy with another build)"
             }
         },
     ]
@@ -198,6 +204,7 @@ node {
   def platformsBuilt = []
   def imageEnv = []
   def released = false
+  def platformsPushed = []           // the platforms (arm64, win) whose image the Push stage pushed: what the failure line of an incomplete release names
   def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
   def platformImagesDone = []        // the platforms (arm64, win) whose image was built and passed its start check: the Release stage's gate reads it
   def windowsBase = ''               // the base image the `Windows base` stage prepared on the windows-x64 agent; the Windows image stage checks only that one
@@ -580,6 +587,44 @@ node {
         }
     }
 
+    stage('Platform agents ready') {
+        // The last look before a version is consumed (I2 of the final review). The images were built up to two hours ago and are PUSHED only after the git tag
+        // exists; an agent that went away in between (the-windows-agent is a desktop VM, the-arm64-agent a printer host) would leave a tagged release without its image. So each agent is
+        // asked once more, right before the tag: does Docker answer as the right engine, is the image this build made still there, and does the registry answer
+        // (`scripts/ci-images.mjs ready`; the registry line is information, never a refusal: only an HTTP answer is expected, and the push is what proves it). It
+        // runs only when the Release stage will tag with the platform images on (both start checks passed: what the gate below asks again). A failure here consumes no version.
+        if (platformImages == 'on' && platformImagesDone.size() == 2) {
+            def agentReady = [
+                'linux-arm64': {
+                    onAgent('linux-arm64', 30) {
+                        stage('Ready: linux-arm64') {
+                            deleteDir()
+                            unstash 'aim-ci-images'
+                            withEnv(imageEnv) {
+                                sh 'node scripts/ci-images.mjs ready arm64'
+                            }
+                        }
+                    }
+                },
+                'windows-x64': {
+                    onAgent('windows-x64', 30) {
+                        stage('Ready: windows-x64') {
+                            deleteDir()
+                            unstash 'aim-ci-images'
+                            withEnv(imageEnv) {
+                                bat 'node scripts/ci-images.mjs ready win'
+                            }
+                        }
+                    }
+                },
+            ]
+            agentReady.failFast = true
+            parallel agentReady
+        } else {
+            echo 'no platform agents to check before the tag (none were built, or this build did not release)'
+        }
+    }
+
     // No deploy stage: AIM needs real USB devices (/dev, privileged), so it is not
     // deployed from this controller. A green build of `main` or of the current sprint's
     // `sprint-<N>/<name>` branch IS the release: the git tag first, then the image into the
@@ -627,6 +672,8 @@ node {
         // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). Each checks the
         // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes all three. The Windows push
         // uploads the base image's layers too (about 6.7 GB compressed the first time), hence its longer bound.
+        // The tag and the amd64 images exist by now, so a push that fails here (the agent went away, the registry refused or stalled, a bound ran out, the user aborted)
+        // leaves a release with fewer than three images: `platformsPushed` says which, and the catch below says so in the console and the build description, with the repair.
         if (released && platformImages == 'on') {
             def agentPushes = [
                 'linux-arm64': {
@@ -638,10 +685,13 @@ node {
                                 withEnv(imageEnv) {
                                     sh 'node scripts/ci-images.mjs push arm64'
                                 }
+                                platformsPushed << 'arm64'
                             } finally {
                                 withEnv(imageEnv) {
                                     sh 'node scripts/ci-images.mjs clean arm64'
                                 }
+                                // what this engine holds after the clean, for the owner's decision on a bounded builder prune (the build cache is not an image and stays)
+                                sh 'docker system df || true'
                                 platformsBuilt.remove('arm64')
                             }
                         }
@@ -656,6 +706,7 @@ node {
                                 withEnv(imageEnv) {
                                     bat 'node scripts/ci-images.mjs push win'
                                 }
+                                platformsPushed << 'win'
                             } finally {
                                 withEnv(imageEnv) {
                                     bat 'node scripts/ci-images.mjs clean win'
@@ -666,7 +717,19 @@ node {
                     }
                 },
             ]
-            parallel agentPushes
+            try {
+                parallel agentPushes
+            } catch (e) {
+                def notPushed = []
+                for (def key : ['arm64', 'win']) {
+                    if (!platformsPushed.contains(key)) { notPushed << key }
+                }
+                def missing = notPushed.join(' and ')
+                def repair = "run this build again on the SAME commit (Replay it, or Build Now before the branch moves): it finds v${version} on HEAD, treats it as a rebuild, builds all three images again and pushes all three"
+                echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the ${missing} image was NOT pushed (${e}). To repair: ${repair}."
+                currentBuild.description = "v${version} tagged, ${missing} image NOT pushed: ${repair}"
+                throw e
+            }
         } else {
             echo 'no platform images to push (none were built, or this build did not release)'
         }

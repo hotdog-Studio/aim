@@ -846,3 +846,121 @@ describe('summariseLog', () => {
     assert.deepEqual(out, ['line 1', 'line 2', 'line 3', '... 95 line(s) left out ...', 'line 99', 'line 100']);
   });
 });
+
+describe('the last look before the tag (`ready`, I2 of the final review)', () => {
+  const env = { BRANCH_NAME: 'main', VERSION: '1.18.1', SHA, COMMIT, TARGET };
+
+  it('passes when docker answers as the platform and the image this build made is here, and says what the registry answered', async () => {
+    for (const [platform, engine] of [['arm64', 'linux/arm64'], ['win', 'windows/amd64']]) {
+      const d = fakeDocker({ version: `${engine}\n`, 'image inspect': `${engine}\n` });
+      const said = [];
+      assert.equal(await runCommand(['ready', platform], env, { log: (l) => said.push(l), run: d.run, ping: async (host) => `HTTP 401 from ${host}` }), 0, said.join('\n'));
+      assert.ok(said.some((l) => l.includes(`aim-ci-${platform}:${SHA} is here`)), said.join('\n'));
+      assert.ok(said.some((l) => l.includes('the registry registry.example answered HTTP 401 from registry.example')), said.join('\n'));
+      assert.deepEqual(d.lines().filter((l) => /^(push|tag|rm|image rm)/.test(l)), [], 'looking changes nothing');
+    }
+  });
+
+  it('refuses (exit 1, no version consumed) when the engine answers as another platform, or the image is gone from the agent', async () => {
+    const wrong = [];
+    assert.equal(await runCommand(['ready', 'win'], env, { log: (l) => wrong.push(l), run: fakeDocker({ version: 'linux/amd64\n' }).run, ping: async () => 'HTTP 200' }), 1);
+    assert.match(wrong.join('\n'), /needs a windows\/amd64 Docker engine/);
+
+    const gone = [];
+    const noImage = fakeDocker({ version: 'linux/arm64\n', 'image inspect': new Error('Error: No such image') });
+    assert.equal(await runCommand(['ready', 'arm64'], env, { log: (l) => gone.push(l), run: noImage.run, ping: async () => 'HTTP 200' }), 1);
+    assert.match(gone.join('\n'), /aim-ci-arm64:abcdef12 cannot be pushed: .*No such image.*no version is consumed/);
+
+    const down = [];
+    const noDocker = fakeDocker({ version: new Error('cannot connect to the Docker daemon') });
+    assert.equal(await runCommand(['ready', 'arm64'], env, { log: (l) => down.push(l), run: noDocker.run, ping: async () => 'HTTP 200' }), 1);
+    assert.match(down.join('\n'), /docker does not answer on this agent/);
+  });
+
+  it('only reports a registry that does not answer: that is for the push to prove, not a reason to refuse a release', async () => {
+    const d = fakeDocker({ version: 'linux/arm64\n', 'image inspect': 'linux/arm64\n' });
+    const said = [];
+    const ping = () => Promise.reject(new Error('connect ECONNREFUSED 100.1.2.3:443'));
+    const code = await runCommand(['ready', 'arm64'], env, { log: (l) => said.push(l), run: d.run, ping });
+    assert.equal(code, 0);
+    assert.ok(said.some((l) => /^WARNING ready: the registry registry\.example did not answer .*ECONNREFUSED.*the push may fail/.test(l)), said.join('\n'));
+  });
+
+  it('needs SHA and TARGET (exit 2 without them)', async () => {
+    assert.equal(await runCommand(['ready', 'arm64'], { ...env, TARGET: '' }, { log: () => undefined, run: fakeDocker().run }), 2);
+    assert.equal(await runCommand(['ready', 'arm64'], { ...env, SHA: '' }, { log: () => undefined, run: fakeDocker().run }), 2);
+  });
+});
+
+describe('the start check ends with the stop the image will get (M9)', () => {
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => void (t += ms) };
+  };
+  const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
+  const answers = (extra = {}) => ({ 'run -d': `${ID}\n`, exec: healthy, inspect: '0\n', logs: 'start: stopped, exit 0\n', rm: '', stop: `${ID}\n`, 'container inspect': new Error('none'), ...extra });
+  const check = (d, said) => startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
+
+  it('stops the passed container with a 60 s grace BEFORE it removes it, and logs the exit code and that the supervisor said it stopped', async () => {
+    const d = fakeDocker(answers());
+    const said = [];
+    await check(d, said);
+    const lines = d.lines();
+    assert.ok(lines.indexOf(`stop -t 60 ${ID}`) > 0 && lines.indexOf(`stop -t 60 ${ID}`) < lines.indexOf(`rm -f -v ${ID}`), lines.join('\n'));
+    assert.equal(lines.at(-1), `rm -f -v ${ID}`);
+    assert.ok(said.some((l) => /docker stop -t 60: the container exited with 0, and the supervisor said "start: stopped, exit 0": a clean stop/.test(l)), said.join('\n'));
+  });
+
+  it('says plainly when the supervisor did not get to say it (a hard end), and still removes the container', async () => {
+    const d = fakeDocker(answers({ inspect: '1\n', logs: 'aim v1.18.1\n' }));
+    const said = [];
+    await check(d, said);
+    assert.ok(said.some((l) => /exited with 1, and the supervisor did NOT say "start: stopped, exit 0"/.test(l)), said.join('\n'));
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+  });
+
+  it('a stop that fails is one line, not a failed check', async () => {
+    const d = fakeDocker(answers({ stop: new Error('timed out') }));
+    const said = [];
+    await check(d, said);
+    assert.ok(said.some((l) => /docker stop -t 60 failed or took too long/.test(l)), said.join('\n'));
+    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+  });
+
+  it('is not run for a check that failed (the container may be dead already, and a stop would only add a minute)', async () => {
+    const d = fakeDocker(answers({ exec: new Error('refused') }));
+    await assert.rejects(check(d, []), /did not answer/);
+    assert.ok(!d.lines().some((l) => l.startsWith('stop ')));
+  });
+});
+
+describe('small things of the final review', () => {
+  const fakeClockOf = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => void (t += ms) };
+  };
+
+  it('the health command prints the status of a bodiless non-200 answer instead of throwing on `r.body.cancel()` (M10)', async () => {
+    const [, , script] = healthCommand('arm64');
+    const printed = [];
+    const fakeProcess = { exitCode: undefined };
+    // The script is `fetch(...).then(...)`: run it with a fetch that answers 304, which has no body at all.
+    new Function('fetch', 'console', 'process', script)(() => Promise.resolve({ ok: false, status: 304, body: null }), { log: (l) => printed.push(l) }, fakeProcess);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(printed, ['HTTP 304']);
+    assert.equal(fakeProcess.exitCode, 1);
+  });
+
+  it('a Windows docker\'s carriage return does not end up in the reason a failed poll prints', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: Object.assign(new Error('Command failed'), { stdout: 'ECONNREFUSED\r\nsecond line\r\n' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    const failure = await startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...fakeClockOf(), log: () => undefined }).catch((e) => e);
+    assert.match(failure.message, /last poll: ECONNREFUSED\)$/);
+  });
+
+  it('the running-state inspect of the wait is quiet like the others (a container that is gone is an answer, not an error to print)', async () => {
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: new Error('x'), inspect: 'false', logs: '', rm: '', 'container inspect': new Error('none') });
+    await assert.rejects(startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined }), /container stopped/);
+    const inspect = d.calls.find((c) => c.args[0] === 'inspect');
+    assert.equal(inspect.opts.quiet, true);
+  });
+});

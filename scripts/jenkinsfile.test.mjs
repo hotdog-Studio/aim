@@ -68,7 +68,7 @@ describe('the controller\'s own amd64 release is untouched', () => {
 });
 
 describe('the platform images', () => {
-  const order = ['SonarQube Quality Gate', 'Build platform images', 'Release', 'Push platform images', 'Cleanup'];
+  const order = ['SonarQube Quality Gate', 'Build platform images', 'Platform agents ready', 'Release', 'Push platform images', 'Cleanup'];
 
   it('are built after the quality gate and before the Release stage, pushed after it, then Cleanup (build before tag, tag before push)', () => {
     const positions = order.map((name) => at(`stage('${name}') {`));
@@ -223,18 +223,58 @@ describe('the Windows base stage (R1160: the base is prepared at the start of a 
 
 describe('onAgentSoon: an agent that does not answer fails the build fast, with core steps only', () => {
   const soon = code.slice(at('def onAgentSoon('), at('def agentEnv('));
+  const onAgentText = code.slice(at('def onAgent('), at('def onAgentSoon('));
 
   it('runs the stage in the plain onAgent (the long bound) beside a watcher that gives up when the stage has not started within the short one, and says the agent did not answer', () => {
     assert.match(soon, /onAgent\(label, minutes\) \{\s+started = true\s+body\(\)/);
-    assert.match(soon, /timeout\(time: answerMinutes, unit: 'MINUTES'\) \{\s+waitUntil \{ started \}/);
     assert.match(soon, /if \(!started\) \{\s+error "agent '\$\{label\}' did not answer: the stage was not started on it within \$\{answerMinutes\} minutes/);
     assert.match(soon, /branches\.failFast = true\s+parallel branches/);
+  });
+
+  it('the watcher polls against a deadline it computes, quietly: no timeout whose abort and expiry look alike, no catch that turns a user\'s abort into "did not answer", no poll line (M1)', () => {
+    assert.match(soon, /def deadline = System\.currentTimeMillis\(\) \+ answerMinutes \* 60 \* 1000L/);
+    assert.match(soon, /waitUntil\(quiet: true\) \{ started \|\| System\.currentTimeMillis\(\) > deadline \}/);
+    assert.ok(!/timeout\(/.test(soon), 'the watcher has no timeout step');
+    assert.ok(!/catch/.test(soon), 'the watcher catches nothing: an abort stays an abort');
+    assert.equal(soon.split('error "agent').length - 1, 1, 'one "did not answer", and only for a real expiry');
+  });
+
+  it('the work branch\'s line does not claim a stage that never got a node ran or ran out of its long bound (M1)', () => {
+    assert.match(onAgentText, /def acquired = false/);
+    assert.match(onAgentText, /node\(label\) \{\s+acquired = true\s+body\(\)/);
+    assert.match(onAgentText, /if \(acquired\) \{\s+echo "agent '\$\{label\}': the stage failed or did not finish within \$\{minutes\} minutes: \$\{e\}"\s+\} else \{\s+echo "agent '\$\{label\}': the stage was stopped before it got a node/);
+    assert.match(onAgentText, /throw e/, 'an abort is thrown again');
   });
 
   it('uses no plugin step to ask whether the agent is online (nodesByLabel is in no list of what this Jenkins has), and the onAgent header does not promise a fast failure', () => {
     assert.ok(!code.includes('nodesByLabel'));
     assert.match(raw, /It does NOT fail an offline agent quickly/);
     assert.ok(!/never holds a release for hours/.test(raw));
+  });
+});
+
+describe('a tag never goes up with a platform image that cannot be pushed, and an incomplete release says so (I2)', () => {
+  it('the agents are asked once more right before the tag, in a stage between the build of the images and the Release stage, that runs only for a release with both start checks passed', () => {
+    const ready = stageText('Platform agents ready');
+    assert.match(ready, /if \(platformImages == 'on' && platformImagesDone\.size\(\) == 2\) \{/);
+    assert.match(ready, /onAgent\('linux-arm64', 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*sh 'node scripts\/ci-images\.mjs ready arm64'/);
+    assert.match(ready, /onAgent\('windows-x64', 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*bat 'node scripts\/ci-images\.mjs ready win'/);
+    assert.match(ready, /agentReady\.failFast = true\s+parallel agentReady/);
+    assert.ok(!/ci-images\.mjs (push|clean|build|check)/.test(ready), 'it only looks');
+  });
+
+  it('the push stage names what was pushed, and a failed push says in the console and the build description that the release is incomplete, which image is missing, and the repair', () => {
+    const push = stageText('Push platform images');
+    assert.equal(code.split("platformsPushed << ").length - 1, 2, 'recorded after each push returned');
+    assert.match(push, /sh 'node scripts\/ci-images\.mjs push arm64'\s+\}\s+platformsPushed << 'arm64'/);
+    assert.match(push, /bat 'node scripts\/ci-images\.mjs push win'\s+\}\s+platformsPushed << 'win'/);
+    assert.match(push, /\} catch \(e\) \{[\s\S]*RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the \$\{missing\} image was NOT pushed[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
+    assert.match(push, /run this build again on the SAME commit/);
+    assert.ok(push.indexOf('parallel agentPushes') < push.indexOf('RELEASE v'), 'said after the push branches ended');
+  });
+
+  it('prints what the arm64 engine holds after the clean, for the owner\'s decision on its build cache (M12), without pruning anything', () => {
+    assert.match(stageText('Push platform images'), /ci-images\.mjs clean arm64'\s+\}[\s\S]*sh 'docker system df \|\| true'/);
   });
 });
 
