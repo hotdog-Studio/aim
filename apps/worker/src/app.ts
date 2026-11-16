@@ -109,7 +109,9 @@ export interface WorkerOptions {
   /**
    * The platform the config folder is prepared for (a private access list on `win32`), the built-in source types registered
    * (`block` and `ptp` on `linux` only) and the defaults a NEW install's settings are seeded with (the sources, "Unmount when
-   * done"); `main.ts` passes the real one. Default `linux`, so a test never runs `icacls` on a temp folder unless it asks to.
+   * done"); `main.ts` passes the real one. Default `linux`, so a test never runs `icacls` on a temp folder unless it asks to. Left out, the
+   * parts that read real paths and programs (the commands' folder picker, the health monitor, the tools report) use THIS machine's platform
+   * instead: a worker is never built for one platform and run on another, and a test with real temp folders needs their own rules.
    */
   platform?: Platform;
   /** The runner for `icacls`; default the system runner. Tests pass a recorder. */
@@ -354,7 +356,10 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
   const env = opts.env ?? process.env;
   const log = opts.log ?? ((line: string) => console.log(line));
   const version = env.APP_VERSION || 'dev';
-  // One platform for everything below (a test that leaves it out gets Linux throughout, not Linux for the folder and the host's for the rest).
+  // What the worker is BUILT for: the config folder's access list, the registered source types, the seed and the lock's proof. Linux when a test leaves it
+  // out, so it never runs icacls on a temp folder. What reads real paths and programs (the commands, the health monitor, the tools report) is handed
+  // `opts.platform` as it came and falls back to this machine's, so a test on Windows with real temp folders compares them as Windows does: the two
+  // defaults differ on purpose (see `WorkerOptions.platform`), and `main.ts` always gives the one real platform.
   const platform = opts.platform ?? 'linux';
 
   // Problems found before the notifications exist: they go out as system errors once those start.
@@ -529,7 +534,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       env,
       intervalMs: opts.healthIntervalMs,
       now: opts.healthNow,
-      platform,
+      platform: opts.platform,
       resolveTool: toolLookup,
       repairs: () => settings.repairs(),
       // The job log's 90 days are kept daily as well as at start-up (GC8).
@@ -648,7 +653,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
       validateInstanceConfig: (kind, typeId, config, settings) =>
         plugins.validateInstanceConfig(kind, typeId, config, settings),
       toolLookup,
-      platform,
+      platform: opts.platform,
       env,
       commands: makeCommands({
         db,
@@ -659,7 +664,7 @@ export async function createWorker(opts: WorkerOptions): Promise<WorkerHandle> {
         bus,
         configDir,
         env,
-        platform,
+        platform: opts.platform,
         tz: env.TZ,
         rcd: () => rcd,
         uploads,

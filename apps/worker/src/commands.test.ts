@@ -196,7 +196,7 @@ async function held(worker: TestWorker, id: number): Promise<void> {
 
 // Each case plugs a card in and imports it over HTTP: file copies and child processes, which a loaded box needs longer than vitest's 5 s for.
 describe('worker commands', { timeout: 20_000 }, () => {
-  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme', 'guid'];
+  const CARDS = ['import', 'busy', 'holder', 'queued', 'pulled', 'failing', 'retry', 'patch', 'rules', 'ignore', 'skipped', 'reignore', 'history', 'floor', 'forget', 'twice', 'subset', 'erase', 'erase2', 'renew', 'preview', 'unmount', 'plugme', 'guid'];
   let scratch: string;
   let cards: string;
   let roots: string;
@@ -425,6 +425,18 @@ describe('worker commands', { timeout: 20_000 }, () => {
       const res = await send(worker, 'DELETE', '/volumes/fake-twice/history');
       expect(await res.json()).toEqual({ deleted: 5 });
       expect(dedupeOf(worker, 'fake-twice')).toEqual([]);
+    });
+
+    it('reports the number the Cards page showed when it forgets: a file only some instances took counts, as it does there (final review m2)', async () => {
+      await plug(worker, 'subset');
+      await jobEnds(worker, await startImport(worker, 'subset', ['nas']), 'success');
+      expect(dedupeOf(worker, 'fake-subset')).toHaveLength(5);
+      // One file's `imported_files` row is gone and its instance row stays: the state of a file only some instances covered.
+      const [first] = dedupeOf(worker, 'fake-subset');
+      worker.db.delete(importedFiles).where(and(eq(importedFiles.volume_id, 'fake-subset'), eq(importedFiles.relpath, first!.relpath))).run();
+      expect(recordsOf(worker, 'fake-subset')).toHaveLength(5);
+      const res = await send(worker, 'DELETE', '/volumes/fake-subset/history');
+      expect(await res.json()).toEqual({ deleted: 5 });
     });
 
     it("records the card's newest job as the history floor, with the history it forgets (decision 4)", async () => {

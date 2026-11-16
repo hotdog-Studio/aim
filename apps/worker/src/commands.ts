@@ -166,9 +166,13 @@ function afterTick<T>(fn: () => T): Promise<T> {
 const volumeRow = (db: Db, id: string): VolumeRow | undefined =>
   db.select().from(volumes).where(eq(volumes.id, id)).get();
 
-/** How many files the card's dedupe index holds: a file recognised under a second time (Task 196) is one file, not two rows. */
+/**
+ * How many files the card's dedupe index holds, as the Cards page counts them (a file recognised under a second time, Task 196, is one file,
+ * not two rows; a file only some instances covered counts too). Asked BEFORE the card's `imported_file_exporters` rows are deleted: the
+ * answer of Forget history and Delete card is the number the page showed.
+ */
 function indexedFiles(db: Db, id: string): number {
-  const row = db.sqlite.prepare(`SELECT (${indexedFilesSql('@id', false)}) AS n`).get({ id }) as { n: number };
+  const row = db.sqlite.prepare(`SELECT (${indexedFilesSql('@id', true)}) AS n`).get({ id }) as { n: number };
   return row.n;
 }
 
@@ -425,13 +429,13 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         // So does a drop folder's stored fingerprint, or it would stay "Imported" (R304). The card's
         // newest job becomes the history floor, so the ignored files its jobs listed are listed again.
         const deleted = db.transaction((tx) => {
+          const files = indexedFiles(db, id);
           tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
           const newest = tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.volume_id, id)).orderBy(desc(jobs.id)).limit(1).get();
           tx.update(volumes)
             .set({ source_state: keepCameraState(card.source_state), ...(newest === undefined ? {} : { history_floor: newest.id }) })
             .where(eq(volumes.id, id))
             .run();
-          const files = indexedFiles(db, id);
           tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run();
           return files;
         });
@@ -447,8 +451,8 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
         // One transaction, children first. The jobs stay: a job is history, not the card's, and
         // migration 0013 took the foreign key off `jobs.volume_id` so the row can go.
         const files = db.transaction((tx) => {
-          tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
           const deleted = indexedFiles(db, id);
+          tx.delete(importedFileExporters).where(eq(importedFileExporters.volume_id, id)).run();
           tx.delete(importedFiles).where(eq(importedFiles.volume_id, id)).run();
           tx.delete(volumes).where(eq(volumes.id, id)).run();
           return deleted;

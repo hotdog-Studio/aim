@@ -296,10 +296,12 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     expect(lock.proof).toBe(proof);
   });
 
-  it('gives them the worker’s own default, linux, when the worker is given none: one platform for the folder, the settings, the commands and the monitor (final review M9)', async () => {
+  it('leaves their platform to their own default (this machine’s) when the worker is given none: the two defaults of createWorker are on purpose (final review M9)', async () => {
     worker = await createWorker(options());
-    expect((commandDeps[0] as CommandDeps).platform).toBe('linux');
-    expect((healthDeps[0] as HealthMonitorDeps).platform).toBe('linux');
+    expect((commandDeps[0] as CommandDeps).platform).toBeUndefined();
+    expect((healthDeps[0] as HealthMonitorDeps).platform).toBeUndefined();
+    // The folder, the sources and the seed are Linux's then: no icacls on a temp folder, no Windows lister.
+    expect(worker.settings.get().sources.map((source) => source.type)).toEqual(['block', 'ptp']);
   });
 
   /** The scripted helper, with the order in which its two children (the job helper first, the device helper second) were closed. */
