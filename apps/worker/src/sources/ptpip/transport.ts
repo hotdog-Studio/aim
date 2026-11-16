@@ -258,6 +258,8 @@ export class PtpIpTransport implements CameraTransport {
   private readonly makers: readonly MakerSteps[];
   private readonly tz: string | undefined;
   private readonly log: (line: string) => void;
+  /** The last DeviceInfo line said for each port, so an unchanged camera is said once. */
+  private readonly infoSaid = new Map<string, string>();
   /** The GUID presented on each port, once chosen. */
   private readonly guidOf = new Map<string, string>();
   /** The ports whose GUID is saved with their card. */
@@ -286,6 +288,11 @@ export class PtpIpTransport implements CameraTransport {
 
   /** The GUID for `key`: the one in use, else the one remembered, else a fresh one. */
   private guidFor(key: string): Buffer {
+    // A card that was deleted after its GUID was saved with it: the camera meets AIM as a stranger again, from this connection on (M1).
+    if (this.saved.has(key) && this.guids.lookup(key) === undefined) {
+      this.saved.delete(key);
+      this.guidOf.delete(key);
+    }
     let hex = this.guidOf.get(key) ?? this.guids.lookup(key);
     if (hex === undefined || !/^[\da-f]{32}$/.test(hex)) hex = newGuid().toString('hex');
     this.guidOf.set(key, hex);
@@ -294,15 +301,26 @@ export class PtpIpTransport implements CameraTransport {
 
   /**
    * Keeps the GUID with the camera's card once the camera has told us which card it is. The store is asked on every connection (it answers at
-   * once when the row already holds this GUID), so a card that was deleted and is listed again gets the GUID saved with its new row; and a
-   * deleted card whose GUID was saved is the camera meeting AIM as a stranger again: the next connection presents a new one (M1).
+   * once when the row already holds this GUID), so a card that was deleted and is listed again gets the GUID saved with its new row. A deleted
+   * card whose GUID was saved is seen before the next connection (`guidFor`), which then presents a new one; a connection already open when the
+   * card is deleted is the last to present the old one (M1). A store that throws is the connection's failure only while the GUID has never been
+   * saved (the session is closed by the caller, M2): once it has been, a store that is busy or full for a moment is said in the log and the
+   * connection, which already works, goes on (the next one offers the GUID again).
    */
   private remember(port: CameraPort, info: DeviceInfo): void {
     const identity = identityOf(info);
     const id = ptpVolumeId(identity.model ?? NETWORK_MODEL, port.key, identity.serial ?? null);
     const hex = this.guidOf.get(port.key);
     if (hex === undefined) return;
-    if (this.guids.save(id, port.key, hex)) this.saved.add(port.key);
+    let kept: boolean;
+    try {
+      kept = this.guids.save(id, port.key, hex);
+    } catch (e) {
+      if (!this.saved.has(port.key)) throw e;
+      this.log(`ptpip: ${port.address ?? port.key}: the GUID could not be offered to the store (${e instanceof Error ? e.message : String(e)}); this connection goes on`);
+      return;
+    }
+    if (kept) this.saved.add(port.key);
     else if (this.saved.delete(port.key)) this.guidOf.delete(port.key);
   }
 
@@ -319,12 +337,14 @@ export class PtpIpTransport implements CameraTransport {
     return session;
   }
 
-  /** One line per identify: who the camera says it is and which vendor extension it speaks (no serial number). Its own words, quoted. */
+  /** One line per camera and change (not per identify): who the camera says it is and which vendor extension it speaks (no serial number). Its own words, quoted. */
   private logDeviceInfo(port: CameraPort, info: DeviceInfo): void {
     const extension = `0x${info.vendorExtensionId.toString(16).padStart(8, '0')}`;
-    this.log(
-      `ptpip: ${port.address ?? port.key} says its maker is ${JSON.stringify(info.manufacturer)} and its model ${JSON.stringify(info.model)}, with vendor extension ${extension} ${JSON.stringify(info.vendorExtensionDesc)}`,
-    );
+    const line = `ptpip: ${port.address ?? port.key} says its maker is ${JSON.stringify(info.manufacturer)} and its model ${JSON.stringify(info.model)}, with vendor extension ${extension} ${JSON.stringify(info.vendorExtensionDesc)}`;
+    // Said when it is new or changed for this camera, not at every idle re-probe.
+    if (this.infoSaid.get(port.key) === line) return;
+    this.infoSaid.set(port.key, line);
+    this.log(line);
   }
 
   async identify(port: CameraPort, timeoutMs: number): Promise<CameraIdentity> {

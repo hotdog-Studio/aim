@@ -483,10 +483,12 @@ describe('the initiator GUID', () => {
   it('presents the same GUID on every connection, from the first to the last, and keeps it with the camera’s card', async () => {
     await start({ serial: 'SN9', objects: [jpg(1, 'A.JPG', 'abc')] });
     const saved: Array<[string, string, string]> = [];
+    const kept = new Map<string, string>();
     const guids: GuidStore = {
-      lookup: () => undefined,
+      lookup: (key) => kept.get(key),
       save: (volumeId, key, guid) => {
         saved.push([volumeId, key, guid]);
+        kept.set(key, guid);
         return true;
       },
     };
@@ -523,11 +525,13 @@ describe('the initiator GUID', () => {
 
     let rows = false;
     const saves: string[] = [];
+    const rowOf = new Map<string, string>();
     const late = transportOf({
       guids: {
-        lookup: () => undefined,
-        save: (_id, _key, guid) => {
+        lookup: (key) => rowOf.get(key),
+        save: (_id, key, guid) => {
           saves.push(guid);
+          if (rows) rowOf.set(key, guid);
           return rows;
         },
       },
@@ -557,18 +561,47 @@ describe('the initiator GUID', () => {
     const port = await portOf(transport);
     await transport.identify(port, 10_000);
     await transport.identify(port, 10_000);
-    row = false; // Delete card
-    await transport.identify(port, 10_000); // still presents the old one: the deletion is seen when the store is asked
+    row = false; // Delete card: the very next connection presents a new GUID, not the old one once more
     await transport.identify(port, 10_000);
-    row = true; // the camera is listed again: a new row
+    await transport.identify(port, 10_000);
+    row = true; // the camera is listed again: a new row gets the new GUID
     await transport.identify(port, 10_000);
     await transport.identify(port, 10_000);
     const used = responder.seen.filter((s) => s.type === T.InitCmdReq).map((s) => s.guid) as string[];
     expect(used).toHaveLength(6);
-    expect(new Set(used.slice(0, 3)).size).toBe(1);
-    expect(used[3]).not.toBe(used[0]);
-    expect(new Set(used.slice(3)).size).toBe(1);
-    expect(stored.get(port.key)).toBe(used[3]);
+    expect(new Set(used.slice(0, 2)).size).toBe(1);
+    expect(used[2]).not.toBe(used[0]);
+    expect(new Set(used.slice(2)).size).toBe(1);
+    expect(stored.get(port.key)).toBe(used[2]);
+  });
+
+  it('a store that throws after it has worked once does not fail a connection that works: it is said in the log and the next connection offers the GUID again', async () => {
+    await start({ serial: 'SN9', objects: [jpg(1, 'A.JPG', 'abc')] });
+    let busy = false;
+    const kept = new Map<string, string>();
+    const lines: string[] = [];
+    const transport = transportOf({
+      log: (line) => lines.push(line),
+      guids: {
+        lookup: (key) => kept.get(key),
+        save: (_id, key, guid) => {
+          if (busy) throw new Error('database is locked');
+          kept.set(key, guid);
+          return true;
+        },
+      },
+    });
+    const port = await portOf(transport);
+    await transport.identify(port, 10_000);
+    busy = true;
+    const { files } = await listOf(transport);
+    const results = await collect(transport.fetch(port, files, work));
+    expect(results.every((r) => 'path' in r)).toBe(true);
+    expect(lines.filter((l) => l.includes('database is locked'))).toHaveLength(2); // the listing's connection and the copy's
+    busy = false;
+    await transport.identify(port, 10_000);
+    const used = new Set(responder.seen.filter((s) => s.type === T.InitCmdReq).map((s) => s.guid));
+    expect(used.size).toBe(1);
   });
 
   it('M2: a store that throws while saving does not leave the camera held by an open session', async () => {
@@ -591,8 +624,12 @@ describe('what the transport says and asks while it lists', () => {
     await start({ serial: 'SN-SECRET-9', objects: [jpg(1, 'A.JPG', 'abc')] });
     const lines: string[] = [];
     const transport = transportOf({ log: (line) => lines.push(line) });
-    await transport.identify(await portOf(transport), 10_000);
+    const port = await portOf(transport);
+    await transport.identify(port, 10_000);
     await listOf(transport);
+    // Said again for an idle re-probe? No: once per camera, until what it says changes.
+    await transport.identify(port, 10_000);
+    await transport.identify(port, 10_000);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(/^ptpip: .+ says its maker is ".*" and its model ".*", with vendor extension 0x[\da-f]{8} ".*"$/);
     expect(lines[0]).not.toContain('SN-SECRET-9');
