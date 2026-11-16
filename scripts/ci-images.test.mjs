@@ -39,6 +39,8 @@ const COMMIT = 'a'.repeat(40);
 const TARGET = 'registry.example/hotdogstudio/aim';
 const ID = 'f'.repeat(64);
 const NAME = `aim-ci-arm64-${SHA}`;
+/** What a container that stopped cleanly answers (the start check requires a clean stop, Task WINSTOP): exit 0 and the Windows supervisor's last line. */
+const CLEAN_STOP = { 'inspect --format {{.State.ExitCode}}': '0\n', logs: 'start: stopped, exit 0\n' };
 
 const BASE = 'mcr.microsoft.com/windows:ltsc2019';
 
@@ -256,7 +258,8 @@ describe('the start check', () => {
     'run -d': `${ID}\n`,
     exec: healthy,
     inspect: 'true',
-    logs: 'aim v1.18.1\n',
+    ...CLEAN_STOP,
+    logs: 'aim v1.18.1\nstart: stopped, exit 0\n',
     rm: '',
     'container inspect': new Error('No such container'),
     ...extra,
@@ -474,7 +477,7 @@ describe('the check container\'s name and the leftover sweep', () => {
   });
 
   it('startCheck removes a leftover of its own name before it runs, and by name when docker run fails', async () => {
-    const left = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': 'old' });
+    const left = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', ...CLEAN_STOP, rm: '', 'container inspect': 'old' });
     await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: left.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
     const lines = left.lines();
     assert.ok(lines.indexOf(`rm -f -v ${NAME}`) < lines.findIndex((l) => l.startsWith('run -d')), 'the leftover goes before the new container starts');
@@ -661,7 +664,7 @@ describe('the check, sweep and mode commands', () => {
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
 
   it('check starts the named container, runs the proof inside it and passes when it finds nothing wrong', async () => {
-    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', ...CLEAN_STOP, rm: '', 'container inspect': new Error('none') });
     let proved = 0;
     const deps = { log: () => undefined, run: d.run, now: () => 0, sleep: async () => undefined, prove: async (exec) => { proved += 1; assert.equal(typeof exec, 'function'); return []; } };
     assert.equal(await runCommand(['check', 'arm64'], env, deps), 0);
@@ -734,7 +737,7 @@ describe('the check container runs the image as shipped, with the login ON (the 
 
   it('docker run carries no -e at all on either platform: no AIM_AUTH, no AIM_USERNAME, no AIM_PUBLIC_URL (the first run of R1148 had AIM_AUTH=off, which hid a broken sign-in)', async () => {
     for (const [platform, flags] of [['arm64', []], ['win', ['--isolation=hyperv', '--memory=2g']]]) {
-      const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+      const d = fakeDocker({ 'run -d': `${ID}\n`, exec: healthy, inspect: 'true', ...CLEAN_STOP, rm: '', 'container inspect': new Error('none') });
       await startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, now: () => 0, sleep: async () => undefined, log: () => undefined });
       const run = d.calls.find((c) => c.args[0] === 'run').args;
       assert.deepEqual(run, ['run', '-d', '--name', NAME, ...flags, 'r']);
@@ -812,7 +815,7 @@ describe('what the check prints when the container does not come up (the first W
   });
 
   it('the proof is not asked, and the diagnosis is not run, when health answered', async () => {
-    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', logs: '', rm: '', 'container inspect': new Error('none') });
+    const d = fakeDocker({ 'run -d': `${ID}\n`, exec: JSON.stringify({ version: '1.18.1' }), inspect: 'true', ...CLEAN_STOP, rm: '', 'container inspect': new Error('none') });
     let diagnosed = 0;
     await startCheck({ platform: 'arm64', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: () => undefined, diagnose: () => { diagnosed += 1; } });
     assert.equal(diagnosed, 0);
@@ -895,40 +898,77 @@ describe('the last look before the tag (`ready`, I2 of the final review)', () =>
   });
 });
 
-describe('the start check ends with the stop the image will get (M9)', () => {
+describe('the start check ends with the stop the image will get, and requires it to be clean (M9, Task WINSTOP)', () => {
   const clock = () => {
     let t = 0;
     return { now: () => t, sleep: async (ms) => void (t += ms) };
   };
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
-  const answers = (extra = {}) => ({ 'run -d': `${ID}\n`, exec: healthy, inspect: '0\n', logs: 'start: stopped, exit 0\n', rm: '', stop: `${ID}\n`, 'container inspect': new Error('none'), ...extra });
-  const check = (d, said) => startCheck({ platform: 'win', name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
+  const cleanWin = [
+    'aim-helper entry: +80.1 s: CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop (the line "stop" on the supervisor\'s stdin); waiting up to 55 s for it to exit',
+    'aim-helper entry: +80.1 s: the stop line was written',
+    'start: stop: the line "stop" on stdin',
+    "start: stop: the entry's stop received; asking the worker to stop (POST /shutdown)",
+    'POST /shutdown received; shutting down',
+    'start: stop: the worker exited with 0 (1200 ms)',
+    'start: stopped, exit 0',
+    'aim-helper entry: +83.4 s: AIM exited with 0, 3.3 s after the stop began; this entry exits 0',
+  ].join('\n');
+  const answers = (extra = {}) => ({ 'run -d': `${ID}\n`, exec: healthy, inspect: '0\n', logs: `aim v1.18.1 starting\n${cleanWin}\n`, rm: '', stop: `${ID}\n`, 'container inspect': new Error('none'), ...extra });
+  const check = (d, said, platform = 'win') => startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
 
-  it('stops the passed container with a 60 s grace BEFORE it removes it, and logs the exit code and that the supervisor said it stopped', async () => {
+  it('win: stops the passed container with a 60 s grace BEFORE it removes it; exit 0 and "start: stopped, exit 0" pass, and the stop is told as the container told it', async () => {
     const d = fakeDocker(answers());
     const said = [];
     await check(d, said);
     const lines = d.lines();
     assert.ok(lines.indexOf(`stop -t 60 ${ID}`) > 0 && lines.indexOf(`stop -t 60 ${ID}`) < lines.indexOf(`rm -f -v ${ID}`), lines.join('\n'));
+    assert.ok(lines.includes(`logs --tail 40 ${ID}`), 'the last 40 lines are read for the verdict');
     assert.equal(lines.at(-1), `rm -f -v ${ID}`);
-    assert.ok(said.some((l) => /docker stop -t 60: the container exited with 0, and the supervisor said "start: stopped, exit 0": a clean stop/.test(l)), said.join('\n'));
+    assert.ok(said.some((l) => /^start check: docker stop -t 60 took 0 s: the container exited with 0, and the supervisor said "start: stopped, exit 0": a clean stop$/.test(l)), said.join('\n'));
+    const story = said.find((l) => l.startsWith('start check: the stop, as the container told it:')) ?? '';
+    for (const line of cleanWin.split('\n')) assert.ok(story.includes(line), `${line}\n${story}`);
+    assert.ok(!story.includes('aim v1.18.1 starting'), 'only the stop\'s own lines');
   });
 
-  it('says plainly when the supervisor did not get to say it (a hard end), and still removes the container', async () => {
-    const d = fakeDocker(answers({ inspect: '1\n', logs: 'aim v1.18.1\n' }));
-    const said = [];
-    await check(d, said);
-    assert.ok(said.some((l) => /exited with 1, and the supervisor did NOT say "start: stopped, exit 0"/.test(l)), said.join('\n'));
-    assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
-  });
+  for (const [what, extra, reason] of [
+    ['the hard end of build 11 (0xC000013A, no line)', { inspect: '3221225786\n', logs: 'aim v1.18.4 starting\n' }, /exited with 3221225786, and the supervisor did NOT say "start: stopped, exit 0"/],
+    ['exit 0 without the supervisor\'s last line (a stop that was not the orderly one)', { logs: 'aim v1.18.4 starting\n' }, /exited with 0, and the supervisor did NOT say "start: stopped, exit 0"/],
+    ['the line without exit 0 (the entry cut the stop)', { inspect: '1\n', logs: `${cleanWin}\naim-helper entry: +135.1 s: the stop was CUT: AIM exited with 1\n` }, /exited with 1, and the supervisor said "start: stopped, exit 0"/],
+  ]) {
+    it(`win: ${what} FAILS the check, with the container's last 40 lines, and the container is still removed`, async () => {
+      const d = fakeDocker(answers(extra));
+      const said = [];
+      await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 60/);
+      assert.ok(said.some((l) => reason.test(l)), said.join('\n'));
+      assert.ok(said.some((l) => l.startsWith("start check: the container's last 40 lines (the stop failed):\n")), said.join('\n'));
+      assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+    });
+  }
 
-  it('a stop that fails is one line, not a failed check', async () => {
+  it('win: a docker stop that fails or times out FAILS the check, and the container is still removed', async () => {
     const d = fakeDocker(answers({ stop: new Error('timed out') }));
     const said = [];
-    await check(d, said);
-    assert.ok(said.some((l) => /docker stop -t 60 failed or took too long/.test(l)), said.join('\n'));
+    await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 60: docker stop -t 60 failed or took too long/);
     assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
+
+  it('arm64: exit 0 is the clean stop (the Linux supervisor exits 0 only when every child stopped cleanly after the signal, and says no last line: it has no job to let go)', async () => {
+    const d = fakeDocker(answers({ logs: 'SIGTERM received; shutting down\n' }));
+    const said = [];
+    await check(d, said, 'arm64');
+    assert.ok(said.some((l) => /^start check: docker stop -t 60 took 0 s: the container exited with 0: a clean stop$/.test(l)), said.join('\n'));
+    assert.ok(said.some((l) => l.includes('SIGTERM received; shutting down')), 'the worker\'s line is part of the story');
+  });
+
+  for (const [code, why] of [['137', 'killed after the grace'], ['1', 'a child that did not stop cleanly']]) {
+    it(`arm64: exit ${code} (${why}) FAILS the check`, async () => {
+      const d = fakeDocker(answers({ inspect: `${code}\n`, logs: '' }));
+      const said = [];
+      await assert.rejects(check(d, said, 'arm64'), new RegExp(`the arm64 image did not stop cleanly on docker stop -t 60: it exited with ${code}`));
+      assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
+    });
+  }
 
   it('is not run for a check that failed (the container may be dead already, and a stop would only add a minute)', async () => {
     const d = fakeDocker(answers({ exec: new Error('refused') }));
