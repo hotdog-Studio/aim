@@ -48,6 +48,12 @@ describe('copyTimeOf', () => {
     expect(wallClockFromEpoch(at, 'America/Havana')).toMatchObject({ month: 3, day: 8, hour: 1, minute: 30 });
   });
 
+  it('keeps a skipped wall clock on its own calendar day where the skip ends at midnight (Nuuk, 28 Mar 2026: 23:00 becomes 24:00)', () => {
+    // 23:30 does not exist that night; the instant after the skipped hour would show 00:30 on the 29th, so the instant before the gap is used (22:30 on the 28th).
+    const at = copyTimeOf(asIfUtc(2026, 3, 28, 23, 30), 'America/Godthab');
+    expect(wallClockFromEpoch(at, 'America/Godthab')).toMatchObject({ month: 3, day: 28, hour: 22, minute: 30 });
+  });
+
   it('leaves 0 (no time) and a value that is no time as they are', () => {
     expect(copyTimeOf(0, 'Europe/Berlin')).toBe(0);
     expect(copyTimeOf(Number.NaN, 'Europe/Berlin')).toBeNaN();

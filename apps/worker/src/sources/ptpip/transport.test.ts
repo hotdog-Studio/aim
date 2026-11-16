@@ -604,6 +604,35 @@ describe('the initiator GUID', () => {
     expect(used.size).toBe(1);
   });
 
+  it('a store whose lookup throws once the GUID was saved does not fail the connection: it is said in the log and the GUID in use is offered again', async () => {
+    await start({ serial: 'SN9', objects: [jpg(1, 'A.JPG', 'abc')] });
+    let busy = false;
+    const kept = new Map<string, string>();
+    const lines: string[] = [];
+    const transport = transportOf({
+      log: (line) => lines.push(line),
+      guids: {
+        lookup: (key) => {
+          if (busy) throw new Error('database is locked');
+          return kept.get(key);
+        },
+        save: (_id, key, guid) => {
+          kept.set(key, guid);
+          return true;
+        },
+      },
+    });
+    const port = await portOf(transport);
+    await transport.identify(port, 10_000);
+    busy = true;
+    await transport.identify(port, 10_000);
+    expect(lines.filter((l) => l.includes('database is locked'))).toHaveLength(1);
+    busy = false;
+    await transport.identify(port, 10_000);
+    const used = new Set(responder.seen.filter((s) => s.type === T.InitCmdReq).map((s) => s.guid));
+    expect(used.size).toBe(1);
+  });
+
   it('M2: a store that throws while saving does not leave the camera held by an open session', async () => {
     await start({ serial: 'SN9' });
     const transport = transportOf({

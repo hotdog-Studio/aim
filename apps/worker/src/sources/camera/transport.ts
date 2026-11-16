@@ -119,6 +119,8 @@ export const cameraLocalPath = (workDir: string, file: { folder: string; name: s
  * hour a clock change skips: 02:30 where the clocks go from 02:00 to 03:00) gets the instant at the offset BEFORE the change, which `tz` shows
  * as the same wall clock moved forward by the skipped hour (03:30). That is what a camera that does not follow the change would have meant (its
  * 02:30 is the PC's 03:30), and, unlike the hour before, it never moves a clock change at midnight back onto the previous day's date folder.
+ * Where the skip ENDS at midnight (Nuuk: 23:00 becomes 24:00) that instant would be on the next day's: the instant before the gap is used then,
+ * which keeps the clock on its own calendar day.
  * `0` and anything not a time are returned as they are.
  */
 export function copyTimeOf(cameraClockMs: number, tz?: string): number {
@@ -131,5 +133,11 @@ export function copyTimeOf(cameraClockMs: number, tz?: string): number {
   const first = cameraClockMs - offsetAt(cameraClockMs);
   const second = cameraClockMs - offsetAt(first);
   // `second` is the answer when `tz` shows it as the camera's wall clock; when it does not, the wall clock was skipped and the later guess is the one.
-  return second + offsetAt(second) === cameraClockMs ? second : Math.max(first, second);
+  if (second + offsetAt(second) === cameraClockMs) return second;
+  // The later guess is the instant after the skipped hour, which a skip that ends AT midnight (Nuuk) shows on the next calendar day: then the
+  // earlier one, the instant before the gap, keeps the clock on its own day.
+  const later = Math.max(first, second);
+  const shown = wallClockFromEpoch(later, tz);
+  const camera = new Date(cameraClockMs);
+  return shown.day === camera.getUTCDate() ? later : Math.min(first, second);
 }

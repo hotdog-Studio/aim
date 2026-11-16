@@ -289,7 +289,7 @@ export class PtpIpTransport implements CameraTransport {
   /** The GUID for `key`: the one in use, else the one remembered, else a fresh one. */
   private guidFor(key: string): Buffer {
     // A card that was deleted after its GUID was saved with it: the camera meets AIM as a stranger again, from this connection on (M1).
-    if (this.saved.has(key) && this.guids.lookup(key) === undefined) {
+    if (this.saved.has(key) && this.rowGone(key)) {
       this.saved.delete(key);
       this.guidOf.delete(key);
     }
@@ -297,6 +297,19 @@ export class PtpIpTransport implements CameraTransport {
     if (hex === undefined || !/^[\da-f]{32}$/.test(hex)) hex = newGuid().toString('hex');
     this.guidOf.set(key, hex);
     return Buffer.from(hex, 'hex');
+  }
+
+  /**
+   * Whether the store has no row for `key` any more. A store that throws (busy, locked) is no answer: it is said in the log and the row is taken
+   * to be there, so the connection goes on with the GUID in use, as `remember` does for a `save` that throws once the GUID was saved.
+   */
+  private rowGone(key: string): boolean {
+    try {
+      return this.guids.lookup(key) === undefined;
+    } catch (e) {
+      this.log(`ptpip: ${key.slice(NETWORK_PORT_PREFIX.length)}: the store could not be asked for the GUID (${e instanceof Error ? e.message : String(e)}); this connection goes on with the one in use`);
+      return false;
+    }
   }
 
   /**

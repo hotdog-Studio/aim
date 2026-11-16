@@ -176,8 +176,10 @@ describe('the refusal wait (M3) delays only the idle list, never a copy or a lis
   const bodyOf = (signature: string): string => {
     const at = code.indexOf(signature);
     if (at < 0) return '';
-    const next = code.indexOf('\n        public static', at + 1);
-    return next < 0 ? code.slice(at) : code.slice(at, next);
+    // The body ends where the next member of the class starts (eight spaces and a modifier), whatever its access.
+    const rest = code.slice(at + 1);
+    const end = rest.search(/\n {8}(?:public|private|internal) /);
+    return end < 0 ? code.slice(at) : code.slice(at, at + 1 + end);
   };
 
   it('wpd.list asks IdentityOf (which honours a refusal made less than RetryAfterMs ago) and CameraId, behind wpd.files and wpd.copy, asks IdentityNow (which never does)', () => {
