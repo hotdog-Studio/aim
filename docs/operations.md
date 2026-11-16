@@ -1548,7 +1548,7 @@ settings of its own. AIM writes nothing to a card ([AIM never writes to a card](
   letter's number differs from the last poll's does AIM ask Windows for the details (drive type, bus, file system, label, size), so a quiet poll costs 26 file-system questions and no helper traffic.
   A letter that does not answer in time (a network drive that is down) is not asked again until its first question has returned. For that poll a card
   already identified there stays listed and nothing new is admitted: a drive that is slow is not a card that is gone. The log says once, in a line that begins `volumes: E:\ did
-  not answer a stat in time`.
+  not answer a stat in time`, and (since `v1.18.4`, D94) only when the NEXT poll finds that letter's question still open: a timer that fires gives a stat that has already answered one more turn of the event loop, so a loop held for a moment (a container's first seconds) no longer makes the timer win against answers that had arrived. The Windows image keeps polling; builds 8 and 10 logged the line for every letter A to Z at start, which was noise.
 - **The device helper.** The details come from a second, job-less instance of `aim-helper.exe` ([architecture.md](architecture.md#the-device-helper)). It
   identifies a card; it does not keep one. A new or changed card waits, unlisted, until the helper has answered for it (5 seconds at most, and a try
   that failed is made again at the next poll, with one log line). A card AIM has already identified stays listed while the helper is down or
