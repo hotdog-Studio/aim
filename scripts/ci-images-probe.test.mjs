@@ -791,3 +791,21 @@ describe('the image\'s worker against the lockfile (M11)', () => {
     assert.match(bad[0], /could not run/);
   });
 });
+
+describe('the probe runs on an agent that has not installed the repo\'s packages (the arm64 stage makes no `pnpm install`)', () => {
+  /** Every module the file imports statically, followed through the relative ones: the bare (package) specifiers found, by file. */
+  function barePackages(file, seen = new Set()) {
+    if (seen.has(file)) return [];
+    seen.add(file);
+    const found = [];
+    for (const [, from] of readFileSync(file, 'utf8').matchAll(/^(?:import|export)\s[^;]*?from\s+'([^']+)';/gms)) {
+      if (from.startsWith('.')) found.push(...barePackages(path.join(path.dirname(file), from), seen));
+      else if (!from.startsWith('node:')) found.push(`${path.basename(file)} imports ${from}`);
+    }
+    return found;
+  }
+
+  it('imports nothing but node: modules and the repo\'s own scripts, all the way down (M11 once imported build-app.mjs, which needs `yaml`)', () => {
+    assert.deepEqual(barePackages(path.join(ROOT, 'scripts', 'ci-images-probe.mjs')), []);
+  });
+});

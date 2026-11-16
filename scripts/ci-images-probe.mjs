@@ -21,7 +21,7 @@
 import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
-import { lockedPackages } from './build-app.mjs';
+import { parseLockfile } from './third-party.mjs';
 import { probesFor } from './lane-tools.mjs';
 import { peImportsSource } from './pe-imports.mjs';
 
@@ -316,7 +316,7 @@ export function installedCommand(dir) {
 export function checkImageLock({ exec, dir, lockText, log }) {
   try {
     const installed = JSON.parse(exec(installedCommand(dir), { timeoutMs: 120_000 }));
-    const locked = lockedPackages(lockText);
+    const locked = new Set(Object.keys(parseLockfile(lockText).packages ?? {}));
     const unlocked = installed.filter((key) => !key.startsWith('@aim/core@') && !locked.has(key));
     if (unlocked.length === 0) log(`start check: the worker in the image (${dir}) holds ${installed.length} package version(s), every one the root pnpm-lock.yaml lists`);
     else log(`start check: WARNING the worker in the image (${dir}) holds ${unlocked.length} package version(s) the root pnpm-lock.yaml does not list, for example ${unlocked.slice(0, 5).join(', ')}: the image's deploy did not install the locked set`);
