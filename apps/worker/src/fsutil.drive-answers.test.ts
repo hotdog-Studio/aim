@@ -66,7 +66,8 @@ describe('mountedNow on Windows', () => {
   });
 
   it('treats a stat that never answers as not mounted, after the bound', async () => {
-    vi.useFakeTimers();
+    // Only the timeout is faked: the one turn a timer that fires gives the stat (D94) is a real `setImmediate`.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const hung = (): Promise<unknown> => new Promise(() => {});
     const answer = mountedNow('\\\\nas\\share\\x', 'win32', env, hung);
     await vi.advanceTimersByTimeAsync(ROOT_STAT_TIMEOUT_MS - 1);
