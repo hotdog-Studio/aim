@@ -854,15 +854,7 @@ export class DeviceManager {
     const late = new Promise<never>((_, reject) => {
       cancel = this.pollTimer(
         () => {
-          this.stalledEjects.add(id);
-          // Held until the source settles the call, but never longer than `EJECT_STALL_HOLD_MS`.
-          let cancelHold: (() => void) | undefined;
-          const release = (): void => {
-            cancelHold?.();
-            this.stalledEjects.delete(id);
-          };
-          cancelHold = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
-          asked.then(release, release);
+          this.holdStalled(id, asked);
           reject(new EjectDeadline(`the source did not answer the eject within ${EJECT_DEADLINE_MS / 1000} s`));
         },
         EJECT_DEADLINE_MS,
@@ -870,6 +862,18 @@ export class DeviceManager {
       );
     });
     return Promise.race([asked, late]).finally(() => cancel?.());
+  }
+
+  /** Blocks a second eject of the card `id` until `asked` settles, but never longer than `EJECT_STALL_HOLD_MS` (and `forget` ends it with the card). */
+  private holdStalled(id: string, asked: Promise<unknown>): void {
+    this.stalledEjects.add(id);
+    const holdTimer: { cancel?: () => void } = {};
+    const release = (): void => {
+      holdTimer.cancel?.();
+      this.stalledEjects.delete(id);
+    };
+    holdTimer.cancel = this.pollTimer(release, EJECT_STALL_HOLD_MS, `the stalled eject of ${id}`);
+    asked.then(release, release);
   }
 
   /** `session.close()`, or a `ConflictError` once `EJECT_DEADLINE_MS` has passed (the close is left to end on its own, a late rejection handled). */
@@ -972,13 +976,7 @@ export class DeviceManager {
     const stalled = ejectable && this.stalledEjects.has(device.info.id);
     const mayEject = ejectable && !stalled;
     if (mayEject) device.ejecting = true;
-    let released: boolean;
-    try {
-      released = (camera || unmountWhenDone) && (await (mayEject ? this.releaseWithin(device) : this.gate.release(device)));
-    } catch (e) {
-      device.ejecting = false;
-      throw e;
-    }
+    const released = (camera || unmountWhenDone) && (await this.releaseForJob(device, mayEject));
     const safe = camera || released;
     if (stalled) {
       device.message = message === undefined ? EJECT_STALLED_MESSAGE : `${message}. ${EJECT_STALLED_MESSAGE}`;
@@ -994,6 +992,16 @@ export class DeviceManager {
     const outcome = await this.ejectCard(device);
     if (outcome.kind === 'refused') device.message = message === undefined ? outcome.message : `${message}. ${outcome.message}`;
     return outcome.kind === 'ejected' || (outcome.kind === 'unsupported' && safe);
+  }
+
+  /** The release after a job: bounded when an eject follows (`releaseWithin`); a throw clears the eject window the caller opened. */
+  private async releaseForJob(device: Device, ejecting: boolean): Promise<boolean> {
+    try {
+      return await (ejecting ? this.releaseWithin(device) : this.gate.release(device));
+    } catch (e) {
+      device.ejecting = false;
+      throw e;
+    }
   }
 
   /** `gate.release(device)` for a card that is `ejecting`, bounded like the eject: a session that will not close in time is a card that was not released (false). */

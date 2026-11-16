@@ -531,7 +531,10 @@ async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
   // gone needs nothing, and one now shown under another parent is a stranger that took the pid (R582's window, closed).
   const fresh = parentsOfAll();
   const stillThere = (other: number): boolean => fresh.get(other) === before.get(other) || fresh.get(other) === 1;
-  known = unionOf(known.filter(stillThere), descendantsIn(fresh, pid));
+  known = unionOf(
+    known.filter((other) => stillThere(other)),
+    descendantsIn(fresh, pid),
+  );
   signalTree('SIGKILL', known);
 }
 
