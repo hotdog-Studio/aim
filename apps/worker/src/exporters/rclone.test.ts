@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, open, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { FileResult, MediaFile } from '@aim/core/plugins';
 import { startWorker } from '../../test/harness.ts';
@@ -620,14 +619,21 @@ describe('export through a stand-in rcd', () => {
     const files = [media('DCIM/SMALL.JPG', 10), media('DCIM/BIG.MP4', 10_000), media('DCIM/LATER.JPG', 10)];
     const fake = installed().serve(...files);
     fake.polls = (remote) => (remote.endsWith('BIG.MP4') ? 1000 : 0);
-    // A real stat is a round trip: the cancel lands before LATER's answer does.
+    // A real stat is a round trip: LATER's answer is held until the cancel has landed (an awaited gate, not a clock: R501).
     const statNow = fake.stat.getMockImplementation()!;
+    let cancelLanded!: () => void;
+    const afterCancel = new Promise<void>((resolve) => {
+      cancelLanded = resolve;
+    });
     fake.stat.mockImplementation(async (fs, remote) => {
-      if (remote.endsWith('LATER.JPG')) await delay(20);
+      if (remote.endsWith('LATER.JPG')) await afterCancel;
       return statNow(fs, remote);
     });
     const ctx = context();
-    const results = await collect(exporterFor({ transfers: 2 }).export(files, ctx), () => ctx.cancel());
+    const results = await collect(exporterFor({ transfers: 2 }).export(files, ctx), () => {
+      ctx.cancel();
+      cancelLanded();
+    });
     expect(results.map((r) => r.file.relpath)).toEqual(['DCIM/SMALL.JPG']);
     expect(fake.stopJob).toHaveBeenCalledWith(2);
     expect(fake.copiedTo().map((r) => path.posix.basename(r))).toEqual(['SMALL.JPG', 'BIG.MP4']);
@@ -904,6 +910,59 @@ describe('sidecars through a stand-in rcd (R477)', () => {
       return { open: release };
     }
 
+
+    describe('a sidecar and a clip of one job that render to one remote name (final review I2)', () => {
+      const WAV = `${DATED}/IMG_0001.WAV`;
+      const isWav = (remote: string): boolean => remote === WAV;
+
+      /** A photo with its voice memo (a sidecar), and a standalone recording of the same name in another card folder. */
+      async function memoAndRecording(): Promise<{ photo: MediaFile; recording: MediaFile; memo: MediaFile; fake: FakeRc }> {
+        const memo = await onCard('DCIM/100X/IMG_0001.WAV', { kind: 'audio' }, 100);
+        const photo = await onCard('DCIM/100X/IMG_0001.JPG', { kind: 'photo', sidecars: ['DCIM/100X/IMG_0001.WAV'] }, 900);
+        const recording = await onCard('DCIM/101X/IMG_0001.WAV', { kind: 'audio' }, 1000);
+        return { photo, recording, memo, fake: installed().serve(photo, recording, memo) };
+      }
+
+      it('leaves the memo out while the recording that took its name is still copying, so neither replaces the other', async () => {
+        const { photo, recording, memo, fake } = await memoAndRecording();
+        // The recording's copy is held in flight: its name is claimed and nothing is there yet to stop a second copy.
+        const hold = holdJobs(fake, (job) => job.size === 1000);
+        const real = fake.copyFile.getMockImplementation()!;
+        let memoCopyStarted!: () => void;
+        const memoCopied = new Promise<void>((resolve) => {
+          memoCopyStarted = resolve;
+        });
+        fake.copyFile.mockImplementation(async (...args) => {
+          const id = await real(...args);
+          if (args[0] === path.dirname(memo.path) && args[1] === 'IMG_0001.WAV') memoCopyStarted();
+          return id;
+        });
+        const ctx = context();
+        const told = logged(ctx, 'IMG_0001.WAV not copied');
+        const run = runExport({ sidecars: true, transfers: 2 }, [recording, photo], ctx);
+        await Promise.race([told, memoCopied]);
+        hold.open();
+        const results = await run;
+        const toName = fake.copyFile.mock.calls.filter((c) => isWav(c[3]));
+        expect(toName.map((c) => c[0])).toEqual([path.dirname(recording.path)]);
+        expect(results.find((r) => r.file === photo)?.sidecars ?? []).toEqual([]);
+        expect(results.find((r) => r.file === recording)).toMatchObject({ status: 'done', location: `${DST_FS}/${WAV}` });
+        expect(ctx.logs.some((line) => line.includes('a file of this job'))).toBe(true);
+      });
+
+      it('gives the recording the next free _n when the memo claimed the name first', async () => {
+        const { photo, recording, fake } = await memoAndRecording();
+        // Both probes of the name are held until each of the two has reached it: the recording's first (before anything is claimed), then the memo's.
+        const probes = holdProbes(fake, isWav);
+        const run = runExport({ sidecars: true, transfers: 2 }, [recording, photo]);
+        await probes.arrived(2);
+        probes.open();
+        const results = await run;
+        expect(fake.copyFile.mock.calls.filter((c) => isWav(c[3]))).toHaveLength(1);
+        expect(results.find((r) => r.file === recording)).toMatchObject({ status: 'done', location: `${DST_FS}/${DATED}/IMG_0001_1.WAV` });
+        expect(results.find((r) => r.file === photo)?.sidecars).toEqual(['DCIM/100X/IMG_0001.WAV']);
+      });
+    });
 
     it.each(['card first', 'transform first'] as const)('copies one of the two to the name, and the card’s is reported only if it is the one (%s)', async (order) => {
       const { raw, jpg, fake, workDir } = await setup();

@@ -78,6 +78,7 @@ export const NO_RCD = 'No rclone rcd is set up in this process';
 const CANCELLED = 'Cancelled';
 /** Why a sidecar name was not written: another import running now holds it (R791). */
 const HELD_ELSEWHERE = 'is held by another import running now';
+const CLIP_OF_JOB = 'is the name of a file of this job';
 const COPY_FAILED = 'rclone copy failed';
 /**
  * How long the after-import step waits for the rc job that copies one sidecar before it stops the job and leaves the sidecar unplaced (N-7). A sidecar is
@@ -217,12 +218,16 @@ class SidecarProblem extends Error {}
 /** The placement stopped waiting for a copy job that did not report an end after it was stopped (N-10): the job is left to end on its own. */
 class GaveUp extends SidecarProblem {}
 
-type SidecarPlaced = 'placed' | 'left' | 'claimed' | 'held';
+type SidecarPlaced = 'placed' | 'left' | 'claimed' | 'held' | 'clip';
 
-/** An optional sidecar whose name is taken is refused (`held` by another import, else `claimed` by a sidecar of this run); an essential one tries the next name. */
-function refusedSidecar(essential: boolean, elsewhere: boolean): SidecarPlaced | 'next' {
+/**
+ * An optional sidecar whose name is taken is refused (`held` by another import, `clip` for a clip of this job, else `claimed` by a sidecar of
+ * this run); an essential one tries the next name.
+ */
+function refusedSidecar(essential: boolean, why: 'elsewhere' | 'clip' | 'sidecar'): SidecarPlaced | 'next' {
   if (essential) return 'next';
-  return elsewhere ? 'held' : 'claimed';
+  if (why === 'elsewhere') return 'held';
+  return why === 'clip' ? 'clip' : 'claimed';
 }
 
 /** A sidecar's claim on a destination name (R787): `placed` settles with whether the claimant put its bytes there; `settle` is idempotent. */
@@ -404,7 +409,7 @@ export class RcloneExport {
    * the clip's essential files (a P2 clip's audio channels, R517) are still copied, and one that cannot be copied
    * fails the clip (R520): the first such failure comes back as the message. `again`: the clip was already there (a
    * retry), so only its essential files are wanted. `placed` collects the relpaths this run copied to the remote (`FileResult.sidecars`, D1, R745).
-   * It reports no `sidecarAt` location: rclone never overwrites a file (R862, a name taken takes `_n`), so a later job cannot replace a placed sidecar, and the
+   * It reports no `sidecarAt` location: rclone never overwrites a file (R862, a name taken takes `_n`; a name a clip of this job holds is not written either), so a later job cannot replace a placed sidecar, and the
    * record the importer writes carries the remote's identity only (D49, R870), which the step compares with the instance's now.
    */
   private async copySidecars(file: MediaFile, remote: string, suffix: string, again: boolean, placed: string[]): Promise<string | undefined> {
@@ -442,6 +447,8 @@ export class RcloneExport {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} was already placed for another file of this job`);
       } else if (placed === 'held') {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} ${HELD_ELSEWHERE}`);
+      } else if (placed === 'clip') {
+        this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath} not copied: ${named} ${CLIP_OF_JOB}`);
       } else if (placed === 'left') {
         this.ctx.log('info', `Sidecar ${path.basename(from)} made for ${file.relpath}: ${named} already holds a file of the same size, left as it is`);
       }
@@ -477,6 +484,7 @@ export class RcloneExport {
     const placed = await this.placeSidecar(named, from.size, isEssentialSidecar(relpath), relpath, (dst) => this.copySidecarFile(from.path, dst));
     if (placed === 'claimed') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} was already claimed by another sidecar of this job`);
     if (placed === 'held') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} ${HELD_ELSEWHERE}`);
+    if (placed === 'clip') this.ctx.log('info', `Sidecar ${relpath} not copied: ${named} ${CLIP_OF_JOB}`);
     return placed === 'placed';
   }
 
@@ -546,9 +554,14 @@ export class RcloneExport {
   /** One name of `placeSidecar`'s walk: the outcome, or `next` when an essential sidecar is to try the next `_n`. */
   private async placeSidecarAt(candidate: string, size: number, essential: boolean, label: string, copy: (dst: string) => Promise<void>): Promise<SidecarPlaced | 'next'> {
     const claim = await this.claimSidecarName(candidate, label);
-    const elsewhere = claim !== undefined && !this.claims.claimShared(locationOf(this.dstFs, candidate));
-    if (elsewhere) claim.settle(false);
-    if (claim === undefined || elsewhere) return refusedSidecar(essential, elsewhere);
+    if (claim === undefined) return refusedSidecar(essential, 'sidecar');
+    // A clip of this job that took the name and has not landed is not on the remote for the probe to find: a second copy there would replace one of the two.
+    const location = locationOf(this.dstFs, candidate);
+    const refusal = this.claims.claimedByClip(location) ? 'clip' : this.claims.claimShared(location) ? undefined : 'elsewhere';
+    if (refusal !== undefined) {
+      claim.settle(false);
+      return refusedSidecar(essential, refusal);
+    }
     try {
       return await this.placeClaimed(claim, candidate, size, essential, copy);
     } catch (err) {
@@ -581,7 +594,8 @@ export class RcloneExport {
   private async target(file: MediaFile, remote: string, n: number): Promise<{ remote: string; present: boolean }> {
     const candidate = n === 0 ? remote : withSuffix(remote, n);
     const location = locationOf(this.dstFs, candidate);
-    if (!this.claims.isClaimed(location)) {
+    // A name a sidecar of this job holds (claimed, and not yet claimed in the registry by the await between the two) is not a clip's.
+    if (!this.claims.isClaimed(location) && !this.sidecarClaims.has(foldCase(candidate))) {
       const found = probe(await this.rcd.stat(this.dstFs, candidate), file, this.modTimeSlackMs);
       if (found !== 'taken' && this.claims.tryClaim(location)) return { remote: candidate, present: found === 'same' };
     }

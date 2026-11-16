@@ -113,6 +113,8 @@ export function releaseJobClaims(job: object): void {
 /** The claims of one `export()` call; `release()` gives them back when the call ends, or leaves them to the job (R791). */
 export class DestinationClaims {
   private readonly mine = new Set<string>();
+  /** The keys this export took for a clip (`tryClaim`): a sidecar of the job never shares one (`claimedByClip`). */
+  private readonly clips = new Set<string>();
   private readonly keyOf: (p: string) => string;
   private readonly job: object | undefined;
   /** Who holds this export's claims in the registry: its job, else the export itself. */
@@ -153,8 +155,19 @@ export class DestinationClaims {
   /** Takes `p` for this export; false when it is claimed against it (`isClaimed`). */
   tryClaim(p: string): boolean {
     if (this.isClaimed(p)) return false;
-    this.take(this.keyOf(p));
+    const key = this.keyOf(p);
+    this.take(key);
+    this.clips.add(key);
     return true;
+  }
+
+  /**
+   * Whether this export took `p` for a clip (`tryClaim`). `claimShared` lets two sidecars of one job share a name, the exporter's own rules
+   * settling them; a clip is not one of those, and a sidecar copy beside a clip still on its way to the same name would replace one
+   * of the two (final review I2), so the exporter asks this before it writes a sidecar there.
+   */
+  claimedByClip(p: string): boolean {
+    return this.clips.has(this.keyOf(p));
   }
 
   /**
@@ -183,6 +196,7 @@ export class DestinationClaims {
       }
     }
     this.mine.clear();
+    this.clips.clear();
   }
 }
 

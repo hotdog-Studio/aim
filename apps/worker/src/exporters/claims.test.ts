@@ -107,3 +107,23 @@ describe('claim keys: one key for every spelling of one destination (R789, R794 
     }
   });
 });
+
+describe('a name an export took for a clip (final review I2)', () => {
+  it('is a clip’s for this export only, while claimShared still lets the job’s sidecars share a name', () => {
+    const job = {};
+    const claims = new DestinationClaims((p) => p, job);
+    const other = new DestinationClaims((p) => p, job);
+    try {
+      expect(claims.tryClaim('/dst/a.WAV')).toBe(true);
+      expect(claims.claimShared('/dst/b.xmp')).toBe(true);
+      expect(claims.claimedByClip('/dst/a.WAV')).toBe(true);
+      expect(claims.claimedByClip('/dst/b.xmp')).toBe(false);
+      expect(claims.claimedByClip('/dst/never.WAV')).toBe(false);
+      expect(other.claimedByClip('/dst/a.WAV')).toBe(false);
+    } finally {
+      claims.release();
+      other.release();
+    }
+    expect(claims.claimedByClip('/dst/a.WAV')).toBe(false);
+  });
+});
