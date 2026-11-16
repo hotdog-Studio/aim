@@ -200,6 +200,11 @@ namespace AimHelper
             failures += WpdSelfTest.Run(out wpdCases);
             cases += wpdCases;
 
+            // ---- the image's entry (Task WINSTOP) ----
+            int entryCases;
+            failures += EntrySelfTest.Run(out entryCases);
+            cases += entryCases;
+
             Console.WriteLine(failures == 0 ? "self-test: all " + cases + " passed" : "self-test: " + failures + " of " + cases + " FAILED");
             return failures == 0 ? 0 : 1;
         }
