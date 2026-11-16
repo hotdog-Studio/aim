@@ -762,17 +762,7 @@ export class DeviceManager {
     if (ejectable && this.stalledEjects.has(device.info.id)) throw new ConflictError(EJECT_STALLED_MESSAGE);
     if (ejectable) device.ejecting = true;
     const before = device.state;
-    let outcome: EjectOutcome;
-    try {
-      const session = device.session;
-      device.session = undefined;
-      // Bounded while the card is `ejecting`: a close that never answers would hold every other command off it for ever.
-      if (session !== undefined) await (ejectable ? this.closeWithin(session, device.info.id) : session.close());
-      outcome = await this.ejectCard(device);
-    } finally {
-      // Whatever came back (an answer, a throw, a source that changed to one that cannot eject meanwhile) the card is not ejecting any more.
-      device.ejecting = false;
-    }
+    const outcome = await this.closeAndEject(device, ejectable);
     if (outcome.kind === 'gone') return;
     if (outcome.kind === 'refused') {
       // Only a row nothing else has moved on in the meantime reads the refusal.
@@ -784,6 +774,22 @@ export class DeviceManager {
     this.emitDevice(device);
     // A re-evaluation skipped while the eject ran (an Ignore, an un-ignore, a settings reload) is made up for now.
     if (ejectable && outcome.kind === 'refused') await this.regateAfterEject(device);
+  }
+
+  /**
+   * Closes the card's session, then asks its source to eject it. The close is bounded while the card is `ejecting` (a close that never answers
+   * would hold every other command off it for ever); whatever comes back (an answer, a throw, a source that changed to one that cannot eject
+   * meanwhile) the card is not ejecting any more.
+   */
+  private async closeAndEject(device: Device, ejectable: boolean): Promise<EjectOutcome> {
+    try {
+      const session = device.session;
+      device.session = undefined;
+      if (session !== undefined) await (ejectable ? this.closeWithin(session, device.info.id) : session.close());
+      return await this.ejectCard(device);
+    } finally {
+      device.ejecting = false;
+    }
   }
 
   /** The gate's re-evaluation of a card whose eject was refused; a failure is only logged. */
@@ -970,7 +976,7 @@ export class DeviceManager {
   }
 
   /** `gate.release(device)` for a card that is `ejecting`, bounded like the eject: a session that will not close in time is a card that was not released (false). */
-  private async releaseWithin(device: Device): Promise<boolean> {
+  private releaseWithin(device: Device): Promise<boolean> {
     let cancel: (() => void) | undefined;
     const releasing = this.gate.release(device);
     void releasing.catch(() => undefined);
