@@ -140,7 +140,7 @@ describe('the scripts and the worker prove a descendant by the same rule (apps/w
   ];
   for (const [name, list, root] of cases) {
     it(`gives one answer for ${name}`, () => {
-      const here = descendants(list, root).slice(1).map((p) => p.pid);
+      const here = descendants(list, root, { proven: true }).slice(1).map((p) => p.pid);
       const there = provenDescendants(list, { pid: root, started: list.find((p) => p.pid === root).started });
       assert.deepEqual(there.toSorted((a, b) => a - b), here.toSorted((a, b) => a - b));
     });
@@ -154,7 +154,7 @@ describe('a process whose creation time cannot be read is not proven (the script
   const text = ['1,0,10,system', '100,1,100,root', '101,100,,child-unreadable', '102,100,120,child-ok', '103,101,130,under-unreadable', '104,102,,under-ok-unreadable'].join('\n');
 
   it('gives one answer for a child with an empty time, and for what is below it', () => {
-    const here = descendants(parseWindowsListing(text), 100).slice(1).map((p) => p.pid);
+    const here = descendants(parseWindowsListing(text), 100, { proven: true }).slice(1).map((p) => p.pid);
     const there = provenDescendants(workerParse(text), { pid: 100, started: '100' });
     assert.deepEqual(here, [102]);
     assert.deepEqual(there, [102]);

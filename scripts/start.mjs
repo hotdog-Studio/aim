@@ -135,12 +135,14 @@ export function olderThan(child, parent) {
 const provablyBelow = (child, parent) => /^\d+$/.test(child.started) && /^\d+$/.test(parent.started) && !olderThan(child, parent);
 
 /**
- * The process `rootPid` and everything PROVEN to be below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
- * that names one of them as its parent but began before it, or whose time (or its parent's) cannot be read, is left out (`provablyBelow`). The root itself is listed
- * whatever its own time: the caller holds it (the supervisor's child, checked against its parent pid in `pidsToEnd`), so a root whose time cannot be read is ended alone, with nothing below it
- * (the worker's `endTree` ends such a tool by its handle and likewise finds no descendants).
+ * The process `rootPid` and everything below it in `list` (children, their children, ...), root first; empty when the root is not listed. A process
+ * that names one of them as its parent but began before it is left out (`olderThan`). With `proven` (what ENDING a tree asks for, `pidsToEnd`) a process whose time,
+ * or its parent's, cannot be read is left out too (`provablyBelow`): it may be a stranger, and ending it is the harm. Without it such a process is kept, which is the
+ * safe side for COUNTING what a stop left running (scripts/preflight-native.mjs: a survivor that cannot be proven is still reported). The root itself is listed whatever
+ * its own time: the caller holds it (the supervisor's child, checked against its parent pid in `pidsToEnd`), so a root whose time cannot be read is ended alone, with
+ * nothing below it (the worker's `endTree` ends such a tool by its handle and likewise finds no descendants).
  */
-export function descendants(list, rootPid) {
+export function descendants(list, rootPid, { proven = false } = {}) {
   const root = list.find((p) => p.pid === rootPid);
   if (root === undefined) return [];
   const out = [root];
@@ -148,7 +150,7 @@ export function descendants(list, rootPid) {
   // The loop reads `out` while it grows: a for...of over an array also visits what is pushed meanwhile.
   for (const current of out) {
     for (const p of list) {
-      if (p.ppid === current.pid && !seen.has(p.pid) && provablyBelow(p, current)) {
+      if (p.ppid === current.pid && !seen.has(p.pid) && (proven ? provablyBelow(p, current) : !olderThan(p, current))) {
         seen.add(p.pid);
         out.push(p);
       }
@@ -164,7 +166,7 @@ export function descendants(list, rootPid) {
  * Empty when `pid` is not listed.
  */
 export function pidsToEnd(list, pid, parentPid) {
-  const tree = descendants(list, pid);
+  const tree = descendants(list, pid, { proven: true });
   if (tree.length === 0) return [];
   if (parentPid !== undefined) {
     const parent = list.find((p) => p.pid === parentPid);
