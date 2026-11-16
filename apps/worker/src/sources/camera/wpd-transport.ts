@@ -7,7 +7,7 @@ import type { RequestOptions } from '../../win-helper.ts';
 import { parseSummaryLabel, parseSummaryModel } from '../gphoto2-parse.ts';
 import { OBJECT_SIZE_UNKNOWN_32, parsePtpDate } from '../ptpip/packets.ts';
 import { serialOf } from '../ptpip/transport.ts';
-import { cameraLocalPath } from './transport.ts';
+import { cameraLocalPath, copyTimeOf } from './transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from './transport.ts';
 
 /*
@@ -106,6 +106,8 @@ export interface WpdTransportDeps {
    * wire gives the size here instead of writing that many bytes.
    */
   stat?: (file: string) => Promise<{ isFile(): boolean; size: number }>;
+  /** The zone the worker renders dates in (its `TZ`); default this process's own. A copy's time is the camera's wall clock in this zone (`copyTimeOf`). */
+  tz?: string;
 }
 
 // ---- what the helper says ---------------------------------------------------------------------------------------------------
@@ -380,6 +382,7 @@ export class WpdTransport implements CameraTransport {
   private readonly log: (line: string) => void;
   private readonly makeTag: () => string;
   private readonly stat: NonNullable<WpdTransportDeps['stat']>;
+  private readonly tz: string | undefined;
   /** The helper's generation of the outstanding list: only the newest list's reply is believed. */
   private generation = 0;
   /** The cameras the last list that worked described, by port key. */
@@ -396,6 +399,7 @@ export class WpdTransport implements CameraTransport {
     this.log = deps.log ?? ((line) => console.warn(line));
     this.makeTag = deps.newTag ?? (() => `aim-${++this.tags}-${randomBytes(4).toString('hex')}`);
     this.stat = deps.stat ?? lstat;
+    this.tz = deps.tz;
   }
 
   /** The camera behind a card's `port` key: what the last list said, else a cable's port with nothing known. */
@@ -773,7 +777,9 @@ export class WpdTransport implements CameraTransport {
     const problem = await problemWith(target, size, this.stat);
     if (problem !== undefined || file.mtime <= 0) return problem;
     try {
-      await utimes(target, file.mtime / 1000, file.mtime / 1000);
+      // The listing's `mtime` (the dedupe key) is the camera's wall clock read as if UTC; the copy shows that wall clock in the worker's zone (I1).
+      const stamp = copyTimeOf(file.mtime, this.tz) / 1000;
+      await utimes(target, stamp, stamp);
     } catch (e) {
       return `its time could not be set to the camera's (${e instanceof Error ? e.message : String(e)})`;
     }

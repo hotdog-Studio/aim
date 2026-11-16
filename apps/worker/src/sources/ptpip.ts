@@ -41,12 +41,14 @@ export interface PtpIpSourceDeps {
   /** `reprobe_s` in ms; default 300 s. */
   reprobeMs?: number;
   platform?: Platform;
+  /** The zone the worker renders dates in; default this process's own (see `PtpIpTransportDeps.tz`). */
+  tz?: string;
 }
 
 /** Cameras over PTP/IP: the camera core over the PTP/IP transport. Its cards' port keys are `ptpip:<host>:<port>`. */
 export class PtpIpSource extends CameraSource {
   constructor(deps: PtpIpSourceDeps) {
-    const transport = new PtpIpTransport({ cameras: deps.cameras, guids: deps.guids, connect: deps.connect, timers: deps.timers, store: deps.store });
+    const transport = new PtpIpTransport({ cameras: deps.cameras, guids: deps.guids, connect: deps.connect, timers: deps.timers, store: deps.store, tz: deps.tz });
     super({
       transport,
       kind: 'ptpip',

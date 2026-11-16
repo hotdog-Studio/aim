@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { wallClockFromEpoch } from '@aim/core/layout';
 import { CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
 import type { Materialized, SourceFile } from '@aim/core/plugins';
 
@@ -108,3 +109,21 @@ export const cameraLocalDir = (workDir: string, folder: string): string => path.
 /** Where `fetch` writes `file`: `<workDir>/<camera folder>/<name>`. The core refuses a file whose path leaves `workDir` before it asks. */
 export const cameraLocalPath = (workDir: string, file: { folder: string; name: string }): string =>
   path.join(cameraLocalDir(workDir, file.folder), file.name);
+
+/**
+ * The time a downloaded copy is given, from a listing's `mtime`. A camera tells its wall clock (no zone), which the transports read as if
+ * UTC so that the dedupe key does not depend on the PC (the listing's `mtime` is that key and stays as it is). The COPY's time is what the
+ * date folders, the file names and the destination's "Date modified" are made from, and those are rendered in the worker's zone: so the
+ * copy is stamped with the instant at which `tz` (the worker's zone; this process's own when absent) shows that same wall clock, as gphoto2
+ * does on Linux. A wall clock that `tz` never shows (the hour a clock change skips) or shows twice gets the nearest instant that does;
+ * `0` and anything not a time are returned as they are.
+ */
+export function copyTimeOf(cameraClockMs: number, tz?: string): number {
+  if (!Number.isFinite(cameraClockMs) || cameraClockMs <= 0) return cameraClockMs;
+  const offsetAt = (instant: number): number => {
+    const w = wallClockFromEpoch(instant, tz);
+    return Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute, w.second) - Math.floor(instant / 1000) * 1000;
+  };
+  // The offset at the first guess may be on the other side of a clock change from the answer's: ask again at the answer.
+  return cameraClockMs - offsetAt(cameraClockMs - offsetAt(cameraClockMs));
+}

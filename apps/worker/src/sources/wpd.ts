@@ -36,12 +36,14 @@ export interface WpdSourceDeps {
   log?: (line: string) => void;
   /** The platform the copies land on; default `win32`, the only platform with a helper. */
   platform?: Platform;
+  /** The zone the worker renders dates in; default this process's own (see `WpdTransportDeps.tz`). */
+  tz?: string;
 }
 
 /** Cameras over USB on Windows: the camera core over the WPD transport. Its cards' port keys are `wpd:<digest of the device id>`. */
 export class WpdSource extends CameraSource {
   constructor(deps: WpdSourceDeps) {
-    const transport = new WpdTransport({ helper: deps.helper, timers: deps.timers, log: deps.log, newTag: deps.newTag, stat: deps.stat });
+    const transport = new WpdTransport({ helper: deps.helper, timers: deps.timers, log: deps.log, newTag: deps.newTag, stat: deps.stat, tz: deps.tz });
     super({
       transport,
       kind: 'wpd',

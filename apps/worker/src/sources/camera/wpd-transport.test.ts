@@ -46,7 +46,7 @@ beforeEach(async () => {
   said = [];
   work = await mkdtemp(path.join(tmpdir(), 'aim-wpd-transport-'));
   helper.list = () => Promise.resolve(listOf([CAMERA]));
-  transport = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line) });
+  transport = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line), tz: 'UTC' });
 });
 
 afterEach(async () => {
@@ -337,6 +337,23 @@ describe('fetch', () => {
     helper.copies[0]!.done(1);
     const [result] = await run;
     expect((await stat((result as { path: string }).path)).mtimeMs).toBe(f.mtime);
+  });
+
+  it.each([
+    ['America/Los_Angeles', Date.UTC(2026, 2, 15, 12, 0, 0)],
+    ['Europe/Berlin', Date.UTC(2026, 2, 15, 4, 0, 0)],
+    ['Asia/Kolkata', Date.UTC(2026, 2, 14, 23, 30, 0)],
+  ])('I1: in %s the copy shows the camera’s wall clock there (05:00 on 15 March), while the listing’s time, the dedupe key, stays as it was', async (tz, instant) => {
+    const zoned = new WpdTransport({ helper: () => helper, timers, newTag: () => `tag-${++tags}`, log: (line) => said.push(line), tz });
+    const [port] = await zoned.detect();
+    const f = file('DCIM/A.JPG', { mtime: Date.UTC(2026, 2, 15, 5, 0, 0) });
+    const run = collect(zoned.fetch(port!, [f], work));
+    await helper.whenCopies(1);
+    await land(helper.copies[0]!, f);
+    helper.copies[0]!.done(1);
+    const [result] = await run;
+    expect((await stat((result as { path: string }).path)).mtimeMs).toBe(instant);
+    expect(f.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
   });
 
   it('is ok with failed files: each failed file’s own error is its failure, the others land, and the reply’s count is not read as all', async () => {

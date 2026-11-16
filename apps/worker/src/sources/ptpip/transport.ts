@@ -4,7 +4,7 @@ import { BusyError } from '@aim/core/plugins';
 import type { Materialized } from '@aim/core/plugins';
 import { renameRetry } from '../../fsutil.ts';
 import { NETWORK_MODEL, ptpVolumeId } from '../camera/core.ts';
-import { UnreachableError, cameraLocalPath } from '../camera/transport.ts';
+import { UnreachableError, cameraLocalPath, copyTimeOf } from '../camera/transport.ts';
 import type { CameraFile, CameraIdentity, CameraListing, CameraPort, CameraTransport } from '../camera/transport.ts';
 import { parseSummaryLabel, parseSummaryModel } from '../gphoto2-parse.ts';
 import { DEFAULT_PORT, FORMAT_ASSOCIATION, OBJECT_SIZE_UNKNOWN_32, RC, parsePtpDate } from './packets.ts';
@@ -243,6 +243,8 @@ export interface PtpIpTransportDeps {
   store?: LocalStore;
   /** The maker modules (Task 203) a session may pick one of after DeviceInfo; none exists yet. */
   makers?: readonly MakerSteps[];
+  /** The zone the worker renders dates in (its `TZ`); default this process's own. A copy's time is the camera's wall clock in this zone (`copyTimeOf`). */
+  tz?: string;
 }
 
 export class PtpIpTransport implements CameraTransport {
@@ -252,6 +254,7 @@ export class PtpIpTransport implements CameraTransport {
   private readonly timers: Timers;
   private readonly store: LocalStore;
   private readonly makers: readonly MakerSteps[];
+  private readonly tz: string | undefined;
   /** The GUID presented on each port, once chosen. */
   private readonly guidOf = new Map<string, string>();
   /** The ports whose GUID is saved with their card. */
@@ -264,6 +267,7 @@ export class PtpIpTransport implements CameraTransport {
     this.timers = deps.timers ?? realTimers;
     this.store = deps.store ?? fileStore;
     this.makers = deps.makers ?? [];
+    this.tz = deps.tz;
   }
 
   /** The camera behind a card's `port` key. */
@@ -491,7 +495,7 @@ export class PtpIpTransport implements CameraTransport {
     try {
       await session.getObject(handle, copy, { expected: file.size === SIZE_UNKNOWN ? undefined : file.size, signal });
       // Nothing is put in place once the abort was signalled: the store asks again at the moment of the rename.
-      if (signal?.aborted === true || !(await copy.commit(file.mtime, () => signal?.aborted !== true))) throw new CancelledError();
+      if (signal?.aborted === true || !(await copy.commit(copyTimeOf(file.mtime, this.tz), () => signal?.aborted !== true))) throw new CancelledError();
       return { file, path: cameraLocalPath(workDir, file) };
     } catch (e) {
       await copy.abort().catch(() => undefined);

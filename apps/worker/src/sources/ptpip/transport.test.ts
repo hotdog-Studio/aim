@@ -40,7 +40,7 @@ const start = async (options: ResponderOptions = {}): Promise<void> => {
 };
 
 const transportOf = (extra: Partial<ConstructorParameters<typeof PtpIpTransport>[0]> = {}): PtpIpTransport =>
-  new PtpIpTransport({ cameras: [responder.address], timers, guids: memoryGuids(), ...extra });
+  new PtpIpTransport({ cameras: [responder.address], timers, guids: memoryGuids(), tz: 'UTC', ...extra });
 
 const portOf = async (transport: PtpIpTransport): Promise<CameraPort> => {
   const [port] = await transport.detect();
@@ -315,6 +315,15 @@ describe('fetch: files into the work folder', () => {
     expect(responder.seen.filter((s) => s.op === OP.OpenSession)).toHaveLength(2);
     expect(responder.seen.filter((s) => s.op === OP.CloseSession)).toHaveLength(2);
     expect(responder.seen.at(-1)?.op).toBe(OP.CloseSession);
+  });
+
+  it('I1: a copy shows the camera’s wall clock in the worker’s zone, not that wall clock shifted by the zone’s offset', async () => {
+    await start({ objects: [folder(1, 'DCIM'), jpg(2, 'A.JPG', content(1), 1, { modificationDate: '20260315T050000' })] });
+    const transport = transportOf({ tz: 'America/Los_Angeles' });
+    const { files, results } = await copied(transport);
+    // 05:00 on 15 March in Los Angeles (PDT, UTC-7) is 12:00 UTC; the listing's own time stays 05:00 read as UTC.
+    expect(files[0]?.mtime).toBe(Date.UTC(2026, 2, 15, 5, 0, 0));
+    expect((await stat((results[0] as { path: string }).path)).mtimeMs).toBe(Date.UTC(2026, 2, 15, 12, 0, 0));
   });
 
   it('copies an empty file and a file whose size the camera did not list (all ones), taking the bytes received', async () => {
