@@ -257,8 +257,10 @@ describe('a tag never goes up with a platform image that cannot be pushed, and a
   it('the agents are asked once more right before the tag, in a stage between the build of the images and the Release stage, that runs only for a release with both start checks passed', () => {
     const ready = stageText('Platform agents ready');
     assert.match(ready, /if \(platformImages == 'on' && platformImagesDone\.size\(\) == 2\) \{/);
-    assert.match(ready, /onAgent\('linux-arm64', 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*sh 'node scripts\/ci-images\.mjs ready arm64'/);
-    assert.match(ready, /onAgent\('windows-x64', 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*bat 'node scripts\/ci-images\.mjs ready win'/);
+    // through onAgentSoon: D95's ten minutes to start the stage on the agent hold here too, with 30 for the stage itself (m3)
+    assert.match(ready, /onAgentSoon\('linux-arm64', 10, 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*sh 'node scripts\/ci-images\.mjs ready arm64'/);
+    assert.match(ready, /onAgentSoon\('windows-x64', 10, 30\)[\s\S]*unstash 'aim-ci-images'[\s\S]*bat 'node scripts\/ci-images\.mjs ready win'/);
+    assert.ok(!/onAgent\(/.test(ready), 'no plain onAgent: its wait for the node counts against the long bound');
     assert.match(ready, /agentReady\.failFast = true\s+parallel agentReady/);
     assert.ok(!/ci-images\.mjs (push|clean|build|check)/.test(ready), 'it only looks');
   });
@@ -270,6 +272,9 @@ describe('a tag never goes up with a platform image that cannot be pushed, and a
     assert.match(push, /bat 'node scripts\/ci-images\.mjs push win'\s+\}\s+platformsPushed << 'win'/);
     assert.match(push, /\} catch \(e\) \{[\s\S]*RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the \$\{missing\} image was NOT pushed[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
     assert.match(push, /run this build again on the SAME commit/);
+    // m2: when both pushes finished and something after them failed, no image is missing, and the text says so instead of naming an empty one
+    assert.match(push, /if \(notPushed\.isEmpty\(\)\) \{[\s\S]*both platform images were pushed; the build failed after them[\s\S]*\} else \{\s+echo "RELEASE v\$\{version\} IS INCOMPLETE/);
+    assert.ok(push.indexOf('notPushed.isEmpty()') < push.indexOf('the ${missing} image was NOT pushed'), 'the missing-image text lives only in the branch that has a missing image');
     assert.ok(push.indexOf('parallel agentPushes') < push.indexOf('RELEASE v'), 'said after the push branches ended');
   });
 

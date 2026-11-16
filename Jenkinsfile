@@ -98,7 +98,7 @@ def stopIfFailed(String what) {
     }
 }
 
-/// A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
+// A stage on a build agent: the node is waited for AND used inside one timeout of `minutes`, so a stage that fails or hangs on an agent cannot hold a
 // release for ever. It does NOT fail an offline agent quickly: Jenkins queues the `node(label)` request ("Still waiting to schedule task ... is offline") until the agent
 // is back, and that wait counts against the same `minutes`; an offline agent holds the build for up to `minutes`. What it caught is thrown again (an abort stays an abort).
 // The line it echoes says which of the two it was: a stage that ran and failed (or ran out of the bound), or a request for the node that was stopped before the node came
@@ -593,10 +593,11 @@ node {
         // asked once more, right before the tag: does Docker answer as the right engine, is the image this build made still there, and does the registry answer
         // (`scripts/ci-images.mjs ready`; the registry line is information, never a refusal: only an HTTP answer is expected, and the push is what proves it). It
         // runs only when the Release stage will tag with the platform images on (both start checks passed: what the gate below asks again). A failure here consumes no version.
+        // Through onAgentSoon, so D95's bound holds here too: an agent that has not started its stage within 10 minutes (offline, or busy) fails the build before the tag, with 30 for the stage itself.
         if (platformImages == 'on' && platformImagesDone.size() == 2) {
             def agentReady = [
                 'linux-arm64': {
-                    onAgent('linux-arm64', 30) {
+                    onAgentSoon('linux-arm64', 10, 30) {
                         stage('Ready: linux-arm64') {
                             deleteDir()
                             unstash 'aim-ci-images'
@@ -607,7 +608,7 @@ node {
                     }
                 },
                 'windows-x64': {
-                    onAgent('windows-x64', 30) {
+                    onAgentSoon('windows-x64', 10, 30) {
                         stage('Ready: windows-x64') {
                             deleteDir()
                             unstash 'aim-ci-images'
@@ -726,8 +727,14 @@ node {
                 }
                 def missing = notPushed.join(' and ')
                 def repair = "run this build again on the SAME commit (Replay it, or Build Now before the branch moves): it finds v${version} on HEAD, treats it as a rebuild, builds all three images again and pushes all three"
-                echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the ${missing} image was NOT pushed (${e}). To repair: ${repair}."
-                currentBuild.description = "v${version} tagged, ${missing} image NOT pushed: ${repair}"
+                if (notPushed.isEmpty()) {
+                    // Both pushes finished and something after them failed (an agent lost in its finally): no image is missing, and the text must not say one is.
+                    echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and both platform images were pushed; the build failed after them (${e}). Check the registry for :${version}-arm64 and :${version}-win: if both are there, nothing needs repair."
+                    currentBuild.description = "v${version} tagged, both platform images pushed, the build failed after them"
+                } else {
+                    echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the ${missing} image was NOT pushed (${e}). To repair: ${repair}."
+                    currentBuild.description = "v${version} tagged, ${missing} image NOT pushed: ${repair}"
+                }
                 throw e
             }
         } else {

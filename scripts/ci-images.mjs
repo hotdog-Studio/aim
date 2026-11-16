@@ -421,6 +421,27 @@ export function pushImages({ branch, version, sha, target, platform, run, log = 
   }
 }
 
+/** How long a push waits before its one retry: a registry that refused or stalled a moment ago gets a moment. */
+export const PUSH_RETRY_WAIT_MS = 30_000;
+
+/**
+ * `pushImages`, and once more when it fails: the tag and the linux/amd64 image exist by now, so a transient refusal or stall of the registry on a first push would
+ * otherwise cost a rebuild of the whole release (about three hours). Re-tagging and re-pushing are idempotent, and layers already uploaded are not sent again. A second failure
+ * throws THAT error, so the Jenkinsfile's "release is incomplete" line and its repair stand for a push that really cannot be had. `sleep(ms)` is the test seam.
+ */
+export async function pushWithRetry({ sleep = sleepMs, ...input }) {
+  const log = input.log ?? (() => undefined);
+  const firstLine = (error) => String(error.message).split(/\r?\n/)[0].slice(0, 200);
+  try {
+    pushImages(input);
+    return;
+  } catch (error) {
+    log(`push failed (${firstLine(error)}); trying once more in ${PUSH_RETRY_WAIT_MS / 1000} s`);
+  }
+  await sleep(PUSH_RETRY_WAIT_MS);
+  pushImages(input);
+}
+
 /**
  * Removes what this build made on the agent: FIRST its check container (by name, with its volumes: an image a container uses cannot be removed),
  * THEN the images (the local name and each registry reference), each by exact name. "Not here" and "could not be removed" are told apart: a
@@ -594,7 +615,7 @@ async function dispatch(command, input, deps) {
       break;
     case 'push':
       checkImagePlatform({ platform, ref: localRef(platform, input.sha), run });
-      pushImages({ ...input, run, log });
+      await pushWithRetry({ ...input, run, log, sleep: deps.sleep });
       log(`pushed ${imageRefs(input).slice(1).join(', ')}`);
       break;
     case 'tags':
