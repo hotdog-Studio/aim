@@ -578,7 +578,10 @@ export function FilesTab({ jobId, counts, exporters, dropJob = false }: Readonly
         </fieldset>
         <a href={`/api/jobs/${jobId}/files${filtersQuery(status, q, { format: 'csv' })}`}>Download CSV</a>
       </div>
-      {loaded?.url !== url && <p className={MUTED}>Loading…</p>}
+      {/* Always mounted, so a screen reader hears "Loading…" when it arrives (the table stays on screen under it). */}
+      <div aria-live="polite" data-files-loading>
+        {loaded?.url !== url && <p className={MUTED}>Loading…</p>}
+      </div>
       {loaded !== undefined && 'error' in loaded && (
         <p role="alert" className={ERROR}>
           {loaded.error}

@@ -602,14 +602,15 @@ describe('<FilesTab>', () => {
     cy.get('#file-7').should('exist');
     cy.contains('button', 'Next').focus();
     cy.focused().click();
-    cy.contains('Loading…').should('be.visible');
+    // Not `cy.contains('Loading…')`: a closed row's details hold a hidden "Loading…" of their own.
+    cy.get('[data-files-loading]').should('have.text', 'Loading…').and('have.attr', 'aria-live', 'polite');
     cy.get('#file-7').should('exist');
     cy.contains('Showing 1–200 of 600').should('be.visible');
     cy.focused().should('have.text', 'Next');
     cy.contains('Showing 201–400 of 600').should('be.visible');
     cy.get('#file-207').should('exist');
     cy.get('#file-7').should('not.exist');
-    cy.contains('Loading…').should('not.exist');
+    cy.get('[data-files-loading]').should('have.text', '');
     cy.focused().should('have.text', 'Next');
   });
 
