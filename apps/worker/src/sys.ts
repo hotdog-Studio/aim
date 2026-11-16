@@ -291,11 +291,15 @@ const TASKKILL_NOT_FOUND = 128;
 /** How long the Windows process list may take (PowerShell starts in about 0.3 s); it only bounds a wedged one. */
 const LIST_TIMEOUT_MS = 5_000;
 
-/** One process of the Windows process list: its pid, its parent's pid, and its creation time (.NET ticks, a whole number as text). */
+/**
+ * One process of the Windows process list: its pid, its parent's pid, its creation time (.NET ticks, a whole number as text; empty when it could not
+ * be read) and, when the list gives it, its name.
+ */
 export interface ListedProcess {
   pid: number;
   ppid: number;
   started: string;
+  name?: string;
 }
 
 /**
@@ -309,14 +313,19 @@ export const CIM_UTC_TICKS =
   "$t=''; if ($s) { $d=[DateTime]::ParseExact($s.Substring(0,21),'yyyyMMddHHmmss.ffffff',[Globalization.CultureInfo]::InvariantCulture); $t=$d.AddMinutes(-[int]$s.Substring(21)).Ticks }";
 
 /** The PowerShell command that prints the list: `pid,ppid,creation time in UTC ticks` per line (a process whose date cannot be read prints an empty time). */
-export const WINDOWS_LISTING = `Get-WmiObject Win32_Process | ForEach-Object { $s=$_.CreationDate; ${CIM_UTC_TICKS}; '{0},{1},{2}' -f $_.ProcessId, $_.ParentProcessId, $t }`;
+export const WINDOWS_LISTING = `Get-WmiObject Win32_Process | ForEach-Object { $s=$_.CreationDate; ${CIM_UTC_TICKS}; '{0},{1},{2},{3}' -f $_.ProcessId, $_.ParentProcessId, $t, $_.Name }`;
 
-/** The processes in the text `WINDOWS_LISTING` prints; a line that is not three whole numbers is left out. */
+/**
+ * The processes in the text `WINDOWS_LISTING` prints: a line whose pid and parent pid are not whole numbers is left out; one whose creation time cannot be
+ * read is kept with an empty time (it proves nothing, but `unprovenBelow` can still say it is there). The name is the rest of the line.
+ */
 export function parseWindowsListing(text: string): ListedProcess[] {
   const out: ListedProcess[] = [];
   for (const line of text.split(/\r?\n/)) {
-    const [pid, ppid, started] = line.trim().split(',');
-    if (/^\d+$/.test(pid ?? '') && /^\d+$/.test(ppid ?? '') && /^\d+$/.test(started ?? '')) out.push({ pid: Number(pid), ppid: Number(ppid), started: started! });
+    const [pid, ppid, started, ...name] = line.trim().split(',');
+    if (/^\d+$/.test(pid ?? '') && /^\d+$/.test(ppid ?? '') && started !== undefined && /^\d*$/.test(started)) {
+      out.push({ pid: Number(pid), ppid: Number(ppid), started, ...(name.length > 0 ? { name: name.join(',') } : {}) });
+    }
   }
   return out;
 }
@@ -348,6 +357,31 @@ export function provenDescendants(list: readonly ListedProcess[], root: { pid: n
     }
   }
   return members.slice(1).map((m) => m.pid);
+}
+
+/**
+ * The processes below `root` by the parent-pid rule alone (children, their children, ...) that `provenDescendants` leaves out: those whose creation
+ * time, or their parent's, cannot be read, so nothing proves they are below it. A process that began before its parent when both times are known is a
+ * stranger, not "left running". The same rule as `unprovenBelow` of `scripts/start.mjs`.
+ */
+export function unprovenBelow(list: readonly ListedProcess[], root: { pid: number; started: string }): ListedProcess[] {
+  const readable = list.filter((p) => /^\d+$/.test(p.started));
+  const proven = new Set(provenDescendants(readable, root));
+  const known = (p: { started: string }): boolean => /^\d+$/.test(p.started);
+  const found: ListedProcess[] = [];
+  const members: Array<{ pid: number; started: string }> = [root];
+  const seen = new Set([root.pid]);
+  for (const current of members) {
+    for (const p of list) {
+      const stranger = known(p) && known(current) && BigInt(p.started) < BigInt(current.started);
+      if (p.ppid === current.pid && !seen.has(p.pid) && !stranger) {
+        seen.add(p.pid);
+        members.push(p);
+        if (!proven.has(p.pid)) found.push(p);
+      }
+    }
+  }
+  return found;
 }
 
 /** Every process of the machine with its creation time, from PowerShell at its fixed path (never a shell, never a PATH lookup). Rejects when that cannot be done. */
@@ -475,17 +509,23 @@ async function endWindowsTree(pid: number, opts: EndTreeOptions): Promise<void> 
   const bound = ticksOf(opts.startedAt ?? Date.now()) + CLOCK_SLACK_TICKS;
   let list: ListedProcess[] | undefined;
   try {
-    // A reader that hands over a creation time that is not whole digits (the PowerShell one never does) has that entry left out, not thrown on.
-    list = (await read(env, opts.listTimeoutMs ?? LIST_TIMEOUT_MS)).filter((p) => /^\d+$/.test(p.started));
+    // A creation time that is not whole digits (the PowerShell reader gives none it cannot read) proves nothing: the entry is kept with an empty time, never thrown on.
+    list = (await read(env, opts.listTimeoutMs ?? LIST_TIMEOUT_MS)).map((p) => (/^\d+$/.test(p.started) ? p : { ...p, started: '' }));
   } catch (e) {
     warn(`The process list could not be read (${(e as Error).message}): only the tool itself is ended, what it started may be left running.`);
   }
-  const tool = list?.find((p) => p.pid === pid && BigInt(p.started) <= bound);
+  const tool = list?.find((p) => p.pid === pid && /^\d+$/.test(p.started) && BigInt(p.started) <= bound);
   if (list !== undefined && tool === undefined) {
     // Not knowing which of the causes it was (the tool ended, its pid is another program's now, or the clocks disagree about when it began), it names them all.
     warn('The tool could not be matched to an entry of the process list (it had ended, its pid is another program\'s now, or the clock moved): what it started may still be running, and none of it is ended by guesswork.');
   }
-  const descendants = tool === undefined || list === undefined ? [] : provenDescendants(list, { pid, started: tool.started });
+  const readable = list?.filter((p) => /^\d+$/.test(p.started));
+  const descendants = tool === undefined || readable === undefined ? [] : provenDescendants(readable, { pid, started: tool.started });
+  const left = tool === undefined || list === undefined ? [] : unprovenBelow(list, { pid, started: tool.started });
+  if (left.length > 0) {
+    const named = left.map((p) => `${p.pid} (${p.name ?? '?'})`).join(', ');
+    warn(`Left running, because the creation time of the process or of its parent could not be read and nothing proves it is below the tool (pid ${pid}): ${named}`);
+  }
   const alive = opts.exited?.() !== true;
   // By its handle the tool is always safe to end; by pid only when the list proves it is the tool or could not be asked.
   const byPid = alive && opts.fallback === undefined && (tool !== undefined || list === undefined);

@@ -814,11 +814,43 @@ describe('endTree (Task 187)', () => {
       expect(String(warnAgain.mock.calls[0]?.[0])).toContain('spawn ENOENT');
     });
 
-    it('reads the list text PowerShell prints, and leaves out a line that is not three whole numbers (a process whose creation time could not be read prints none)', () => {
-      expect(parseWindowsListing('4,0,1\r\n100,4,639000000000000000\r\nnot,a,line\r\n7,8\r\n9,2,\r\n\r\n')).toEqual([
-        { pid: 4, ppid: 0, started: '1' },
-        { pid: 100, ppid: 4, started: '639000000000000000' },
+    it('reads the list text PowerShell prints: a line whose pids are not whole numbers is left out, a creation time that could not be read stays empty, the name is the rest of the line', () => {
+      expect(parseWindowsListing('4,0,1,System\r\n100,4,639000000000000000,node.exe\r\nnot,a,line\r\n7,8\r\n9,2,,odd, name.exe\r\n\r\n')).toEqual([
+        { pid: 4, ppid: 0, started: '1', name: 'System' },
+        { pid: 100, ppid: 4, started: '639000000000000000', name: 'node.exe' },
+        { pid: 9, ppid: 2, started: '', name: 'odd, name.exe' },
       ]);
+    });
+
+    it('says once, by pid and name, what the parent-pid rule finds below the tool but the proof leaves out (a creation time that could not be read), and ends only the proven (round 4)', async () => {
+      const { calls, taskkill } = fakeTaskkill();
+      const warn = vi.fn();
+      const list: ListedProcess[] = [
+        { pid: tool, ppid: 100, started: '1000', name: 'tool.exe' },
+        { pid: 4400, ppid: tool, started: '1500', name: 'proven.exe' },
+        { pid: 4410, ppid: tool, started: '', name: 'unread.exe' },
+        { pid: 4411, ppid: 4410, started: '1700', name: 'below-unread.exe' },
+        { pid: 4420, ppid: 4400, started: '', name: 'unread-grandchild.exe' },
+        { pid: 4999, ppid: tool, started: '40', name: 'stranger.exe' },
+      ];
+      await endTree(tool, { platform: 'win32', grace: true, taskkill, listProcesses: listing(list), startedAt: Date.now(), warn, fallback: () => undefined });
+      expect(calls.map(([, args]) => args)).toEqual([['/F', '/PID', '4400']]);
+      const said = warn.mock.calls.map(([text]) => String(text)).filter((text) => text.startsWith('Left running'));
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('4410 (unread.exe)');
+      expect(said[0]).toContain('4411 (below-unread.exe)');
+      expect(said[0]).toContain('4420 (unread-grandchild.exe)');
+      expect(said[0]).not.toContain('4400 (');
+      expect(said[0]).not.toContain('4999');
+    });
+
+    it('says nothing of the kind when every creation time could be read, and names an entry with no name by a question mark', async () => {
+      const quiet = vi.fn();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill: fakeTaskkill().taskkill, listProcesses: listing(family), startedAt: Date.now(), warn: quiet });
+      expect(quiet).not.toHaveBeenCalled();
+      const loud = vi.fn();
+      await endTree(tool, { platform: 'win32', grace: true, taskkill: fakeTaskkill().taskkill, listProcesses: listing([...toolOnly, { pid: 4700, ppid: tool, started: '' }]), startedAt: Date.now(), warn: loud });
+      expect(String(loud.mock.calls[0]?.[0])).toContain('4700 (?)');
     });
 
     /** The `CIM_UTC_TICKS` text of the native supervisor's reader, read from its source (the script is untyped JavaScript). */
