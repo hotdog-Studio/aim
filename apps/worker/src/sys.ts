@@ -168,7 +168,7 @@ export function setRunner(fn: Runner | null): void {
 }
 
 export interface StreamOptions {
-  /** Aborting it ends the child and everything it started (`endTree`: SIGTERM, then SIGKILL after a short grace; one `taskkill /T /F` on Windows) and rejects with a SysError. */
+  /** Aborting it ends the child and everything it started (`endTree`: SIGTERM, then SIGKILL after a short grace; one `taskkill /F` for the processes the process list proves on Windows) and rejects with a SysError. */
   signal?: AbortSignal;
   timeoutMs?: number;
   cwd?: string;
@@ -566,7 +566,7 @@ export function treeKiller(child: ChildProcess, leadsGroup: boolean): TreeKiller
       }
       const platform = hostTreePlatform();
       if (hasExited(child) && (platform === 'win32' || !leadsGroup)) {
-        // The tool is gone and its pid may have been handed to another process, which a signal or `taskkill /T` would then reach.
+        // The tool is gone and its pid may have been handed to another process, which a signal or a `taskkill` would then reach.
         // Nothing is signalled: not on Windows (nothing finds the tree of a dead parent), and not for a POSIX `run` either, which leads
         // no group of its own (`-pid` would be ESRCH), whose `child.kill` is a no-op now, and whose orphaned descendants were
         // re-parented away from `pid`, so the parent-pid snapshot (taken by `endTree` when it is called, not earlier) finds none.

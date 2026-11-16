@@ -894,8 +894,8 @@ describe('a timed-out run ends its whole tree (Task 187, design 5.4)', () => {
 });
 
 /**
- * The Windows twins of the real process-tree cases above (R576): a Node parent that starts a Node grandchild; `taskkill /T /F` ends
- * both. The POSIX cases run only off Windows and these only on it, so each machine runs one real set; the branch logic is covered on
+ * The Windows twins of the real process-tree cases above (R576): a Node parent that starts a Node grandchild; the tool and the grandchild are ended by pid (`taskkill /F`)
+ * from the process list's proof. The POSIX cases run only off Windows and these only on it, so each machine runs one real set; the branch logic is covered on
  * both by the injected-runner tests of `endTree`.
  */
 describe.skipIf(process.platform !== 'win32')('and what the tool started, on Windows (Task 187) (Windows only: taskkill and real process trees)', () => {
