@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { SourceConfigProblem } from '@aim/core/plugins';
 import type { AppSettings } from '@aim/core/settings';
 import type { Runner } from '../sys.ts';
-import { CAMERA_CAPABILITIES, CameraSession, CameraSource, DEFAULT_REPROBE_S } from './camera/core.ts';
+import { CameraSession, CameraSource, DEFAULT_REPROBE_S } from './camera/core.ts';
 import type { CameraSessionDeps } from './camera/core.ts';
 import { Gphoto2Transport } from './camera/gphoto2-transport.ts';
 import { portKeyOf } from './ptpip/transport.ts';
@@ -150,7 +150,7 @@ export function ptpipCameraProblems(config: { cameras: string[] }, settings: App
 }
 
 /** One job at a time, released after every job, gated by its camera folders (the store prefix stripped); "Safe to remove" and Unmount once done, though there is nothing to mount. */
-export const PTP_CAPABILITIES = CAMERA_CAPABILITIES;
+export { CAMERA_CAPABILITIES as PTP_CAPABILITIES } from './camera/core.ts';
 
 /** Cameras in PTP/MTP mode, through the gphoto2 CLI; their files are downloaded into the job's work dir. */
 export class PtpSource extends CameraSource {

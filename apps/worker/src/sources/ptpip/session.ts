@@ -229,16 +229,16 @@ class NetChannel implements Channel {
   private async until(ready: () => boolean): Promise<void> {
     while (!ready()) {
       if (this.failure !== undefined) throw this.failure;
-      await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve) => { // NOSONAR S9382: one wait per arrival, by design
         this.wake = resolve;
-      }); // NOSONAR S9382: one wait per arrival, by design
+      });
     }
   }
 
   private take(n: number): Buffer {
     const [first] = this.chunks;
     let out: Buffer;
-    if (first !== undefined && first.length >= n) {
+    if (this.chunks.length > 0 && first.length >= n) {
       out = first.subarray(0, n);
       if (first.length === n) this.chunks.shift();
       else this.chunks[0] = first.subarray(n);
@@ -709,8 +709,8 @@ export class PtpIpSession {
   private async watchEvents(channel: Channel): Promise<void> {
     try {
       for (;;) {
-        const { header } = await this.packet(channel, undefined, 'an event');
-        if (header.type === PACKET.ProbeRequest) await this.write(channel, encodeProbeResponse());
+        const { header } = await this.packet(channel, undefined, 'an event'); // NOSONAR S9382: the event connection is read one packet at a time, in order
+        if (header.type === PACKET.ProbeRequest) await this.write(channel, encodeProbeResponse()); // NOSONAR S9382: the answer to a probe goes out before the next packet is read
         else if (header.type !== PACKET.Event && header.type !== PACKET.ProbeResponse) {
           throw this.die(new ProtocolError(`unexpected packet type ${header.type} on the event connection`));
         }
@@ -780,10 +780,10 @@ export class PtpIpSession {
     const txn: Txn = { mode, transaction, isCancelled, ended: false, received: 0, parts: [], watch };
     for (;;) {
       // No wait of its own here: the transaction's watchdog bounds it, and only progress re-arms that.
-      const { header, payload } = await this.packet(command, undefined, 'a packet of the transaction');
+      const { header, payload } = await this.packet(command, undefined, 'a packet of the transaction'); // NOSONAR S9382: a transaction's packets are read one at a time, in order
       switch (header.type) {
         case PACKET.ProbeRequest:
-          await this.write(command, encodeProbeResponse());
+          await this.write(command, encodeProbeResponse()); // NOSONAR S9382: the probe is answered before the next packet is read
           break;
         case PACKET.Event:
           break;
@@ -792,7 +792,7 @@ export class PtpIpSession {
           break;
         case PACKET.Data:
         case PACKET.EndData:
-          await this.dataPacket(command, txn, header);
+          await this.dataPacket(command, txn, header); // NOSONAR S9382: each data packet is taken in before the next is read
           break;
         case PACKET.OperationResponse:
           return this.finish(txn, payload);
@@ -870,7 +870,7 @@ export class PtpIpSession {
     let left = size;
     let total = txn.received;
     while (left > 0) {
-      const chunk = await this.receiveSome(command, Math.min(left, READ_CHUNK_BYTES), undefined, 'object data');
+      const chunk = await this.receiveSome(command, Math.min(left, READ_CHUNK_BYTES), undefined, 'object data'); // NOSONAR S9382: the object's bytes arrive in order, one read after the last
       left -= chunk.length;
       total += chunk.length;
       txn.watch.progress(chunk.length);

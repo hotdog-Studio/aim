@@ -345,7 +345,7 @@ export class PtpIpTransport implements CameraTransport {
     const folders = new Set<string>();
     const budget = { objects: 0 };
     for (const storageId of await session.storageIds()) {
-      const entries = await this.readStore(session, storageId, budget);
+      const entries = await this.readStore(session, storageId, budget); // NOSONAR S9382: one transaction at a time on a session
       for (const entry of entries?.values() ?? []) {
         const names = folderPath(entry, entries as Map<number, Entry>);
         if (entry.info.format !== FORMAT_ASSOCIATION) files.push(this.fileOf(storageId, entry, names));
@@ -400,7 +400,9 @@ export class PtpIpTransport implements CameraTransport {
     const parents = new Set(listed.map((e) => e.info.parent));
     const rootOnly = folders.length > 0 && listed.every((e) => isRoot(e.info.parent));
     let level = (rootOnly ? folders : folders.filter((f) => !parents.has(f.handle) && f.info.size32 > 0)).map((f) => f.handle);
-    for (let depth = 1; level.length > 0; depth++) {
+    let depth = 0;
+    while (level.length > 0) {
+      depth++;
       if (depth > MAX_FOLDER_DEPTH) throw new Error(`The camera nests its folders more than ${MAX_FOLDER_DEPTH} deep`);
       const next: number[] = [];
       for (const folder of level) {
@@ -440,7 +442,7 @@ export class PtpIpTransport implements CameraTransport {
         }
         let session: PtpIpSession;
         try {
-          session = await link.current();
+          session = await link.current(); // NOSONAR S9382: one file after another on the one session
         } catch (e) {
           // A cancel while connecting, in the handshake or while the session opens ends the call as a cancel; anything else is the camera's.
           if (!aborted()) throw failureOf(e, false);
@@ -448,7 +450,7 @@ export class PtpIpTransport implements CameraTransport {
           return;
         }
         try {
-          yield await this.copy(session, file, workDir, signal);
+          yield await this.copy(session, file, workDir, signal); // NOSONAR S9382: one file at a time, in the order asked
         } catch (e) {
           if (!(e instanceof CancelledError)) throw e;
           yield* cancelled(files.slice(index));
@@ -514,8 +516,8 @@ class SessionLink {
   private reconnects = 0;
   private readonly open: () => Promise<PtpIpSession>;
 
-  constructor(open: () => Promise<PtpIpSession>) {
-    this.open = open;
+  constructor(openSession: () => Promise<PtpIpSession>) {
+    this.open = openSession;
   }
 
   async current(): Promise<PtpIpSession> {

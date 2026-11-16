@@ -140,8 +140,8 @@ export class Gphoto2Transport implements CameraTransport {
    * landed: a failed call still returns the files that landed; the others come back as errors.
    */
   async *fetch(port: CameraPort, files: CameraFile[], workDir: string, signal?: AbortSignal): AsyncIterable<Materialized> {
+    if (files.length === 0) return;
     const [first] = files;
-    if (first === undefined) return;
     // The store stays in the local path (R163): two slots holding the same relpath never share a
     // copy. The relpath, which keys dedupe and the destination, has it stripped.
     const folder = first.folder;

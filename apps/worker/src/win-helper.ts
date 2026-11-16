@@ -319,6 +319,9 @@ export interface RestartWhy {
   report: boolean;
 }
 
+/** The reason of a restart asked for without one (read only: it is kept as given, never changed). */
+const REQUESTED_RESTART: Readonly<RestartWhy> = { reason: 'requested', report: true };
+
 export class WinHelper {
   private session: Session | undefined;
   private commands = new Set<string>();
@@ -368,7 +371,7 @@ export class WinHelper {
    * keeps what it was asked and has not been answered). The running process is ended, a new one is started as after a crash, but without the minute rule
    * (a restart that was asked for is not a crash loop) and without using it up. Resolves with whether the helper is up again.
    */
-  async restart(why: RestartWhy = { reason: 'requested', report: true }): Promise<boolean> {
+  async restart(why: RestartWhy = REQUESTED_RESTART): Promise<boolean> {
     const session = this.session;
     if (this.deps.restart !== 'once-a-minute' || this.stopping !== undefined || this.state !== 'up' || session === undefined) return false;
     if (session.ejectMayBeRunning()) return false;

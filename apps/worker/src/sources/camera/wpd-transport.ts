@@ -671,7 +671,7 @@ export class WpdTransport implements CameraTransport {
   private async progressed(inFlight: readonly CameraFile[], workDir: string, seen: Map<string, number>): Promise<boolean> {
     const [next, ...others] = inFlight;
     const paths = [
-      ...(next === undefined ? [] : [partOf(workDir, next), cameraLocalPath(workDir, next)]),
+      ...(inFlight.length === 0 ? [] : [partOf(workDir, next), cameraLocalPath(workDir, next)]),
       ...others.map((f) => partOf(workDir, f)),
       ...others.map((f) => cameraLocalPath(workDir, f)),
     ];
@@ -700,8 +700,9 @@ export class WpdTransport implements CameraTransport {
    */
   private async restartHelper(helper: WpdHelper, afterAllDone: boolean): Promise<void> {
     if (helper.restart === undefined) return;
-    for (let looks = 0; helper.ejectMayBeRunning?.() === true; looks++) {
-      if (looks >= WPD_RESTART_RECHECKS) {
+    let looks = 0;
+    while (helper.ejectMayBeRunning?.() === true) {
+      if (looks++ >= WPD_RESTART_RECHECKS) {
         this.say('wpd: a copy did not answer its cancel and the Windows helper was not restarted: the card reader may still be ejecting a card');
         return;
       }
