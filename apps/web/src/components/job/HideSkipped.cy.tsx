@@ -534,29 +534,25 @@ describe('Hide skipped on the job page', () => {
     /** `name` in the query of each of the requests `calls` holds, in the order sent. */
     const asked = (calls: unknown, name: string): Array<string | null> =>
       (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).searchParams.get(name));
-    /**
-     * The `after` of each strip request made so far, in the order sent. A snapshot: it does not wait, so it is for what has
-     * been sent for good (a `not.include`); to say what was sent, wait for it with `aftersAre`.
-     */
-    const afters = () =>
-      cy.get('@strip.all').then((calls) => asked(calls, 'after'));
-    /** The `page` of each files request made so far (null for the first, which sends none): a snapshot, see `afters`. */
+    /** The URLs' queries of the requests `calls` holds, for the message of a failed assertion on them (a stray request shows by its query). */
+    const urlsOf = (calls: unknown): string => (calls as Array<{ request: { url: string } }>).map((c) => new URL(c.request.url).search || '(none)').join(' ');
+    /** The `page` of each files request made so far (null for the first, which sends none): a snapshot, it does not wait. */
     const pagesAsked = () =>
       cy.get('@files.all').then((calls) => asked(calls, 'page'));
     /**
      * Waits until the strip requests made so far have the `after`s `expected`, in the order sent. A request the page sends is known to
      * the alias a moment after the page has sent it (it comes through Cypress's proxy), so a tile that shows when an answer renders can
      * be read before the request that the same render sends (the chain's next page) is listed: asserting on a snapshot of the list
-     * failed one run in six on that.
+     * failed two runs in twelve on that (gate 8fa4cdd).
      */
     const aftersAre = (expected: ReadonlyArray<string | null>) =>
       cy.get('@strip.all').should((calls) => {
-        expect(asked(calls, 'after')).to.deep.equal(expected);
+        expect(asked(calls, 'after'), `strip requests: ${urlsOf(calls)}`).to.deep.equal(expected);
       });
     /** `aftersAre` for the files list's `page`s (null for the first, which sends none). */
     const pagesAre = (expected: ReadonlyArray<string | null>) =>
       cy.get('@files.all').should((calls) => {
-        expect(asked(calls, 'page')).to.deep.equal(expected);
+        expect(asked(calls, 'page'), `files requests: ${urlsOf(calls)}`).to.deep.equal(expected);
       });
 
     /** The held request has reached the route: only then does leaving, unchecking or replacing test the aborting of it. */
