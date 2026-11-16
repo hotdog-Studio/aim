@@ -585,6 +585,58 @@ describe('<DeviceCard> of a source that ejects (Task 192)', () => {
     buttonsShouldBe(['Import ▾', 'Unmount', 'Ignore']);
   });
 
+  // Task 192's a11y items (final review): the buttons that go when the card is ejected held the focus; nothing said the card was ejected.
+  /** A card that ejects: its Unmount is answered by the worker's `ejected` state, as the live state delivers it. */
+  function Ejects({ answers }: Readonly<{ answers: boolean }>): ReactElement {
+    const [state, setState] = useState<DeviceState>('done');
+    return (
+      <>
+        <button type="button" onClick={() => setState('ejected')}>
+          The card is ejected
+        </button>
+        <ul>
+          <DeviceCard
+            device={reader({ state })}
+            exporters={exporters}
+            onImport={cy.stub().resolves()}
+            onUnmount={() => {
+              if (answers) setState('ejected');
+              return Promise.resolve();
+            }}
+            onIgnore={cy.stub().resolves()}
+            onCancel={cy.stub().resolves()}
+          />
+        </ul>
+      </>
+    );
+  }
+
+  it('gives the row the focus when the ejection that Unmount asked for removes the buttons, and says so', () => {
+    cy.mount(<Ejects answers />);
+    cy.contains('button', 'Unmount').click();
+    buttonsShouldBe(['The card is ejected']);
+    cy.focused().should('have.prop', 'tagName', 'LI').and('contain.text', 'Ejected — safe to remove');
+    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+  });
+
+  it('leaves the focus alone when the card is ejected by something else, and still says so', () => {
+    cy.mount(<Ejects answers={false} />);
+    cy.get('[role=status]').should('have.text', '');
+    cy.contains('button', 'The card is ejected').click();
+    buttonsShouldBe(['The card is ejected']);
+    cy.focused().should('have.text', 'The card is ejected');
+    cy.get('[role=status]').should('have.text', 'SONY_A7 was ejected: safe to remove');
+  });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    it(`passes axe with an ejected card, ${scheme}`, () => {
+      cy.emulateColorScheme(scheme);
+      mountCard({ device: reader({ state: 'ejected' }) });
+      badgeShouldBe('Ejected — safe to remove', 'ok');
+      cy.checkA11y();
+    });
+  }
+
   it('keeps "Safe to remove" for a finished card of a source that cannot eject (ejects absent)', () => {
     mountCard({ device: device({ sourceKind: 'block', state: 'done', capabilities: REMOVABLE_CARD }) });
     badgeShouldBe('Safe to remove', 'ok');

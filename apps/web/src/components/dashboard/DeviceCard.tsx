@@ -37,7 +37,7 @@ const BADGES: Record<Exclude<DeviceState, 'error'>, BadgeLook> = {
   waiting: { text: 'Waiting', tone: 'info' },
   importing: { text: 'Importing', tone: 'info' },
   done: { text: 'Safe to remove', tone: 'ok' },
-  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays until it is pulled, put back, or a day has passed.
+  // The OS ejected the card (Task 192): nothing of AIM holds it, and its row stays after the card is pulled until a volume is listed at its slot again (a new plug) or a day has passed.
   ejected: { text: 'Ejected — safe to remove', tone: 'ok' },
 };
 /** `done` for a source with nothing to remove (a drop folder, an upload), or whose cards are ejected before they are safe (`ejects`). */
@@ -182,6 +182,9 @@ export function DeviceCard({
   const wasConfirming = useRef(false);
   /** "Go on without the rest" was pressed and has not failed: when it goes, Cancel takes the focus. */
   const pressedFinish = useRef(false);
+  /** Unmount was pressed and has not failed or been answered: if the answer is the card's ejection, its buttons go and the row takes the focus. */
+  const pressedUnmount = useRef(false);
+  const row = useRef<HTMLLIElement>(null);
 
   useEffect(() => {
     if (confirmCancel) {
@@ -200,6 +203,7 @@ export function DeviceCard({
       await command();
     } catch (err) {
       if (action === 'finish') pressedFinish.current = false;
+      if (action === 'unmount') pressedUnmount.current = false;
       setError(err instanceof ApiError ? err.message : 'Cannot reach AIM. Try again.');
     } finally {
       setBusy(undefined);
@@ -226,6 +230,14 @@ export function DeviceCard({
     if (!canFinish) pressedFinish.current = false;
     couldFinish.current = canFinish;
   }, [canFinish]);
+  // Unmount was pressed on a card that is then ejected: Unmount and Ignore are removed and the focus they held would fall to the page. The
+  // row (not focusable by the keyboard, only by this) takes it and reads out as the card now stands. Any answer to the press, an ejection or
+  // not, ends the wait, so a later ejection the person did not ask for moves nothing.
+  useEffect(() => {
+    if (!pressedUnmount.current) return;
+    if (ejected && focusLost()) row.current?.focus();
+    pressedUnmount.current = false;
+  }, [device.state, device.message, ejected]);
   const badge = badgeOf(device, waitingForBrowser);
   const name = device.nickname ?? device.label ?? device.id;
   const model = modelOf(device);
@@ -234,7 +246,11 @@ export function DeviceCard({
   const note = device.state !== 'error' && device.message !== device.warning ? device.message : undefined;
 
   return (
-    <li className="rounded-sm border border-zinc-300 px-2 py-1.5 dark:border-zinc-700">
+    <li ref={row} tabIndex={-1} className="rounded-sm border border-zinc-300 px-2 py-1.5 dark:border-zinc-700">
+      {/* Always mounted, so a screen reader hears it when the card is ejected (an ejected card has no button left to say so). */}
+      <span role="status" className="sr-only">
+        {ejected ? `${name} was ejected: safe to remove` : ''}
+      </span>
       <div className="flex flex-wrap items-start gap-x-2 gap-y-1">
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <span className="font-semibold">{name}</span>
@@ -261,7 +277,14 @@ export function DeviceCard({
             </Link>
           )}
           {!importing && !ejected && removable && (
-            <Button size="sm" loading={busy === 'unmount'} onClick={() => void run('unmount', onUnmount)}>
+            <Button
+              size="sm"
+              loading={busy === 'unmount'}
+              onClick={() => {
+                pressedUnmount.current = true;
+                void run('unmount', onUnmount);
+              }}
+            >
               Unmount
             </Button>
           )}
