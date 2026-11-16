@@ -308,7 +308,7 @@ paths:
         Only a source with a card to remove can be unmounted; 409 `Nothing to unmount` for a folder or an upload, `Import in
         progress` while a job runs, and for a source that can eject (the Windows card reader) `Unmount in progress` while an
         earlier Unmount or the eject after a job is under way, `This card was ejected` for a card that already was, and `Card is
-        still being detected`. For such a source Unmount asks the operating system to eject the one volume. May take up to 30 seconds.
+        still being detected`; a second Unmount of a card whose first eject missed its 15 second deadline and has not settled (at most 30 seconds) answers `The last eject of this card has not answered yet. Try again in a moment.`, and a card whose session did not close within 15 seconds `The card could not be released in time. Try again in a moment.` (nothing is ejected). For such a source Unmount asks the operating system to eject the one volume. May take up to 30 seconds.
       security: [{session: [], csrf: []}]
       responses:
         '204': {description: 'Unmounted, or ejected (the card is `ejected`). Also the answer when the eject was refused: the card keeps its state and its `message` says why.'}

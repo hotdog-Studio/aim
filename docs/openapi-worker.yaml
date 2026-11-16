@@ -248,7 +248,7 @@ paths:
       summary: Unmount a card
       description: |
         409 `Nothing to unmount` for a source with nothing to remove and `Import in progress` while a job runs; for a source that can eject
-        also `Unmount in progress`, `This card was ejected` and `Card is still being detected`. Such a source is asked to eject the one volume.
+        also `Unmount in progress`, `This card was ejected`, `Card is still being detected`, `The last eject of this card has not answered yet. Try again in a moment.` (a second Unmount of a card whose first eject missed its 15 second deadline and has not settled, for at most 30 seconds) and `The card could not be released in time. Try again in a moment.` (a session that did not close in 15 seconds; nothing is ejected). Such a source is asked to eject the one volume.
       responses:
         '204': { description: 'Unmounted, or ejected (state `ejected`); also a refused eject, whose reason is the card''s message.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
