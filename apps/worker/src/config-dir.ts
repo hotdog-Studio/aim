@@ -402,8 +402,8 @@ function startedBeforeBoot(started: string | undefined, p: Probes): boolean {
 /**
  * Whether the lock's holder is a running AIM other than us. Its pid must be alive and not ours. Then the exact evidence decides, in
  * this order: a holder that listens for its lock (`proof`) is asked, and nobody answering means it is gone, whatever its pid and the
- * clock say (Windows: a shutdown with Fast Startup keeps the uptime and a stranger may hold the pid); another boot id means the lock is from before a reboot (stale); two known start times decide whether the pid is still
- * that process; the same boot id means the lock is from this boot, so the wall clock is not asked (it may have been corrected since:
+ * clock say (Windows: a shutdown with Fast Startup keeps the uptime and a stranger may hold the pid); another boot id means the lock is
+ * from before a reboot (stale); two known start times decide whether the pid is still that process; the same boot id means the lock is from this boot, so the wall clock is not asked (it may have been corrected since:
  * a live lock must never read as stale because the clock jumped). Only where there is no such evidence (Windows, macOS) the lock
  * counts as stale when its `started` is earlier than the boot by more than the slack.
  */
