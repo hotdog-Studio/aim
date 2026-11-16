@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { migrateDb, openDb } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
 import type { Platform } from '@aim/core/platform';
@@ -105,6 +106,13 @@ describe('the config', () => {
     const result = PtpIpConfigSchema.safeParse({ cameras: ['192.168.1.5', address] });
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.message).toContain(address.trim());
+  });
+
+  it('draws the addresses as a list of strings, one per line, with its title and its re-probe bounds, in the form the Settings page reads', () => {
+    const schema = z.toJSONSchema(PtpIpConfigSchema, { io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
+    expect(schema.properties.cameras).toMatchObject({ type: 'array', items: { type: 'string' }, title: 'Cameras' });
+    expect(String(schema.properties.cameras?.description)).toContain('host or host:port');
+    expect(schema.properties.reprobe_s).toMatchObject({ type: 'integer', minimum: 60, maximum: 3600, default: 300 });
   });
 
   it.each([59, 3601, 1.5])('refuses a re-probe time of %s', (reprobe_s) => {

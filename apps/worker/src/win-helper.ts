@@ -307,12 +307,6 @@ class Session {
 
 type State = 'up' | 'restarting' | 'down' | 'stopped';
 
-/**
- * The Windows helper as the worker sees it. `start` spawns it and waits for `hello`; `request` sends a command; `stop` is the
- * last step of the worker's shutdown. A helper that dies is left down (the default: it holds the worker's job, and its death ends
- * the worker), or, with `restart: 'once-a-minute'`, started again with `onReady` run again; a second death within the same minute
- * leaves it down.
- */
 /** Why a restart on request is asked for, for the log, and whether it is reported to the user (a restart that is no failure of anything the user asked for is not). */
 export interface RestartWhy {
   reason: string;
@@ -322,6 +316,12 @@ export interface RestartWhy {
 /** The reason of a restart asked for without one (read only: it is kept as given, never changed). */
 const REQUESTED_RESTART: Readonly<RestartWhy> = { reason: 'requested', report: true };
 
+/**
+ * The Windows helper as the worker sees it. `start` spawns it and waits for `hello`; `request` sends a command; `stop` is the
+ * last step of the worker's shutdown. A helper that dies is left down (the default: it holds the worker's job, and its death ends
+ * the worker), or, with `restart: 'once-a-minute'`, started again with `onReady` run again; a second death within the same minute
+ * leaves it down.
+ */
 export class WinHelper {
   private session: Session | undefined;
   private commands = new Set<string>();
@@ -409,8 +409,8 @@ export class WinHelper {
   }
 
   /**
-   * The end of the worker's shutdown: the helper is told to end whatever is left in the job and to let go of the worker, then its
-   * stdin closes and it exits. Idempotent. Never restarts the helper.
+   * The end of the worker's shutdown: the helper is told to release the job (`job.release` ends nothing: it clears the kill-on-close flag, so
+   * the processes adopted into the job outlive the helper), then its stdin closes and it exits. Idempotent. Never restarts the helper.
    */
   stop(): Promise<void> {
     this.stopping ??= this.stopNow();

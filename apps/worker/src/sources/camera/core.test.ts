@@ -1,5 +1,6 @@
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { sanitizeSegment, windowsCannotHold } from '@aim/core/layout';
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { BusyError, CAMERA_UNREACHABLE_MESSAGE } from '@aim/core/plugins';
@@ -540,6 +541,29 @@ describe('CameraSession path safety on Windows (Task 202): the names a camera se
     expect(unsafeSegment('CON', 'darwin')).toBe(false);
     expect(unsafePath({ folder: '/store_1/a:b', name: 'x.jpg' }, 'win32')).toBe(true);
     expect(unsafePath({ folder: '/store_1/a:b', name: 'x.jpg' }, 'linux')).toBe(false);
+  });
+
+  // `windowsCannotHold` (what a camera's name is refused for on Windows) and `sanitizeSegment` (what the layout rewrites a name to) are two
+  // statements of one rule. Over every short name made of the characters that matter, a name the refusal holds is one the rewrite leaves alone
+  // (but for the leading blanks and the length cap, which only the rewrite touches), and a name the refusal cannot hold is one the rewrite changes.
+  it('windowsCannotHold and sanitizeSegment agree on every short name made of the characters that matter', () => {
+    const alphabet = ['a', '1', ' ', '.', ':', '/', '\\', '*', '"', String.fromCodePoint(7), 'C', 'O', 'N', 'U', 'L', 'M', '¹'];
+    const names = new Set<string>(['', 'CON', 'con.jpg', 'NUL', 'COM1', 'COM¹', 'LPT9.x', 'AUX.', 'x.', 'x ']);
+    for (const a of alphabet) {
+      names.add(a);
+      for (const b of alphabet) {
+        names.add(a + b);
+        for (const c of alphabet) names.add(a + b + c);
+      }
+    }
+    const disagree: string[] = [];
+    for (const name of names) {
+      const holds = !windowsCannotHold(name);
+      const unchanged = sanitizeSegment(name) === name;
+      // A leading blank is held by the refusal and trimmed by the rewrite: not the rule these two share.
+      if (holds !== unchanged && !name.startsWith(' ')) disagree.push(JSON.stringify(name));
+    }
+    expect(disagree).toEqual([]);
   });
 });
 

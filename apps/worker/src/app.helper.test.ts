@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -289,5 +289,46 @@ describe('the Windows helper in the worker', { timeout: 20_000 }, () => {
     worker = await createWorker(options());
     expect((commandDeps[0] as CommandDeps).platform).toBeUndefined();
     expect((healthDeps[0] as HealthMonitorDeps).platform).toBeUndefined();
+  });
+
+  /** The scripted helper, with the order in which its two children (the job helper first, the device helper second) were closed. */
+  function recordingHelper(lock: string): { helper: Scripted; closed: string[]; spawn: () => HelperChild } {
+    const helper = scripted(lock);
+    const closed: string[] = [];
+    const spawn = (): HelperChild => {
+      const child = helper.spawn();
+      const name = helper.children.length === 1 ? 'job helper' : 'device helper';
+      (child as unknown as EventEmitter).on('close', () => closed.push(name));
+      return child;
+    };
+    return { helper, closed, spawn };
+  }
+
+  it('a database that cannot be opened lets go of what the start took, in this order: the lock, the device helper, then the job helper, and the worker does not start', async () => {
+    const lock = path.join(configDir, LOCK_FILE);
+    const { helper, closed, spawn } = recordingHelper(lock);
+    // A folder where the database file should be: opening it fails after both helpers are up.
+    await mkdir(path.join(configDir, 'aim.db'));
+    await expect(
+      createWorker(options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: spawn })),
+    ).rejects.toThrow();
+    expect(helper.children).toHaveLength(2);
+    // Both helpers were let go (job.release, stdin closed), the device helper first, and neither held the lock any more.
+    expect(closed).toEqual(['device helper', 'job helper']);
+    expect(helper.lockHeldAtRelease).toEqual([false, false]);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('a start that fails after the helpers are up (migrations that cannot be read) stops everything it started: the lock first, the device helper, the job helper last', async () => {
+    const lock = path.join(configDir, LOCK_FILE);
+    const { helper, closed, spawn } = recordingHelper(lock);
+    await expect(
+      createWorker(
+        options({ platform: 'win32', run: () => Promise.resolve({ stdout: '', stderr: '', code: 0 }), helperSpawn: spawn, migrationsFolder: path.join(configDir, 'no-migrations-here') }),
+      ),
+    ).rejects.toThrow();
+    expect(closed).toEqual(['device helper', 'job helper']);
+    expect(helper.lockHeldAtRelease).toEqual([false, false]);
+    expect(existsSync(lock)).toBe(false);
   });
 });

@@ -139,6 +139,18 @@ describe('GetObjectHandles asks as the PTP parameter table says (a camera must n
     await expect(listOf(transportOf())).rejects.toThrow(`more than ${MAX_FOLDER_DEPTH} deep`);
   });
 
+  it('walks exactly MAX_FOLDER_DEPTH levels: a chain of 64 folders lists its file and a chain of 65 ends the listing', async () => {
+    const chainOf = (levels: number): Obj[] => [...Array.from({ length: levels }, (_, i) => folder(i + 1, `D${i}`, i)), jpg(1000, 'X.JPG', 'x', levels)];
+    await start({ objects: chainOf(MAX_FOLDER_DEPTH), rootOnlyForZero: true });
+    const { files } = await listOf(transportOf());
+    expect(files.map((f) => f.name)).toEqual(['X.JPG']);
+    expect(files[0]?.relpath.split('/')).toHaveLength(MAX_FOLDER_DEPTH + 1);
+    await responder.close();
+
+    await start({ objects: chainOf(MAX_FOLDER_DEPTH + 1), rootOnlyForZero: true });
+    await expect(listOf(transportOf())).rejects.toThrow(`more than ${MAX_FOLDER_DEPTH} deep`);
+  });
+
   it('ends a walk on a camera that answers a folder with its ancestors too: each handle is read once', async () => {
     await start({
       objects: [folder(1, 'A'), folder(2, 'B', 1), jpg(3, 'X.JPG', 'x', 2)],

@@ -637,6 +637,25 @@ describe('settings routes', () => {
     expect(errors.map((e) => e.path)).toEqual(['exporters.1.config.path']);
   });
 
+  it('POST /settings/validate refuses one camera address on two enabled camera instances, whichever types they are, and not when one is disabled', async () => {
+    worker = await startWorker();
+    const camera = (id: string, type: 'ptp' | 'ptpip', address: string, enabled = true) => ({
+      id,
+      type,
+      name: id,
+      enabled,
+      config: type === 'ptp' ? { network_cameras: [address] } : { cameras: [address] },
+    });
+    const validate = async (sources: unknown[]) =>
+      ((await (await worker!.post('/settings/validate', { sources })).json()) as { errors: Array<{ path: string; message: string }> }).errors;
+
+    const clash = await validate([camera('usb', 'ptp', '192.168.1.5'), camera('wifi', 'ptpip', '192.168.1.5:15740')]);
+    expect(clash.map((e) => e.message)).toEqual(['192.168.1.5 is also configured on another camera instance', '192.168.1.5:15740 is also configured on another camera instance']);
+    expect(clash.map((e) => e.path)).toEqual(['sources.0.config.network_cameras', 'sources.1.config.cameras']);
+    expect(await validate([camera('usb', 'ptp', '192.168.1.5'), camera('wifi', 'ptpip', '192.168.1.5', false)])).toEqual([]);
+    expect(await validate([camera('a', 'ptpip', '192.168.1.5'), camera('b', 'ptpip', '192.168.1.6')])).toEqual([]);
+  });
+
   it('POST /settings/validate refuses a folder root inside the drop folder or containing it, at its key (review focus 5)', async () => {
     worker = await startWorker({ dropDir: true });
     const dropDir = worker.dropDir!;

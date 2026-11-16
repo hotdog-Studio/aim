@@ -55,6 +55,14 @@ describe('the USB camera source asks the helper for reading only (source guard)'
     for (const file of FILES) expect(code(file)).not.toMatch(/startOwnHelper|job\.adopt|jobHelper|\bownHelper\b/);
   });
 
+  it('R1076 for the card readers too: the volumes type is given `() => deviceHelper`, never the job helper, so a crash in device code ends nothing but the devices', () => {
+    const app = readFileSync(path.join(import.meta.dirname, '..', 'app.ts'), 'utf8');
+    const given = /volumesTypeFor\(platform, \{\s*helper: \(\) => (\w+),/.exec(app);
+    expect(given?.[1]).toBe('deviceHelper');
+    // No source type or lister is handed the job helper (`helper`): it is only stopped, and told to adopt the worker's own pid.
+    expect(app).not.toMatch(/(?:volumesTypeFor|wpdTypeFor)\([^)]*helper: \(\) => helper\b/);
+  });
+
   it.each(FILES)('%s never ejects, formats, deletes or writes a camera: no eject, delete, format, move or write word at all', (file) => {
     const found = code(file).match(/\b(eject|Eject|volume\.eject|delete|format|Format|formatStore|move|writeObject|CreateObject|SetValues|capture|configure|set-config)\b/g);
     expect(found ?? []).toEqual([]);
