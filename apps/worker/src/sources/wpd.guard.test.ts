@@ -51,7 +51,7 @@ describe('the USB camera source asks the helper for reading only (source guard)'
 
   it('the helper a camera can ask to restart is the DEVICE helper only: the type is given `() => deviceHelper`, and the camera code names no job helper', () => {
     const app = readFileSync(path.join(import.meta.dirname, '..', 'app.ts'), 'utf8');
-    expect(app).toMatch(/wpdTypeFor\(platform, \{ helper: \(\) => deviceHelper, log \}\)/);
+    expect(app).toMatch(/wpdTypeFor\(platform, \{ helper: \(\) => deviceHelper, log, tz: env\.TZ \}\)/);
     for (const file of FILES) expect(code(file)).not.toMatch(/startOwnHelper|job\.adopt|jobHelper|\bownHelper\b/);
   });
 
