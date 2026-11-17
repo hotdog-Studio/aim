@@ -25,6 +25,7 @@ import {
   pushImages,
   pushWithRetry,
   PUSH_RETRY_WAIT_MS,
+  STOP_TIMEOUT_S,
   runCommand,
   stampVersion,
   startCheck,
@@ -532,7 +533,7 @@ describe('the command line', () => {
   it('base win reads the shipped programs\' needs, tries the candidates with the check container named for this build, writes the choice for build win, and fails with the table when none fits', async () => {
     const SERVER = 'mcr.microsoft.com/windows/server:ltsc2025';
     const CLIENT = 'mcr.microsoft.com/windows:ltsc2019';
-    const lists = { [SERVER]: 'kernel32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n', [CLIENT]: 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nEND\r\n' };
+    const lists = { [SERVER]: 'kernel32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n', [CLIENT]: 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n' };
     const images = new Set();
     const clock = fakeClock();
     const pulled = [];
@@ -578,7 +579,7 @@ describe('the command line', () => {
     const clock = fakeClock();
     const pulled = [];
     const spawn = fakeSpawn({ clock, calls: pulled, plan: () => assert.fail('a prepared base is not pulled') });
-    const docker = fakeDocker({ info: 'C:\\ProgramData\\docker\n', 'image inspect': 'x', 'container inspect': new Error('No such container'), run: () => 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nEND\r\n' });
+    const docker = fakeDocker({ info: 'C:\\ProgramData\\docker\n', 'image inspect': 'x', 'container inspect': new Error('No such container'), run: () => 'kernel32.dll\r\ngdi32.dll\r\nmscoree.dll\r\n----\r\nclr.dll\r\nmscorlib.dll\r\nEND\r\n' });
     const needs = { needed: new Map([['gdi32.dll', ['ffmpeg.exe']]]), wanted: new Map(), apiSets: 0, programs: ['ffmpeg.exe'], installedByDockerfile: [] };
     const written = [];
     const said = [];
@@ -917,16 +918,37 @@ describe('the start check ends with the stop the image will get, and requires it
   const answers = (extra = {}) => ({ 'run -d': `${ID}\n`, exec: healthy, inspect: '0\n', logs: `aim v1.18.1 starting\n${cleanWin}\n`, rm: '', stop: `${ID}\n`, 'container inspect': new Error('none'), ...extra });
   const check = (d, said, platform = 'win') => startCheck({ platform, name: NAME, ref: 'r', version: '1.18.1', run: d.run, ...clock(), log: (l) => said.push(l) });
 
-  it('win: stops the passed container with a 60 s grace BEFORE it removes it; exit 0 and "start: stopped, exit 0" pass, and the stop is told as the container told it', async () => {
+  it('the stop timeout is what users are told, 90 s: over the entry\'s 60 s budget, under the image\'s 120 s Windows wait (Fix round 1, M6)', () => {
+    assert.equal(STOP_TIMEOUT_S, 90);
+  });
+
+  it('tells the stop in time order across stdout and stderr: docker gives each stream apart, so the lines are sorted by docker\'s timestamps (Fix round 1, M3)', async () => {
+    // What `docker logs --timestamps` hands over with both streams joined: all of stdout first (the worker), then all of stderr (the entry, the supervisor).
+    const logs = [
+      '2026-11-17T10:00:02.100000000Z POST /shutdown received; shutting down',
+      '2026-11-17T10:00:01.000000000Z aim-helper entry: +80.1 s: CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop',
+      "2026-11-17T10:00:02.000000000Z start: stop: the entry's stop received; asking the worker to stop (POST /shutdown)",
+      '2026-11-17T10:00:03.000000000Z start: stopped, exit 0',
+    ].join('\n');
+    const d = fakeDocker(answers({ logs }));
+    const said = [];
+    await check(d, said);
+    const story = said.find((l) => l.startsWith('start check: the stop, as the container told it (by docker\'s timestamps):')) ?? '';
+    const at = (piece) => story.indexOf(piece);
+    assert.ok(at('CTRL_SHUTDOWN_EVENT') > 0 && at('CTRL_SHUTDOWN_EVENT') < at('asking the worker') && at('asking the worker') < at('POST /shutdown received') && at('POST /shutdown received') < at('start: stopped'), story);
+    assert.ok(story.includes('2026-11-17T10:00:02.100000000Z POST /shutdown received'), 'each line keeps its timestamp');
+  });
+
+  it('win: stops the passed container with a 90 s grace BEFORE it removes it; exit 0 and "start: stopped, exit 0" pass, and the stop is told as the container told it', async () => {
     const d = fakeDocker(answers());
     const said = [];
     await check(d, said);
     const lines = d.lines();
-    assert.ok(lines.indexOf(`stop -t 60 ${ID}`) > 0 && lines.indexOf(`stop -t 60 ${ID}`) < lines.indexOf(`rm -f -v ${ID}`), lines.join('\n'));
-    assert.ok(lines.includes(`logs --tail 40 ${ID}`), 'the last 40 lines are read for the verdict');
+    assert.ok(lines.indexOf(`stop -t 90 ${ID}`) > 0 && lines.indexOf(`stop -t 90 ${ID}`) < lines.indexOf(`rm -f -v ${ID}`), lines.join('\n'));
+    assert.ok(lines.includes(`logs --timestamps --tail 40 ${ID}`), 'the last 40 lines are read for the verdict');
     assert.equal(lines.at(-1), `rm -f -v ${ID}`);
-    assert.ok(said.some((l) => /^start check: docker stop -t 60 took 0 s: the container exited with 0, and the supervisor said "start: stopped, exit 0": a clean stop$/.test(l)), said.join('\n'));
-    const story = said.find((l) => l.startsWith('start check: the stop, as the container told it:')) ?? '';
+    assert.ok(said.some((l) => /^start check: docker stop -t 90 took 0 s: the container exited with 0, and the supervisor said "start: stopped, exit 0": a clean stop$/.test(l)), said.join('\n'));
+    const story = said.find((l) => l.startsWith("start check: the stop, as the container told it (by docker's timestamps):")) ?? '';
     for (const line of cleanWin.split('\n')) assert.ok(story.includes(line), `${line}\n${story}`);
     assert.ok(!story.includes('aim v1.18.1 starting'), 'only the stop\'s own lines');
   });
@@ -939,9 +961,9 @@ describe('the start check ends with the stop the image will get, and requires it
     it(`win: ${what} FAILS the check, with the container's last 40 lines, and the container is still removed`, async () => {
       const d = fakeDocker(answers(extra));
       const said = [];
-      await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 60/);
+      await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 90/);
       assert.ok(said.some((l) => reason.test(l)), said.join('\n'));
-      assert.ok(said.some((l) => l.startsWith("start check: the container's last 40 lines (the stop failed):\n")), said.join('\n'));
+      assert.ok(said.some((l) => l.startsWith("start check: the container's last 40 lines, by docker's timestamps (the stop failed):\n")), said.join('\n'));
       assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
     });
   }
@@ -949,7 +971,7 @@ describe('the start check ends with the stop the image will get, and requires it
   it('win: a docker stop that fails or times out FAILS the check, and the container is still removed', async () => {
     const d = fakeDocker(answers({ stop: new Error('timed out') }));
     const said = [];
-    await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 60: docker stop -t 60 failed or took too long/);
+    await assert.rejects(check(d, said), /the Windows image did not stop cleanly on docker stop -t 90: docker stop -t 90 failed or took too long/);
     assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
   });
 
@@ -957,7 +979,7 @@ describe('the start check ends with the stop the image will get, and requires it
     const d = fakeDocker(answers({ logs: 'SIGTERM received; shutting down\n' }));
     const said = [];
     await check(d, said, 'arm64');
-    assert.ok(said.some((l) => /^start check: docker stop -t 60 took 0 s: the container exited with 0: a clean stop$/.test(l)), said.join('\n'));
+    assert.ok(said.some((l) => /^start check: docker stop -t 90 took 0 s: the container exited with 0: a clean stop$/.test(l)), said.join('\n'));
     assert.ok(said.some((l) => l.includes('SIGTERM received; shutting down')), 'the worker\'s line is part of the story');
   });
 
@@ -965,10 +987,26 @@ describe('the start check ends with the stop the image will get, and requires it
     it(`arm64: exit ${code} (${why}) FAILS the check`, async () => {
       const d = fakeDocker(answers({ inspect: `${code}\n`, logs: '' }));
       const said = [];
-      await assert.rejects(check(d, said, 'arm64'), new RegExp(`the arm64 image did not stop cleanly on docker stop -t 60: it exited with ${code}`));
+      await assert.rejects(check(d, said, 'arm64'), new RegExp(`the arm64 image did not stop cleanly on docker stop -t 90: it exited with ${code}`));
       assert.equal(d.lines().at(-1), `rm -f -v ${ID}`);
     });
   }
+
+  it('win: a container that never answered and whose log holds no "aim-helper entry:" line is said in one line: the image\'s entry did not start (Fix round 1, I1)', async () => {
+    const said = [];
+    const dead = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: '' }));
+    await assert.rejects(check(dead, said), /container stopped before \/api\/health answered/);
+    assert.ok(said.includes("start check: the image's entry did not start: no \"aim-helper entry:\" line in what the container wrote (aim-helper.exe missing from the build folder, or a base without the .NET Framework 4 CLR)"), said.join('\n'));
+
+    const started = [];
+    const alive = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: 'aim-helper entry: +0.0 s: Windows waits 120000 ms\n' }));
+    await assert.rejects(check(alive, started), /container stopped/);
+    assert.ok(!started.some((l) => l.includes('entry did not start')), 'the entry did start');
+
+    const linux = [];
+    await assert.rejects(check(fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: '' })), linux, 'arm64'), /container stopped/);
+    assert.ok(!linux.some((l) => l.includes('entry did not start')), 'the arm64 image has no entry');
+  });
 
   it('is not run for a check that failed (the container may be dead already, and a stop would only add a minute)', async () => {
     const d = fakeDocker(answers({ exec: new Error('refused') }));

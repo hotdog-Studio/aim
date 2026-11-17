@@ -5,7 +5,7 @@
 //   node scripts/ci-images.mjs base win             choose the Windows image's base from the candidates by what the shipped programs import (scripts/ci-images-base.mjs); with WIN_BASE set, check only that one
 //   node scripts/ci-images.mjs chosen               print the base `base win` chose (dist/win-base.json), and nothing else: the Jenkinsfile hands it to the later stage as WIN_BASE
 //   node scripts/ci-images.mjs build <arm64|win>    build the image; win first checks the build folder and puts Dockerfile.windows in dist/, on the base `base win` chose
-//   node scripts/ci-images.mjs check <arm64|win>    run the image once, wait for GET /api/health, require a clean `docker stop -t 60`, remove the container (by its id, always)
+//   node scripts/ci-images.mjs check <arm64|win>    run the image once, wait for GET /api/health, require a clean `docker stop -t 90` (STOP_TIMEOUT_S), remove the container (by its id, always)
 //   node scripts/ci-images.mjs ready <arm64|win>    right before the release's tag: the engine answers as this platform and the image this build made is still here, else exit 1 (no version is consumed); the registry's answer is printed, never a reason to refuse
 //   node scripts/ci-images.mjs push <arm64|win>     tag and push the platform tags (the release's git tag exists by then)
 //   node scripts/ci-images.mjs tags <arm64|win>     print the tags the push would make
@@ -308,6 +308,18 @@ export function summariseLog(text, { head = 15, tail = 25, width = 300 } = {}) {
   return [...flat.slice(0, head), `... ${flat.length - head - tail} line(s) left out ...`, ...flat.slice(-tail)].join('\n');
 }
 
+/**
+ * The Windows image REQUIRES its entry (`aim-helper.exe entry`, the CMD): an exec-form CMD has no fallback, and a shell in front of it would itself be ended by
+ * the shutdown it is meant to survive. The entry's first line (`aim-helper entry: +0.0 s: ...`) is written before AIM starts, so a Windows container that never
+ * answered and whose log has no such line did not get as far as the entry: said in one line. (The base check refuses a base without the CLR it needs.)
+ */
+function sayEntryMissing({ platform, run, id, log }) {
+  if (platform !== 'win') return;
+  const text = tryRun(run, ['logs', '--tail', '500', id], { both: true });
+  if (text === undefined || text.includes('aim-helper entry: ')) return;
+  log("start check: the image's entry did not start: no \"aim-helper entry:\" line in what the container wrote (aim-helper.exe missing from the build folder, or a base without the .NET Framework 4 CLR)");
+}
+
 /** The Windows supervisor's last line after an orderly stop (scripts/start.mjs, once the job is let go). The Linux supervisor has no job and never says it. */
 export const STOPPED_LINE = 'start: stopped, exit 0';
 
@@ -315,7 +327,33 @@ export const STOPPED_LINE = 'start: stopped, exit 0';
 const tellsTheStop = (line) => line.startsWith('aim-helper entry: ') || line.startsWith('start: ') || line.includes(' received; shutting down') || line.startsWith('shutdown failed');
 
 /**
- * A check that passed ends with the stop the image will get in use, and REQUIRES it to be clean (Task WINSTOP): `docker stop -t 60`, then the container's exit code
+ * The `-t` of the start check's `docker stop`, and what the docs tell users to pass: over the image entry's 60 s budget (tools/win-helper/Entry.cs DefaultBudgetMs,
+ * where the arithmetic is: the supervisor's worst stop that ends by itself is about 51 s) by 30 s for the compute system's shutdown to reach the entry and for
+ * its exit, and under the 120 s Windows waits in the image (Dockerfile.windows). The Linux image stops in at most the supervisor's 38 s kill delay.
+ */
+export const STOP_TIMEOUT_S = 90;
+const STOP = `docker stop -t ${STOP_TIMEOUT_S}`;
+
+/** Docker's timestamp in front of a line of `docker logs --timestamps` (RFC 3339 with nanoseconds, fixed width, so the text sorts by time). */
+const STAMPED = /^(\d{4}-\d{2}-\d{2}T\S+Z) (.*)$/;
+
+/**
+ * The lines of `docker logs --timestamps` in time order: docker hands each stream apart (stdout, then stderr, when both are read), so the worker's stdout
+ * and the entry's and the supervisor's stderr are sorted by docker's own timestamps. `text` is the line without its stamp.
+ */
+export function inTimeOrder(output) {
+  return output
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .map((line, index) => {
+      const stamped = STAMPED.exec(line);
+      return { line, index, time: stamped === null ? '' : stamped[1], text: stamped === null ? line : stamped[2] };
+    })
+    .toSorted((a, b) => a.time.localeCompare(b.time) || a.index - b.index);
+}
+
+/**
+ * A check that passed ends with the stop the image will get in use, and REQUIRES it to be clean (Task WINSTOP): `docker stop -t 90`, then the container's exit code
  * and its last 40 log lines. Windows: exit 0 and `start: stopped, exit 0` (the image's entry, tools/win-helper/Entry.cs, hands docker stop's CTRL_SHUTDOWN_EVENT to the
  * supervisor and exits with its code). Linux (arm64): exit 0, which the supervisor gives only when every child stopped cleanly after the signal (a SIGKILL after the
  * grace is 137); it says no last line there (build 11: exit 0 and only the worker's "SIGTERM received; shutting down"). The stop's own lines and how long it took are
@@ -324,33 +362,33 @@ const tellsTheStop = (line) => line.startsWith('aim-helper entry: ') || line.sta
  */
 function requireCleanStop({ platform, run, id, log, now }) {
   const began = now();
-  const stopped = tryRun(run, ['stop', '-t', '60', id], { timeoutMs: 120_000 }) !== undefined;
+  // docker's own wait is STOP_TIMEOUT_S; the bound on the command adds the terminate and the engine's answer
+  const stopped = tryRun(run, ['stop', '-t', String(STOP_TIMEOUT_S), id], { timeoutMs: (STOP_TIMEOUT_S + 90) * 1000 }) !== undefined;
   const took = Math.round((now() - began) / 1000);
   const image = platform === 'win' ? 'the Windows image' : `the ${platform} image`;
   if (!stopped) {
-    log('start check: docker stop -t 60 failed or took too long');
-    throw new Error(`${image} did not stop cleanly on docker stop -t 60: docker stop -t 60 failed or took too long`);
+    log(`start check: ${STOP} failed or took too long`);
+    throw new Error(`${image} did not stop cleanly on ${STOP}: ${STOP} failed or took too long`);
   }
   const code = tryRun(run, ['inspect', '--format', '{{.State.ExitCode}}', id], { quiet: true })?.trim() || 'unknown';
-  const tail = tryRun(run, ['logs', '--tail', '40', id], { both: true }) ?? '';
-  const lines = tail.split(/\r?\n/).filter((line) => line.trim() !== '');
-  const said = lines.some((line) => line.includes(STOPPED_LINE));
-  const story = lines.filter((line) => tellsTheStop(line));
+  const lines = inTimeOrder(tryRun(run, ['logs', '--timestamps', '--tail', '40', id], { both: true }) ?? '');
+  const said = lines.some(({ text }) => text.includes(STOPPED_LINE));
+  const story = lines.filter(({ text }) => tellsTheStop(text)).map(({ line }) => line);
   const clean = code === '0' && (platform !== 'win' || said);
   const verdict = clean ? ': a clean stop' : '';
   const saying = said ? 'said' : 'did NOT say';
   const supervisor = platform === 'win' ? `, and the supervisor ${saying} "${STOPPED_LINE}"` : '';
-  log(`start check: docker stop -t 60 took ${took} s: the container exited with ${code}${supervisor}${verdict}`);
-  if (story.length > 0) log(`start check: the stop, as the container told it:\n${story.join('\n')}`);
+  log(`start check: ${STOP} took ${took} s: the container exited with ${code}${supervisor}${verdict}`);
+  if (story.length > 0) log(`start check: the stop, as the container told it (by docker's timestamps):\n${story.join('\n')}`);
   if (clean) return;
-  log(`start check: the container's last 40 lines (the stop failed):\n${lines.length > 0 ? lines.join('\n') : '(none)'}`);
+  log(`start check: the container's last 40 lines, by docker's timestamps (the stop failed):\n${lines.length > 0 ? lines.map(({ line }) => line).join('\n') : '(none)'}`);
   const missing = platform === 'win' && !said ? ` and "${STOPPED_LINE}" is not in its last 40 lines` : '';
-  throw new Error(`${image} did not stop cleanly on docker stop -t 60: it exited with ${code}${missing}`);
+  throw new Error(`${image} did not stop cleanly on ${STOP}: it exited with ${code}${missing}`);
 }
 
 /**
  * The start check: one container from `ref` named `name`, started detached (the image as shipped: the login ON, no setting of ours), polled, the sign-in,
- * the image's programs and native modules proven inside it, stopped with `docker stop -t 60` (which must be clean: `requireCleanStop`), and removed whatever happens (by the id `docker run` printed, with its volumes; by name when
+ * the image's programs and native modules proven inside it, stopped with `docker stop -t 90` (which must be clean: `requireCleanStop`), and removed whatever happens (by the id `docker run` printed, with its volumes; by name when
  * `docker run` itself failed). A container of that name left by an earlier run is removed first. The container's log (both of its streams, summarised) is
  * printed, and the probe prints the notifications, so the run shows what the worker said about the helper and the tools. `prove` is `async (exec) => problems` (scripts/ci-images-probe.mjs), run after /api/health
  * answered; any problem fails the check with the tool or module named. `diagnose(exec)` runs when /api/health never answered, and logs whether the modules load.
@@ -378,6 +416,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
     } catch (error) {
       // the web never answered, so the probe cannot run: say whether the native modules load (the cause of the first Windows failure, which the web's own log hides)
       tryDiagnose(diagnose, exec, log);
+      sayEntryMissing({ platform, run, id, log });
       throw error;
     }
     if (prove !== undefined) {

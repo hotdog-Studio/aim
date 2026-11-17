@@ -11,12 +11,13 @@
 //    fail a program only when it calls into them).
 // 2. For each candidate base in scripts/windows-bases.json, in order: free disk first, `docker pull` (unless it is already on the agent), ONE short
 //    Hyper-V container that lists C:\Windows\System32 (and the .NET Framework 4 folder), a table of what is present and what is MISSING, and the first
-//    candidate with every needed DLL present wins. A candidate that was LISTED and lacks a needed DLL is removed by name when this build pulled it (one that was there before is not).
+//    candidate with every needed DLL and the .NET Framework 4 CLR present wins (the CLR runs aim-helper.exe, the image's entry since Task WINSTOP: without it the
+//    image does not start). A candidate that was LISTED and lacks a needed DLL or the CLR is removed by name when this build pulled it (one that was there before is not).
 //    A pull's output is shown as it comes (every line with the minutes since it began, a line at least every 5 minutes when docker is silent: R1161); a pull has ONE
 //    bound of 120 minutes for both its attempts, is retried once only when it failed with an error and at least 60 minutes of the bound are left, and is never retried when the bound ended it. The free disk
 //    is read with up to three `docker info` tries and, failing those, from the workspace's drive (R1162), and `docker system df` / `docker image ls` are shown first.
 //    No candidate: the stage fails here with the whole table: after the pulls, but at the START of the build (the early stage), not after the quality gate.
-//    What moves the check on to the next candidate: the listing shows a needed DLL missing, or the engine answers the container with an error (the client-host
+//    What moves the check on to the next candidate: the listing shows a needed DLL or the .NET Framework 4 CLR missing, or the engine answers the container with an error (the client-host
 //    refusal 0xc0370101, any HCS error: see `isDaemonRefusal`). A base the engine refused is KEPT, not removed (a refusal for lack of memory or disk says nothing
 //    against it), and the final message tells apart "every candidate lacks a DLL", "every candidate refused by the engine" and a mix. A failed pull (after one retry), a pull that ran into its bound, a listing that cannot be read and a container that times out say
 //    nothing about the base: they fail the stage with the daemon's own words and keep whatever was pulled, so the network does not decide the base.
@@ -228,7 +229,7 @@ export function renderTable(results, { needed, wanted }) {
   const rows = [
     ...[...needed].sort(([a], [b]) => a.localeCompare(b)).map(([name, by]) => [`${name}  (needed: ${byWords(by)})`, (r) => cell(r, 'missingNeeded', name)]),
     ...[...wanted].sort(([a], [b]) => a.localeCompare(b)).map(([name, by]) => [`${name}  (wanted, delay-load: ${byWords(by)})`, (r) => cell(r, 'missingWanted', name)]),
-    ['.NET Framework 4 CLR  (wanted: aim-helper.exe)', dotnetCell],
+    [".NET Framework 4 CLR  (needed: aim-helper.exe, the image's entry)", dotnetCell],
   ];
   const heads = results.map((r) => r.ref.replace('mcr.microsoft.com/', ''));
   const width = Math.max(...rows.map(([label]) => label.length), 'DLL'.length);
@@ -509,18 +510,18 @@ function discard(candidate, { run, log }) {
 const sentence = (result) => {
   if (result.listed !== true) return `was refused by the engine on this host: ${result.reason}`;
   if (result.missingNeeded.length > 0) return `is missing ${result.missingNeeded.length} DLL(s) the shipped programs need: ${result.missingNeeded.join(', ')}`;
+  if (!result.dotnet) return "has no .NET Framework 4 CLR: aim-helper.exe, the image's entry (its CMD), cannot start there, so the image would not start";
   return 'has every DLL the shipped programs need';
 };
 
-/** What is said about a candidate that was listed: the wanted DLLs and the .NET Framework are information, not a verdict. */
+/** What is said about a candidate that was listed: the wanted DLLs are information, not a verdict (the .NET Framework is one: `sentence`). */
 function sayExtras(result, { log }) {
   if (result.listed !== true) return;
   if (result.missingWanted.length > 0) log(`base check: ${result.ref} lacks the delay-load (wanted) DLL(s) ${result.missingWanted.join(', ')}: a program fails only when it calls into them`);
-  if (!result.dotnet) log(`base check: ${result.ref} has no .NET Framework 4 CLR: aim-helper.exe cannot run there, and AIM goes on without it with one alert ("The Windows helper could not be started"), which is not a failure of the image`);
 }
 
 /**
- * One candidate: made local (pulled, after the disk check), listed, judged. Only two outcomes move the check on: the listing shows a needed DLL missing (the base
+ * One candidate: made local (pulled, after the disk check), listed, judged. Only two outcomes move the check on: the listing shows a needed DLL or the .NET Framework 4 CLR missing (the base
  * is removed if this build pulled it), or the daemon answers the container with an error (the base is KEPT). Everything else that goes wrong ends the stage
  * (BaseCheckError) and keeps what was pulled.
  */
@@ -530,7 +531,7 @@ async function tryCandidate(candidate, deps) {
   else await pull(candidate, deps);
   const got = listContainer(candidate, deps);
   const result = got.refused === undefined ? { ref: candidate.ref, listed: true, ...assess({ ...deps, listing: got.listing }) } : { ref: candidate.ref, listed: false, reason: got.refused };
-  result.ok = result.listed && result.missingNeeded.length === 0;
+  result.ok = result.listed && result.missingNeeded.length === 0 && result.dotnet;
   result.pulledByUs = !local;
   deps.log(`base check: ${candidate.ref} ${sentence(result)}`);
   sayExtras(result, deps);
@@ -570,7 +571,7 @@ const perCandidate = (results) => results.map((r) => `- ${r.ref}: ${sentence(r)}
 export function failureHeadline(results) {
   const refused = results.filter((r) => r.listed !== true);
   const when = 'the stage stops here, after the pulls and before the long build, so it does not run for another hour on a base that cannot start the programs';
-  if (refused.length === 0) return `none of the candidate bases has every system DLL the shipped programs need (the table is what a base would have to hold); ${when}:\n${perCandidate(results)}`;
+  if (refused.length === 0) return `none of the candidate bases has every system DLL the shipped programs need and the .NET Framework 4 CLR the image's entry runs on (the table is what a base would have to hold); ${when}:\n${perCandidate(results)}`;
   if (refused.length === results.length) {
     return `the engine refused to create or start a container from EVERY candidate base, so no base could be listed and nothing is known about their DLLs: this is about the agent's engine, its host or its resources (memory, disk, Hyper-V, the client-host rule), not about DLLs; the refused bases were kept on the agent; ${when}:\n${perCandidate(results)}`;
   }

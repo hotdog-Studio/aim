@@ -378,12 +378,19 @@ describe('choosing the base', () => {
     assert.deepEqual(events, [`rm ${NAME}`, 'run', `rm ${NAME}`]);
   });
 
-  it('says without failing when a base has no .NET Framework 4 CLR: aim-helper.exe is wanted, not needed', async () => {
-    const w = world({ lists: { [SERVER]: listing({ system: full, dotnet: false }) } });
+  it('refuses a base without the .NET Framework 4 CLR: aim-helper.exe is the image\'s entry, so the image would not start there; the next candidate is tried (Task WINSTOP)', async () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full, dotnet: false }), [CLIENT]: listing({ system: full }) } });
     const d = deps(w);
-    assert.equal((await choose(w, d)).ref, SERVER);
-    assert.ok(d.logged.some((l) => /has no \.NET Framework 4 CLR: aim-helper\.exe cannot run there, and AIM goes on without it with one alert/.test(l)));
-    assert.match(d.logged.at(-1), /\.NET Framework 4 CLR .*MISSING/);
+    assert.equal((await choose(w, d)).ref, CLIENT);
+    assert.ok(d.logged.includes(`base check: ${SERVER} has no .NET Framework 4 CLR: aim-helper.exe, the image's entry (its CMD), cannot start there, so the image would not start`), d.logged.join('\n'));
+    assert.ok(!d.logged.some((l) => /not a failure of the image|AIM goes on without it/.test(l)));
+    const table = d.logged.findLast((l) => l.startsWith('base candidates:'));
+    assert.match(table, /\.NET Framework 4 CLR {2}\(needed: aim-helper\.exe, the image's entry\) +MISSING +present/);
+  });
+
+  it('fails the stage when no candidate has the CLR, saying the entry needs it', async () => {
+    const w = world({ lists: { [SERVER]: listing({ system: full, dotnet: false }), [CLIENT]: listing({ system: full, dotnet: false }) } });
+    await assert.rejects(choose(w, deps(w)), /none of the candidate bases has every system DLL the shipped programs need and the \.NET Framework 4 CLR the image's entry runs on/);
   });
 });
 
