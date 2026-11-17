@@ -42,6 +42,8 @@ const ID = 'f'.repeat(64);
 const NAME = `aim-ci-arm64-${SHA}`;
 /** What a container that stopped cleanly answers (the start check requires a clean stop, Task WINSTOP): exit 0 and the Windows supervisor's last line. */
 const CLEAN_STOP = { 'inspect --format {{.State.ExitCode}}': '0\n', logs: 'start: stopped, exit 0\n' };
+/** What the check says of a Windows container that wrote no entry line at all (the exe ran and ended at once: a base without the CLR). */
+const ENTRY_DID_NOT_START = 'start check: the image\'s entry did not start: no "aim-helper entry:" line anywhere in what the container wrote (aim-helper.exe ended at once: a base without the .NET Framework 4 CLR, or a broken exe)';
 
 const BASE = 'mcr.microsoft.com/windows:ltsc2019';
 
@@ -919,7 +921,7 @@ describe('the start check ends with the stop the image will get, and requires it
   };
   const healthy = JSON.stringify({ status: 'ok', version: '1.18.1' });
   const cleanWin = [
-    'aim-helper entry: +80.1 s: CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop (the line "stop" on the supervisor\'s stdin); waiting up to 55 s for it to exit',
+    'aim-helper entry: +80.1 s: CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop (the line "stop" on the supervisor\'s stdin); waiting up to 60 s for it to exit',
     'aim-helper entry: +80.1 s: the stop line was written',
     'start: stop: the line "stop" on stdin',
     "start: stop: the entry's stop received; asking the worker to stop (POST /shutdown)",
@@ -1009,7 +1011,7 @@ describe('the start check ends with the stop the image will get, and requires it
     const said = [];
     const dead = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: '' }));
     await assert.rejects(check(dead, said), /container stopped before \/api\/health answered/);
-    assert.ok(said.includes("start check: the image's entry did not start: no \"aim-helper entry:\" line in what the container wrote (aim-helper.exe missing from the build folder, or a base without the .NET Framework 4 CLR)"), said.join('\n'));
+    assert.ok(said.includes(ENTRY_DID_NOT_START), said.join('\n'));
 
     const started = [];
     const alive = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: 'aim-helper entry: +0.0 s: Windows waits 120000 ms\n' }));
@@ -1019,6 +1021,70 @@ describe('the start check ends with the stop the image will get, and requires it
     const linux = [];
     await assert.rejects(check(fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: '' })), linux, 'arm64'), /container stopped/);
     assert.ok(!linux.some((l) => l.includes('entry did not start')), 'the arm64 image has no entry');
+  });
+
+  /** A docker whose `logs` honours `--tail N` (the last N lines) and gives the whole log without it, as the engine does. */
+  const tailing = (text) => (args) => {
+    const at = args.indexOf('--tail');
+    return at < 0 ? text : text.split('\n').slice(-Number(args[at + 1]) - 1).join('\n');
+  };
+  const entryStart = ['aim-helper entry: +0.0 s: Windows waits 120000 ms for a service process (WaitToKillServiceTimeout) and 120000 ms for an application (WaitToKillAppTimeout) at a shutdown; this entry gives a stop 60000 ms', 'aim-helper entry: +0.0 s: the hidden window for the end-session messages is ready', 'aim-helper entry: +0.1 s: started C:\\node\\node.exe start.mjs (pid 4); a stop reaches it as the line "stop" on its stdin', 'aim-helper entry: +0.1 s: this entry shuts down at level 0x3FF (set after AIM was started, which keeps the default 0x280): Windows tells it of a shutdown before AIM'];
+  const noisy = [...entryStart, ...Array.from({ length: 700 }, (_, i) => `web crash ${i}`)].join('\n');
+
+  it('win: reads the entry\'s lines from the START of the log (no --tail): a log of 704 lines, longer than any tail the check reads, is not taken for an entry that did not start (Fix round 2, n1)', async () => {
+    const said = [];
+    const d = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: tailing(noisy) }));
+    await assert.rejects(check(d, said), /container stopped/);
+    assert.ok(!said.some((l) => l.includes('entry did not start')), said.join('\n'));
+    assert.ok(d.lines().includes(`logs ${ID}`), 'the whole log is read (bounded by the runner\'s 64 MB buffer)');
+  });
+
+  it('win: a log that cannot be read whole says nothing about the entry (never a false "did not start")', async () => {
+    const said = [];
+    const d = fakeDocker(answers({ exec: new Error('no such container'), inspect: 'false\n', logs: (args) => (args.includes('--tail') ? '' : (() => { throw new Error('maxBuffer length exceeded'); })()) }));
+    await assert.rejects(check(d, said), /container stopped/);
+    assert.ok(!said.some((l) => l.includes('entry did not start')), said.join('\n'));
+  });
+
+  it('win: prints every "aim-helper entry:" line from the start of the log in full, apart from the summary, so S1-S4 are always in the console (Fix round 2)', async () => {
+    const said = [];
+    await check(fakeDocker(answers({ logs: tailing(`${noisy}\n${cleanWin}`) })), said);
+    const printed = said.find((l) => l.startsWith('start check: the image\'s entry said (every "aim-helper entry:" line, from the start of the log):\n')) ?? '';
+    for (const line of entryStart) assert.ok(printed.includes(line), `${line}\n${printed}`);
+    assert.ok(printed.includes('AIM exited with 0'), 'its stop lines too');
+    assert.ok(!printed.includes('web crash'), 'nothing else');
+    const summary = said.findIndex((l) => l.startsWith("start check: the container's log"));
+    assert.ok(said.indexOf(printed) < summary, 'before the summary');
+    const linux = [];
+    await check(fakeDocker(answers({ logs: tailing(noisy) })), linux, 'arm64');
+    assert.ok(!linux.some((l) => l.includes("the image's entry said")), 'the arm64 image has no entry');
+  });
+
+  it('win: a docker run that fails because the image\'s entry cannot be found is said in its own line, the daemon quoted (Fix round 2, n2)', async () => {
+    const daemon = 'docker: Error response from daemon: container 4d8e encountered an error during hcs::System::CreateProcess: failure in a Windows system call: The system cannot find the file specified. (0x2)';
+    const missing = Object.assign(new Error('Command failed: docker run -d ...'), { stderr: `${daemon}\nRun 'docker run --help' for more information\n` });
+    const said = [];
+    await assert.rejects(check(fakeDocker(answers({ 'run -d': missing })), said), /Command failed/);
+    assert.ok(said.includes(`start check: docker run could not start the image's entry (C:\\aim\\helper\\aim-helper.exe, its CMD): "${daemon}"`), said.join('\n'));
+
+    const other = [];
+    await assert.rejects(check(fakeDocker(answers({ 'run -d': Object.assign(new Error('Command failed: docker run'), { stderr: 'docker: Error response from daemon: out of memory\n' }) })), other, 'arm64'), /Command failed/);
+    assert.ok(other.includes('start check: docker run failed: "docker: Error response from daemon: out of memory"'), other.join('\n'));
+  });
+
+  it('docker run is asked quietly, so its error carries the daemon\'s words', async () => {
+    const d = fakeDocker(answers());
+    await check(d, []);
+    assert.equal(d.calls.find((c) => c.args[0] === 'run').opts.quiet, true);
+  });
+
+  it(`bounds the docker stop command at ${STOP_TIMEOUT_S} + 90 s, past docker's own -t ${STOP_TIMEOUT_S} (Fix round 2, n4)`, async () => {
+    const d = fakeDocker(answers());
+    await check(d, []);
+    const stop = d.calls.find((c) => c.args[0] === 'stop');
+    assert.deepEqual(stop.args.slice(0, 3), ['stop', '-t', String(STOP_TIMEOUT_S)]);
+    assert.equal(stop.opts.timeoutMs, 180_000);
+    assert.ok(stop.opts.timeoutMs > STOP_TIMEOUT_S * 1000 + 60_000, 'a minute and more for the terminate and the engine\'s answer after docker\'s own wait');
   });
 
   it('is not run for a check that failed (the container may be dead already, and a stop would only add a minute)', async () => {

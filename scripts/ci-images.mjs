@@ -308,16 +308,54 @@ export function summariseLog(text, { head = 15, tail = 25, width = 300 } = {}) {
   return [...flat.slice(0, head), `... ${flat.length - head - tail} line(s) left out ...`, ...flat.slice(-tail)].join('\n');
 }
 
+/** How every line of the Windows image's entry (tools/win-helper/Entry.cs) begins. */
+const ENTRY_PREFIX = 'aim-helper entry: ';
+
+/**
+ * The entry's own lines, read from the START of the container's log: `docker logs` without `--tail` (docker has no "head"), so a noisy log (a web crash loop)
+ * cannot push the entry's first lines out of what is read. The read is bounded by the runner's 64 MB buffer (`runTool`); a log that is larger, or that cannot
+ * be read, gives undefined, and the callers then say nothing about the entry rather than something false.
+ */
+function entryLines({ run, id }) {
+  const text = tryRun(run, ['logs', id], { both: true });
+  return text?.split(/\r?\n/).filter((line) => line.startsWith(ENTRY_PREFIX));
+}
+
 /**
  * The Windows image REQUIRES its entry (`aim-helper.exe entry`, the CMD): an exec-form CMD has no fallback, and a shell in front of it would itself be ended by
- * the shutdown it is meant to survive. The entry's first line (`aim-helper entry: +0.0 s: ...`) is written before AIM starts, so a Windows container that never
- * answered and whose log has no such line did not get as far as the entry: said in one line. (The base check refuses a base without the CLR it needs.)
+ * the shutdown it is meant to survive. A MISSING exe makes `docker run` itself fail (`sayRunFailure`). The entry's first line (`aim-helper entry: +0.0 s: ...`)
+ * is written before AIM starts, so a Windows container that never answered and whose WHOLE log has no such line ran the exe and it ended at once: said in
+ * one line. (The base check refuses a base without the CLR it needs.)
  */
 function sayEntryMissing({ platform, run, id, log }) {
   if (platform !== 'win') return;
-  const text = tryRun(run, ['logs', '--tail', '500', id], { both: true });
-  if (text === undefined || text.includes('aim-helper entry: ')) return;
-  log("start check: the image's entry did not start: no \"aim-helper entry:\" line in what the container wrote (aim-helper.exe missing from the build folder, or a base without the .NET Framework 4 CLR)");
+  const lines = entryLines({ run, id });
+  if (lines === undefined || lines.length > 0) return;
+  log('start check: the image\'s entry did not start: no "aim-helper entry:" line anywhere in what the container wrote (aim-helper.exe ended at once: a base without the .NET Framework 4 CLR, or a broken exe)');
+}
+
+/** The Windows image's entry lines, in full and apart from the summary (which keeps only the first and last lines of a long log): S1-S4 and the stop's own. */
+function printEntryLines({ platform, run, id, log }) {
+  if (platform !== 'win') return;
+  const lines = entryLines({ run, id });
+  if (lines !== undefined && lines.length > 0) log(`start check: the image's entry said (every "aim-helper entry:" line, from the start of the log):\n${lines.join('\n')}`);
+}
+
+/** The daemon's own sentence out of a failed `docker run` (its stderr, read because the call is quiet), else the error's first line. */
+function daemonWords(error) {
+  const stderr = typeof error.stderr === 'string' ? error.stderr : String(error.stderr ?? '');
+  const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.find((line) => /Error response from daemon/i.test(line)) ?? lines[0] ?? String(error.message).split(/\r?\n/)[0];
+}
+
+/**
+ * `docker run` failed: said in one line with the daemon's words. For the Windows image a "cannot find the file specified" is its entry missing from the image
+ * (an exec-form CMD whose file is absent fails at the daemon, before any log exists).
+ */
+function sayRunFailure({ platform, error, log }) {
+  const words = daemonWords(error);
+  if (platform === 'win' && /cannot find the file specified/i.test(words)) log(String.raw`start check: docker run could not start the image's entry (C:\aim\helper\aim-helper.exe, its CMD): "${words}"`);
+  else log(`start check: docker run failed: "${words}"`);
 }
 
 /** The Windows supervisor's last line after an orderly stop (scripts/start.mjs, once the job is let go). The Linux supervisor has no job and never says it. */
@@ -399,8 +437,10 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
   if (leftover !== 'absent') reportContainer(log, name, leftover);
   let id;
   try {
-    id = run(['run', '-d', '--name', name, ...runFlags, ref], { timeoutMs: 180_000 }).trim();
+    // quiet: the daemon's stderr is kept in the error, so a failure is quoted in one line (sayRunFailure) rather than only "Command failed"
+    id = run(['run', '-d', '--name', name, ...runFlags, ref], { timeoutMs: 180_000, quiet: true }).trim();
   } catch (error) {
+    sayRunFailure({ platform, error, log });
     reportContainer(log, name, removeContainer({ run, name }));
     throw error;
   }
@@ -427,6 +467,7 @@ export async function startCheck({ platform, ref, name, version, run, now, sleep
     }
     requireCleanStop({ platform, run, id, log, now });
   } finally {
+    printEntryLines({ platform, run, id, log });
     const logs = tryRun(run, ['logs', '--tail', '500', id], { both: true });
     if (logs !== undefined) log(`start check: the container's log (its first and last lines, repeated blocks once):\n${summariseLog(logs)}`);
     try {
