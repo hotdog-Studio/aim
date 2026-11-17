@@ -22,7 +22,7 @@ import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { ENTRY_ENV, ENTRY_STOP, bufferStopSignals, createSupervisor, endTree, stopCodeOf, underEntry, watchStopLines } from './start.mjs';
+import { ENTRY_ENV, ENTRY_STOP, HANDLE_KILL_BOUND_MS, bufferStopSignals, childStdio, createSupervisor, endByHandleFirst, endTree, exitedWithin, stopCodeOf, underEntry, watchStopLines } from './start.mjs';
 import { knownAlive, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
@@ -152,6 +152,78 @@ describe('the supervisor under the Windows image entry (both machines)', () => {
     assert.deepEqual(w.children.map((c) => c.signals.at(-1)), ['SIGKILL', 'SIGKILL']);
   });
 
+  it('under the entry the children get no stdin (the stop pipe is the supervisor\'s alone); elsewhere they inherit all three as before', () => {
+    assert.deepEqual(childStdio(true), ['ignore', 'inherit', 'inherit']);
+    assert.equal(childStdio(false), 'inherit');
+  });
+
+  /** A child as `endByHandleFirst` sees it: its handle's kill, its exit state, and the order of what was done to it. */
+  function endable({ exitsOnKill }) {
+    const steps = [];
+    const child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null });
+    child.kill = (signal) => {
+      steps.push(`kill ${signal}`);
+      if (exitsOnKill) {
+        child.signalCode = signal;
+        child.emit('exit', null, signal);
+      }
+      return true;
+    };
+    return { child, steps };
+  }
+
+  it('under the entry the web is ended through its own handle first (no process created during a shutdown); the tree killer runs only if it is still there after the bound', async () => {
+    const quick = endable({ exitsOnKill: true });
+    await endByHandleFirst(quick.child, 'SIGTERM', { platform: 'win32', waitExit: (ms) => exitedWithin(quick.child, ms), end: () => quick.steps.push('tree') });
+    assert.deepEqual(quick.steps, ['kill SIGTERM']);
+
+    const stuck = endable({ exitsOnKill: false });
+    const lines = [];
+    const bounds = [];
+    await endByHandleFirst(stuck.child, 'SIGTERM', {
+      platform: 'win32',
+      waitExit: (ms) => {
+        bounds.push(ms);
+        return Promise.resolve(false);
+      },
+      end: (child, signal, platform) => stuck.steps.push(`tree ${child.pid} ${signal} ${platform}`),
+      log: (line) => lines.push(line),
+    });
+    assert.deepEqual(stuck.steps, ['kill SIGTERM', 'tree 4242 SIGTERM win32']);
+    assert.deepEqual(bounds, [HANDLE_KILL_BOUND_MS]);
+    assert.deepEqual(lines, [`start: stop: pid 4242 was still running ${HANDLE_KILL_BOUND_MS} ms after it was ended by its handle; ending its tree`]);
+
+    const gone = endable({ exitsOnKill: true });
+    gone.child.exitCode = 0;
+    await endByHandleFirst(gone.child, 'SIGTERM', { platform: 'win32', waitExit: () => Promise.resolve(true), end: () => gone.steps.push('tree') });
+    assert.deepEqual(gone.steps, [], 'a child that has exited is left alone: its pid may be a stranger\'s');
+  });
+
+  it('exitedWithin: true at the exit, false when the bound runs out first, true at once for a child that has exited', async () => {
+    const timers = [];
+    const fakeTimer = (fn, ms) => {
+      const timer = { fn, ms, live: true };
+      timers.push(timer);
+      return timer;
+    };
+    const cancel = (timer) => {
+      timer.live = false;
+    };
+    const exits = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const soon = exitedWithin(exits, 3000, fakeTimer, cancel);
+    exits.emit('exit', 0, null);
+    assert.equal(await soon, true);
+    assert.equal(timers[0].live, false, 'the bound is cleared');
+
+    const stays = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+    const late = exitedWithin(stays, 3000, fakeTimer, cancel);
+    timers[1].fn();
+    assert.equal(await late, false);
+    assert.equal(stays.listenerCount('exit'), 0, 'no listener is left behind');
+
+    assert.equal(await exitedWithin(Object.assign(new EventEmitter(), { exitCode: 1, signalCode: null }), 3000, fakeTimer, cancel), true);
+  });
+
   for (const platform of ['win32', 'linux']) {
     it(`${platform}: without a stopLog (a native start, the Linux image) a stop says nothing new`, () => {
       const w = world({ withStopLog: false, platform });
@@ -176,8 +248,11 @@ const SKIP = process.platform !== 'win32' ? 'Windows only: the entry is a Window
 
 // The launcher: started by the test with every stdio piped and windowsHide, so it owns a hidden console of its own. It starts the program on
 // that console in a NEW process group, with its own stdin/stdout/stderr handed down, prints "ctl: started <pid>", and on the line "break" on its
-// stdin sends CTRL_BREAK_EVENT to that group (the program's pid): never group 0, so nothing but the program's group is reached. It survives the
-// event itself (it is not in the group, and its handler ignores events anyway) and exits with the program's exit code.
+// stdin sends CTRL_BREAK_EVENT to that group (the program's pid): never group 0, so nothing but the program's group is reached. On the line
+// "endsession" it finds the entry's OWN hidden window (class AimHelperEntry, owned by the pid it started: never another process's window, never a
+// broadcast) and sends it WM_QUERYENDSESSION, then WM_ENDSESSION(TRUE), timing how long the second is held. It survives the event itself (it is
+// not in the group, and its handler ignores events anyway) and exits with the program's exit code. `ctl.exe level` only prints its own shutdown
+// level (GetProcessShutdownParameters reads the calling process's) and exits.
 const CTL_CS = `
 using System;
 using System.Runtime.InteropServices;
@@ -198,11 +273,37 @@ static class Ctl
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GenerateConsoleCtrlEvent(uint ev, uint group);
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
+    [DllImport("kernel32.dll")] static extern bool GetProcessShutdownParameters(out uint level, out uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    static IntPtr EntryWindow(uint owner) {
+        for (int tries = 0; tries < 200; tries++) {
+            IntPtr found = IntPtr.Zero;
+            while ((found = FindWindowExW(IntPtr.Zero, found, "AimHelperEntry", null)) != IntPtr.Zero) {
+                uint pid; GetWindowThreadProcessId(found, out pid);
+                if (pid == owner) return found;
+            }
+            Thread.Sleep(50);
+        }
+        return IntPtr.Zero;
+    }
+    static void EndSession(uint owner) {
+        IntPtr window = EntryWindow(owner);
+        if (window == IntPtr.Zero) { Console.Error.WriteLine("ctl: no window of pid " + owner); return; }
+        IntPtr answer;
+        SendMessageTimeoutW(window, 0x11, IntPtr.Zero, IntPtr.Zero, 0, 10000, out answer);
+        Console.Error.WriteLine("ctl: queryendsession answered " + answer.ToInt64());
+        System.Diagnostics.Stopwatch held = System.Diagnostics.Stopwatch.StartNew();
+        SendMessageTimeoutW(window, 0x16, new IntPtr(1), IntPtr.Zero, 0, 60000, out answer);
+        Console.Error.WriteLine("ctl: endsession returned after " + held.ElapsedMilliseconds + " ms");
+    }
     static bool Ignore(uint type) { return true; }
     static string Quote(string s) { return "\\"" + s.Replace("\\"", "\\\\\\"") + "\\""; }
     static IntPtr Inherit(int which) { IntPtr copy; DuplicateHandle(GetCurrentProcess(), GetStdHandle(which), GetCurrentProcess(), out copy, 0, true, 2); return copy; }
     static int Main(string[] a)
     {
+        if (a[0] == "level") { uint level, flags; GetProcessShutdownParameters(out level, out flags); Console.WriteLine("ctl-level 0x" + level.ToString("X3")); return 0; }
         Handler keep = Ignore;
         SetConsoleCtrlHandler(keep, true);
         StringBuilder line = new StringBuilder();
@@ -219,6 +320,7 @@ static class Ctl
             string l;
             while ((l = Console.In.ReadLine()) != null) {
                 if (l.Trim() == "break") { Console.Error.WriteLine("ctl: break " + (GenerateConsoleCtrlEvent(1, (uint)pi.pid) ? "sent" : "failed " + Marshal.GetLastWin32Error())); }
+                if (l.Trim() == "endsession") { EndSession((uint)pi.pid); }
             }
         });
         reader.IsBackground = true;
@@ -246,6 +348,18 @@ setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 const STUBBORN = `
 import { writeFileSync } from 'node:fs';
 process.stdin.setEncoding('utf8').on('data', (chunk) => console.error('stubborn read: ' + chunk.trim()));
+writeFileSync(process.argv[2], String(process.pid));
+setInterval(() => undefined, 1000);
+`;
+
+// A supervisor stand-in that stops slowly: on the line "stop" it says so and exits 0 after 1.5 s, so a handler that holds is seen to hold.
+const GRACEFUL = `
+import { writeFileSync } from 'node:fs';
+process.stdin.setEncoding('utf8').on('data', (chunk) => {
+  if (!chunk.includes('stop')) return;
+  console.error('graceful: the stop line');
+  setTimeout(() => process.exit(0), 1500);
+});
 writeFileSync(process.argv[2], String(process.pid));
 setInterval(() => undefined, 1000);
 `;
@@ -282,6 +396,7 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     await writeFile(join(dir, 'ctl.cs'), CTL_CS);
     await writeFile(join(dir, 'web.mjs'), WEB);
     await writeFile(join(dir, 'stubborn.mjs'), STUBBORN);
+    await writeFile(join(dir, 'graceful.mjs'), GRACEFUL);
     await run(process.execPath, [BUILD, `--out=${helperExe}`], { windowsHide: true });
     await run(CSC, ['/nologo', '/target:exe', `/out:${ctlExe}`, join(dir, 'ctl.cs')], { windowsHide: true });
   });
@@ -325,13 +440,41 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
 
   const finished = (t, ms = 90_000) => Promise.race([t.exited, sleep(ms, 'timeout', { ref: false })]);
 
-  it('hands the program\'s exit code back when nothing stops it, and says nothing about a stop', { timeout: 60_000 }, async () => {
+  it('hands the program\'s exit code back when nothing stops it, and says (in hex) that no stop event had reached it', { timeout: 60_000 }, async () => {
     const t = launch([helperExe, 'entry', process.execPath, '-e', 'process.exit(process.env.AIM_HELPER_ENTRY === "1" ? 7 : 3)'], process.env);
     const result = await finished(t, 30_000);
     assert.deepEqual(result, { code: 7, signal: null }, t.out.stderr);
     assert.match(t.out.stderr, /aim-helper entry: \+\d+\.\d s: Windows waits .* for a service process \(WaitToKillServiceTimeout\)/);
     assert.match(t.out.stderr, /a stop reaches it as the line "stop" on its stdin/);
-    assert.doesNotMatch(t.out.stderr, /arrived|AIM exited/);
+    assert.match(t.out.stderr, /AIM exited with 7 \(0x00000007\) and no stop event had reached this entry; this entry exits 7 \(0x00000007\)/);
+    assert.doesNotMatch(t.out.stderr, /arrived/);
+  });
+
+  it('raises its own shutdown level only after the program is started: the program runs at the default 0x280, the entry says it holds 0x3FF (Fix round 1, I2)', { timeout: 60_000 }, async () => {
+    const t = launch([helperExe, 'entry', ctlExe, 'level'], process.env);
+    const result = await finished(t, 30_000);
+    assert.deepEqual(result, { code: 0, signal: null }, t.out.stderr);
+    assert.match(t.out.stdout, /ctl-level 0x280/);
+    assert.match(t.out.stderr, /this entry shuts down at level 0x3FF \(set after AIM was started, which keeps the default 0x280\)/);
+    assert.ok(t.out.stderr.indexOf('started ') < t.out.stderr.indexOf('shuts down at level'), 'the level is raised after the start');
+  });
+
+  it('WM_QUERYENDSESSION then WM_ENDSESSION sent to the entry\'s own hidden window: the stop line, a hold until the program is down, exit 0 (Fix round 1, I3)', { timeout: 60_000 }, async () => {
+    const ready = join(dir, 'graceful.ready');
+    const t = launch([helperExe, 'entry', process.execPath, join(dir, 'graceful.mjs'), ready], process.env);
+    await waitUntil(() => existsSync(ready), 'the stand-in to start');
+    await waitUntil(() => t.out.stderr.includes('the hidden window for the end-session messages is ready'), 'the window', 10_000);
+    t.child.stdin.write('endsession\n');
+    const result = await finished(t, 30_000);
+    assert.deepEqual(result, { code: 0, signal: null }, t.out.stderr);
+    assert.match(t.out.stderr, /ctl: queryendsession answered 1/, 'the window lets the session end');
+    assert.match(t.out.stderr, /WM_QUERYENDSESSION arrived: asking AIM to stop/);
+    assert.match(t.out.stderr, /graceful: the stop line/);
+    assert.match(t.out.stderr, /WM_ENDSESSION arrived during the stop: still waiting for AIM/);
+    assert.match(t.out.stderr, /AIM exited with 0 \(0x00000000\), \d+\.\d s after the stop began; this entry exits 0/);
+    const held = Number(/ctl: endsession returned after (\d+) ms/.exec(t.out.stderr)?.[1]);
+    assert.ok(held >= 1000, `WM_ENDSESSION was held until the program was down (it takes 1.5 s), not answered at once: ${held} ms\n${t.out.stderr}`);
+    assert.doesNotMatch(t.out.stderr, /no hidden window/);
   });
 
   it('Ctrl+Break at the entry: the stop line reaches the supervisor, the worker is asked and shuts down, the job is let go, exit 0 and nothing is left', { timeout: 150_000 }, async () => {
@@ -379,7 +522,7 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
       'start: stop: the worker exited with 0',
       'start: stop: every child has ended',
       'start: stopped, exit 0',
-      'AIM exited with 0,',
+      'AIM exited with 0 (0x00000000),',
       'this entry exits 0',
     ];
     let at = -1;
@@ -388,6 +531,10 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
       assert.ok(next > at, `"${piece}" after the line before it:\n${t.out.stderr}`);
       at = next;
     }
+    assert.doesNotMatch(t.out.stderr, /no hidden window/, 'the window for the end-session messages was made');
+    assert.match(t.out.stderr, /this entry shuts down at level 0x3FF/);
+    assert.match(t.out.stderr, /start: stop: the web was killed by SIGTERM/, 'the web was ended by its own handle (Fix round 1, I4)');
+    assert.doesNotMatch(t.out.stderr, /ending its tree|could not list the processes/, 'no tree kill, no process created for it');
     assert.ok(t.out.stdout.includes('POST /shutdown received; shutting down'), `the worker was asked through its route, not signalled:\n${t.out.stdout}`);
     assert.ok(!t.out.stdout.includes('SIGBREAK received'), 'the Ctrl+Break reached the entry only: the supervisor and the worker are in a process group of their own');
     assert.equal(existsSync(join(cfg, 'aim.lock')), false, 'the lock is released');
@@ -405,7 +552,7 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     assert.deepEqual(result, { code: 1, signal: null }, t.out.stderr);
     assert.match(t.out.stderr, /stubborn read: stop/, 'the line did arrive');
     assert.match(t.out.stderr, /CUT: AIM had not stopped 1\.5 s after the stop began; ending the supervisor/);
-    assert.match(t.out.stderr, /the stop was CUT: AIM exited with 1, \d+\.\d s after the stop began; this entry exits 1/);
+    assert.match(t.out.stderr, /the stop was CUT: AIM exited with 1 \(0x00000001\), \d+\.\d s after the stop began; this entry exits 1/);
     await waitUntil(async () => (await stillOurs(stubborn)).length === 0, 'the stand-in to be gone', 10_000);
   });
 
@@ -413,8 +560,8 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     const t = launch([helperExe, 'entry', process.execPath, '-e', 'process.exit(0)'], { ...process.env, AIM_ENTRY_STOP_MS: '5s' });
     const result = await finished(t, 30_000);
     assert.deepEqual(result, { code: 0, signal: null }, t.out.stderr);
-    assert.match(t.out.stderr, /AIM_ENTRY_STOP_MS=5s is not a whole number of milliseconds from 1 to 3600000; using 55000/);
-    assert.match(t.out.stderr, /this entry gives a stop 55000 ms/);
+    assert.match(t.out.stderr, /AIM_ENTRY_STOP_MS=5s is not a whole number of milliseconds from 1 to 3600000; using 60000/);
+    assert.match(t.out.stderr, /this entry gives a stop 60000 ms/);
   });
 
   it('a program that cannot be started with the stop pipe is started the plain way, and one that cannot be started at all exits 1', { timeout: 60_000 }, async () => {

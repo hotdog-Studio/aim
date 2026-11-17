@@ -10,7 +10,7 @@
 //
 // What this mode does about it:
 //   - asks Windows to shut this process down FIRST (SetProcessShutdownParameters 0x3FF, the top of the applications' range; every other
-//     process is at the default 0x280), so the event reaches this entry before it reaches AIM;
+//     process is at the default 0x280), once AIM is started (so the level cannot pass to AIM), so the event reaches this entry before AIM;
 //   - registers a console control handler for every event AND a hidden top-level window for WM_QUERYENDSESSION/WM_ENDSESSION: Microsoft
 //     documents that a console program that loads user32.dll (the .NET runtime does) is not called for CTRL_SHUTDOWN_EVENT and gets the
 //     window messages instead (SetConsoleCtrlHandler, Remarks). Whichever arrives first starts the stop and the log names it;
@@ -18,11 +18,12 @@
 //     the order they are written), in a process group of its own, with AIM_HELPER_ENTRY=1, which tells start.mjs that a stop arrives as the line
 //     "stop" on its stdin (or as its stdin closing, when this entry is gone);
 //   - on a stop: writes "stop", then holds the handler (the system ends a process when its handler returns) until the supervisor has exited,
-//     and exits with its exit code. A stop that has not finished after the budget (AIM_ENTRY_STOP_MS, default 55 s: inside `docker stop -t 60`)
+//     and exits with its exit code. A stop that has not finished after the budget (AIM_ENTRY_STOP_MS, default 60 s: inside `docker stop -t 90`; the arithmetic is at DefaultBudgetMs)
 //     is cut: the supervisor is ended, which ends its helper's kill-on-close job and with it everything AIM started, and this entry exits 1
 //     after saying so.
 // When the stop plumbing cannot be set up (a pipe or a handle that cannot be made) it says so in one line and starts the program the plain
-// way, as the image did before: a stop is then a hard end again.
+// way, as the image did before (with this entry's stdout and stderr): a stop is then a hard end again. The image REQUIRES this entry: an exec-form
+// CMD has no fallback, so a base without the .NET Framework 4 CLR is refused by the base check (scripts/ci-images-base.mjs).
 //
 // Every line it writes goes to stderr as "aim-helper entry: +<seconds since it started> s: <what>".
 using System;
@@ -214,7 +215,9 @@ namespace AimHelper
         }
 
         /// <summary>
-        /// The program has exited: the exit code this entry ends with (the program's, or CutExitCode after a cut), said once when a stop was under way.
+        /// The program has exited: the exit code this entry ends with (the program's, or CutExitCode after a cut), said once when a stop was under way,
+        /// and also when the program ended with a code other than 0 while no stop had reached this entry (it was ended by something this entry never saw:
+        /// at a shutdown, the event reaching node and not this entry).
         /// </summary>
         public int Finish()
         {
@@ -229,7 +232,11 @@ namespace AimHelper
                 if (begun)
                 {
                     double took = seconds() - begunAt;
-                    log((cut ? "the stop was CUT: " : "") + "AIM exited with " + unchecked((uint)child.ExitCode) + ", " + took.ToString("0.0", CultureInfo.InvariantCulture) + " s after the stop began; this entry exits " + unchecked((uint)finalCode));
+                    log((cut ? "the stop was CUT: " : "") + "AIM exited with " + Code(child.ExitCode) + ", " + took.ToString("0.0", CultureInfo.InvariantCulture) + " s after the stop began; this entry exits " + Code(finalCode));
+                }
+                else if (finalCode != 0)
+                {
+                    log("AIM exited with " + Code(finalCode) + " and no stop event had reached this entry; this entry exits " + Code(finalCode));
                 }
                 return finalCode;
             }
@@ -255,6 +262,13 @@ namespace AimHelper
             return Finish();
         }
 
+        /// <summary>An exit code as Windows prints it: unsigned, and in hex beside it (3221225786 (0xC000013A)).</summary>
+        public static string Code(int code)
+        {
+            uint value = unchecked((uint)code);
+            return value + " (0x" + value.ToString("X8", CultureInfo.InvariantCulture) + ")";
+        }
+
         private static string Seconds(int ms)
         {
             return (ms / 1000.0).ToString("0.#", CultureInfo.InvariantCulture);
@@ -266,9 +280,16 @@ namespace AimHelper
         /// <summary>The variable the supervisor reads (scripts/start.mjs, ENTRY_ENV): its stop arrives on stdin.</summary>
         public const string EntryVariable = "AIM_HELPER_ENTRY";
 
-        /// <summary>The budget's variable and its default: inside `docker stop -t 60`, so the cut is this entry's and is said in the log.</summary>
+        /// <summary>
+        /// The budget's variable and its default. The arithmetic (one place; Dockerfile.windows and scripts/ci-images.mjs STOP_TIMEOUT_S follow it):
+        /// a stop the supervisor finishes takes at most its kill delay (38 s, after which it ends every child by force) + the job's release (5 s
+        /// request + 5 s close) + the web's end (3 s by its handle) = 51 s, and an import's stop about 36 s (the worker's 30 s grace + 5 s for its
+        /// notifications); so 60 s leaves 9 s over the worst stop that ends by itself and 24 s over an import's. Docker is told `-t 90`: 30 s over
+        /// this budget for the compute system's shutdown to reach this entry and for the entry's own exit, so the cut is this entry's and is said.
+        /// Windows' own wait is raised to 120 s in the image, past both, so neither is cut short by it.
+        /// </summary>
         public const string BudgetVariable = "AIM_ENTRY_STOP_MS";
-        public const int DefaultBudgetMs = 55000;
+        public const int DefaultBudgetMs = 60000;
         public const int MaxBudgetMs = 3600000;
 
         /// <summary>The first-shutdown end of the applications' range (SetProcessShutdownParameters).</summary>
@@ -373,6 +394,9 @@ namespace AimHelper
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool SetProcessShutdownParameters(uint level, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessShutdownParameters(out uint level, out uint flags);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment, string directory, ref StartupInfo startup, out ProcessInformation information);
@@ -569,11 +593,6 @@ namespace AimHelper
                 Log(why);
             }
             stop = new EntryStop(budget, Log, Now);
-
-            if (!SetProcessShutdownParameters(FirstShutdownLevel, ShutdownNoRetry))
-            {
-                Log("could not ask Windows to shut this process down first (Win32 error " + Marshal.GetLastWin32Error() + "): AIM may get a shutdown before this entry has asked it to stop");
-            }
             Log("Windows waits " + TimeoutText(SpiGetWaitToKillServiceTimeout) + " for a service process (WaitToKillServiceTimeout) and " + TimeoutText(SpiGetWaitToKillTimeout) + " for an application (WaitToKillAppTimeout) at a shutdown; this entry gives a stop " + budget + " ms");
 
             ctrlHandler = OnControl;
@@ -597,8 +616,34 @@ namespace AimHelper
                 child = new ProcessChild(process, IntPtr.Zero);
             }
             stop.Attach(child);
+            TakeFirstShutdownLevel();
             WaitForSingleObject(process, Infinite);
             return stop.Finish();
+        }
+
+        /// <summary>
+        /// Asks Windows to shut this process down before every other one, AFTER the program is started. Microsoft documents that "all processes start at
+        /// shutdown level 0x280" and that the level is set "for the currently calling process", and says nothing about what CreateProcess hands a child;
+        /// raised only once the program exists, the level cannot have reached the program or anything it starts, whatever csrss does with children. The
+        /// level is read back (GetProcessShutdownParameters reads only the calling process's own) and said, so the log shows the order Windows holds.
+        /// </summary>
+        private static void TakeFirstShutdownLevel()
+        {
+            if (!SetProcessShutdownParameters(FirstShutdownLevel, ShutdownNoRetry))
+            {
+                Log("could not ask Windows to shut this process down first (Win32 error " + Marshal.GetLastWin32Error() + "): AIM may get a shutdown before this entry has asked it to stop");
+                return;
+            }
+            uint level;
+            uint flags;
+            if (GetProcessShutdownParameters(out level, out flags))
+            {
+                Log("this entry shuts down at level 0x" + level.ToString("X3", CultureInfo.InvariantCulture) + " (set after AIM was started, which keeps the default 0x280): Windows tells it of a shutdown before AIM");
+            }
+            else
+            {
+                Log("this entry asked for shutdown level 0x" + FirstShutdownLevel.ToString("X3", CultureInfo.InvariantCulture) + " but could not read it back (Win32 error " + Marshal.GetLastWin32Error() + ")");
+            }
         }
 
         private static string TimeoutText(uint action)
@@ -696,20 +741,54 @@ namespace AimHelper
             }
         }
 
-        /// <summary>The image's start before this entry existed: the program inherits this process's console and handles, and nothing is forwarded.</summary>
+        /// <summary>
+        /// The image's start before this entry existed: the program inherits this process's console, and this entry's stdin, stdout and stderr are handed
+        /// down as they are (in a container without a TTY they are pipes, which a child gets only through STARTF_USESTDHANDLES, so AIM's lines still reach
+        /// `docker logs`). Nothing is forwarded. A standard handle that cannot be copied is left out (the program then has none of that one).
+        /// </summary>
         private static IntPtr StartPlain(string[] program)
         {
             StartupInfo startup = new StartupInfo();
             startup.cb = Marshal.SizeOf(typeof(StartupInfo));
-            ProcessInformation information;
-            if (!CreateProcessW(program[0], new StringBuilder(CommandLine(program)), IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, null, ref startup, out information))
+            startup.dwFlags = StartfUseStdHandles;
+            startup.hStdInput = InheritableOrZero(StdInput);
+            startup.hStdOutput = InheritableOrZero(StdOutput);
+            startup.hStdError = InheritableOrZero(StdError);
+            try
             {
-                Log("could not start " + CommandLine(program) + ": " + Failure("CreateProcess").Message);
+                ProcessInformation information;
+                if (!CreateProcessW(program[0], new StringBuilder(CommandLine(program)), IntPtr.Zero, IntPtr.Zero, true, 0, IntPtr.Zero, null, ref startup, out information))
+                {
+                    Log("could not start " + CommandLine(program) + ": " + Failure("CreateProcess").Message);
+                    return IntPtr.Zero;
+                }
+                CloseHandle(information.hThread);
+                Log("started " + CommandLine(program) + " (pid " + information.dwProcessId + ") without a stop pipe");
+                return information.hProcess;
+            }
+            finally
+            {
+                foreach (IntPtr handle in new IntPtr[] { startup.hStdInput, startup.hStdOutput, startup.hStdError })
+                {
+                    if (handle != IntPtr.Zero)
+                    {
+                        CloseHandle(handle);
+                    }
+                }
+            }
+        }
+
+        private static IntPtr InheritableOrZero(int which)
+        {
+            try
+            {
+                return Inheritable(GetStdHandle(which));
+            }
+            catch (InvalidOperationException e)
+            {
+                Log("the plain start goes without standard handle " + which + " (" + e.Message + ")");
                 return IntPtr.Zero;
             }
-            CloseHandle(information.hThread);
-            Log("started " + CommandLine(program) + " (pid " + information.dwProcessId + ") without a stop pipe");
-            return information.hProcess;
         }
 
         /// <summary>An inheritable copy of a standard handle; zero for a missing one (the program then has none either).</summary>
@@ -775,6 +854,7 @@ namespace AimHelper
                 {
                     throw Failure("CreateWindowEx");
                 }
+                Log("the hidden window for the end-session messages is ready");
                 Message message;
                 while (GetMessageW(out message, IntPtr.Zero, 0, 0) > 0)
                 {

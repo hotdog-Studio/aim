@@ -117,9 +117,9 @@ namespace AimHelper
 
             // ---- the budget ----
             string why;
-            Check("no budget variable gives 55 s, inside docker stop -t 60", Entry.BudgetOf(null, out why) == 55000 && why == null && Entry.BudgetOf("", out why) == 55000 && why == null, "not 55000");
+            Check("no budget variable gives 60 s, inside docker stop -t 90", Entry.BudgetOf(null, out why) == 60000 && why == null && Entry.BudgetOf("", out why) == 60000 && why == null, "not 60000");
             Check("a whole number of milliseconds is the budget", Entry.BudgetOf("1500", out why) == 1500 && why == null && Entry.BudgetOf("3600000", out why) == 3600000, "not taken");
-            Check("anything else is said and the default used", Entry.BudgetOf("5s", out why) == 55000 && why != null && why.Contains("AIM_ENTRY_STOP_MS=5s") && Entry.BudgetOf("0", out why) == 55000 && Entry.BudgetOf("-1", out why) == 55000 && Entry.BudgetOf("3600001", out why) == 55000 && Entry.BudgetOf("1.5", out why) == 55000, "a bad budget was taken");
+            Check("anything else is said and the default used", Entry.BudgetOf("5s", out why) == 60000 && why != null && why.Contains("AIM_ENTRY_STOP_MS=5s") && Entry.BudgetOf("0", out why) == 60000 && Entry.BudgetOf("-1", out why) == 60000 && Entry.BudgetOf("3600001", out why) == 60000 && Entry.BudgetOf("1.5", out why) == 60000, "a bad budget was taken");
 
             // ---- the command line ----
             Check("a plain argument is not quoted", Entry.Quote("start.mjs") == "start.mjs" && Entry.Quote(@"C:\node\node.exe") == @"C:\node\node.exe", Entry.Quote("start.mjs"));
@@ -134,8 +134,8 @@ namespace AimHelper
             stop.Attach(child);
             stop.Begin(Entry.EventName(Entry.CtrlShutdown));
             int code = stop.Hold();
-            Check("a shutdown asks AIM once, holds until it is down and hands back its exit code (0)", code == 0 && string.Join(",", child.Calls.ToArray()) == "ask", code + " " + string.Join(",", child.Calls.ToArray()));
-            Check("the log names the event, the line written and how AIM ended", Has(lines, "CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop") && Has(lines, "the stop line was written") && Has(lines, "AIM exited with 0, 0.0 s after the stop began; this entry exits 0"), Joined(lines));
+            Check("against a fake program (no test can raise CTRL_SHUTDOWN_EVENT at a real one): a shutdown asks AIM once, holds until it is down and hands back its exit code (0)", code == 0 && string.Join(",", child.Calls.ToArray()) == "ask", code + " " + string.Join(",", child.Calls.ToArray()));
+            Check("the log names the event, the line written and how AIM ended", Has(lines, "CTRL_SHUTDOWN_EVENT (6) arrived: asking AIM to stop") && Has(lines, "the stop line was written") && Has(lines, "AIM exited with 0 (0x00000000), 0.0 s after the stop began; this entry exits 0 (0x00000000)"), Joined(lines));
             stop.Begin("WM_ENDSESSION");
             Check("a second event during the stop asks nothing again and is noted", string.Join(",", child.Calls.ToArray()) == "ask" && Has(lines, "WM_ENDSESSION arrived during the stop: still waiting for AIM"), Joined(lines));
             Check("the exit is said once, however many threads see it", stop.Finish() == 0 && CountOf(lines, "AIM exited with") == 1, Joined(lines));
@@ -147,7 +147,7 @@ namespace AimHelper
             stop.Attach(child);
             stop.Begin(Entry.EventName(Entry.CtrlClose));
             code = stop.Hold();
-            Check("AIM's own exit code is handed back as it is, and written unsigned", code == unchecked((int)3221225786u) && Has(lines, "AIM exited with 3221225786,"), Joined(lines));
+            Check("against a fake program: the console closing holds too, and AIM's own exit code is handed back as it is, written unsigned and in hex", code == unchecked((int)3221225786u) && Has(lines, "AIM exited with 3221225786 (0xC000013A),"), Joined(lines));
 
             lines = new List<string>();
             stop = NewStop(300, lines);
@@ -156,8 +156,8 @@ namespace AimHelper
             stop.Attach(child);
             stop.Begin(Entry.EventName(Entry.CtrlShutdown));
             code = stop.Hold();
-            Check("a program that has not stopped within the budget is ended and the entry exits 1", code == EntryStop.CutExitCode && string.Join(",", child.Calls.ToArray()) == "ask,end", code + " " + string.Join(",", child.Calls.ToArray()));
-            Check("the cut is said: when, and that the exit was after a cut", Has(lines, "CUT: AIM had not stopped 0.3 s after the stop began") && Has(lines, "the stop was CUT: AIM exited with 1"), Joined(lines));
+            Check("against a fake program: one that has not stopped within the budget is ended and the entry exits 1", code == EntryStop.CutExitCode && string.Join(",", child.Calls.ToArray()) == "ask,end", code + " " + string.Join(",", child.Calls.ToArray()));
+            Check("the cut is said: when, and that the exit was after a cut", Has(lines, "CUT: AIM had not stopped 0.3 s after the stop began") && Has(lines, "the stop was CUT: AIM exited with 1 (0x00000001)"), Joined(lines));
 
             lines = new List<string>();
             stop = NewStop(300, lines);
@@ -179,10 +179,18 @@ namespace AimHelper
             lines = new List<string>();
             stop = NewStop(5000, lines);
             child = new FakeEntryChild();
-            child.Code = 4;
             stop.Attach(child);
             child.Exited.Set();
-            Check("a program that ends with no stop under way: its code, and nothing said", stop.Finish() == 4 && !stop.Begun && lines.Count == 0, Joined(lines));
+            Check("a program that ends with 0 and no stop under way: its code, and nothing said", stop.Finish() == 0 && !stop.Begun && lines.Count == 0, Joined(lines));
+
+            lines = new List<string>();
+            stop = NewStop(5000, lines);
+            child = new FakeEntryChild();
+            child.Code = unchecked((int)3221225786u);
+            stop.Attach(child);
+            child.Exited.Set();
+            Check("a program that ends with another code and no stop under way is said, in hex: something this entry never saw ended it", stop.Finish() == unchecked((int)3221225786u) && Has(lines, "AIM exited with 3221225786 (0xC000013A) and no stop event had reached this entry; this entry exits 3221225786 (0xC000013A)") && lines.Count == 1, Joined(lines));
+            Check("exit codes are written unsigned with their hex", EntryStop.Code(0) == "0 (0x00000000)" && EntryStop.Code(1) == "1 (0x00000001)" && EntryStop.Code(unchecked((int)3221225786u)) == "3221225786 (0xC000013A)", EntryStop.Code(1));
 
             count = cases;
             return failures;

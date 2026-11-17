@@ -249,6 +249,48 @@ export function endChild(child, signal, platform, end = endTree, extra = {}) {
   return undefined;
 }
 
+/** How long `endByHandleFirst` waits for a child ended by its handle before it ends the child's tree. */
+export const HANDLE_KILL_BOUND_MS = 3000;
+
+/** Resolves true once `child` has exited (at once when it has), false when `ms` run out first; the listener is removed either way. */
+export function exitedWithin(child, ms, setTimer = setTimeout, clearTimer = clearTimeout) {
+  if (hasExited(child)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const onExit = () => {
+      clearTimer(timer);
+      resolve(true);
+    };
+    const timer = setTimer(() => {
+      child.off('exit', onExit);
+      resolve(false);
+    }, ms);
+    child.once('exit', onExit);
+  });
+}
+
+/**
+ * How the supervisor under the image's entry ends the web (`underEntry`): through the child's OWN handle first (`child.kill`, which on win32 is
+ * TerminateProcess and creates no process), and only when it is still there after `boundMs` through `end` (`endChild`: the process listing by
+ * PowerShell, then taskkill). The order matters because the stop happens while Windows shuts the container down, and no source promises that a
+ * new process can still be created then (CreateProcess may be refused, WMI may be stopping); the tree kill would need two. Natively the web gets the
+ * console's interrupt and exits by itself; under the entry nothing interrupts it (AIM runs in a process group of its own). A grandchild the handle
+ * kill leaves behind ends with the container. A child that has exited is left alone: its pid may be a stranger's.
+ */
+export async function endByHandleFirst(child, signal, { platform, waitExit, end = endChild, boundMs = HANDLE_KILL_BOUND_MS, log = () => undefined }) {
+  if (hasExited(child)) return;
+  try {
+    child.kill(signal);
+  } catch {
+    // Gone between the check and the kill.
+  }
+  if (await waitExit(boundMs)) return;
+  log(`start: stop: pid ${child.pid} was still running ${boundMs} ms after it was ended by its handle; ending its tree`);
+  await end(child, signal, platform);
+}
+
+/** The stdio of a supervised child: all three inherited, as always; under the entry stdin is the stop pipe, which only the supervisor may read. */
+export const childStdio = (entry) => (entry ? ['ignore', 'inherit', 'inherit'] : 'inherit');
+
 /**
  * The config folder when nothing else says: `AIM_CONFIG_DIR`, else Linux `/config`, Windows `<ProgramData>\AIM` (`C:\ProgramData`
  * when the variable is missing); macOS has none and throws. This file is copied alone into the image and the build folder and cannot
@@ -798,7 +840,7 @@ async function supervise() {
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
       const env = childEnv({ role, env: process.env, helperPath: helperEnvPath });
-      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: 'inherit', env });
+      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: childStdio(entry), env });
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
       const signalChild = child.kill.bind(child);
       // The tree killer is also told whether the child has ended: the pid of one that has is free for another process (win32 leaves it alone).
@@ -812,7 +854,11 @@ async function supervise() {
         },
         kill: signalChild,
       };
-      child.kill = (signal) => endChild(ending, signal, platform);
+      // Under the entry the web is ended through its handle first (`endByHandleFirst`: no new process during the container's shutdown).
+      child.kill =
+        entry && role === 'web'
+          ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit: (bound) => exitedWithin(child, bound), log })
+          : (signal) => endChild(ending, signal, platform);
       return child;
     },
     now: () => performance.now(),
