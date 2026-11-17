@@ -617,7 +617,8 @@ export class RcloneExport {
     const job: InFlight = { file, reported: 0 };
     this.jobs.set(id, job);
     const status = await this.waitJob(id, 0).finally(() => this.jobs.delete(id));
-    if (!status.success) return status.error === CANCELLED ? cancelled(file) : failure(file, status.error || COPY_FAILED);
+    // A job this export stopped ends with rclone's own words ("context canceled"): it is the cancel's end of the file, marked as such, not a failure of its own.
+    if (!status.success) return status.error === CANCELLED || this.stops.has(id) ? cancelled(file) : failure(file, status.error || COPY_FAILED);
     this.report(job, file.size);
     return { file, status: 'done', location, verified: this.verified };
   }

@@ -696,6 +696,117 @@ describe('export through a stand-in rcd', () => {
       expect(fake.copyFile).not.toHaveBeenCalled();
     });
 
+    it('a cancel during the stat keeps the name it claimed from being held: the claims go back with the export', async () => {
+      const file = media('DCIM/ONE.JPG', 10);
+      const fake = new FakeRc().serve(file);
+      const ctx = context();
+      const held = claimedCount();
+      fake.stat.mockImplementation(async () => {
+        ctx.cancel();
+        return null;
+      });
+      await rawResults(fake, [file], ctx);
+      expect(claimedCount()).toBe(held);
+    });
+
+    describe('a cancel that lands while the copy is being submitted (final wave, the red lane gate on 77b9439)', () => {
+      /** A copyFile that asks rcd (which accepts the job) and then waits for the test before the job id is handed back: the window between "submitted" and "the exporter holds its id". */
+      const holdingTheId = (fake: FakeRc): { submitted: Promise<void>; release(): void } => {
+        const real = fake.copyFile.getMockImplementation()!;
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let submittedNow!: () => void;
+        const submitted = new Promise<void>((resolve) => {
+          submittedNow = resolve;
+        });
+        fake.copyFile.mockImplementation(async (...args) => {
+          const id = await real(...args);
+          submittedNow();
+          await gate;
+          return id;
+        });
+        return { submitted, release };
+      };
+
+      it('between the submit and the job id: the job is stopped the moment its id is known, and the file is not done', async () => {
+        const file = media('DCIM/BIG.MP4', 10_000);
+        const fake = new FakeRc().serve(file);
+        fake.polls = () => 1_000_000;
+        const ctx = context();
+        const hold = holdingTheId(fake);
+        const done = rawResults(fake, [file], ctx);
+        await hold.submitted;
+        ctx.cancel();
+        hold.release();
+        expect(await done).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }]);
+        expect(fake.stopJob).toHaveBeenCalledTimes(1);
+        expect(fake.stopJob).toHaveBeenCalledWith(1);
+        expect(fake.jobs.get(1)?.stopped).toBe(true);
+        expect([...fake.objects.keys()]).toEqual([]);
+      });
+
+      it('between the submit and the job id, with the consumer already gone (finish called first): the job is still stopped, nothing is left copying', async () => {
+        const file = media('DCIM/BIG.MP4', 10_000);
+        const fake = new FakeRc().serve(file);
+        fake.polls = () => 1_000_000;
+        const run = new RcloneExport(RcloneConfigSchema.parse({ ...BASE }), context(), fake);
+        const hold = holdingTheId(fake);
+        const taking = collect(run.results([file]));
+        await hold.submitted;
+        const finishing = run.finish();
+        hold.release();
+        await finishing;
+        expect(fake.stopJob).toHaveBeenCalledTimes(1);
+        expect(fake.jobs.get(1)?.stopped).toBe(true);
+        // The consumer that was waiting for a result is not left hanging either: its task ended with the stop.
+        expect(await taking).toMatchObject([{ status: 'failed', aborted: true }]);
+      });
+
+      it('a copy submitted when the cancel lands in the same turn as the answer to its submit is stopped, not reported done', async () => {
+        const file = media('DCIM/BIG.MP4', 10_000);
+        const fake = new FakeRc().serve(file);
+        const ctx = context();
+        const real = fake.copyFile.getMockImplementation()!;
+        fake.copyFile.mockImplementation(async (...args) => {
+          const id = await real(...args);
+          ctx.cancel();
+          return id;
+        });
+        expect(await rawResults(fake, [file], ctx)).toMatchObject([{ status: 'failed', error: 'Cancelled', aborted: true }]);
+        expect(fake.stopJob).toHaveBeenCalledWith(1);
+      });
+
+      it('before the claim, during the stat, and after the id: nothing is submitted for the first two, and the third is stopped (the interleavings around the window)', async () => {
+        const submitted = async (when: 'before' | 'during-stat' | 'after-id'): Promise<{ copies: number; stops: number }> => {
+          const file = media('DCIM/ONE.MP4', 10_000);
+          const fake = new FakeRc().serve(file);
+          fake.polls = () => 1_000_000;
+          const ctx = context();
+          if (when === 'before') ctx.cancel();
+          if (when === 'during-stat') {
+            const stat = fake.stat.getMockImplementation()!;
+            fake.stat.mockImplementation(async (...args) => {
+              ctx.cancel();
+              return stat(...args);
+            });
+          }
+          const done = rawResults(fake, [file], ctx);
+          if (when === 'after-id') {
+            await vi.waitFor(() => expect(fake.copyFile).toHaveBeenCalled());
+            await vi.waitFor(() => expect(fake.jobStatus).toHaveBeenCalled());
+            ctx.cancel();
+          }
+          expect(await done).toMatchObject([{ status: 'failed', aborted: true }]);
+          return { copies: fake.copyFile.mock.calls.length, stops: fake.stopJob.mock.calls.length };
+        };
+        expect(await submitted('before')).toEqual({ copies: 0, stops: 0 });
+        expect(await submitted('during-stat')).toEqual({ copies: 0, stops: 0 });
+        expect(await submitted('after-id')).toEqual({ copies: 1, stops: 1 });
+      });
+    });
+
     it('a copy the cancel could not stop, given up on', async () => {
       const file = media('DCIM/BIG.MP4', 10_000);
       const fake = new FakeRc().serve(file);
@@ -1747,6 +1858,26 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
       const slow = new Rcd({ configPath: conf, addr: freeAddr, extraFlags: ['--bwlimit', '1M'] });
       setRcdProvider(() => slow);
       const stopJob = vi.spyOn(slow, 'stopJob');
+      // The cancel lands at the first result, so what it stops is what is in flight THEN: BIG is only in flight once rcd has accepted its copy. Both files
+      // are submitted at once and BIG's stat can be answered after SMALL's whole copy on a loaded machine (the red lane gate on 77b9439: nothing to
+      // stop, zero `stopJob`, which is right and is not what this case claims). So SMALL's end is held until BIG's job id is back, observed on rcd.
+      const copyFile = slow.copyFile.bind(slow);
+      const names = new Map<number, string>();
+      let bigSubmitted!: () => void;
+      const bigIsInFlight = new Promise<void>((resolve) => {
+        bigSubmitted = resolve;
+      });
+      vi.spyOn(slow, 'copyFile').mockImplementation(async (...args) => {
+        const id = await copyFile(...args);
+        names.set(id, args[1]);
+        if (args[1] === 'BIG.MP4') bigSubmitted();
+        return id;
+      });
+      const jobStatus = slow.jobStatus.bind(slow);
+      vi.spyOn(slow, 'jobStatus').mockImplementation(async (id) => {
+        if (names.get(id) === 'SMALL.JPG') await bigIsInFlight;
+        return jobStatus(id);
+      });
       try {
         const big = path.join(card, 'DCIM', '100MSDCF', 'BIG.MP4');
         await mkdir(path.dirname(big), { recursive: true });
@@ -1762,7 +1893,10 @@ describe.skipIf(!(await commandExists('rclone')))('the rclone exporter against a
         const ctx = context();
         const results = await collect(exporterFor({ remote: 'local', path: root, transfers: 2 }).export(files, ctx), () => ctx.cancel());
         expect(results.map((r) => [r.file.relpath, r.status])).toEqual([['DCIM/100MSDCF/SMALL.JPG', 'done']]);
+        // BIG was in flight when the cancel came: exactly its job is stopped, and neither it nor LATER is at the destination.
         expect(stopJob).toHaveBeenCalledTimes(1);
+        expect(names.get(stopJob.mock.calls[0]![0])).toBe('BIG.MP4');
+        expect(existsSync(path.join(root, '2026', '2026-10-23', 'BIG.MP4'))).toBe(false);
         expect(existsSync(path.join(root, '2026', '2026-10-23', 'LATER.JPG'))).toBe(false);
       } finally {
         await slow.stop();
