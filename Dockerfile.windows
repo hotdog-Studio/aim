@@ -70,16 +70,19 @@ ENV PATH="C:\node;C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Win
 # How long Windows lets a stopping container's processes run. `docker stop` shuts the container's compute system down (moby, libcontainerd:
 # hcsContainer.Shutdown() for any signal but SIGKILL) and Windows sends CTRL_SHUTDOWN_EVENT, then ends the processes after WaitToKillServiceTimeout,
 # 5 s in a Server Core family image (hcsshim, internal/hcsoci/hcsdoc_wcow.go, which overrides it for containerd; Docker Engine's own path does not).
-# 120 s is longer than `docker stop -t 60` and the entry's 55 s budget (tools/win-helper/Entry.cs), so those two are what bound a stop. The
-# application time (WaitToKillAppTimeout, Microsoft's HandlerRoutine "Timeouts" table: the time a non-service process gets) is raised too, for the
-# account the image runs as and for the default profile, since which of the two applies inside a container is not documented; the entry prints the
-# values in effect at its start, so the release build's log shows them. (After ENV PATH: a RUN of its own, not merged into the runtime's.)
+# 120 s is longer than `docker stop -t 90` (scripts/ci-images.mjs STOP_TIMEOUT_S, what users are told) and the entry's 60 s budget (the arithmetic is
+# at DefaultBudgetMs in tools/win-helper/Entry.cs), so those two are what bound a stop. The application time (WaitToKillAppTimeout, Microsoft's
+# HandlerRoutine "Timeouts" table: the time a non-service process gets) is raised too, since which of the two applies inside a container is not
+# documented. HKCU is the hive of the account the RUN steps run as, which is the account the CMD runs as unless `docker run --user` names another
+# (the image's default, ContainerAdministrator); .DEFAULT is the LocalSystem account's hive. A missing Desktop key is made first. The entry prints
+# the values in effect at its start, which is the evidence; this only sets them. (After ENV PATH: a RUN of its own, not merged into the runtime's.)
 RUN $wait = '120000'; `
     $control = 'HKLM:\SYSTEM\CurrentControlSet\Control'; `
     New-ItemProperty -Force -Path $control -Name 'WaitToKillServiceTimeout' `
         -PropertyType String -Value $wait | Out-Null; `
     $desktops = 'HKCU:\Control Panel\Desktop', 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop'; `
     foreach ($desktop in $desktops) { `
+        if (-not (Test-Path $desktop)) { New-Item -Force -Path $desktop | Out-Null }; `
         New-ItemProperty -Force -Path $desktop -Name 'WaitToKillAppTimeout' `
             -PropertyType String -Value $wait | Out-Null `
     }
@@ -114,8 +117,10 @@ EXPOSE 8000
 # node start.mjs, the native start, run by the helper's entry (tools/win-helper/Entry.cs). `docker stop` gives a Windows container CTRL_SHUTDOWN_EVENT,
 # which Node cannot see: libuv returns FALSE for it and Windows' default handler ends node at once with 0xC000013A (Jenkins build 11, v1.18.4). The entry
 # takes the event (and the end-session window messages), asks Windows to shut it down before AIM, hands the supervisor the line "stop" on its stdin and
-# holds until the supervisor's orderly stop is done, then exits with its code; a stop that takes more than 55 s is cut and said to be. The start check
-# requires exit 0 and "start: stopped, exit 0" after `docker stop -t 60` (scripts/ci-images.mjs). Stop the container with -t 60 (or run it with
-# --stop-timeout 60): Docker's default wait is shorter than AIM's 30 s grace for an import.
+# holds until the supervisor's orderly stop is done, then exits with its code; a stop that takes more than 60 s is cut and said to be. The image
+# REQUIRES the entry: an exec-form CMD has no fallback (a shell in front would itself be ended by the shutdown), so the base check refuses a base
+# without the .NET Framework 4 CLR it runs on (scripts/ci-images-base.mjs). The start check requires exit 0 and "start: stopped, exit 0" after
+# `docker stop -t 90` (scripts/ci-images.mjs). Stop the container with -t 90 (or run it with --stop-timeout 90): Docker's default wait is shorter
+# than AIM's 30 s grace for an import.
 CMD ["C:\\aim\\helper\\aim-helper.exe", "entry", "C:\\node\\node.exe", "start.mjs"]
 HEALTHCHECK --interval=30s --timeout=10s --start-period=120s CMD ["C:\\node\\node.exe", "-e", "fetch('http://127.0.0.1:8000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]

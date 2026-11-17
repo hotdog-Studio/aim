@@ -104,13 +104,15 @@ describe('Dockerfile.windows', () => {
     assert.ok(!instructions.some((l) => l.startsWith('STOPSIGNAL ')), 'a Windows container has no stop signal: docker shuts its compute system down');
   });
 
-  it('gives a stopping container 120 s before Windows ends its processes (WaitToKillServiceTimeout, 5 s by default in a Server image), so docker stop -t 60 and the entry\'s 55 s are the bounds', () => {
+  it('sets WaitToKillServiceTimeout and WaitToKillAppTimeout to 120000 ms in the image\'s registry, past docker stop -t 90 and the entry\'s 60 s (whether Windows reads them inside a container is not shown here: the entry\'s first log line prints the values in effect)', () => {
     const run = (of('RUN').find((l) => l.includes('WaitToKillServiceTimeout')) ?? '').replaceAll(/\s+/g, ' ');
     assert.ok(run.includes("$wait = '120000';"), run);
     assert.ok(run.includes(String.raw`$control = 'HKLM:\SYSTEM\CurrentControlSet\Control';`), run);
     assert.ok(run.includes("New-ItemProperty -Force -Path $control -Name 'WaitToKillServiceTimeout' -PropertyType String -Value $wait"), run);
     assert.ok(run.includes(String.raw`$desktops = 'HKCU:\Control Panel\Desktop', 'Registry::HKEY_USERS\.DEFAULT\Control Panel\Desktop';`), run);
-    assert.ok(run.includes("foreach ($desktop in $desktops) { New-ItemProperty -Force -Path $desktop -Name 'WaitToKillAppTimeout' -PropertyType String -Value $wait"), run);
+    assert.ok(run.includes('foreach ($desktop in $desktops) { if (-not (Test-Path $desktop)) { New-Item -Force -Path $desktop | Out-Null };'), 'a missing Desktop key is made first (New-ItemProperty does not make its key)');
+    assert.ok(run.includes("New-ItemProperty -Force -Path $desktop -Name 'WaitToKillAppTimeout' -PropertyType String -Value $wait"), run);
+    assert.ok(windows.includes('`docker stop -t 90`') && !/docker stop -t 60|-t 60\b|55 s/.test(windows), 'the comments name the numbers the check and the docs use');
     const at = instructions.findIndex((l) => l.includes('WaitToKillServiceTimeout'));
     assert.ok(at > 0 && !instructions[at - 1].startsWith('RUN '), 'not right after another RUN (Sonar S7031 would have them merged)');
     assert.ok(windows.indexOf('WaitToKillServiceTimeout') < windows.indexOf('COPY aim/'), 'a system setting, made before the app is copied (an app change does not rebuild it)');
