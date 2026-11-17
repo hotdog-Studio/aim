@@ -269,12 +269,14 @@ export function exitedWithin(child, ms, setTimer = setTimeout, clearTimer = clea
 }
 
 /**
- * How the supervisor under the image's entry ends the web (`underEntry`): through the child's OWN handle first (`child.kill`, which on win32 is
+ * How the supervisor under the image's entry ends a child (`underEntry`): the web once the worker is down, and either child when the kill delay
+ * runs out. Through the child's OWN handle first (`child.kill`, which on win32 is
  * TerminateProcess and creates no process), and only when it is still there after `boundMs` through `end` (`endChild`: the process listing by
  * PowerShell, then taskkill). The order matters because the stop happens while Windows shuts the container down, and no source promises that a
  * new process can still be created then (CreateProcess may be refused, WMI may be stopping); the tree kill would need two. Natively the web gets the
  * console's interrupt and exits by itself; under the entry nothing interrupts it (AIM runs in a process group of its own). A grandchild the handle
- * kill leaves behind ends with the container. A child that has exited is left alone: its pid may be a stranger's.
+ * kill leaves behind ends with the container; a worker's tools end with its own helper's kill-on-close job, which the worker joined and which closes
+ * when the worker's death closes the helper's stdin. A child that has exited is left alone: its pid may be a stranger's.
  */
 export async function endByHandleFirst(child, signal, { platform, waitExit, end = endChild, boundMs = HANDLE_KILL_BOUND_MS, log = () => undefined }) {
   if (hasExited(child)) return;
@@ -854,11 +856,10 @@ async function supervise() {
         },
         kill: signalChild,
       };
-      // Under the entry the web is ended through its handle first (`endByHandleFirst`: no new process during the container's shutdown).
-      child.kill =
-        entry && role === 'web'
-          ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit: (bound) => exitedWithin(child, bound), log })
-          : (signal) => endChild(ending, signal, platform);
+      // Under the entry a child is ended through its handle first (`endByHandleFirst`: no new process during the container's shutdown).
+      child.kill = entry
+        ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit: (bound) => exitedWithin(child, bound), log })
+        : (signal) => endChild(ending, signal, platform);
       return child;
     },
     now: () => performance.now(),

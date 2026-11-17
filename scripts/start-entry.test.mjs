@@ -251,8 +251,8 @@ const SKIP = process.platform !== 'win32' ? 'Windows only: the entry is a Window
 // stdin sends CTRL_BREAK_EVENT to that group (the program's pid): never group 0, so nothing but the program's group is reached. On the line
 // "endsession" it finds the entry's OWN hidden window (class AimHelperEntry, owned by the pid it started: never another process's window, never a
 // broadcast) and sends it WM_QUERYENDSESSION, then WM_ENDSESSION(TRUE), timing how long the second is held. It survives the event itself (it is
-// not in the group, and its handler ignores events anyway) and exits with the program's exit code. `ctl.exe level` only prints its own shutdown
-// level (GetProcessShutdownParameters reads the calling process's) and exits.
+// not in the group, and its handler ignores events anyway) and exits with the program's exit code. `ctl.exe --bad-stdout <program> ...` hands the
+// program a stdout handle value that is no handle (0x00FFFFFC), so the entry cannot copy it: its stop-pipe start fails and its plain start runs.
 const CTL_CS = `
 using System;
 using System.Runtime.InteropServices;
@@ -273,7 +273,6 @@ static class Ctl
     [DllImport("kernel32.dll", SetLastError = true)] static extern bool GenerateConsoleCtrlEvent(uint ev, uint group);
     [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
-    [DllImport("kernel32.dll")] static extern bool GetProcessShutdownParameters(out uint level, out uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
@@ -303,7 +302,8 @@ static class Ctl
     static IntPtr Inherit(int which) { IntPtr copy; DuplicateHandle(GetCurrentProcess(), GetStdHandle(which), GetCurrentProcess(), out copy, 0, true, 2); return copy; }
     static int Main(string[] a)
     {
-        if (a[0] == "level") { uint level, flags; GetProcessShutdownParameters(out level, out flags); Console.WriteLine("ctl-level 0x" + level.ToString("X3")); return 0; }
+        bool badStdout = a[0] == "--bad-stdout";
+        if (badStdout) { string[] rest = new string[a.Length - 1]; Array.Copy(a, 1, rest, 0, rest.Length); a = rest; }
         Handler keep = Ignore;
         SetConsoleCtrlHandler(keep, true);
         StringBuilder line = new StringBuilder();
@@ -311,7 +311,7 @@ static class Ctl
         StartupInfo si = new StartupInfo();
         si.cb = Marshal.SizeOf(typeof(StartupInfo));
         si.flags = 0x100;
-        si.output = Inherit(-11);
+        si.output = badStdout ? new IntPtr(0x00FFFFFC) : Inherit(-11);
         si.error = Inherit(-12);
         ProcessInformation pi;
         if (!CreateProcessW(a[0], line, IntPtr.Zero, IntPtr.Zero, true, 0x200, IntPtr.Zero, null, ref si, out pi)) { Console.Error.WriteLine("ctl: CreateProcess failed " + Marshal.GetLastWin32Error()); return 90; }
@@ -440,7 +440,10 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
 
   const finished = (t, ms = 90_000) => Promise.race([t.exited, sleep(ms, 'timeout', { ref: false })]);
 
-  it('hands the program\'s exit code back when nothing stops it, and says (in hex) that no stop event had reached it', { timeout: 60_000 }, async () => {
+  // The level half proves the ORDER only: the level is raised after CreateProcess, so it cannot reach the program at creation whatever Windows does
+  // with a child (on this PC a child does not inherit it: measured outside the suite, a child of a 0x3FF parent reads 0x280, so a child-level check could
+  // not tell the old order from the new and is not made). Whether Windows waits on the 0x3FF process at a container's shutdown is build 12's to show.
+  it('hands the program\'s exit code back when nothing stops it, says (in hex) that no stop event had reached it, and raises its shutdown level (0x3FF) only after the start (Fix round 1, I2)', { timeout: 60_000 }, async () => {
     const t = launch([helperExe, 'entry', process.execPath, '-e', 'process.exit(process.env.AIM_HELPER_ENTRY === "1" ? 7 : 3)'], process.env);
     const result = await finished(t, 30_000);
     assert.deepEqual(result, { code: 7, signal: null }, t.out.stderr);
@@ -448,13 +451,6 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     assert.match(t.out.stderr, /a stop reaches it as the line "stop" on its stdin/);
     assert.match(t.out.stderr, /AIM exited with 7 \(0x00000007\) and no stop event had reached this entry; this entry exits 7 \(0x00000007\)/);
     assert.doesNotMatch(t.out.stderr, /arrived/);
-  });
-
-  it('raises its own shutdown level only after the program is started: the program runs at the default 0x280, the entry says it holds 0x3FF (Fix round 1, I2)', { timeout: 60_000 }, async () => {
-    const t = launch([helperExe, 'entry', ctlExe, 'level'], process.env);
-    const result = await finished(t, 30_000);
-    assert.deepEqual(result, { code: 0, signal: null }, t.out.stderr);
-    assert.match(t.out.stdout, /ctl-level 0x280/);
     assert.match(t.out.stderr, /this entry shuts down at level 0x3FF \(set after AIM was started, which keeps the default 0x280\)/);
     assert.ok(t.out.stderr.indexOf('started ') < t.out.stderr.indexOf('shuts down at level'), 'the level is raised after the start');
   });
@@ -542,6 +538,34 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     await waitUntil(async () => (await stillOurs(known)).length === 0, 'nothing left running', 10_000);
   });
 
+  it('a worker that ignores its stop: when the kill delay runs out both children are ended by their handles, no process is created for it, and the stop ends (Fix round 2)', { timeout: 60_000 }, async () => {
+    const folder = join(dir, 'stuck');
+    await mkdir(join(folder, 'helper'), { recursive: true });
+    await copyFile(START, join(folder, 'start.mjs'));
+    await copyFile(helperExe, join(folder, 'helper', 'aim-helper.exe'));
+    await mkdir(join(folder, 'cfg'));
+    const env = {
+      ...process.env,
+      AIM_CONFIG_DIR: join(folder, 'cfg'),
+      AIM_HELPER_PATH: '',
+      AIM_START_KILL_AFTER_MS: '1500',
+      AIM_START_CMDS: JSON.stringify([[process.execPath, join(dir, 'stubborn.mjs'), join(folder, 'worker.ready')], [process.execPath, join(dir, 'stubborn.mjs'), join(folder, 'web.ready')]]),
+    };
+    const t = launch([helperExe, 'entry', process.execPath, join(folder, 'start.mjs')], env);
+    await waitUntil(() => existsSync(join(folder, 'worker.ready')) && existsSync(join(folder, 'web.ready')), 'the two stand-ins');
+    const known = knownAlive([Number(await readFile(join(folder, 'worker.ready'), 'utf8')), Number(await readFile(join(folder, 'web.ready'), 'utf8'))]);
+    await t.breakIt();
+    const result = await finished(t, 30_000);
+    assert.deepEqual(result, { code: 1, signal: null }, t.out.stderr);
+    assert.match(t.out.stderr, /start: could not ask the worker to stop/, 'the stand-in has no token: the worker is never asked, only the kill delay ends it');
+    assert.match(t.out.stderr, /start: stop: the kill delay \(1500 ms\) ran out: ending 2 child\(ren\) by force/);
+    assert.match(t.out.stderr, /start: stop: the worker was killed by SIGKILL/);
+    assert.match(t.out.stderr, /start: stop: the web was killed by SIGKILL/);
+    assert.doesNotMatch(t.out.stderr, /ending its tree|could not list the processes/, 'both ended by their handles');
+    assert.match(t.out.stderr, /start: stopped, exit 1/);
+    await waitUntil(async () => (await stillOurs(known)).length === 0, 'both stand-ins gone', 10_000);
+  });
+
   it('a stop that has not finished within the budget is CUT: the program is ended, the entry says so and exits 1', { timeout: 60_000 }, async () => {
     const ready = join(dir, 'stubborn.ready');
     const t = launch([helperExe, 'entry', process.execPath, join(dir, 'stubborn.mjs'), ready], { ...process.env, AIM_ENTRY_STOP_MS: '1500' });
@@ -564,7 +588,16 @@ describe('the real aim-helper.exe entry over the real tree (Windows)', { skip: S
     assert.match(t.out.stderr, /this entry gives a stop 60000 ms/);
   });
 
-  it('a program that cannot be started with the stop pipe is started the plain way, and one that cannot be started at all exits 1', { timeout: 60_000 }, async () => {
+  it('the plain-start fallback: a stop pipe that cannot be made runs the program with the entry\'s stderr (and stdin) handed down, without the entry flag, and hands its code back (Fix round 2); a program that cannot be started at all exits 1', { timeout: 60_000 }, async () => {
+    const script = 'console.error("plain child: stderr reached, flag=" + (process.env.AIM_HELPER_ENTRY ?? "none")); process.exit(3)';
+    const plain = launch(['--bad-stdout', helperExe, 'entry', process.execPath, '-e', script], process.env);
+    assert.deepEqual(await finished(plain, 30_000), { code: 3, signal: null }, plain.out.stderr);
+    assert.match(plain.out.stderr, /could not start .* with a stop pipe \(DuplicateHandle failed: .*\): starting it the plain way; a docker stop then ends AIM hard/);
+    assert.match(plain.out.stderr, /the plain start goes without standard handle -11 \(DuplicateHandle failed/);
+    assert.match(plain.out.stderr, /started .* without a stop pipe/);
+    assert.match(plain.out.stderr, /plain child: stderr reached, flag=none/, 'the program wrote to the stderr the plain start handed down, and was not told a stop arrives on stdin');
+    assert.match(plain.out.stderr, /AIM exited with 3 \(0x00000003\) and no stop event had reached this entry/);
+
     const t = launch([helperExe, 'entry', join(dir, 'no-such-program.exe')], process.env);
     const result = await finished(t, 30_000);
     assert.deepEqual(result, { code: 1, signal: null }, t.out.stderr);
