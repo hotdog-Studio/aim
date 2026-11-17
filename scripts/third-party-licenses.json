@@ -55,15 +55,15 @@
     "license": "GNU Affero General Public License version 3",
     "homepage": "https://github.com/immich-app/immich"
   },
-  "@next/env@16.4.3": {
+  "@next/env@16.4.5": {
     "license": "MIT",
     "homepage": "https://github.com/vercel/next.js"
   },
-  "@next/swc-linux-arm64-gnu@16.4.3": {
+  "@next/swc-linux-arm64-gnu@16.4.5": {
     "license": "MIT",
     "homepage": "https://github.com/vercel/next.js#readme"
   },
-  "@next/swc-linux-x64-gnu@16.4.3": {
+  "@next/swc-linux-x64-gnu@16.4.5": {
     "license": "MIT",
     "homepage": "https://github.com/vercel/next.js#readme"
   },
@@ -375,7 +375,7 @@
     "license": "MIT",
     "homepage": "https://github.com/inspiredware/napi-build-utils#readme"
   },
-  "next@16.4.3": {
+  "next@16.4.5": {
     "license": "MIT",
     "homepage": "https://nextjs.org"
   },

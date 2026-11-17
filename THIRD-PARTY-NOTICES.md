@@ -42,9 +42,9 @@ dependency of the lint step; it is not in the production tree and not in the ima
 | @img/sharp-linux-x64 | 0.35.5 | Apache-2.0 | https://sharp.pixelplumbing.com |
 | @immich/cli | 3.3.5 | GNU Affero General Public License version 3 | https://github.com/immich-app/immich |
 | @immich/sdk | 3.3.5 | GNU Affero General Public License version 3 | https://github.com/immich-app/immich |
-| @next/env | 16.4.3 | MIT | https://github.com/vercel/next.js |
-| @next/swc-linux-arm64-gnu | 16.4.3 | MIT | https://github.com/vercel/next.js#readme |
-| @next/swc-linux-x64-gnu | 16.4.3 | MIT | https://github.com/vercel/next.js#readme |
+| @next/env | 16.4.5 | MIT | https://github.com/vercel/next.js |
+| @next/swc-linux-arm64-gnu | 16.4.5 | MIT | https://github.com/vercel/next.js#readme |
+| @next/swc-linux-x64-gnu | 16.4.5 | MIT | https://github.com/vercel/next.js#readme |
 | @node-rs/argon2 | 2.2.2 | MIT | https://github.com/napi-rs/node-rs |
 | @node-rs/argon2-linux-arm64-gnu | 2.2.2 | MIT | https://github.com/napi-rs/node-rs |
 | @node-rs/argon2-linux-x64-gnu | 2.2.2 | MIT | https://github.com/napi-rs/node-rs |
@@ -122,7 +122,7 @@ dependency of the lint step; it is not in the production tree and not in the ima
 | mkdirp-classic | 0.5.3 | MIT | https://github.com/mafintosh/mkdirp-classic |
 | nanoid | 3.3.20 | MIT | ai/nanoid |
 | napi-build-utils | 2.0.0 | MIT | https://github.com/inspiredware/napi-build-utils#readme |
-| next | 16.4.3 | MIT | https://nextjs.org |
+| next | 16.4.5 | MIT | https://nextjs.org |
 | node-abi | 3.101.0 | MIT | https://github.com/electron/node-abi#readme |
 | on-exit-leak-free | 2.1.2 | MIT | https://github.com/mcollina/on-exit-or-gc#readme |
 | once | 1.4.0 | ISC | https://github.com/isaacs/once |
