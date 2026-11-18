@@ -1,5 +1,4 @@
 // aim-helper.exe: the small Windows program AIM's worker (and its supervisor) talk to over stdin and stdout.
-// `aim-helper.exe entry <program> [args...]` is its other mode, the Windows image's entry (Entry.cs); everything below is the protocol mode.
 //
 // Protocol (docs/architecture.md, "The Windows helper"): UTF-8, one JSON object per line.
 //   request  { "id": <n>, "cmd": "<name>", ...args }
@@ -123,12 +122,6 @@ namespace AimHelper
 
         private static int Main(string[] args)
         {
-            if (args.Length > 0 && args[0] == "entry")
-            {
-                // The Windows image's entry (Entry.cs): runs AIM's supervisor and turns docker stop's event into its orderly stop. No protocol.
-                QuietCrashes();
-                return Entry.Run(args);
-            }
             try
             {
                 QuietCrashes();
