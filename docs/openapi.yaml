@@ -1499,14 +1499,13 @@ components:
             type: object
             required: [name, found, neededBy]
             properties:
-              name: {type: string, description: 'The name asked for: `heif-convert` stays that when `heif-dec` is what was found.'}
+              name: {type: string, description: The name asked for.}
               found: {type: boolean}
               path: {type: string, description: Where it was found (also for a shim).}
               problem: {type: string, enum: [cmd-shim], description: 'Found, but a `.cmd` or `.bat` shim, which AIM never runs.'}
               runs: {type: string, description: 'With found: true, when path is a `.cmd` shim AIM does not run itself: the JavaScript entry it starts instead with its own Node (the Immich CLI npm installs).'}
               unavailable: {type: boolean, enum: [true], description: 'Present (true) when the worker''s system has no build of this tool for the features that need it (the Linux device tools on Windows): never counted as missing. Set by the worker.'}
-              builtIn: {type: boolean, enum: [true], description: 'Present (true) when AIM does this tool''s work itself on the worker''s system (the HEIC decoder on Windows and macOS): the tool is not used and never counted as missing, whether or not it is installed. Set by the worker.'}
-              bundled: {type: boolean, enum: [true], description: 'Present (true) with found: true for what ships with AIM: the Immich CLI package (path is its JavaScript entry, started with AIM''s own Node) and a program from the folder `corepack pnpm tools:fetch` filled (path is the program). Absent for one in the tools folder or on PATH. A tool carries at most one of builtIn and bundled.'}
+              bundled: {type: boolean, enum: [true], description: 'Present (true) with found: true for what ships with AIM: the Immich CLI package (path is its JavaScript entry, started with AIM''s own Node) and a program from the folder `corepack pnpm tools:fetch` filled (path is the program). Absent for one in the tools folder or on PATH.'}
               fetchable: {type: boolean, enum: [true], description: 'Present (true) on a missing tool that `corepack pnpm tools:fetch` fetches on the worker''s system (Windows): the browser says to run it. Set by the worker.'}
               neededBy:
                 type: array

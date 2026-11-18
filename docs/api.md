@@ -165,7 +165,7 @@ Health, the live state and the event stream.
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `GET /api/health` | none | Liveness and schema version |
-| `GET /api/state` | session | The live state, with the tools report (`health.tools`: each program found or not; `bundled`, `builtIn`, `fetchable` and `unavailable` say where it came from or why it is not needed; on Windows the list also holds `aim-helper`, the helper built with AIM and found by its own path, which is never fetched) |
+| `GET /api/state` | session | The live state, with the tools report (`health.tools`: each program found or not; `bundled`, `fetchable` and `unavailable` say where it came from or why it is not needed (`builtIn`, which `v1.18.2` to `v1.18.6` set on libheif's tools, is gone: no program is needed for HEIC); on Windows the list also holds `aim-helper`, the helper built with AIM and found by its own path, which is never fetched) |
 | `GET /api/events` | session | Server-sent events |
 
 ### Devices
