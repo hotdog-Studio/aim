@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: AIM web API
-  version: '1.18'
+  version: '1.19'
   summary: The HTTP API of AIM's web app, the one its own pages use.
   description: |
     AIM (Automatic Import Machine) imports the cards and cameras plugged into a server to its
