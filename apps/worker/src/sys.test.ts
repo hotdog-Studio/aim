@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EndTreeOptions } from './sys.ts';
 import { createToolResolver, setToolResolver, resolveTool } from './tools.ts';
-import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
+import { CIM_UTC_TICKS, WINDOWS_LISTING, commandExists, setKillNote, descendantsOf, deviceHeld, endTree, parseWindowsListing, provenDescendants, realRun, runWindowsListing, run, setProcessTable, setRunner, setStreamRunner, setTreeEnd, setTreePlatform, startTimeOfStat, stream, runTaskkill, treeKiller, SysError } from './sys.ts';
 import type { ListedProcess } from './sys.ts';
 import { currentPlatform } from '@aim/core/platform';
 
@@ -401,6 +401,25 @@ describe('stream', () => {
         await rm(dir, { recursive: true, force: true });
       }
     }, 15_000);
+
+    it('ends a sleeper that ignores SIGTERM, leads a group of its own and outlives the tool that started it, when the signal aborts (Task 212, the real /proc)', async () => {
+      // The tool dies on SIGTERM; its child (own group, SIGTERM ignored) is then adopted by init or a subreaper and only the SIGKILL of the
+      // pid-and-start-time record can end it. Which adopter this box has is not decided here: on Linux the real /proc readers run.
+      const sleeper = 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 30000)';
+      const tool: [string, string[]] = [
+        node,
+        ['-e', `const c = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(sleeper)}], { detached: true, stdio: "ignore" }); console.log(c.pid); setTimeout(() => {}, 30000)`],
+      ];
+      const controller = new AbortController();
+      let grandchild = 0;
+      const err = await withGrandchild(tool, { signal: controller.signal }, (pid) => {
+        grandchild = pid;
+        controller.abort();
+      });
+      expect(err.message).toContain('aborted');
+      expect(grandchild).toBeGreaterThan(1);
+      expect(await goneWithin(grandchild, 300)).toBe(true);
+    }, 20_000);
 
     it('signals again, at SIGKILL, what a surviving descendant started during the grace (R582)', async () => {
       // pids no process holds on any box this runs on: the fake process.kill below never lets a signal reach them.
@@ -1030,6 +1049,119 @@ describe('endTree (Task 187)', () => {
         throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
       };
       await expect(endTree(tool, { platform, grace: false, signalProcess: gone })).resolves.toBeUndefined();
+    });
+  });
+
+  describe('on Linux a process is a pid and a start time (Task 212, design §6.2)', () => {
+    const tool = 5000;
+    const child = 5001;
+    const grandchild = 5002;
+    const stranger = 5003;
+    const subreaper = 900; // a user's `systemd --user`: adopts orphans, is not pid 1
+
+    /**
+     * Runs the ladder over a /proc that answers twice (before SIGTERM, when the grace is up), with the start times a recorded pid has
+     * in each phase (`starts[0]` before, `starts[1]` at the SIGKILL). A pid missing from a phase's map cannot be read (it is gone).
+     */
+    const ladder = async (tables: [Map<number, number>, Map<number, number>], starts: [Map<number, string>, Map<number, string>]) => {
+      const sent: Array<[number, string]> = [];
+      let reads = 0;
+      let phase = 0;
+      setProcessTable({
+        proc: () => tables[Math.min(reads++, 1)],
+        startOf: (pid) => starts[phase]!.get(pid),
+        ps: () => {
+          throw new Error('ps ran');
+        },
+      });
+      await endTree(tool, {
+        platform: 'linux',
+        grace: true,
+        signalProcess: (pid, signal) => sent.push([pid, signal]),
+        wait: async () => {
+          phase = 1;
+        },
+      });
+      return { sent, killed: sent.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid) };
+    };
+
+    it('ends a grandchild whose parent died in the grace and which a process that is not pid 1 adopted: its start time is the same', async () => {
+      const { killed } = await ladder(
+        [new Map([[child, tool], [grandchild, child]]), new Map([[grandchild, subreaper]])],
+        [new Map([[child, '100'], [grandchild, '200']]), new Map([[grandchild, '200']])],
+      );
+      expect(killed).toEqual([-tool, grandchild]);
+    });
+
+    it('does not signal a stranger that took a pid in the grace: the pid has another start time, whoever its parent is', async () => {
+      const { killed, sent } = await ladder(
+        [new Map([[child, tool], [stranger, child]]), new Map([[stranger, 77]])],
+        [new Map([[child, '100'], [stranger, '300']]), new Map([[stranger, '999']])],
+      );
+      expect(sent.filter(([, signal]) => signal === 'SIGTERM').map(([pid]) => pid)).toEqual([-tool, child, stranger]);
+      expect(killed).toEqual([-tool]);
+      // The same pid under the same parent but with another start time is a stranger too.
+      const sameParent = await ladder(
+        [new Map([[child, tool], [stranger, child]]), new Map([[stranger, child]])],
+        [new Map([[child, '100'], [stranger, '300']]), new Map([[stranger, '999']])],
+      );
+      expect(sameParent.killed).toEqual([-tool]);
+    });
+
+    it('skips a pid that vanished between the two reads, and one whose start time could not be read the first time, without an error', async () => {
+      const { killed } = await ladder(
+        [new Map([[child, tool], [grandchild, child], [stranger, child]]), new Map([[grandchild, subreaper], [stranger, subreaper]])],
+        // the grandchild is gone at the second read; the stranger's start time was never read (it ended while the first table was taken);
+        // the child is the same process still, so it is the one pid signalled again
+        [new Map([[child, '100'], [grandchild, '200']]), new Map([[child, '100'], [stranger, '300']])],
+      );
+      expect(killed).toEqual([-tool, child]);
+    });
+
+    it('still ends what a surviving descendant started during the grace (found by the fresh table, not by a start time)', async () => {
+      const later = 5004;
+      const { killed } = await ladder(
+        [new Map([[child, tool]]), new Map([[child, tool], [later, child]])],
+        [new Map([[child, '100']]), new Map([[child, '100'], [later, '400']])],
+      );
+      expect(killed).toEqual([-tool, child, later]);
+    });
+
+    it('reads a start time after the last ")" of the line: a command name may hold spaces and parentheses', () => {
+      const after = 'S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 1000 5 18446744073709551615';
+      expect(startTimeOfStat(`4242 (sleep) ${after}`)).toBe('987654');
+      expect(startTimeOfStat(`4242 (my (odd) tool) ${after}`)).toBe('987654');
+      expect(startTimeOfStat(`4242 (a b) c) ${after}`)).toBe('987654');
+      expect(startTimeOfStat(`4242 (x) S 1 2 3 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 12`)).toBe('12');
+    });
+
+    it('reads no start time from a line that is cut short or has none', () => {
+      expect(startTimeOfStat('')).toBeUndefined();
+      expect(startTimeOfStat('4242 (sleep) S 1 4242')).toBeUndefined();
+      expect(startTimeOfStat('4242 sleep S 1')).toBeUndefined();
+      expect(startTimeOfStat('4242 (x) S 1 2 3 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 not-a-number')).toBeUndefined();
+    });
+
+    it('keeps the parent guard where there is no /proc: the start times are never asked for, and the cases of the old guard hold', async () => {
+      const sent: Array<[number, string]> = [];
+      let reads = 0;
+      const orphan = 5004;
+      setProcessTable({
+        proc: () => undefined,
+        startOf: () => {
+          throw new Error('a start time was asked for without /proc');
+        },
+        ps: () => {
+          reads += 1;
+          const text = reads === 1
+            ? `${child} ${tool}\n${grandchild} ${child}\n${stranger} ${child}\n${orphan} ${child}\n`
+            : `${child} ${tool}\n${stranger} 77\n${orphan} 1\n${grandchild} ${subreaper}\n`;
+          return text;
+        },
+      });
+      await endTree(tool, { platform: 'linux', grace: true, signalProcess: (pid, signal) => sent.push([pid, signal]), wait: async () => undefined });
+      // the old guard: under its old parent, or under init; one adopted by a process that is not init is left, as before
+      expect(sent.filter(([, signal]) => signal === 'SIGKILL').map(([pid]) => pid)).toEqual([-tool, child, orphan]);
     });
   });
 

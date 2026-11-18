@@ -258,7 +258,7 @@
       "file": "apps/worker/src/sys.test.ts",
       "title": "and what the tool started (R576) (POSIX only: sh, /proc and process groups; the Windows twin is \"on Windows (Task 187)\")",
       "group": "posix-processes",
-      "cases": 6
+      "cases": 7
     },
     {
       "file": "apps/worker/src/sys.test.ts",

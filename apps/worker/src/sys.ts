@@ -208,6 +208,34 @@ export interface ProcessTable {
   proc: () => Map<number, number> | undefined;
   /** The text of `ps -A -o pid=,ppid=` (one "pid ppid" line per process); throws when `ps` cannot run. */
   ps: () => string;
+  /**
+   * The start time of one process (field 22 of its `/proc/<pid>/stat`, in clock ticks since boot, as text), or undefined when it cannot be
+   * read: the process is gone, or there is no `/proc`. Together with its pid it names a process for as long as it lives (design §6.2). Optional:
+   * a table without it identifies a process by its parent alone, as the `ps` fallback does.
+   */
+  startOf?: (pid: number) => string | undefined;
+}
+
+/** The field of `/proc/<pid>/stat` that holds the start time, as an index into what follows the command name: fields 3 (state) onward, so 22 - 3. */
+const STAT_START_INDEX = 19;
+
+/**
+ * The start time (field 22) of a `/proc/<pid>/stat` line, or undefined when the line has none. The command name (field 2) may hold spaces and
+ * parentheses, so the fields are counted from the LAST ")" of the line, after which nothing but numbers and letters follows.
+ */
+export function startTimeOfStat(stat: string): string | undefined {
+  const close = stat.lastIndexOf(')');
+  if (close < 0) return undefined;
+  const start = stat.slice(close + 2).trim().split(' ')[STAT_START_INDEX];
+  return start !== undefined && /^\d+$/.test(start) ? start : undefined;
+}
+
+function readStartTime(pid: number): string | undefined {
+  try {
+    return startTimeOfStat(readFileSync(`/proc/${pid}/stat`, 'utf8'));
+  } catch {
+    return undefined; // the process ended, or there is no /proc
+  }
 }
 
 function readProc(): Map<number, number> | undefined {
@@ -233,6 +261,7 @@ function readProc(): Map<number, number> | undefined {
 
 const REAL_TABLE: ProcessTable = {
   proc: readProc,
+  startOf: readStartTime,
   // A fixed path, never a PATH lookup (Sonar S4036): procps' home on Debian (merged-usr links `/bin` to `/usr/bin`) and on
   // macOS; where it is absent the call throws and the fallback finds nothing, like any other failure of it.
   ps: () => execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }),
@@ -260,6 +289,12 @@ function parentsFromPs(): Map<number, number> {
 }
 
 const parentsOfAll = (): Map<number, number> => processTable.proc() ?? parentsFromPs();
+
+/** The process table and whether `/proc` gave it (only then are start times to be had, see `ProcessTable.startOf`). */
+function readTable(): { parents: Map<number, number>; fromProc: boolean } {
+  const fromProc = processTable.proc();
+  return fromProc ? { parents: fromProc, fromProc: true } : { parents: parentsFromPs(), fromProc: false };
+}
 
 /** Every process that descends from `root` in `parents` (pid -> parent pid): children, their children, ... */
 function descendantsIn(parents: ReadonlyMap<number, number>, root: number): number[] {
@@ -565,9 +600,12 @@ async function taskkillPids(file: string, pids: readonly number[], opts: EndTree
  * the union) and signals the union, which catches what a surviving descendant started during the grace; what is started after that
  * second snapshot, or by a descendant that has already died (its child is re-parented and no longer found below the tool), is not
  * found. A pid in `known` whose process exits during the 2 s grace could be handed to an unrelated process before the SIGKILL reaches
- * it; the SIGKILL therefore signals an old pid only while the fresh table still shows it under the parent it had (or init).
- * Limit, a price of that guard (added in Sprint 18's final wave, R1214): an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`)
- * is no longer signalled at the SIGKILL; pid 1 is the adopter in the image and on macOS.
+ * it; the SIGKILL therefore signals an old pid only while it is still the same process. With `/proc` a process is its pid AND its start time
+ * (field 22 of its `stat`, recorded with the snapshot): a pid is signalled again exactly when a fresh read gives the same start time, whoever
+ * its parent is now, so an orphan adopted by a subreaper that is not pid 1 (a Linux user's `systemd --user`, where the desktop app runs) is ended
+ * and a stranger that reused the pid, or a process that is gone, is not signalled (design §6.2).
+ * Limit, where there is no `/proc` (the `ps` fallback): a process is identified by its parent alone, so an orphan adopted by anything but pid 1
+ * is not signalled at the SIGKILL.
  */
 async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
   const send = opts.signalProcess ?? ((target: number, signal: NodeJS.Signals): void => {
@@ -590,20 +628,28 @@ async function endPosixTree(pid: number, opts: EndTreeOptions): Promise<void> {
     }
     for (const other of known) quietly(other, signal);
   };
-  const before = parentsOfAll();
+  const { parents: before, fromProc } = readTable();
   let known = descendantsIn(before, pid);
   if (!opts.grace) {
     signalTree('SIGKILL', known);
     return;
   }
+  // With /proc each process of the snapshot is recorded as its pid AND its start time, read before anything is signalled (design §6.2).
+  const startOf = fromProc ? processTable.startOf : undefined;
+  const recorded = startOf ? new Map(known.map((other) => [other, startOf(other)] as const)) : undefined;
   signalTree('SIGTERM', known);
   await (opts.wait ?? graceTimer)(KILL_GRACE_MS, opts.cancel);
   if (opts.cancel?.aborted) return;
   // What a surviving descendant started during the grace joins the first snapshot (R582). A pid of the first snapshot is signalled again only
-  // if the fresh table still shows it under the parent it had (or under init, which adopts the orphans of a tool that has gone): one that is
-  // gone needs nothing, and one now shown under another parent is a stranger that took the pid (R582's window, closed).
+  // while it is still the same process: with /proc, a fresh read of its start time gives the one recorded, whoever its parent is now (an orphan
+  // adopted by a user's `systemd --user` is ended; one that is gone, or whose pid a stranger took, has no such time and is left); without /proc,
+  // while the fresh table still shows it under the parent it had or under init, which adopts the orphans of a tool that has gone.
   const fresh = parentsOfAll();
-  const stillThere = (other: number): boolean => fresh.get(other) === before.get(other) || fresh.get(other) === 1;
+  const stillThere = (other: number): boolean => {
+    if (!startOf || !recorded) return fresh.get(other) === before.get(other) || fresh.get(other) === 1;
+    const was = recorded.get(other);
+    return was !== undefined && startOf(other) === was;
+  };
   known = unionOf(
     known.filter((other) => stillThere(other)),
     descendantsIn(fresh, pid),
