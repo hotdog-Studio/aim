@@ -97,17 +97,27 @@ export interface DriveProbe {
   timeoutMs?: number;
   /** A one-shot timer; tests fire it by hand. */
   timer?: StatTimer;
-  /** The letters whose stat has not ended; one stat per letter is ever open. Default the module's own set. */
-  outstanding?: Set<string>;
+  /** The letters whose stat has not ended, with what a request can share of it; one stat per letter is ever open. Default the module's own map. */
+  outstanding?: Map<string, OpenDriveProbe>;
+}
+
+/** The open stat of one letter: the bounded answer of the request that started it (later requests share it), and whether that bound has run out. */
+export interface OpenDriveProbe {
+  /** Whether the letter answered within the bound; settles when the bound runs out or the stat ends. */
+  answer: Promise<boolean>;
+  /** The bound ran out and the stat is still open: later requests leave the letter out at once. */
+  expired: boolean;
 }
 
 /** The letters whose stat the picker has open now, across requests: a mapped drive that is down holds its thread for a minute or more, and is not asked again meanwhile. */
-const drivesOutstanding = new Set<string>();
+const drivesOutstanding = new Map<string, OpenDriveProbe>();
 
 /**
  * The drive letters A-Z whose root answers a stat within the bound, as `A:\`: all 26 probed together on `boundedStat` (the card lister's probe,
- * `fsutil.ts`), never a synchronous call, so a drive that is down cannot hold the worker's event loop. A letter that does not answer in
- * time is left out, and is not asked again while its first stat is still open.
+ * `fsutil.ts`), never a synchronous call, so a drive that is down cannot hold the worker's event loop. A request that finds a letter's stat
+ * open shares its bounded answer, so overlapping requests get the same list; a letter is left out when its probe ran into the bound or the
+ * system said it is not there. Once the bound has run out, later requests leave the letter out without waiting and without a second stat, until
+ * the first stat has ended.
  */
 export async function existingDrives(probe: DriveProbe = {}): Promise<string[]> {
   const asks = probe.stat ?? ((root: string) => stat(root));
@@ -116,17 +126,23 @@ export async function existingDrives(probe: DriveProbe = {}): Promise<string[]> 
   const letters = Array.from({ length: 26 }, (_, i) => String.fromCodePoint(65 + i));
   const there = await Promise.all(
     letters.map(async (letter) => {
-      if (outstanding.has(letter)) return false;
-      // The letter stays outstanding until its own stat ends, whenever that is: a late answer is never raced by a second stat.
+      const open = outstanding.get(letter);
+      if (open !== undefined) return open.expired ? false : await open.answer;
+      const entry: OpenDriveProbe = { answer: Promise.resolve(false), expired: false };
+      outstanding.set(letter, entry);
+      // The letter stays open until its own stat ends, whenever that is: a late answer is never raced by a second stat.
       const tracked = async (root: string): Promise<unknown> => {
-        outstanding.add(letter);
         try {
           return await asks(root);
         } finally {
-          outstanding.delete(letter);
+          if (outstanding.get(letter) === entry) outstanding.delete(letter);
         }
       };
-      return (await boundedStat(`${letter}:\\`, tracked, timeoutMs, probe.timer)).kind === 'answered';
+      entry.answer = boundedStat(`${letter}:\\`, tracked, timeoutMs, probe.timer).then((outcome) => {
+        entry.expired = outcome.kind === 'timeout';
+        return outcome.kind === 'answered';
+      });
+      return await entry.answer;
     }),
   );
   return letters.filter((_, i) => there[i]).map((letter) => `${letter}:\\`);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ForbiddenError, existingDrives, listDirs, pickerRoots, underAllowedFolders, underAllowedRoots } from './fsdirs.ts';
+import type { OpenDriveProbe } from './fsdirs.ts';
 
 // Passes through to the real realpath; a test makes it fail for one path to stand in for ELOOP or EACCES.
 vi.mock('node:fs', async (importOriginal) => {
@@ -203,7 +204,7 @@ describe('any folder allowed (D113)', () => {
   it('pickerRoots never blocks the event loop: a letter that does not answer is left out at the bound, and is not probed again while it is open', async () => {
     const timers: Array<() => void> = [];
     const calls: string[] = [];
-    const outstanding = new Set<string>();
+    const outstanding = new Map<string, OpenDriveProbe>();
     const probe = {
       // E: never answers; every other letter answers at once, F: too.
       stat: (r: string): Promise<unknown> => {
@@ -242,9 +243,86 @@ describe('any folder allowed (D113)', () => {
     }
   });
 
+  describe('requests that overlap share the probe of a letter', () => {
+    // A machine with drives C:, D:, E:; E: hangs when `hang` is set. No `outstanding` is passed, so these run on the module's own state, as the worker does.
+    let hung: Array<() => void>;
+    let calls: string[];
+    let timers: Array<() => void>;
+    let hang: boolean;
+    const probe = () => ({
+      stat: (r: string): Promise<unknown> => {
+        calls.push(r);
+        if (r === 'E:\\' && hang) return new Promise<void>((resolve) => hung.push(resolve));
+        return ['C:\\', 'D:\\', 'E:\\'].includes(r) ? Promise.resolve({}) : Promise.reject(new Error('ENOENT'));
+      },
+      timer: (fn: () => void): (() => void) => {
+        timers.push(fn);
+        return () => undefined;
+      },
+    });
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+    beforeEach(() => {
+      hung = [];
+      calls = [];
+      timers = [];
+      hang = false;
+    });
+    afterEach(async () => {
+      for (const answer of hung) answer();
+      await settle();
+    });
+
+    it('two requests started together on healthy drives both get every drive', async () => {
+      const [first, second] = await Promise.all([pickerRoots(ANY, 'win32', probe()), pickerRoots(ANY, 'win32', probe())]);
+      expect(first).toEqual(['C:\\', 'D:\\', 'E:\\']);
+      expect(second).toEqual(first);
+      // The second shares the first's probes: one stat per letter.
+      expect(calls).toHaveLength(26);
+    });
+
+    it('two requests overlapping while one letter hangs both return at the bound without it, with one stat of it', async () => {
+      hang = true;
+      const first = pickerRoots(ANY, 'win32', probe());
+      const second = pickerRoots(ANY, 'win32', probe());
+      await settle();
+      for (const fire of timers) fire();
+      expect(await Promise.all([first, second])).toEqual([['C:\\', 'D:\\'], ['C:\\', 'D:\\']]);
+      expect(calls.filter((c) => c === 'E:\\')).toHaveLength(1);
+    });
+
+    it('a request after the bound, while that stat is still open, returns at once without the letter and without a new stat', async () => {
+      hang = true;
+      const first = pickerRoots(ANY, 'win32', probe());
+      await settle();
+      for (const fire of timers) fire();
+      await first;
+      const asked = calls.length;
+      const timersBefore = timers.length;
+      // Nothing is fired by hand: the answer must not wait for any timer.
+      expect(await pickerRoots(ANY, 'win32', probe())).toEqual(['C:\\', 'D:\\']);
+      expect(calls.filter((c) => c === 'E:\\')).toHaveLength(1);
+      // The other 25 letters are asked as usual; the open one is not asked again and starts no timer.
+      expect(calls).toHaveLength(asked + 25);
+      expect(timers).toHaveLength(timersBefore + 25);
+    });
+
+    it('when the hung stat finally answers, the next request probes the letter afresh', async () => {
+      hang = true;
+      const first = pickerRoots(ANY, 'win32', probe());
+      await settle();
+      for (const fire of timers) fire();
+      await first;
+      hang = false;
+      for (const answer of hung) answer();
+      await settle();
+      expect(await pickerRoots(ANY, 'win32', probe())).toEqual(['C:\\', 'D:\\', 'E:\\']);
+      expect(calls.filter((c) => c === 'E:\\')).toHaveLength(2);
+    });
+  });
+
   it('pickerRoots lists the letter again once its open stat has answered', async () => {
     let answer: (() => void) | undefined;
-    const outstanding = new Set<string>();
+    const outstanding = new Map<string, OpenDriveProbe>();
     const timers: Array<() => void> = [];
     const probe = {
       stat: (r: string): Promise<unknown> => (r === 'E:\\' ? new Promise<void>((resolve) => (answer = resolve)) : Promise.resolve({})),
