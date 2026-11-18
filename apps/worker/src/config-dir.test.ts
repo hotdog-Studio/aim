@@ -310,6 +310,16 @@ describe('prepareConfigDir on Windows, when icacls refuses', () => {
     ).rejects.toBeInstanceOf(ConfigDirNotPrivate);
   });
 
+  it('says the real icacls error for the per-user default folder of a desktop install, even with no USERPROFILE to build the import folder from', async () => {
+    const env = { ...WIN_ENV, AIM_DESKTOP: '1', LOCALAPPDATA: 'D:\\Users\\a\\AppData\\Local' };
+    const dir = 'D:\\Users\\a\\AppData\\Local\\AIM\\config';
+    const removed: string[] = [];
+    const result = await prepareConfigDir(dir, 'win32', { run: fakeRun(refused).run, log: () => {}, env, mkdir: () => Promise.resolve(dir), rmdir: (d) => Promise.resolve(removed.push(d)), ...aclFiles().deps }).catch((e: unknown) => e);
+    expect(result).toBeInstanceOf(ConfigDirNotPrivate);
+    expect((result as Error).message).toContain('Access is denied');
+    expect(removed).toEqual([dir]);
+  });
+
   it('starts on a folder the owner chose and says so: one log line and one system.error, and the check still runs', async () => {
     const dir = 'D:\\Data\\AIM';
     const { run, calls } = fakeRun(refused);

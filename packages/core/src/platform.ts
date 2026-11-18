@@ -58,8 +58,8 @@ function desktopImportRoot(platform: 'linux' | 'win32', env: NodeJS.ProcessEnv):
   return platform === 'win32' ? path.win32.join(home, 'Pictures', 'AIM') : path.posix.join(home, 'Pictures', 'AIM');
 }
 
-/** The platform's config folder: the per-user one in desktop mode (`desktopConfigDir`), else Linux `/config`, Windows `<ProgramData>\AIM`. macOS throws. */
-function defaultConfigDirOf(platform: Platform, env: NodeJS.ProcessEnv): string {
+/** The platform's default config folder, whatever `AIM_CONFIG_DIR` says: the per-user one in desktop mode (`desktopConfigDir`), else Linux `/config`, Windows `<ProgramData>\AIM`. macOS throws. It needs no home for the import folder, as `defaultDirs` does. */
+export function defaultConfigDirOf(platform: Platform, env: NodeJS.ProcessEnv): string {
   if (platform === 'darwin') throw new ConfigDirRequired();
   if (isDesktop(env)) return desktopConfigDir(platform, env);
   if (platform === 'linux') return '/config';

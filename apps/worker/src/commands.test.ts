@@ -681,7 +681,7 @@ describe('worker commands', { timeout: 20_000 }, () => {
           uploadSource: new UploadSource(worker.uploads),
         });
       await mkdir(path.join(roots, 'a'), { recursive: true });
-      for (const env of [{ AIM_ALLOWED_ROOTS: '*' }, { AIM_DESKTOP: '1', HOME: roots }]) {
+      for (const env of [{ AIM_ALLOWED_ROOTS: '*' }, { AIM_DESKTOP: '1', HOME: roots, USERPROFILE: roots, LOCALAPPDATA: roots }]) {
         expect(await commandsFor(env, 'linux').listDirs(undefined)).toMatchObject({ path: '', roots: ['/'], dirs: [{ name: '/', path: '/' }] });
         expect((await commandsFor(env).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
       }

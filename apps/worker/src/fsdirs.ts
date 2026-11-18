@@ -1,10 +1,11 @@
-import { readdir } from 'node:fs/promises';
-import { existsSync, realpathSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { allowedRootsOf, anyRootAllowed, configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { ForbiddenError, NotFoundError } from './errors.ts';
-import { freeBytes, isMountpoint } from './fsutil.ts';
+import { ROOT_STAT_TIMEOUT_MS, boundedStat, freeBytes, isMountpoint } from './fsutil.ts';
+import type { RootStat, StatTimer } from './fsutil.ts';
 import { isWithinRoot, pathFor } from './root-compare.ts';
 
 export { ForbiddenError } from './errors.ts';
@@ -81,22 +82,63 @@ export function underAllowedRoots(abs: string, roots: string[], platform: Platfo
  */
 export function underAllowedFolders(value: string, env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()): boolean {
   const path = pathFor(platform);
-  if (anyRootAllowed(env, platform)) return underAllowedRoots(value, [], platform, true);
+  if (anyRootAllowed(env, platform)) {
+    // With any folder allowed, the config folder (which holds the database, the worker token and the scripts) and what lies inside it is not one.
+    return underAllowedRoots(value, [], platform, true) && !underConfigDir(value, env, platform);
+  }
   return underAllowedRoots(path.resolve(value), allowedRoots(env, platform), platform);
 }
 
-/** The drive letters A-Z whose root exists now, as `A:\`. `exists` is injected so a test names the drives. */
-export function existingDrives(exists: (root: string) => boolean = existsSync): string[] {
-  return Array.from({ length: 26 }, (_, i) => `${String.fromCodePoint(65 + i)}:\\`).filter((root) => exists(root));
+/** What the picker's drive probe takes: the stat, its bound and timer, and the letters whose stat is still open. All default to the real ones. */
+export interface DriveProbe {
+  /** Asks a drive root; any answer is "there", a refusal is "not". Default `fs.promises.stat`. */
+  stat?: RootStat;
+  /** Default `ROOT_STAT_TIMEOUT_MS`, the bound the card lister uses. */
+  timeoutMs?: number;
+  /** A one-shot timer; tests fire it by hand. */
+  timer?: StatTimer;
+  /** The letters whose stat has not ended; one stat per letter is ever open. Default the module's own set. */
+  outstanding?: Set<string>;
+}
+
+/** The letters whose stat the picker has open now, across requests: a mapped drive that is down holds its thread for a minute or more, and is not asked again meanwhile. */
+const drivesOutstanding = new Set<string>();
+
+/**
+ * The drive letters A-Z whose root answers a stat within the bound, as `A:\`: all 26 probed together on `boundedStat` (the card lister's probe,
+ * `fsutil.ts`), never a synchronous call, so a drive that is down cannot hold the worker's event loop. A letter that does not answer in
+ * time is left out, and is not asked again while its first stat is still open.
+ */
+export async function existingDrives(probe: DriveProbe = {}): Promise<string[]> {
+  const asks = probe.stat ?? ((root: string) => stat(root));
+  const outstanding = probe.outstanding ?? drivesOutstanding;
+  const timeoutMs = probe.timeoutMs ?? ROOT_STAT_TIMEOUT_MS;
+  const letters = Array.from({ length: 26 }, (_, i) => String.fromCodePoint(65 + i));
+  const there = await Promise.all(
+    letters.map(async (letter) => {
+      if (outstanding.has(letter)) return false;
+      // The letter stays outstanding until its own stat ends, whenever that is: a late answer is never raced by a second stat.
+      const tracked = async (root: string): Promise<unknown> => {
+        outstanding.add(letter);
+        try {
+          return await asks(root);
+        } finally {
+          outstanding.delete(letter);
+        }
+      };
+      return (await boundedStat(`${letter}:\\`, tracked, timeoutMs, probe.timer)).kind === 'answered';
+    }),
+  );
+  return letters.filter((_, i) => there[i]).map((letter) => `${letter}:\\`);
 }
 
 /**
- * The roots the directory picker starts from: `/` on POSIX and the drives that exist now on Windows when any folder is allowed
+ * The roots the directory picker starts from: `/` on POSIX and the drives that answer now on Windows when any folder is allowed
  * (`anyRootAllowed`), else the allowed roots.
  */
-export function pickerRoots(env: NodeJS.ProcessEnv, platform: Platform = currentPlatform(), exists?: (root: string) => boolean): string[] {
+export async function pickerRoots(env: NodeJS.ProcessEnv, platform: Platform = currentPlatform(), probe?: DriveProbe): Promise<string[]> {
   if (!anyRootAllowed(env, platform)) return allowedRoots(env, platform);
-  return platform === 'win32' ? existingDrives(exists) : ['/'];
+  return platform === 'win32' ? await existingDrives(probe) : ['/'];
 }
 
 /**
@@ -125,7 +167,8 @@ async function entriesOf(dir: string): Promise<Dirent[]> {
 
 /**
  * The subfolders of `p` (hidden ones left out, sorted by name) with its free space. `p` is
- * resolved first and must be one of `roots` or lie below one, else ForbiddenError; without `p`
+ * resolved first and must be one of `roots` or lie below one (any absolute path, bar the config folder and what is inside it, when any folder
+ * is allowed), else ForbiddenError; without `p`
  * the listing holds the roots themselves. `is_mountpoint` on Windows is the drive rule of `isMountpoint` (`env` names the system
  * drive); the listing carries `platform` so the picker knows which worker it is talking to.
  */
@@ -150,8 +193,12 @@ export async function listDirs(
     }
     throw new ForbiddenError('Path is outside the allowed roots');
   }
+  // With any folder allowed the config folder is not an allowed folder: refused as a path outside, and not offered as a child to browse into.
+  if (anyRoot && underConfigDir(abs, env, platform)) throw new ForbiddenError('Path is outside the allowed roots');
+  const hidden = anyRoot ? [path.resolve(configDirOf(env, platform)), realPathOf(configDirOf(env, platform), platform)] : [];
   const dirs = (await entriesOf(abs))
     .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+    .filter((e) => !hidden.some((h) => h !== undefined && isWithinRoot(path.join(abs, e.name), h, platform)))
     .map((e) => e.name)
     .sort((a, b) => a.localeCompare(b))
     .map((name) => ({ name, path: path.join(abs, name) }));

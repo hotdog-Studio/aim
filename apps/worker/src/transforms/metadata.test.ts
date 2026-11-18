@@ -966,6 +966,19 @@ describe('validate and create (R533)', () => {
     expect(await problems({ gpx_dir: path.join(roots, 'file.gpx') })).toEqual([{ path: 'gpx_dir', message: 'Not a folder' }]);
   });
 
+  it('refuses the config folder as the tracks folder when any folder is allowed', async () => {
+    const configDir = path.join(dir, 'cfg');
+    await mkdir(path.join(configDir, 'tracks'), { recursive: true });
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      stub();
+      const refused = [{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }];
+      expect(await problems({ gpx_dir: configDir })).toEqual(refused);
+      expect(await problems({ gpx_dir: path.join(configDir, 'tracks') })).toEqual(refused);
+      expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: configDir }))).toThrow('gpx_dir: Must be under AIM_ALLOWED_ROOTS');
+    }
+  });
+
   it('takes a tracks folder anywhere when any folder is allowed, a relative one still refused', async () => {
     const outside = await gpxDir('day.gpx', []);
     vi.stubEnv('AIM_ALLOWED_ROOTS', '*');

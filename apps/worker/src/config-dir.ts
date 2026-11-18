@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { anyRootAllowed, currentPlatform, defaultDirs, defaultImportRoot, isDesktop } from '@aim/core/platform';
+import { anyRootAllowed, currentPlatform, defaultConfigDirOf, defaultImportRoot, isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { messageOf } from './errors.ts';
@@ -167,7 +167,7 @@ async function makePrivate(dir: string, account: string, icacls: string, env: No
   try {
     await deps.run(icacls, icaclsGrantArgs(dir, account), { timeoutMs: 15_000 });
   } catch (e) {
-    const sameAsDefault = path.win32.normalize(dir).toLowerCase() === path.win32.normalize(defaultDirs('win32', env).configDir).toLowerCase();
+    const sameAsDefault = path.win32.normalize(dir).toLowerCase() === path.win32.normalize(defaultConfigDirOf('win32', env)).toLowerCase();
     if (sameAsDefault) {
       // Left as it was found, so the next start tries again and does not take an open folder for a private one.
       await (deps.rmdir ?? rmdir)(dir).catch(() => undefined);

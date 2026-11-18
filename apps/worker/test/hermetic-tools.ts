@@ -16,3 +16,8 @@
 import { hermeticTools } from './helpers/hermetic.ts';
 
 hermeticTools(expect.getState().testPath, process.env);
+
+// The three variables that make the worker's folder rules desktop rules (AIM_DESKTOP=1, AIM_ALLOWED_ROOTS=* or unset in desktop mode, AIM_IMPORT_ROOT)
+// start unset in every test file, so a developer's shell that has them set does not turn a test that takes the default `process.env`
+// (`listDirs`, `underAllowedRoots`) into an any-folder run. A test that wants one sets it itself (`vi.stubEnv`, or an env it passes).
+for (const name of ['AIM_DESKTOP', 'AIM_IMPORT_ROOT', 'AIM_ALLOWED_ROOTS']) delete process.env[name];

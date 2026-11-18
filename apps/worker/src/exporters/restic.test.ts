@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -886,6 +886,18 @@ describe('restic validate() and test()', () => {
     expect(await resticExporter.create('t', configOf()).validate()).toEqual([NOT_INSTALLED]);
     expect(await resticExporter.create('t', configOf()).test!()).toEqual({ ok: false, message: NOT_INSTALLED });
     expect(calls).toHaveLength(0);
+  });
+
+  it('refuses a local repository in the config folder when any folder is allowed', async () => {
+    const configDir = path.join(dir, 'cfg');
+    await mkdir(configDir, { recursive: true });
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      stub();
+      expect(locationProblem(configDir)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
+      expect(locationProblem(path.join(configDir, 'repo'))).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
+      expect(locationProblem(path.join(dir, 'elsewhere', 'repo'))).toBeUndefined();
+    }
   });
 
   it('takes a local repository anywhere when any folder is allowed, and still refuses a "*" beside another entry', () => {

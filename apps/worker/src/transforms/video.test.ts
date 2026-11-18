@@ -579,6 +579,19 @@ describe('video transformer: the config checks (R533)', () => {
     expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
   });
 
+  it('refuses a LUT inside the config folder when any folder is allowed', async () => {
+    const configDir = path.join(dir, 'cfg');
+    await mkdir(configDir, { recursive: true });
+    const lut = path.join(configDir, 'in-config.cube');
+    await writeFile(lut, 'LUT_3D_SIZE 2');
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      stub();
+      expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+      expect(() => make({ lut })).toThrow('lut: Must be under AIM_ALLOWED_ROOTS');
+    }
+  });
+
   it('takes a LUT anywhere when any folder is allowed, and a "*" beside an entry is the entry alone', async () => {
     const lut = path.join(dir, 'elsewhere.cube');
     await writeFile(lut, 'LUT_3D_SIZE 2');

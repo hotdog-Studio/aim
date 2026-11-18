@@ -116,7 +116,7 @@ describe('ownRootsOf with any folder allowed (D113, review focus 5)', () => {
     expect(found.map((r) => r.path)).toEqual([CONFIG, IMPORT, 'I:\\Drop', 'F:\\Archive', 'G:/Videos', 'H:\\Inbox']);
   });
 
-  it('a card is offered, and a removable drive that holds a destination or a drop folder is not', async () => {
+  it("guards against 'any folder allowed means every drive is AIM's own': the card is offered, the drive that holds a destination or a drop folder is not (passes on the base too)", async () => {
     const settings = defaultSettings();
     settings.exporters = [{ id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: 'F:\\Archive' } }];
     settings.sources = [{ id: 's', type: 'drop', name: 'Inbox', enabled: true, config: { dir: 'G:\\Inbox' } }];
@@ -131,7 +131,7 @@ describe('ownRootsOf with any folder allowed (D113, review focus 5)', () => {
     expect(await offered(env, off)).toEqual(['E:\\', 'F:\\']);
   });
 
-  it('the drive that holds the import folder or the environment\'s drop folder is not a card', async () => {
+  it("the drive that holds AIM_IMPORT_ROOT or the environment's drop folder is not a card (the case that fails on the base, where * named no folder)", async () => {
     const settings = defaultSettings();
     expect(await offered({ ...USER, AIM_DESKTOP: '1', AIM_IMPORT_ROOT: 'F:\\Pics' }, settings)).toEqual(['E:\\', 'G:\\']);
     expect(await offered({ ...USER, AIM_ALLOWED_ROOTS: '*', AIM_DROP_DIR: 'G:\\Drop' }, settings)).toEqual(['E:\\', 'F:\\']);

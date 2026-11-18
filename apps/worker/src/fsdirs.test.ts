@@ -124,6 +124,8 @@ describe('listDirs', () => {
 
 describe('any folder allowed (D113)', () => {
   const ANY = { AIM_ALLOWED_ROOTS: '*' };
+  /** The variables a desktop install builds its per-user folders from, on either host. */
+  const homeOf = (dir: string): NodeJS.ProcessEnv => ({ HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir });
 
   it('underAllowedRoots passes every absolute path that resolves when told any folder is allowed, and still not a relative one', () => {
     expect(underAllowedRoots(path.join(outside, 'b.cube'), [root], undefined, true)).toBe(true);
@@ -142,8 +144,8 @@ describe('any folder allowed (D113)', () => {
     const file = path.join(outside, 'b.cube');
     expect(underAllowedFolders(file, ANY)).toBe(true);
     expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: ' * ' })).toBe(true);
-    expect(underAllowedFolders(file, { AIM_DESKTOP: '1' })).toBe(true);
-    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '' })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', ...homeOf(base) })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '', ...homeOf(base) })).toBe(true);
     expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: root })).toBe(false);
     expect(underAllowedFolders(path.join(root, 'luts', 'a.cube'), { AIM_ALLOWED_ROOTS: root })).toBe(true);
     expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: root })).toBe(false);
@@ -164,24 +166,103 @@ describe('any folder allowed (D113)', () => {
     expect(underAllowedFolders(path.join(outside, 'b.cube'), {})).toBe(false);
   });
 
-  it('pickerRoots: "/" on POSIX, the drives that exist on Windows, the allowed roots otherwise', () => {
-    expect(pickerRoots(ANY, 'linux')).toEqual(['/']);
-    expect(pickerRoots({ AIM_DESKTOP: '1' }, 'linux')).toEqual(['/']);
+  it('pickerRoots: "/" on POSIX, the drives that answer on Windows, the allowed roots otherwise', async () => {
+    expect(await pickerRoots(ANY, 'linux')).toEqual(['/']);
+    expect(await pickerRoots({ AIM_DESKTOP: '1' }, 'linux')).toEqual(['/']);
     const drives = new Set(['C:\\', 'E:\\']);
-    expect(pickerRoots(ANY, 'win32', (r) => drives.has(r))).toEqual(['C:\\', 'E:\\']);
-    expect(pickerRoots({ AIM_DESKTOP: '1' }, 'win32', (r) => r === 'D:\\')).toEqual(['D:\\']);
+    const answers = (r: string): Promise<unknown> => (drives.has(r) ? Promise.resolve({}) : Promise.reject(new Error('ENOENT')));
+    expect(await pickerRoots(ANY, 'win32', { stat: answers })).toEqual(['C:\\', 'E:\\']);
+    expect(await pickerRoots({ AIM_DESKTOP: '1' }, 'win32', { stat: (r) => answers(r === 'D:\\' ? 'C:\\' : r) })).toContain('D:\\');
     // A drive that was plugged in after the first call is listed by the next one.
     drives.add('F:\\');
-    expect(pickerRoots(ANY, 'win32', (r) => drives.has(r))).toEqual(['C:\\', 'E:\\', 'F:\\']);
-    expect(pickerRoots({ AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toEqual(['/a', '/b']);
-    expect(pickerRoots({ AIM_ALLOWED_ROOTS: 'D:\\x;*' }, 'win32', () => true)).toEqual(['D:\\x']);
-    expect(pickerRoots({}, 'linux')).toEqual(['/import']);
+    expect(await pickerRoots(ANY, 'win32', { stat: answers })).toEqual(['C:\\', 'E:\\', 'F:\\']);
+    expect(await pickerRoots({ AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toEqual(['/a', '/b']);
+    expect(await pickerRoots({ AIM_ALLOWED_ROOTS: 'D:\\x;*' }, 'win32', { stat: () => Promise.resolve({}) })).toEqual(['D:\\x']);
+    expect(await pickerRoots({}, 'linux')).toEqual(['/import']);
   });
 
-  it('existingDrives reads the real machine in the shape the picker needs', () => {
-    for (const drive of existingDrives()) expect(drive).toMatch(/^[A-Z]:\\$/);
-    expect(existingDrives(() => false)).toEqual([]);
-    expect(existingDrives(() => true)).toHaveLength(26);
+  it('existingDrives probes all 26 letters together, a refusal or a stat that throws at once leaves a letter out', async () => {
+    const asked: string[] = [];
+    const drives = await existingDrives({
+      stat: (r) => {
+        asked.push(r);
+        if (r === 'G:\\') throw new Error('threw at once');
+        return r === 'D:\\' ? Promise.reject(new Error('UNKNOWN')) : Promise.resolve({});
+      },
+    });
+    expect(asked).toHaveLength(26);
+    expect(drives).toHaveLength(24);
+    expect(drives).not.toContain('D:\\');
+    expect(drives).not.toContain('G:\\');
+  });
+
+  it('existingDrives on the real machine gives drive roots only', async () => {
+    for (const drive of await existingDrives()) expect(drive).toMatch(/^[A-Z]:\\$/);
+  });
+
+  it('pickerRoots never blocks the event loop: a letter that does not answer is left out at the bound, and is not probed again while it is open', async () => {
+    const timers: Array<() => void> = [];
+    const calls: string[] = [];
+    const outstanding = new Set<string>();
+    const probe = {
+      // E: never answers; every other letter answers at once, F: too.
+      stat: (r: string): Promise<unknown> => {
+        calls.push(r);
+        return r === 'E:\\' ? new Promise(() => undefined) : Promise.resolve({});
+      },
+      timer: (fn: () => void): (() => void) => {
+        timers.push(fn);
+        return () => undefined;
+      },
+      outstanding,
+    };
+    let ticks = 0;
+    const ticker = setInterval(() => (ticks += 1), 1);
+    try {
+      const first = pickerRoots(ANY, 'win32', probe);
+      let settled = false;
+      void first.then(() => (settled = true));
+      // The event loop keeps running while E: is silent (a synchronous probe would have held it).
+      const before = ticks;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(ticks).toBeGreaterThan(before);
+      expect(settled).toBe(false);
+      // A second picker request while E: is still open does not start a second stat of E:.
+      const second = pickerRoots(ANY, 'win32', probe);
+      for (const fire of timers) fire();
+      const [one, two] = await Promise.all([first, second]);
+      expect(one).not.toContain('E:\\');
+      expect(one).toHaveLength(25);
+      expect(two).toEqual(one);
+      expect(calls.filter((c) => c === 'E:\\')).toHaveLength(1);
+      expect(calls.filter((c) => c === 'C:\\')).toHaveLength(2);
+      expect(outstanding.has('E')).toBe(true);
+    } finally {
+      clearInterval(ticker);
+    }
+  });
+
+  it('pickerRoots lists the letter again once its open stat has answered', async () => {
+    let answer: (() => void) | undefined;
+    const outstanding = new Set<string>();
+    const timers: Array<() => void> = [];
+    const probe = {
+      stat: (r: string): Promise<unknown> => (r === 'E:\\' ? new Promise<void>((resolve) => (answer = resolve)) : Promise.resolve({})),
+      timer: (fn: () => void): (() => void) => {
+        timers.push(fn);
+        return () => undefined;
+      },
+      outstanding,
+    };
+    const pending = pickerRoots(ANY, 'win32', probe);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    for (const fire of timers) fire();
+    expect(await pending).not.toContain('E:\\');
+    answer?.();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(outstanding.has('E')).toBe(false);
+    const again = pickerRoots(ANY, 'win32', { ...probe, stat: () => Promise.resolve({}) });
+    expect(await again).toContain('E:\\');
   });
 
   it('listDirs lists any folder, the roots for an empty path, and refuses a relative one', async () => {
@@ -191,6 +272,50 @@ describe('any folder allowed (D113)', () => {
     await expect(listDirs('luts', ['/'], undefined, ANY)).rejects.toThrow('Path must be absolute');
     // The same folder without any-folder is outside the allowed roots.
     await expect(listDirs(outside, [root], undefined, {})).rejects.toThrow('Path is outside the allowed roots');
+  });
+
+  describe('the config folder is not an allowed folder, whatever is allowed (a ruling of Task 213)', () => {
+    let configDir: string;
+    let env: NodeJS.ProcessEnv;
+    beforeEach(async () => {
+      configDir = path.join(base, 'config');
+      await mkdir(path.join(configDir, 'scripts'), { recursive: true });
+      env = { AIM_ALLOWED_ROOTS: '*', AIM_CONFIG_DIR: configDir };
+    });
+
+    it('underAllowedFolders refuses it and everything inside it, and still takes its sibling and the folder around it', () => {
+      expect(underAllowedFolders(configDir, env)).toBe(false);
+      expect(underAllowedFolders(path.join(configDir, 'scripts', 'x.sh'), env)).toBe(false);
+      expect(underAllowedFolders(path.join(configDir, 'later', 'new'), env)).toBe(false);
+      expect(underAllowedFolders(path.join(configDir, 'a', '..', 'b'), env)).toBe(false);
+      expect(underAllowedFolders(`${configDir}-backup`, env)).toBe(true);
+      expect(underAllowedFolders(path.join(base, 'other'), env)).toBe(true);
+      expect(underAllowedFolders(base, env)).toBe(true);
+      expect(underAllowedFolders(configDir, { ...env, AIM_ALLOWED_ROOTS: '', AIM_DESKTOP: '1' })).toBe(false);
+    });
+
+    it('underAllowedFolders refuses it through a link into it (a junction on Windows)', async (ctx) => {
+      const link = path.join(base, 'link-to-config');
+      await linkDir(configDir, link, ctx);
+      expect(underAllowedFolders(path.join(link, 'x'), env)).toBe(false);
+    });
+
+    it('a list of roots is not changed: the config folder is judged by the roots, as before', () => {
+      expect(underAllowedFolders(path.join(configDir, 'x'), { ...env, AIM_ALLOWED_ROOTS: base })).toBe(true);
+    });
+
+    it('listDirs answers it as it answers a path outside the allowed roots', async () => {
+      await expect(listDirs(configDir, ['/'], undefined, env)).rejects.toThrow('Path is outside the allowed roots');
+      await expect(listDirs(path.join(configDir, 'scripts'), ['/'], undefined, env)).rejects.toBeInstanceOf(ForbiddenError);
+    });
+
+    it('listDirs does not show it as a folder to browse into, and shows the others', async () => {
+      await mkdir(path.join(base, 'visible'));
+      const names = (await listDirs(base, ['/'], undefined, env)).dirs.map((d) => d.name);
+      expect(names).toContain('visible');
+      expect(names).toContain('outside');
+      expect(names).not.toContain('config');
+    });
   });
 
   it('listDirs says "Cannot access" for a folder that refuses us, not "outside"', async () => {

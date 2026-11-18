@@ -309,7 +309,7 @@ export function defaultConfigDir(platform, env) {
   return win32.join(env.ProgramData || String.raw`C:\ProgramData`, 'AIM');
 }
 
-/** The per-user config folder of a desktop install (the twin of `desktopDirs` in packages/core/src/platform.ts); a missing home throws. */
+/** The per-user config folder of a desktop install (the twin of `desktopConfigDir` in packages/core/src/platform.ts); a missing home throws. */
 function desktopConfigDir(platform, env) {
   const noHome = () => new Error('Set AIM_CONFIG_DIR: AIM has no default folders on this system');
   if (platform === 'win32') {

@@ -484,7 +484,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     pluginTest: (body) => runPluginTest(deps.plugins, body),
 
-    listDirs: (p) => listDirs(p, pickerRoots(deps.env, deps.platform), deps.platform, deps.env),
+    listDirs: async (p) => listDirs(p, await pickerRoots(deps.env, deps.platform), deps.platform, deps.env),
 
     // An rc error reaches the API as a 500, which the web's remote picker shows.
     async rcloneRemotes() {

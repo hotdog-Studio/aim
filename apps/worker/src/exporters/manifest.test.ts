@@ -322,6 +322,20 @@ describe('the manifest exporter: the root', () => {
     expect(await instance({ root: 'relative/dir' }).validate()).toEqual(['Must be an absolute path']);
   });
 
+  it('refuses the config folder and anything inside it when any folder is allowed, as an allowed folder it is not', async () => {
+    const configDir = path.join(root, 'cfg');
+    await mkdir(path.join(configDir, 'scripts'), { recursive: true });
+    vi.stubEnv('AIM_CONFIG_DIR', configDir);
+    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      stub();
+      expect(await instance({ root: configDir }).validate()).toEqual(['Must be under AIM_ALLOWED_ROOTS']);
+      expect(await instance({ root: path.join(configDir, 'scripts') }).validate()).toEqual(['Must be under AIM_ALLOWED_ROOTS']);
+      expect((await run({ root: configDir })).map((r) => [r.status, r.error])).toEqual(files.map(() => ['failed', 'Must be under AIM_ALLOWED_ROOTS']));
+      expect(await readdir(configDir)).toEqual(['scripts']);
+      expect(await instance({ root }).validate()).toEqual([]);
+    }
+  });
+
   it('takes a root anywhere when any folder is allowed ("*", or unset in desktop mode), a relative one still refused', async () => {
     const outside = await mkdtemp(path.join(tmpdir(), 'aim-outside-'));
     try {
