@@ -16,7 +16,11 @@
 // running AIM found through `aim.lock` in the config folder and waits up to 45 s for it to be gone. The supervisor puts itself in the
 // Windows helper's kill-on-close job first (design 5.4), so a killed supervisor leaves nothing running. The children run with this
 // Node (`process.execPath`); the web server listens on 127.0.0.1 unless HOSTNAME says otherwise (the image sets 0.0.0.0).
-// In the Windows image `aim-helper.exe entry` starts this file and hands it `docker stop` as the line "stop" on stdin (`underEntry`).
+// A parent that owns this process (the desktop app, design 6.2) sets `AIM_PARENT_LINK=stdin`: the supervisor then reads its standard input, and the line
+// "stop", or the end of the input (the parent is gone), is a stop in order, counted as SIGTERM's (`underParentLink`). Without the variable nothing reads
+// standard input (a container's is closed from the start). Off Windows every child also gets a pipe as its standard input and `AIM_PARENT_WATCH=1`: the
+// worker and `web-entry.mjs` (which starts the web) end when that pipe ends, which is when this supervisor dies, however it dies. On Windows the job does
+// that. `AIM_LOG_FILE=<path>` sends this supervisor's lines and both children's output to that file (rotated at the start when it is over 5 MiB).
 //
 //   node start.mjs                                        # in the image
 //   node start.mjs stop                                   # stops a running AIM, from another console
@@ -30,13 +34,13 @@
 // The logic is `createSupervisor`, which takes its process, clock and timer functions as arguments:
 // scripts/start-supervisor.test.mjs drives it with fake children and a fake monotonic clock. The
 // wiring to the real ones runs only when this file is the entry point (`import.meta.main`), and it
-// has to stay in this one file because the image copies start.mjs alone.
+// has to stay in this one file because the image copies start.mjs (and web-entry.mjs beside it) alone.
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, renameSync, rmSync, statSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { dirname, join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -47,6 +51,12 @@ const { AbortSignal, fetch } = globalThis;
 
 /** The longest delay setTimeout takes: a larger one fires after 1 ms, which would be a tight crash loop. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** Set to 1 in a child's environment when its standard input is a pipe the supervisor holds: the child ends when it ends (`parentWatchOf`). */
+export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
+
+/** The file the supervisor and its children write their output to, when it is set (`openLogFile`). */
+export const LOG_FILE_ENV = 'AIM_LOG_FILE';
 
 /**
  * A positive whole number of milliseconds from `env[name]`: a larger one is cut to MAX_TIMER_MS, and anything
@@ -269,13 +279,13 @@ export function exitedWithin(child, ms, setTimer = setTimeout, clearTimer = clea
 }
 
 /**
- * How the supervisor under the image's entry ends a child (`underEntry`): the web once the worker is down, and either child when the kill delay
+ * How the supervisor under a parent on Windows ends a child (`underParentLink`): the web once the worker is down, and either child when the kill delay
  * runs out. Through the child's OWN handle first (`child.kill`, which on win32 is
  * TerminateProcess and creates no process), and only when it is still there after `boundMs` through `end` (`endChild`: the process listing by
- * PowerShell, then taskkill). The order matters because the stop happens while Windows shuts the container down, and no source promises that a
+ * PowerShell, then taskkill). The order matters because the stop can happen while Windows shuts the machine down, and no source promises that a
  * new process can still be created then (CreateProcess may be refused, WMI may be stopping); the tree kill would need two. Natively the web gets the
- * console's interrupt and exits by itself; under the entry nothing interrupts it (AIM runs in a process group of its own). A grandchild the handle
- * kill leaves behind ends with the container; a worker's tools end with its own helper's kill-on-close job, which the worker joined and which closes
+ * console's interrupt and exits by itself; under a parent nothing interrupts it (the parent may have no console). A grandchild the handle
+ * kill leaves behind ends with the job; a worker's tools end with its own helper's kill-on-close job, which the worker joined and which closes
  * when the worker's death closes the helper's stdin. A child that has exited is left alone: its pid may be a stranger's.
  */
 export async function endByHandleFirst(child, signal, { platform, waitExit, end = endChild, boundMs = HANDLE_KILL_BOUND_MS, log = () => undefined }) {
@@ -290,8 +300,21 @@ export async function endByHandleFirst(child, signal, { platform, waitExit, end 
   await end(child, signal, platform);
 }
 
-/** The stdio of a supervised child: all three inherited, as always; under the entry stdin is the stop pipe, which only the supervisor may read. */
-export const childStdio = (entry) => (entry ? ['ignore', 'inherit', 'inherit'] : 'inherit');
+/**
+ * The stdio of a supervised child. Standard input: with `watch` (off Windows, `parentWatch`) a pipe the supervisor never writes to, so the child sees it end
+ * when the supervisor dies; else under the parent link nothing (`ignore`: the supervisor's own stdin is the parent's pipe, which only the supervisor may
+ * read: a child that inherited it could read the `stop` line); else inherited, as always. Output and error: the log file `logFd` when there is one, else inherited.
+ */
+export function childStdio({ link = false, watch = false, logFd } = {}) {
+  let input = 'inherit';
+  if (watch) input = 'pipe';
+  else if (link) input = 'ignore';
+  const output = logFd ?? 'inherit';
+  return [input, output, output];
+}
+
+/** The platform's parent-death watch (design 6.2): the children get a pipe and `AIM_PARENT_WATCH=1` everywhere but Windows, where the job ends them. */
+export const parentWatchOf = (platform) => platform !== 'win32';
 
 /**
  * The config folder when nothing else says: `AIM_CONFIG_DIR`, else Linux `/config`, Windows `<ProgramData>\AIM` (`C:\ProgramData`
@@ -336,13 +359,17 @@ export function workerUrlOf(env) {
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
  * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
  * 3000). The image sets 0.0.0.0 and 8000 itself and keeps them. `helperPath`, when the supervisor found the helper
- * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder.
+ * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `watch` sets
+ * `AIM_PARENT_WATCH=1` (the child ends when its standard input does); without it the variable is removed, so a child whose stdin is not the
+ * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop.
  */
-export function childEnv({ role, env, helperPath }) {
+export function childEnv({ role, env, helperPath, watch = false }) {
   const out = { ...env };
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
+  if (watch) out[PARENT_WATCH_ENV] = '1';
+  else delete out[PARENT_WATCH_ENV];
   return out;
 }
 
@@ -366,11 +393,108 @@ export function supervisorHelperPath({ platform, env, dir, exists = existsSync }
  */
 export const HELPER_SPAWN_OPTIONS = { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true };
 
-/** Starts a helper process with its pipes (the real exe, or a stand-in with `args` in a test); its stderr goes on to `writeErr`, the supervisor's own stderr by default. */
-export function spawnHelper(file, args = [], writeErr = (chunk) => process.stderr.write(chunk)) {
+/**
+ * Starts a helper process with its pipes (the real exe, or a stand-in with `args` in a test); its stderr goes on to `writeErr`, the supervisor's own stderr by default.
+ * A write that fails (the output pipe is closed: EPIPE) never leaves this function: it is swallowed, and `onWriteError(error)` is told once, so the supervisor, whose
+ * death would release the Windows job and end the worker in the middle of its stop, outlives a closed output.
+ */
+export function spawnHelper(file, args = [], writeErr = (chunk) => process.stderr.write(chunk), onWriteError = () => undefined) {
   const child = spawn(file, args, HELPER_SPAWN_OPTIONS);
-  child.stderr.on('data', writeErr);
+  let told = false;
+  child.stderr.on('data', (chunk) => {
+    try {
+      writeErr(chunk);
+    } catch (error) {
+      if (!told) onWriteError(error);
+      told = true;
+    }
+  });
+  // A read error of the helper's own pipe ends nothing either: the helper's exit is what the link reports.
+  child.stderr.on('error', () => undefined);
   return child;
+}
+
+/** The log file is rotated at the start when it is over this many bytes (5 MiB), and this many old ones are kept (`<name>.1` is the newest). */
+export const LOG_MAX_BYTES = 5 * 1024 * 1024;
+export const LOG_KEEP = 3;
+
+/**
+ * Rotates `file` when it is larger than `maxBytes`: `<file>.<keep>` is dropped, each `.n` becomes `.n+1`, and the file becomes `.1`, so at most `keep` old
+ * ones remain. True when it rotated; false for a file that is missing or small enough. A failure to rename throws (the caller carries on and appends).
+ */
+export function rotateLogFile(file, { maxBytes = LOG_MAX_BYTES, keep = LOG_KEEP } = {}) {
+  let size;
+  try {
+    size = statSync(file).size;
+  } catch {
+    return false;
+  }
+  if (size <= maxBytes) return false;
+  rmSync(`${file}.${keep}`, { force: true });
+  for (let n = keep - 1; n >= 1; n -= 1) {
+    if (existsSync(`${file}.${n}`)) renameSync(`${file}.${n}`, `${file}.${n + 1}`);
+  }
+  renameSync(file, `${file}.1`);
+  return true;
+}
+
+/**
+ * Opens the log file for appending: its folder is made, and a file over the cap is rotated first (a rotation that fails is not an error: the old file is appended
+ * to, and the failure comes back as `warning`). Returns `{ fd, warning }`; throws when the folder or the file cannot be made.
+ */
+export function openLogFile(file, options = {}) {
+  mkdirSync(dirname(file), { recursive: true });
+  let warning;
+  try {
+    rotateLogFile(file, options);
+  } catch (error) {
+    warning = `start: could not rotate ${file} (${error.message}); appending to it`;
+  }
+  return { fd: openSync(file, 'a'), warning };
+}
+
+/**
+ * Where the supervisor's own lines go: the log file `fd` when there is one, else `stderr`. Never throws: a file that cannot be written, or a stream that is closed, loses
+ * the line (a stream's failure arrives as its 'error' event, `guardOutputStreams`). `noteFailure(name, error)` says that stream `name` failed, once per call, where logging
+ * still works: the file, else the other stream.
+ */
+export function createOutput({ fd, stdout = process.stdout, stderr = process.stderr } = {}) {
+  const write = (text) => {
+    try {
+      if (fd === undefined) stderr.write(text);
+      else writeSync(fd, text);
+    } catch {
+      // Nowhere left to say it.
+    }
+  };
+  const noteFailure = (name, error) => {
+    const text = `start: ${name} failed (${error.code ?? error.message}); what is written to it is dropped from now on\n`;
+    if (fd !== undefined) write(text);
+    else {
+      try {
+        (name === 'stderr' ? stdout : stderr).write(text);
+      } catch {
+        // Both are gone.
+      }
+    }
+  };
+  return { write, line: (line) => write(`${line}\n`), noteFailure };
+}
+
+/**
+ * An 'error' on the supervisor's own output (a closed pipe: EPIPE, ERR_STREAM_DESTROYED, a reset) would be an uncaught exception that ends the process. It must not: on Windows
+ * a supervisor that died there would release the helper's job and end the worker in the middle of its stop. Every error of each stream is swallowed, and `onFirstError(name, error)`
+ * is told of the first of each.
+ */
+export function guardOutputStreams(streams, onFirstError) {
+  const told = new Set();
+  for (const [name, stream] of Object.entries(streams)) {
+    stream.on('error', (error) => {
+      if (told.has(name)) return;
+      told.add(name);
+      onFirstError(name, error);
+    });
+  }
 }
 
 /**
@@ -396,22 +520,22 @@ export function bufferStopSignals(signals, on, codeOf) {
 }
 
 /**
- * Set to 1 by `aim-helper.exe entry` (tools/win-helper/Entry.cs), the Windows image's entry, for the supervisor it starts. Docker stops a Windows
- * container with CTRL_SHUTDOWN_EVENT, which libuv leaves to Windows' default handler (an immediate exit 0xC000013A), so the entry takes the event
- * and passes it on as the line `stop` on the supervisor's stdin; stdin closing (the entry is gone) is a stop too. A native start never has it.
+ * Set to `stdin` by a parent that owns this supervisor (the desktop app, design 6.2): a stop reaches it as the line `stop` on its standard input
+ * (a process cannot be signalled the same way on every platform, and a console event cannot reach a hidden child at all), and the end of that input
+ * (the parent is gone, however it went) is a stop too. Without it nothing reads standard input: a container's is closed from the start.
  */
-export const ENTRY_ENV = 'AIM_HELPER_ENTRY';
+export const PARENT_LINK_ENV = 'AIM_PARENT_LINK';
 
-/** What a stop from the entry is called among the stop signals (`bufferStopSignals`, the supervisor's log). */
-export const ENTRY_STOP = 'the entry\'s stop';
+/** Whether a parent owns this supervisor: `AIM_PARENT_LINK` is exactly `stdin`, on every platform. */
+export const underParentLink = (env) => env[PARENT_LINK_ENV] === 'stdin';
 
-/** Whether this supervisor was started by the entry: win32 and `AIM_HELPER_ENTRY=1`. */
-export const underEntry = (platform, env) => platform === 'win32' && env[ENTRY_ENV] === '1';
+/** What a stop from the parent is called among the stop signals (`bufferStopSignals`, the supervisor's log). */
+export const PARENT_STOP = 'the parent\'s stop';
 
-/** The exit code a stop by `signal` counts as (128 + its number); the entry's stop counts as SIGTERM's. */
+/** The exit code a stop by `signal` counts as (128 + its number); the parent's stop counts as SIGTERM's. */
 export const stopCodeOf = (signal) => 128 + (constants.signals[signal] ?? constants.signals.SIGTERM);
 
-/** Calls `onStop(reason)` once: when the line `stop` arrives on `input`, or when `input` ends or fails (the entry that holds its other end is gone). */
+/** Calls `onStop(reason)` once: when the line `stop` arrives on `input`, or when `input` ends or fails (the parent that holds its other end is gone). */
 export function watchStopLines(input, onStop) {
   let buffer = '';
   let done = false;
@@ -428,8 +552,8 @@ export function watchStopLines(input, onStop) {
       buffer = buffer.slice(end + 1);
     }
   });
-  input.on('end', () => fire('stdin closed: the entry is gone'));
-  input.on('error', (error) => fire(`stdin failed (${error.message}): the entry is gone`));
+  input.on('end', () => fire('stdin closed: the parent is gone'));
+  input.on('error', (error) => fire(`stdin failed (${error.message}): the parent is gone`));
 }
 
 /** The helper's line protocol: one JSON request per line out, one JSON reply with the same `id` back. Event lines and noise are skipped. */
@@ -658,8 +782,8 @@ function stopFailure(error) {
  * crash. Only when the kill delay runs out is anything ended by force.
  *
  * `stopLog(line)` is told each step of a stop with the milliseconds since it began (the request to the worker and its answer, each child's end,
- * the kill delay running out, the exit code): the Windows image's start check reads them when a stop goes wrong. Only the entry's supervisor
- * passes it (`underEntry`); elsewhere it says nothing, as before.
+ * the kill delay running out, the exit code): the parent app and the start checks read them when a stop goes wrong. Only a supervisor under a parent
+ * passes it (`underParentLink`); elsewhere it says nothing, as before.
  */
 export function createSupervisor({
   spawnChild,
@@ -708,12 +832,12 @@ export function createSupervisor({
     }, killAfterMs);
   }
 
-  /** Sends `signal` to every child still running; the first call arms the SIGKILL escalation. */
+  /** Sends `signal` to every child still running (the parent's stop is SIGTERM to them); the first call arms the SIGKILL escalation. */
   function stopAll(signal) {
     stopping = true;
     stopBegan ??= now();
     clearRestarts();
-    for (const child of running) child.kill(signal);
+    for (const child of running) child.kill(signal === PARENT_STOP ? 'SIGTERM' : signal);
     armKill();
   }
 
@@ -813,55 +937,87 @@ export function createSupervisor({
   };
 }
 
-/** The processes the supervisor starts; `bin` names the folder of start.mjs. */
-function defaultCommands(bin) {
+/**
+ * The processes the supervisor starts; `bin` names the folder of start.mjs. The web is started as `web-entry.mjs`, beside this file, on every platform: it ends
+ * when the parent-death pipe does and otherwise only loads Next's `web/apps/web/server.js`.
+ */
+export function defaultCommands(bin, execPath = process.execPath) {
   return [
-    [process.execPath, join(bin, 'worker', 'dist', 'main.mjs')],
-    [process.execPath, join(bin, 'web', 'apps', 'web', 'server.js')],
+    [execPath, join(bin, 'worker', 'dist', 'main.mjs')],
+    [execPath, join(bin, 'web-entry.mjs')],
   ];
+}
+
+/**
+ * The supervisor's output: the log file when `AIM_LOG_FILE` names one (opened for appending, rotated first when it is large; a file that cannot be opened is one line on
+ * stderr and the output stays inherited), and the guard that keeps a closed output pipe from ending the process. Returns `{ output, logFd }`.
+ */
+function openOutput(env) {
+  let logFd;
+  let note;
+  const file = env[LOG_FILE_ENV];
+  if (file !== undefined && file !== '') {
+    try {
+      const opened = openLogFile(resolvePath(file));
+      logFd = opened.fd;
+      note = opened.warning;
+    } catch (error) {
+      note = `start: could not open the log file ${file} (${error.message}); logging to the console instead`;
+    }
+  }
+  const output = createOutput({ fd: logFd });
+  guardOutputStreams({ stdout: process.stdout, stderr: process.stderr }, (name, error) => output.noteFailure(name, error));
+  if (note !== undefined) output.line(note);
+  return { output, logFd };
 }
 
 /** `node start.mjs`: starts the worker and the web and supervises them. */
 async function supervise() {
   const platform = process.platform;
+  const { output, logFd } = openOutput(process.env);
+  const log = output.line;
   // Relative to this file's directory: /app in the image.
   const cmds = process.env.AIM_START_CMDS ? JSON.parse(process.env.AIM_START_CMDS) : defaultCommands(import.meta.dirname);
   const [workerCmd, ...webCmds] = cmds;
-  const log = (line) => console.error(line);
 
   // The web only logs this on its first request (R47); the container log should show it at start.
   if (process.env.AIM_AUTH === 'off' || process.env.AIM_USERNAME === '') {
-    console.warn('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
+    log('Login is disabled (AIM_AUTH=off or an empty AIM_USERNAME): every request runs as an anonymous user');
   }
 
   // On Windows the supervisor joins the helper's kill-on-close job before it starts anything, so a killed supervisor takes the worker,
-  // the web server and their tools with it. A build without the helper still starts, with one line.
+  // the web server and their tools with it. A build without the helper still starts, with one line. Elsewhere the children watch the pipe
+  // they get as standard input (`parentWatchOf`) and end with it.
   // The stop signals are taken first: a Ctrl+C while the helper is still being started must not end the process by Node's default.
-  // Under the image's entry (`underEntry`) a stop also comes as a line on stdin, and the supervisor says each step of it.
-  const entry = underEntry(platform, process.env);
+  // Under a parent (`underParentLink`) a stop also comes as a line on stdin, and the supervisor says each step of it.
+  const link = underParentLink(process.env);
+  const watch = parentWatchOf(platform);
   const stopSignals = platform === 'win32' ? ['SIGTERM', 'SIGINT', 'SIGBREAK', 'SIGHUP'] : ['SIGTERM', 'SIGINT'];
   const listen = (signal, fn) => {
-    if (signal !== ENTRY_STOP) process.on(signal, fn);
+    if (signal !== PARENT_STOP) process.on(signal, fn);
     else
       watchStopLines(process.stdin, (reason) => {
         log(`start: stop: ${reason}`);
         fn();
       });
   };
-  const stops = bufferStopSignals(entry ? [...stopSignals, ENTRY_STOP] : stopSignals, listen, stopCodeOf);
+  const stops = bufferStopSignals(link ? [...stopSignals, PARENT_STOP] : stopSignals, listen, stopCodeOf);
   const helper = supervisorHelperPath({ platform, env: process.env, dir: import.meta.dirname });
   if (platform === 'win32' && helper === undefined) {
     log('start: the Windows helper is missing (AIM_HELPER_PATH, or helper/aim-helper.exe beside start.mjs): tools may be left running after a crash');
   }
-  const job = helper === undefined ? undefined : await startJobHelper({ file: helper.file, pid: process.pid, log });
+  const forwardHelperOutput = (file) => spawnHelper(file, [], output.write, (error) => log(`start: the helper's error output could not be forwarded (${error.code ?? error.message}); it is dropped from now on`));
+  const job = helper === undefined ? undefined : await startJobHelper({ file: helper.file, pid: process.pid, log, spawnHelper: forwardHelperOutput });
   const helperEnvPath = job !== undefined && !helper.fromEnv ? helper.file : undefined;
 
-  const ms = (name, fallback) => envMs(process.env, name, fallback, (line) => console.warn(line));
+  const ms = (name, fallback) => envMs(process.env, name, fallback, log);
   const backoffMs = ms('AIM_START_WEB_BACKOFF_MS', 1000);
   const supervisor = createSupervisor({
     spawnChild: ([command, ...args], role) => {
-      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath });
-      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: childStdio(entry), env });
+      const env = childEnv({ role, env: process.env, helperPath: helperEnvPath, watch });
+      const child = spawn(command, args, { cwd: import.meta.dirname, stdio: childStdio({ link, watch, logFd }), env });
+      // The pipe the supervisor holds as the child's standard input is never written to: it only ends when the supervisor does.
+      child.stdin?.on('error', () => undefined);
       // The supervisor's stop and kill go through the platform's tree killer; the rest of the child is what spawn returned.
       const signalChild = child.kill.bind(child);
       // The tree killer is also told whether the child has ended: the pid of one that has is free for another process (win32 leaves it alone).
@@ -875,8 +1031,8 @@ async function supervise() {
         },
         kill: signalChild,
       };
-      // Under the entry a child is ended through its handle first (`endByHandleFirst`: no new process during the container's shutdown).
-      child.kill = entry
+      // Under a parent on Windows a child is ended through its handle first (`endByHandleFirst`: no new process while the machine shuts down). Elsewhere the signal goes to the child itself.
+      child.kill = link && platform === 'win32'
         ? (signal) => endByHandleFirst(ending, signal, { platform, waitExit: (bound) => exitedWithin(child, bound), log })
         : (signal) => endChild(ending, signal, platform);
       return child;
@@ -888,8 +1044,8 @@ async function supervise() {
     // The job is let go only now, with both children stopped, so the helper's exit cannot end this process.
     exit: (code) =>
       (job?.release() ?? Promise.resolve()).finally(() => {
-        // Said only when the job was let go: the line shows that the supervisor outlived the helper (a killed one cannot say it).
-        if (job !== undefined) log(`start: stopped, exit ${code}`);
+        // Said only when the job was let go, or under a parent that reads the log: the line shows that the supervisor ended by itself (a killed one cannot say it).
+        if (job !== undefined || link) log(`start: stopped, exit ${code}`);
         process.exit(code);
       }),
     killAfterMs: ms('AIM_START_KILL_AFTER_MS', 38_000),
@@ -898,7 +1054,7 @@ async function supervise() {
     stableMs: ms('AIM_START_WEB_STABLE_MS', 60_000),
     platform,
     askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
-    stopLog: entry ? log : undefined,
+    stopLog: link ? log : undefined,
   });
   // A stop that came during the handshake: nothing has been started, so there is nothing to stop. The job is let go and AIM ends.
   const early = stops.attach((signal, code) => supervisor.forward(signal, code));

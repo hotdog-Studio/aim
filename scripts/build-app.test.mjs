@@ -61,6 +61,7 @@ function makeRepo() {
   put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: '9.9.9' }));
   put(path.join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\npackages:\n  'better-sqlite3@12.0.0': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n");
   put(path.join(root, 'scripts', 'start.mjs'), '// supervisor');
+  put(path.join(root, 'scripts', 'web-entry.mjs'), '// web entry');
   makeStandalone(path.join(root, 'apps', 'web', '.next', 'standalone'));
   put(path.join(root, 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), '// chunk');
   put(path.join(root, 'apps', 'web', 'public', 'icon.svg'), '<svg/>');
@@ -157,7 +158,7 @@ describe('versionOf', () => {
 
 describe('buildApp', () => {
   for (const platform of ['linux', 'win32']) {
-    it(`assembles worker, web, start.mjs and VERSION for ${platform}`, async () => {
+    it(`assembles worker, web, start.mjs, web-entry.mjs and VERSION for ${platform}`, async () => {
       const calls = [];
       await buildApp({ root, out, platform, run: fakeRun(calls), buildHelper: fakeHelper, log: () => undefined });
 
@@ -178,6 +179,7 @@ describe('buildApp', () => {
       assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', '.next', 'static', 'chunks', 'a.js'), 'utf8'), '// chunk');
       assert.equal(readFileSync(path.join(out, 'web', 'apps', 'web', 'public', 'icon.svg'), 'utf8'), '<svg/>');
       assert.equal(readFileSync(path.join(out, 'start.mjs'), 'utf8'), '// supervisor');
+      assert.equal(readFileSync(path.join(out, 'web-entry.mjs'), 'utf8'), '// web entry', 'the web is started as web-entry.mjs beside start.mjs');
       assert.equal(readFileSync(path.join(out, 'VERSION'), 'utf8'), '9.9.9\n');
     });
   }

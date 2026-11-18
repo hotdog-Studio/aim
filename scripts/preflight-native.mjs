@@ -6,16 +6,17 @@
 // once per shape, and requires that nothing stays running within 10 s and that the next start recovers:
 //
 //   Windows   the supervisor (`taskkill /F`, no /T), the worker, and the supervisor's own helper: the helper's kill-on-close job ends the rest
-//   Linux     the worker (the supervisor ends the web), and the supervisor (SIGKILL): measured, NOT required, because off Windows nothing
-//             ends the worker and the web of a killed supervisor (the image's init does, in a container); the survivors are reported and ended
-//
+//   Linux     the worker (the supervisor ends the web), and the supervisor (SIGKILL): nothing may be left, because the supervisor gives its children a
+//             pipe as standard input and they end when it does (the parent-death watch, design 6.2: the worker stops in order, the web exits); a
+//             stop after a killed supervisor is an orderly one, so it is allowed what the stop command is allowed (STOP_GONE_LIMIT_MS)
+
 // Every hard end is made with a REAL ffmpeg running (Task 200): the smoke leaves the built-in video transform enabled in the settings, the run
 // plugs a card whose one clip is long enough to keep an encode busy for many seconds, waits until an ffmpeg that is encoding it (found below the
 // supervisor, named by pid and start time) is running, shows it alive once more, and only then ends AIM. On Windows that ffmpeg must be gone with
 // the rest, within the same bound; one that is not fails the run with its pid and command line. Off Windows nothing ties the programs the worker
-// started (the ffmpeg, the rclone rcd) to it: they outlive a killed worker, which is reported as a measured limit with pids and command lines
-// and not required (design 5.3 is a Windows job); what the proper stop does with them is required on both platforms: the last start is stopped
-// with an encode running and nothing may be left. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
+// started (the ffmpeg, the rclone rcd) to it: they outlive a killed WORKER, which is reported as a measured limit with pids and command lines
+// and not required (design 5.3 is a Windows job; a pid and a start time to end them by is a later task); what a killed supervisor leaves is required
+// to be nothing (the worker stops in order and ends them), and so is what the proper stop leaves: the last start is stopped with an encode running. The smoke also needs ffmpeg, ffprobe and rclone and fails with one plain message when one is
 // missing: they are looked up with the worker's resolver, in the places the AIM under test looks (the tools folder, the bundled folder, PATH;
 // AIM_BUNDLED_TOOLS_DIR and AIM_TOOLS_DIR pass through to it). In a checkout that fetched no tools of its own (the gate checkout, which has no vendor/)
 // the build folder carries none (build:app says so) and the programs come from another checkout by that variable: "the way a user would" is then true
@@ -179,9 +180,12 @@ export function killShapes(platform) {
 /** True when the programs AIM starts end with it when it is ended hard: only Windows has the job that does that (design 5.3); a Linux ffmpeg is its own process group. */
 export const toolsEndWithAim = (platform) => platform === 'win32';
 
-/** True when AIM must leave nothing running after this hard end on this platform (a killed supervisor off Windows is only measured). */
-export function mustLeaveNothing(platform, shape) {
-  return platform === 'win32' || shape !== 'supervisor';
+/**
+ * How long a hard end may leave anything running. A killed supervisor off Windows is not a hard end for the worker: the worker sees its standard input end and
+ * stops in order (design 6.2), which the stop command is given STOP_GONE_LIMIT_MS for; every other end has KILL_LIMIT_MS.
+ */
+export function endLimitMs(platform, shape) {
+  return platform !== 'win32' && shape === 'supervisor' ? STOP_GONE_LIMIT_MS : KILL_LIMIT_MS;
 }
 
 /** The process a shape kills: the supervisor itself, the worker (the lock holder), or the supervisor's own helper (its child named aim-helper). */
@@ -376,25 +380,21 @@ export async function runNative(deps) {
   }
 
   /**
-   * What a hard end left, judged: on Windows nothing may be left, the ffmpeg least of all. Off Windows the programs AIM starts are not tied to the
-   * worker (the job that ends them is a Windows one): the ffmpeg of an encode and the rclone rcd of the exporter outlive a killed worker. They are a
-   * measured limit, reported with pid and command line and ended here; anything else that was not started by the worker (the web) must be gone, as
-   * before, except after the supervisor's own end, which is only measured. `tree` is the tree before the end: the worker's tools are what is below it.
+   * What a hard end left, judged: nothing may be left, the ffmpeg least of all. Off Windows the programs AIM starts are not tied to the worker
+   * (the job that ends them is a Windows one): the ffmpeg of an encode and the rclone rcd of the exporter outlive a killed WORKER. They are a measured
+   * limit, reported with pid and command line and ended here; anything else that was not started by the worker (the web) must be gone. A killed
+   * SUPERVISOR leaves nothing at all: its worker stops in order and ends its tools, its web exits (the parent-death watch). `tree` is the tree before
+   * the end: the worker's tools are what is below it.
    */
   async function judgeEnd({ shape, pid, left, took, encode, tree }) {
     const below = new Set(shape === 'worker' ? descendants(tree, pid).map((p) => p.pid) : []);
     // Only the two programs the worker is known to start and not to end with it are excused; any other process below it is a failure.
     const tools = toolsEndWithAim(d.platform) ? [] : left.filter((p) => p.pid !== pid && below.has(p.pid) && (isFfmpeg(p) || isRclone(p)));
     const others = left.filter((p) => !tools.includes(p));
-    if (mustLeaveNothing(d.platform, shape)) {
-      check(others.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(others)} still run(s) after ${took} s${await commandLines(others)}`);
-      d.log(`preflight:native: the ${shape} ended hard with ffmpeg(${encode.pid}) encoding: ${tools.length === 0 ? 'nothing' : 'nothing but what the worker started'} left after ${took} s`);
-    } else if (left.length === 0) {
-      d.log(`preflight:native: the ${shape} ended hard: nothing left (measured, not required on ${d.platform})`);
-    }
-    // What is a known limit and not a failure: the ffmpeg of a required end, everything of the measured one.
-    const limit = mustLeaveNothing(d.platform, shape) ? tools : left;
-    if (limit.length > 0) await reportLimit({ shape, left: limit, took });
+    check(others.length === 0, `after the end of the ${shape} (pid ${pid}) ${describeAll(others)} still run(s) after ${took} s${await commandLines(others)}`);
+    d.log(`preflight:native: the ${shape} ended hard with ffmpeg(${encode.pid}) encoding: ${tools.length === 0 ? 'nothing' : 'nothing but what the worker started'} left after ${took} s`);
+    // What is a known limit and not a failure: the ffmpeg and the rclone rcd of a killed worker.
+    if (tools.length > 0) await reportLimit({ shape, left: tools, took });
   }
 
   /** A known limit of a native run off Windows: said once with names, pids and command lines, remembered for the summary, the processes ended. */
@@ -403,15 +403,15 @@ export async function runNative(deps) {
     findings.push(found);
     d.log(
       `preflight:native: FINDING: the ${shape} ended hard on ${d.platform}: ${found} (${describeAll(left)}) after ${took} s${await commandLines(left)}; a known limit of a native Linux run ` +
-        `(nothing outside a container ends what a killed worker or supervisor started: the web, an ffmpeg that was encoding, the rclone rcd; the image's init does), measured and not required; this script ends them`,
+        `(nothing ends what a killed worker started: an ffmpeg that was encoding, the rclone rcd), measured and not required; this script ends them`,
     );
     // The report took a while (a command line is asked for each): only a process that is still the one that was listed is ended, never a later one that took its pid.
     for (const p of survivors(left, await listed())) await d.endTree(p.pid); // NOSONAR S9382: a handful of processes, ended one by one
   }
 
   /**
-   * One hard end, with an ffmpeg encoding: nothing may be running within KILL_LIMIT_MS, the ffmpeg included (or, for the measured shape, the
-   * survivors are reported and ended).
+   * One hard end, with an ffmpeg encoding: nothing may be running within `endLimitMs`, the ffmpeg included (off Windows a killed worker's own tools
+   * excepted: they are reported and ended).
    */
   async function hardEnd(shape) {
     const started = await startAim(`before the kill of the ${shape}`);
@@ -423,10 +423,11 @@ export async function runNative(deps) {
     d.log(`preflight:native: ffmpeg(${encode.pid}) is encoding the long clip; ending the ${shape} (pid ${pid})`);
     const killedAt = d.now();
     await d.kill(pid);
-    const left = await goneWithin(tree, KILL_LIMIT_MS);
+    const limit = endLimitMs(d.platform, shape);
+    const left = await goneWithin(tree, limit);
     const took = ((d.now() - killedAt) / 1000).toFixed(1);
     await judgeEnd({ shape, pid, left, took, encode, tree });
-    await endedWithin(proc, KILL_LIMIT_MS);
+    await endedWithin(proc, limit);
     open.delete(proc);
     previousLock = lock;
     // The card goes before the next start, so that start does not find it and begin the encode again by itself.

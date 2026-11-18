@@ -122,9 +122,9 @@ COPY --from=build /app/apps/web/.next/standalone ./web
 COPY --from=build /app/apps/web/.next/static ./web/apps/web/.next/static
 COPY --from=build /app/apps/web/public ./web/apps/web/public
 COPY --from=build /out/worker ./worker
-COPY scripts/start.mjs ./
+COPY scripts/start.mjs scripts/web-entry.mjs ./
 EXPOSE 8000
 ENTRYPOINT ["tini", "--"]
-# worker/dist/main.mjs + web/apps/web/server.js
+# worker/dist/main.mjs + web-entry.mjs (which loads web/apps/web/server.js)
 CMD ["node", "start.mjs"]
 HEALTHCHECK CMD node -e "fetch('http://localhost:8000/api/health').then(r=>process.exit(r.ok?0:1))"

@@ -3,7 +3,7 @@ import type { WorkerHandle } from './app.ts';
 import { startFailure } from './config-dir.ts';
 import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform';
 import { stopSignalsOf, workerPortOf } from './entry-config.ts';
-import { installStopHandlers } from './lifecycle.ts';
+import { installStopHandlers, watchParentPipe } from './lifecycle.ts';
 import type { StopHandlers } from './lifecycle.ts';
 import { configureTools } from './tools.ts';
 import { appDirOf, helperPathOf } from './win-helper.ts';
@@ -41,3 +41,6 @@ try {
   process.exit(failure.code);
 }
 stopper.handlers = installStopHandlers(worker, 30_000, stopSignalsOf(platform));
+// Off Windows the supervisor gives its children a pipe as standard input and sets AIM_PARENT_WATCH=1: when that pipe ends the supervisor is gone (even
+// killed outright) and the worker stops in order, as it does for a signal (design 6.2).
+watchParentPipe(process.env, process.stdin, stopper.handlers.requestStop);

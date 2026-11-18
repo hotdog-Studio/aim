@@ -2,6 +2,7 @@ import fs, { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { eq } from 'drizzle-orm';
 import { exportResults, jobFiles, jobLog, jobs, migrateDb, notificationLog, openDb, sidecarCopies, volumes } from '@aim/core/db';
 import type { Db } from '@aim/core/db';
@@ -22,6 +23,7 @@ import {
   sweepPartFiles,
   stopOnceOf,
   sweepPartRoots,
+  watchParentPipe,
 } from './lifecycle.ts';
 import type { Stoppable } from './lifecycle.ts';
 import { isWorkDirCaseInsensitive, setWorkDirCaseInsensitive } from './transforms/paths.ts';
@@ -708,6 +710,59 @@ describe('a stop requested through the route (Task 189)', () => {
     expect([...handlers.keys()]).toEqual(['SIGTERM', 'SIGINT', 'SIGBREAK', 'unhandledRejection', 'uncaughtException']);
     stop.off();
     expect(handlers.size).toBe(0);
+  });
+});
+
+describe('the parent-death watch (design 6.2)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function watched(env: NodeJS.ProcessEnv) {
+    const { calls, target } = stub({ runningJobs: () => 0 });
+    const exit = vi.fn<(code: number) => void>();
+    const lines: string[] = [];
+    const stop = installStopHandlers(target, 30_000, ['SIGTERM'], { exit, log: (line) => lines.push(line), error: () => {}, on: () => {}, off: () => {} });
+    const input = new PassThrough();
+    const on = watchParentPipe(env, input, stop.requestStop);
+    return { calls, exit, input, lines, on };
+  }
+
+  it('with AIM_PARENT_WATCH=1 the end of standard input runs the same shutdown a signal runs, then exits 0', async () => {
+    const { calls, exit, input, lines, on } = watched({ AIM_PARENT_WATCH: '1' });
+    expect(on).toBe(true);
+    input.write('anything the pipe carries is thrown away');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual([]);
+    input.end();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[0]]);
+    expect(lines).toEqual(['stdin end (the supervisor is gone) received; shutting down']);
+  });
+
+  it('a standard input that fails is the same stop, asked once however many ways the pipe says it ended', async () => {
+    const { calls, exit, input, lines } = watched({ AIM_PARENT_WATCH: '1' });
+    input.emit('error', new Error('EPIPE'));
+    input.destroy();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(['stopAccepting', 'drainNotifications:5000', 'close']);
+    expect(exit.mock.calls).toEqual([[0]]);
+    expect(lines).toEqual(['stdin end (the supervisor is gone) received; shutting down']);
+  });
+
+  it.each([{}, { AIM_PARENT_WATCH: '' }, { AIM_PARENT_WATCH: '0' }, { AIM_PARENT_WATCH: 'true' }])('without the variable (%j) a closed standard input stops nothing and is not even read', async (env) => {
+    const { calls, exit, input, lines, on } = watched(env);
+    expect(on).toBe(false);
+    input.end();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(input.listenerCount('end')).toBe(0);
+    expect(calls).toEqual([]);
+    expect(exit).not.toHaveBeenCalled();
+    expect(lines).toEqual([]);
   });
 });
 

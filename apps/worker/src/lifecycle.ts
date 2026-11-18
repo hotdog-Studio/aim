@@ -464,3 +464,31 @@ export function installSignalHandlers(
 ): () => void {
   return installStopHandlers(target, graceMs, signals, seam).off;
 }
+
+/** Set to 1 by the supervisor (scripts/start.mjs) in the environment of a child whose standard input is a pipe it holds and never writes to (every platform but Windows, design 6.2). */
+export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
+
+/** What `watchParentPipe` needs of standard input. */
+export type ParentPipe = Pick<NodeJS.ReadableStream, 'on' | 'resume'>;
+
+/**
+ * The parent-death watch (design 6.2): with `AIM_PARENT_WATCH=1` the end of `input` (it closes or fails: the supervisor that held the other end of the pipe
+ * is gone, however it went, even SIGKILL) is a stop request, the one a signal makes (`requestStop`, the shutdown of `installStopHandlers`). Whatever arrives on the
+ * pipe is thrown away. Without the variable nothing reads `input` (a worker started by hand, in a container or by a test never takes a closed standard input
+ * as a stop). Returns whether the watch is on.
+ */
+export function watchParentPipe(env: NodeJS.ProcessEnv, input: ParentPipe, requestStop: (source: string) => boolean): boolean {
+  if (env[PARENT_WATCH_ENV] !== '1') return false;
+  let asked = false;
+  // A pipe that ends says so more than once (end, close, and an error before them): the stop is requested once.
+  const ended = () => {
+    if (asked) return;
+    asked = true;
+    requestStop('stdin end (the supervisor is gone)');
+  };
+  input.on('end', ended);
+  input.on('close', ended);
+  input.on('error', ended);
+  input.resume();
+  return true;
+}

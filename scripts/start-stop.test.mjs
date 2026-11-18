@@ -350,6 +350,28 @@ describe('the helper process (the task review, Important 1)', () => {
     await new Promise((resolve) => child.on('close', resolve));
     assert.equal(seen.join(''), 'aim-helper: boo');
   });
+
+  it('survives a closed output pipe: a write that throws while its stderr is forwarded is swallowed and told once, never thrown out of the supervisor (Task 211)', async () => {
+    const told = [];
+    let writes = 0;
+    const closed = () => {
+      writes += 1;
+      throw Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+    };
+    const script = "process.stderr.write('first\\n', () => setTimeout(() => process.stderr.write('second\\n'), 50))";
+    const child = spawnHelper(process.execPath, ['-e', script], closed, (error) => told.push(error.code));
+    const uncaught = [];
+    const onUncaught = (error) => uncaught.push(error);
+    process.on('uncaughtException', onUncaught);
+    try {
+      await new Promise((resolve) => child.on('close', resolve));
+    } finally {
+      process.off('uncaughtException', onUncaught);
+    }
+    assert.ok(writes >= 1, 'the forward was tried');
+    assert.deepEqual(told, ['EPIPE'], 'said once, however many writes failed');
+    assert.deepEqual(uncaught, []);
+  });
 });
 
 describe('bufferStopSignals', () => {

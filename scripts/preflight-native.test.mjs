@@ -22,6 +22,7 @@ import {
   LONG_CLIP_NAME,
   LONG_CLIP_SECONDS,
   RCLONE_CONF,
+  STOP_GONE_LIMIT_MS,
   commandLineOf,
   describeAll,
   descendants,
@@ -32,7 +33,7 @@ import {
   killTarget,
   listProcesses,
   longClipArgs,
-  mustLeaveNothing,
+  endLimitMs,
   nativeEnv,
   parseProcStat,
   parseWindowsListing,
@@ -382,10 +383,10 @@ describe('the hard ends', () => {
     assert.deepEqual(killShapes('linux'), ['worker', 'supervisor']);
   });
 
-  it('requires nothing left after every hard end on Windows, and after every one but the supervisor off it', () => {
-    for (const shape of killShapes('win32')) assert.equal(mustLeaveNothing('win32', shape), true, shape);
-    assert.equal(mustLeaveNothing('linux', 'worker'), true);
-    assert.equal(mustLeaveNothing('linux', 'supervisor'), false);
+  it('gives a hard end 10 s, and a killed supervisor off Windows the 15 s of a stop: its worker stops in order (the parent-death watch)', () => {
+    for (const shape of killShapes('win32')) assert.equal(endLimitMs('win32', shape), KILL_LIMIT_MS, shape);
+    assert.equal(endLimitMs('linux', 'worker'), KILL_LIMIT_MS);
+    assert.equal(endLimitMs('linux', 'supervisor'), STOP_GONE_LIMIT_MS);
   });
 
   it('picks the process to end: the supervisor, the lock holder, or the supervisor\'s own helper', () => {
@@ -434,6 +435,10 @@ function makeWorld(platform, faults = {}) {
   };
   const endGroup = (group, keep = []) => {
     for (const pid of groups.get(group)) if (!keep.includes(pid)) end(pid);
+  };
+  // The parent-death watch: the worker sees its pipe end, stops in order and ends its tools, the web exits. `supervisorKillLeaves`: a product without the watch.
+  const endAfterSupervisor = (group) => {
+    if (!faults.supervisorKillLeaves) endGroup(group);
   };
   const names = platform === 'win32' ? { supervisor: 'node.exe', helper: 'aim-helper.exe', ffmpeg: 'ffmpeg.exe', ffprobe: 'ffprobe.exe', rclone: 'rclone.exe' } : { supervisor: 'node', helper: 'helper', ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', rclone: 'rclone' };
   const encodeLine = `${names.ffmpeg} -hide_banner -nostdin -y -i /tmp/fake/long/DCIM/100LONG/${LONG_CLIP_NAME} -c:v libx264 -preset slow out.mp4`;
@@ -550,7 +555,8 @@ function makeWorld(platform, faults = {}) {
       const web = faults.linuxKeepsWeb ? [groups.get(group)[2]] : [];
       if (platform === 'win32' && !faults.hardEndLeavesWorker) endGroup(group, spared);
       else if (platform === 'win32') endGroup(group, [groups.get(group)[1], ...spared]);
-      else if (pid !== supervisorPid || faults.linuxKillEndsAll) endGroup(group, [...spared, ...web]);
+      else if (pid === supervisorPid) endAfterSupervisor(group);
+      else endGroup(group, [...spared, ...web]);
       if (sup && !procs.get(supervisorPid).alive) sup.result = { code: null, signal: 'SIGKILL' };
       return Promise.resolve();
     },
@@ -588,12 +594,21 @@ describe('runNative', () => {
     assert.match(text, /PASSED/);
   });
 
-  it('passes on linux: the supervisor\'s survivors are a finding, not a failure, and are ended', async () => {
+  it('passes on linux: a killed supervisor leaves nothing (the parent-death watch), and a killed worker\'s tools are the one finding', async () => {
     const { world, code, text } = await run('linux');
     assert.equal(code, 0, text);
     assert.equal(world.starts, 4);
-    assert.match(text, /FINDING: the supervisor ended hard on linux: 4 process\(es\) survived/);
+    assert.match(text, /the supervisor ended hard with ffmpeg\(\d+\) encoding: nothing left after/);
+    assert.doesNotMatch(text, /FINDING: the supervisor/);
     assert.deepEqual(world.alive(), []);
+  });
+
+  it('fails on linux when a killed supervisor leaves its worker and web: it must leave nothing, with each survivor named and ended', async () => {
+    const { world, code, text } = await run('linux', { supervisorKillLeaves: true });
+    assert.equal(code, 1);
+    assert.match(text, /after the end of the supervisor \(pid \d+\) node\(\d+\).* still run\(s\) after \d+\.\d s/);
+    assert.doesNotMatch(text, /FINDING: the supervisor/, 'it is a failure, not a finding');
+    assert.deepEqual(world.alive(), [], 'the clean-up ends what was left');
   });
 
   it('fails when the smoke fails, still stops AIM, ends what is left and removes the folders', async () => {
@@ -682,18 +697,18 @@ describe('runNative', () => {
     assert.deepEqual(world.alive(), []);
   });
 
-  it('on linux says exactly what a killed supervisor left, and the summary line cannot be read as "nothing left"', async () => {
+  it('on linux says exactly what a killed worker left, and the summary line cannot be read as "nothing left"', async () => {
     const { code, text } = await run('linux');
     assert.equal(code, 0, text);
-    assert.match(text, /FINDING: the supervisor ended hard on linux: 4 process\(es\) survived .* a known limit of a native Linux run/);
-    assert.match(text, /preflight:native PASSED in [\d.]+ min, with a known limit on linux: 2 process\(es\) survived a killed worker; 4 process\(es\) survived a killed supervisor/);
+    assert.match(text, /FINDING: the worker ended hard on linux: 2 process\(es\) survived .* a known limit of a native Linux run/);
+    assert.match(text, /preflight:native PASSED in [\d.]+ min, with a known limit on linux: 2 process\(es\) survived a killed worker$/);
   });
 
-  it('on linux prints no finding, and a plain summary, when the killed supervisor left nothing', async () => {
+  it('on linux prints no finding, and a plain summary, when a killed worker left nothing either', async () => {
     const { code, text } = await run('linux', { linuxKillEndsAll: true, linuxToolsEnd: true });
     assert.equal(code, 0, text);
     assert.doesNotMatch(text, /FINDING|known limit/);
-    assert.match(text, /the supervisor ended hard: nothing left \(measured, not required on linux\)/);
+    assert.match(text, /the supervisor ended hard with ffmpeg\(\d+\) encoding: nothing left after/);
     assert.match(text, /preflight:native PASSED in [\d.]+ min$/);
   });
 
@@ -756,7 +771,7 @@ describe('runNative', () => {
     assert.match(text, /; ffmpeg pid \d+ command line: .*LONG0001\.MP4.*libx264/, 'the encode, with its command line');
     assert.match(text, /; rclone pid \d+ command line: rclone rcd/, 'the rclone rcd, with its command line');
     assert.match(text, /the worker ended hard with ffmpeg\(\d+\) encoding: nothing but what the worker started left after/);
-    assert.match(text, /with a known limit on linux: 2 process\(es\) survived a killed worker; 4 process\(es\) survived a killed supervisor/);
+    assert.match(text, /with a known limit on linux: 2 process\(es\) survived a killed worker$/);
     assert.deepEqual(world.alive(), []);
   });
 
