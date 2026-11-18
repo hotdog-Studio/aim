@@ -7,7 +7,7 @@ import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-
 import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 
 // A pass-through that fails one call on a name the test sets: a move that breaks (EIO), a delete that breaks and a look at a file that cannot be read (EACCES).
-const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined, before: undefined as (() => Promise<void>) | undefined }));
+const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined, before: undefined as (() => Promise<void>) | undefined, after: undefined as (() => Promise<void>) | undefined, failNth: undefined as number | undefined, calls: 0, realpath: undefined as { folder: string; times: number; code: string } | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -19,6 +19,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     lstat: vi.fn(async (file: string, ...rest: unknown[]) => {
       if (broken.lstat !== undefined && String(file) === broken.lstat) throw Object.assign(new Error('EACCES: permission denied, lstat'), { code: 'EACCES' });
       return (actual.lstat as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
+    }),
+    // A look at one folder's real path that fails the given number of times (a sync tool or an antivirus holding it).
+    realpath: vi.fn(async (file: string, ...rest: unknown[]) => {
+      const fail = broken.realpath;
+      if (fail !== undefined && String(file) === fail.folder && fail.times > 0) {
+        fail.times -= 1;
+        throw Object.assign(new Error(`${fail.code}: held by another program, realpath '${file}'`), { code: fail.code });
+      }
+      return (actual.realpath as (...args: unknown[]) => Promise<unknown>)(file, ...rest);
     }),
   };
 });
@@ -33,8 +42,16 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
         broken.before = undefined;
         await hook(); // something changes the folders between the proof and the move (a sync tool, another program)
       }
+      broken.calls += 1;
+      if (broken.failNth === broken.calls) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
       if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
-      return actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
+      const moved = await actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
+      if (broken.after !== undefined) {
+        const hook = broken.after;
+        broken.after = undefined;
+        await hook(); // something changes the folders right after the move
+      }
+      return moved;
     }),
   };
 });
@@ -65,6 +82,10 @@ afterEach(async () => {
   broken.lstat = undefined;
   broken.unlink = undefined;
   broken.before = undefined;
+  broken.after = undefined;
+  broken.failNth = undefined;
+  broken.calls = 0;
+  broken.realpath = undefined;
   await rm(drop, { recursive: true, force: true });
 });
 
@@ -801,6 +822,100 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(await tree()).toEqual(['phone/DCIM/A.JPG']);
     expect(await readFile(path.join(drop, 'phone', 'DCIM', 'A.JPG'), 'utf8')).toBe('abc');
     expect(await readdir(outside, { recursive: true })).toEqual([]);
+  });
+
+  describe('a file AIM moved out of the drop folder and could not put back is always reported (Task 214, review 3)', () => {
+    const instant = (): Promise<void> => Promise.resolve();
+    const swapDoneFolder = (): (() => Promise<void>) => async () => {
+      const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+      await rm(done, { recursive: true, force: true });
+      await symlink(outside, done, 'junction');
+    };
+
+    it('says where the file is, by the real folder it landed in, and why it could not be put back', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      broken.before = swapDoneFolder();
+      broken.failNth = 2; // the move is the first rename, the put-back the second
+      const out = await runAfterImport(plan({ entries: [entry], wait: instant }));
+      const landing = path.join(drop, '.aim-done', 'phone', 'DCIM', 'A.JPG');
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain(landing);
+      expect(out.warnings?.[0]).toContain(await fs.promises.realpath(outside));
+      expect(out.warnings?.[0]).toContain('could not put it back');
+      expect(out.warnings?.[0]).toContain('EPERM');
+      expect(await readdir(outside)).toEqual(['A.JPG']);
+    });
+
+    it('says it too when an earlier member of the step has already failed: the first error does not hide it', async () => {
+      const first = await put('phone/A.JPG', 'abc');
+      const second = await put('phone/DCIM/B.JPG', 'defg');
+      broken.lstat = path.join(drop, 'phone', 'A.JPG');
+      broken.before = swapDoneFolder();
+      broken.failNth = 2;
+      const out = await runAfterImport(plan({ entries: [first, second], wait: instant }));
+      expect(out).toMatchObject({ handled: 0, stayed: 2 });
+      expect(out.error).toContain('A.JPG');
+      expect(out.error).toContain('EACCES');
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain(path.join(drop, '.aim-done', 'phone', 'DCIM', 'B.JPG'));
+      expect(await readdir(outside)).toEqual(['B.JPG']);
+    });
+
+    it('says the folder the file came from is gone when that is why it could not be put back', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      broken.before = swapDoneFolder();
+      broken.after = () => rm(path.join(drop, 'phone', 'DCIM'), { recursive: true, force: true });
+      const out = await runAfterImport(plan({ entries: [entry], wait: instant }));
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain('could not put it back');
+      expect(out.warnings?.[0]).toContain('ENOENT');
+      expect(out.warnings?.[0]).toContain('the folder it came from is not there any more');
+    });
+
+    it('claims no place for the file when the folder it was moved into is not there to be looked at afterwards', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+      broken.after = () => fs.promises.rename(done, `${done}-away`);
+      const out = await runAfterImport(plan({ entries: [entry], wait: instant }));
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain('was not there when looked at');
+      expect(out.warnings?.[0]).toContain('does not know where the file is');
+      expect(out.warnings?.[0]).not.toMatch(/ is at /);
+    });
+
+    it('retries a look at the landing folder that a sync tool or an antivirus holds for a moment, and counts the file as moved', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+      broken.after = () => {
+        broken.realpath = { folder: done, times: 2, code: 'EBUSY' };
+        return Promise.resolve();
+      };
+      const waits: number[] = [];
+      const out = await runAfterImport(plan({ entries: [entry], wait: (ms) => { waits.push(ms); return Promise.resolve(); } }));
+      expect(out).toMatchObject({ handled: 1, stayed: 0 });
+      expect(out.warnings).toBeUndefined();
+      expect(waits).toEqual([20, 40]);
+      expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+    });
+
+    it('counts a file moved when the landing folder still cannot be looked at, says the check could not be made, and does not move it back on a guess', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+      broken.after = () => {
+        broken.realpath = { folder: done, times: Number.POSITIVE_INFINITY, code: 'EPERM' };
+        return Promise.resolve();
+      };
+      const out = await runAfterImport(plan({ entries: [entry], wait: instant }));
+      expect(out).toMatchObject({ handled: 1, stayed: 0 });
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain('could not be made');
+      expect(out.warnings?.[0]).toContain('EPERM');
+      expect(out.warnings?.[0]).toContain(path.join(done, 'A.JPG'));
+      expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+    });
   });
 
   it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {

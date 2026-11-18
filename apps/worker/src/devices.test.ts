@@ -2220,6 +2220,19 @@ describe("a drop folder's after-import step runs when its job ends (Task 137)", 
     expect(jobLines(1)).toEqual([['info', 'After import: 0 files deleted; 3 kept (not at every destination)']]);
   });
 
+  it("writes each warning of the step as a line of its own at warn, before the summary, even when the step's first error is another (Task 214)", async () => {
+    const src = source('move', () => outcome({
+      handled: 0, stayed: 2, error: 'a.jpg: EACCES', done: [], taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 }, revision: undefined, summary: 'After import: 0 files moved; 2 stayed (first error a.jpg: EACCES)',
+      warnings: ['b.jpg: AIM moved this file to X, which is in Y, and could not put it back: EPERM'],
+    }));
+    const dm = await running(src);
+    await dm.jobFinished(ID, 'success');
+    expect(jobLines(1)).toEqual([
+      ['warn', 'b.jpg: AIM moved this file to X, which is in Y, and could not put it back: EPERM'],
+      ['warn', 'After import: 0 files moved; 2 stayed (first error a.jpg: EACCES)'],
+    ]);
+  });
+
   describe('while a settings repair has dropped a destination (D58)', () => {
     const heldLines = (): string[] => jobLines(1).map(([, line]) => line ?? '');
 

@@ -6,7 +6,7 @@ import { extOf } from '@aim/core/media';
 import type { DeviceInfo, Source } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { withSuffix } from '../exporters/folder.ts';
-import { renameRetry } from '../fsutil.ts';
+import { RENAME_RETRY_CODES, RENAME_RETRY_WAITS_MS, renameRetry, waitFor } from '../fsutil.ts';
 import { RULES_BY_EXT, stemKey } from '../scan-pairing.ts';
 import type { SourceEntry } from './entries.ts';
 import { canWrite } from './write-test.ts';
@@ -95,6 +95,11 @@ export interface AfterImportOutcome {
   revision?: string;
   /** The line the job log gets. */
   summary: string;
+  /**
+   * Lines the job log must carry on their own, each a file AIM moved and could not account for (put back, or checked): never folded into `error`,
+   * which keeps only the first, and never dropped. Absent when there is none.
+   */
+  warnings?: string[];
 }
 
 /**
@@ -360,6 +365,8 @@ export interface AfterImportPlan {
   kept?: number;
   /** Whether the card's folder itself may go once it holds nothing but hidden files (not the root card, not a continuous card). */
   removeCardFolder: boolean;
+  /** The wait before a retry of a look at a folder; default a timer (the tests pass none). */
+  wait?(ms: number): Promise<void>;
 }
 
 /** Every folder from `abs`'s parent up to `folder`, `folder` included. */
@@ -478,26 +485,73 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
   if (!(await contained(where, path.dirname(target), where.realDrop))) return stays;
   const landing = suffixed(target, suffix);
   await renameRetry(src, landing);
-  // A sync tool or another program may have swapped the folder for a link since the proof: where the file landed is proven too, and a file that
-  // landed outside the drop folder is put back where it was.
-  if (!(await landedInside(where, landing))) {
-    const back = await renameRetry(landing, src).then(
-      () => 'the file is back where it was',
-      (e: unknown) => `the file could not be put back and is at ${landing}: ${messageOf(e)}`,
-    );
-    throw new Error(`${entry.relpath}: its done folder leads outside the drop folder (it changed while the file was moved; ${back})`);
+  // A sync tool or another program may have swapped the folder for a link since the proof: where the file landed is looked at too.
+  const landed = await landingOf(plan, where, landing);
+  if (landed.kind === 'inside') return { result: 'handled', bytes, counted: true };
+  if (landed.kind === 'unknown') {
+    // The file has moved, into a folder proven inside the drop folder a moment ago: it is counted as moved (the record matches the disk) and the
+    // check that could not be made is said. It is not moved back on a guess.
+    where.warnings.push(`${entry.relpath}: AIM moved this file to ${landing}, into a folder that was inside the drop folder a moment before; the check afterwards that it landed there could not be made (${landed.why})`);
+    return { result: 'handled', bytes, counted: true };
   }
-  return { result: 'handled', bytes, counted: true };
+  throw new Error(await putBack(where, entry, src, landing, landed));
 }
 
-/** Whether the folder that holds `file` is now, by its real path, inside the drop folder. */
-async function landedInside(where: Where, file: string): Promise<boolean> {
-  const real = await realOrUndefined(path.dirname(file));
-  return real !== undefined && within(where.realDrop, real);
+/** What a look at the folder a file landed in found: inside the drop folder, outside it (its real path), not there, or not to be looked at (why). */
+type Landing = { kind: 'inside' } | { kind: 'outside'; real: string } | { kind: 'missing' } | { kind: 'unknown'; why: string };
+
+/** The folder that holds `file` now, by its real path: a transient refusal (a scanner, a sync tool) is retried as a rename's is, and an answer that stays unknown says why. */
+async function landingOf(plan: AfterImportPlan, where: Where, file: string): Promise<Landing> {
+  const wait = plan.wait ?? waitFor;
+  for (let retry = 0; ; retry += 1) {
+    try {
+      const real = await realpath(path.dirname(file));
+      return within(where.realDrop, real) ? { kind: 'inside' } : { kind: 'outside', real };
+    } catch (e) {
+      if (isMissing(e)) return { kind: 'missing' };
+      const pause = RENAME_RETRY_WAITS_MS[retry];
+      const code = (e as NodeJS.ErrnoException).code;
+      if (pause === undefined || code === undefined || !RENAME_RETRY_CODES.has(code)) return { kind: 'unknown', why: messageOf(e) };
+      await wait(pause); // NOSONAR S9382: the wait before the next look
+    }
+  }
+}
+
+/** Whether a look at `dir` says it is not there. */
+async function folderIsGone(dir: string): Promise<boolean> {
+  try {
+    await lstat(dir);
+    return false;
+  } catch (e) {
+    return isMissing(e);
+  }
+}
+
+/**
+ * A file that landed where it should not (outside the drop folder, or in a folder that is not there to be looked at): puts it back where it was. A
+ * file that cannot be put back is reported on a line of its own (`warnings`) that says only what was seen; the returned text is the step's error for
+ * the file. Never rejects.
+ */
+async function putBack(where: Where, entry: AfterImportEntry, src: string, landing: string, landed: Exclude<Landing, { kind: 'inside' | 'unknown' }>): Promise<string> {
+  const cause = landed.kind === 'outside' ? 'leads outside the drop folder' : 'was not there when looked at after the move';
+  let failure: unknown;
+  try {
+    await renameRetry(landing, src);
+    return `${entry.relpath}: its done folder ${cause} (it changed while the file was moved; the file is back where it was)`;
+  } catch (e) {
+    failure = e;
+  }
+  const origin = (failure as NodeJS.ErrnoException).code === 'ENOENT' && (await folderIsGone(path.dirname(src))) ? ' (the folder it came from is not there any more)' : '';
+  const placed =
+    landed.kind === 'outside'
+      ? `AIM moved this file to ${landing}, which is in ${landed.real}, outside the drop folder`
+      : `AIM moved this file to ${landing}, but that folder was not there when looked at afterwards, so AIM does not know where the file is now`;
+  where.warnings.push(`${entry.relpath}: ${placed}, and could not put it back: ${messageOf(failure)}${origin}`);
+  return `${entry.relpath}: its done folder ${cause} (it changed while the file was moved; the file could not be put back, see the next line of the log)`;
 }
 
 /** The folders a step works in, and their real paths. */
-interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean>; writes: Map<string, WriteCheck> }
+interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean>; writes: Map<string, WriteCheck>; warnings: string[] }
 
 /**
  * Whether the real path of folder `dir` lies under `realRoot`: a folder that is, or sits under, a link out is not worked in. The answer for a folder
@@ -719,7 +773,7 @@ async function workPlaces(plan: AfterImportPlan, folder: string, doneRoot: strin
   try {
     const problem = await containmentProblem(plan, folder, doneRoot);
     if (problem !== undefined) return { problem };
-    return { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map(), writes: new Map() };
+    return { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map(), writes: new Map(), warnings: [] };
   } catch (e) {
     return { problem: messageOf(e) };
   }
@@ -756,7 +810,8 @@ export async function runAfterImport(plan: AfterImportPlan): Promise<AfterImport
     tally.taken.bytes += pruned.taken.bytes;
   }
   const { handled, stayed, gone, error, done, split, taken, takenFiles } = tally;
-  return { handled, stayed, error, done, split, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved, split), kept) };
+  const warnings = where.warnings.length > 0 ? { warnings: where.warnings } : {};
+  return { handled, stayed, error, done, split, cardRemoved, taken, takenFiles, gone, kept, summary: withKept(summaryOf(plan, handled - gone, gone, stayed, error, cardRemoved, split), kept), ...warnings };
 }
 
 /** The summary with how many files were kept for want of proof (D1): "; 2 kept (not at every destination)". */

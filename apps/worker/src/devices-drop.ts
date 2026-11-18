@@ -466,6 +466,8 @@ export class DropFolders {
       }
       this.logUnproven(jobId, rows);
       const outcome = await source.afterImport(device.info, rows, policy, jobRevision);
+      // A file AIM moved and could not account for is a line of its own, whatever else the step did (Task 214): never folded into the summary's first error.
+      for (const warning of outcome.warnings ?? []) this.host.log(jobId, 'warn', warning);
       if (outcome.handled > 0 || outcome.stayed > 0 || outcome.kept > 0) this.host.log(jobId, outcome.stayed > 0 ? 'warn' : 'info', outcome.summary);
       return outcome.handled > 0 ? outcome : undefined;
     } catch (e) {
