@@ -47,7 +47,7 @@ export function heifChildProblem(answer, child) {
   if (answer.status === null || answer.status === undefined) return `the decoder child was ended by ${answer.signal ?? 'the system'} (a timeout or out of memory) before it made a picture`;
   const said = answer.stderr ? `: ${answer.stderr}` : ' and said nothing';
   if (answer.status !== 0) return `the decoder child exited ${answer.status}${said}`;
-  if (!(answer.size > 0)) return 'the decoder child exited 0 but wrote no file';
+  if (typeof answer.size !== 'number' || Number.isNaN(answer.size) || answer.size <= 0) return 'the decoder child exited 0 but wrote no file';
   if (answer.head !== 'ffd8ff') return `the decoder child wrote ${answer.size} bytes that do not start like a JPEG (${answer.head})`;
   return undefined;
 }

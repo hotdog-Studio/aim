@@ -101,6 +101,11 @@ describe('what passes, and how the child is started', () => {
 describe('heifChildProblem on answers the script can give', () => {
   const good = { childFile: true, status: 0, size: 100, head: 'ffd8ff' };
   it('is silent on a good answer', () => assert.equal(heifChildProblem(good, CHILD_IN_IMAGE), undefined));
+  it('says a child that exited 0 with no usable size wrote no file: size missing, zero, NaN or a string', () => {
+    for (const answer of [{ childFile: true, status: 0, head: 'ffd8ff' }, { ...good, size: 0 }, { ...good, size: Number.NaN }, { ...good, size: 'lots' }]) {
+      assert.match(heifChildProblem(answer, CHILD_IN_IMAGE), /exited 0 but wrote no file/);
+    }
+  });
   it('says a child killed by a signal was killed, and a missing answer is no answer', () => {
     assert.match(heifChildProblem({ childFile: true, status: null, signal: 'SIGKILL' }, CHILD_IN_IMAGE), /ended by SIGKILL/);
     assert.match(heifChildProblem(undefined, CHILD_IN_IMAGE), /printed no usable answer/);
