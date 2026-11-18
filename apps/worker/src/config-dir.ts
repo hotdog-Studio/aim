@@ -137,7 +137,6 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
  * worker token and the database); a refused `icacls` stops the start with a message when this is the default folder, and is
  * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
-<<<<<<< HEAD
  * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows (and, in desktop mode, on Linux)
  * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
  */
