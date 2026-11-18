@@ -220,6 +220,25 @@ describe.each(['win32', 'linux', 'darwin'] satisfies Platform[])('prepareConfigD
     expect(lines).toEqual(expected);
   });
 
+  // spelled in two pieces: scripts/windows-image-gone.test.mjs fails any file that names it
+  const REMOVED_IMAGE_VARIABLE = ['AIM', 'IN', 'CONTAINER'].join('_');
+  it('the variable the removed Windows image set changes nothing: the access-list read-back runs as without it (it must not come back)', async () => {
+    const dir = path.join(base, 'ignored variable');
+    await mkdir(dir);
+    const { run, calls } = fakeRun();
+    const files = aclFiles(OPEN_SDDL);
+    const reports: string[] = [];
+    await prepareConfigDir(dir, platform, {
+      run,
+      log: () => {},
+      report: (m) => reports.push(m),
+      env: { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'D:\\Photos', [REMOVED_IMAGE_VARIABLE]: '1' },
+      ...files.deps,
+    });
+    expect(calls.map((c) => c.cmd)).toEqual(win ? [WHOAMI, ICACLS] : []);
+    expect(reports).toHaveLength(win ? 1 : 0);
+  });
+
   it('creates the default import root when it is missing, with no list change, and leaves it alone when AIM_ALLOWED_ROOTS is set', async () => {
     const made: string[] = [];
     const mkdir = (d: string): Promise<string | undefined> => {

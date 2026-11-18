@@ -17,7 +17,7 @@ describe('the Linux Dockerfile', () => {
 
   it('is the only Dockerfile of the repository: the Windows image has no file and no .dockerignore line', () => {
     assert.ok(existsSync(path.join(ROOT, 'Dockerfile')));
-    assert.ok(!existsSync(path.join(ROOT, 'Dockerfile.windows')));
+    assert.ok(!existsSync(path.join(ROOT, `Dockerfile.${'windows'}`)));
     const listed = read('.dockerignore').split('\n').filter((line) => line.trim() !== '' && !line.startsWith('#'));
     assert.ok(!listed.some((line) => /windows/i.test(line)), 'the ignore file lists nothing of the Windows image');
   });

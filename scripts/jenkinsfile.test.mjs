@@ -346,7 +346,7 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
     assert.ok(version.indexOf('ci-images.mjs mode') < version.indexOf('gitCred'), 'before anything else of the stage');
     assert.match(version, /if \(platformImages == 'off'\) \{\s+currentBuild\.description = 'linux\/amd64 only \(AIM_PLATFORM_IMAGES=off\)'\s+echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE/);
     assert.ok(version.indexOf("platformImages == 'off'") < version.indexOf('platformsWanted('), 'the switch is read before the decision');
-    assert.match(code, /def platformImages = 'on'/, 'the default is on: both images are required of a build that makes them');
+    assert.match(code, /def platformImages = 'on'/, 'the default is on: the arm64 image is required of a build that makes platform images');
     assert.match(raw, /AIM_PLATFORM_IMAGES {4}unset or 'on'/);
   });
 

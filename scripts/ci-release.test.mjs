@@ -171,7 +171,7 @@ describe('plan', () => {
 });
 
 describe('release (the runner, through a recorded fake)', () => {
-  it('main creates the annotated tag, pushes it first, then the three images', () => {
+  it('main creates the annotated tag, pushes it first, then its three image tags', () => {
     const { calls, run } = fakeRunner({ base: 'v1.12.3' });
     const { lines, log } = output();
     const code = release({ env: envOf('main'), run, log });
