@@ -7,7 +7,7 @@ import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-
 import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 
 // A pass-through that fails one call on a name the test sets: a move that breaks (EIO), a delete that breaks and a look at a file that cannot be read (EACCES).
-const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined }));
+const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined, before: undefined as (() => Promise<void>) | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -28,6 +28,11 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
   return {
     ...actual,
     renameRetry: vi.fn(async (src: string, dst: string, deps?: Parameters<typeof actual.renameRetry>[2]) => {
+      if (broken.before !== undefined) {
+        const hook = broken.before;
+        broken.before = undefined;
+        await hook(); // something changes the folders between the proof and the move (a sync tool, another program)
+      }
       if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
       return actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
     }),
@@ -59,6 +64,7 @@ afterEach(async () => {
   broken.rename = undefined;
   broken.lstat = undefined;
   broken.unlink = undefined;
+  broken.before = undefined;
   await rm(drop, { recursive: true, force: true });
 });
 
@@ -757,6 +763,44 @@ describe('runAfterImport: the whole group is judged before its first member move
       expect(back === '' || !(back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back))).toBe(true);
     }
     expect(await readdir(outside)).toEqual([]);
+  });
+
+  describe.each([
+    ['a link as the folder of the file', ['DCIM'], 'DCIM/A.JPG'],
+    ['a link above a done subfolder that does not exist yet', ['DCIM'], 'DCIM/100/A.JPG'],
+    ['a link several folders above', ['a', 'b'], 'a/b/c/d/A.JPG'],
+  ] as const)('a move through %s (a file is moved only into a folder proven inside the drop folder after it existed)', (_name, linkAt, relpath) => {
+    it('keeps the file where it is, says the done folder leads outside the drop folder, and puts nothing in the outside folder, ever', async () => {
+      const entry = await put(`phone/${relpath}`, 'abc');
+      const link = path.join(drop, '.aim-done', 'phone', ...linkAt);
+      await mkdir(path.dirname(link), { recursive: true });
+      await symlink(outside, link, 'junction');
+      writeTests.asked.length = 0;
+      const out = await runAfterImport(plan({ entries: [entry] }));
+      expect(out).toMatchObject({ handled: 0, stayed: 1, error: expect.stringContaining('leads outside the drop folder') });
+      expect(await tree()).toEqual([`phone/${relpath}`]);
+      expect(await readdir(outside, { recursive: true })).toEqual([]);
+      const realDrop = await fs.promises.realpath(drop);
+      for (const folder of writeTests.asked) {
+        const back = path.relative(realDrop, await fs.promises.realpath(folder));
+        expect(back === '' || !(back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back))).toBe(true);
+      }
+    });
+  });
+
+  it('puts the file back when the done subfolder is swapped for a link between the proof and the move', async () => {
+    const entry = await put('phone/DCIM/A.JPG', 'abc');
+    const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+    broken.before = async () => {
+      await rm(done, { recursive: true, force: true });
+      await symlink(outside, done, 'junction');
+    };
+    const out = await runAfterImport(plan({ entries: [entry] }));
+    expect(out).toMatchObject({ handled: 0, stayed: 1 });
+    expect(out.error).toContain('leads outside the drop folder');
+    expect(await tree()).toEqual(['phone/DCIM/A.JPG']);
+    expect(await readFile(path.join(drop, 'phone', 'DCIM', 'A.JPG'), 'utf8')).toBe('abc');
+    expect(await readdir(outside, { recursive: true })).toEqual([]);
   });
 
   it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {

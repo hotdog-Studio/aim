@@ -247,13 +247,13 @@ run on Windows now, the group and the `fs-probe` one are gone, and no real-tool 
 | `posix-signals` | 7 | 7 | Windows | SIGTERM and SIGINT to a supervisor; the Windows stops are tested in `start-stop`, `start-console`, `start-job` |
 | `posix-no-op` | 1 | 1 | Windows | a script that does nothing off Windows |
 | `symlink-privilege` | 2 | 1 | Windows | a runtime skip where the account may not make a link (a file symlink needs Developer Mode or administrator rights); the junction cases run everywhere |
-| `windows-real-os` | 18 | 32 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
+| `windows-real-os` | 19 | 33 | Linux | real icacls and access lists (the twins skip, with the reason in their title, where the temp folder keeps no access lists), PATHEXT, taskkill trees, console events, the job object; the injected-platform tests of the same code run on both |
 | `windows-real-helper` | 6 | 57 | Linux | the real `aim-helper.exe` (needs Windows and the in-box C# compiler); the fake helper runs on both |
 | `root` | 5 | 15 | neither | the locked half of `read-only.test.ts` as root (the Linux lane runs as the node user) |
 | `fixture-gap` | 2 | 2 | neither | not a platform skip: the transformer contract skips when a fixture lacks something |
 | `skip-reason-helper` | 6 | 0 | neither | not a skip: an early return whose answer a suite skips on (`realHelperSkipReason()`, `aclsOnTemp()`), the `beforeAll` of a real-helper suite that returns when the suite is skipped, and `loopSuiteEnabled()` |
 
-Skipped on Windows: **74** cases in 38 places. Skipped on Linux: **89** cases in 24 places.
+Skipped on Windows: **74** cases in 38 places. Skipped on Linux: **90** cases in 25 places.
 
 What the list sees: `skipIf` and `runIf` on `it`, `test` and `describe`, a runtime `ctx.skip()` (also `context`, `task`, `t`, `this.skip()`), a node:test `{ skip: }` or `{skip:` on the line of its
 call, the one-line early return `if (…) return` (judged like a `skipIf` condition), and a static `.skip(`/`xit(`, whose condition reads the HOST's platform: `process.platform` (also `process['platform']`), `process.env.OS`, `os.platform()`, `currentPlatform()`, `getuid`, `os.type`, `posix`,

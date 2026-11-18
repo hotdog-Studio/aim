@@ -165,6 +165,12 @@
       "cases": 1
     },
     {
+      "file": "apps/worker/src/sources/write-test.test.ts",
+      "title": "queues a test made through the folder with its case changed too (Windows only: a case-insensitive file system)",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
       "file": "apps/worker/src/sources/drop-type.test.ts",
       "title": "refuses the save of a move or a delete, and takes a keep (POSIX only: mode 555; the Windows twin is an ACL deny)",
       "group": "posix-modes",

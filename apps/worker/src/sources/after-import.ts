@@ -476,20 +476,41 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
   await mkdir(path.dirname(target), { recursive: true });
   // A done folder of the card that is a link out of the drop folder is not written through.
   if (!(await contained(where, path.dirname(target), where.realDrop))) return stays;
-  await renameRetry(src, suffixed(target, suffix));
+  const landing = suffixed(target, suffix);
+  await renameRetry(src, landing);
+  // A sync tool or another program may have swapped the folder for a link since the proof: where the file landed is proven too, and a file that
+  // landed outside the drop folder is put back where it was.
+  if (!(await landedInside(where, landing))) {
+    const back = await renameRetry(landing, src).then(
+      () => 'the file is back where it was',
+      (e: unknown) => `the file could not be put back and is at ${landing}: ${messageOf(e)}`,
+    );
+    throw new Error(`${entry.relpath}: its done folder leads outside the drop folder (it changed while the file was moved; ${back})`);
+  }
   return { result: 'handled', bytes, counted: true };
+}
+
+/** Whether the folder that holds `file` is now, by its real path, inside the drop folder. */
+async function landedInside(where: Where, file: string): Promise<boolean> {
+  const real = await realOrUndefined(path.dirname(file));
+  return real !== undefined && within(where.realDrop, real);
 }
 
 /** The folders a step works in, and their real paths. */
 interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean>; writes: Map<string, WriteCheck> }
 
-/** Whether the real path of folder `dir` lies under `realRoot`: a folder that is, or sits under, a link out is not worked in. Answers are kept per folder. */
+/**
+ * Whether the real path of folder `dir` lies under `realRoot`: a folder that is, or sits under, a link out is not worked in. The answer for a folder
+ * that exists is kept per folder; a folder that does not exist yet has no real path to prove, so its answer (true: nothing is there to lead out) is never
+ * kept and the question is asked again once it has been made. A file is moved only into a folder proven inside the drop folder after it existed.
+ */
 async function contained(where: Where, dir: string, realRoot: string): Promise<boolean> {
   const key = `${realRoot}|${dir}`;
   const known = where.checked.get(key);
   if (known !== undefined) return known;
   const resolved = await realOrUndefined(dir);
-  const ok = resolved === undefined || within(realRoot, resolved);
+  if (resolved === undefined) return true;
+  const ok = within(realRoot, resolved);
   where.checked.set(key, ok);
   return ok;
 }

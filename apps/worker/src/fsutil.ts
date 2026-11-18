@@ -162,10 +162,10 @@ export async function emptyDir(dir: string): Promise<void> {
 }
 
 /** The waits before each retry of a refused rename: six retries, about one second in all (design 5.3). */
-const RENAME_RETRY_WAITS_MS = [20, 40, 80, 160, 320, 400];
+export const RENAME_RETRY_WAITS_MS = [20, 40, 80, 160, 320, 400];
 
 /** What a rename answers while an antivirus scanner, the indexer or a sync tool still holds a file for a moment. */
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+export const RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 /** Seams of {@link renameRetry}: tests replace both to fail the rename and skip the waits. */
 export interface RenameRetryDeps {
@@ -175,7 +175,7 @@ export interface RenameRetryDeps {
   keep?: () => boolean;
 }
 
-const waitFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export const waitFor = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * `rename(src, dst)` that retries a refusal with EPERM, EBUSY or EACCES at 20, 40, 80, 160, 320 and 400 ms (six retries,

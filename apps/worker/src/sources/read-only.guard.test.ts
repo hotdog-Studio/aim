@@ -189,6 +189,14 @@ export function writeTestImports(text: string): string[] | undefined {
   return found.flatMap((m) => (m[1] ?? '').split(',').map((n) => n.trim().replace(/^type\s+/, '')).filter((n) => n !== ''));
 }
 
+/** The ways other than a static `import` that a file can reach `write-test.ts`: a dynamic `import()` and a re-export. */
+export function writeTestLeaks(text: string): string[] {
+  const leaks: string[] = [];
+  if (/\bimport\s*\(\s*['"][^'"]*write-test(?:\.ts)?['"]/.test(text)) leaks.push('import()');
+  if (/\bexport\s+(?:type\s+)?(?:\*|\{[^}]*\})(?:\s+as\s+\w+)?\s+from\s+['"][^'"]*write-test(?:\.ts)?['"]/.test(text)) leaks.push('re-export');
+  return leaks;
+}
+
 describe('only the drop folder’s own files import the write test', () => {
   const files = readdirSync(WORKER_SRC, { recursive: true, encoding: 'utf8' })
     .map((name) => name.split(path.sep).join('/'))
@@ -209,5 +217,23 @@ describe('only the drop folder’s own files import the write test', () => {
     expect(writeTestImports("import type { WriteCheck } from '../sources/write-test';")).toEqual(['WriteCheck']);
     expect(writeTestImports("import * as t from './write-test.ts';")).toEqual(['*']);
     expect(writeTestImports("import { x } from './other.ts';")).toBeUndefined();
+  });
+
+  it('is reached by no dynamic import() and no re-export, in any file of the worker', () => {
+    expect(files.filter((name) => writeTestLeaks(readFileSync(path.join(WORKER_SRC, name), 'utf8')).length > 0)).toEqual([]);
+  });
+
+  it.each([
+    ['a dynamic import', "const { canWrite } = await import('./write-test.ts');", 'import()'],
+    ['a dynamic import without the extension', 'const m = await import("../sources/write-test");', 'import()'],
+    ['a named re-export', "export { canWrite } from './write-test.ts';", 're-export'],
+    ['a star re-export', "export * from './write-test.ts';", 're-export'],
+    ['a type re-export', "export type { WriteCheck } from './write-test.ts';", 're-export'],
+  ])('finds %s', (_name, code, kind) => {
+    expect(writeTestLeaks(code)).toEqual([kind]);
+  });
+
+  it('finds nothing in an ordinary import or an unrelated export', () => {
+    expect(writeTestLeaks("import { canWrite } from './write-test.ts'; export { x } from './other.ts';")).toEqual([]);
   });
 });

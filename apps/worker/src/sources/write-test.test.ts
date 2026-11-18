@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
@@ -7,14 +7,17 @@ import { canWrite, cannotWriteText, isWriteTestFile, isWriteTestName } from './w
 // A pass-through `open`, so a test can hold one test's create until another has had its chance to look at the folder.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, open: vi.fn(actual.open) };
+  return { ...actual, open: vi.fn(actual.open), lstat: vi.fn(actual.lstat) };
 });
 
 let dir: string;
 let actualOpen: typeof open;
+let actualLstat: typeof lstat;
 
 beforeAll(async () => {
-  actualOpen = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).open;
+  const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  actualOpen = actual.open;
+  actualLstat = actual.lstat;
 });
 
 beforeEach(async () => {
@@ -23,6 +26,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.mocked(open).mockImplementation(actualOpen);
+  vi.mocked(lstat).mockImplementation(actualLstat);
   await restoreAllDenies();
   await rm(dir, { recursive: true, force: true });
 });
@@ -30,6 +34,8 @@ afterEach(async () => {
 const listing = async (): Promise<string[]> => (await readdir(dir)).sort();
 
 const EXACT = '.aim-write-test-0123456789abcdef';
+/** The wait of a retry, without the time. */
+const instant = (): Promise<void> => Promise.resolve();
 
 describe('the name of the file the write test makes', () => {
   it.each([EXACT, '.aim-write-test-ffffffffffffffff'])('is of the shape: %s', (name) => {
@@ -179,7 +185,7 @@ describe('canWrite, tests of one folder at once and a folder that cannot be clea
   it('makes no second file in a folder that lets it make one but not remove it: one file after many tests, and the reason says so', async () => {
     const refuse = (file: string): Promise<void> => Promise.reject(Object.assign(new Error(`EPERM: operation not permitted, unlink '${file}'`), { code: 'EPERM' }));
     const answers = [];
-    for (let n = 0; n < 6; n += 1) answers.push(await canWrite(dir, { unlink: refuse }));
+    for (let n = 0; n < 6; n += 1) answers.push(await canWrite(dir, { unlink: refuse, wait: instant }));
     expect(answers.every((a) => !a.ok)).toBe(true);
     expect((await listing()).filter(isWriteTestName)).toHaveLength(1);
     const last = answers.at(-1)!;
@@ -189,9 +195,118 @@ describe('canWrite, tests of one folder at once and a folder that cannot be clea
 
   it('answers ok again once the leftover can be removed', async () => {
     const refuse = (file: string): Promise<void> => Promise.reject(Object.assign(new Error(`EPERM: ${file}`), { code: 'EPERM' }));
-    expect((await canWrite(dir, { unlink: refuse })).ok).toBe(false);
+    expect((await canWrite(dir, { unlink: refuse, wait: instant })).ok).toBe(false);
     expect(await canWrite(dir)).toEqual({ ok: true });
     expect(await listing()).toEqual([]);
+  });
+
+  describe('two names for one folder (Task 214, review 2)', () => {
+    let alias: string;
+
+    beforeEach(async () => {
+      alias = `${dir}-alias`;
+      // A junction on Windows (no privilege needed), a directory link on POSIX.
+      await symlink(dir, alias, 'junction');
+    });
+    afterEach(async () => {
+      await rm(alias, { force: true });
+    });
+
+    it('queues a test made through a link to the folder behind the test made through its own name', async () => {
+      let made!: () => void;
+      const madeFile = new Promise<void>((resolve) => { made = resolve; });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      vi.mocked(open).mockImplementationOnce((async (file: string, flags: string) => {
+        const handle = await actualOpen(file, flags);
+        made();
+        await gate;
+        return handle;
+      }) as typeof open);
+      const first = canWrite(dir);
+      await madeFile;
+      const second = canWrite(alias);
+      for (let turn = 0; turn < 50; turn += 1) await new Promise((resolve) => { setImmediate(resolve); });
+      // The second test has not touched the folder: the first one's file is still in it.
+      expect((await listing()).filter(isWriteTestName)).toHaveLength(1);
+      release();
+      expect(await Promise.all([first, second])).toEqual([{ ok: true }, { ok: true }]);
+      expect(await listing()).toEqual([]);
+    });
+
+    it('never answers "cannot write" for tests started together by two names, and leaves nothing behind', async () => {
+      const spellings = [dir, alias, `${dir}${path.sep}.`, path.join(alias, '.')];
+      for (let round = 0; round < 10; round += 1) {
+        const answers = await Promise.all(Array.from({ length: 16 }, (_, n) => canWrite(spellings[n % spellings.length]!)));
+        expect(answers.filter((a) => !a.ok)).toEqual([]);
+      }
+      expect(await listing()).toEqual([]);
+    }, 20_000);
+
+    it.skipIf(process.platform !== 'win32')(
+      'queues a test made through the folder with its case changed too (Windows only: a case-insensitive file system)',
+      async () => {
+        const spellings = [dir, dir.toUpperCase(), alias];
+        for (let round = 0; round < 10; round += 1) {
+          const answers = await Promise.all(Array.from({ length: 12 }, (_, n) => canWrite(spellings[n % spellings.length]!)));
+          expect(answers.filter((a) => !a.ok)).toEqual([]);
+        }
+        expect(await listing()).toEqual([]);
+      },
+      20_000,
+    );
+  });
+
+  it("counts a removal that failed with EPERM while the file went away as removed (a delete that was pending, or another test's)", async () => {
+    const pending = async (file: string): Promise<void> => {
+      await unlink(file);
+      throw Object.assign(new Error(`EPERM: operation not permitted, unlink '${file}'`), { code: 'EPERM' });
+    };
+    expect(await canWrite(dir, { unlink: pending, wait: instant })).toEqual({ ok: true });
+    expect(await listing()).toEqual([]);
+  });
+
+  it('retries its own removal after a transient EPERM or EBUSY, with the waits a rename has, and answers ok once it works', async () => {
+    const waits: number[] = [];
+    let failures = 0;
+    const flaky = async (file: string): Promise<void> => {
+      if (failures < 2) {
+        failures += 1;
+        const code = failures === 1 ? 'EPERM' : 'EBUSY';
+        throw Object.assign(new Error(`${code}: held, unlink '${file}'`), { code });
+      }
+      await unlink(file);
+    };
+    expect(await canWrite(dir, { unlink: flaky, wait: (ms) => { waits.push(ms); return Promise.resolve(); } })).toEqual({ ok: true });
+    expect(waits).toEqual([20, 40]);
+    expect(await listing()).toEqual([]);
+  });
+
+  it('gives up after the last wait with the reason of a folder that will not let a file go, and does not retry another error', async () => {
+    const waits: number[] = [];
+    const held = (file: string): Promise<void> => Promise.reject(Object.assign(new Error(`EPERM: held, unlink '${file}'`), { code: 'EPERM' }));
+    const answer = await canWrite(dir, { unlink: held, wait: (ms) => { waits.push(ms); return Promise.resolve(); } });
+    expect(waits).toEqual([20, 40, 80, 160, 320, 400]);
+    expect(answer).toMatchObject({ ok: false });
+    expect(!answer.ok && answer.reason).toMatch(/lets AIM make a file but not remove it/);
+    await rm(path.join(dir, (await listing())[0]!));
+    const otherWaits: number[] = [];
+    const broken = (file: string): Promise<void> => Promise.reject(Object.assign(new Error(`EIO: unlink '${file}'`), { code: 'EIO' }));
+    expect((await canWrite(dir, { unlink: broken, wait: (ms) => { otherWaits.push(ms); return Promise.resolve(); } })).ok).toBe(false);
+    expect(otherWaits).toEqual([]);
+  });
+
+  it('says a leftover it cannot even look at cannot be looked at, not that the folder will not let a file go', async () => {
+    await writeFile(path.join(dir, EXACT), '');
+    vi.mocked(lstat).mockImplementation(((file: string, ...rest: unknown[]) =>
+      String(file).endsWith(EXACT)
+        ? Promise.reject(Object.assign(new Error(`EACCES: permission denied, lstat '${file}'`), { code: 'EACCES' }))
+        : (actualLstat as (...a: unknown[]) => Promise<unknown>)(file, ...rest)) as typeof lstat);
+    const answer = await canWrite(dir, { wait: instant });
+    expect(answer).toMatchObject({ ok: false });
+    expect(!answer.ok && answer.reason).toContain(`${EXACT} cannot be looked at`);
+    expect(!answer.ok && answer.reason).toContain('EACCES');
+    expect(!answer.ok && answer.reason).not.toMatch(/not remove it/);
   });
 
   // A file link needs Developer Mode or administrator rights on Windows, so the case runs where it can be made.
