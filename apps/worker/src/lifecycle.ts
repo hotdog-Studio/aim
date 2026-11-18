@@ -474,11 +474,12 @@ export type ParentPipe = Pick<NodeJS.ReadableStream, 'on' | 'resume'>;
 /**
  * The parent-death watch (design 6.2): with `AIM_PARENT_WATCH=1` the end of `input` (it closes or fails: the supervisor that held the other end of the pipe
  * is gone, however it went, even SIGKILL) is a stop request, the one a signal makes (`requestStop`, the shutdown of `installStopHandlers`). Whatever arrives on the
- * pipe is thrown away. Without the variable nothing reads `input` (a worker started by hand, in a container or by a test never takes a closed standard input
+ * pipe is thrown away. Without the variable standard input is not even touched, for `inputOf` is not called (a worker started by hand, in a container or by a test never takes a closed standard input
  * as a stop). Returns whether the watch is on.
  */
-export function watchParentPipe(env: NodeJS.ProcessEnv, input: ParentPipe, requestStop: (source: string) => boolean): boolean {
+export function watchParentPipe(env: NodeJS.ProcessEnv, inputOf: () => ParentPipe, requestStop: (source: string) => boolean): boolean {
   if (env[PARENT_WATCH_ENV] !== '1') return false;
+  const input = inputOf();
   let asked = false;
   // A pipe that ends says so more than once (end, close, and an error before them): the stop is requested once.
   const ended = () => {

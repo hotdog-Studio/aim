@@ -727,8 +727,12 @@ describe('the parent-death watch (design 6.2)', () => {
     const lines: string[] = [];
     const stop = installStopHandlers(target, 30_000, ['SIGTERM'], { exit, log: (line) => lines.push(line), error: () => {}, on: () => {}, off: () => {} });
     const input = new PassThrough();
-    const on = watchParentPipe(env, input, stop.requestStop);
-    return { calls, exit, input, lines, on };
+    const touched = vi.fn();
+    const on = watchParentPipe(env, () => {
+      touched();
+      return input;
+    }, stop.requestStop);
+    return { calls, exit, input, lines, on, touched };
   }
 
   it('with AIM_PARENT_WATCH=1 the end of standard input runs the same shutdown a signal runs, then exits 0', async () => {
@@ -755,8 +759,9 @@ describe('the parent-death watch (design 6.2)', () => {
   });
 
   it.each([{}, { AIM_PARENT_WATCH: '' }, { AIM_PARENT_WATCH: '0' }, { AIM_PARENT_WATCH: 'true' }])('without the variable (%j) a closed standard input stops nothing and is not even read', async (env) => {
-    const { calls, exit, input, lines, on } = watched(env);
+    const { calls, exit, input, lines, on, touched } = watched(env);
     expect(on).toBe(false);
+    expect(touched).not.toHaveBeenCalled();
     input.end();
     await vi.advanceTimersByTimeAsync(0);
     expect(input.listenerCount('end')).toBe(0);

@@ -43,4 +43,4 @@ try {
 stopper.handlers = installStopHandlers(worker, 30_000, stopSignalsOf(platform));
 // Off Windows the supervisor gives its children a pipe as standard input and sets AIM_PARENT_WATCH=1: when that pipe ends the supervisor is gone (even
 // killed outright) and the worker stops in order, as it does for a signal (design 6.2).
-watchParentPipe(process.env, process.stdin, stopper.handlers.requestStop);
+watchParentPipe(process.env, () => process.stdin, stopper.handlers.requestStop);
