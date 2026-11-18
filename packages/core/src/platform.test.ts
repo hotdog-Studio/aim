@@ -178,7 +178,7 @@ describe('isDesktop', () => {
   });
 
   it('is not inferred from anything else in the environment', () => {
-    expect(isDesktop({ DISPLAY: ':0', ELECTRON_RUN_AS_NODE: '1', SUDO_USER: 'x', AIM_IN_CONTAINER: '0', XDG_SESSION_TYPE: 'x11' })).toBe(false);
+    expect(isDesktop({ DISPLAY: ':0', ELECTRON_RUN_AS_NODE: '1', SUDO_USER: 'x', container: 'docker', XDG_SESSION_TYPE: 'x11' })).toBe(false);
   });
 });
 
