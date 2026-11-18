@@ -1,5 +1,5 @@
 // The cached image of the real-tool lane (Task 171, D25): node:24-bookworm-slim with every tool of scripts/lane-tools.mjs installed
-// (rclone, restic, dnglab, the Immich CLI, ffmpeg, libheif, Hugin, enfuse, enblend, the ASC MHL reference tool, Perl for exiftool) and
+// (rclone, restic, dnglab, the Immich CLI, ffmpeg, heif-enc (libheif-examples, which makes the lane's HEICs), Hugin, enfuse, enblend, the ASC MHL reference tool, Perl for exiftool) and
 // the workspace's dependencies installed for the unprivileged `node` user, so a run only has to extract the tree and start the suites.
 // Tagged `aim-lane-test:<hash>` where the hash covers the lane's Dockerfile text and every file the image is built from (the repo's
 // Dockerfile for the version pins, the ASC MHL requirements, the lockfile and the manifests): a bump of any pin or dependency builds a

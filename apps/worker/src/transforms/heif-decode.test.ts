@@ -11,11 +11,11 @@ import type { TestExportContext } from '../../test/helpers/context.ts';
 import { pictureOf, UPRIGHT_QUARTERS } from '../../test/helpers/heic-picture.ts';
 import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
-import { childEntryOf, createWasmDecoder, DECODE_TIMEOUT_MS, decoderKindFor } from './heif-decode.ts';
+import { childEntryOf, createWasmDecoder, DECODE_TIMEOUT_MS } from './heif-decode.ts';
 import type { BoundTimer, DecodeNotes } from './heif-decode.ts';
 import { MAX_FILE_BYTES, MAX_PIXELS, RESULT_PREFIX } from './heif-wasm.ts';
 
-/** Which decoder a platform gets, and how the built-in one runs: in a process of its own, bounded, cancellable, writing a `.part`. */
+/** How the built-in decoder, the only one on every platform (D114), runs: in a process of its own, bounded, cancellable, writing a `.part`. */
 let dir: string;
 let ctx: TestExportContext;
 let said: Array<[string, string]>;
@@ -32,15 +32,7 @@ afterEach(async () => {
   await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
 });
 
-describe('which decoder a platform gets', () => {
-  it.each([
-    ['linux', 'tools'],
-    ['win32', 'wasm'],
-    ['darwin', 'wasm'],
-  ] as const)('%s uses the %s decoder', (platform, kind) => {
-    expect(decoderKindFor(platform)).toBe(kind);
-  });
-
+describe('where the decoder starts and what it is bounded by', () => {
   it('starts the child from its own source in development and from the bundle\'s sibling in production', () => {
     expect(childEntryOf(pathToFileURL('/repo/apps/worker/src/transforms/heif-decode.ts').href)).toBe(path.resolve('/repo/apps/worker/src/transforms/heif-wasm-child.ts'));
     expect(childEntryOf(pathToFileURL('/app/worker/dist/main.mjs').href)).toBe(path.resolve('/app/worker/dist/heif-wasm-child.mjs'));

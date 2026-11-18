@@ -6,7 +6,6 @@ import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { exportResults, jobFiles, jobLog, jobs } from '@aim/core/db';
 import type { JobRow } from '@aim/core/db';
-import { currentPlatform } from '@aim/core/platform';
 import type { Transformer, TransformerType } from '@aim/core/plugins';
 import {
   HEICS,
@@ -15,7 +14,6 @@ import {
   makeClip,
   makeFocusBracket,
   makeFrames,
-  makeHeic,
   makePanorama,
   scenePng,
   writeMpo,
@@ -26,7 +24,6 @@ import type { TestWorker } from '../../test/harness.ts';
 import { tree } from '../../test/helpers/tree.ts';
 import { endExiftool, getExiftool } from '../dates.ts';
 import { commandExists } from '../sys.ts';
-import { decoderKindFor } from './heif-decode.ts';
 
 /**
  * The Sprint 14 exit check (Task 130, R540): one card built by the lane's own tools, every built-in transform enabled once,
@@ -50,11 +47,9 @@ import { decoderKindFor } from './heif-decode.ts';
  * - no RAW: the dng transform runs with nothing to convert and must make no `dng` variant (its pass-through).
  */
 // restic is the Restic exporter's tool, not a transform's: it is listed so the smoke check below also holds for every tool the image carries (R534, R598).
-// The HEIC tools are the image's (Linux): where the transform decodes with the built-in decoder (Windows, macOS) it needs none, and the card's
-// HEIC is a committed file the Windows HEIF encoder wrote (with the same camera tags), not one heif-enc makes.
-const TOOLS_DECODE = decoderKindFor(currentPlatform()) === 'tools';
-const HEIC_TOOLS = TOOLS_DECODE ? (['heif-convert', 'heif-enc'] as const) : ([] as const);
-const NEEDED = ['ffmpeg', ...HEIC_TOOLS, 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'restic'] as const;
+// The HEIC transform needs no tool (D114: the built-in decoder serves every platform), and the card's HEIC is a committed file the Windows
+// HEIF encoder wrote (with the same camera tags) on every machine.
+const NEEDED = ['ffmpeg', 'dnglab', 'align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'restic'] as const;
 const MISSING = (await Promise.all(NEEDED.map(async (tool) => ((await commandExists(tool)) ? undefined : tool)))).filter((tool) => tool !== undefined);
 const READY = MISSING.length === 0;
 const SKIPPED_NOTE = READY ? '' : ' (skipped: this machine lacks ' + MISSING.join(', ') + '; it runs in the Linux lane)';
@@ -62,9 +57,9 @@ const SKIPPED_NOTE = READY ? '' : ' (skipped: this machine lacks ' + MISSING.joi
 /**
  * The names `scripts/smoke.mjs` checks for the tools above (ledger 130: derived, not a second list). A tool that stands for or
  * brings others is spelled out: ffprobe ships with ffmpeg; `pano_modify` stands for hugin-tools (pto_gen, cpfind, cpclean,
- * autooptimiser and hugin_executor are in the same package); `heif-enc` only builds the lane's HEICs and is not in the image.
+ * autooptimiser and hugin_executor are in the same package).
  */
-const SMOKE_BY_TOOL: Readonly<Record<string, readonly string[]>> = { ffmpeg: ['ffmpeg', 'ffprobe'], pto_gen: ['pano_modify'], 'heif-enc': [] };
+const SMOKE_BY_TOOL: Readonly<Record<string, readonly string[]>> = { ffmpeg: ['ffmpeg', 'ffprobe'], pto_gen: ['pano_modify'] };
 const SMOKE_NAMES = NEEDED.flatMap((tool) => SMOKE_BY_TOOL[tool] ?? [tool]);
 
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -95,7 +90,7 @@ async function buildCard(fakeDir: string): Promise<void> {
     makeClip(video!, 'avchd'),
     makeClip(video!, 'mjpeg'),
     writeMpo(path.join(photos!, '3DS_0001.MPO')),
-    TOOLS_DECODE ? makeHeic(heic!, HEICS.plain) : makeWicHeic(heic!, 'exifRotated', HEICS.plain.file),
+    makeWicHeic(heic!, 'exifRotated', HEICS.plain.file),
     (async () => {
       const files = await makeBracket(bracket!, { startAt: 1, second: 30 });
       const renamed = files.map((file) => file.replace(/\.JPG$/, '.jpeg'));

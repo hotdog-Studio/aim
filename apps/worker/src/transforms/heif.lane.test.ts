@@ -1,38 +1,34 @@
-import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MediaFile } from '@aim/core/plugins';
-import { HEIC_FIXTURE_DIR, makeWicHeic, makeWicHeics } from '../../../../test/helpers/heic-fixtures.ts';
+import { HEIC_FIXTURE_DIR, makeWicHeics } from '../../../../test/helpers/heic-fixtures.ts';
 import type { WicHeicName } from '../../../../test/helpers/heic-fixtures.ts';
-import { imirProperty, nclxProperty, withProperty } from '../../../../test/helpers/heic-patch.ts';
+import { nclxProperty, withProperty } from '../../../../test/helpers/heic-patch.ts';
 import { HLG_COLOUR, LANE_PLACE_SIGNED, makeHeics, PQ_COLOUR } from '../../../../test/helpers/transform-media.ts';
 import type { HeicName } from '../../../../test/helpers/transform-media.ts';
-import { realToolFile } from '../../../../test/helpers/real-tool.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
 import { pixelDifference, writeSceneSource } from '../../test/helpers/heic-picture.ts';
 import type { PixelDifference } from '../../test/helpers/heic-picture.ts';
 import { endExiftool, getExiftool, readDates } from '../dates.ts';
 import { commandExists } from '../sys.ts';
-import { createHeifTransformer, toolsDecoder } from './heif.ts';
+import { createHeifTransformer } from './heif.ts';
 import { createWasmDecoder } from './heif-decode.ts';
 
 /**
- * The HEIC/HEIF transform. First the built-in decoder (libheif as WebAssembly), over real HEVC files that are committed
- * (test/fixtures/heic), on every machine with no libheif tool: this is what Windows runs. Then against the real heif-convert and
- * heif-enc (libheif-examples), over files the lane makes (R534, R535): it runs where the tools are (preflight:linux installs them
- * and fails loudly without them) and is skipped on a box without them, and there too the built-in decoder is held against
- * heif-convert's own pictures.
+ * The HEIC/HEIF transform, which decodes with the built-in decoder (libheif as WebAssembly) on every platform (D114). First over real HEVC
+ * files that are committed (test/fixtures/heic), on every machine: this is what the whole product runs. Then over files the lane makes with
+ * heif-enc (libheif-examples, which the lane image still installs for this one purpose and which has no Windows build): the only place a
+ * 10-bit file exists, so the only proof of the built-in decoder's 10-bit pictures (R534, R535). The decoder's own pictures are judged
+ * against the known source picture (heif-wasm.test.ts holds the grid and rotation cases); no libheif program is the judge.
  */
-const HAS_HEIF = (await commandExists('heif-convert')) && (await commandExists('heif-enc'));
+const HAS_HEIF = await commandExists('heif-enc');
 
-const execFileAsync = promisify(execFile);
 /** The owner's own files, when they have put them in test/fixtures/media (its README says which). */
 const OWNER_DIR = fileURLToPath(new URL('../../../../test/fixtures/media/', import.meta.url));
 const OWNER_FILES = ['phone.heic', 'camera.hif'] as const;
@@ -72,15 +68,14 @@ const TURNED: Picture = { width: 240, height: 320, quarters: ['blue', 'green', '
 const SLOW = 180_000;
 
 /**
- * The transform as Windows makes it (the platform is a parameter, so Linux runs these too): the built-in decoder in a child of AIM's
- * own Node, over files the Windows HEIF encoder wrote, with the real exiftool. The cases are the real-libheif ones below, restated for
- * the files that need no encoder; what only a 10-bit encoder can make is held against heif-convert further down.
+ * The transform as the product makes it: the built-in decoder in a child of AIM's own Node, over files the Windows HEIF encoder wrote,
+ * with the real exiftool, on every machine. What only a 10-bit encoder can make is held further down.
  */
 describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC files', { timeout: SLOW }, () => {
   let dir: string;
   let heics: Record<WicHeicName, string>;
   let ctx: TestExportContext;
-  const builtIn = createHeifTransformer({}, 'win32');
+  const builtIn = createHeifTransformer();
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-heif-wasm-lane-'));
@@ -231,12 +226,17 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
   });
 });
 
-describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', { timeout: SLOW }, () => {
+/**
+ * The same transform over the files heif-enc makes (the lane image's own tool; it has no Windows build, so a machine without it skips this
+ * block). It is the only place a 10-bit file exists, so its 10-bit case is the only evidence for the built-in decoder's 10-bit pictures:
+ * do not skip, weaken or remove it unless heif-wasm.ts refuses bit depths above 8 instead (heif-wasm.ts says why, and "the 10-bit
+ * evidence" in heif-wasm.test.ts fails if it goes).
+ */
+describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform over files heif-enc makes', { timeout: SLOW }, () => {
   let dir: string;
   let heics: Record<HeicName, string>;
   let ctx: TestExportContext;
-  /** The transform as Linux makes it, whatever machine this runs on: these cases are about heif-convert. */
-  const withTools = createHeifTransformer({}, 'linux');
+  const transform = createHeifTransformer();
 
   beforeAll(async () => {
     dir = await mkdtemp(path.join(os.tmpdir(), 'aim-heif-lane-'));
@@ -252,7 +252,7 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
   /** Runs the transform over one file and returns what it yielded after the original. */
   async function derive(source: string, config: Record<string, unknown> = {}): Promise<Array<Partial<MediaFile>>> {
     const file: MediaFile = { path: source, relpath: `DCIM/100/${path.basename(source)}`, size: (await stat(source)).size, mtime: 0, kind: 'photo', fileRowId: 1 };
-    const transformer = withTools.create(`lane-${path.basename(source)}`, withTools.config.parse(config));
+    const transformer = transform.create(`lane-${path.basename(source)}`, transform.config.parse(config));
     const out: Array<Partial<MediaFile>> = [];
     for await (const made of transformer.transform([structuredClone(file)], ctx)) out.push(made);
     expect(out[0]!.path).toBe(source);
@@ -321,14 +321,6 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
       expect(await pictureOf(jpeg)).toEqual(TURNED);
     });
 
-    it('is why Orientation is reset: heif-convert turns the pixels and leaves the EXIF turn in, which would turn them again', async () => {
-      const direct = path.join(dir, 'direct-rotated.jpg');
-      await execFileAsync(await realToolFile('heif-convert'), [heics.rotated, direct]);
-      expect((await tagsOf(direct)).Orientation).toBe(8);
-      // Turned by the property, then by the EXIF: a half turn from upright, not a quarter.
-      expect(await pictureOf(direct)).toEqual({ width: 320, height: 240, quarters: ['green', 'red', 'blue', 'red'] });
-    });
-
     it('shows a file with only an EXIF turn as the HEIF standard does, which ignores it', async () => {
       const jpeg = await deriveOne('exifRotated');
       expect((await tagsOf(jpeg)).Orientation).toBe(1);
@@ -343,17 +335,15 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
 
   describe('files with other parts', () => {
     it('converts the primary image of a file whose preview image is HEVC too', async () => {
-      const { stdout } = await execFileAsync(await realToolFile('heif-info'), [heics.preview]);
-      expect(stdout).toContain('thumbnail: 128x96');
       expect(await pictureOf(await deriveOne('preview'))).toEqual(UPRIGHT);
     });
 
-    it('makes one JPEG of a file with two images', async () => {
-      const { stdout } = await execFileAsync(await realToolFile('heif-info'), [heics.collection]);
-      expect(stdout.match(/^image: /gm)).toHaveLength(2);
+    it('makes one JPEG of a file with two images, and logs it once', async () => {
+      const before = ctx.logs.length;
       const [made] = await derive(heics.collection);
       expect(await pictureOf(made!.path!)).toEqual(UPRIGHT);
       expect(await readdir(path.dirname(made!.path!))).toEqual(['collection.jpg']);
+      expect(ctx.logs.slice(before)).toEqual([expect.stringContaining('holds 2 images; converting the primary one (1)')]);
     });
 
     it('accepts the lowest and the highest quality', async () => {
@@ -365,6 +355,10 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
   });
 
   describe('10-bit files', () => {
+    /** The largest difference, over the three channels, between the mean colours of the middle of each quarter. */
+    const worstQuarterOf = (difference: PixelDifference): number =>
+      Math.max(...difference.quarters.a.flatMap((q, i) => q.map((v, c) => Math.abs(v - difference.quarters.b[i]![c]!))));
+
     it('makes the fixtures 10-bit and tags them', async () => {
       const tags = await Promise.all((['tenBit', 'pq', 'hlg'] as const).map((name) => tagsOf(heics[name], '-BitDepthLuma', '-TransferCharacteristics')));
       expect(tags.map((t) => [t.BitDepthLuma, t.TransferCharacteristics])).toEqual([
@@ -380,10 +374,28 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
       expect((await tagsOf(jpeg, '-BitsPerSample')).BitsPerSample).toBe(8);
     });
 
-    it('is why PQ and HLG pass through: heif-convert gives both the same pixels, with no tone curve applied', async () => {
+    // THE ONLY PROOF that the built-in decoder's 10-bit pictures are right (no encoder on Windows makes one; heif-convert, which this was
+    // once held against, is no longer in the product): the 10-bit file was encoded from the known scene (a 16-bit PNG), so the JPEG is
+    // judged against that scene. The limits are wide enough for HEVC and JPEG at quality 90 and narrow enough to fail a decode that drops
+    // or mis-scales the extra bits (off by tens of 255) or uses another colour matrix (off by 5 to 30 on these saturated colours).
+    it('makes the picture of the known scene of a 10-bit file (the one a 10-bit decode is judged by)', async () => {
+      const jpeg = await deriveOne('tenBit');
+      const truth = path.join(dir, 'ten-bit-source.png');
+      await writeSceneSource(truth, { width: 320, height: 240 });
+      const difference = await pixelDifference(jpeg, truth);
+      const worstQuarter = worstQuarterOf(difference);
+      console.info(`built-in decoder vs the source picture, 10-bit: ${difference.width}x${difference.height}, mean difference ${difference.mean.toFixed(2)}, worst quarter difference ${worstQuarter.toFixed(1)}`);
+      expect(difference.mean, '10-bit: mean difference from the source').toBeLessThan(4);
+      expect(worstQuarter, '10-bit: worst quarter difference from the source').toBeLessThan(10);
+    });
+
+    it('is why PQ and HLG pass through: the built-in decoder gives both the same pixels, with no tone curve applied', async () => {
       const [pq, hlg] = [path.join(dir, 'direct-pq.jpg'), path.join(dir, 'direct-hlg.jpg')];
-      await Promise.all([execFileAsync(await realToolFile('heif-convert'), [heics.pq, pq]), execFileAsync(await realToolFile('heif-convert'), [heics.hlg, hlg])]);
-      const raw = async (file: string) => (await sharp(file).raw().toBuffer()).toString('base64');
+      const notes = { quality: 90, say: () => undefined };
+      const decoder = createWasmDecoder();
+      const fileOf = async (source: string): Promise<MediaFile> => ({ path: source, relpath: `DCIM/100/${path.basename(source)}`, size: (await stat(source)).size, mtime: 0, kind: 'photo', fileRowId: 1 });
+      await Promise.all([decoder.toJpeg(await fileOf(heics.pq), pq, ctx, notes), decoder.toJpeg(await fileOf(heics.hlg), hlg, ctx, notes)]);
+      const raw = async (jpeg: string) => (await sharp(jpeg).raw().toBuffer()).toString('base64');
       expect(await raw(pq)).toBe(await raw(hlg));
     });
 
@@ -409,121 +421,5 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform against the real libheif', {
       expect(made.length).toBeLessThanOrEqual(1);
       for (const jpeg of made) expect(await datesOf(jpeg.path!)).toEqual(await datesOf(source));
     });
-  });
-});
-
-/**
- * The built-in decoder against libheif's own tools, over the files heif-enc makes (the only place a 10-bit file exists): the same
- * pixels, to a tolerance. Both are libheif (the tools are the image's Debian package, which is what the Linux product runs: `toolsDecoder`
- * in heif.ts; the built-in one the `libheif-js` build), both write a JPEG at quality 90, so what differs is the libjpeg encoder and the
- * libheif and libde265 versions. For the files heif-enc makes (and the 10-bit one) the mean absolute difference over a 320x240 scene of
- * flat colours stays under 2 of 255, and the middle of each quarter within 8 per channel. The grid cases below hold the built-in decoder
- * to the SOURCE picture with their own limits (a mean under 1.5 and a quarter under 2) and record how far the tools are from it.
- */
-describe.skipIf(!HAS_HEIF)('the built-in decoder against heif-convert, picture for picture', { timeout: SLOW }, () => {
-  let dir: string;
-  let heics: Record<HeicName, string>;
-  let ctx: TestExportContext;
-  const MEAN_LIMIT = 2;
-  const QUARTER_LIMIT = 8;
-
-  beforeAll(async () => {
-    dir = await mkdtemp(path.join(os.tmpdir(), 'aim-heif-cross-'));
-    heics = await makeHeics(path.join(dir, 'card'));
-    ctx = makeTestContext();
-  }, SLOW);
-
-  afterAll(async () => {
-    await Promise.all([rm(dir, { recursive: true, force: true }), ctx.cleanup()]);
-    await endExiftool();
-  });
-
-  /** Both decoders over `source`: the paths of the two JPEGs. */
-  async function decodeBoth(label: string, source: string): Promise<{ viaTools: string; viaWasm: string }> {
-    const file: MediaFile = { path: source, relpath: `DCIM/100/${path.basename(source)}`, size: (await stat(source)).size, mtime: 0, kind: 'photo', fileRowId: 1 };
-    const [viaTools, viaWasm] = [path.join(dir, `${label}-tools.jpg`), path.join(dir, `${label}-wasm.jpg`)];
-    const notes = { quality: 90, say: () => undefined };
-    await Promise.all([toolsDecoder.toJpeg(file, viaTools, ctx, notes), createWasmDecoder().toJpeg(file, viaWasm, ctx, notes)]);
-    return { viaTools, viaWasm };
-  }
-
-  /** The largest difference, over the three channels, between the mean colours of the middle of each quarter. */
-  const worstQuarterOf = (difference: PixelDifference): number =>
-    Math.max(...difference.quarters.a.flatMap((q, i) => q.map((v, c) => Math.abs(v - difference.quarters.b[i]![c]!))));
-
-  /** Both decoders over `source`; the two JPEGs' difference. */
-  async function compare(label: string, source: string): Promise<void> {
-    const { viaTools, viaWasm } = await decodeBoth(label, source);
-    const difference = await pixelDifference(viaTools, viaWasm);
-    const worstQuarter = worstQuarterOf(difference);
-    console.info(`built-in decoder vs heif-convert, ${label}: ${difference.width}x${difference.height}, mean difference ${difference.mean.toFixed(2)}, worst quarter difference ${worstQuarter.toFixed(1)}`);
-    expect(difference.mean, `${label}: mean difference`).toBeLessThan(MEAN_LIMIT);
-    expect(worstQuarter, `${label}: worst quarter difference`).toBeLessThan(QUARTER_LIMIT);
-  }
-
-  /** A grid the Windows encoder wrote, judged against the SOURCE picture the encoder was given: each decoder alone, and the two together. */
-  async function againstSource(label: string, source: string) {
-    const { viaTools, viaWasm } = await decodeBoth(label, source);
-    const truth = path.join(dir, `${label}-source.png`);
-    await writeSceneSource(truth, { width: 2048, height: 1536 });
-    const [wasm, tools, between] = [await pixelDifference(viaWasm, truth), await pixelDifference(viaTools, truth), await pixelDifference(viaTools, viaWasm)];
-    const [wasmQuarter, toolsQuarter, betweenQuarter] = [worstQuarterOf(wasm), worstQuarterOf(tools), worstQuarterOf(between)];
-    const line = (who: string, d: PixelDifference, q: number): string => `${who}: mean difference ${d.mean.toFixed(2)}, worst quarter ${q.toFixed(1)}`;
-    console.info(
-      `grid ${label} (${wasm.width}x${wasm.height}) vs the source picture: ${line('built-in decoder', wasm, wasmQuarter)}; ${line('heif-convert', tools, toolsQuarter)}; ${line('the two together', between, betweenQuarter)}`,
-    );
-    return { wasm, wasmQuarter, tools, toolsQuarter, between };
-  }
-
-  it.each<HeicName>(['plain', 'exifRotated', 'rotated', 'preview', 'icc', 'collection', 'bare'])('makes the picture heif-convert makes of %s', async (name) => {
-    await compare(name, heics[name]);
-  });
-
-  // THE ONLY PROOF that the built-in decoder's 10-bit pictures are right (no encoder on Windows makes one): do not skip, weaken or remove this
-  // case unless heif-wasm.ts refuses bit depths above 8 instead. heif-wasm.ts says why, and "the 10-bit evidence" in heif-wasm.test.ts fails if it goes.
-  it('makes the picture heif-convert makes of a 10-bit file (the one a 10-bit decode is judged by)', async () => {
-    await compare('tenBit', heics.tenBit);
-  });
-
-  // THE GRID (the shape of a phone photo; the colour description is on the grid item and not on the tiles). Measured in the Linux lane on the
-  // first run of this case: heif-convert (Debian's libheif 1.15.1) and the built-in decoder (libheif 1.23.5) differed by a mean of 12.33 and a
-  // worst quarter of 30.0. On the same file on Windows the built-in decoder is within 1 of the source picture (mean 0.72) while Windows' own
-  // decoder (WIC) is off by 12.06, like heif-convert. Cause (the numbers agree, the libheif source was not read): heif-convert ignores the grid
-  // item's colour description and converts YCbCr with libheif's default (BT.601, full range); the built-in decoder reading the same file without
-  // that description (the committed scene-grid.heic has none: heif-wasm.test.ts, "would catch a wrong colour matrix", asserts it is over 8 from the
-  // source, and it was 12.33 when measured) is as far from the right picture as heif-convert is here: the two gaps are equal. In THIS lane the
-  // made file's grid item gets its description from the fixtures' patch (test/helpers/heic-fixtures.ts, `grid`: an nclx box added to
-  // scene-grid.heic), not from the encoder. See libheif issue #1417 (named by the final review for this behaviour; not read from here). So the
-  // built-in decoder is the one that is right and heif-convert 1.15.1 gives wrong colours for such a file: a finding about the Linux transform
-  // (`toolsDecoder` in heif.ts, the Linux product path), not fixed here. These cases hold the built-in decoder to the SOURCE and record
-  // heif-convert's measured behaviour, so a Debian libheif that fixes it fails the second case loudly and is noticed.
-  it('makes a grid of tiles the colours of its source picture, the built-in decoder to within 1.5 of 255 (the same file Windows itself and heif-convert get wrong)', async () => {
-    const { wasm, wasmQuarter } = await againstSource('grid', await makeWicHeic(path.join(dir, 'card'), 'grid'));
-    expect(wasm.mean, 'built-in decoder: mean difference from the source').toBeLessThan(1.5);
-    expect(wasmQuarter, 'built-in decoder: worst quarter difference from the source').toBeLessThan(2);
-  });
-
-  it('records what heif-convert 1.15.1 does with that grid: it ignores the colour description of the grid item, so its picture is far from the source', async () => {
-    const { tools, toolsQuarter, between } = await againstSource('grid-measured', await makeWicHeic(path.join(dir, 'card'), 'grid'));
-    // Measured: about 12 from the source (mean) and about 30 in the worst quarter. If a newer Debian libheif reads the description, these fall under 2
-    // and this case fails: then heif-convert agrees with the built-in decoder, the finding is closed, and this case becomes a plain comparison.
-    expect(tools.mean, 'heif-convert: mean difference from the source').toBeGreaterThan(8);
-    expect(toolsQuarter, 'heif-convert: worst quarter difference from the source').toBeGreaterThan(15);
-    expect(between.mean, 'the two decoders: mean difference').toBeGreaterThan(8);
-  });
-
-  it('measures the same grid with the colour description on each tile instead (numbers printed; the built-in decoder is held to the source)', async () => {
-    const { wasm, wasmQuarter } = await againstSource('grid-tile-colour', await makeWicHeic(path.join(dir, 'card'), 'gridTileColour'));
-    expect(wasm.mean, 'built-in decoder: mean difference from the source').toBeLessThan(1.5);
-    expect(wasmQuarter, 'built-in decoder: worst quarter difference from the source').toBeLessThan(2);
-  });
-
-  it.each([
-    ['mirrored-top-bottom', 0],
-    ['mirrored-left-right', 1],
-  ] as const)('turns a %s file the way heif-convert does', async (label, axis) => {
-    const file = path.join(dir, 'card', `${label}.heic`);
-    await writeFile(file, withProperty(await readFile(heics.plain), imirProperty(axis), true));
-    await compare(label, file);
   });
 });

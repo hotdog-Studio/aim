@@ -33,8 +33,6 @@ describe('TOOL_NEEDS', () => {
         'ffmpeg',
         'ffprobe',
         'dnglab',
-        'heif-convert',
-        'heif-info',
         'align_image_stack',
         'enfuse',
         'pano_modify',
@@ -91,14 +89,13 @@ describe('TOOL_NEEDS', () => {
     }
   });
 
-  it('keeps a windowsOnly need (the helper) apart from the other rules: no windows, fetchedBy or builtIn, and none of its tools is fetched by tools:fetch', () => {
+  it('keeps a windowsOnly need (the helper) apart from the other rules: no windows or fetchedBy, and none of its tools is fetched by tools:fetch', () => {
     const windowsOnly = allNeeds().filter((n) => n.windowsOnly === true);
     expect(windowsOnly.map((n) => `${n.kind}:${n.typeId}`)).toEqual(['source:volumes', 'source:wpd']);
     for (const need of windowsOnly) {
       expect(need.tools).toEqual([HELPER_TOOL]);
       expect(need.windows).toBeUndefined();
       expect(need.fetchedBy).toBeUndefined();
-      expect(need.builtIn).toBeUndefined();
       expect(need.when).toBeUndefined();
       for (const tool of need.tools) expect(FETCHED_ON_WINDOWS.has(tool)).toBe(false);
     }
@@ -254,14 +251,6 @@ describe('toolsReport', () => {
     expect(report.find((t) => t.name === 'immich')).toMatchObject({ found: false, path: 'C:\\npm\\immich.cmd', problem: 'cmd-shim' });
   });
 
-  it('keys on the name asked for: a heif-dec.exe found for heif-convert is still heif-convert', async () => {
-    const lookup: ToolLookup = async (name) =>
-      name === 'heif-convert' ? { name, path: 'C:\\tools\\heif-dec.exe', via: 'tools', runnable: true } : undefined;
-    const report = await toolsReport(doc({}), lookup);
-    expect(report.find((t) => t.name === 'heif-convert')).toMatchObject({ found: true, path: 'C:\\tools\\heif-dec.exe' });
-    expect(report.some((t) => t.name === 'heif-dec')).toBe(false);
-  });
-
   it('marks neededBy enabled from the stored instances: one that exists and is on; a core need always', async () => {
     const report = await toolsReport(
       doc({
@@ -347,61 +336,48 @@ describe('tools with no Windows build (windows: false)', () => {
   });
 });
 
-describe('tools the built-in decoder replaces (builtIn)', () => {
+describe('the HEIC/HEIF transform needs no tool (D114: the built-in decoder serves every platform)', () => {
   const none = lookupOf({});
-  const HEIF_TOOLS = ['heif-convert', 'heif-info'];
   const heifOn = doc({ transforms: [instance('h1', 'heif')] });
-  /** What the strip counts: not usable, not unavailable, not built in, and needed by something that is on. */
-  const counted = (tools: ToolView[]): string[] =>
-    tools.filter((t) => !t.found && t.unavailable !== true && t.builtIn !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+  /** What the strip counts: not usable, not unavailable, and needed by something that is on. */
+  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
 
-  it('marks the HEIC/HEIF transform on Windows and macOS and nothing else', () => {
-    const flagged = allNeeds().filter((need) => need.builtIn !== undefined);
-    expect(flagged.map((need) => `${need.kind}:${need.typeId}`)).toEqual(['transform:heif']);
-    expect(flagged[0]!.builtIn).toEqual(['win32', 'darwin']);
-    expect(flagged[0]!.tools).toEqual(HEIF_TOOLS);
+  it('has no row in the table, and so names no libheif program', () => {
+    expect(allNeeds().some((need) => need.typeId === 'heif')).toBe(false);
+    expect(toolNames().filter((name) => name.startsWith('heif'))).toEqual([]);
   });
 
-  it.each(['win32', 'darwin'] as const)('%s: the two libheif tools are built in, still say what would have needed them, and are not counted missing', async (platform) => {
+  it.each(['linux', 'win32', 'darwin'] as const)('%s: the tools report lists no HEIC tool, and the transform being on adds nothing to what is counted missing', async (platform) => {
     const report = await toolsReport(heifOn, none, platform);
-    expect(report.filter((t) => t.builtIn === true).map((t) => t.name)).toEqual(HEIF_TOOLS);
-    expect(report.find((t) => t.name === 'heif-convert')).toEqual({ name: 'heif-convert', found: false, builtIn: true, neededBy: [{ kind: 'transform', typeId: 'heif', enabled: true }] });
+    expect(report.filter((t) => t.name.startsWith('heif')).map((t) => t.name)).toEqual([]);
+    expect(report.some((t) => t.neededBy.some((n) => n.typeId === 'heif'))).toBe(false);
     expect(counted(report)).toEqual(['ffmpeg']);
-  });
-
-  it.each(['win32', 'darwin'] as const)('%s: a libheif tool that is installed is reported found and still built in (it is not used)', async (platform) => {
-    const report = await toolsReport(heifOn, lookupOf({ 'heif-convert': 'C:\\tools\\heif-dec.exe' }), platform);
-    expect(report.find((t) => t.name === 'heif-convert')).toMatchObject({ found: true, path: 'C:\\tools\\heif-dec.exe', builtIn: true });
-  });
-
-  it('linux: the tools are needed as before, not built in, counted missing when the transform is on', async () => {
-    const report = await toolsReport(heifOn, none, 'linux');
     expect(report.some((t) => 'builtIn' in t)).toBe(false);
-    expect(counted(report).toSorted()).toEqual(['ffmpeg', ...HEIF_TOOLS].toSorted());
   });
 
-  it('warns about missing libheif tools on linux and not on win32 or darwin', async () => {
-    expect(await missingToolWarnings(heifOn, none, 'linux')).toEqual(['h1 name is on but needs heif-convert and heif-info, which are not installed.']);
-    expect(await missingToolWarnings(heifOn, none, 'win32')).toEqual([]);
-    expect(await missingToolWarnings(heifOn, none, 'darwin')).toEqual([]);
+  it.each(['linux', 'win32', 'darwin'] as const)('%s: warns about nothing when the transform is on and no libheif program is installed', async (platform) => {
+    expect(await missingToolWarnings(heifOn, none, platform)).toEqual([]);
+  });
+
+  it('does not look a libheif program up, wherever one might be installed', async () => {
+    const asked: string[] = [];
+    const lookup: ToolLookup = async (name) => {
+      asked.push(name);
+      return undefined;
+    };
+    await toolsReport(heifOn, lookup, 'linux');
+    await missingToolWarnings(heifOn, lookup, 'linux');
+    expect(asked.filter((name) => name.startsWith('heif'))).toEqual([]);
   });
 });
 
-describe('a row is bundled or built in, never both (W3-fetch + W3-heic)', () => {
-  const heifOn = doc({ transforms: [instance('h1', 'heif')] });
+describe('a bundled program is reported as bundled (W3-fetch)', () => {
   const bundledAnswer: ToolLookup = async (name) => ({ name, path: path.win32.join('C:\\', 'aim', 'tools', `${name}.exe`), via: 'bundled', runnable: true });
 
-  it('a program found in the bundled folder is bundled, unless AIM does that work itself on this platform: then it is built in and not bundled', async () => {
-    const win = await toolsReport(heifOn, bundledAnswer, 'win32');
-    const heif = win.find((t) => t.name === 'heif-convert');
-    expect(heif).toMatchObject({ found: true, builtIn: true });
-    expect(heif).not.toHaveProperty('bundled');
-    const ffmpeg = win.find((t) => t.name === 'ffmpeg');
+  it('a program found in the bundled folder is bundled', async () => {
+    const ffmpeg = (await toolsReport(doc({}), bundledAnswer, 'win32')).find((t) => t.name === 'ffmpeg');
     expect(ffmpeg).toMatchObject({ found: true, bundled: true });
     expect(ffmpeg).not.toHaveProperty('builtIn');
-    const linux = (await toolsReport(heifOn, bundledAnswer, 'linux')).find((t) => t.name === 'heif-convert');
-    expect(linux).toMatchObject({ found: true, bundled: true });
-    expect(linux).not.toHaveProperty('builtIn');
   });
 });
 
@@ -410,7 +386,7 @@ describe("Hugin's tools on Windows: 'Not available on Windows' only when its ins
   const hugin = (names: string[]): ToolLookup => lookupOf(Object.fromEntries(names.map((n) => [n, path.win32.join('C:\\', 'vendor', 'hugin', 'bin', `${n}.exe`)])));
   const on = doc({ transforms: [instance('t1', 'hdr'), instance('t2', 'focus-stack'), instance('t3', 'panorama')] });
   const unavailable = (tools: ToolView[]): string[] => tools.filter((t) => t.unavailable === true).map((t) => t.name).toSorted();
-  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.builtIn !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
+  const counted = (tools: ToolView[]): string[] => tools.filter((t) => !t.found && t.unavailable !== true && t.neededBy.some((n) => n.enabled)).map((t) => t.name);
   const DID_NOT_UNPACK: ReadonlySet<string> = new Set(['hugin']);
 
   it('marks the three Hugin transforms, and only them, with the conditional state (the device sources keep false), each naming the fetched tool that stands for it', () => {
@@ -511,7 +487,6 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
   const MUST_YIELD: Record<string, string[]> = {
     'thumbs.ts': ['ffmpeg'],
     'transforms/dng.ts': ['dnglab'],
-    'transforms/heif.ts': ['heif-convert', 'heif-info'],
     'transforms/panorama.ts': ['cpfind', 'hugin_executor'],
     'transforms/video.ts': ['ffmpeg', 'ffprobe'],
     'exporters/restic.ts': ['restic'],
@@ -546,7 +521,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
       // Split so this file does not itself look like a real-tool test to scripts/lane-suites.test.mjs.
       "if (!(await commandExists" + "('gphoto2'))) return;",
       "await capture('ffprobe', ['-v']);",
-      "await linesOf('heif-info', [file], ctx);",
+      "await linesOf('enfuse', [file], ctx);",
       "const RCLONE = 'rclone';",
       "const found = await this.resolveFn(RCLONE);",
       "return (lookup ?? commandExists)(RCLONE);",
@@ -556,7 +531,7 @@ describe('every tool the product source runs is in TOOL_NEEDS', () => {
       "path.join(DIR);",
       "// await run('commented-out', [])",
     ].join('\n');
-    expect(bareToolNames(source).toSorted()).toEqual(['blkid', 'cpfind', 'dnglab', 'ffmpeg', 'ffprobe', 'gphoto2', 'heif-info', 'lsblk', 'rclone', 'restic']);
+    expect(bareToolNames(source).toSorted()).toEqual(['blkid', 'cpfind', 'dnglab', 'enfuse', 'ffmpeg', 'ffprobe', 'gphoto2', 'lsblk', 'rclone', 'restic']);
   });
 
   it('reads a call once: a call written inside the quoted argument of another is part of that argument', () => {

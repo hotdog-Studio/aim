@@ -24,8 +24,8 @@ import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
 import { parseLockfile } from './third-party.mjs';
 import { probesFor } from './lane-tools.mjs';
 
-/** Lane probes the image does not hold (the lane installs ascmhl itself; the Immich CLI is a package the exporter starts with AIM's own Node, not a program to start by path). */
-const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich']);
+/** Lane probes the image does not hold (the lane installs ascmhl and heif-enc itself; the Immich CLI is a package the exporter starts with AIM's own Node, not a program to start by path). */
+const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich', 'heif-enc']);
 
 /** A program the lane has no entry for: it only has to start, exit 0 or 255 and print something. */
 const generic = (name, args) => ({ name, cmd: name, args, expect: (out) => out.trim().length > 0 });
@@ -36,7 +36,6 @@ const LINUX_GROUPS = {
   rclone: ['rclone'],
   restic: ['restic'],
   dnglab: ['dnglab'],
-  heif: ['heif-convert', 'heif-enc'],
   hugin: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'],
   'util-linux': ['blockdev'],
 };

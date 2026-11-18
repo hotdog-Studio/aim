@@ -93,7 +93,7 @@ describe('what is probed', () => {
     const spec = probeSpec({ platform: 'arm64', pins });
     const lane = probesFor(pins, 'linux');
     const names = spec.probes.map((p) => p.name);
-    assert.deepEqual(names, [...lane.map((p) => p.name).filter((n) => !['ascmhl', 'ascmhl-debug', 'immich'].includes(n)), 'blockdev']);
+    assert.deepEqual(names, [...lane.map((p) => p.name).filter((n) => !['ascmhl', 'ascmhl-debug', 'immich', 'heif-enc'].includes(n)), 'blockdev']);
     for (const p of spec.probes.filter((x) => x.name !== 'blockdev')) {
       const l = lane.find((x) => x.name === p.name);
       assert.deepEqual([p.cmd, p.args], [l.cmd, l.args], p.name);
@@ -339,7 +339,7 @@ describe('diagnoseModules', () => {
 /** What each program of the image prints on the lane's own invocation, as the lane's expectations have it (pins from the Dockerfile). */
 const OUTPUTS = {
   ffmpeg: 'ffmpeg version 7', ffprobe: 'ffprobe version 7', rclone: `rclone v${pins.rclone}`, restic: `restic ${pins.restic} compiled`, dnglab: `dnglab ${pins.dnglab}`,
-  'heif-convert': 'libde265', 'heif-enc': 'x265', align_image_stack: 'align_image_stack: align overlapping images', enfuse: 'enfuse 4', enblend: 'enblend 4',
+  'heif-enc': 'x265', align_image_stack: 'align_image_stack: align overlapping images', enfuse: 'enfuse 4', enblend: 'enblend 4',
   pto_gen: 'pto_gen: generate project file from images', cpfind: 'cpfind 2', cpclean: 'cpclean: remove wrong control points', autooptimiser: 'autooptimiser: optimize image positions',
   pano_modify: 'pano_modify: change output parameters', hugin_executor: 'x', blockdev: 'blockdev from util-linux',
 };

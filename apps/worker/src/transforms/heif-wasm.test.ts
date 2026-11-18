@@ -14,7 +14,7 @@ import type { ConvertRequest } from './heif-wasm.ts';
 
 /**
  * The built-in HEIC decoder (libheif as WebAssembly, `libheif-js`) over real HEVC files the Windows HEIF encoder wrote, which run on
- * both machines: no libheif tool is involved. What the JPEG shows is what the lane's real-libheif cases assert of heif-convert's.
+ * both machines: no libheif tool is involved. What the JPEG shows is what the lane's heif-enc cases (heif.lane.test.ts) assert of the same decoder's.
  */
 let dir: string;
 let heics: Record<WicHeicName, string>;
@@ -279,15 +279,15 @@ describe('what the strict-decode offset and the 10-bit behaviour stand on', () =
     expect(installed.version).toBe('1.23.5');
   });
 
-  it('the 10-bit evidence: the Linux cross-check keeps its 10-bit case, running, unless the decoder refuses bit depths above 8', async () => {
+  it('the 10-bit evidence: the Linux lane keeps its 10-bit case, running, unless the decoder refuses bit depths above 8', async () => {
     const decoder = await readFile(here('./heif-wasm.ts'), 'utf8');
     const code = decoder.split('\n').filter((line) => !line.trimStart().startsWith('*') && !line.trimStart().startsWith('//'));
     const refuses = code.some((line) => line.includes('_heif_image_handle_get_luma_bits_per_pixel'));
     if (refuses) return; // the decoder says no to 10-bit itself: nothing is left to prove by a comparison
     const lane = await readFile(here('./heif.lane.test.ts'), 'utf8');
-    // The describe holding the case is gated on the libheif tools only, and the case itself is a plain `it` that compares the real 10-bit file.
-    expect(lane).toMatch(/describe\.skipIf\(!HAS_HEIF\)\('the built-in decoder against heif-convert, picture for picture'/);
-    expect(lane).toMatch(/^ {2}it\('makes the picture heif-convert makes of a 10-bit file[^\n]*\n {4}await compare\('tenBit', heics\.tenBit\);/m);
+    // The describe holding the case is gated on heif-enc only, and the case itself is a plain `it` that judges the real 10-bit file against the known scene.
+    expect(lane).toMatch(/describe\.skipIf\(!HAS_HEIF\)\('the HEIC\/HEIF transform over files heif-enc makes'/);
+    expect(lane).toMatch(/^ {4}it\('makes the picture of the known scene of a 10-bit file[^\n]*\n {6}const jpeg = await deriveOne\('tenBit'\);/m);
     expect(lane).not.toMatch(/\b(?:it|describe)\.(?:skip|todo)\b|\bxit\(|\bxdescribe\(/);
   });
 });

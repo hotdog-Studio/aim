@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { checkTools, pinsOf } from './assert-lane-tools.mjs';
 import { CONTEXT_FILES, createdAtMs, ensureLaneImage, KEEP_TAGS, laneDockerfile, laneTag, MIN_AGE_MS, pinsDockerfile, staleTags } from './lane-image.mjs';
-import { ascmhlVersion, BUILT_IN_OFF_LINUX, dockerfilePin, immichClosure, immichPinProblems, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
+import { ascmhlVersion, dockerfilePin, immichClosure, immichPinProblems, LINUX_ONLY_PROBES, probesFor, probesForHost, toolSteps, WINDOWS_TOOL_GROUPS, windowsDocsLine } from './lane-tools.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
@@ -31,7 +31,6 @@ const HEALTHY = {
   immich: `${PINS.immich}\n`,
   ffmpeg: 'ffmpeg version 5.1.6',
   ffprobe: 'ffprobe version 5.1.6',
-  'heif-convert': 'libde265 HEVC decoder',
   'heif-enc': 'x265 HEVC encoder',
   align_image_stack: 'align_image_stack: align overlapping images',
   enfuse: 'enfuse 4.2',
@@ -113,7 +112,7 @@ describe('the lane tools', () => {
       checkTools(probes, (cmd) => healthy(cmd)).filter((r) => !r.ok),
       [],
     );
-    for (const tool of ['rclone', 'restic', 'dnglab', 'immich', 'ffmpeg', 'ffprobe', 'heif-convert', 'heif-enc', 'enfuse', 'enblend', 'hugin_executor', 'ascmhl-debug']) {
+    for (const tool of ['rclone', 'restic', 'dnglab', 'immich', 'ffmpeg', 'ffprobe', 'heif-enc', 'enfuse', 'enblend', 'hugin_executor', 'ascmhl-debug']) {
       assert.ok(probes.some((p) => p.cmd === tool), `no probe for ${tool}`);
     }
   });
@@ -513,30 +512,33 @@ describe('the ASC MHL requirements on Windows (Task 197 fix round)', () => {
   });
 });
 
-describe('the probes a host is asked for: the libheif tools only where the transform runs them', () => {
+describe('the probes a host is asked for: heif-enc, which only makes the lane’s HEICs, only where it exists', () => {
   const all = probesFor(PINS).map((p) => p.name);
 
   it('asks Linux for every probe, as the lane image always has', () => {
     assert.deepEqual(probesForHost(PINS, 'linux').map((p) => p.name), all);
   });
 
+  it('has no probe for a libheif converter: the HEIC transform decodes by itself on every platform (D114)', () => {
+    assert.deepEqual(all.filter((name) => name.startsWith('heif')), ['heif-enc']);
+  });
+
   for (const platform of ['win32', 'darwin']) {
-    it(`leaves heif-convert and heif-enc out on ${platform}, where the transform decodes by itself, and nothing else`, () => {
+    it(`leaves heif-enc out on ${platform}, where there is no libheif and the lane’s HEICs are committed files, and nothing else`, () => {
       const asked = probesForHost(PINS, platform).map((p) => p.name);
-      assert.deepEqual(asked, all.filter((name) => name !== 'heif-convert' && name !== 'heif-enc'));
+      assert.deepEqual(asked, all.filter((name) => name !== 'heif-enc'));
       assert.ok(asked.includes('ffmpeg') && asked.includes('rclone'));
     });
   }
 
   it('names only probes that exist, so a renamed tool cannot leave a stale entry', () => {
-    for (const name of BUILT_IN_OFF_LINUX) assert.ok(all.includes(name), name);
+    for (const name of LINUX_ONLY_PROBES) assert.ok(all.includes(name), name);
   });
 
-  it('agrees with TOOL_NEEDS, which says the HEIC transform decodes by itself on Windows and macOS: the tools it names are the ones left out', async () => {
-    const { allNeeds } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
-    const heif = allNeeds().find((need) => need.kind === 'transform' && need.typeId === 'heif');
-    assert.deepEqual(heif.builtIn, ['win32', 'darwin']);
-    for (const name of heif.tools.filter((tool) => all.includes(tool))) assert.ok(BUILT_IN_OFF_LINUX.has(name), `${name} is built in off Linux but still probed there`);
+  it('agrees with TOOL_NEEDS, which lists no libheif program for the HEIC transform: nothing the worker asks for is left out of a host’s probes', async () => {
+    const { allNeeds, toolNames } = await import(pathToFileURL(join(ROOT, 'apps', 'worker', 'src', 'tool-needs.ts')).href);
+    assert.equal(allNeeds().some((need) => need.kind === 'transform' && need.typeId === 'heif'), false);
+    for (const name of toolNames().filter((tool) => all.includes(tool))) assert.ok(!LINUX_ONLY_PROBES.has(name), `${name} is asked for by the worker but left out of a host's probes`);
   });
 });
 

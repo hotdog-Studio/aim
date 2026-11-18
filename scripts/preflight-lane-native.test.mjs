@@ -33,7 +33,6 @@ const HEALTHY = {
   immich: `${PINS.immich}\n`,
   ffmpeg: 'ffmpeg version 9.0.2-full_build',
   ffprobe: 'ffprobe version 9.0.2-full_build',
-  'heif-convert': 'libde265 HEVC decoder',
   'heif-enc': 'x265 HEVC encoder',
   align_image_stack: 'align_image_stack: align overlapping images',
   enfuse: 'enfuse 4.2',
@@ -132,8 +131,8 @@ describe('the stage (a fake world)', () => {
     assert.match(message, /docs\/deploy\.md:\d+/);
     assert.match(message, /Tools on Windows/);
     assert.match(message, /corepack pnpm tools:fetch/);
-    assert.match(message, /3 of 19 tools/);
-    assert.ok(!message.includes('heif-convert'), 'a tool that answers is not in the message');
+    assert.match(message, /3 of 18 tools/);
+    assert.ok(!message.includes('dnglab'), 'a tool that answers is not in the message');
     assert.match(w.out.join('\n'), /preflight:lane:native FAILED/);
   });
 
@@ -217,8 +216,7 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
       const wanted = path.basename(file).replace(/\.exe$/i, '');
       const own = wanted === path.basename(process.execPath).replace(/\.exe$/i, '');
       const key = own ? 'immich' : wanted;
-      // libheif 1.23 calls its converter heif-dec; AIM asks for heif-convert and is answered by either.
-      return { status: 0, stdout: HEALTHY[key === 'heif-dec' ? 'heif-convert' : key] ?? '', stderr: '' };
+      return { status: 0, stdout: HEALTHY[key] ?? '', stderr: '' };
     };
   }
 
@@ -237,8 +235,7 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
             continue;
           }
           const place = [tools, path.join(tools, 'a-folder'), path.join(tools, 'b-folder', 'bin')][i % 3];
-          // libheif 1.23 calls its converter heif-dec: on Windows that is the name the stand-in has.
-          await standIn(place, cmd === 'heif-convert' && platform === 'win32' ? 'heif-dec' : cmd, platform);
+          await standIn(place, cmd, platform);
         }
         return tools;
       }
@@ -250,7 +247,7 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
           runSync: fakeRun(asked),
         });
 
-      it('finds every tool wherever the tools folder keeps it (heif-dec answers to heif-convert), runs it by its absolute path, and reports where', async () => {
+      it('finds every tool wherever the tools folder keeps it, runs it by its absolute path, and reports where', async () => {
         const tools = await toolsFolder('all');
         const asked = [];
         const { results, where } = await check(tools, asked);
@@ -259,7 +256,6 @@ describe('the tools check on the host (stand-in tools resolved by the worker\u20
         for (const { file } of asked) assert.ok(path.isAbsolute(file), `${file} is not an absolute path`);
         assert.ok(asked.every(({ file }) => file.startsWith(tools) || file === process.execPath));
         assert.ok(where.get('ffmpeg').startsWith(tools));
-        if (platform === 'win32') assert.match(where.get('heif-convert'), /heif-dec\.exe$/i);
       });
 
       it('starts the Immich CLI the way the exporter does: AIM\u2019s own Node on the package entry when only npm\u2019s .cmd shim is there', async () => {
@@ -452,7 +448,7 @@ describe('assert-lane-tools --host as a program, on a machine with none of the t
       child.on('exit', resolve);
     });
     assert.equal(code, 1, stderr);
-    // Every tool this machine is asked for: not the libheif tools off Linux, where the transform decodes by itself.
+    // Every tool this machine is asked for: not heif-enc off Linux, where nothing makes HEICs.
     for (const { name } of probesForHost(PINS, process.platform).filter((p) => p.name !== 'immich')) assert.ok(stdout.includes(`MISSING  ${name}:`), `${name} not reported: ${stdout}`);
     // The bundled copy of the worker (apps/worker/node_modules/@immich/cli), run for real by AIM’s own Node: no install step, and its version is the pin.
     const bundled = path.join('apps', 'worker', 'node_modules', '@immich', 'cli', 'bin', 'immich');

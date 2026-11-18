@@ -19,7 +19,7 @@ export type NeedKind = ToolView['neededBy'][number]['kind'];
  */
 export const HELPER_TOOL = 'aim-helper';
 
-/** A feature and the programs it starts. `tools` are the names asked of the resolver (`heif-convert` stays that when `heif-dec` is found). */
+/** A feature and the programs it starts. `tools` are the names asked of the resolver. */
 export interface ToolNeed {
   kind: NeedKind;
   /** The plugin type id (`video`, `restic`, `ptp`); for a `core` need, the part of AIM (`thumbnails`). */
@@ -33,8 +33,6 @@ export interface ToolNeed {
   windows?: false | 'when-found';
   /** With `windows: 'when-found'`: the tool of `scripts/tools-manifest.json` that `corepack pnpm tools:fetch` fetches for this need and whose failed unpack is recorded (`hugin`). */
   fetchedBy?: string;
-  /** The platforms where AIM does this feature's work itself (the built-in HEIC decoder): the tools are not used there, never missing, listed as built in. */
-  builtIn?: readonly Platform[];
   /**
    * `true`: the tools exist on Windows only (the Windows helper). On any other platform the need is left out altogether: a tool only such
    * needs name is not in the report, and the need raises no warning, so Linux shows nothing new.
@@ -52,7 +50,6 @@ export const TOOL_NEEDS: Record<string, ToolNeed[]> = {
   core: [{ kind: 'core', typeId: 'thumbnails', tools: ['ffmpeg'] }],
   transform: [
     { kind: 'transform', typeId: 'video', tools: ['ffmpeg', 'ffprobe'] },
-    { kind: 'transform', typeId: 'heif', tools: ['heif-convert', 'heif-info'], builtIn: ['win32', 'darwin'] },
     { kind: 'transform', typeId: 'dng', tools: ['dnglab'] },
     { kind: 'transform', typeId: 'timelapse', tools: ['ffmpeg'] },
     { kind: 'transform', typeId: 'hdr', tools: ['align_image_stack', 'enfuse'], windows: 'when-found', fetchedBy: 'hugin' },
@@ -108,9 +105,6 @@ const notOn = (need: ToolNeed, platform: Platform, usable: ReadonlySet<string>, 
   (platform === 'win32' &&
     (need.windows === false || (need.windows === 'when-found' && need.fetchedBy !== undefined && notUnpacked.has(need.fetchedBy) && !need.tools.every((tool) => usable.has(tool)))));
 
-/** Whether AIM does `need`'s work itself on `platform`, with no outside program. */
-const builtInOn = (need: ToolNeed, platform: Platform): boolean => need.builtIn?.includes(platform) === true;
-
 /** Whether `instance` (of the type `need` names) needs the tools: it is on, and the need's `when` agrees with its config. */
 const needsOf = (need: ToolNeed, instance: { enabled: boolean; config: Record<string, unknown> }): boolean =>
   instance.enabled && (need.when === undefined || need.when(instance.config));
@@ -153,16 +147,14 @@ export async function toolsReport(doc: AppSettings, lookup: ToolLookup, platform
     const users = needs.filter((need) => need.tools.includes(name));
     // Unavailable when every feature that needs it has no build here. A tool something else also needs keeps counting for that one.
     const unavailable = users.every((need) => notOn(need, platform, usable, notUnpacked)) ? ({ unavailable: true } as const) : {};
-    // Built in: every feature that asks for it does the work itself here (nothing to install, whatever is on disk).
-    const builtIn = users.every((need) => builtInOn(need, platform)) ? ({ builtIn: true } as const) : {};
     const neededBy = users.map((need) => ({ kind: need.kind, typeId: need.typeId, enabled: enabledIn(need, doc) && (unavailable.unavailable === true || !notOn(need, platform, usable, notUnpacked)) }));
     // Missing, and `corepack pnpm tools:fetch` gets it on this system: said so, so a user who never ran it is not told the program cannot exist here.
-    const fetchable = platform === 'win32' && FETCHED_ON_WINDOWS.has(name) && unavailable.unavailable !== true && builtIn.builtIn !== true ? ({ fetchable: true } as const) : {};
-    if (found === undefined) return { name, found: false, ...unavailable, ...builtIn, ...fetchable, neededBy };
-    if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...builtIn, ...fetchable, neededBy };
-    // Shipped with AIM (the Immich CLI, a fetched program) or built in (AIM does the work itself): never both.
-    const bundled = found.via === 'bundled' && builtIn.builtIn !== true ? ({ bundled: true } as const) : {};
-    return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, ...builtIn, neededBy };
+    const fetchable = platform === 'win32' && FETCHED_ON_WINDOWS.has(name) && unavailable.unavailable !== true ? ({ fetchable: true } as const) : {};
+    if (found === undefined) return { name, found: false, ...unavailable, ...fetchable, neededBy };
+    if (!found.runnable) return { name, found: false, path: found.path, problem: found.reason, ...unavailable, ...fetchable, neededBy };
+    // Shipped with AIM (the Immich CLI, a fetched program).
+    const bundled = found.via === 'bundled' ? ({ bundled: true } as const) : {};
+    return { name, found: true, path: found.path, ...(runs === undefined ? {} : { runs }), ...bundled, ...unavailable, neededBy };
   });
 }
 
@@ -202,7 +194,7 @@ export async function missingToolWarnings(doc: AppSettings, lookup: ToolLookup, 
     for (const instance of doc[LISTS[kind]]) {
       if (!instance.enabled) continue;
       // Every need of the type this instance has (restic: restic, and rclone for an rclone: repository), each tool once.
-      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable, notUnpacked) && !builtInOn(n, platform) && needsOf(n, instance));
+      const needs = (TOOL_NEEDS[kind] ?? []).filter((n) => n.typeId === instance.type && !notOn(n, platform, usable, notUnpacked) && needsOf(n, instance));
       warnings.push(...warningsOf(instance.name, [...new Set(needs.flatMap((n) => n.tools))], answers));
     }
   }

@@ -39,7 +39,9 @@ export function dockerfilePin(dockerfile, name) {
  * python3 + a venv at /opt/ascmhl: the ASC MHL writer's tests run the reference tool's `ascmhl-debug verify` (the PyPI package has no
  * `ascmhl verify`; the command is on its debug entry point). Debian's python3 is externally managed, so the package goes into a venv and
  * its entry points are linked into PATH; it installs from the hashed requirements file (`--require-hashes`), then the version is checked.
- * ffmpeg, libheif-examples (heif-convert and heif-enc), hugin-tools, enfuse, enblend: Debian bookworm's, the image's own (R534, R535).
+ * ffmpeg, hugin-tools, enfuse, enblend: Debian bookworm's, the image's own (R534, R535). libheif-examples: only for `heif-enc`, which makes the
+ * lane's HEICs (the only 10-bit file there is); the product image no longer installs it, since the HEIC transform decodes with the built-in
+ * decoder on every platform (D114), so there is no `heif-convert` to ask for.
  * dnglab and restic: the releases the image ships (R541, R598), the .deb / .bz2 checked against the Dockerfile's SHA-256 before use.
  * @immich/cli: the release the Dockerfile's `ARG IMMICH_CLI_VERSION=` pins (SC-04): the immich-cli exporter's lane runs the real CLI
  * against a fake Immich server.
@@ -80,10 +82,9 @@ export function toolSteps(ascmhlPin) {
     // The video lane skips without ffmpeg: fail the lane loudly instead.
     'ffmpeg -version | head -n 1',
     'ffprobe -version >/dev/null',
-    // The HEIC lane skips without heif-convert and heif-enc: fail the lane loudly instead. libheif 1.15's tools have no
-    // --version (they print their usage and exit 0), so ask what the lane relies on: an HEVC decoder and encoder.
+    // The HEIC lane skips without heif-enc (it makes the lane's HEICs): fail the lane loudly instead. libheif 1.15's tools have no
+    // --version (they print their usage and exit 0), so ask what the lane relies on: an HEVC encoder.
     'dpkg-query -W libheif-examples',
-    'heif-convert --list-decoders | grep -q libde265',
     'heif-enc --list-encoders | grep -q x265',
     // The HDR lane skips without align_image_stack and enfuse: fail the lane loudly instead. align_image_stack has no --version
     // (it prints its usage with -h and exits 0), so ask for that and for its name; enfuse prints "enfuse x.y".
@@ -143,7 +144,6 @@ export function probesFor(pins, platform = 'linux') {
     tool('immich', 'immich', ['--version'], (out) => pins.immich !== undefined && out.trim() === pins.immich),
     tool('ffmpeg', 'ffmpeg', ['-version'], has('ffmpeg version')),
     tool('ffprobe', 'ffprobe', ['-version'], has('ffprobe version')),
-    tool('heif-convert', 'heif-convert', ['--list-decoders'], has('libde265')),
     tool('heif-enc', 'heif-enc', ['--list-encoders'], has('x265')),
     tool('align_image_stack', 'align_image_stack', ['-h'], banner('align_image_stack', 'align overlapping images')),
     tool('enfuse', 'enfuse', ['--version'], has('enfuse ')),
@@ -161,16 +161,16 @@ export function probesFor(pins, platform = 'linux') {
 }
 
 /**
- * The tools AIM does not ask a machine that is not Linux for: the HEIC/HEIF transform decodes with the built-in decoder there (libheif
- * has no Windows build; apps/worker/src/transforms/heif-decode.ts), and the lane's HEICs on such a machine are committed files, not
- * `heif-enc`'s. On Linux the image's libheif tools are what the transform runs.
+ * The tools AIM does not ask a machine that is not Linux for: `heif-enc` only makes the lane's HEICs (the only 10-bit file there is), libheif
+ * has no Windows build, and the lane's HEICs on such a machine are the committed files the Windows HEIF encoder wrote. The HEIC/HEIF
+ * transform itself needs no program on any platform (apps/worker/src/transforms/heif-decode.ts, D114).
  */
-export const BUILT_IN_OFF_LINUX = new Set(['heif-convert', 'heif-enc']);
+export const LINUX_ONLY_PROBES = new Set(['heif-enc']);
 
-/** The probes for a machine of `platform` (`process.platform` of the script that asks): all of them on Linux, without the built-in ones elsewhere. */
+/** The probes for a machine of `platform` (`process.platform` of the script that asks): all of them on Linux, without the Linux-only ones elsewhere. */
 export function probesForHost(pins, platform) {
   const probes = probesFor(pins, platform);
-  return platform === 'linux' ? probes : probes.filter((probe) => !BUILT_IN_OFF_LINUX.has(probe.name));
+  return platform === 'linux' ? probes : probes.filter((probe) => !LINUX_ONLY_PROBES.has(probe.name));
 }
 
 /**
@@ -185,7 +185,7 @@ export const WINDOWS_TOOL_GROUPS = [
   { label: 'restic', names: ['restic'] },
   { label: 'dnglab', names: ['dnglab'] },
   { label: 'Hugin', names: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'] },
-  { label: 'libheif tools', names: ['heif-convert', 'heif-enc', 'heif-info'] },
+  { label: 'libheif tools', names: ['heif-enc'] },
   { label: 'ascmhl', names: ['ascmhl', 'ascmhl-debug'] },
   { label: 'Immich CLI', names: ['immich'] },
 ];

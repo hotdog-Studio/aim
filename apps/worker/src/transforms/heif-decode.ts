@@ -1,24 +1,18 @@
 import { rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Platform } from '@aim/core/platform';
 import type { ExportContext, MediaFile } from '@aim/core/plugins';
 import { renameRetry } from '../fsutil.ts';
 import { MAX_FILE_BYTES, MAX_PIXELS, RESULT_PREFIX } from './heif-wasm.ts';
 import { runTool, ToolError } from './tools.ts';
 
 /**
- * How the HEIC/HEIF transform decodes a picture, one way per platform. Linux keeps libheif's command-line tools (`heif-convert`,
- * `heif-info`; the Debian package the image installs). A system with no such tools (Windows, macOS) decodes with libheif as
- * WebAssembly (`libheif-js`, `heif-wasm.ts`) in a child process of its own: a HEIC off a camera card is hostile input, and a file that
- * makes the decoder run out of memory or spin must cost that one process and nothing more. The child runs under a time limit, the job's
- * cancel ends it, and it writes a `.part` that is renamed into place only when it finished.
+ * How the HEIC/HEIF transform decodes a picture: with libheif as WebAssembly (`libheif-js`, `heif-wasm.ts`), on every platform and in the
+ * Docker image alike (D114; no libheif command-line tool is installed or asked for anywhere). The decode runs in a child process of its
+ * own: a HEIC off a camera card is hostile input, and a file that makes the decoder run out of memory or spin must cost that one process
+ * and nothing more. The child runs under a time limit, the job's cancel ends it, and it writes a `.part` that is renamed into place only
+ * when it finished.
  */
-
-export type DecoderKind = 'tools' | 'wasm';
-
-/** The decoder a platform gets: the tools where the image installs them (Linux), the built-in one everywhere else. */
-export const decoderKindFor = (platform: Platform): DecoderKind => (platform === 'linux' ? 'tools' : 'wasm');
 
 /** What a decoder is told besides the file: the JPEG quality and where to say a line once per job. */
 export interface DecodeNotes {
@@ -28,7 +22,6 @@ export interface DecodeNotes {
 }
 
 export interface HeifDecoder {
-  readonly kind: DecoderKind;
   /** Writes the JPEG of `file`'s primary image at `out`; throws, leaving nothing at `out`, when it cannot. */
   toJpeg(file: MediaFile, out: string, ctx: ExportContext, notes: DecodeNotes): Promise<void>;
 }
@@ -103,7 +96,6 @@ export function createWasmDecoder(opts: WasmDecoderOptions = {}): HeifDecoder {
   const maxPixels = opts.maxPixels ?? MAX_PIXELS;
   const maxFileBytes = opts.maxFileBytes ?? MAX_FILE_BYTES;
   return {
-    kind: 'wasm',
     async toJpeg(file, out, ctx, notes) {
       const part = `${out}.part`;
       await rm(part, { force: true });
