@@ -42,12 +42,13 @@ import { readFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { dirname, join, posix, resolve as resolvePath, win32 } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 
 // Node's own fetch and abort signal, named once as the other scripts do (eslint's no-undef knows no Node 24 globals here).
-const { AbortSignal, fetch } = globalThis;
+// `process` too, and NOT `import process from 'node:process'`: that import reads every property of `process`, `stdin` among them, which creates the stream, and nothing may touch
+// standard input unless the parent link is on (a container's is closed from the start). `AbortSignal` and `fetch` are Node's own, named once as the other scripts do.
+const { AbortSignal, fetch, process } = globalThis;
 
 /** The longest delay setTimeout takes: a larger one fires after 1 ms, which would be a tight crash loop. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -439,18 +440,22 @@ export function rotateLogFile(file, { maxBytes = LOG_MAX_BYTES, keep = LOG_KEEP 
 }
 
 /**
- * Opens the log file for appending: its folder is made, and a file over the cap is rotated first (a rotation that fails is not an error: the old file is appended
- * to, and the failure comes back as `warning`). Returns `{ fd, warning }`; throws when the folder or the file cannot be made.
+ * Opens the log file for appending, readable by its owner only (`0o600` where the system has modes, when the file is made: a log on disk outlives a console line): its folder
+ * is made, and a file over the cap is rotated first (a rotation that fails is not an error: the old file is appended to, and the failure comes back as `warning`). Returns
+ * `{ fd, warning }`; throws when the folder or the file cannot be made. `open` is a test seam.
+ *
+ * The rotation renames the file that is there: a second supervisor started on the same log file while a first one runs rotates a log the first one's children still write to,
+ * and their output then continues in `<name>.1`. Nothing breaks (no line is lost); the desktop app's own single-instance lock keeps it from happening there.
  */
-export function openLogFile(file, options = {}) {
+export function openLogFile(file, { open = openSync, ...rotation } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   let warning;
   try {
-    rotateLogFile(file, options);
+    rotateLogFile(file, rotation);
   } catch (error) {
     warning = `start: could not rotate ${file} (${error.message}); appending to it`;
   }
-  return { fd: openSync(file, 'a'), warning };
+  return { fd: open(file, 'a', 0o600), warning };
 }
 
 /**

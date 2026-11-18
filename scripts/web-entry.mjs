@@ -7,8 +7,10 @@
 //
 // This file is copied alone, like start.mjs: it imports nothing of the repository.
 import { join } from 'node:path';
-import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+
+// `process` is the global, NOT `import process from 'node:process'`: that import reads every property of `process`, `stdin` among them, which creates the stream.
+const { process } = globalThis;
 
 /** Set by the supervisor for a child whose standard input is its pipe (scripts/start.mjs, `PARENT_WATCH_ENV`). */
 const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
@@ -36,9 +38,13 @@ export function watchInputEnd(input, onEnd) {
 /** Whether the parent-death watch is on: `AIM_PARENT_WATCH` is exactly `1`. */
 export const watchesParent = (env) => env[PARENT_WATCH_ENV] === '1';
 
-/** What this file does: watch the pipe when the variable says so, then load the server. `load(file)` is the import, a test seam. */
-export async function main({ env, dir, input, exit, load }) {
-  if (watchesParent(env)) watchInputEnd(input, () => exit(0));
+/**
+ * What this file does: watch the pipe when the variable says so, then load the server. `inputOf()` gives standard input and is called ONLY when the watch is on:
+ * evaluating `process.stdin` creates the stream (on Windows it broke the worker's PowerShell reads), which a start without the variable must never do.
+ * `load(file)` is the import, a test seam.
+ */
+export async function main({ env, dir, inputOf, exit, load }) {
+  if (watchesParent(env)) watchInputEnd(inputOf(), () => exit(0));
   await load(join(dir, SERVER_FILE));
 }
 
@@ -46,7 +52,7 @@ if (import.meta.main) {
   await main({
     env: process.env,
     dir: import.meta.dirname,
-    input: process.stdin,
+    inputOf: () => process.stdin,
     exit: (code) => process.exit(code),
     load: (file) => import(pathToFileURL(file).href),
   });

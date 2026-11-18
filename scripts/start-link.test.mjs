@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, openSync, readFileSync, statSync } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,7 @@ import process from 'node:process';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import {
   HANDLE_KILL_BOUND_MS,
   LOG_KEEP,
@@ -42,7 +43,7 @@ import {
   underParentLink,
   watchStopLines,
 } from './start.mjs';
-import { goneWithin, knownAlive } from './test-processes.mjs';
+import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
 
@@ -180,6 +181,21 @@ describe('the supervisor under a parent (both machines)', () => {
     assert.deepEqual(w.exits, [0]);
     assert.deepEqual(w.stopLines, ['start: stop: the worker exited with 0 (0 ms)', 'start: stop: the web exited with 143 (0 ms)']);
   });
+
+  for (const platform of ['linux', 'win32']) {
+    it(`${platform}: a stop that arrives while the web waits to be restarted after a crash is one orderly stop, and the restart never happens`, async () => {
+      const w = world({ platform });
+      w.children[1].emit('exit', 1, null);
+      assert.match(w.lines.at(-1), /restarting in 1000 ms/);
+      w.supervisor.forward(PARENT_STOP, 143);
+      await Promise.resolve();
+      w.advance(5000);
+      assert.equal(w.children.length, 2, 'no second web was started');
+      w.children[0].emit('exit', 0, null);
+      assert.deepEqual(w.exits, [0], 'one exit, once the worker is down');
+      assert.equal(w.stopLines.filter((line) => line.includes('every child has ended') || line.includes('the worker exited')).length, platform === 'win32' ? 2 : 1);
+    });
+  }
 
   it("the children's stdio: a pipe for standard input when the supervisor watches, none under the link without a watch (a child must not read the stop line), inherited otherwise; the log file for output", () => {
     assert.deepEqual(childStdio(), ['inherit', 'inherit', 'inherit']);
@@ -358,6 +374,18 @@ describe('the supervisor\'s output: the log file and a closed pipe (both machine
     assert.equal(statSync(big).size, 0, 'the new file is empty');
   });
 
+  it('creates the log file readable by its owner only (0o600), for append', () => {
+    const asked = [];
+    const { fd } = openLogFile(join(dir, 'private.log'), {
+      open: (file, flags, mode) => {
+        asked.push([flags, mode]);
+        return openSync(file, flags, mode);
+      },
+    });
+    assert.ok(Number.isInteger(fd));
+    assert.deepEqual(asked, [['a', 0o600]]);
+  });
+
   it('createOutput writes lines to the file when there is one, else to stderr; a failed write never throws', async () => {
     const { fd } = openLogFile(join(dir, 'aim.log'));
     createOutput({ fd }).line('to the file');
@@ -482,6 +510,15 @@ setInterval(() => {
 }, 20);
 `;
 
+// A preload that records every evaluation of process.stdin (the stream is created by the first one) without evaluating it itself.
+const HOOK = `
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+const real = Object.getOwnPropertyDescriptor(process, 'stdin').get;
+const marker = join(process.env.HOOK_DIR, 'touched');
+Object.defineProperty(process, 'stdin', { configurable: true, get() { appendFileSync(marker, 'x'); return real.call(process); } });
+`;
+
 describe('the real supervisor under a parent link, over a fake tree (both machines)', () => {
   let dir;
   let cfg;
@@ -495,6 +532,7 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
     await mkdir(cfg);
     await writeFile(join(dir, 'worker.mjs'), FAKE_WORKER);
     await writeFile(join(dir, 'web.mjs'), FAKE_WEB);
+    await writeFile(join(dir, 'hook.mjs'), HOOK);
     port = await freePort();
   });
 
@@ -517,8 +555,9 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
   ];
 
   /** Runs start.mjs over the fake tree; `exited` resolves with its code and stderr. The parent's end of its stdin is `child.stdin`. */
-  function startSupervisor(env = {}, cmds = tree()) {
-    const child = spawn(process.execPath, [START], { env: { ...baseEnv(), ...env, AIM_START_CMDS: JSON.stringify(cmds) }, stdio: ['pipe', 'pipe', 'pipe'] });
+  function startSupervisor(env = {}, cmds = tree(), { hook = false } = {}) {
+    const preload = hook ? ['--import', pathToFileURL(join(dir, 'hook.mjs')).href] : [];
+    const child = spawn(process.execPath, [...preload, START], { env: { ...baseEnv(), ...env, AIM_START_CMDS: JSON.stringify(cmds), HOOK_DIR: dir }, stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
     let stdout = '';
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
@@ -630,6 +669,22 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
     await sup.exited;
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
     assert.deepEqual(await goneWithin(pids, 5000), [], 'nothing left once the folder is gone');
+  });
+
+  it('without AIM_PARENT_LINK the supervisor never evaluates process.stdin (not even by importing node:process); with it, it does', { timeout: 20_000 }, async () => {
+    const plain = startSupervisor({}, tree(), { hook: true });
+    await ready();
+    assert.equal(existsSync(join(dir, 'touched')), false, 'standard input was not touched');
+    plain.child.kill('SIGKILL');
+    await plain.exited;
+  });
+
+  it('with AIM_PARENT_LINK the supervisor evaluates process.stdin to read the stop line', { timeout: 20_000 }, async () => {
+    const sup = startSupervisor({ AIM_PARENT_LINK: 'stdin' }, tree(), { hook: true });
+    await ready();
+    assert.equal(existsSync(join(dir, 'touched')), true);
+    sup.child.stdin.write('stop\n');
+    assert.equal((await sup.exited).code, 0);
   });
 
   it('a line "stop" on standard input without the variable is only text: nothing reads it', { timeout: 20_000 }, async () => {
@@ -785,7 +840,7 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
   let dir;
   const supervisors = [];
   /** Every process the test knew to be alive, so a failed case still ends them. */
-  const known = [];
+  const known = new Map();
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), 'aim-kill-'));
@@ -794,13 +849,15 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     for (const { child } of supervisors.splice(0)) {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
-    for (const pid of known.splice(0)) {
+    // By identity, not by number: a pid that ended and was given to a stranger is left alone (scripts/test-processes.mjs).
+    for (const pid of await stillOurs(new Map(known))) {
       try {
         process.kill(pid, 'SIGKILL');
       } catch {
         // Already gone.
       }
     }
+    known.clear();
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
@@ -846,8 +903,8 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     await waitUntil(() => existsSync(join(dir, 'web.ready')), 'the web');
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
     const webPid = Number(await readFile(join(dir, 'web.ready'), 'utf8'));
-    known.push(lock.pid, webPid);
     const alive = knownAlive([lock.pid, webPid]);
+    for (const [pid, at] of alive) known.set(pid, at);
 
     child.kill('SIGKILL');
     assert.deepEqual(await exited, { code: null, signal: 'SIGKILL' });

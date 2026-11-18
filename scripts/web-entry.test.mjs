@@ -13,6 +13,7 @@ import process from 'node:process';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { SERVER_FILE, main, watchInputEnd, watchesParent } from './web-entry.mjs';
 
 describe('web-entry.mjs with fakes', () => {
@@ -50,7 +51,7 @@ describe('web-entry.mjs with fakes', () => {
     const input = new PassThrough();
     const loaded = [];
     const exits = [];
-    await main({ env: { AIM_PARENT_WATCH: '1' }, dir: join(tmpdir(), 'folder'), input, exit: (code) => exits.push(code), load: (file) => loaded.push(file) });
+    await main({ env: { AIM_PARENT_WATCH: '1' }, dir: join(tmpdir(), 'folder'), inputOf: () => input, exit: (code) => exits.push(code), load: (file) => loaded.push(file) });
     assert.deepEqual(loaded, [join(tmpdir(), 'folder', SERVER_FILE)]);
     assert.deepEqual(exits, []);
     const ended = new Promise((resolve) => input.on('end', resolve));
@@ -63,13 +64,20 @@ describe('web-entry.mjs with fakes', () => {
     const input = new PassThrough();
     const loaded = [];
     const exits = [];
-    await main({ env: {}, dir: join(tmpdir(), 'folder'), input, exit: (code) => exits.push(code), load: (file) => loaded.push(file) });
+    let asked = 0;
+    const inputOf = () => {
+      asked += 1;
+      return input;
+    };
+    await main({ env: {}, dir: join(tmpdir(), 'folder'), inputOf, exit: (code) => exits.push(code), load: (file) => loaded.push(file) });
+    await main({ env: { AIM_PARENT_WATCH: '0' }, dir: join(tmpdir(), 'folder'), inputOf, exit: (code) => exits.push(code), load: (file) => loaded.push(file) });
     input.end();
     input.emit('close');
+    assert.equal(asked, 0, 'standard input is not even evaluated');
     assert.equal(input.listenerCount('end'), 0, 'no listener');
     assert.equal(input.isPaused(), false);
     assert.deepEqual(exits, []);
-    assert.deepEqual(loaded, [join(tmpdir(), 'folder', SERVER_FILE)]);
+    assert.deepEqual(loaded, [join(tmpdir(), 'folder', SERVER_FILE), join(tmpdir(), 'folder', SERVER_FILE)]);
   });
 
   it('the server is the standalone one, relative to the folder of web-entry.mjs', () => {
@@ -86,6 +94,15 @@ writeFileSync(ready, JSON.stringify({ pid: process.pid, cwd: process.cwd() }));
 setInterval(() => existsSync(ready + '.quit') && process.exit(7), 20);
 `;
 
+// A preload that records every evaluation of process.stdin (the stream is created by the first one) without evaluating it itself.
+const HOOK = `
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
+const real = Object.getOwnPropertyDescriptor(process, 'stdin').get;
+const marker = join(process.env.HOOK_DIR, 'touched');
+Object.defineProperty(process, 'stdin', { configurable: true, get() { appendFileSync(marker, 'x'); return real.call(process); } });
+`;
+
 describe('the real web-entry.mjs beside a stub server (both machines)', () => {
   let dir;
   const started = [];
@@ -95,15 +112,20 @@ describe('the real web-entry.mjs beside a stub server (both machines)', () => {
     await mkdir(join(dir, 'web', 'apps', 'web'), { recursive: true });
     await copyFile(join(import.meta.dirname, 'web-entry.mjs'), join(dir, 'web-entry.mjs'));
     await writeFile(join(dir, 'web', 'apps', 'web', 'server.js'), SERVER_STUB);
+    await writeFile(join(dir, 'hook.mjs'), HOOK);
   });
   afterEach(async () => {
     for (const child of started.splice(0)) if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  /** `node web-entry.mjs` from a folder that is not its own, with a pipe as its standard input. */
-  function run(env) {
-    const child = spawn(process.execPath, [join(dir, 'web-entry.mjs')], { cwd: tmpdir(), env: { ...process.env, STUB_READY: join(dir, 'ready'), AIM_PARENT_WATCH: undefined, ...env }, stdio: ['pipe', 'ignore', 'pipe'] });
+  /**
+   * `node web-entry.mjs` from a folder that is not its own, with a pipe as its standard input. With `watched` a preload makes every evaluation of `process.stdin`
+   * append a byte to `<dir>/touched` (and still gives the real stream), so a test can tell whether the script ever touched standard input.
+   */
+  function run(env, { watched = false } = {}) {
+    const preload = watched ? ['--import', pathToFileURL(join(dir, 'hook.mjs')).href] : [];
+    const child = spawn(process.execPath, [...preload, join(dir, 'web-entry.mjs')], { cwd: tmpdir(), env: { ...process.env, STUB_READY: join(dir, 'ready'), HOOK_DIR: dir, AIM_PARENT_WATCH: undefined, ...env }, stdio: ['pipe', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr.setEncoding('utf8').on('data', (chunk) => {
       stderr += chunk;
@@ -140,6 +162,22 @@ describe('the real web-entry.mjs beside a stub server (both machines)', () => {
     await writeFile(join(dir, 'ready.quit'), '1');
     const result = await exited;
     assert.deepEqual({ code: result.code, signal: result.signal }, { code: 7, signal: null }, result.stderr);
+  });
+
+  it('without the variable the real script never evaluates process.stdin (not even to pass it along); with it, it does', { timeout: 20_000 }, async () => {
+    const plain = run({}, { watched: true });
+    await loaded();
+    assert.equal(existsSync(join(dir, 'touched')), false, 'standard input was not touched');
+    await writeFile(join(dir, 'ready.quit'), '1');
+    assert.equal((await plain.exited).code, 7);
+
+    await rm(join(dir, 'ready'));
+    await rm(join(dir, 'ready.quit'));
+    const watching = run({ AIM_PARENT_WATCH: '1' }, { watched: true });
+    await loaded();
+    assert.equal(existsSync(join(dir, 'touched')), true, 'the watch evaluates it');
+    watching.child.stdin.end();
+    assert.equal((await watching.exited).code, 0);
   });
 
   it('with the variable set to anything but 1 it does not watch either', { timeout: 60_000 }, async () => {
