@@ -40,8 +40,7 @@ The drop folder's line and `AIM_DROP_DIR=/drop` ship commented out; uncomment bo
 the `:ro` unless you ask AIM to change the drop folder: by default AIM never writes into it, and the read-only mount
 makes sure of it. A Drop folder source whose "After import" is `move` or `delete` (Settings, Sources; or one
 card's rule on the Cards page) moves or deletes the files a job has imported, and cannot on a read-only
-mount: take the `:ro` off that line then. Settings refuses to save `move` or `delete` while the folder is
-read-only (`The drop folder is read-only; mount it read-write, or keep "after import" at keep`). Under a
+mount: take the `:ro` off that line then. Settings refuses to save `move` or `delete` while AIM cannot write to the folder: AIM proves it by making and removing a hidden file in it, and says `AIM cannot write to <folder>: <the system's reason>` (a card's rule on the Cards page gets `The drop folder is read-only; mount it read-write, or keep "after import" at keep`). Under a
 two-way sync tool a move or a delete travels back to the sender, so give the folder a one-way role there
 (Syncthing's receive-only type). Create
 the host folder before the first start, owned by whatever writes into it (Syncthing, the SMB share,
