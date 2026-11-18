@@ -137,14 +137,9 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
  * worker token and the database); a refused `icacls` stops the start with a message when this is the default folder, and is
  * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
+<<<<<<< HEAD
  * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows (and, in desktop mode, on Linux)
  * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
- *
- * Inside the Windows image (`AIM_IN_CONTAINER=1`, set by Dockerfile.windows) the read-back is not made: a fresh volume raised the alert in the first
- * run of the image's start check, so the folder was already there when AIM started (the engine makes a volume's folder; the cause is read from the
- * code, not seen), is never "created" here, and carries the volume's default list (it named Authenticated Users); no other account runs in
- * a container, and who can read the volume is decided on the host. Rewriting that list at start is not an option either: a bind mount of a host
- * folder would be locked against the host's own account. Any other value of the variable, and every native run, checks as before.
  */
 export async function prepareConfigDir(dir: string, platform: Platform, deps: ConfigDirDeps): Promise<void> {
   const env = deps.env ?? process.env;
@@ -158,8 +153,7 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
   const account = deps.account ?? accountOf(env);
   const icacls = icaclsPath(env);
   if (created) await makePrivate(dir, account, icacls, env, deps);
-  if (env.AIM_IN_CONTAINER === '1') deps.log(`Inside a container: not reading who can read the AIM config folder ${dir} (the volume is the host's to protect)`);
-  else await checkPrivate(dir, icacls, env, deps);
+  await checkPrivate(dir, icacls, env, deps);
   if (importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
 }
 
