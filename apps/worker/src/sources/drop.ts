@@ -312,6 +312,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   private failedListings = 0;
   /** Why the last write test of the drop folder failed; undefined while it passed (or was not made). */
   private unwritable: string | undefined;
+  /** When the scan-time write test last ran (the settle clock); the next waits for `rescanMs`, whatever the ticks do (R1251). */
+  private testedAt: number | undefined;
   /** Continuous mode: card id → the files (`offeredKey`) a job opened the card with, so the poll counts only the others as ready for the next batch. */
   private readonly offered = new Map<string, ReadonlySet<string>>();
   /** Continuous mode: the cards whose ready files changed without a file no job has had, so the poll kept their revision (R543); one line is logged per such change. */
@@ -553,9 +555,20 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     }
     // Before a scan of a source that moves or deletes: its folder is proven writable first, and when it is not the scan still runs (the import
     // happens) and only the step that would take files is held back (D116).
-    if (this.takesFiles() && cards.some((card) => this.isDue(card))) await this.testWrite();
+    if (this.takesFiles() && cards.some((card) => this.isDue(card)) && this.testDue()) {
+      this.testedAt = this.now();
+      await this.testWrite();
+    }
     // One card after another, so a tick keeps no more than one walk's calls in flight.
     await drain(cards, 1, (card) => this.visit(card));
+  }
+
+  /**
+   * Whether the scan-time write test is due: at most one per rescan interval, so a synced drop folder (Syncthing, a cloud client) does not see a hidden
+   * file made and removed every few seconds. The save-time test and the step's own test are not limited (R1251).
+   */
+  private testDue(): boolean {
+    return this.testedAt === undefined || this.now() - this.testedAt >= this.deps.rescanMs();
   }
 
   /** Whether this instance's own setting moves or deletes what a job imported (a card's rule may say so too: the step tests the folder again). */

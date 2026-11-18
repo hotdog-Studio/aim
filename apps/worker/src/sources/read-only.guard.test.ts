@@ -173,3 +173,41 @@ describe('the scan finds a planted violation (so the guard above can fail)', () 
     expect(violationsIn('planted.ts', `function f() {\n  ${code}\n}\n`)).toEqual([]);
   });
 });
+
+/**
+ * The drop folder's write test makes a file, so who may reach it is fixed here (Task 214): only the drop source, the drop type's save check, the
+ * after-import step and (for its predicate alone, to hide the test file from a walk) the walker import `write-test.ts`. A card, camera or remote
+ * source that imported `canWrite` would pass the call scan above, because `canWrite` is not a name it looks for.
+ */
+const WRITE_TEST_IMPORTERS = ['sources/after-import.ts', 'sources/drop.ts', 'sources/index.ts', 'sources/walk.ts'];
+const WORKER_SRC = path.join(SOURCES, '..');
+
+/** What `text` imports from `write-test.ts`: the names, or undefined when it does not import it. */
+export function writeTestImports(text: string): string[] | undefined {
+  const found = [...text.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+['"][^'"]*write-test(?:\.ts)?['"]/g)];
+  if (found.length === 0) return /from\s+['"][^'"]*write-test(?:\.ts)?['"]/.test(text) ? ['*'] : undefined;
+  return found.flatMap((m) => (m[1] ?? '').split(',').map((n) => n.trim().replace(/^type\s+/, '')).filter((n) => n !== ''));
+}
+
+describe('only the drop folder’s own files import the write test', () => {
+  const files = readdirSync(WORKER_SRC, { recursive: true, encoding: 'utf8' })
+    .map((name) => name.split(path.sep).join('/'))
+    .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts') && name !== 'sources/write-test.ts')
+    .toSorted();
+
+  it('is imported by after-import.ts, drop.ts, index.ts and walk.ts and by nothing else in the worker', () => {
+    const importers = files.filter((name) => writeTestImports(readFileSync(path.join(WORKER_SRC, name), 'utf8')) !== undefined);
+    expect(importers).toEqual(WRITE_TEST_IMPORTERS);
+  });
+
+  it('is imported by the walker for its predicate alone, never for canWrite', () => {
+    expect(writeTestImports(readFileSync(path.join(SOURCES, 'walk.ts'), 'utf8'))).toEqual(['isWriteTestFile']);
+  });
+
+  it('finds an import of it, with or without the extension, by name or whole', () => {
+    expect(writeTestImports("import { canWrite } from './write-test.ts';")).toEqual(['canWrite']);
+    expect(writeTestImports("import type { WriteCheck } from '../sources/write-test';")).toEqual(['WriteCheck']);
+    expect(writeTestImports("import * as t from './write-test.ts';")).toEqual(['*']);
+    expect(writeTestImports("import { x } from './other.ts';")).toBeUndefined();
+  });
+});

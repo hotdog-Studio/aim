@@ -1521,7 +1521,7 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(write.asked).toEqual([dir]);
       expect(logs).toEqual([]);
       write.answer = { ok: false, reason: 'EPERM: operation not permitted, open' };
-      await walkAfter(src, SETTLE_MS);
+      await walkAfter(src, RESCAN_MS);
       await walkAfter(src, 1);
       // The problem is said once, with the reason, and the scan itself goes on: the card is still polled.
       expect(logs).toEqual([`drop: AIM cannot write to ${dir}: EPERM: operation not permitted, open; nothing is moved or deleted there until it can be written to`]);
@@ -1564,6 +1564,55 @@ describe('DropSource proves the folder writable before it takes files (D116)', (
       expect(write.asked).toHaveLength(before);
       await walkAfter(src, RESCAN_MS);
       expect(write.asked).toHaveLength(before + 1);
+    });
+
+    it('makes one scan-time test per rescan interval however many ticks an unsettled card takes, and the next interval one more (R1251)', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      await src.walkNow();
+      for (let tick = 0; tick < 20; tick += 1) await walkAfter(src, 2_000);
+      expect(write.asked).toEqual([dir]);
+      await walkAfter(src, RESCAN_MS);
+      expect(write.asked).toEqual([dir, dir]);
+    });
+
+    it('remembers a failed answer for the interval: one log line, not one per tick, and "again" once when it clears (R1251)', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      const write = scripted();
+      write.answer = { ok: false, reason: 'EACCES' };
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      await src.walkNow();
+      for (let tick = 0; tick < 10; tick += 1) await walkAfter(src, 2_000);
+      expect(write.asked).toHaveLength(1);
+      expect(logs).toHaveLength(1);
+      write.answer = { ok: true };
+      for (let tick = 0; tick < 10; tick += 1) await walkAfter(src, 2_000);
+      expect(logs).toHaveLength(1);
+      await walkAfter(src, RESCAN_MS);
+      expect(logs).toEqual([expect.stringContaining('AIM cannot write to'), `drop: ${dir} can be written to again`]);
+    });
+
+    it('makes one scan-time test per interval for a card whose walk keeps throwing (R1251)', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder), fingerprint: () => Promise.reject(new Error('EIO')) });
+      for (let tick = 0; tick < 30; tick += 1) await walkAfter(src, 2_000);
+      expect(write.asked).toHaveLength(1);
+      await walkAfter(src, RESCAN_MS);
+      expect(write.asked).toHaveLength(2);
+    });
+
+    it('tests again at every run of the step, whatever the scan-time test did a moment ago (R1251)', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      const info = await settled(src);
+      const before = write.asked.length;
+      await src.afterImport(info, [row('A.JPG', 3)], policy, info.revision);
+      const next = await only(src);
+      await src.afterImport(next, [row('B.JPG', 4)], policy, next.revision);
+      expect(write.asked).toHaveLength(before + 2);
     });
 
     it('removes the leftover of a crashed test in the drop folder, and the scan never saw it', async () => {

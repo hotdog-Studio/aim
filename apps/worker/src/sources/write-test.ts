@@ -24,31 +24,53 @@ export const isWriteTestFile = (name: string, st: { isFile(): boolean; size: num
 export interface WriteTestDeps {
   /** The 16 hex digits of the file's name; default 8 random bytes. */
   suffix?(): string;
+  /** How the test's own files are removed; default `fs.unlink` (a test can fail or race it). */
+  unlink?(file: string): Promise<void>;
 }
 
 /** A message on one line for a person: control characters (a path with a line break in it) become spaces. */
 const oneLine = (e: unknown): string => messageOf(e).replaceAll(/\p{Cc}/gu, ' ').trim();
 
-/** Removes what an earlier test left behind (a crash between the create and the remove): only a file `isWriteTestFile` names, and only in `dir` itself. */
-async function removeLeftovers(dir: string): Promise<void> {
+const isMissing = (e: unknown): boolean => (e as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+
+/** What a refusal says when the folder lets AIM make a file but not remove it, and `why` is the system's words. */
+const cannotRemoveText = (why: string): string => `the folder lets AIM make a file but not remove it (${why})`;
+
+/** Removes one of the test's files; "not there" is as good as removed, whoever removed it. */
+async function removeOwn(file: string, deps: WriteTestDeps): Promise<void> {
+  try {
+    if (deps.unlink === undefined) await unlink(file);
+    else await deps.unlink(file);
+  } catch (e) {
+    if (!isMissing(e)) throw e;
+  }
+}
+
+/**
+ * Removes what an earlier test left behind (a crash between the create and the remove): only a file `isWriteTestFile` names, and only in `dir`
+ * itself. Answers why one could not be removed, undefined when none is left: a folder that keeps one is not given another.
+ */
+async function removeLeftovers(dir: string, deps: WriteTestDeps): Promise<string | undefined> {
   let names: string[];
   try {
     names = await readdir(dir);
   } catch {
-    return; // the create below says what is wrong with the folder
+    return undefined; // the create below says what is wrong with the folder
   }
-  await Promise.all(
+  const stuck = await Promise.all(
     names
       .filter((name) => isWriteTestName(name))
-      .map(async (name) => {
+      .map(async (name): Promise<string | undefined> => {
         const file = path.join(dir, name);
         try {
-          if (isWriteTestFile(name, await lstat(file))) await unlink(file);
-        } catch {
-          // gone meanwhile, or not removable: the test itself decides
+          if (isWriteTestFile(name, await lstat(file))) await removeOwn(file, deps);
+          return undefined;
+        } catch (e) {
+          return isMissing(e) ? undefined : `${name} is left in it: ${oneLine(e)}`;
         }
       }),
   );
+  return stuck.find((why) => why !== undefined);
 }
 
 /** The answer when the create said "not there": a folder that does not exist yet is writable, a file in its place (Windows says "not there" for a path through a file too) is not. */
@@ -56,29 +78,48 @@ async function missingOrNot(dir: string, e: unknown): Promise<WriteCheck> {
   try {
     return (await stat(dir)).isDirectory() ? { ok: false, reason: oneLine(e) } : { ok: false, reason: `${dir} is not a folder` };
   } catch (inner) {
-    return (inner as NodeJS.ErrnoException).code === 'ENOENT' ? { ok: true } : { ok: false, reason: oneLine(inner) };
+    return isMissing(inner) ? { ok: true } : { ok: false, reason: oneLine(inner) };
   }
 }
 
-/**
- * Whether AIM can write to `dir`, proven by doing it on every platform (D116): a file is created there with exclusive create
- * (`.aim-write-test-<16 hex digits>`, no bytes) and removed again, and a leftover of an earlier test is removed first. A folder
- * that does not exist counts as writable: there is nothing in it to move or delete yet. A failure carries the system's words.
- */
-export async function canWrite(dir: string, deps: WriteTestDeps = {}): Promise<WriteCheck> {
-  await removeLeftovers(dir);
+/** One test of one folder, with nobody else's test in it (see `canWrite`). */
+async function testFolder(dir: string, deps: WriteTestDeps): Promise<WriteCheck> {
+  const stuck = await removeLeftovers(dir, deps);
+  if (stuck !== undefined) return { ok: false, reason: cannotRemoveText(stuck) };
   const file = path.join(dir, `${WRITE_TEST_PREFIX}${(deps.suffix ?? (() => randomBytes(8).toString('hex')))()}`);
   try {
     await (await open(file, 'wx')).close();
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? await missingOrNot(dir, e) : { ok: false, reason: oneLine(e) };
+    return isMissing(e) ? await missingOrNot(dir, e) : { ok: false, reason: oneLine(e) };
   }
   try {
-    await unlink(file);
+    await removeOwn(file, deps);
   } catch (e) {
-    return { ok: false, reason: oneLine(e) };
+    return { ok: false, reason: cannotRemoveText(oneLine(e)) };
   }
   return { ok: true };
+}
+
+/** The tests of each folder in this process, one after another: a test's own file is never found as a leftover by another test of the same folder. */
+const turns = new Map<string, Promise<unknown>>();
+
+/**
+ * Whether AIM can write to `dir`, proven by doing it on every platform (D116): a file is created there with exclusive create
+ * (`.aim-write-test-<16 hex digits>`, no bytes) and removed again, and a leftover of an earlier test is removed first. A folder
+ * that does not exist counts as writable: there is nothing in it to move or delete yet. A failure carries the system's words. A folder that
+ * lets AIM make the file but not remove it keeps the one file and is given no second. Tests of one folder run one after another.
+ */
+export async function canWrite(dir: string, deps: WriteTestDeps = {}): Promise<WriteCheck> {
+  const key = path.resolve(dir);
+  const before = turns.get(key) ?? Promise.resolve();
+  const mine = before.then(() => testFolder(dir, deps));
+  const settled = mine.catch(() => undefined);
+  turns.set(key, settled);
+  try {
+    return await mine;
+  } finally {
+    if (turns.get(key) === settled) turns.delete(key);
+  }
 }
 
 /** What a refused save or a refused step says of a folder that failed its test. */

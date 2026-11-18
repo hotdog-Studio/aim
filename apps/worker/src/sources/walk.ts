@@ -53,7 +53,9 @@ async function* visit(abs: string, rel: string, depth: number, opts: WalkOptions
     if (st.isDirectory()) {
       yield* walk(abs, rel, depth, opts);
     } else if (st.isFile() && !isWriteTestFile(path.basename(abs), st)) {
-      // The file `canWrite` makes (or a crash left) is nobody's data and no walk lists it (D116).
+      // The file `canWrite` makes (or a crash left) is nobody's data and no walk lists it (D116). This walker is shared with the card scans
+      // (block cards, Windows drive cards, fake cards): a zero-byte regular file of that exact name is hidden from every walk, which is harmless on a
+      // card because AIM never makes one there and a hidden file without an extension is never imported anyway.
       await access(abs, constants.R_OK);
       yield { relpath: rel, size: st.size, mtime: Math.round(st.mtimeMs) };
     }

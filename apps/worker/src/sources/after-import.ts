@@ -578,16 +578,24 @@ async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry:
  */
 async function doneFolderProblem(where: Where, dir: string): Promise<string | undefined> {
   for (let at = dir; ; at = path.dirname(at)) {
-    try {
-      if (!(await stat(at)).isDirectory()) return `is not a folder: ${at} is a file`; // NOSONAR S9382 up one folder at a time, until one exists
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOTDIR') return `is not a folder: a part of ${dir} is a file`;
-      if (code === 'ENOENT' && path.dirname(at) !== at) continue;
-      return `cannot be looked at: ${messageOf(e)}`;
-    }
+    const looked = await lookAtFolder(at, dir); // NOSONAR S9382 up one folder at a time, until one exists
+    if (looked === 'missing' && path.dirname(at) !== at) continue;
+    if (looked !== 'folder') return looked === 'missing' ? `cannot be looked at: ${at} is not there` : looked;
+    // Never write in a folder before its real path is proven inside the drop folder: a link or junction below the done folder may lead anywhere, a card included.
+    if (!(await contained(where, at, where.realDrop))) return 'leads outside the drop folder'; // NOSONAR S9382 the folder that exists
     const check = await writeProof(where, at); // NOSONAR S9382 the folder that exists
     return check.ok ? undefined : `is not writable: ${check.reason}`;
+  }
+}
+
+/** What `at`, a folder at or above the done folder `dir`, is: `folder`, `missing` (not there), or the words of why the done folder cannot be used. */
+async function lookAtFolder(at: string, dir: string): Promise<string> {
+  try {
+    return (await stat(at)).isDirectory() ? 'folder' : `is not a folder: ${at} is a file`;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') return `is not a folder: a part of ${dir} is a file`;
+    return code === 'ENOENT' ? 'missing' : `cannot be looked at: ${messageOf(e)}`;
   }
 }
 

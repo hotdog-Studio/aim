@@ -34,6 +34,19 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
   };
 });
 
+// The write test is let through, and the folders it is asked about are recorded: none may lie outside the drop folder (Task 214, review 1).
+const writeTests = vi.hoisted(() => ({ asked: [] as string[] }));
+vi.mock('./write-test.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./write-test.ts')>();
+  return {
+    ...actual,
+    canWrite: vi.fn(async (folder: string, deps?: Parameters<typeof actual.canWrite>[1]) => {
+      writeTests.asked.push(folder);
+      return actual.canWrite(folder, deps);
+    }),
+  };
+});
+
 const MTIME = Date.parse('2026-10-23T14:30:00Z');
 
 let drop: string;
@@ -729,6 +742,21 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
     expect(out.error).toContain('not a folder');
     expect(await tree()).toEqual([blocker, `phone/${CLIP}`, `phone/${PROXY}`].toSorted((x, y) => (x < y ? -1 : 1)));
+  });
+
+  it('never makes the write test in a folder that is not inside the drop folder by its real path: a link or junction below the done folder is refused first', async () => {
+    const entries = await pair();
+    await mkdir(path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT'), { recursive: true });
+    await symlink(outside, path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB'), 'junction');
+    writeTests.asked.length = 0;
+    const out = await runAfterImport(plan({ entries }));
+    expect(out).toMatchObject({ handled: 0, stayed: 2, error: expect.stringContaining('leads outside the drop folder') });
+    const realDrop = await fs.promises.realpath(drop);
+    for (const folder of writeTests.asked) {
+      const back = path.relative(realDrop, await fs.promises.realpath(folder));
+      expect(back === '' || !(back === '..' || back.startsWith(`..${path.sep}`) || path.isAbsolute(back))).toBe(true);
+    }
+    expect(await readdir(outside)).toEqual([]);
   });
 
   it('has no done folder under delete: a done folder that is a link out does not keep a group that is deleted (R928)', async () => {
