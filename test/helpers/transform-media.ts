@@ -133,6 +133,8 @@ export interface VideoFacts {
   width: number;
   height: number;
   pix_fmt: string;
+  /** `tv` (limited) or `pc` (full), as the stream says it; absent when the stream does not say. */
+  color_range?: string;
   r_frame_rate: string;
   nb_read_frames: number;
 }
@@ -141,7 +143,7 @@ export interface VideoFacts {
 export async function videoFacts(file: string): Promise<VideoFacts> {
   const { stdout } = await execFileAsync(
     await realToolFile('ffprobe'),
-    ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt,r_frame_rate,nb_read_frames', '-of', 'json', file],
+    ['-v', 'error', '-count_frames', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,width,height,pix_fmt,color_range,r_frame_rate,nb_read_frames', '-of', 'json', file],
     { maxBuffer: MAX_BUFFER },
   );
   const stream = (JSON.parse(stdout) as { streams: Array<Record<string, string | number>> }).streams[0]!;

@@ -348,8 +348,8 @@ describe('hdr transformer', () => {
     const out = await run(make(), group);
     expect(out).toHaveLength(0);
     expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
-    expect(ctx.logs).toHaveLength(1);
-    expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points; the retry with -t 5 failed too/);
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs.at(-1)).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points; the retry with -t 5 failed too/);
     await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
@@ -359,8 +359,8 @@ describe('hdr transformer', () => {
     };
     const out = await run(make(), await bracket(3));
     expect(out).toHaveLength(0);
-    expect(ctx.logs).toHaveLength(1);
-    expect(ctx.logs[0]).toMatch(/align_image_stack timed out after 1200000ms; the retry with -t 5 timed out too/);
+    expect(ctx.logs).toHaveLength(2);
+    expect(ctx.logs.at(-1)).toMatch(/align_image_stack timed out after 1200000ms; the retry with -t 5 timed out too/);
     expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
   });
 
@@ -376,11 +376,11 @@ describe('hdr transformer', () => {
     };
     const out = await run(make(), await bracket(3));
     expect(out).toHaveLength(0);
-    expect(ctx.logs[0]).toMatch(/align_image_stack wrote 1 aligned pictures for 3/);
+    expect(ctx.logs.at(-1)).toMatch(/align_image_stack wrote 1 aligned pictures for 3; the retry with -t 5 failed too/);
     expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
   });
 
-  describe('the alignment run the old way first and once more with -t 5 when it does not succeed (Task 210, D115, D125, R1256, R1257)', () => {
+  describe('the alignment run the old way first and once more with -t 5 when it does not succeed (Task 210, D115, D125)', () => {
     const failsBy = (call: Call, said = 'Error: An error occurred during optimization'): SysError => new SysError(call.cmd, call.args, 255, said);
     const timesOut = (call: Call): SysError => new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
     const alignCalls = (): Call[] => calls.filter((c) => c.cmd === 'align_image_stack');
@@ -480,8 +480,8 @@ describe('hdr transformer', () => {
       const out = await run(make(), await bracket(3));
       expect(out).toHaveLength(0);
       expect(alignCalls()).toHaveLength(2);
-      expect(ctx.logs).toHaveLength(1);
-      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack wrote 1 aligned pictures for 3; the retry with -t 5 failed too \(align_image_stack wrote 2 aligned pictures for 3\)/);
+      expect(ctx.logs).toHaveLength(2);
+      expect(ctx.logs.at(-1)).toMatch(/left as they are: align_image_stack wrote 1 aligned pictures for 3; the retry with -t 5 failed too \(align_image_stack wrote 2 aligned pictures for 3\)/);
     });
 
     it('reports the first failure and says the retry failed or timed out too when both do not succeed', async () => {
@@ -490,7 +490,7 @@ describe('hdr transformer', () => {
       };
       await run(make(), await bracket(3));
       expect(alignCalls()).toHaveLength(2);
-      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 255: Error: first words; the retry with -t 5 timed out too \(align_image_stack timed out after 1200000ms\)/);
+      expect(ctx.logs.at(-1)).toMatch(/left as they are: align_image_stack exited with code 255: Error: first words; the retry with -t 5 timed out too \(align_image_stack timed out after 1200000ms\)/);
     });
 
     it('does not take what a failed first run left as the second run\'s pictures', async () => {
@@ -505,6 +505,73 @@ describe('hdr transformer', () => {
       };
       expect(await run(make(), await bracket(3))).toHaveLength(4);
       expect(calls.find((c) => c.cmd === 'enfuse')!.args.some((a) => a.endsWith('aligned-0003.tif'))).toBe(false);
+    });
+
+    it('says that the second run is about to start before it starts, and that it worked after it', async () => {
+      let saidBefore = false;
+      tools = async (call) => {
+        if (call.cmd !== 'align_image_stack') return fakeTools(call);
+        if (alignCalls().length === 1) throw failsBy(call);
+        saidBefore = ctx.logs.some((l) => l.includes('once more with -t 5'));
+        return fakeTools(call);
+      };
+      await run(make(), await bracket(3));
+      expect(saidBefore).toBe(true);
+      const said = ctx.logs.filter((l) => l.includes('with -t 5'));
+      expect(said).toHaveLength(2);
+      expect(said[0]).toBe('info: HDR merge: align_image_stack exited with code 255: Error: An error occurred during optimization; running the alignment once more with -t 5');
+      expect(said[1]).toMatch(/^info: HDR merge: .*; the alignment was retried with -t 5, which worked$/);
+    });
+
+    it('says it before the second run when both runs fail too, so a run of up to 20 minutes is not silent', async () => {
+      tools = async (call) => {
+        throw failsBy(call);
+      };
+      await run(make(), await bracket(3));
+      expect(ctx.logs).toHaveLength(2);
+      expect(ctx.logs[0]).toMatch(/running the alignment once more with -t 5$/);
+      expect(ctx.logs[1]).toMatch(/left as they are: .*the retry with -t 5 failed too/);
+    });
+
+    it('does not start the second run when the job is cancelled between the two runs', async () => {
+      const log = ctx.log;
+      ctx.log = (level, message) => {
+        log(level, message);
+        if (message.includes('once more with -t 5')) ctx.cancel();
+      };
+      tools = async (call) => {
+        throw failsBy(call);
+      };
+      await expect(run(make(), await bracket(3))).rejects.toThrow(/cancelled/);
+      expect(alignCalls()).toHaveLength(1);
+    });
+
+    it('reports a cancel that lands during the second run as a cancel: two calls, no "which worked", no "failed too"', async () => {
+      tools = async (call) => {
+        if (alignCalls().length > 1) ctx.cancel();
+        throw failsBy(call);
+      };
+      await expect(run(make(), await bracket(3))).rejects.toThrow(/cancelled/);
+      expect(alignCalls()).toHaveLength(2);
+      expect(ctx.logs.some((l) => l.includes('which worked') || l.includes('failed too'))).toBe(false);
+    });
+
+    it('does not count a failed first run\'s pictures toward a second run that wrote too few', async () => {
+      // The first run wrote all three and exited non-zero; the second wrote one. Without clearing, the three would read as enough.
+      tools = async (call) => {
+        if (call.cmd !== 'align_image_stack') return fakeTools(call);
+        const prefix = call.args[call.args.indexOf('-a') + 1]!;
+        if (alignCalls().length === 1) {
+          await Promise.all([0, 1, 2].map((i) => writeFile(`${prefix}000${i}.tif`, `first ${i}`)));
+          throw failsBy(call);
+        }
+        await writeFile(`${prefix}0000.tif`, 'second 0');
+        return ok;
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(0);
+      expect(ctx.logs.at(-1)).toMatch(/failed too \(align_image_stack wrote 1 aligned pictures for 3\)/);
+      expect(calls.some((c) => c.cmd === 'enfuse')).toBe(false);
     });
   });
 

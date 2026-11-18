@@ -166,6 +166,10 @@ describe.skipIf(!HAS_HUGIN)('the HDR merge against the real align_image_stack an
     // product's own count check (two aligned pictures for three) is what leaves the bracket alone there. Either way the originals come back.
     const reason = process.platform === 'win32' ? 'align_image_stack wrote 2 aligned pictures for 3' : 'align_image_stack exited with code';
     expect(ctx.logs.some((l) => l.includes(`left as they are: ${reason}`))).toBe(true);
+    // The HDR merge's alignment is retried like every other (D125): once more with -t 5, which meets the same frame and fails too, on both lanes.
+    expect(ctx.logs.some((l) => l.includes('HDR merge: ') && l.includes('running the alignment once more with -t 5'))).toBe(true);
+    expect(ctx.logs.some((l) => l.includes('the retry with -t 5 failed too'))).toBe(true);
+    expect(ctx.logs.some((l) => l.includes('which worked'))).toBe(false);
     // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
     const left = (await readdir(path.join(ctx.workDir, 'hdr-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);

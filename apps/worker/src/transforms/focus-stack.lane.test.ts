@@ -110,18 +110,35 @@ async function greySamples(file: string): Promise<number[]> {
  * absolute grey difference of the two aligned pictures. The frames differ in what is in focus, which is the same in both runs; what
  * differs is how well the geometry matches, which is what `-m` is for.
  */
-async function alignedDifference(made: MadeFocusBracket, magnification: boolean): Promise<number> {
+async function alignedDifference(made: MadeFocusBracket, magnification: boolean): Promise<{ difference: number; retried: boolean }> {
   const work = path.join(dir, `aligned-${magnification ? 'm' : 'plain'}`);
   await mkdir(work, { recursive: true });
   // The lane test runs the tool directly on purpose: the comparison needs the same alignment without the transform's `-m`.
   // Run as the product runs it (D115): the old way first and, when that fails (Hugin 2025 on a bracket whose frames grow), once more with `-t 5`.
   const tool = await realToolFile('align_image_stack');
   const prefix = path.join(work, 'a-');
-  await execFileAsync(tool, alignArgs(prefix, made.files, magnification)).catch(() => execFileAsync(tool, alignArgs(prefix, made.files, magnification, true)));
+  let retried = false;
+  await execFileAsync(tool, alignArgs(prefix, made.files, magnification)).catch(() => {
+    retried = true;
+    return execFileAsync(tool, alignArgs(prefix, made.files, magnification, true));
+  });
   const aligned = (await readdir(work)).filter((n) => /^a-\d{4}\.tif$/.test(n)).sort((a, b) => a.localeCompare(b));
   const [first, last] = await Promise.all([greySamples(path.join(work, aligned[0]!)), greySamples(path.join(work, aligned.at(-1)!))]);
-  return first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length;
+  return { difference: first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length, retried };
 }
+
+/**
+ * Whether the real Hugin of this lane needs the retry on the breathing bracket (1.2 % growth per focus step with `-m`): Windows' Hugin 2025
+ * does (its first run, without `-t 5`, says "An error occurred during optimization") and Debian's Hugin 2022 does not. These two facts pin
+ * the two lanes' Hugin versions: when a lane's Hugin changes and the answer changes, the case that asserts them fails loudly so that the
+ * retry's rule is looked at again (D115, D125), whichever way the answer went.
+ */
+const HUGIN_NEEDS_RETRY = process.platform === 'win32';
+/** The job-log lines of a transform's retry: the one before the second run and the one after a second run that worked. */
+const retryLines = (logs: readonly string[]): { before: boolean; worked: boolean } => ({
+  before: logs.some((l) => l.includes('running the alignment once more with -t 5')),
+  worked: logs.some((l) => l.includes('the alignment was retried with -t 5, which worked')),
+});
 
 const tagsOf = async (file: string, ...args: string[]): Promise<Record<string, unknown>> =>
   (await getExiftool().read(file, { readArgs: ['-n', ...args] })) as unknown as Record<string, unknown>;
@@ -170,7 +187,8 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
 
   it('stacks a bracket whose frames grow 1.2 % per focus step (focus breathing), -m bringing them to one size', async () => {
     const breathing = await makeFocusBracket(path.join(dir, 'breathing'), { breathing: 0.012 });
-    const { stacked } = await stackBracket(breathing);
+    const { stacked, ctx } = await stackBracket(breathing);
+    expect(retryLines(ctx.logs), JSON.stringify(ctx.logs)).toEqual({ before: HUGIN_NEEDS_RETRY, worked: HUGIN_NEEDS_RETRY });
     const meta = await sharp(stacked!.path!).metadata();
     // The magnified frames are larger than the first frame's field of view, so the area every frame covers is smaller than before.
     expect(meta.width!).toBeLessThan(BRACKET_FRAME.width - 5);
@@ -182,7 +200,10 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
 
   it('needs -m for that: align_image_stack without it lines the same breathing bracket up worse (ledger 407)', async () => {
     const breathing = await makeFocusBracket(path.join(dir, 'breathing-compared'), { breathing: 0.012 });
-    const [withM, without] = [await alignedDifference(breathing, true), await alignedDifference(breathing, false)];
+    const [m, plain] = [await alignedDifference(breathing, true), await alignedDifference(breathing, false)];
+    const [withM, without] = [m.difference, plain.difference];
+    // The tool run directly, as the product runs it: the same retry on the same lane, and none for the plain alignment on either.
+    expect({ withM: m.retried, without: plain.retried }).toEqual({ withM: HUGIN_NEEDS_RETRY, without: false });
     console.info(`focus-stack lane: mean grey difference of the last aligned frame from the first, with -m ${withM.toFixed(3)}, without ${without.toFixed(3)}`);
     expect(withM, JSON.stringify({ withM, without })).toBeLessThan(0.9 * without);
   });
@@ -253,6 +274,9 @@ describe.skipIf(!HAS_HUGIN)('the focus stack against the real align_image_stack 
     // product's own count check (two aligned pictures for three) is what leaves the bracket alone there. Either way the originals come back.
     const reason = process.platform === 'win32' ? 'align_image_stack wrote 2 aligned pictures for 3' : 'align_image_stack exited with code';
     expect(ctx.logs.some((l) => l.includes(`left as they are: ${reason}`))).toBe(true);
+    // The retry happened and failed too, on both lanes (the second run meets the same frame).
+    expect(retryLines(ctx.logs)).toEqual({ before: true, worked: false });
+    expect(ctx.logs.some((l) => l.includes('the retry with -t 5 failed too'))).toBe(true);
     // Nothing is left under the instance's work folder (each upper-case stem has a folder of its own, R775).
     const left = (await readdir(path.join(ctx.workDir, 'focus-stack-lane'), { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
     expect(left).toEqual([]);

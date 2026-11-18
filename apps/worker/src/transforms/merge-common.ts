@@ -254,15 +254,16 @@ type AlignResult = { aligned: string[] } | AlignFailure;
 
 /**
  * One run of `align_image_stack`, with the extra argument when `retry`: the aligned TIFFs in order, or what the run said when it did not
- * succeed: a non-zero exit, a timeout, an exit 0 that wrote too few pictures. A cancel (the job's `cancelled()`, or its abort signal) and
- * a missing tool throw. A timeout is told from a cancel by how the run ended (the runner's kind), never by how long it took.
+ * succeed: a non-zero exit, a timeout, an exit 0 that wrote too few pictures. A cancel (`runTool` decides it by the job's `cancelled()`, and
+ * starts no child when it is already set) and a missing tool throw. A timeout is told from a cancel by how the run ended (the runner's
+ * kind), never by how long it took.
  */
 async function alignOnce(spec: FuseSpec, run: FuseRun, retry: boolean): Promise<AlignResult> {
   const { shots, scratch, ctx } = run;
   try {
     await runTool('align_image_stack', spec.align(path.join(scratch, 'aligned-'), shots.map((s) => s.image), retry), { ctx, timeoutMs: ALIGN_TIMEOUT_MS });
   } catch (e) {
-    const said = ctx.cancelled() || ctx.signal?.aborted ? undefined : toolSaid(e);
+    const said = ctx.cancelled() ? undefined : toolSaid(e);
     if (said === undefined) throw e;
     return { said, timedOut: e instanceof ToolError && e.kind === 'timeout' };
   }
@@ -278,15 +279,17 @@ async function clearAligned(scratch: string): Promise<void> {
 }
 
 /**
- * Runs `align_image_stack` for every transform that aligns (D115, D125, R1256, R1257, Task 210): the old way first and, when that run
- * did not succeed (it failed, ran out of its time, or exited 0 with too few pictures), once more with `-t 5` under the same bound, on a
- * scratch folder cleared of what the first run left. A cancel stops the job as it always did and starts no second run; nor does a
+ * Runs `align_image_stack` for every transform that aligns (D115, D125, Task 210): the old way first and, when that run did not
+ * succeed (it failed, ran out of its time, or exited 0 with too few pictures; D125 says every alignment is retried like this), once
+ * more with `-t 5` under the same bound, on a scratch folder cleared of what the first run left; a line in the job log says the second
+ * run is about to start, because it may take as long as the first. A cancel stops the job as it always did and starts no second run; nor does a
  * missing tool. The aligned TIFFs in order, or what the tool said: with both runs unsuccessful that is the first outcome with the
  * retry's after it.
  */
 async function alignShots(spec: FuseSpec, run: FuseRun): Promise<{ aligned: string[] } | { said: string }> {
   const first = await alignOnce(spec, run, false);
   if ('aligned' in first) return first;
+  run.ctx.log('info', `${spec.labels.label}: ${first.said}; running the alignment once more with -t 5`);
   await clearAligned(run.scratch);
   const second = await alignOnce(spec, run, true);
   if ('aligned' in second) {

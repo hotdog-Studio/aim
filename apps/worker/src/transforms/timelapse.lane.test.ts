@@ -58,7 +58,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
     const { video } = await timelapse(frames);
     expect(video).toBeDefined();
     expect(path.extname(video!.path!)).toBe('.mp4');
-    expect(await videoFacts(video!.path!)).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', r_frame_rate: '24/1', nb_read_frames: 30, width: 640, height: 480 });
+    expect(await videoFacts(video!.path!)).toMatchObject({ codec_name: 'h264', pix_fmt: 'yuv420p', color_range: 'tv', r_frame_rate: '24/1', nb_read_frames: 30, width: 640, height: 480 });
   });
 
   it('dates the container at the first frame and names its camera (R688)', async () => {
@@ -93,7 +93,7 @@ describe.skipIf(!HAS_FFMPEG)('the timelapse transform against the real ffmpeg', 
   it('follows the frame rate, one video frame per picture', async () => {
     const frames = await group(await makeFrames(path.join(dir, 'fps'), 45));
     const { video } = await timelapse(frames, { fps: 30 });
-    expect(await videoFacts(video!.path!)).toMatchObject({ r_frame_rate: '30/1', nb_read_frames: 45 });
+    expect(await videoFacts(video!.path!)).toMatchObject({ r_frame_rate: '30/1', nb_read_frames: 45, color_range: 'tv' });
   });
 
   it('scales frames taller than max_height down, to an even size, and never scales up', async () => {
