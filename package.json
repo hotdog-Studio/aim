@@ -55,8 +55,8 @@
   },
   "pnpm": {
     "overrides": {
-      "esbuild@<=0.24.2": "0.25.12",
-      "esbuild@>=0.27.3 <0.28.1": "0.28.1",
+      "@esbuild-kit/core-utils>esbuild": "0.25.12",
+      "tsup>esbuild": "0.28.1",
       "tinypool@<2.1.2": "2.1.2",
       "glob@>=9.0.0 <14.0.2": "14.0.6",
       "minimatch@>=7.0.0 <11.0.1": "11.0.9"
