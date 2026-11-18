@@ -27,5 +27,3 @@ scripts/demo
 docker-compose.demo*.yml
 # The tools:fetch download folder (Windows builds, hundreds of MB): never part of the image build
 vendor
-# The Windows image is built from dist/ (its own context, scripts/ci-images.mjs), never from this one
-Dockerfile.windows

@@ -1,10 +1,10 @@
-// scripts/ci-images-probe.mjs — what the start check of a platform image proves besides `/api/health` (scripts/ci-images.mjs `check`): that the programs
+// scripts/ci-images-probe.mjs — what the start check of the platform image proves besides `/api/health` (scripts/ci-images.mjs `check`): that the programs
 // the image is meant to ship start INSIDE the container, that sharp loads there, and that a first user can be created and sign in (which proves the password hash in the web). It is a start check, not a
 // test lane: one `docker exec <container> node -e <script>` that asks the running worker which tools it found (GET /api/state, health.tools: found, and
 // the path it resolved), starts each by that path with the flags of the real-tool lane, and hands back what each one printed.
 //
 // The JUDGEMENT is the lane's own (scripts/assert-lane-tools.mjs `checkTools` over `probesFor` of scripts/lane-tools.mjs: the invocation and the expected
-// answer that passed for every tool on Windows on 2026-11-13 and pass on Linux in the gate), run here, outside the container, on the output the container
+// answer that passed for every tool on Windows on 2026-11-13 and pass on Linux in the gate; the image is Linux), run here, outside the container, on the output the container
 // returned. So the probe and the lane agree by construction and no guess about a tool's wording is made here. A tool the lane has no entry for is
 // judged only by "starts, exits 0 or 255, printed something" (`generic`).
 //
@@ -12,7 +12,7 @@
 // first visitor meets it: POST /api/auth/setup creates the first user (a throwaway name and a random password the script makes inside the container, keeps in
 // one file there so a retry can sign in again, and never prints; the container and its volumes are removed afterwards), POST /api/auth/login signs in and gives
 // the session cookie, and every later request of the probe (GET /api/state, GET /api/notifications) carries that cookie. That path hashes and verifies a
-// password with @node-rs/argon2 inside the web server, so it is the proof that nobody is locked out of the image, on either platform. A 4xx answer ends the
+// password with @node-rs/argon2 inside the web server, so it is the proof that nobody is locked out of the image. A 4xx answer ends the
 // probe at once, saying which step (setup, login, state) and what; a 5xx is retried until the bound (the worker answers a moment after the web does).
 //
 // The script goes through `docker exec` as one argument that holds no double quote and no backslash (a Windows command line, a POSIX shell, both safe);
@@ -23,7 +23,6 @@ import path from 'node:path';
 import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
 import { parseLockfile } from './third-party.mjs';
 import { probesFor } from './lane-tools.mjs';
-import { peImportsSource } from './pe-imports.mjs';
 
 /** Lane probes the image does not hold (the lane installs ascmhl itself; the Immich CLI is a package the exporter starts with AIM's own Node, not a program to start by path). */
 const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich']);
@@ -31,7 +30,7 @@ const NOT_IN_IMAGE = new Set(['ascmhl', 'ascmhl-debug', 'immich']);
 /** A program the lane has no entry for: it only has to start, exit 0 or 255 and print something. */
 const generic = (name, args) => ({ name, cmd: name, args, expect: (out) => out.trim().length > 0 });
 
-/** The Linux image's programs by what ships together; a group passes only when the worker lists at least one of its programs. */
+/** The image's programs by what ships together; a group passes only when the worker lists at least one of its programs. */
 const LINUX_GROUPS = {
   ffmpeg: ['ffmpeg', 'ffprobe'],
   rclone: ['rclone'],
@@ -43,25 +42,20 @@ const LINUX_GROUPS = {
 };
 
 /** Where the build is in each image: `app` is the folder that holds `worker/`, `web/` and `start.mjs`. */
-const APP_DIRS = { arm64: { app: '/app', join: path.posix.join }, win: { app: String.raw`C:\aim`, join: path.win32.join } };
+const APP_DIRS = { arm64: { app: '/app', join: path.posix.join } };
 
 /**
  * What to probe for a platform. `pins` is `pinsOf(Dockerfile, requirements)` of scripts/assert-lane-tools.mjs. arm64: the lane's Linux probes less what the
- * image does not hold, plus blockdev. win: the lane's win32 probes for the programs the manifest ships for win32-x64 (`ships: true`, over `provides`).
- * `groups`: the programs that ship together. `modules`: sharp as the worker loads it (external in its bundle: from `worker/dist/main.mjs`, whose own
- * `node_modules` it is) and the password hash as the web loads it (`argon2Module`); both are hard. `hard: false` would make a failure a WARNING, not a red.
+ * image does not hold, plus blockdev. `groups`: the programs that ship together. `modules`: sharp as the worker loads it (external in its bundle: from
+ * `worker/dist/main.mjs`, whose own `node_modules` it is) and the password hash as the web loads it (`argon2Module`); both are hard. `hard: false` would make a
+ * failure a WARNING, not a red.
  */
-export function probeSpec({ platform, manifest, pins }) {
+export function probeSpec({ platform, pins }) {
   const { app, join } = APP_DIRS[platform];
-  const shipped = shippedByManifest(manifest);
-  const probes =
-    platform === 'win'
-      ? probesFor(pins, 'win32').filter((p) => shipped.names.has(p.name))
-      : [...probesFor(pins, 'linux').filter((p) => !NOT_IN_IMAGE.has(p.name)), generic('blockdev', ['--version'])];
-  const groups = platform === 'win' ? shipped.groups : LINUX_GROUPS;
+  const probes = [...probesFor(pins, 'linux').filter((p) => !NOT_IN_IMAGE.has(p.name)), generic('blockdev', ['--version'])];
   return {
     probes,
-    groups: Object.entries(groups).map(([group, names]) => ({ group, names: names.filter((n) => probes.some((p) => p.name === n)) })),
+    groups: Object.entries(LINUX_GROUPS).map(([group, names]) => ({ group, names: names.filter((n) => probes.some((p) => p.name === n)) })),
     modules: [
       { name: 'sharp', from: join(app, 'worker', 'dist', 'main.mjs'), hard: true },
       argon2Module(app, join),
@@ -72,8 +66,8 @@ export function probeSpec({ platform, manifest, pins }) {
 
 /**
  * The password hash as the web loads it. Next's standalone output does NOT put @node-rs/argon2 where `require('@node-rs/argon2')` finds it: the package is
- * in the output's pnpm store, and the server bundle asks for it by a hashed name, `@node-rs/argon2-<hash>`, which is a link (Linux) or a copy (the build
- * folder) in `web/apps/web/.next/node_modules/@node-rs/`, found from the bundle's own folder (`.next/server/chunks`). So the probe lists that folder for
+ * in the output's pnpm store, and the server bundle asks for it by a hashed name, `@node-rs/argon2-<hash>`, which is a link
+ * in `web/apps/web/.next/node_modules/@node-rs/`, found from the bundle's own folder (`.next/server/chunks`). So the probe lists that folder for
  * `argon2-*` and requires what is there from a file in `.next/server/chunks`: the same lookup, with the hash read from the folder instead of guessed.
  */
 function argon2Module(app, join) {
@@ -84,7 +78,7 @@ function argon2Module(app, join) {
 /**
  * What the worker finds BESIDE its bundle as packages, which no unit test or lane test starts from a build: the built-in HEIC decoder (libheif-js: its factory must
  * load and its .wasm file be there, as heif-wasm.ts loads them from the child process, which sits next to main.mjs and finds the package the same way) and the Immich
- * CLI (the package folder the worker finds first, `bundledImmichEntry`, from `worker/dist` upwards). Both are hard: on Windows the decoder is the only HEIC path there is,
+ * CLI (the package folder the worker finds first, `bundledImmichEntry`, from `worker/dist` upwards). Both are hard: the decoder is the only HEIC path there is,
  * and the exporter has no other copy of the CLI. A tsup or deploy change that dropped either would leave every gate green and break an import or an export.
  */
 function workerPackages(app, join) {
@@ -93,12 +87,6 @@ function workerPackages(app, join) {
     { name: 'libheif-js', from, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
     { name: '@immich/cli', from, folder: '@immich/cli', hard: true },
   ];
-}
-
-function shippedByManifest(manifest) {
-  const tools = Object.entries(manifest?.platforms?.['win32-x64']?.tools ?? {}).filter(([, tool]) => tool.ships === true);
-  const groups = Object.fromEntries(tools.map(([name, tool]) => [name, tool.provides ?? [name]]));
-  return { groups, names: new Set(Object.values(groups).flat()) };
 }
 
 /** The modules as data for the script: what to load and from where; the verdict (`hard`) stays outside. */
@@ -201,96 +189,6 @@ export function diagnoseModules({ spec, exec, log }) {
   }
 }
 
-/**
- * The exit codes a Windows program ends with when the loader or the runtime stops it (an NTSTATUS, printed by spawnSync as an unsigned number), in words.
- * The Windows image's second start check showed nine programs ending 3221225781 with nothing else in the console.
- */
-const NTSTATUS = {
-  0xc0000135: ['STATUS_DLL_NOT_FOUND', 'a DLL the program (or a DLL it loads) needs was not found'],
-  0xc0000139: ['STATUS_ENTRYPOINT_NOT_FOUND', 'a DLL was found but does not have a function the program needs'],
-  0xc000007b: ['STATUS_INVALID_IMAGE_FORMAT', 'a file the program loads is of the wrong kind (a 32-bit DLL for a 64-bit program, say) or damaged'],
-  0xc0000142: ['STATUS_DLL_INIT_FAILED', 'a DLL was found but failed to start up'],
-  0xc0000005: ['STATUS_ACCESS_VIOLATION', 'the program crashed on an invalid memory access'],
-  0xc000001d: ['STATUS_ILLEGAL_INSTRUCTION', 'the program used an instruction this processor does not have'],
-  0xc0000409: ['STATUS_STACK_BUFFER_OVERRUN', 'the program ended itself after it detected a memory error'],
-  0xc0000374: ['STATUS_HEAP_CORRUPTION', 'the program ended after its memory was found damaged'],
-};
-
-/** The text to put beside an exit status: ` (0xC0000135 STATUS_DLL_NOT_FOUND: ...)` for an NTSTATUS error code, an empty string for any other number. */
-export function ntstatusWords(status) {
-  if (!Number.isInteger(status) || status < 0xc0000000 || status > 0xffffffff) return '';
-  const hex = `0x${status.toString(16).toUpperCase()}`;
-  const [name, words] = NTSTATUS[status] ?? ['an NTSTATUS error code', 'look it up in ntstatus.h'];
-  return ` (${hex} ${name}: ${words})`;
-}
-
-/** The exit statuses after which the program's import table says something (a DLL not found, an entry point not found, a bad image). */
-const IMPORT_STATUSES = new Set([0xc0000135, 0xc0000139, 0xc000007b]);
-
-// The import walk, run inside the container for the programs that ended with one of IMPORT_STATUSES: it reads each program's PE import table (static and
-// delay-load, nothing is run), looks every name up next to the program and then in System32 (the folders the loader searches first), and goes on into each
-// DLL it finds, so a DLL that is there but needs one that is not is told too. api-ms-win-* and ext-ms-win-* names are the loader's virtual names (no file
-// of that name is expected), so they are only counted. One line, single quotes only, no backslash (see the header); a path's backslashes are turned into
-// slashes, which Windows file calls accept. `spec.programs` is the list of paths.
-const DLL_SCRIPT = [
-  "const END={};(async()=>{const spec=JSON.parse(Buffer.from('__SPEC__','base64').toString());",
-  "const fs=require('fs');const bs=String.fromCharCode(92);const slash=(p)=>String(p).split(bs).join('/');",
-  "const sys=slash(process.env.SystemRoot||'C:/Windows')+'/System32';",
-  "const files=(d)=>{try{return new Map(fs.readdirSync(d).map(n=>[n.toLowerCase(),d+'/'+n]))}catch(e){return new Map()}};const sysFiles=files(sys);",
-  "const cache=new Map();",
-  `const peImports=${peImportsSource()};`,
-  'const importsOf=(f)=>{if(cache.has(f))return cache.get(f);const out=peImports(fs.readFileSync(f));cache.set(f,out);return out};',
-  'const check=(prog)=>{const exe=slash(prog);const dir=exe.split(\'/\').slice(0,-1).join(\'/\');const own=files(dir);',
-  'const seen=new Set();const missing=new Map();const later=new Set();let virtual=0;let walked=0;',
-  'const visit=(file,label)=>{walked++;let tab={s:[],d:[]};try{tab=importsOf(file)}catch(e){return}const list=tab.s;',
-  "for(const d of list){if(d.startsWith('api-ms-')||d.startsWith('ext-ms-')){virtual++;continue}",
-  'if(missing.has(d)){missing.get(d).add(label);continue}if(seen.has(d))continue;seen.add(d);',
-  'const at=own.get(d)||sysFiles.get(d);if(at===undefined){missing.set(d,new Set([label]));continue}',
-  "if(walked<800)visit(at,d)}if(file.startsWith(dir+'/'))for(const d of tab.d)if(!own.has(d)&&!sysFiles.has(d)&&!d.startsWith('api-ms-')&&!d.startsWith('ext-ms-'))later.add(d)};",
-  "visit(exe,exe.split('/').pop().toLowerCase());",
-  'return{program:prog,missing:[...missing].map(([dll,by])=>({dll,by:[...by].slice(0,4)})),later:[...later],virtual,walked}};',
-  'console.log(JSON.stringify({programs:spec.programs.map(check)}))',
-  CATCH_END,
-].join('');
-
-/** `node -e <script>` that walks the import tables of `programs` (paths inside the container) and prints `{ programs: [{ program, missing: [{ dll, by }], virtual, walked }] }`. */
-export function dllCommand(programs) {
-  const encoded = Buffer.from(JSON.stringify({ programs })).toString('base64');
-  return ['node', '-e', DLL_SCRIPT.replace('__SPEC__', encoded)];
-}
-
-/** How many missing DLLs the log names per program (a base that lacks a whole family would fill the console). */
-const MISSING_SHOWN = 10;
-
-/** The log lines for one program of the import walk's answer: the DLLs that are nowhere, or the statement that no name is missing. */
-export function dllLines(entry) {
-  const exe = String(entry.program).split(/[\\/]/).pop();
-  const head = `start check: diagnosis: ${exe}:`;
-  const lines =
-    entry.missing.length === 0
-      ? [`${head} every DLL its import tables name at load time (${entry.walked - 1} DLL(s) read after it, ${entry.virtual} api-ms-win-*/ext-ms-win-* name(s) the loader resolves itself) is next to it or in System32; the cause is not a missing file by name (a DLL that is there but fails to start, or an api-ms-win-* set this image lacks)`]
-      : entry.missing.slice(0, MISSING_SHOWN).map((m) => `${head} needs ${m.dll} (imported by ${m.by.join(', ')}), which is neither next to it nor in System32`);
-  if (entry.missing.length > MISSING_SHOWN) lines.push(`${head} ${entry.missing.length - MISSING_SHOWN} more DLL(s) are missing (the first ${MISSING_SHOWN} are shown)`);
-  if ((entry.later ?? []).length > 0) lines.push(`${head} also names ${entry.later.join(', ')} as delay-loaded (not needed to start, only when a function from it is called)`);
-  return lines;
-}
-
-/**
- * After a start check found programs that ended with a loader status (a DLL, an entry point or an image problem), asks the container which DLLs are missing for
- * each and logs it, so the next failure is a list and not a guess. Costs one `docker exec` (a few seconds: it only reads files) and only runs on that failure.
- * Never throws: a diagnosis that cannot run says so.
- */
-export function diagnoseImports({ report, exec, log }) {
-  const programs = (report.tools ?? []).filter((t) => t.state === 'answered' && IMPORT_STATUSES.has(t.status)).map((t) => t.path);
-  if (programs.length === 0) return;
-  try {
-    const answer = JSON.parse(exec(dllCommand(programs), { timeoutMs: 180_000 }));
-    for (const entry of answer.programs) for (const line of dllLines(entry)) log(line);
-  } catch (error) {
-    log(`start check: diagnosis: the import walk could not run (${String(error.message).split(/\r?\n/)[0].slice(0, 200)})`);
-  }
-}
-
 // Every package version the deployed worker holds: the packages of node_modules (links followed) and, in pnpm's isolated layout (the Linux image's deploy), those of
 // the store beside them (node_modules/.pnpm/<id>/node_modules/<name>). One line, single quotes only, no backslash (see the header); the directory travels as base64.
 const INSTALLED_SCRIPT = [
@@ -348,8 +246,7 @@ function programProblem(p, r) {
   if (r?.state !== 'answered') return undefined;
   const [verdict] = checkTools([p], () => spawnShape(r));
   if (verdict.ok) return undefined;
-  const words = verdict.problem.startsWith('exited ') ? ntstatusWords(r.status) : '';
-  return `${p.name}: ${r.path} ${verdict.problem}${words}`;
+  return `${p.name}: ${r.path} ${verdict.problem}`;
 }
 
 /** The sign-in's finding: the first user was created (201, or 409 on a retry) and the login gave a session cookie and a CSRF token. */
@@ -430,19 +327,12 @@ export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, interva
       if (status !== undefined && status < 500) return [httpProblem(status, printed.step)];
       last = failureWords(error, printed);
     }
-    if (report !== undefined) return judgeAndExplain({ report, spec, exec, log });
+    if (report !== undefined) return judge(report, spec, log);
     if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];
     await sleep(intervalMs);
     return round();
   };
   return round();
-}
-
-/** The judgement, and for programs the loader stopped, the import walk that names the DLLs (a start check that fails says why in the same run). */
-function judgeAndExplain({ report, spec, exec, log }) {
-  const problems = judge(report, spec, log);
-  if (problems.length > 0) diagnoseImports({ report, exec, log });
-  return problems;
 }
 
 function judge(report, spec, log) {
@@ -455,7 +345,6 @@ function judge(report, spec, log) {
   if (report.login?.session === true) log(`start check: probe: signed in as a throwaway first user (setup HTTP ${report.login.setup}, login HTTP ${report.login.login}): the password hash works in the web`);
   if (report.notifications !== undefined) {
     log(`start check: notifications: ${String(report.notifications).trim().slice(0, 2000)}`);
-    if (/Windows helper/.test(report.notifications)) log('start check: WARNING the worker reports a problem with the Windows helper (a container may not allow its job object); see the log above');
   }
   for (const w of warnings) log(`start check: WARNING ${w}`);
   return problems;

@@ -1,4 +1,4 @@
-// Tests for scripts/ci-images-probe.mjs, the part of a platform image's start check that proves the image's programs and native modules start inside the
+// Tests for scripts/ci-images-probe.mjs, the part of the platform image's start check that proves the image's programs and native modules start inside the
 // container. The probe script itself is RUN here in a vm against a stand-in app that behaves like the web server's setup, login and session rules (so a probe
 // that forgets the cookie gets the 401 the real one would), with the real node binary as the "tool"; the judgement is the real-tool lane's own
 // `checkTools`/`probesFor`, so what is tested is what the lane accepts. Only the `docker exec` around the script is not. `corepack pnpm test:scripts` runs it.
@@ -15,16 +15,12 @@ import vm from 'node:vm';
 import { after, describe, it } from 'node:test';
 
 import { pinsOf } from './assert-lane-tools.mjs';
-import { checkImageLock, CHECK_USER, diagnoseImports, diagnoseModules, dllCommand, dllLines, EXIT_HTTP, httpProblem, installedCommand, moduleCommand, ntstatusWords, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
+import { checkImageLock, CHECK_USER, diagnoseModules, EXIT_HTTP, httpProblem, installedCommand, moduleCommand, probeCommand, probeProblems, probeSpec, proveImage } from './ci-images-probe.mjs';
 import { probesFor } from './lane-tools.mjs';
-import { fakePe } from './pe-fixture.mjs';
-import { loadManifest } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const NODE = process.execPath;
 const pins = pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
-const realManifest = loadManifest();
-const fakeManifest = { platforms: { 'win32-x64': { tools: { ffmpeg: { ships: true, provides: ['ffmpeg', 'ffprobe'] }, hugin: { ships: true, provides: ['pano_modify', 'enblend'] }, ascmhl: { ships: false, provides: ['ascmhl'] } } } } };
 
 /**
  * The web server as far as the probe can meet it, with the rules of apps/web (auth.ts, setup and login routes): POST /api/auth/setup creates the first user
@@ -94,7 +90,7 @@ function noExit() {
 
 describe('what is probed', () => {
   it('arm64: the lane\'s Linux probes (by the lane\'s own invocation) less what the image does not hold, plus blockdev as a generic probe', () => {
-    const spec = probeSpec({ platform: 'arm64', manifest: undefined, pins });
+    const spec = probeSpec({ platform: 'arm64', pins });
     const lane = probesFor(pins, 'linux');
     const names = spec.probes.map((p) => p.name);
     assert.deepEqual(names, [...lane.map((p) => p.name).filter((n) => !['ascmhl', 'ascmhl-debug', 'immich'].includes(n)), 'blockdev']);
@@ -108,23 +104,8 @@ describe('what is probed', () => {
     assert.equal(spec.probes.at(-1).expect('blockdev from util-linux 2.38'), true);
   });
 
-  it('win: the lane\'s win32 probes for the programs the manifest ships, nothing else (no heif tools, no ascmhl)', () => {
-    const spec = probeSpec({ platform: 'win', manifest: fakeManifest, pins });
-    assert.deepEqual(spec.probes.map((p) => p.name), ['ffmpeg', 'ffprobe', 'enblend', 'pano_modify']);
-    assert.deepEqual(spec.groups, [{ group: 'ffmpeg', names: ['ffmpeg', 'ffprobe'] }, { group: 'hugin', names: ['pano_modify', 'enblend'] }]);
-  });
-
-  it('win from the real manifest: every program every shipped tool provides has a lane probe, and Hugin\'s banner is accepted with .exe, as the lane\'s win32 rule says', () => {
-    const spec = probeSpec({ platform: 'win', manifest: realManifest, pins });
-    const provided = Object.values(realManifest.platforms['win32-x64'].tools).filter((t) => t.ships === true).flatMap((t) => t.provides);
-    assert.deepEqual(spec.probes.map((p) => p.name).sort(), [...provided].sort());
-    const pto = spec.probes.find((p) => p.name === 'pto_gen');
-    assert.equal(pto.expect('pto_gen.exe: generate project file from images'), true);
-    assert.equal(pto.expect('cpfind.exe: generate project file from images'), false);
-  });
-
-  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks), the HEIC decoder libheif-js and the Immich CLI package as the worker finds them; all hard, per platform (M6, ledger 838)', () => {
-    assert.deepEqual(probeSpec({ platform: 'arm64', manifest: undefined, pins }).modules, [
+  it('modules: sharp from the worker bundle\'s own folder, the password hash as the web loads it (the hashed folder in .next/node_modules, from .next/server/chunks), the HEIC decoder libheif-js and the Immich CLI package as the worker finds them; all hard (M6, ledger 838)', () => {
+    assert.deepEqual(probeSpec({ platform: 'arm64', pins }).modules, [
       { name: 'sharp', from: '/app/worker/dist/main.mjs', hard: true },
       {
         name: '@node-rs/argon2',
@@ -137,23 +118,10 @@ describe('what is probed', () => {
       { name: 'libheif-js', from: '/app/worker/dist/main.mjs', factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
       { name: '@immich/cli', from: '/app/worker/dist/main.mjs', folder: '@immich/cli', hard: true },
     ]);
-    assert.deepEqual(probeSpec({ platform: 'win', manifest: fakeManifest, pins }).modules, [
-      { name: 'sharp', from: String.raw`C:\aim\worker\dist\main.mjs`, hard: true },
-      {
-        name: '@node-rs/argon2',
-        from: String.raw`C:\aim\web\apps\web\.next\server\chunks\probe.js`,
-        hashedIn: String.raw`C:\aim\web\apps\web\.next\node_modules\@node-rs`,
-        scope: '@node-rs/',
-        prefix: 'argon2-',
-        hard: true,
-      },
-      { name: 'libheif-js', from: String.raw`C:\aim\worker\dist\main.mjs`, factory: 'libheif-js/libheif-wasm/libheif.js', wasm: 'libheif-js/libheif-wasm/libheif.wasm', hard: true },
-      { name: '@immich/cli', from: String.raw`C:\aim\worker\dist\main.mjs`, folder: '@immich/cli', hard: true },
-    ]);
   });
 
   it('neither script calls process.exit (it can cut output that is still being written to a pipe): both end by themselves with process.exitCode set', () => {
-    const spec = probeSpec({ platform: 'win', manifest: realManifest, pins });
+    const spec = probeSpec({ platform: 'arm64', pins });
     for (const [, , script] of [probeCommand(spec), moduleCommand(spec)]) {
       assert.ok(!script.includes('process.exit('));
       assert.ok(script.includes('process.exitCode'));
@@ -161,21 +129,19 @@ describe('what is probed', () => {
   });
 
   it('the command is `node -e <one script>` with no double quote and no backslash, valid JavaScript, and carries data only (names, flags, module paths)', () => {
-    for (const platform of ['arm64', 'win']) {
-      const command = probeCommand(probeSpec({ platform, manifest: realManifest, pins }));
-      assert.deepEqual(command.slice(0, 2), ['node', '-e']);
-      assert.ok(!command[2].includes('"') && !command[2].includes('\\'), 'safe for a Windows command line and a POSIX shell');
-      assert.ok(command[2].length < 7000, 'under the Windows command-line limit with room to spare');
-      assert.doesNotThrow(() => new vm.Script(command[2]));
-      assert.match(command[2], /127\.0\.0\.1:8000/);
-      assert.match(command[2], /\/api\/auth\/setup[\s\S]*\/api\/auth\/login[\s\S]*\/api\/state/);
-      assert.ok(!/AIM_AUTH/.test(command[2]), 'the probe does not depend on the login being off');
-      const encoded = /Buffer\.from\('([^']+)','base64'\)/.exec(command[2])[1];
-      const data = JSON.parse(Buffer.from(encoded, 'base64').toString());
-      assert.deepEqual(Object.keys(data).sort(), ['modules', 'tools'], 'the cred file path is only there when a test gives one');
-      assert.ok(data.tools.every((t) => Object.keys(t).sort().join() === 'args,name'), 'no expectation travels into the container');
-      assert.deepEqual(data.modules.map((m) => Object.keys(m).sort().join()), ['from,name', 'from,hashedIn,name,prefix,scope', 'factory,from,name,wasm', 'folder,from,name'], 'no verdict (hard) travels into the container');
-    }
+    const command = probeCommand(probeSpec({ platform: 'arm64', pins }));
+    assert.deepEqual(command.slice(0, 2), ['node', '-e']);
+    assert.ok(!command[2].includes('"') && !command[2].includes('\\'), 'safe for a POSIX shell and for docker exec');
+    assert.ok(command[2].length < 7000, 'one argument of a sane length');
+    assert.doesNotThrow(() => new vm.Script(command[2]));
+    assert.match(command[2], /127\.0\.0\.1:8000/);
+    assert.match(command[2], /\/api\/auth\/setup[\s\S]*\/api\/auth\/login[\s\S]*\/api\/state/);
+    assert.ok(!/AIM_AUTH/.test(command[2]), 'the probe does not depend on the login being off');
+    const encoded = /Buffer\.from\('([^']+)','base64'\)/.exec(command[2])[1];
+    const data = JSON.parse(Buffer.from(encoded, 'base64').toString());
+    assert.deepEqual(Object.keys(data).sort(), ['modules', 'tools'], 'the cred file path is only there when a test gives one');
+    assert.ok(data.tools.every((t) => Object.keys(t).sort().join() === 'args,name'), 'no expectation travels into the container');
+    assert.deepEqual(data.modules.map((m) => Object.keys(m).sort().join()), ['from,name', 'from,hashedIn,name,prefix,scope', 'factory,from,name,wasm', 'folder,from,name'], 'no verdict (hard) travels into the container');
   });
 });
 
@@ -370,214 +336,63 @@ describe('diagnoseModules', () => {
   });
 });
 
-/** Runs the import walk's script in a vm against a Windows folder in a temp directory (its System32 holds the given DLLs); returns what it printed. */
-async function runWalk(programs, systemFiles) {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'aim-walk-'));
-  try {
-    const sys = path.join(root, 'Windows', 'System32');
-    mkdirSync(sys, { recursive: true });
-    for (const [name, pe] of Object.entries(systemFiles)) writeFileSync(path.join(sys, name), pe);
-    const printed = [];
-    const stub = noExit();
-    stub.env = { SystemRoot: path.join(root, 'Windows') };
-    const [, , script] = dllCommand(programs(root));
-    await vm.runInNewContext(script, { Buffer, require: createRequire(import.meta.url), console: { log: (line) => printed.push(line) }, process: stub });
-    return { printed, exitCode: stub.exitCode, answer: printed[0]?.startsWith('{') ? JSON.parse(printed[0]) : undefined };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}
-
-describe('an exit status of the loader is told in words', () => {
-  it('names the NTSTATUS codes a program ends with when a DLL, an entry point or an image is wrong, and says nothing for an ordinary exit code', () => {
-    assert.equal(ntstatusWords(3221225781), ' (0xC0000135 STATUS_DLL_NOT_FOUND: a DLL the program (or a DLL it loads) needs was not found)');
-    assert.match(ntstatusWords(0xc0000139), /^ \(0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND: /);
-    assert.match(ntstatusWords(0xc000007b), /^ \(0xC000007B STATUS_INVALID_IMAGE_FORMAT: /);
-    assert.match(ntstatusWords(0xc0001234), /^ \(0xC0001234 an NTSTATUS error code: look it up in ntstatus\.h\)$/);
-    for (const plain of [0, 1, 255, null, undefined, 'x', 0x80000003]) assert.equal(ntstatusWords(plain), '', String(plain));
-  });
-});
-
-describe('the import walk (which DLL a program that ended 0xC0000135 is missing)', () => {
-  const program = (root) => [path.join(root, 'app', 'tool.exe')];
-  const put = (root, name, pe) => {
-    mkdirSync(path.join(root, 'app'), { recursive: true });
-    writeFileSync(path.join(root, 'app', name), pe);
-  };
-
-  it('the command is one argument with no double quote and no backslash, whatever the paths hold (a Windows command line and a POSIX shell are both safe)', () => {
-    const [node, flag, script] = dllCommand([String.raw`C:\aim\tools\win32-x64\ffmpeg\bin\ffmpeg.exe`]);
-    assert.deepEqual([node, flag], ['node', '-e']);
-    assert.ok(!script.includes('"') && !script.includes('\\'));
-    assert.ok(!script.includes('__SPEC__'));
-  });
-
-  it("names a DLL that is next to nothing, with the DLL that imports it, and reads on into DLLs it finds (system ones too); a delay-load import is not a missing DLL (it is only listed, for the program's own files)", async () => {
-    const run = await runWalk(
-      (root) => {
-        put(root, 'tool.exe', fakePe({ imports: ['kernel32.dll', 'shipped.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'gdi32.dll'], delay: ['late.dll'] }));
-        put(root, 'shipped.dll', fakePe({ imports: ['kernel32.dll', 'glu32.dll'] }));
-        return program(root);
-      },
-      { 'kernel32.dll': fakePe({ delay: ['neverneeded.dll'] }), 'glu32.dll': fakePe({ imports: ['opengl32.dll'] }) },
-    );
-    assert.equal(run.exitCode, undefined);
-    const [entry] = run.answer.programs;
-    assert.deepEqual(entry.missing.map((m) => [m.dll, m.by]).sort(), [
-      ['gdi32.dll', ['tool.exe']],
-      ['opengl32.dll', ['glu32.dll']],
-    ]);
-    assert.deepEqual(entry.later, ['late.dll']);
-    assert.equal(entry.virtual, 1);
-    assert.deepEqual(dllLines(entry).slice(-1), ['start check: diagnosis: tool.exe: also names late.dll as delay-loaded (not needed to start, only when a function from it is called)']);
-  });
-
-  it('says nothing is missing when every name is next to the program or in System32', async () => {
-    const run = await runWalk(
-      (root) => {
-        put(root, 'tool.exe', fakePe({ imports: ['kernel32.dll', 'shipped.dll'] }));
-        put(root, 'shipped.dll', fakePe({ imports: ['kernel32.dll'] }));
-        return program(root);
-      },
-      { 'kernel32.dll': fakePe() },
-    );
-    assert.deepEqual(run.answer.programs[0].missing, []);
-    assert.equal(run.answer.programs[0].walked, 3);
-  });
-
-  it('a program that cannot be read is an empty answer for it, not a crash of the walk; file names are compared without regard to case', async () => {
-    const run = await runWalk(
-      (root) => {
-        put(root, 'tool.exe', fakePe({ imports: ['KERNEL32.DLL'] }));
-        return [...program(root), path.join(root, 'app', 'absent.exe')];
-      },
-      { 'Kernel32.dll': fakePe() },
-    );
-    assert.deepEqual(run.answer.programs.map((p) => p.missing), [[], []]);
-  });
-
-  it('a damaged program (a name that runs to the end of the file) ends the walk in the container instead of looping, and a base that lacks many DLLs is shown capped', async () => {
-    const whole = fakePe({ imports: ['kernel32.dll'] });
-    const cut = Buffer.from(whole.subarray(0, whole.indexOf('kernel32.dll') + 'kernel32.dll'.length));
-    const run = await runWalk(
-      (root) => {
-        put(root, 'tool.exe', cut);
-        return program(root);
-      },
-      {},
-    );
-    assert.deepEqual(run.answer.programs[0].missing.map((m) => m.dll), ['kernel32.dll']);
-    const many = Array.from({ length: 14 }, (_, i) => ({ dll: `d${i}.dll`, by: ['tool.exe'] }));
-    const lines = dllLines({ program: 'tool.exe', missing: many, later: [], virtual: 0, walked: 1 });
-    assert.equal(lines.length, 11);
-    assert.equal(lines.at(-1), 'start check: diagnosis: tool.exe: 4 more DLL(s) are missing (the first 10 are shown)');
-  });
-
-  it('diagnoseImports asks only for the programs the loader stopped (0xC0000135, 0xC0000139, 0xC000007B), once, and logs a line per missing DLL', () => {
-    const said = [];
-    const asked = [];
-    const answer = (name, status) => ({ name, state: 'answered', path: `C:\\aim\\tools\\${name}.exe`, status, out: '' });
-    const report = { tools: [answer('ffmpeg', 3221225781), answer('cpfind', 3221225781), answer('restic', 0), answer('enfuse', 1), answer('pto_gen', 0xc000007b), { name: 'x', state: 'missing' }] };
-    diagnoseImports({
-      report,
-      exec: (args) => {
-        asked.push(args);
-        return JSON.stringify({
-          programs: [
-            { program: String.raw`C:\aim\tools\ffmpeg.exe`, missing: [{ dll: 'gdi32.dll', by: ['ffmpeg.exe'] }], virtual: 3, walked: 9 },
-            { program: String.raw`C:\aim\tools\cpfind.exe`, missing: [], virtual: 5, walked: 31 },
-          ],
-        });
-      },
-      log: (l) => said.push(l),
-    });
-    assert.equal(asked.length, 1);
-    const spec = JSON.parse(Buffer.from(/'([A-Za-z0-9+/=]+)','base64'/.exec(asked[0][2])[1], 'base64').toString());
-    assert.deepEqual(spec.programs, [String.raw`C:\aim\tools\ffmpeg.exe`, String.raw`C:\aim\tools\cpfind.exe`, String.raw`C:\aim\tools\pto_gen.exe`]);
-    assert.equal(said[0], 'start check: diagnosis: ffmpeg.exe: needs gdi32.dll (imported by ffmpeg.exe), which is neither next to it nor in System32');
-    assert.match(said[1], /^start check: diagnosis: cpfind\.exe: every DLL its import tables name at load time \(30 DLL\(s\) read after it, 5 api-ms-win-\*\/ext-ms-win-\* name\(s\) the loader resolves itself\) is next to it or in System32; the cause is not a missing file by name/);
-  });
-
-  it('diagnoseImports runs nothing when no program ended with a loader status, and a walk that cannot run says so without throwing', () => {
-    let calls = 0;
-    diagnoseImports({ report: { tools: [{ name: 'a', state: 'answered', path: 'p', status: 1 }] }, exec: () => { calls += 1; return '{}'; }, log: () => undefined });
-    assert.equal(calls, 0);
-    const said = [];
-    diagnoseImports({
-      report: { tools: [{ name: 'a', state: 'answered', path: 'p', status: 3221225781 }] },
-      exec: () => { throw new Error('no such container\nmore'); },
-      log: (l) => said.push(l),
-    });
-    assert.deepEqual(said, ['start check: diagnosis: the import walk could not run (no such container)']);
-  });
-});
+/** What each program of the image prints on the lane's own invocation, as the lane's expectations have it (pins from the Dockerfile). */
+const OUTPUTS = {
+  ffmpeg: 'ffmpeg version 7', ffprobe: 'ffprobe version 7', rclone: `rclone v${pins.rclone}`, restic: `restic ${pins.restic} compiled`, dnglab: `dnglab ${pins.dnglab}`,
+  'heif-convert': 'libde265', 'heif-enc': 'x265', align_image_stack: 'align_image_stack: align overlapping images', enfuse: 'enfuse 4', enblend: 'enblend 4',
+  pto_gen: 'pto_gen: generate project file from images', cpfind: 'cpfind 2', cpclean: 'cpclean: remove wrong control points', autooptimiser: 'autooptimiser: optimize image positions',
+  pano_modify: 'pano_modify: change output parameters', hugin_executor: 'x', blockdev: 'blockdev from util-linux',
+};
 
 describe('judging an answer with the lane\'s own rules', () => {
-  const win = probeSpec({ platform: 'win', manifest: realManifest, pins });
-  const answer = (name, out, status = 0, extra = {}) => ({ name, state: 'answered', path: `C:\\aim\\tools\\${name}.exe`, status, signal: null, out, ...extra });
-  /** What each Windows program prints on the lane's own invocation, as the lane's expectations have it (pins from the Dockerfile). */
-  const outputs = {
-    ffmpeg: 'ffmpeg version 9.0.2-essentials_build',
-    ffprobe: 'ffprobe version 9.0.2-essentials_build',
-    rclone: `rclone v${pins.rclone}\n- os/version: windows`,
-    restic: `restic ${pins.restic} compiled with go1`,
-    dnglab: `dnglab ${pins.dnglab}`,
-    align_image_stack: 'align_image_stack.exe: align overlapping images',
-    enfuse: 'enfuse 4.2',
-    enblend: 'enblend 4.2',
-    pto_gen: 'pto_gen.exe: generate project file from images',
-    cpfind: 'cpfind 2025.0.1',
-    cpclean: 'cpclean.exe: remove wrong control points',
-    autooptimiser: 'autooptimiser.exe: optimize image positions',
-    pano_modify: 'pano_modify.exe: change output parameters',
-    hugin_executor: 'usage',
-  };
-  const good = () => ({ tools: win.probes.map((p) => answer(p.name, outputs[p.name], p.name === 'hugin_executor' ? 255 : 0)), modules: [{ name: 'sharp', status: 'ok' }, { name: '@node-rs/argon2', status: 'ok' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }], login: { setup: 201, login: 200, session: true } });
+  const arm = probeSpec({ platform: 'arm64', pins });
+  const answer = (name, out, status = 0, extra = {}) => ({ name, state: 'answered', path: `/usr/bin/${name}`, status, signal: null, out, ...extra });
+  const good = () => ({ tools: arm.probes.map((p) => answer(p.name, OUTPUTS[p.name], p.name === 'hugin_executor' ? 255 : 0)), modules: [{ name: 'sharp', status: 'ok' }, { name: '@node-rs/argon2', status: 'ok' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }], login: { setup: 201, login: 200, session: true } });
 
-  it('has no problem when every program answers as the lane expects on Windows (the .exe banners, hugin_executor exiting 255)', () => {
-    assert.deepEqual(probeProblems(good(), win), { problems: [], warnings: [] });
+  it('has no problem when every program answers as the lane expects on Linux (hugin_executor exiting 255)', () => {
+    assert.deepEqual(probeProblems(good(), arm), { problems: [], warnings: [] });
   });
 
-  it('judges by the lane: another word, a pin that differs, a Windows start failure and a timeout each name the tool, in the lane\'s wording', () => {
+  it('judges by the lane: another word, a pin that differs, a start failure and a timeout each name the tool, in the lane\'s wording', () => {
     const report = good();
     report.tools = report.tools.map((t) => {
       if (t.name === 'ffmpeg') return { ...t, out: 'hello' };
       if (t.name === 'rclone') return { ...t, out: 'rclone v0.0.1' };
-      if (t.name === 'restic') return { ...t, out: '', status: 3221225781 };
+      if (t.name === 'restic') return { ...t, out: '', status: 127 };
       if (t.name === 'dnglab') return { ...t, out: '', status: null, errorCode: 'ETIMEDOUT', errorMessage: 'spawnSync ETIMEDOUT' };
       return t;
     });
-    const text = probeProblems(report, win).problems.join('\n');
-    assert.match(text, /ffmpeg: C:\\aim\\tools\\ffmpeg\.exe answered something else than expected: hello/);
+    const text = probeProblems(report, arm).problems.join('\n');
+    assert.match(text, /ffmpeg: \/usr\/bin\/ffmpeg answered something else than expected: hello/);
     assert.match(text, /rclone: .* answered something else than expected: rclone v0\.0\.1/);
-    assert.match(text, /restic: .* exited 3221225781/);
+    assert.match(text, /restic: .* exited 127$/m);
     assert.match(text, /dnglab: .* did not answer in time and was ended \(30 s\)/);
   });
 
   it('a program the worker does not list is not asked (no problem), unless a whole group is unlisted; a listed-but-missing program is a problem', () => {
     const report = good();
     report.tools = report.tools.map((t) => (t.name === 'enblend' ? { name: 'enblend', state: 'unlisted' } : t));
-    assert.deepEqual(probeProblems(report, win).problems, []);
+    assert.deepEqual(probeProblems(report, arm).problems, []);
     report.tools = report.tools.map((t) => (['ffmpeg', 'ffprobe'].includes(t.name) ? { name: t.name, state: 'unlisted' } : t));
-    assert.deepEqual(probeProblems(report, win).problems, ['ffmpeg: the worker lists none of ffmpeg, ffprobe (the image is meant to ship it)']);
+    assert.deepEqual(probeProblems(report, arm).problems, ['ffmpeg: the worker lists none of ffmpeg, ffprobe (the image is meant to ship it)']);
     const missing = good();
     missing.tools[missing.tools.findIndex((x) => x.name === 'ffmpeg')] = { name: 'ffmpeg', state: 'missing' };
-    assert.deepEqual(probeProblems(missing, win).problems, ['ffmpeg: the worker did not find it (it is meant to ship in the image)']);
+    assert.deepEqual(probeProblems(missing, arm).problems, ['ffmpeg: the worker did not find it (it is meant to ship in the image)']);
   });
 
   it('sharp and the password hash that do not load are both problems (the hash is hard: nobody could sign in), each naming the module and the path it was loaded from', () => {
     const report = good();
-    report.modules = [{ name: 'sharp', status: 'fails', error: 'The specified module could not be found' }, { name: '@node-rs/argon2', status: 'fails', error: 'Cannot find native binding <- The specified module could not be found' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }];
-    const { problems, warnings } = probeProblems(report, win);
+    report.modules = [{ name: 'sharp', status: 'fails', error: 'libvips-cpp.so.8: cannot open shared object file' }, { name: '@node-rs/argon2', status: 'fails', error: 'Cannot find native binding <- the file could not be found' }, { name: 'libheif-js', status: 'ok' }, { name: '@immich/cli', status: 'ok' }];
+    const { problems, warnings } = probeProblems(report, arm);
     assert.deepEqual(problems, [
-      'sharp: does not load in the container (The specified module could not be found), loaded from C:\\aim\\worker\\dist\\main.mjs',
-      '@node-rs/argon2: does not load in the container (Cannot find native binding <- The specified module could not be found), loaded from C:\\aim\\web\\apps\\web\\.next\\server\\chunks\\probe.js',
+      'sharp: does not load in the container (libvips-cpp.so.8: cannot open shared object file), loaded from /app/worker/dist/main.mjs',
+      '@node-rs/argon2: does not load in the container (Cannot find native binding <- the file could not be found), loaded from /app/web/apps/web/.next/server/chunks/probe.js',
     ]);
     assert.deepEqual(warnings, []);
   });
 
   it('a module marked hard: false is only a warning (the mechanism stays, nothing uses it now)', () => {
-    const soft = { ...win, modules: [{ name: 'extra', from: 'x', hard: false }] };
+    const soft = { ...arm, modules: [{ name: 'extra', from: 'x', hard: false }] };
     const { problems, warnings } = probeProblems({ ...good(), modules: [{ name: 'extra', status: 'fails', error: 'nope' }] }, soft);
     assert.deepEqual(problems, []);
     assert.deepEqual(warnings, ['extra: does not load in the container (nope), loaded from x']);
@@ -586,14 +401,13 @@ describe('judging an answer with the lane\'s own rules', () => {
   it('a sign-in that did not happen, or that gave no session, is a problem; one that did is silent', () => {
     const missing = good();
     delete missing.login;
-    assert.deepEqual(probeProblems(missing, win).problems, ['sign-in: the probe did not report it']);
+    assert.deepEqual(probeProblems(missing, arm).problems, ['sign-in: the probe did not report it']);
     const noSession = { ...good(), login: { setup: 201, login: 200, session: false } };
-    assert.match(probeProblems(noSession, win).problems[0], /^sign-in: the login answered but gave no session cookie or no CSRF token$/);
-    assert.deepEqual(probeProblems(good(), win).problems, []);
+    assert.match(probeProblems(noSession, arm).problems[0], /^sign-in: the login answered but gave no session cookie or no CSRF token$/);
+    assert.deepEqual(probeProblems(good(), arm).problems, []);
   });
 
   it('a generic probe (blockdev, no lane entry) only has to start, exit 0 or 255 and print something', () => {
-    const arm = probeSpec({ platform: 'arm64', manifest: undefined, pins });
     const only = { probes: arm.probes.filter((p) => p.name === 'blockdev'), groups: [], modules: [] };
     const run = (out, status = 0) => probeProblems({ tools: [answer('blockdev', out, status)], modules: [], login: { session: true } }, only).problems;
     assert.deepEqual(run('blockdev from util-linux 2.38'), []);
@@ -603,13 +417,8 @@ describe('judging an answer with the lane\'s own rules', () => {
 });
 
 describe('proveImage', () => {
-  const spec = probeSpec({ platform: 'arm64', manifest: undefined, pins });
-  const outputs = {
-    ffmpeg: 'ffmpeg version 7', ffprobe: 'ffprobe version 7', rclone: `rclone v${pins.rclone}`, restic: `restic ${pins.restic} compiled`, dnglab: `dnglab ${pins.dnglab}`,
-    'heif-convert': 'libde265', 'heif-enc': 'x265', align_image_stack: 'align_image_stack: align overlapping images', enfuse: 'enfuse 4', enblend: 'enblend 4',
-    pto_gen: 'pto_gen: generate project file from images', cpfind: 'cpfind 2', cpclean: 'cpclean: remove wrong control points', autooptimiser: 'autooptimiser: optimize image positions',
-    pano_modify: 'pano_modify: change output parameters', hugin_executor: 'x', blockdev: 'blockdev from util-linux',
-  };
+  const spec = probeSpec({ platform: 'arm64', pins });
+  const outputs = OUTPUTS;
   const report = (moduleStatus = 'ok') => ({
     login: { setup: 201, login: 200, session: true },
     tools: spec.probes.map((p) => ({ name: p.name, state: 'answered', path: `/usr/bin/${p.name}`, status: p.name === 'hugin_executor' ? 255 : 0, signal: null, out: outputs[p.name] })),
@@ -640,13 +449,6 @@ describe('proveImage', () => {
     assert.ok(said.includes('start check: probe: signed in as a throwaway first user (setup HTTP 201, login HTTP 200): the password hash works in the web'));
     assert.ok(said.includes('start check: notifications: 200 {"items":[],"total":0}'));
     assert.ok(!said.some((l) => /WARNING/.test(l)));
-  });
-
-  it('warns, without failing, when the notifications mention the Windows helper', async () => {
-    const said = [];
-    const problems = await proveImage({ spec, exec: () => JSON.stringify({ ...report(), notifications: '200 {"items":[{"message":"The Windows helper could not be started (nested job)"}]}' }), ...clock(), log: (l) => said.push(l) });
-    assert.deepEqual(problems, []);
-    assert.ok(said.some((l) => /WARNING the worker reports a problem with the Windows helper/.test(l)));
   });
 
   it('a 4xx at a step ends it at once with that step in the words (one call, no 90 s of retries): setup, login and state each', async () => {
@@ -680,24 +482,14 @@ describe('proveImage', () => {
     assert.match(problems[0], /last: no such container\)/);
   });
 
-  it('a program the loader stopped is told in words, the import walk runs once after the judgement and its lines are logged, and the problems stay the same', async () => {
+  it('a program that exits with a number is told with that number and nothing more: no further call into the container explains it', async () => {
     const stopped = report();
     const at = stopped.tools.findIndex((x) => x.name === 'ffmpeg');
-    stopped.tools[at] = { ...stopped.tools[at], out: '', status: 3221225781 };
+    stopped.tools[at] = { ...stopped.tools[at], out: '', status: 127 };
     const execs = [];
-    const said = [];
-    const problems = await proveImage({
-      spec,
-      exec: (args) => {
-        execs.push(args);
-        return execs.length === 1 ? JSON.stringify(stopped) : JSON.stringify({ programs: [{ program: '/usr/bin/ffmpeg', missing: [{ dll: 'gdi32.dll', by: ['ffmpeg'] }], virtual: 0, walked: 1 }] });
-      },
-      ...clock(),
-      log: (l) => said.push(l),
-    });
-    assert.equal(execs.length, 2);
-    assert.match(problems.join('\n'), /ffmpeg: \/usr\/bin\/ffmpeg exited 3221225781 \(0xC0000135 STATUS_DLL_NOT_FOUND: a DLL the program \(or a DLL it loads\) needs was not found\)/);
-    assert.ok(said.includes('start check: diagnosis: ffmpeg: needs gdi32.dll (imported by ffmpeg), which is neither next to it nor in System32'));
+    const problems = await proveImage({ spec, exec: (args) => { execs.push(args); return JSON.stringify(stopped); }, ...clock(), log: () => undefined });
+    assert.equal(execs.length, 1);
+    assert.deepEqual(problems.filter((line) => line.startsWith('ffmpeg')), ['ffmpeg: /usr/bin/ffmpeg exited 127']);
   });
 
   it('returns the problems of a bad answer at once (the answer is the answer), the password hash failing among them', async () => {

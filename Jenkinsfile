@@ -12,17 +12,17 @@
 //                          into its own tailnet service VIP, so the push goes over loopback)
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
-//   AIM_PLATFORM_IMAGES    unset or 'on': a build that makes platform images (main, or a branch build that asked for them: BUILD_PLATFORM_IMAGES below) needs both the arm64
-//                          and the Windows image (the default); 'off': this build is linux/amd64 only, the platform stages are skipped with one loud line and the build
+//   AIM_PLATFORM_IMAGES    unset or 'on': a build that makes the platform image (main, or a branch build that asked for it: BUILD_PLATFORMS below) needs the arm64
+//                          image (the default); 'off': this build is linux/amd64 only, the platform stages are skipped with one loud line and the build
 //                          description says so; any other value fails the build at the start. A kill switch for an agent that is down for days, not a setting to leave on.
-//   AIM_AGENT_REGISTRY     where the build agents push the arm64 and Windows images (default registry.example.com,
-//                          the tailnet name; they cannot reach the controller's loopback registry)
+//   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (default registry.example.com,
+//                          the tailnet name; it cannot reach the controller's loopback registry)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
 //                          and a kernel with the exfat and ntfs3 drivers); anything else skips it, and a
 //                          skip on a releasing branch (or a loop case that skipped itself, HFS+ without
 //                          a driver) makes the build UNSTABLE, which also holds back the release (D26)
-// Build parameter (D100): BUILD_PLATFORM_IMAGES, a boolean, default false. Ticked, a build of ANY branch makes the arm64 and Windows images beside its tests, as main does
-// (so one branch build can prove a platform change before it merges), but never pushes a :latest* tag; a branch that does not release pushes nothing of them at all. A pipeline
+// Build parameter (D100): BUILD_PLATFORMS, a boolean, default false. Ticked, a build of ANY branch makes the arm64 image beside its tests, as main does
+// (so one branch build can prove a platform change before it merges), but never pushes a :latest* tag; a branch that does not release pushes nothing of it at all. A pipeline
 // learns its parameters only once a build has run: the first build of a branch after this was added has none and takes the default (false); `buildWithParameters` works from the second.
 // Credentials: Secret text `ntfy-ci-token` (shared with the other jobs).
 //
@@ -37,29 +37,28 @@
 // sprint branch never moves it. The card-reader box pulls a :<version> from the registry; that is
 // the deploy.
 //
-// THREE IMAGES PER RELEASE OF MAIN (D100). Besides that linux/amd64 image (built here, nothing about it changes), the two build agents make the same
-// commit's linux/arm64 image (agent `linux-arm64`, the repo's Dockerfile) and its windows/amd64 image (agent `windows-x64`, Dockerfile.windows over the output of
-// `pnpm build:app`). Only a build of `main`, or a branch build that ticked BUILD_PLATFORM_IMAGES, makes them: a build of any other branch (a sprint branch) runs no platform stage
-// at all, and its release is the linux/amd64 image only. They are built and started IN PARALLEL with the controller's tests, from right after the Version stage (the agents
-// have nothing else to do while the controller tests), so a platform that cannot build fails the build and consumes no version, and PUSHED only after the quality gate and
-// after the git tag, as :<version>-arm64 and :<version>-win (main also :latest-arm64 and :latest-win; no :<sha8> tag of theirs is pushed). An agent never pushes a bare tag. They
-// run no test lane, and each agent's work lives inside one timeout. scripts/ci-images.mjs holds their logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins
+// TWO IMAGES PER RELEASE OF MAIN (D100, design §6.11: the Windows container image is gone). Besides that linux/amd64 image (built here, nothing about it changes), the build agent
+// makes the same commit's linux/arm64 image (agent `linux-arm64`, the repo's Dockerfile). Only a build of `main`, or a branch build that ticked BUILD_PLATFORMS, makes it: a build of
+// any other branch (a sprint branch) runs no platform stage at all, and its release is the linux/amd64 image only. It is built and started IN PARALLEL with the controller's tests,
+// from right after the Version stage (the agent has nothing else to do while the controller tests), so a platform that cannot build fails the build and consumes no version, and
+// PUSHED only after the quality gate and after the git tag, as :<version>-arm64 (main also :latest-arm64; no :<sha8> tag of its own is pushed). The agent never pushes a bare tag.
+// It runs no test lane, and its work lives inside one timeout. scripts/ci-images.mjs holds its logic (tests: scripts/ci-images.test.mjs; scripts/jenkinsfile.test.mjs pins
 // this file's shape).
 //
 // STAGES, in order: Checkout → Version (also decides whether this build makes platform images, and stashes the script the agents' push and clean steps use) → in PARALLEL when it
 // does: the controller's stages (Install → Lint → Typecheck → Unit & Integration (+ report) → Real-Tool (+ report; rclone, restic, ascmhl, the transforms' tools, ffmpeg and
 // the Immich CLI in a cached lane image, D25) → Loop (only with AIM_ALLOW_LOOP=1) → Build image → Component (+ report) → E2E, the smoke and then Cypress against the
-// image (+ report) → SonarQube analysis → quality gate) and, beside them, the platforms' build (the arm64 image on `linux-arm64`; on `windows-x64` ONE node block with one checkout and
-// one `pnpm install`: the Windows base, then the Windows image; each image and its start check) → Platform agents ready (a last look at both agents right before the tag) → Release
-// (main and the current sprint's branch only) → Push platform images (a failed push says in the console and the build description that the release is incomplete, and how
-// to repair it) → Cleanup. A build with no platform images runs the controller's stages alone, in the order above, and the stages after the join do nothing for the platforms.
+// image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) → Platform agents ready (a last
+// look at the agent right before the tag) → Release (main and the current sprint's branch only) → Push platform images (a failed push says in the console and the build
+// description that the release is incomplete, and how to repair it) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
+// after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build), the platform stages' (above) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
 //
-// WHEN SOMETHING FAILS beside the platform builds (the top-level `parallel` has failFast): a failed or aborted controller stage (a red test, a red quality gate) stops the platform
-// builds at once (an agent does not build for an hour for a build that cannot release) and what they made is removed by name. A failed platform build does NOT stop the
-// controller's tests (their reports are worth having): it ends its own branch (the other platform's build is stopped, what it made is removed), the controller finishes, and the build then fails
-// before the Release stage: no tag, no version consumed. Nothing of the platforms is pushed before the quality gate has passed and the tag exists.
+// WHEN SOMETHING FAILS beside the platform build (the top-level `parallel` has failFast): a failed or aborted controller stage (a red test, a red quality gate) stops the platform
+// build at once (the agent does not build for an hour for a build that cannot release) and what it made is removed by name. A failed platform build does NOT stop the
+// controller's tests (their reports are worth having): it ends its own branch (what it made is removed), the controller finishes, and the build then fails
+// before the Release stage: no tag, no version consumed. Nothing of the platform image is pushed before the quality gate has passed and the tag exists.
 
 // Push the build outcome to ntfy (topic `ci`). Missing credential → a log line,
 // never a failed build. Only failures/aborts and the first green after a
@@ -164,32 +163,27 @@ def agentEnv(String version, String sha, String commit, String target) {
             'COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
 }
 
-// What scripts/ci-images.mjs reads for a release's platform images, from the checkout's commit and the version. One definition: the `Windows base` stage and
-// the `Build platform images` stage both use it.
+// What scripts/ci-images.mjs reads for a release's platform image, from the checkout's commit and the version. One definition: the Version stage computes it once.
 def platformImageEnv(scmVars, String version) {
     def commit = scmVars.GIT_COMMIT
     def agentTarget = "${env.AIM_AGENT_REGISTRY ?: 'registry.example.com'}/hotdogstudio/aim"
     return agentEnv(version, commit.substring(0, 8), commit, agentTarget)
 }
 
-// Removes what a build made on the agents (scripts/ci-images.mjs clean: first its check container by name with its volumes, then its images, each
+// Removes what a build made on the agent (scripts/ci-images.mjs clean: first its check container by name with its volumes, then its images, each
 // by exact name, never a prune), for the platforms still listed as built, and takes each off the list once done. Runs when the platform build stage
 // fails or is aborted and again in the pipeline's finally, so what a killed agent step left behind goes at once; it never fails the build. ONE short attempt per
 // platform: the agent has 2 minutes to start the clean (onAgentSoon) and 10 for the clean itself, and a platform whose attempt failed also leaves the list, so an offline agent
 // costs a failed build at most that once per agent, not once per call site.
 def cleanPlatformImages(List built, List imageEnv) {
-    def labels = [arm64: 'linux-arm64', win: 'windows-x64']
+    def labels = [arm64: 'linux-arm64']
     for (def key : built.toList()) {
         try {
             onAgentSoon(labels[key], 2, 10) {
                 deleteDir()
                 unstash 'aim-ci-images'
                 withEnv(imageEnv) {
-                    if (isUnix()) {
-                        sh "node scripts/ci-images.mjs clean ${key}"
-                    } else {
-                        bat "node scripts/ci-images.mjs clean ${key}"
-                    }
+                    sh "node scripts/ci-images.mjs clean ${key}"
                 }
             }
             built.remove(key)
@@ -200,16 +194,16 @@ def cleanPlatformImages(List built, List imageEnv) {
     }
 }
 
-// Does this build make the platform images (D100)? Only for a checkout commit the agents can build, with the kill switch on (`mode`: AIM_PLATFORM_IMAGES), and then on
-// `main` always, on any other branch only when the build asked (BUILD_PLATFORM_IMAGES, default false; `params` has no such name until a build has run once with it declared,
+// Does this build make the platform image (D100)? Only for a checkout commit the agent can build, with the kill switch on (`mode`: AIM_PLATFORM_IMAGES), and then on
+// `main` always, on any other branch only when the build asked (BUILD_PLATFORMS, default false; `params` has no such name until a build has run once with it declared,
 // and an absent one reads as false). The ONE definition: the Version stage decides once, and every platform stage afterwards reads that answer.
 def platformsWanted(scmVars, String mode) {
     if (mode == 'off' || !scmVars?.GIT_COMMIT) { return false }
-    return env.BRANCH_NAME == 'main' || params.BUILD_PLATFORM_IMAGES?.toString() == 'true'
+    return env.BRANCH_NAME == 'main' || params.BUILD_PLATFORMS?.toString() == 'true'
 }
 
 // Will this build release? Green so far, a checkout commit, a checkout credential and a releasing branch (scripts/ci-release.mjs --check). The ONE
-// definition: the Platform agents ready stage looks at the agents only when it holds (a build that asked for the platform images on a branch that does not release has nothing to tag).
+// definition: the Platform agents ready stage looks at the agent only when it holds (a build that asked for the platform image on a branch that does not release has nothing to tag).
 def releasesNow(scmVars, gitCred, String version) {
     return (currentBuild.result == null || currentBuild.result == 'SUCCESS') && scmVars?.GIT_COMMIT && gitCred && releasingBranch(version)
 }
@@ -218,21 +212,20 @@ def releasesNow(scmVars, gitCred, String version) {
 // same number (plan-versioning.md)
 properties([
     disableConcurrentBuilds(),
-    parameters([booleanParam(name: 'BUILD_PLATFORM_IMAGES', defaultValue: false,
-        description: 'Build the linux/arm64 and Windows images beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed; a branch never moves a latest tag.')]),
+    parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
+        description: 'Build the linux/arm64 image beside the tests, as main does (main always does). On a branch that does not release nothing of it is pushed; a branch never moves a latest tag.')]),
 ])
 
 node {
-  // Outside the try so the finally can see them: the platforms (arm64, win) whose images were started on an agent and not yet removed, the
-  // environment the agents' scripts read, and whether the Release stage pushed the tag and the amd64 images.
+  // Outside the try so the finally can see them: the platforms (arm64) whose images were started on an agent and not yet removed, the
+  // environment the agent's scripts read, and whether the Release stage pushed the tag and the amd64 images.
   def platformsBuilt = []
   def imageEnv = []
   def released = false
-  def platformsPushed = []           // the platforms (arm64, win) whose image the Push stage pushed: what the failure line of an incomplete release names
+  def platformsPushed = []           // the platforms (arm64) whose image the Push stage pushed: what the failure line of an incomplete release names
   def platformImages = 'on'          // AIM_PLATFORM_IMAGES: on (required) or off (linux/amd64 only)
-  def platformImagesDone = []        // the platforms (arm64, win) whose image was built and passed its start check: the Release stage's gate reads it
-  def windowsBase = ''               // the base image the `Windows base` stage prepared on the windows-x64 agent; the Windows image stage checks only that one
-  def platformsNow = false           // D100: does this build make the platform images (main, or a branch build that asked)? Decided once, in the Version stage
+  def platformImagesDone = []        // the platforms (arm64) whose image was built and passed its start check: the Release stage's gate reads it
+  def platformsNow = false           // D100: does this build make the platform image (main, or a branch build that asked)? Decided once, in the Version stage
   def platformFailure = null         // the error that ended the platforms' build, thrown after the join so the controller's tests still finish and report
   try {
     def app
@@ -272,7 +265,7 @@ node {
         platformImages = sh(returnStdout: true, script: 'node scripts/ci-images.mjs mode').trim()
         if (platformImages == 'off') {
             currentBuild.description = 'linux/amd64 only (AIM_PLATFORM_IMAGES=off)'
-            echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 AND NO WINDOWS IMAGE. The release, if any, is linux/amd64 only.'
+            echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE. The release, if any, is linux/amd64 only.'
         }
         // The checkout does not promise tags, so fetch v* with the job's own credential first.
         try { gitCred = scm.userRemoteConfigs[0].credentialsId } catch (ignored) { gitCred = env.AIM_GIT_CREDENTIALS_ID }
@@ -297,15 +290,15 @@ node {
             imageEnv = platformImageEnv(scmVars, version)
             // the push and clean steps run in a fresh workspace with just the script (and the decision it imports)
             stash name: 'aim-ci-images', includes: 'scripts/ci-images.mjs,scripts/ci-release.mjs'
-            def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORM_IMAGES was ticked for this build'
-            echo "platform images: ${why}; they are built on the agents beside the tests and pushed only after the quality gate and the tag"
+            def why = env.BRANCH_NAME == 'main' ? 'main always makes them' : 'BUILD_PLATFORMS was ticked for this build'
+            echo "platform images: ${why}; it is built on the agent beside the tests and pushed only after the quality gate and the tag"
         } else if (platformImages != 'off') {
             if (releasingBranch(version)) {
-                currentBuild.description = 'no platform images (built on main, or on request: BUILD_PLATFORM_IMAGES); a release of this branch is the linux/amd64 image only'
-                echo "no platform images for branch '${env.BRANCH_NAME}': they are built on main, or on request (BUILD_PLATFORM_IMAGES). This branch's release is the linux/amd64 image only."
+                currentBuild.description = 'no platform images (built on main, or on request: BUILD_PLATFORMS); a release of this branch is the linux/amd64 image only'
+                echo "no platform images for branch '${env.BRANCH_NAME}': they are built on main, or on request (BUILD_PLATFORMS). This branch's release is the linux/amd64 image only."
             } else {
-                currentBuild.description = 'no platform images, and this branch does not release (platform images are built on main, or on request: BUILD_PLATFORM_IMAGES)'
-                echo "no platform images for branch '${env.BRANCH_NAME}', which does not release: they are built on main, or on request (BUILD_PLATFORM_IMAGES)."
+                currentBuild.description = 'no platform images, and this branch does not release (platform images are built on main, or on request: BUILD_PLATFORMS)'
+                echo "no platform images for branch '${env.BRANCH_NAME}', which does not release: they are built on main, or on request (BUILD_PLATFORMS)."
             }
         }
     }
@@ -503,102 +496,36 @@ node {
         }
     }
 
-    // The platform images' build (D100), run BESIDE the controller's stages above when this build makes them (platformsNow) and by no other. The arm64 image is built and
-    // started on `linux-arm64`, the Windows base and the Windows image on `windows-x64`, in parallel with each other (failFast: if one fails the other is stopped); nothing
-    // is pushed here, and the images stay on their agents until the Push stage, after the quality gate and the tag. No test lane runs on an agent. A check container left by an earlier
-    // aborted build is swept at the start of each agent's work. Each agent is asked for through onAgentSoon: D95's ten minutes to START the work there (offline, or busy with
-    // another build: a `main` build and a branch build that asked for the platform images queue for the same two executors, and the second fails here after ten minutes, saying
-    // which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
+    // The platform image's build (D100), run BESIDE the controller's stages above when this build makes it (platformsNow) and by no other. The arm64 image is built and
+    // started on `linux-arm64`; nothing is pushed here, and the image stays on its agent until the Push stage, after the quality gate and the tag. No test lane runs on an agent.
+    // A check container left by an earlier aborted build is swept at the start of the agent's work. The agent is asked for through onAgentSoon: D95's ten minutes to START the work
+    // there (offline, or busy with another build: a `main` build and a branch build that asked for the platform image queue for the same executor, and the second fails here after
+    // ten minutes, saying which agent did not answer), then the bound on the work itself (the wait for the node counts against it).
     //
-    // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform builds when a CONTROLLER stage
-    // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what an agent made is
+    // It CATCHES its own failure and ends normally, with the error kept in `platformFailure`: the top-level parallel's failFast then stops the platform build when a CONTROLLER stage
+    // fails, but a failed platform build does not stop the controller's tests (the build is thrown red after the join, before the Release stage). Either way what the agent made is
     // removed right here by name (scripts/ci-images.mjs clean: the check container first, then the images, never a prune), for the platforms still listed as built.
     def platformStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            def agentBuilds = [
-                'linux-arm64': {
-                    onAgentSoon('linux-arm64', 10, 120) {
-                        stage('Image: linux-arm64') {
-                            platformsBuilt << 'arm64'
-                            deleteDir()
-                            def got = checkout scm
-                            if (got.GIT_COMMIT != commit) {
-                                error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
-                            }
-                            withEnv(imageEnv) {
-                                // the Dockerfile builds everything inside the image, with the amd64 build's arguments and no memory cap (do not start a release during a print)
-                                sh 'node scripts/ci-images.mjs engine arm64'
-                                sh 'node scripts/ci-images.mjs sweep arm64'
-                                sh 'node scripts/ci-images.mjs build arm64'
-                                sh 'node scripts/ci-images.mjs check arm64'
-                                platformImagesDone << 'arm64'
-                            }
-                        }
+            onAgentSoon('linux-arm64', 10, 120) {
+                stage('Image: linux-arm64') {
+                    platformsBuilt << 'arm64'
+                    deleteDir()
+                    def got = checkout scm
+                    if (got.GIT_COMMIT != commit) {
+                        error "linux-arm64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
                     }
-                },
-                'windows-x64': {
-                    // ONE node block for the Windows base and the Windows image (600 minutes): one checkout and ONE `pnpm install` on the agent. The arithmetic: the outer bound also covers the wait for the node (10), the checkout (5) and the work between the stages, so it is 10 + 5 + the base's 420 + the image's 150 = 585, plus 15 of slack = 600; an inner timeout, never the outer one, is what ends a slow stage (a test ties 600 to the computed figures). Reusing
-                    // the install is safe because nothing separates the two stages: the same node block, so the same executor and workspace, never released to another build in between (a
-                    // second block would have to queue again, and the 10-minute bound would fail the build if another build held the agent), at the commit checked once and compared to the built one,
-                    // with `--frozen-lockfile` the only install. The workspace is removed once, in the finally.
-                    onAgentSoon('windows-x64', 10, 600) {
-                        platformsBuilt << 'win'
-                        try {
-                            deleteDir()
-                            def got = checkout scm
-                            if (got.GIT_COMMIT != commit) {
-                                error "windows-x64 checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
-                            }
-                            // R1160. The Windows image's base is prepared FIRST, before the image is built: its base (6.7 GB compressed) is pulled and judged by `node scripts/ci-images.mjs base win`
-                            // (scripts/ci-images-base.mjs), so a base that cannot be had fails the platform build early, now beside the tests (build 6 learnt that last, 95 minutes into a 130-minute
-                            // build). The stage runs the engine check, the sweep, `pnpm install` (tools:fetch's timeout path loads apps/worker/src/sys.ts, which needs node_modules), `tools:fetch` (the
-                            // base is chosen by what the fetched programs import) and `base win`. What it costs a build: with no pull needed (the base is on the agent) still the install, the fetch, the
-                            // listing and the rest of the stage's steps, a few tens of minutes; a pull adds up to 150 minutes, on the first build after a base change. Its own bound is 420 minutes: one candidate
-                            // pulled, every step at its bound, is 233 minutes and both candidates (the second pulled after the first was listed and rejected) 397 minutes, so 420 minutes hold both with 23 to
-                            // spare and the stage's timeout is never what ends a pull (the pull's own 150-minute bound is, and its failure text says so). The sums are computed in scripts/ci-images-base.mjs
-                            // (worstCaseMinutes) and a test holds this file to them. The base stays on the agent when the stage ends; the Windows image stage below runs `base win` again for the candidate
-                            // this stage chose (WIN_BASE), which is on the agent by then, so that is its listing and the disk check. Never switches an engine or context, never prunes.
-                            stage('Windows base: windows-x64') {
-                                timeout(time: 420, unit: 'MINUTES') {
-                                    withEnv(imageEnv) {
-                                        bat 'node scripts/ci-images.mjs engine win'
-                                        bat 'node scripts/ci-images.mjs sweep win'
-                                        bat 'corepack pnpm install --frozen-lockfile'
-                                        bat 'corepack pnpm tools:fetch --skip=ascmhl'
-                                        bat 'node scripts/ci-images.mjs base win'
-                                        windowsBase = bat(returnStdout: true, script: '@node scripts/ci-images.mjs chosen').trim()
-                                        echo "the Windows base for this build: ${windowsBase}"
-                                    }
-                                }
-                            }
-                            stage('Image: windows-x64') {
-                                timeout(time: 150, unit: 'MINUTES') {
-                                    // WIN_BASE: the base the stage above prepared (on the agent by now), so a candidate it rejected and removed is not pulled again
-                                    withEnv(imageEnv + ["WIN_BASE=${windowsBase}"]) {
-                                        // plain docker is the Windows engine here; the first step fails the stage if it is not (never switched in a build)
-                                        bat 'node scripts/ci-images.mjs engine win'
-                                        // every program the build folder ships (ascmhl is the tests' only); Hugin's MSI is unpacked by msiexec /a. The fetch above hashed and unpacked each of them in THIS workspace minutes ago and left its marker (version and hash), so this finds them in place and downloads nothing; a tool whose marker or programs are not right is refused, and the stage fails
-                                        bat 'corepack pnpm tools:fetch --skip=ascmhl'
-                                        // the base image: the one prepared above is on the agent, so this is its listing (one short container) and the disk check only; it still decides the base the build below uses
-                                        bat 'node scripts/ci-images.mjs base win'
-                                        // the exact build version into the root package.json (this checkout is thrown away): the web bundle and VERSION carry it
-                                        bat 'node scripts/ci-images.mjs stamp'
-                                        bat 'corepack pnpm build:app'
-                                        bat 'node scripts/ci-images.mjs build win'
-                                        bat 'node scripts/ci-images.mjs check win'
-                                        platformImagesDone << 'win'
-                                    }
-                                }
-                            }
-                        } finally {
-                            deleteDir()   // vendor/ and dist/ are hundreds of MB, and the image is in the engine, not here
-                        }
+                    withEnv(imageEnv) {
+                        // the Dockerfile builds everything inside the image, with the amd64 build's arguments and no memory cap (do not start a release during a print)
+                        sh 'node scripts/ci-images.mjs engine arm64'
+                        sh 'node scripts/ci-images.mjs sweep arm64'
+                        sh 'node scripts/ci-images.mjs build arm64'
+                        sh 'node scripts/ci-images.mjs check arm64'
+                        platformImagesDone << 'arm64'
                     }
-                },
-            ]
-            agentBuilds.failFast = true
-            parallel agentBuilds
+                }
+            }
         } catch (e) {
             echo "platform images: the build ended early: ${e}"
             platformFailure = e
@@ -635,42 +562,25 @@ node {
     }
 
     stage('Platform agents ready') {
-        // The last look before a version is consumed (I2 of the final review). The images were built up to two hours ago and are PUSHED only after the git tag
-        // exists; an agent that went away in between (the-windows-agent is a desktop VM, the-arm64-agent a printer host) would leave a tagged release without its image. So each agent is
+        // The last look before a version is consumed (I2 of the final review). The image was built up to two hours ago and is PUSHED only after the git tag
+        // exists; an agent that went away in between (the-arm64-agent is a printer host) would leave a tagged release without its image. So the agent is
         // asked once more, right before the tag: does Docker answer as the right engine, is the image this build made still there, and does the registry answer
         // (`scripts/ci-images.mjs ready`; the registry line is information, never a refusal: only an HTTP answer is expected, and the push is what proves it). It
-        // runs only when the Release stage will tag with the platform images on (both start checks passed: what the gate below asks again, and the build releases: a build that asked for the
-        // platform images on a branch that does not release, or one that went UNSTABLE, has nothing to tag, and its images are removed in the Push stage). A failure here consumes no version.
+        // runs only when the Release stage will tag with the platform image on (its start check passed: what the gate below asks again, and the build releases: a build that asked for the
+        // platform image on a branch that does not release, or one that went UNSTABLE, has nothing to tag, and its image is removed in the Push stage). A failure here consumes no version.
         // Through onAgentSoon, so D95's bound holds here too: an agent that has not started its stage within 10 minutes (offline, or busy) fails the build before the tag, with 30 for the stage itself.
-        if (platformsNow && platformImagesDone.size() == 2 && releasesNow(scmVars, gitCred, version)) {
-            def agentReady = [
-                'linux-arm64': {
-                    onAgentSoon('linux-arm64', 10, 30) {
-                        stage('Ready: linux-arm64') {
-                            deleteDir()
-                            unstash 'aim-ci-images'
-                            withEnv(imageEnv) {
-                                sh 'node scripts/ci-images.mjs ready arm64'
-                            }
-                        }
+        if (platformsNow && platformImagesDone.contains('arm64') && releasesNow(scmVars, gitCred, version)) {
+            onAgentSoon('linux-arm64', 10, 30) {
+                stage('Ready: linux-arm64') {
+                    deleteDir()
+                    unstash 'aim-ci-images'
+                    withEnv(imageEnv) {
+                        sh 'node scripts/ci-images.mjs ready arm64'
                     }
-                },
-                'windows-x64': {
-                    onAgentSoon('windows-x64', 10, 30) {
-                        stage('Ready: windows-x64') {
-                            deleteDir()
-                            unstash 'aim-ci-images'
-                            withEnv(imageEnv) {
-                                bat 'node scripts/ci-images.mjs ready win'
-                            }
-                        }
-                    }
-                },
-            ]
-            agentReady.failFast = true
-            parallel agentReady
+                }
+            }
         } else {
-            echo 'no platform agents to check before the tag (this build made no platform images, or it does not release)'
+            echo 'no platform agent to check before the tag (this build made no platform image, or it does not release)'
         }
     }
 
@@ -699,8 +609,8 @@ node {
             currentBuild.result = 'UNSTABLE'
             echo 'no checkout credential visible to the pipeline — no tag, no push (approve scm.userRemoteConfigs in Manage Jenkins > In-process Script Approval, or set AIM_GIT_CREDENTIALS_ID)'
         } else {
-            // The rule that cannot drift from the platforms' build: a build that makes the platform images (platformsNow: main, or a branch build that asked, never with the kill
-            // switch off) gets no tag and no version unless its arm64 and Windows image were both built and started (scripts/ci-images.mjs gate fails naming the missing image;
+            // The rule that cannot drift from the platform build: a build that makes the platform images (platformsNow: main, or a branch build that asked, never with the kill
+            // switch off) gets no tag and no version unless its arm64 image was built and started (scripts/ci-images.mjs gate fails naming the missing image;
             // 'off', which is every build with no platform images, never refuses).
             def gateMode = platformsNow ? 'on' : 'off'
             withEnv(["PLATFORM_IMAGES=${gateMode}", "PLATFORM_IMAGES_DONE=${platformImagesDone.join(',')}"]) {
@@ -719,70 +629,45 @@ node {
     }
 
     stage('Push platform images') {
-        // After the git tag and the amd64 images: the arm64 and Windows images built above, pushed by the agents that hold them as
-        // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). Each checks the
-        // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes all three. The Windows push
-        // uploads the base image's layers too (about 6.7 GB compressed the first time), hence its longer bound.
-        // The tag and the amd64 images exist by now, so a push that fails here (the agent went away, the registry refused or stalled, a bound ran out, the user aborted)
-        // leaves a release with fewer than three images: `platformsPushed` says which, and the catch below says so in the console and the build description, with the repair.
+        // After the git tag and the amd64 images: the arm64 image built above, pushed by the agent that holds it as
+        // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). It checks the
+        // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes both images.
+        // The tag and the amd64 image exist by now, so a push that fails here (the agent went away, the registry refused or stalled, a bound ran out, the user aborted)
+        // leaves a release with fewer than two images: `platformsPushed` says which, and the catch below says so in the console and the build description, with the repair.
         if (released && platformsNow) {
-            def agentPushes = [
-                'linux-arm64': {
-                    onAgent('linux-arm64', 30) {
-                        stage('Push: linux-arm64') {
-                            deleteDir()
-                            unstash 'aim-ci-images'
-                            try {
-                                withEnv(imageEnv) {
-                                    sh 'node scripts/ci-images.mjs push arm64'
-                                }
-                                platformsPushed << 'arm64'
-                            } finally {
-                                withEnv(imageEnv) {
-                                    sh 'node scripts/ci-images.mjs clean arm64'
-                                }
-                                // what this engine holds after the clean, for the owner's decision on a bounded builder prune (the build cache is not an image and stays)
-                                sh 'docker system df || true'
-                                platformsBuilt.remove('arm64')
-                            }
-                        }
-                    }
-                },
-                'windows-x64': {
-                    onAgent('windows-x64', 90) {
-                        stage('Push: windows-x64') {
-                            deleteDir()
-                            unstash 'aim-ci-images'
-                            try {
-                                withEnv(imageEnv) {
-                                    bat 'node scripts/ci-images.mjs push win'
-                                }
-                                platformsPushed << 'win'
-                            } finally {
-                                withEnv(imageEnv) {
-                                    bat 'node scripts/ci-images.mjs clean win'
-                                }
-                                platformsBuilt.remove('win')
-                            }
-                        }
-                    }
-                },
-            ]
             try {
-                parallel agentPushes
+                onAgent('linux-arm64', 30) {
+                    stage('Push: linux-arm64') {
+                        deleteDir()
+                        unstash 'aim-ci-images'
+                        try {
+                            withEnv(imageEnv) {
+                                sh 'node scripts/ci-images.mjs push arm64'
+                            }
+                            platformsPushed << 'arm64'
+                        } finally {
+                            withEnv(imageEnv) {
+                                sh 'node scripts/ci-images.mjs clean arm64'
+                            }
+                            // what this engine holds after the clean, for the owner's decision on a bounded builder prune (the build cache is not an image and stays)
+                            sh 'docker system df || true'
+                            platformsBuilt.remove('arm64')
+                        }
+                    }
+                }
             } catch (e) {
                 def notPushed = []
-                for (def key : ['arm64', 'win']) {
+                for (def key : ['arm64']) {
                     if (!platformsPushed.contains(key)) { notPushed << key }
                 }
                 def missing = notPushed.join(' and ')
-                // main builds all three images by itself; a branch build got them only because BUILD_PLATFORM_IMAGES was ticked, and a plain Build Now would run with the default (false) and push the amd64 image only
-                def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORM_IMAGES ticked before the branch moves (a plain Build Now would make no platform images)'
-                def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, builds all three images again and pushes all three"
+                // main builds both images by itself; a branch build got the platform image only because BUILD_PLATFORMS was ticked, and a plain Build Now would run with the default (false) and push the amd64 image only
+                def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves (a plain Build Now would make no platform images)'
+                def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, builds both images again and pushes both"
                 if (notPushed.isEmpty()) {
-                    // Both pushes finished and something after them failed (an agent lost in its finally): no image is missing, and the text must not say one is.
-                    echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and both platform images were pushed; the build failed after them (${e}). Check the registry for :${version}-arm64 and :${version}-win: if both are there, nothing needs repair."
-                    currentBuild.description = "v${version} tagged, both platform images pushed, the build failed after them"
+                    // The push finished and something after it failed (the agent lost in its finally): no image is missing, and the text must not say one is.
+                    echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and the platform image was pushed; the build failed after it (${e}). Check the registry for :${version}-arm64: if it is there, nothing needs repair."
+                    currentBuild.description = "v${version} tagged, the platform image pushed, the build failed after it"
                 } else {
                     echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the ${missing} image was NOT pushed (${e}). To repair: ${repair}."
                     currentBuild.description = "v${version} tagged, ${missing} image NOT pushed: ${repair}"
