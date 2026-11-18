@@ -173,6 +173,8 @@ left for SonarQube. The UI is tested by the component suite instead, and no cove
 measured: nothing instruments Cypress, and `sonar-project.properties` leaves the components, pages
 and hooks out of SonarQube's coverage.
 
+Since `v1.19.0` the test runner is vitest 4 (D117: 4.1.12 is the first release that patches the advisories of vitest 3), which removed `coverage.all`: its report names only the files a test loaded. `vitest.config.ts` therefore sets `coverage.include` (every JavaScript and TypeScript family source) and writes vitest 3's `exclude` list out, with its root-relative patterns anchored by the checkout's own path, so a source file that no test loads is in `coverage/lcov.info` at 0 % as it was, and the 80 % rule on `apps/web/src/server/**` fails for a server file that has enough statements and no test (the rule is an aggregate over the glob: a file of a few statements lowers the figure and does not fail it). The line TOTALS in the lcov are about half of vitest 3's, because vitest 4 counts a line only when it holds a statement; compare percentages, not counts. In the lines SonarQube counts, one measurement on the development PC moved `packages/core` by -0.89 points, the worker by -0.25 and the web by +0.06, with no change in what is tested. `test:coverage` still passes `--coverage.include` for the server folder, which replaces the config's.
+
 ### Tests that skip on some machines
 
 - POSIX-only tests (file modes, the execute bit, file symlinks, the supervisor's signal handling, `sh`, the fake `gphoto2`, `with-loop-lock.sh`) skip on
