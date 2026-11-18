@@ -1077,6 +1077,66 @@ describe('the lock under two real processes', () => {
   }, 20_000);
 });
 
+describe('prepareConfigDir makes the import folder when AIM_ALLOWED_ROOTS is unset or * (D113)', () => {
+  const USER = { USERPROFILE: 'C:\\Users\\José Müller', HOME: '/home/jose' };
+
+  /** The folders `prepareConfigDir` asked the file system to make, in order, for `env` on `platform`. */
+  async function madeFor(platform: Platform, env: NodeJS.ProcessEnv, configDir: string): Promise<string[]> {
+    const made: string[] = [];
+    const mkdir = (d: string): Promise<string | undefined> => {
+      made.push(d);
+      return Promise.resolve(d);
+    };
+    await prepareConfigDir(configDir, platform, { run: fakeRun().run, log: () => {}, env, mkdir, ...aclFiles().deps });
+    return made;
+  }
+
+  it('Windows: unset, blank and "*" make it; a list, and "*" beside an entry, do not', async () => {
+    const config = 'C:\\ProgramData\\AIM';
+    const import_ = 'C:\\AIM\\import';
+    expect(await madeFor('win32', WIN_ENV, config)).toEqual([config, import_]);
+    expect(await madeFor('win32', { ...WIN_ENV, AIM_ALLOWED_ROOTS: '  ' }, config)).toEqual([config, import_]);
+    expect(await madeFor('win32', { ...WIN_ENV, AIM_ALLOWED_ROOTS: '*' }, config)).toEqual([config, import_]);
+    expect(await madeFor('win32', { ...WIN_ENV, AIM_ALLOWED_ROOTS: ' * ' }, config)).toEqual([config, import_]);
+    expect(await madeFor('win32', { ...WIN_ENV, AIM_ALLOWED_ROOTS: 'E:\\Pics' }, config)).toEqual([config]);
+    expect(await madeFor('win32', { ...WIN_ENV, AIM_ALLOWED_ROOTS: '*;E:\\Pics' }, config)).toEqual([config]);
+  });
+
+  it('Windows, desktop mode: Pictures\\AIM under the profile, or AIM_IMPORT_ROOT', async () => {
+    const env = { ...WIN_ENV, ...USER, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '*' };
+    const config = 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config';
+    expect(await madeFor('win32', env, config)).toEqual([config, 'C:\\Users\\José Müller\\Pictures\\AIM']);
+    expect(await madeFor('win32', { ...env, AIM_IMPORT_ROOT: 'F:\\Pics' }, config)).toEqual([config, 'F:\\Pics']);
+  });
+
+  it('Linux, desktop mode: ~/Pictures/AIM when AIM_ALLOWED_ROOTS is unset or "*"; AIM_IMPORT_ROOT when set', async () => {
+    const config = '/home/jose/.local/share/aim/config';
+    const env = { ...USER, AIM_DESKTOP: '1' };
+    expect(await madeFor('linux', env, config)).toEqual([config, '/home/jose/Pictures/AIM']);
+    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '*' }, config)).toEqual([config, '/home/jose/Pictures/AIM']);
+    expect(await madeFor('linux', { ...env, AIM_IMPORT_ROOT: '/pics' }, config)).toEqual([config, '/pics']);
+    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '/mnt/a:/mnt/b' }, config)).toEqual([config]);
+    expect(await madeFor('linux', { ...env, AIM_ALLOWED_ROOTS: '*:/mnt/b' }, config)).toEqual([config]);
+  });
+
+  it('Linux, not desktop: the config folder alone, whatever AIM_ALLOWED_ROOTS says (a container\'s /import is a volume)', async () => {
+    expect(await madeFor('linux', { ...USER }, '/config')).toEqual(['/config']);
+    expect(await madeFor('linux', { ...USER, AIM_ALLOWED_ROOTS: '*' }, '/config')).toEqual(['/config']);
+    expect(await madeFor('linux', { ...USER, AIM_DESKTOP: '0' }, '/config')).toEqual(['/config']);
+  });
+
+  it('logs and goes on when the folder cannot be made, or cannot be named (no home)', async () => {
+    const lines: string[] = [];
+    const mkdir = (d: string): Promise<string | undefined> => (d === '/pics' ? Promise.reject(new Error('read-only')) : Promise.resolve(d));
+    await prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: (l) => lines.push(l), env: { AIM_DESKTOP: '1', AIM_IMPORT_ROOT: '/pics' }, mkdir });
+    expect(lines).toEqual(['Could not create the import folder /pics: read-only']);
+    lines.length = 0;
+    await prepareConfigDir('/cfg', 'linux', { run: fakeRun().run, log: (l) => lines.push(l), env: { AIM_DESKTOP: '1' }, mkdir });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('Could not create the import folder');
+  });
+});
+
 describe('startFailure', () => {
   it('knows only the two start-up refusals', () => {
     expect(startFailure(new Error('boom'))).toBeUndefined();

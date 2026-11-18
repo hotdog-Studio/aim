@@ -9,7 +9,7 @@ import { currentPlatform, defaultImportRoot } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { underAllowedFolders, underAllowedRoots } from '../fsdirs.ts';
 import { partPathFor } from '../hash.ts';
 import { dedupeRoots } from '../root-compare.ts';
 import { manifestToCsv, parseManifestCsv } from './manifest-csv.ts';
@@ -90,10 +90,10 @@ interface Stored {
   job?: JobManifest['job'];
 }
 
-/** The roots policy of `root`, which needs no folder on disk: an absolute path under `AIM_ALLOWED_ROOTS`. */
+/** The roots policy of `root`, which needs no folder on disk: an absolute path under `AIM_ALLOWED_ROOTS` (any absolute path when any folder is allowed). */
 function rootPolicyProblem(root: string): string | undefined {
   if (!path.isAbsolute(root)) return 'Must be an absolute path';
-  return underAllowedRoots(path.resolve(root), allowedRoots(process.env)) ? undefined : OUTSIDE_ROOTS;
+  return underAllowedFolders(root, process.env) ? undefined : OUTSIDE_ROOTS;
 }
 
 /** Why `root` cannot take a manifest now, or undefined: the policy, then a folder that exists. It is never created. */

@@ -579,6 +579,20 @@ describe('video transformer: the config checks (R533)', () => {
     expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
   });
 
+  it('takes a LUT anywhere when any folder is allowed, and a "*" beside an entry is the entry alone', async () => {
+    const lut = path.join(dir, 'elsewhere.cube');
+    await writeFile(lut, 'LUT_3D_SIZE 2');
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
+    expect(await problems({ lut })).toEqual([]);
+    expect(await problems({ lut: 'luts/a.cube' })).toEqual([{ path: 'lut', message: 'Must be an absolute path' }]);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+    vi.stubEnv('AIM_DESKTOP', '1');
+    expect(() => make({ lut })).not.toThrow();
+    vi.stubEnv('AIM_DESKTOP', undefined);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${roots}`);
+    expect(await problems({ lut })).toEqual([{ path: 'lut', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+  });
+
   it('rejects a LUT that is missing, is not a .cube or is not an absolute path', async () => {
     expect(await problems({ lut: path.join(roots, 'luts', 'gone.cube') })).toEqual([{ path: 'lut', message: 'File not found' }]);
     const text = path.join(roots, 'luts', 'a.txt');

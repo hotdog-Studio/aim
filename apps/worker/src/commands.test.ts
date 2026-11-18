@@ -21,6 +21,7 @@ import type { DeviceView, StateSnapshot } from '@aim/core/events';
 import type { TreeNode } from '@aim/core/layout';
 import { formatBytes } from '@aim/core/notifications';
 import { currentPlatform } from '@aim/core/platform';
+import type { Platform } from '@aim/core/platform';
 import { EJECT_IN_USE_MESSAGE } from '@aim/core/plugins';
 import type { EjectResult, ExporterType, Source } from '@aim/core/plugins';
 import { uploadVolumeId } from '@aim/core/upload';
@@ -659,6 +660,32 @@ describe('worker commands', { timeout: 20_000 }, () => {
         uploadSource: new UploadSource(worker.uploads),
       });
       expect(await commands.listDirs(undefined)).toMatchObject({ path: '', platform: 'win32', roots: ['Q:\\Photos', '//nas/share'] });
+    });
+
+    it('starts the picker from "/" (any folder allowed) and lists a folder outside the import root; a list of roots still limits it', async () => {
+      const commandsFor = (env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()) =>
+        makeCommands({
+          db: worker.db,
+          devices: worker.devices,
+          queue: worker.queue,
+          settings: worker.settings,
+          plugins: worker.plugins,
+          bus: worker.bus,
+          configDir: worker.configDir,
+          env,
+          platform,
+          rcd: () => {
+            throw new Error('No rclone in this test');
+          },
+          uploads: worker.uploads,
+          uploadSource: new UploadSource(worker.uploads),
+        });
+      await mkdir(path.join(roots, 'a'), { recursive: true });
+      for (const env of [{ AIM_ALLOWED_ROOTS: '*' }, { AIM_DESKTOP: '1', HOME: roots }]) {
+        expect(await commandsFor(env, 'linux').listDirs(undefined)).toMatchObject({ path: '', roots: ['/'], dirs: [{ name: '/', path: '/' }] });
+        expect((await commandsFor(env).listDirs(roots)).dirs.map((d) => d.name)).toEqual(['a']);
+      }
+      await expect(commandsFor({ AIM_ALLOWED_ROOTS: path.join(roots, 'a') }).listDirs(roots)).rejects.toThrow('Path is outside the allowed roots');
     });
 
     it('lists the subfolders of a root, hidden ones and files left out, with its free space', async () => {

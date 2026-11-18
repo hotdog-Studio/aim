@@ -966,6 +966,19 @@ describe('validate and create (R533)', () => {
     expect(await problems({ gpx_dir: path.join(roots, 'file.gpx') })).toEqual([{ path: 'gpx_dir', message: 'Not a folder' }]);
   });
 
+  it('takes a tracks folder anywhere when any folder is allowed, a relative one still refused', async () => {
+    const outside = await gpxDir('day.gpx', []);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
+    expect(await problems({ gpx_dir: outside })).toEqual([]);
+    expect(await problems({ gpx_dir: 'tracks' })).toEqual([{ path: 'gpx_dir', message: 'Must be an absolute path' }]);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+    vi.stubEnv('AIM_DESKTOP', '1');
+    expect(() => metadataTransformer.create('x', MetadataConfigSchema.parse({ gpx_dir: outside }))).not.toThrow();
+    vi.stubEnv('AIM_DESKTOP', undefined);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${path.join(dir, 'roots')}`);
+    expect(await problems({ gpx_dir: outside })).toEqual([{ path: 'gpx_dir', message: 'Must be under AIM_ALLOWED_ROOTS' }]);
+  });
+
   it('refuses at create() with the same message', async () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'roots'));
     const outside = await gpxDir('day.gpx', []);

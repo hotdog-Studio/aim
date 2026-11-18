@@ -1717,6 +1717,17 @@ describe('roots under the config folder (D12, C3-08)', () => {
     ]);
   });
 
+  it('still refuses the config folder and anything inside it when any folder is allowed ("*", or unset in desktop mode), and takes a root outside it', async () => {
+    const inside = path.join(configDir, 'scripts');
+    for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+      stub();
+      expect(await problems({ root: configDir })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+      expect(await problems({ root: inside })).toEqual([{ path: 'root', message: CONFIG_DIR_REFUSED }]);
+      expect(await problems({ root, videos_root: inside })).toEqual([{ path: 'videos_root', message: CONFIG_DIR_REFUSED }]);
+      expect(await problems({ root })).toEqual([]);
+    }
+  });
+
   it('accepts a root beside the config folder, one whose name only starts like it, and one outside AIM_ALLOWED_ROOTS (D12: no roots policy)', async () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'nowhere'));
     expect(await problems({ root })).toEqual([]);

@@ -561,3 +561,43 @@ describe('the entry point', () => {
     await writeFile(join(dir, 'unused'), '');
   });
 });
+
+describe('defaultConfigDir in desktop mode (D122, D113): the twin of the core per-user folders', () => {
+  const user = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local', HOME: '/home/jose' };
+  // [platform, env, the folder, or undefined for a refusal]
+  const rows = [
+    ['win32', { AIM_DESKTOP: '1', ...user }, 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config'],
+    ['win32', { AIM_DESKTOP: '1', USERPROFILE: 'D:\\Users\\a' }, 'D:\\Users\\a\\AppData\\Local\\AIM\\config'],
+    ['win32', { AIM_DESKTOP: '1', LOCALAPPDATA: '', USERPROFILE: 'D:\\Users\\a' }, 'D:\\Users\\a\\AppData\\Local\\AIM\\config'],
+    ['win32', { AIM_DESKTOP: '1', LOCALAPPDATA: 'D:\\L\\', ProgramData: 'E:\\PD' }, 'D:\\L\\AIM\\config'],
+    ['win32', { AIM_DESKTOP: '1' }, undefined],
+    ['win32', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: 'E:\\mine', ...user }, 'E:\\mine'],
+    ['win32', { AIM_DESKTOP: '0', ...user, ProgramData: 'D:\\PD' }, 'D:\\PD\\AIM'],
+    ['win32', { AIM_DESKTOP: 'true', ...user }, 'C:\\ProgramData\\AIM'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose' }, '/home/jose/.local/share/aim/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg' }, '/data/xdg/aim/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg/' }, '/data/xdg/aim/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: 'relative' }, '/home/jose/.local/share/aim/config'],
+    ['linux', { AIM_DESKTOP: '1', HOME: '/home/jose', XDG_DATA_HOME: '' }, '/home/jose/.local/share/aim/config'],
+    ['linux', { AIM_DESKTOP: '1', XDG_DATA_HOME: '/data/xdg' }, '/data/xdg/aim/config'],
+    ['linux', { AIM_DESKTOP: '1' }, undefined],
+    ['linux', { AIM_DESKTOP: '1', HOME: '' }, undefined],
+    ['linux', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: '/mine', HOME: '/home/jose' }, '/mine'],
+    ['linux', { AIM_DESKTOP: '', HOME: '/home/jose', XDG_DATA_HOME: '/data/xdg' }, '/config'],
+    ['linux', { HOME: '/home/jose' }, '/config'],
+    ['darwin', { AIM_DESKTOP: '1', HOME: '/Users/x' }, undefined],
+    ['darwin', { AIM_DESKTOP: '1', AIM_CONFIG_DIR: '/Users/x/aim' }, '/Users/x/aim'],
+  ];
+
+  for (const [platform, env, expected] of rows) {
+    it(`${platform} ${JSON.stringify(env)} is ${expected === undefined ? 'a refusal' : expected}, as the core says`, () => {
+      if (expected === undefined) {
+        assert.throws(() => defaultConfigDir(platform, env), /AIM_CONFIG_DIR/);
+        assert.throws(() => configDirOf(env, platform), /AIM_CONFIG_DIR/);
+      } else {
+        assert.equal(defaultConfigDir(platform, env), expected);
+        assert.equal(configDirOf(env, platform), expected);
+      }
+    });
+  }
+});

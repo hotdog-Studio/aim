@@ -1,6 +1,8 @@
 import { defaultSettings } from '@aim/core/settings';
 import type { AppSettings } from '@aim/core/settings';
+import type { VolumeInfo } from './volume-lister.ts';
 import { drivePathsIn, ownRootsOf } from './volume-own-roots.ts';
+import { VolumesSource } from './volumes.ts';
 
 /** The folders AIM keeps (Task 193): what the `volumes` source reads to keep their drives out of the card list. Pure string work, both machines. */
 
@@ -65,5 +67,97 @@ describe('ownRootsOf', () => {
     expect(read()).toEqual(['C:\\x', 'D:\\I']);
     settings.exporters = [{ id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: 'E:\\Archive' } }];
     expect(read()).toEqual(['C:\\x', 'D:\\I', 'E:\\Archive']);
+  });
+});
+
+describe('ownRootsOf with any folder allowed (D113, review focus 5)', () => {
+  const USER = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local' };
+  const IMPORT = 'C:\\Users\\José Müller\\Pictures\\AIM';
+  const CONFIG = 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config';
+
+  const own = (env: NodeJS.ProcessEnv, settings: AppSettings = defaultSettings()) =>
+    ownRootsOf({ configDir: CONFIG, env, platform: 'win32', settings: () => settings });
+
+  const volume = (mount: string, serial: string): VolumeInfo => ({ mount, serial, label: mount, fstype: 'exFAT', size: 64_000_000_000, removable: true, bus: 'usb', hasMedia: true });
+
+  /** The mounts the `volumes` source offers on a PC with these removable drives, given the settings and the environment. */
+  async function offered(env: NodeJS.ProcessEnv, settings: AppSettings, mounts = ['E:\\', 'F:\\', 'G:\\']): Promise<string[]> {
+    const volumes = mounts.map((mount, i) => volume(mount, `1A2B3C4${i}`));
+    const source = new VolumesSource({
+      lister: { list: () => Promise.resolve(volumes) },
+      instance: 'volumes',
+      ownRoots: () => own(env, settings),
+      systemDrive: 'C:',
+      log: () => undefined,
+      platform: 'win32',
+    });
+    return (await source.poll()).map((d) => d.devPath!);
+  }
+
+  it('names the config folder and the import folder, never every drive', () => {
+    for (const env of [{ ...USER, AIM_DESKTOP: '1' }, { ...USER, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: ' * ' }]) {
+      expect(own(env).map((r) => r.path)).toEqual([CONFIG, IMPORT]);
+    }
+    // Not desktop mode: "*" is any folder too, and the import folder is the machine-wide default.
+    expect(own({ ...USER, AIM_ALLOWED_ROOTS: '*' }).map((r) => r.path)).toEqual([CONFIG, 'C:\\AIM\\import']);
+    expect(own({ ...USER, AIM_DESKTOP: '1' })[1]?.why).toBe("AIM's import folder");
+  });
+
+  it('names AIM_IMPORT_ROOT when it is set', () => {
+    expect(own({ ...USER, AIM_DESKTOP: '1', AIM_IMPORT_ROOT: 'F:\\Pics' }).map((r) => r.path)).toEqual([CONFIG, 'F:\\Pics']);
+    expect(own({ AIM_ALLOWED_ROOTS: '*', AIM_IMPORT_ROOT: 'F:\\Pics' }).map((r) => r.path)).toEqual([CONFIG, 'F:\\Pics']);
+  });
+
+  it('keeps naming the destinations, the drop folders and the environment\'s drop folder of the settings', () => {
+    const settings = defaultSettings();
+    settings.exporters = [{ id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: 'F:\\Archive', videos_root: 'G:/Videos' } }];
+    settings.sources = [{ id: 's', type: 'drop', name: 'Inbox', enabled: true, config: { dir: 'H:\\Inbox' } }];
+    const found = own({ ...USER, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '*', AIM_DROP_DIR: 'I:\\Drop' }, settings);
+    expect(found.map((r) => r.path)).toEqual([CONFIG, IMPORT, 'I:\\Drop', 'F:\\Archive', 'G:/Videos', 'H:\\Inbox']);
+  });
+
+  it('a card is offered, and a removable drive that holds a destination or a drop folder is not', async () => {
+    const settings = defaultSettings();
+    settings.exporters = [{ id: 'a', type: 'folder', name: 'Archive', enabled: true, order: 0, config: { root: 'F:\\Archive' } }];
+    settings.sources = [{ id: 's', type: 'drop', name: 'Inbox', enabled: true, config: { dir: 'G:\\Inbox' } }];
+    const env = { ...USER, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '*' };
+    // E: is a card in a reader; F: holds the Archive destination; G: holds the drop folder.
+    expect(await offered(env, settings)).toEqual(['E:\\']);
+    // Nothing configured on any drive: all three removable drives are cards.
+    expect(await offered(env, defaultSettings())).toEqual(['E:\\', 'F:\\', 'G:\\']);
+    // The same drives with the destination disabled: F: is a card again.
+    const off = structuredClone(settings);
+    off.exporters[0]!.enabled = false;
+    expect(await offered(env, off)).toEqual(['E:\\', 'F:\\']);
+  });
+
+  it('the drive that holds the import folder or the environment\'s drop folder is not a card', async () => {
+    const settings = defaultSettings();
+    expect(await offered({ ...USER, AIM_DESKTOP: '1', AIM_IMPORT_ROOT: 'F:\\Pics' }, settings)).toEqual(['E:\\', 'G:\\']);
+    expect(await offered({ ...USER, AIM_ALLOWED_ROOTS: '*', AIM_DROP_DIR: 'G:\\Drop' }, settings)).toEqual(['E:\\', 'F:\\']);
+  });
+
+  it('the config folder on a removable drive keeps that drive out of the card list', async () => {
+    const source = new VolumesSource({
+      lister: { list: () => Promise.resolve([volume('E:\\', '1A2B3C40'), volume('F:\\', '1A2B3C41')]) },
+      instance: 'volumes',
+      ownRoots: () => ownRootsOf({ configDir: 'E:\\AIM\\config', env: { AIM_ALLOWED_ROOTS: '*', USERPROFILE: USER.USERPROFILE }, platform: 'win32', settings: () => defaultSettings() }),
+      systemDrive: 'C:',
+      log: () => undefined,
+      platform: 'win32',
+    });
+    expect((await source.poll()).map((d) => d.devPath)).toEqual(['F:\\']);
+  });
+
+  it('"*" beside an entry is the entry alone: its drive is not a card and the others are', async () => {
+    const env = { ...USER, AIM_ALLOWED_ROOTS: '*;F:\\Photos' };
+    expect(own(env).map((r) => r.path)).toEqual([CONFIG, 'F:\\Photos']);
+    expect(await offered(env, defaultSettings())).toEqual(['E:\\', 'G:\\']);
+  });
+
+  it('is today\'s answer when any folder is not allowed: the allowed roots are named, whatever AIM_DESKTOP says about the folders', () => {
+    expect(own({ ...USER, AIM_ALLOWED_ROOTS: 'D:\\A;e:/B' }).map((r) => r.path)).toEqual([CONFIG, 'D:\\A', 'e:/B']);
+    expect(own({ ...USER, AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: 'D:\\A' }).map((r) => r.path)).toEqual([CONFIG, 'D:\\A']);
+    expect(own({ SystemDrive: 'C:' }).map((r) => r.path)).toEqual([CONFIG, 'C:\\AIM\\import']);
   });
 });

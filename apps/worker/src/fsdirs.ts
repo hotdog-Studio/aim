@@ -1,7 +1,7 @@
 import { readdir } from 'node:fs/promises';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
-import { allowedRootsOf, configDirOf, currentPlatform } from '@aim/core/platform';
+import { allowedRootsOf, anyRootAllowed, configDirOf, currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { ForbiddenError, NotFoundError } from './errors.ts';
 import { freeBytes, isMountpoint } from './fsutil.ts';
@@ -63,13 +63,40 @@ const realPathOf = (p: string, platform: Platform): string | undefined => resolv
  * directory picker is. On Windows (`platform`) the comparison ignores case and treats `/` as `\` (`isWithinRoot`): a root typed
  * `d:/Photos/` is the root `D:\Photos`.
  */
-export function underAllowedRoots(abs: string, roots: string[], platform: Platform = currentPlatform()): boolean {
+export function underAllowedRoots(abs: string, roots: string[], platform: Platform = currentPlatform(), anyRoot = false): boolean {
   const real = realPathOf(abs, platform);
   if (real === undefined) return false;
+  // Any folder allowed (D113): every absolute path that resolves passes. The caller says so, from `anyRootAllowed`.
+  if (anyRoot) return pathFor(platform).isAbsolute(abs);
   return roots.some((root) => {
     const base = realPathOf(root, platform);
     return base !== undefined && isWithinRoot(real, base, platform);
   });
+}
+
+/**
+ * `underAllowedRoots` for a path a person typed, judged by this environment's policy: any absolute path when any folder is allowed
+ * (`anyRootAllowed`), else under `AIM_ALLOWED_ROOTS` (the import root when unset). A relative path is judged as written, never
+ * resolved against the worker's folder, when any folder is allowed.
+ */
+export function underAllowedFolders(value: string, env: NodeJS.ProcessEnv, platform: Platform = currentPlatform()): boolean {
+  const path = pathFor(platform);
+  if (anyRootAllowed(env, platform)) return underAllowedRoots(value, [], platform, true);
+  return underAllowedRoots(path.resolve(value), allowedRoots(env, platform), platform);
+}
+
+/** The drive letters A-Z whose root exists now, as `A:\`. `exists` is injected so a test names the drives. */
+export function existingDrives(exists: (root: string) => boolean = existsSync): string[] {
+  return Array.from({ length: 26 }, (_, i) => `${String.fromCodePoint(65 + i)}:\\`).filter((root) => exists(root));
+}
+
+/**
+ * The roots the directory picker starts from: `/` on POSIX and the drives that exist now on Windows when any folder is allowed
+ * (`anyRootAllowed`), else the allowed roots.
+ */
+export function pickerRoots(env: NodeJS.ProcessEnv, platform: Platform = currentPlatform(), exists?: (root: string) => boolean): string[] {
+  if (!anyRootAllowed(env, platform)) return allowedRoots(env, platform);
+  return platform === 'win32' ? existingDrives(exists) : ['/'];
 }
 
 /**
@@ -112,10 +139,13 @@ export async function listDirs(
     return { path: '', dirs: roots.map((r) => ({ name: r, path: r })), free_bytes: 0, is_mountpoint: false, roots, platform };
   }
   const path = pathFor(platform);
+  const anyRoot = anyRootAllowed(env, platform);
+  // With any folder allowed a relative path would mean the worker's own folder: the picker only walks absolute ones.
+  if (anyRoot && !path.isAbsolute(p)) throw new ForbiddenError('Path must be absolute');
   const abs = path.resolve(p);
-  if (!underAllowedRoots(abs, roots, platform)) {
-    // A folder that refuses us is not "outside": say so when the path as written lies under a root.
-    if (resolveReal(abs, platform).denied === true && roots.some((root) => isWithinRoot(abs, path.resolve(root), platform))) {
+  if (!underAllowedRoots(abs, roots, platform, anyRoot)) {
+    // A folder that refuses us is not "outside": say so when the path as written lies under a root (any path does, with any folder allowed).
+    if (resolveReal(abs, platform).denied === true && (anyRoot || roots.some((root) => isWithinRoot(abs, path.resolve(root), platform)))) {
       throw new ForbiddenError(`Cannot access ${abs}`);
     }
     throw new ForbiddenError('Path is outside the allowed roots');

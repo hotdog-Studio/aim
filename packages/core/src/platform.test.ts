@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ConfigDirRequired, allowedRootsOf, configDirOf, currentPlatform, defaultDirs, defaultImportRoot } from './platform.ts';
+import { ConfigDirRequired, allowedRootsOf, anyRootAllowed, configDirOf, currentPlatform, defaultDirs, defaultImportRoot, isDesktop } from './platform.ts';
 import type { Platform } from './platform.ts';
 
 const WINDOWS_ENV = { ProgramData: 'D:\\ProgramData', SystemDrive: 'E:' };
@@ -162,5 +162,178 @@ describe('the default folders appear in product source only here (R1023)', () =>
       .filter((f) => fs.readFileSync(f, 'utf8').split('\n').some((line) => !COMMENT_LINE.test(line) && LITERAL.test(line)))
       .map((f) => path.relative(repo, f).replaceAll('\\', '/'));
     expect(holders).toEqual(['packages/core/src/platform.ts']);
+  });
+});
+
+// Desktop mode (D122, D113, design 6.1): one variable, `AIM_DESKTOP=1`, picks the per-user folders and any-folder roots.
+const WIN_USER = { USERPROFILE: 'C:\\Users\\José Müller', LOCALAPPDATA: 'C:\\Users\\José Müller\\AppData\\Local' };
+const LINUX_USER = { HOME: '/home/jose' };
+const DESKTOP = { AIM_DESKTOP: '1' };
+
+describe('isDesktop', () => {
+  it('is true for AIM_DESKTOP=1 and for nothing else', () => {
+    expect(isDesktop({ AIM_DESKTOP: '1' })).toBe(true);
+    for (const other of [undefined, '', '0', 'true', 'yes', ' 1', '1 ', 'on']) expect(isDesktop({ AIM_DESKTOP: other }), String(other)).toBe(false);
+    expect(isDesktop({})).toBe(false);
+  });
+
+  it('is not inferred from anything else in the environment', () => {
+    expect(isDesktop({ DISPLAY: ':0', ELECTRON_RUN_AS_NODE: '1', SUDO_USER: 'x', AIM_IN_CONTAINER: '0', XDG_SESSION_TYPE: 'x11' })).toBe(false);
+  });
+});
+
+describe('defaultDirs in desktop mode (D113, D122)', () => {
+  it.each([
+    ['Windows, both variables set', 'win32', { ...DESKTOP, ...WIN_USER }, { configDir: 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config', importRoot: 'C:\\Users\\José Müller\\Pictures\\AIM' }],
+    ['Windows, LOCALAPPDATA missing: under the profile', 'win32', { ...DESKTOP, USERPROFILE: 'D:\\Users\\a' }, { configDir: 'D:\\Users\\a\\AppData\\Local\\AIM\\config', importRoot: 'D:\\Users\\a\\Pictures\\AIM' }],
+    ['Windows, LOCALAPPDATA empty: under the profile', 'win32', { ...DESKTOP, LOCALAPPDATA: '', USERPROFILE: 'D:\\Users\\a' }, { configDir: 'D:\\Users\\a\\AppData\\Local\\AIM\\config', importRoot: 'D:\\Users\\a\\Pictures\\AIM' }],
+    ['Windows, trailing separators', 'win32', { ...DESKTOP, USERPROFILE: 'D:\\Users\\a\\', LOCALAPPDATA: 'D:\\L\\' }, { configDir: 'D:\\L\\AIM\\config', importRoot: 'D:\\Users\\a\\Pictures\\AIM' }],
+    ['Windows, ProgramData and SystemDrive are not read', 'win32', { ...DESKTOP, ...WIN_USER, ProgramData: 'E:\\PD', SystemDrive: 'E:' }, { configDir: 'C:\\Users\\José Müller\\AppData\\Local\\AIM\\config', importRoot: 'C:\\Users\\José Müller\\Pictures\\AIM' }],
+    ['Linux, HOME only', 'linux', { ...DESKTOP, ...LINUX_USER }, { configDir: '/home/jose/.local/share/aim/config', importRoot: '/home/jose/Pictures/AIM' }],
+    ['Linux, an absolute XDG_DATA_HOME', 'linux', { ...DESKTOP, ...LINUX_USER, XDG_DATA_HOME: '/data/xdg' }, { configDir: '/data/xdg/aim/config', importRoot: '/home/jose/Pictures/AIM' }],
+    ['Linux, a relative XDG_DATA_HOME is ignored (the XDG rule)', 'linux', { ...DESKTOP, ...LINUX_USER, XDG_DATA_HOME: 'share' }, { configDir: '/home/jose/.local/share/aim/config', importRoot: '/home/jose/Pictures/AIM' }],
+    ['Linux, an empty XDG_DATA_HOME is ignored', 'linux', { ...DESKTOP, ...LINUX_USER, XDG_DATA_HOME: '' }, { configDir: '/home/jose/.local/share/aim/config', importRoot: '/home/jose/Pictures/AIM' }],
+    ['Linux, XDG_DATA_HOME with a trailing slash', 'linux', { ...DESKTOP, ...LINUX_USER, XDG_DATA_HOME: '/data/xdg/' }, { configDir: '/data/xdg/aim/config', importRoot: '/home/jose/Pictures/AIM' }],
+  ] as const)('%s', (_name, platform, env, expected) => {
+    expect(defaultDirs(platform, env)).toEqual(expected);
+  });
+
+  it('Linux with an XDG_DATA_HOME and no HOME: the config folder is known, the import folder is not', () => {
+    expect(configDirOf({ ...DESKTOP, XDG_DATA_HOME: '/data/xdg' }, 'linux')).toBe('/data/xdg/aim/config');
+    expect(() => defaultDirs('linux', { ...DESKTOP, XDG_DATA_HOME: '/data/xdg' })).toThrow(ConfigDirRequired);
+    expect(defaultDirs('linux', { ...DESKTOP, XDG_DATA_HOME: '/data/xdg', AIM_IMPORT_ROOT: '/pics' })).toEqual({ configDir: '/data/xdg/aim/config', importRoot: '/pics' });
+  });
+
+  it('with no home to build from it throws ConfigDirRequired, as macOS does', () => {
+    expect(() => defaultDirs('linux', DESKTOP)).toThrow(ConfigDirRequired);
+    expect(() => defaultDirs('linux', { ...DESKTOP, HOME: '' })).toThrow(REFUSAL);
+    expect(() => defaultDirs('win32', DESKTOP)).toThrow(ConfigDirRequired);
+    expect(() => defaultDirs('win32', { ...DESKTOP, LOCALAPPDATA: 'C:\\L' })).toThrow(ConfigDirRequired); // the import folder needs the profile
+    expect(() => defaultDirs('win32', { ...DESKTOP, USERPROFILE: '' })).toThrow(ConfigDirRequired);
+  });
+
+  it('macOS is unchanged: it throws in desktop mode too', () => {
+    expect(() => defaultDirs('darwin', { ...DESKTOP, HOME: '/Users/x' })).toThrow(ConfigDirRequired);
+  });
+
+  it('configDirOf follows: AIM_CONFIG_DIR still wins, else the per-user folder', () => {
+    expect(configDirOf({ ...DESKTOP, ...LINUX_USER, AIM_CONFIG_DIR: '/mine' }, 'linux')).toBe('/mine');
+    expect(configDirOf({ ...DESKTOP, ...LINUX_USER }, 'linux')).toBe('/home/jose/.local/share/aim/config');
+    expect(configDirOf({ ...DESKTOP, ...WIN_USER }, 'win32')).toBe('C:\\Users\\José Müller\\AppData\\Local\\AIM\\config');
+  });
+
+  it('is not desktop mode without AIM_DESKTOP=1: every row is today\'s answer, whatever else is set', () => {
+    for (const AIM_DESKTOP of [undefined, '', '0', 'true']) {
+      expect(defaultDirs('linux', { AIM_DESKTOP, ...LINUX_USER, XDG_DATA_HOME: '/data/xdg' })).toEqual({ configDir: '/config', importRoot: '/import' });
+      expect(defaultDirs('win32', { AIM_DESKTOP, ...WIN_USER, ...WINDOWS_ENV })).toEqual({ configDir: 'D:\\ProgramData\\AIM', importRoot: 'E:\\AIM\\import' });
+    }
+  });
+});
+
+describe('AIM_IMPORT_ROOT (D113)', () => {
+  it.each([
+    ['linux', {}, '/pics/in'],
+    ['linux', { ...DESKTOP, ...LINUX_USER }, '/pics/in'],
+    ['win32', WINDOWS_ENV, 'F:\\Pics\\In'],
+    ['win32', { ...DESKTOP, ...WIN_USER }, 'F:\\Pics\\In'],
+  ] as const)('wins for the import folder on %s %j', (platform, base, root) => {
+    const env = { ...base, AIM_IMPORT_ROOT: root };
+    expect(defaultDirs(platform, env).importRoot).toBe(root);
+    expect(defaultImportRoot(env, platform)).toBe(root);
+    expect(allowedRootsOf(env, platform)).toEqual([root]);
+  });
+
+  it('leaves the config folder alone', () => {
+    expect(defaultDirs('linux', { AIM_IMPORT_ROOT: '/pics' }).configDir).toBe('/config');
+    expect(defaultDirs('win32', { ...WINDOWS_ENV, AIM_IMPORT_ROOT: 'F:\\P' }).configDir).toBe('D:\\ProgramData\\AIM');
+  });
+
+  it('empty or blank is not set', () => {
+    expect(defaultImportRoot({ AIM_IMPORT_ROOT: '' }, 'linux')).toBe('/import');
+    expect(defaultImportRoot({ AIM_IMPORT_ROOT: '  ' }, 'linux')).toBe('/import');
+    expect(defaultImportRoot({ ...DESKTOP, ...LINUX_USER, AIM_IMPORT_ROOT: '' }, 'linux')).toBe('/home/jose/Pictures/AIM');
+  });
+
+  it('wins on macOS too, where there is no default; AIM_ALLOWED_ROOTS entries still stay the allowed roots', () => {
+    expect(defaultImportRoot({ AIM_IMPORT_ROOT: '/Volumes/pics' }, 'darwin')).toBe('/Volumes/pics');
+    expect(defaultImportRoot({ AIM_IMPORT_ROOT: '/Volumes/pics', AIM_ALLOWED_ROOTS: '/a:/b' }, 'darwin')).toBe('/Volumes/pics');
+    expect(allowedRootsOf({ AIM_IMPORT_ROOT: '/Volumes/pics', AIM_ALLOWED_ROOTS: '/a:/b' }, 'darwin')).toEqual(['/a', '/b']);
+  });
+
+  it('a configured AIM_ALLOWED_ROOTS list is still the allowed roots; the import root only fills an empty one', () => {
+    expect(allowedRootsOf({ AIM_IMPORT_ROOT: '/pics', AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toEqual(['/a', '/b']);
+  });
+});
+
+describe('anyRootAllowed (D122, D113)', () => {
+  it.each<Platform>(['linux', 'win32'])('is true for exactly "*" on %s, in either mode, after trimming', (platform) => {
+    for (const env of [{ AIM_ALLOWED_ROOTS: '*' }, { AIM_ALLOWED_ROOTS: ' * ' }, { ...DESKTOP, AIM_ALLOWED_ROOTS: '*' }]) expect(anyRootAllowed(env, platform)).toBe(true);
+  });
+
+  it.each<Platform>(['linux', 'win32'])('is true when AIM_ALLOWED_ROOTS is unset or blank in desktop mode only (%s)', (platform) => {
+    for (const AIM_ALLOWED_ROOTS of [undefined, '', '   ']) {
+      expect(anyRootAllowed({ ...DESKTOP, AIM_ALLOWED_ROOTS }, platform)).toBe(true);
+      expect(anyRootAllowed({ AIM_ALLOWED_ROOTS }, platform)).toBe(false);
+    }
+    expect(anyRootAllowed({}, platform)).toBe(false);
+    expect(anyRootAllowed({ AIM_DESKTOP: '0' }, platform)).toBe(false);
+  });
+
+  it('is false for a list, in either mode, "*" among other entries included', () => {
+    for (const mode of [{}, DESKTOP]) {
+      expect(anyRootAllowed({ ...mode, AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toBe(false);
+      expect(anyRootAllowed({ ...mode, AIM_ALLOWED_ROOTS: '*:/b' }, 'linux')).toBe(false);
+      expect(anyRootAllowed({ ...mode, AIM_ALLOWED_ROOTS: '*;D:\\x' }, 'win32')).toBe(false);
+      expect(anyRootAllowed({ ...mode, AIM_ALLOWED_ROOTS: '**' }, 'linux')).toBe(false);
+      expect(anyRootAllowed({ ...mode, AIM_ALLOWED_ROOTS: '*;' }, 'win32')).toBe(false);
+    }
+  });
+
+  it('macOS has no desktop default: unset stays a refusal there, an explicit "*" is any folder', () => {
+    expect(anyRootAllowed({ ...DESKTOP }, 'darwin')).toBe(false);
+    expect(anyRootAllowed({ AIM_ALLOWED_ROOTS: '*' }, 'darwin')).toBe(true);
+  });
+});
+
+describe('allowedRootsOf with any folder allowed', () => {
+  it('returns the import root alone, a real folder, so a caller that was not taught fails closed', () => {
+    expect(allowedRootsOf({ AIM_ALLOWED_ROOTS: '*' }, 'linux')).toEqual(['/import']);
+    expect(allowedRootsOf({ AIM_ALLOWED_ROOTS: '*', ...WINDOWS_ENV }, 'win32')).toEqual(['E:\\AIM\\import']);
+    expect(allowedRootsOf({ ...DESKTOP, ...LINUX_USER }, 'linux')).toEqual(['/home/jose/Pictures/AIM']);
+    expect(allowedRootsOf({ ...DESKTOP, ...WIN_USER, AIM_ALLOWED_ROOTS: '*' }, 'win32')).toEqual(['C:\\Users\\José Müller\\Pictures\\AIM']);
+    expect(allowedRootsOf({ ...DESKTOP, ...LINUX_USER, AIM_IMPORT_ROOT: '/pics' }, 'linux')).toEqual(['/pics']);
+  });
+
+  it('"*" beside other entries is not any folder: the literal entries, the "*" dropped', () => {
+    expect(allowedRootsOf({ AIM_ALLOWED_ROOTS: '*;D:\\x' }, 'win32')).toEqual(['D:\\x']);
+    expect(allowedRootsOf({ AIM_ALLOWED_ROOTS: '/a:*:/b' }, 'linux')).toEqual(['/a', '/b']);
+    expect(allowedRootsOf({ ...DESKTOP, ...LINUX_USER, AIM_ALLOWED_ROOTS: '*:/b' }, 'linux')).toEqual(['/b']);
+    // Nothing is left of "*;": the import root, as for an empty value.
+    expect(allowedRootsOf({ AIM_ALLOWED_ROOTS: '*;', ...WINDOWS_ENV }, 'win32')).toEqual(['E:\\AIM\\import']);
+  });
+
+  it('a list in desktop mode is the list', () => {
+    expect(allowedRootsOf({ ...DESKTOP, ...LINUX_USER, AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toEqual(['/a', '/b']);
+  });
+
+  it('macOS with "*" and no AIM_IMPORT_ROOT refuses: there is no import root to name', () => {
+    expect(() => allowedRootsOf({ AIM_ALLOWED_ROOTS: '*' }, 'darwin')).toThrow(ConfigDirRequired);
+    expect(() => defaultImportRoot({ AIM_ALLOWED_ROOTS: '*' }, 'darwin')).toThrow(ConfigDirRequired);
+  });
+});
+
+describe('not desktop and unset: today\'s answers, byte for byte', () => {
+  it.each([
+    ['linux', {}, '/config', '/import'],
+    ['linux', { HOME: '/home/x', XDG_DATA_HOME: '/x', AIM_IMPORT_ROOT: undefined }, '/config', '/import'],
+    ['win32', {}, 'C:\\ProgramData\\AIM', 'C:\\AIM\\import'],
+    ['win32', WINDOWS_ENV, 'D:\\ProgramData\\AIM', 'E:\\AIM\\import'],
+    ['win32', { ...WIN_USER, ...WINDOWS_ENV }, 'D:\\ProgramData\\AIM', 'E:\\AIM\\import'],
+  ] as const)('%s %j', (platform, env, configDir, importRoot) => {
+    expect(defaultDirs(platform, env)).toEqual({ configDir, importRoot });
+    expect(configDirOf(env, platform)).toBe(configDir);
+    expect(defaultImportRoot(env, platform)).toBe(importRoot);
+    expect(allowedRootsOf(env, platform)).toEqual([importRoot]);
+    expect(anyRootAllowed(env, platform)).toBe(false);
   });
 });

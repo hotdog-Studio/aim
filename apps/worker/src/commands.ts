@@ -26,7 +26,7 @@ import { ConflictError, NotFoundError, UnavailableError, ValidationError, fieldE
 import type { FieldError } from '@aim/core/util';
 import { rcloneInstalled } from './exporters/rclone.ts';
 import { keepCameraState } from './sources/ptpip-guids.ts';
-import { allowedRoots, listDirs } from './fsdirs.ts';
+import { listDirs, pickerRoots } from './fsdirs.ts';
 import type { DirListing } from './fsdirs.ts';
 import { scrubUserinfo } from './http-url.ts';
 import { freeBytes } from './fsutil.ts';
@@ -484,7 +484,7 @@ export function makeCommands(deps: CommandDeps): WorkerCommands {
 
     pluginTest: (body) => runPluginTest(deps.plugins, body),
 
-    listDirs: (p) => listDirs(p, allowedRoots(deps.env, deps.platform), deps.platform, deps.env),
+    listDirs: (p) => listDirs(p, pickerRoots(deps.env, deps.platform), deps.platform, deps.env),
 
     // An rc error reaches the API as a 500, which the web's remote picker shows.
     async rcloneRemotes() {

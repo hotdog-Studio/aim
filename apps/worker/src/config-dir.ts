@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { currentPlatform, defaultDirs } from '@aim/core/platform';
+import { anyRootAllowed, currentPlatform, defaultDirs, defaultImportRoot, isDesktop } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import type { SourceRunner } from '@aim/core/plugins';
 import { messageOf } from './errors.ts';
@@ -137,8 +137,8 @@ export function strangersOf(trustees: readonly string[], ownSid: string): string
  * and Administrators with the parent's entries removed (`%ProgramData%` is readable by every account, and the folder holds the
  * worker token and the database); a refused `icacls` stops the start with a message when this is the default folder, and is
  * reported when the owner chose the folder. At every start the list is read back (as an SDDL, so in any language of Windows), and
- * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows the default
- * import root is created when `AIM_ALLOWED_ROOTS` leaves it in use and it is missing, with no list change.
+ * one `system.error` names any other principal that is allowed in. An existing folder's list is never rewritten, since the owner may have set it on purpose. On Windows (and, in desktop mode, on Linux)
+ * the import root (`AIM_IMPORT_ROOT`, else the default) is created when `AIM_ALLOWED_ROOTS` is unset or `*` and it is missing, with no list change.
  *
  * Inside the Windows image (`AIM_IN_CONTAINER=1`, set by Dockerfile.windows) the read-back is not made: a fresh volume raised the alert in the first
  * run of the image's start check, so the folder was already there when AIM started (the engine makes a volume's folder; the cause is read from the
@@ -150,13 +150,17 @@ export async function prepareConfigDir(dir: string, platform: Platform, deps: Co
   const env = deps.env ?? process.env;
   const mkdir = deps.mkdir ?? fsMkdir;
   const created = (await mkdir(dir, { recursive: true })) !== undefined;
-  if (platform !== 'win32') return;
+  if (platform !== 'win32') {
+    // Only a desktop install makes its own import folder off Windows: a container's `/import` is the volume the owner mounted.
+    if (isDesktop(env) && importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
+    return;
+  }
   const account = deps.account ?? accountOf(env);
   const icacls = icaclsPath(env);
   if (created) await makePrivate(dir, account, icacls, env, deps);
   if (env.AIM_IN_CONTAINER === '1') deps.log(`Inside a container: not reading who can read the AIM config folder ${dir} (the volume is the host's to protect)`);
   else await checkPrivate(dir, icacls, env, deps);
-  if (!env.AIM_ALLOWED_ROOTS?.trim()) await ensureImportRoot(env, mkdir, deps.log);
+  if (importRootInUse(env, platform)) await ensureImportRoot(env, platform, mkdir, deps.log);
 }
 
 async function makePrivate(dir: string, account: string, icacls: string, env: NodeJS.ProcessEnv, deps: ConfigDirDeps): Promise<void> {
@@ -207,9 +211,15 @@ async function savedList(dir: string, icacls: string, deps: ConfigDirDeps): Prom
   }
 }
 
-async function ensureImportRoot(env: NodeJS.ProcessEnv, mkdir: NonNullable<ConfigDirDeps['mkdir']>, log: (line: string) => void): Promise<void> {
-  const { importRoot } = defaultDirs('win32', env);
+/** Whether the import folder is one AIM may be using: `AIM_ALLOWED_ROOTS` is unset, blank or `*` (any folder; D113). */
+function importRootInUse(env: NodeJS.ProcessEnv, platform: Platform): boolean {
+  return !env.AIM_ALLOWED_ROOTS?.trim() || anyRootAllowed(env, platform);
+}
+
+async function ensureImportRoot(env: NodeJS.ProcessEnv, platform: Platform, mkdir: NonNullable<ConfigDirDeps['mkdir']>, log: (line: string) => void): Promise<void> {
+  let importRoot = '';
   try {
+    importRoot = defaultImportRoot(env, platform);
     if ((await mkdir(importRoot, { recursive: true })) !== undefined) log(`Created the import folder ${importRoot}`);
   } catch (e) {
     log(`Could not create the import folder ${importRoot}: ${messageOf(e)}`);

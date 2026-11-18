@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ForbiddenError, listDirs, underAllowedRoots } from './fsdirs.ts';
+import { ForbiddenError, existingDrives, listDirs, pickerRoots, underAllowedFolders, underAllowedRoots } from './fsdirs.ts';
 
 // Passes through to the real realpath; a test makes it fail for one path to stand in for ELOOP or EACCES.
 vi.mock('node:fs', async (importOriginal) => {
@@ -119,5 +119,82 @@ describe('listDirs', () => {
   it('refuses a folder reached through a symlink that leads out of the root', async (ctx) => {
     await linkDir(outside, path.join(root, 'escape'), ctx);
     await expect(listDirs(path.join(root, 'escape'), [root])).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('any folder allowed (D113)', () => {
+  const ANY = { AIM_ALLOWED_ROOTS: '*' };
+
+  it('underAllowedRoots passes every absolute path that resolves when told any folder is allowed, and still not a relative one', () => {
+    expect(underAllowedRoots(path.join(outside, 'b.cube'), [root], undefined, true)).toBe(true);
+    expect(underAllowedRoots(path.join(base, 'not', 'there', 'yet.cube'), [], undefined, true)).toBe(true);
+    expect(underAllowedRoots(path.join('relative', 'x.cube'), [], undefined, true)).toBe(false);
+    // Without the flag the roots decide, as before.
+    expect(underAllowedRoots(path.join(outside, 'b.cube'), [root])).toBe(false);
+  });
+
+  it('underAllowedRoots with any folder allowed still refuses a path it cannot resolve', () => {
+    failResolving('unreadable', 'EACCES');
+    expect(underAllowedRoots(path.join(outside, 'unreadable', 'x'), [], undefined, true)).toBe(false);
+  });
+
+  it('underAllowedFolders: any absolute path for "*" and for an unset value in desktop mode; the list otherwise', () => {
+    const file = path.join(outside, 'b.cube');
+    expect(underAllowedFolders(file, ANY)).toBe(true);
+    expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: ' * ' })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_DESKTOP: '1' })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: '' })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_ALLOWED_ROOTS: root })).toBe(false);
+    expect(underAllowedFolders(path.join(root, 'luts', 'a.cube'), { AIM_ALLOWED_ROOTS: root })).toBe(true);
+    expect(underAllowedFolders(file, { AIM_DESKTOP: '1', AIM_ALLOWED_ROOTS: root })).toBe(false);
+  });
+
+  it('underAllowedFolders: "*" beside other entries is not any folder; the listed entries decide', () => {
+    const list = `*${path.delimiter}${root}`;
+    expect(underAllowedFolders(path.join(outside, 'b.cube'), { AIM_ALLOWED_ROOTS: list })).toBe(false);
+    expect(underAllowedFolders(path.join(root, 'luts', 'a.cube'), { AIM_ALLOWED_ROOTS: list })).toBe(true);
+  });
+
+  it('underAllowedFolders: a relative path is refused when any folder is allowed, not read against the worker\'s own folder', () => {
+    expect(underAllowedFolders(path.join('luts', 'a.cube'), ANY)).toBe(false);
+    expect(underAllowedFolders('', ANY)).toBe(false);
+  });
+
+  it('underAllowedFolders: not any folder and nothing set is the import root alone, as before', () => {
+    expect(underAllowedFolders(path.join(outside, 'b.cube'), {})).toBe(false);
+  });
+
+  it('pickerRoots: "/" on POSIX, the drives that exist on Windows, the allowed roots otherwise', () => {
+    expect(pickerRoots(ANY, 'linux')).toEqual(['/']);
+    expect(pickerRoots({ AIM_DESKTOP: '1' }, 'linux')).toEqual(['/']);
+    const drives = new Set(['C:\\', 'E:\\']);
+    expect(pickerRoots(ANY, 'win32', (r) => drives.has(r))).toEqual(['C:\\', 'E:\\']);
+    expect(pickerRoots({ AIM_DESKTOP: '1' }, 'win32', (r) => r === 'D:\\')).toEqual(['D:\\']);
+    // A drive that was plugged in after the first call is listed by the next one.
+    drives.add('F:\\');
+    expect(pickerRoots(ANY, 'win32', (r) => drives.has(r))).toEqual(['C:\\', 'E:\\', 'F:\\']);
+    expect(pickerRoots({ AIM_ALLOWED_ROOTS: '/a:/b' }, 'linux')).toEqual(['/a', '/b']);
+    expect(pickerRoots({ AIM_ALLOWED_ROOTS: 'D:\\x;*' }, 'win32', () => true)).toEqual(['D:\\x']);
+    expect(pickerRoots({}, 'linux')).toEqual(['/import']);
+  });
+
+  it('existingDrives reads the real machine in the shape the picker needs', () => {
+    for (const drive of existingDrives()) expect(drive).toMatch(/^[A-Z]:\\$/);
+    expect(existingDrives(() => false)).toEqual([]);
+    expect(existingDrives(() => true)).toHaveLength(26);
+  });
+
+  it('listDirs lists any folder, the roots for an empty path, and refuses a relative one', async () => {
+    expect((await listDirs(outside, ['/'], undefined, ANY)).dirs).toEqual([]);
+    expect((await listDirs(root, ['/'], undefined, ANY)).dirs.map((d) => d.name)).toEqual(['luts']);
+    expect((await listDirs('', ['/'], undefined, ANY)).dirs).toEqual([{ name: '/', path: '/' }]);
+    await expect(listDirs('luts', ['/'], undefined, ANY)).rejects.toThrow('Path must be absolute');
+    // The same folder without any-folder is outside the allowed roots.
+    await expect(listDirs(outside, [root], undefined, {})).rejects.toThrow('Path is outside the allowed roots');
+  });
+
+  it('listDirs says "Cannot access" for a folder that refuses us, not "outside"', async () => {
+    failResolving('locked', 'EACCES');
+    await expect(listDirs(path.join(outside, 'locked'), ['/'], undefined, ANY)).rejects.toThrow('Cannot access');
   });
 });

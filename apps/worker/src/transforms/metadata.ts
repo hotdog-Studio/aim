@@ -9,7 +9,7 @@ import { getExiftool } from '../dates.ts';
 import { writeTags } from '../exiftool-fmt.ts';
 import { instantOf } from '../exporters/immich.ts';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
-import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { underAllowedFolders } from '../fsdirs.ts';
 import { rawTwin, shotMatesOf, twinCopyArgs, twinSidecarArgs } from './same-shot.ts';
 import { derivedPath } from './paths.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -305,7 +305,7 @@ function configProblems(config: MetadataConfig): SourceConfigProblem[] {
 /** Why `dir` cannot be the tracks folder, or undefined. Synchronous so `create()` can check it too. */
 function gpxDirProblem(dir: string): string | undefined {
   if (!path.isAbsolute(dir)) return 'Must be an absolute path';
-  if (!underAllowedRoots(path.resolve(dir), allowedRoots(process.env))) return 'Must be under AIM_ALLOWED_ROOTS';
+  if (!underAllowedFolders(dir, process.env)) return 'Must be under AIM_ALLOWED_ROOTS';
   try {
     return statSync(dir).isDirectory() ? undefined : 'Not a folder';
   } catch {

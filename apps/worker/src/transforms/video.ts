@@ -5,7 +5,7 @@ import type { ExportContext, MediaFile, SourceConfigProblem, Transformer, Transf
 import { currentPlatform } from '@aim/core/platform';
 import type { Platform } from '@aim/core/platform';
 import { existingSource, sidecarSources } from '../exporters/sidecar-paths.ts';
-import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { underAllowedFolders } from '../fsdirs.ts';
 import { canCopyVideo, ffmpegArgs, isRawVideo, parseProbe, rawExtension, RENDER_NODE } from './video-args.ts';
 import type { Hardware, VideoInfo } from './video-args.ts';
 import { onceKey, sayOnce } from './say-once.ts';
@@ -107,7 +107,7 @@ function configProblems(given: VideoConfig): SourceConfigProblem[] {
 function lutShapeProblem(lut: string): string | undefined {
   if (path.extname(lut).toLowerCase() !== '.cube') return 'Must be a .cube file';
   if (!path.isAbsolute(lut)) return 'Must be an absolute path';
-  if (!underAllowedRoots(path.resolve(lut), allowedRoots(process.env))) return 'Must be under AIM_ALLOWED_ROOTS';
+  if (!underAllowedFolders(lut, process.env)) return 'Must be under AIM_ALLOWED_ROOTS';
   return undefined;
 }
 

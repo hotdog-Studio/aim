@@ -888,6 +888,19 @@ describe('restic validate() and test()', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('takes a local repository anywhere when any folder is allowed, and still refuses a "*" beside another entry', () => {
+    const elsewhere = path.join(dir, 'elsewhere', 'repo');
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '*');
+    expect(locationProblem(elsewhere)).toBeUndefined();
+    vi.stubEnv('AIM_ALLOWED_ROOTS', '');
+    vi.stubEnv('AIM_DESKTOP', '1');
+    expect(locationProblem(elsewhere)).toBeUndefined();
+    vi.stubEnv('AIM_DESKTOP', undefined);
+    vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${path.join(dir, 'allowed')}`);
+    expect(locationProblem(elsewhere)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
+    expect(locationProblem(path.join(dir, 'allowed', 'repo'))).toBeUndefined();
+  });
+
   it('refuses a local repository outside the allowed roots before running anything (save time and job start)', async () => {
     vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'allowed'));
     const calls = scriptRuns([]);

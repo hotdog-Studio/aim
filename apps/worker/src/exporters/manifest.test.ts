@@ -321,6 +321,25 @@ describe('the manifest exporter: the root', () => {
   it('refuses a root that is not an absolute path', async () => {
     expect(await instance({ root: 'relative/dir' }).validate()).toEqual(['Must be an absolute path']);
   });
+
+  it('takes a root anywhere when any folder is allowed ("*", or unset in desktop mode), a relative one still refused', async () => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'aim-outside-'));
+    try {
+      for (const stub of [() => vi.stubEnv('AIM_ALLOWED_ROOTS', '*'), () => { vi.stubEnv('AIM_ALLOWED_ROOTS', ''); vi.stubEnv('AIM_DESKTOP', '1'); }]) {
+        stub();
+        expect(await instance({ root: outside }).validate()).toEqual([]);
+        expect((await run({ root: outside })).map((r) => r.status)).not.toContain('failed');
+        expect(await readdir(outside)).toEqual([`${NAME}.json`]);
+        expect(await instance({ root: 'relative/dir' }).validate()).toEqual(['Must be an absolute path']);
+      }
+      // "*" beside an entry is the entry alone.
+      vi.stubEnv('AIM_DESKTOP', undefined);
+      vi.stubEnv('AIM_ALLOWED_ROOTS', `*${path.delimiter}${root}`);
+      expect(await instance({ root: outside }).validate()).toEqual(['Must be under AIM_ALLOWED_ROOTS']);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('the manifest exporter: the save-time check', () => {

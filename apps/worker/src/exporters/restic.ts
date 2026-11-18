@@ -8,7 +8,7 @@ import { LayoutError, SAMPLE_FILES, malformedTokens, renderTemplate } from '@aim
 import type { ExportContext, Exporter, ExporterType, FileResult, MediaFile, SourceConfigProblem, TestResult } from '@aim/core/plugins';
 import { READ_ERROR_PREFIX } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
-import { allowedRoots, underAllowedRoots } from '../fsdirs.ts';
+import { underAllowedFolders } from '../fsdirs.ts';
 import { commandExists, run, stream, SysError } from '../sys.ts';
 import { resolveTool, shimRefusal } from '../tools.ts';
 import { pathFor } from '../root-compare.ts';
@@ -314,7 +314,7 @@ export function locationProblem(repository: string, env: NodeJS.ProcessEnv = pro
   const refused = repositoryProblem(repository);
   if (refused !== undefined) return refused;
   if (!isLocalRepository(repository)) return undefined;
-  return underAllowedRoots(path.resolve(repository), allowedRoots(env)) ? undefined : OUTSIDE_ROOTS;
+  return underAllowedFolders(repository, env) ? undefined : OUTSIDE_ROOTS;
 }
 
 async function validateInstance(config: ResticConfig, open: Open, signal?: AbortSignal): Promise<string[]> {
