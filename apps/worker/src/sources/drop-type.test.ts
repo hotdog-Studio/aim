@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import type { SourceType } from '@aim/core/plugins';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 import { builtinSourceTypes } from './index.ts';
 import type { DropSource } from './drop.ts';
+import type { WriteCheck } from './write-test.ts';
 
 const T0 = Date.parse('2026-11-07T10:00:00.000Z');
 
@@ -14,19 +16,27 @@ let clock: number;
 beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), 'aim-drop-type-'));
   clock = T0;
-  writable = true;
+  writable = { ok: true };
+  asked = [];
 });
 
 afterEach(async () => {
+  await restoreAllDenies();
   await rm(dir, { recursive: true, force: true });
 });
 
-/** What the type is told of the folder's mount: writable unless a test says otherwise. */
-let writable = true;
+/** What the write test answers: writable unless a test says otherwise; `asked` is each folder it was asked about. */
+let writable: WriteCheck = { ok: true };
+let asked: string[] = [];
 
-const dropType = (): SourceType =>
+const dropType = (injected = true): SourceType =>
   builtinSourceTypes({
-    drop: { settings: () => ({ general: { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 } }), storedState: () => undefined, now: () => clock, writable: () => Promise.resolve(writable) },
+    drop: {
+      settings: () => ({ general: { drop_settle_s: 60, drop_rescan_s: 300, poll_interval_s: 2 } }),
+      storedState: () => undefined,
+      now: () => clock,
+      ...(injected ? { canWrite: (folder: string) => { asked.push(folder); return Promise.resolve(writable); } } : {}),
+    },
   }).find((t) => t.typeId === 'drop')!;
 
 type Property = { title?: string; description?: string; widget?: string };
@@ -135,24 +145,62 @@ describe('the drop folder source type: after import (Task 137)', () => {
     expect(dropType().config.safeParse({ dir: '/drop', done_dir: name }).success).toBe(false);
   });
 
-  it('refuses at save a move or a delete on a read-only drop folder, with the exact text', async () => {
-    writable = false;
+  it('refuses at save a move or a delete on a folder that cannot be written to, with the exact text and the system reason', async () => {
+    writable = { ok: false, reason: 'EPERM: operation not permitted, open' };
     const type = dropType();
     for (const after_import of ['move', 'delete']) {
       const config = type.config.parse({ dir, after_import });
-      expect(await type.validate?.(config, ctx)).toEqual([
-        { path: 'after_import', message: 'The drop folder is read-only; mount it read-write, or keep "after import" at keep' },
-      ]);
+      expect(await type.validate?.(config, ctx)).toEqual([{ path: 'after_import', message: `AIM cannot write to ${dir}: EPERM: operation not permitted, open` }]);
     }
   });
 
-  it('accepts keep on a read-only drop folder, and a move or delete on a writable one', async () => {
+  it('accepts keep without testing the folder, and a move or a delete on a writable one after testing it', async () => {
     const type = dropType();
-    writable = false;
+    writable = { ok: false, reason: 'EACCES' };
     expect(await type.validate?.(type.config.parse({ dir, after_import: 'keep' }), ctx)).toEqual([]);
-    writable = true;
+    expect(asked).toEqual([]);
+    writable = { ok: true };
     expect(await type.validate?.(type.config.parse({ dir, after_import: 'move' }), ctx)).toEqual([]);
     expect(await type.validate?.(type.config.parse({ dir, after_import: 'delete' }), ctx)).toEqual([]);
+    expect(asked).toEqual([dir, dir]);
+  });
+
+  describe('a folder made read-only, with the real write test', () => {
+    const saveOf = async (after_import: string): Promise<unknown> => {
+      const type = dropType(false);
+      return await type.validate?.(type.config.parse({ dir, after_import }), ctx);
+    };
+
+    // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('refuses the save of a move or a delete, and takes a keep (POSIX only: mode 555; the Windows twin is an ACL deny)', async () => {
+      await chmod(dir, 0o555);
+      try {
+        for (const after_import of ['move', 'delete']) {
+          expect(await saveOf(after_import)).toEqual([{ path: 'after_import', message: expect.stringMatching(/^AIM cannot write to .+: EACCES/) }]);
+        }
+        expect(await saveOf('keep')).toEqual([]);
+      } finally {
+        await chmod(dir, 0o755);
+      }
+    });
+
+    it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)(
+      'refuses the save of a move or a delete, and takes a keep (Windows only: real icacls, the twin of mode 555; skipped where the temp folder keeps no access lists)',
+      async () => {
+        await denyOwnAccount(dir, 'WD,AD');
+        for (const after_import of ['move', 'delete']) {
+          expect(await saveOf(after_import)).toEqual([{ path: 'after_import', message: expect.stringMatching(/^AIM cannot write to .+: (EPERM|EACCES)/) }]);
+        }
+        expect(await saveOf('keep')).toEqual([]);
+      },
+      20_000,
+    );
+
+    it('creates no file when the folder only reads (after import: keep): the listing is as it was', async () => {
+      await writeFile(path.join(dir, 'A.JPG'), 'abc');
+      expect(await saveOf('keep')).toEqual([]);
+      expect(await readdir(dir)).toEqual(['A.JPG']);
+    });
   });
 
   it("answers a card the instance's setting unless its rule says otherwise (the hook for the link fast path)", () => {

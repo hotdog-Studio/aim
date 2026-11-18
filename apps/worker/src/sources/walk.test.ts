@@ -190,3 +190,17 @@ describe('walkDir', () => {
     }
   }, 20_000);
 });
+
+describe('walkDir and the file the write test makes (D116)', () => {
+  const EXACT = '.aim-write-test-0123456789abcdef';
+
+  it('never yields the zero-byte file of the exact name, hidden files or not, and yields a user file that only looks like it', async () => {
+    await writeFile(path.join(root, EXACT), '');
+    await writeFile(path.join(root, 'MISC', EXACT), '');
+    await writeFile(path.join(root, '.aim-write-test-notes.txt'), 'mine');
+    await writeFile(path.join(root, '.aim-write-test-fedcba9876543210'), 'with bytes');
+    const all = names(await collect(walkDir(root, { skipHidden: false })));
+    expect(all).toEqual(['.Trashes/x', '.aim-write-test-fedcba9876543210', '.aim-write-test-notes.txt', 'DCIM/100X/._A.JPG', 'DCIM/100X/A.JPG', 'MISC/y.bin']);
+    expect(names(await collect(walkDir(root, { skipHidden: true })))).toEqual(['DCIM/100X/A.JPG', 'MISC/y.bin']);
+  });
+});

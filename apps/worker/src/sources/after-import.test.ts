@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, dropFolderWritable, sidecarsOfClips } from './after-import.ts';
+import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, isDoneDirName, keptRows, runAfterImport, sidecarsOfClips } from './after-import.ts';
 import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-import.ts';
+import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 
 // A pass-through that fails one call on a name the test sets: a move that breaks (EIO), a delete that breaks and a look at a file that cannot be read (EACCES).
 const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined }));
@@ -687,7 +688,7 @@ describe('runAfterImport: the whole group is judged before its first member move
   });
 
   // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps the group when the done folder of a member is not writable (POSIX only: access() reads mode bits; on Windows it cannot see an ACL, so the move itself would refuse)', async () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('keeps the group when the done folder of a member is not writable (POSIX only: a mode 555 folder; the Windows twin is an ACL deny)', async () => {
     const entries = await pair();
     const sub = path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB');
     await mkdir(sub, { recursive: true });
@@ -696,6 +697,25 @@ describe('runAfterImport: the whole group is judged before its first member move
     expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
     expect(out.error).toContain('not writable');
     expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+  });
+
+  describe('on Windows, an ACL that denies writing in a done folder (Task 214)', () => {
+    afterEach(restoreAllDenies);
+
+    it.skipIf(process.platform !== 'win32' || !ACLS_ON_TEMP)(
+      'keeps the group when the done folder of a member is not writable (Windows only: real icacls, the twin of mode 555; skipped where the temp folder keeps no access lists)',
+      async () => {
+        const entries = await pair();
+        const sub = path.join(drop, '.aim-done', 'phone', 'private', 'M4ROOT', 'SUB');
+        await mkdir(sub, { recursive: true });
+        await denyOwnAccount(sub, 'WD,AD');
+        const out = await runAfterImport(plan({ entries }));
+        expect(out).toMatchObject({ handled: 0, stayed: 2, split: [] });
+        expect(out.error).toContain('not writable');
+        expect(await tree()).toEqual([`phone/${CLIP}`, `phone/${PROXY}`]);
+      },
+      20_000,
+    );
   });
 
   it.each([
@@ -725,22 +745,6 @@ describe('runAfterImport: the whole group is judged before its first member move
     const entries = await pair();
     const out = await runAfterImport(plan({ entries }));
     expect(out).toMatchObject({ handled: 2, stayed: 0, split: [] });
-  });
-});
-
-describe('dropFolderWritable', () => {
-  it('is true for a folder the process can write, and for one that does not exist yet', async () => {
-    expect(await dropFolderWritable(drop)).toBe(true);
-    expect(await dropFolderWritable(path.join(drop, 'missing'))).toBe(true);
-  });
-
-  // A permission bit means nothing to root or on Windows; the Linux lane runs this as the unprivileged user.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('is false for a read-only folder (POSIX only: access() reads mode bits; a Windows folder has none)', async () => {
-    const ro = path.join(drop, 'ro');
-    await mkdir(ro);
-    await chmod(ro, 0o555);
-    expect(await dropFolderWritable(ro)).toBe(false);
-    await chmod(ro, 0o755);
   });
 });
 

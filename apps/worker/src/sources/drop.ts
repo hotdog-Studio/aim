@@ -7,11 +7,13 @@ import type { JobStatus } from '@aim/core/events';
 import type { DeviceInfo, Source, SourceCapabilities, SourceFile } from '@aim/core/plugins';
 import { messageOf } from '../errors.ts';
 import { trueWithin } from '../timing.ts';
-import { DEFAULT_DONE_DIR, dropFolderWritable, effectiveAfterImport, entriesToHandle, keptRows, runAfterImport, sidecarsOfClips } from './after-import.ts';
+import { DEFAULT_DONE_DIR, effectiveAfterImport, entriesToHandle, keptRows, runAfterImport, sidecarsOfClips } from './after-import.ts';
 import type { AfterImportEntry, AfterImportHook, AfterImportOutcome, AfterImportRow } from './after-import.ts';
 import { DirSession } from './dir-session.ts';
 import type { ManagerHooks } from './hooks.ts';
 import { compareCodeUnits, errorText, walkDir } from './walk.ts';
+import { cannotWriteText, canWrite, isWriteTestFile } from './write-test.ts';
+import type { WriteCheck } from './write-test.ts';
 
 /** The walker's own interval when the caller names none. */
 const DEFAULT_TICK_MS = 2_000;
@@ -75,8 +77,8 @@ export interface DropSourceDeps {
   afterImport?: AfterImport;
   /** The instance's done folder name under `dir`; default `.aim-done`. */
   doneDir?: string;
-  /** Whether `dir` can be written to; default `fs.access(dir, W_OK)`. */
-  writable?(dir: string): Promise<boolean>;
+  /** Whether `dir` can be written to; default `canWrite` (a file made and removed, D116). */
+  canWrite?(dir: string): Promise<WriteCheck>;
   log(line: string): void;
 }
 
@@ -173,6 +175,8 @@ async function addEntry(entry: Entry, fp: DropFingerprint, opts: FingerprintOpti
     opts.onUnreadable?.(entry.rel, errorText(e));
     return;
   }
+  // The file the write test makes is nobody's data: the fingerprint never counts it (D116).
+  if (isWriteTestFile(path.basename(entry.abs), st)) return;
   const enter = st.isDirectory();
   if (enter && opts.maxDepth !== undefined && entry.depth >= opts.maxDepth) return;
   fp.count += 1;
@@ -306,6 +310,8 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** The ticks in a row whose listing of the drop folder failed; the first of a streak is logged. */
   private failedListings = 0;
+  /** Why the last write test of the drop folder failed; undefined while it passed (or was not made). */
+  private unwritable: string | undefined;
   /** Continuous mode: card id → the files (`offeredKey`) a job opened the card with, so the poll counts only the others as ready for the next batch. */
   private readonly offered = new Map<string, ReadonlySet<string>>();
   /** Continuous mode: the cards whose ready files changed without a file no job has had, so the poll kept their revision (R543); one line is logged per such change. */
@@ -360,8 +366,24 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
   }
 
   /** Whether the drop folder can be written to: a card's `move` or `delete` rule is refused while it cannot. */
-  isWritable(): Promise<boolean> {
-    return (this.deps.writable ?? dropFolderWritable)(this.deps.dir);
+  async isWritable(): Promise<boolean> {
+    return (await (this.deps.canWrite ?? canWrite)(this.deps.dir)).ok;
+  }
+
+  /**
+   * Tests that the drop folder can be written to, and keeps what it found: one log line when it cannot (with the reason, and again only
+   * when the reason changes) and one when it can again. Called only for a step that moves or deletes: a source that only reads is never tested.
+   */
+  private async testWrite(): Promise<WriteCheck> {
+    const check = await (this.deps.canWrite ?? canWrite)(this.deps.dir);
+    const before = this.unwritable;
+    this.unwritable = check.ok ? undefined : check.reason;
+    if (!check.ok && before !== check.reason) {
+      this.deps.log(`drop: ${cannotWriteText(this.deps.dir, check.reason)}; nothing is moved or deleted there until it can be written to`);
+    } else if (check.ok && before !== undefined) {
+      this.deps.log(`drop: ${this.deps.dir} can be written to again`);
+    }
+    return check;
   }
 
   /** The card's folder under the drop folder: the drop folder itself for the root card. */
@@ -393,6 +415,9 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
    */
   async afterImport(info: DeviceInfo, rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, jobRevision?: string): Promise<AfterImportOutcome> {
     const root = info.id === DROP_ROOT_VOLUME_ID;
+    // A folder that cannot be written to now takes nothing: the files stay where they are and the job says why (D116).
+    const check = await this.testWrite();
+    if (!check.ok) return this.refusedStep(rows, policy, check.reason);
     // A walk that began before the step must not store its result either way; `walkedAfter` bumps again when it refreshes the record, but a card
     // the step removed (or one it cannot walk) has no record to refresh, and a late walk would bring it back.
     this.bumpGeneration(info.id);
@@ -408,6 +433,18 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     });
     if (outcome.handled === 0) return outcome;
     return { ...outcome, revision: await this.walkedAfter(info.id, outcome, jobRevision) };
+  }
+
+  /** What the step reports when the folder failed its write test: nothing handled, every file it would have taken stays. */
+  private refusedStep(rows: readonly AfterImportRow[], policy: Exclude<AfterImport, 'keep'>, reason: string): AfterImportOutcome {
+    const stays = entriesToHandle(rows, policy).length;
+    const why = cannotWriteText(this.deps.dir, reason);
+    const filesStay = stays === 1 ? '1 file stays' : `${stays} files stay`;
+    return {
+      handled: 0, stayed: stays, error: why, kept: keptRows(rows, policy), done: [], split: [], cardRemoved: false,
+      taken: { count: 0, bytes: 0 }, takenFiles: { count: 0, bytes: 0 }, gone: 0,
+      summary: `After import: ${why}; ${filesStay}`,
+    };
   }
 
   /**
@@ -514,8 +551,22 @@ export class DropSource implements Source, ManagerHooks, AfterImportHook {
     for (const id of this.walked.keys()) {
       if (!listed.has(id)) this.forget(id);
     }
+    // Before a scan of a source that moves or deletes: its folder is proven writable first, and when it is not the scan still runs (the import
+    // happens) and only the step that would take files is held back (D116).
+    if (this.takesFiles() && cards.some((card) => this.isDue(card))) await this.testWrite();
     // One card after another, so a tick keeps no more than one walk's calls in flight.
     await drain(cards, 1, (card) => this.visit(card));
+  }
+
+  /** Whether this instance's own setting moves or deletes what a job imported (a card's rule may say so too: the step tests the folder again). */
+  private takesFiles(): boolean {
+    return this.deps.afterImport !== undefined && this.deps.afterImport !== 'keep';
+  }
+
+  /** Whether the card's walk is due at this tick. */
+  private isDue(card: Card): boolean {
+    const last = this.walked.get(card.id);
+    return last === undefined || this.due(last);
   }
 
   /** The cards the drop folder holds now; while it cannot be listed, what `unlisted` decides. */

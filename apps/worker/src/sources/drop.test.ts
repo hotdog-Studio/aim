@@ -10,6 +10,7 @@ import type { AfterImportRow } from './after-import.ts';
 import { DropSource, fingerprintDir, listFiles } from './drop.ts';
 import type { DropDeviceInfo, DropSourceDeps } from './drop.ts';
 import { compareCodeUnits } from './walk.ts';
+import type { WriteCheck } from './write-test.ts';
 
 // Pass-through spies, so a test can count the walk's lstat calls in flight or fail one folder's listing.
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -1479,6 +1480,168 @@ describe('DropSource after import (Task 137)', () => {
       const out = await step(src, [row('DCIM/A.JPG', 3)], 'delete');
       expect(out).toMatchObject({ handled: 0, stayed: 1 });
       expect(await readFile(victim, 'utf8')).toBe('abc');
+    });
+  });
+});
+
+describe('DropSource proves the folder writable before it takes files (D116)', () => {
+  const EXACT = '.aim-write-test-0123456789abcdef';
+  const row = (relpath: string, size: number): AfterImportRow => ({ relpath, size, mtime: T0 - WRITTEN_AGO, status: 'imported', reason: null, landed: true });
+  const treeOf = async (): Promise<string[]> =>
+    (await readdir(dir, { recursive: true, withFileTypes: true }))
+      .filter((e) => e.isFile())
+      .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+      .sort(compareCodeUnits);
+
+  /** A write test the test controls: what it answers, and each folder it was asked about. */
+  function scripted(): { answer: WriteCheck; asked: string[]; canWrite(folder: string): Promise<WriteCheck> } {
+    const state = {
+      answer: { ok: true } as WriteCheck,
+      asked: [] as string[],
+      canWrite(folder: string): Promise<WriteCheck> {
+        state.asked.push(folder);
+        return Promise.resolve(state.answer);
+      },
+    };
+    return state;
+  }
+
+  async function settled(src: DropSource): Promise<DeviceInfo> {
+    await src.walkNow();
+    await walkAfter(src, SETTLE_MS);
+    return only(src);
+  }
+
+  describe.each(['move', 'delete'] as const)('a source that %ss after import', (policy) => {
+    it('tests the folder before a scan, raises one problem while it cannot be written to, takes nothing, and clears the problem on the next good scan', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      await src.walkNow();
+      expect(write.asked).toEqual([dir]);
+      expect(logs).toEqual([]);
+      write.answer = { ok: false, reason: 'EPERM: operation not permitted, open' };
+      await walkAfter(src, SETTLE_MS);
+      await walkAfter(src, 1);
+      // The problem is said once, with the reason, and the scan itself goes on: the card is still polled.
+      expect(logs).toEqual([`drop: AIM cannot write to ${dir}: EPERM: operation not permitted, open; nothing is moved or deleted there until it can be written to`]);
+      const info = await only(src);
+      expect(info.id).toBe('drop-cam1');
+      const out = await src.afterImport(info, [row('A.JPG', 3)], policy, info.revision);
+      expect(out).toMatchObject({ handled: 0, stayed: 1, error: `AIM cannot write to ${dir}: EPERM: operation not permitted, open`, cardRemoved: false });
+      expect(out.summary).toBe(`After import: AIM cannot write to ${dir}: EPERM: operation not permitted, open; 1 file stays`);
+      expect(out.revision).toBeUndefined();
+      expect(await treeOf()).toEqual(['cam1/A.JPG']);
+      write.answer = { ok: true };
+      await walkAfter(src, RESCAN_MS);
+      expect(logs).toHaveLength(2);
+      expect(logs[1]).toBe(`drop: ${dir} can be written to again`);
+      const again = await only(src);
+      expect(await src.afterImport(again, [row('A.JPG', 3)], policy, again.revision)).toMatchObject({ handled: 1, stayed: 0 });
+      expect(await treeOf()).toEqual(policy === 'move' ? ['.aim-done/cam1/A.JPG'] : []);
+    });
+
+    it('holds the step back when the folder became read-only between two scans, though no scan noticed', async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/B.JPG': 'defg' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      const info = await settled(src);
+      write.answer = { ok: false, reason: 'EACCES: permission denied, open' };
+      const out = await src.afterImport(info, [row('A.JPG', 3), row('B.JPG', 4)], policy, info.revision);
+      expect(out).toMatchObject({ handled: 0, stayed: 2 });
+      expect(out.summary).toContain('2 files stay');
+      expect(await treeOf()).toEqual(['cam1/A.JPG', 'cam1/B.JPG']);
+    });
+
+    it('tests a settled card again only when its next scan is due, not on every tick', async () => {
+      await put({ 'cam1/A.JPG': 'abc' });
+      const write = scripted();
+      const src = make({ afterImport: policy, canWrite: (folder) => write.canWrite(folder) });
+      await settled(src);
+      const before = write.asked.length;
+      await walkAfter(src, 1_000);
+      await walkAfter(src, 1_000);
+      expect(write.asked).toHaveLength(before);
+      await walkAfter(src, RESCAN_MS);
+      expect(write.asked).toHaveLength(before + 1);
+    });
+
+    it('removes the leftover of a crashed test in the drop folder, and the scan never saw it', async () => {
+      await put({ 'cam1/A.JPG': 'abc', [EXACT]: '' });
+      const src = make({ afterImport: policy });
+      await src.walkNow();
+      expect(await treeOf()).toEqual(['cam1/A.JPG']);
+    });
+  });
+
+  it('never tests a source that only reads: no call to the test and no file made, whatever the scans', async () => {
+    await put({ 'cam1/A.JPG': 'abc' });
+    const write = scripted();
+    for (const afterImport of [undefined, 'keep' as const]) {
+      const src = make({ afterImport, canWrite: (folder) => write.canWrite(folder) });
+      await src.walkNow();
+      await walkAfter(src, SETTLE_MS);
+      await walkAfter(src, RESCAN_MS);
+    }
+    expect(write.asked).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  it('makes no file in the folder of a source that keeps, with the real test in place (the listing is as it was)', async () => {
+    await put({ 'cam1/A.JPG': 'abc', 'top.JPG': 'z' });
+    const before = await readdir(dir, { recursive: true });
+    const src = make({ afterImport: 'keep' });
+    await src.walkNow();
+    await walkAfter(src, SETTLE_MS);
+    expect(await readdir(dir, { recursive: true })).toEqual(before);
+  });
+
+  it('answers isWritable from the same test', async () => {
+    const write = scripted();
+    const src = make({ afterImport: 'move', canWrite: (folder) => write.canWrite(folder) });
+    expect(await src.isWritable()).toBe(true);
+    write.answer = { ok: false, reason: 'EACCES' };
+    expect(await src.isWritable()).toBe(false);
+  });
+
+  describe("the test file is never anyone's data", () => {
+    it("is not counted by the fingerprint of the drop folder or of a card, nor listed by a card's session or the continuous listing", async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'top.JPG': 'z' });
+      const printed = async (): Promise<unknown> => ({ drop: await fingerprintDir(dir, {}), root: await fingerprintDir(dir, { maxDepth: 1 }), card: await fingerprintDir(path.join(dir, 'cam1'), {}) });
+      const plain = await printed();
+      await put({ [EXACT]: '', [`cam1/${EXACT}`]: '' });
+      expect(await printed()).toEqual(plain);
+      const src = make();
+      await src.walkNow();
+      const card = (await src.poll()).find((d) => d.id === 'drop-cam1')!;
+      expect(await listed(await src.open(card))).toEqual(['A.JPG']);
+      const root = (await src.poll()).find((d) => d.id === DROP_ROOT_VOLUME_ID)!;
+      expect(await listed(await src.open(root))).toEqual(['top.JPG']);
+      expect((await listFiles(path.join(dir, 'cam1'), {})).map((f) => f.relpath)).toEqual(['A.JPG']);
+    });
+
+    it('is no reason for a root card to exist: a drop folder holding only the test file has no cards', async () => {
+      await put({ [EXACT]: '' });
+      const src = make();
+      await src.walkNow();
+      expect(await src.poll()).toEqual([]);
+    });
+
+    it("leaves the user's file named like it alone, and the scan counts and lists it as the user's data", async () => {
+      await put({ 'cam1/A.JPG': 'abc', 'cam1/.aim-write-test-notes.txt': 'my notes', [`cam1/${EXACT}`]: 'bytes' });
+      const src = make({ afterImport: 'move' });
+      await src.walkNow();
+      await walkAfter(src, SETTLE_MS);
+      expect(await treeOf()).toEqual([`cam1/${EXACT}`, 'cam1/.aim-write-test-notes.txt', 'cam1/A.JPG']);
+      expect((await fingerprintDir(path.join(dir, 'cam1'), {})).count).toBe(3);
+      expect(await listed(await src.open(await only(src)))).toEqual([EXACT, '.aim-write-test-notes.txt', 'A.JPG']);
+    });
+
+    it("survives the test in the drop folder itself: a user's notes file and a non-empty exact name stay, the zero-byte leftover goes", async () => {
+      await put({ 'cam1/A.JPG': 'abc', '.aim-write-test-notes.txt': 'my notes', '.aim-write-test-fedcba9876543210': 'bytes', [EXACT]: '' });
+      const src = make({ afterImport: 'delete' });
+      await src.walkNow();
+      expect(await treeOf()).toEqual(['.aim-write-test-fedcba9876543210', '.aim-write-test-notes.txt', 'cam1/A.JPG']);
     });
   });
 });

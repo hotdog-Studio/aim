@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { access, lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { SourceFile } from '@aim/core/plugins';
+import { isWriteTestFile } from './write-test.ts';
 
 /**
  * The folders Windows keeps at the top of a volume (lower case, compared in any case): the volume's index and tracking data and the
@@ -51,7 +52,8 @@ async function* visit(abs: string, rel: string, depth: number, opts: WalkOptions
     if (st.isSymbolicLink()) return;
     if (st.isDirectory()) {
       yield* walk(abs, rel, depth, opts);
-    } else if (st.isFile()) {
+    } else if (st.isFile() && !isWriteTestFile(path.basename(abs), st)) {
+      // The file `canWrite` makes (or a crash left) is nobody's data and no walk lists it (D116).
       await access(abs, constants.R_OK);
       yield { relpath: rel, size: st.size, mtime: Math.round(st.mtimeMs) };
     }

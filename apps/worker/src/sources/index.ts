@@ -5,13 +5,15 @@ import type { Platform } from '@aim/core/platform';
 import type { SourceType } from '@aim/core/plugins';
 import { dropRootMessage, dropRootProblems } from '../drop-roots.ts';
 import { commandExists } from '../sys.ts';
-import { DEFAULT_DONE_DIR, DONE_DIR_MESSAGE, READ_ONLY_MESSAGE, dropFolderWritable, isDoneDirName } from './after-import.ts';
+import { DEFAULT_DONE_DIR, DONE_DIR_MESSAGE, isDoneDirName } from './after-import.ts';
 import { BLOCK_CAPABILITIES, BlockSource } from './block.ts';
 import { DROP_CAPABILITIES, DropSource } from './drop.ts';
 import { PTP_CAPABILITIES, PtpConfigSchema, PtpSource, networkCameraProblems } from './ptp.ts';
 import { ptpipType } from './ptpip.ts';
 import type { PtpIpContext } from './ptpip.ts';
 import { rcloneSourceType } from './rclone.ts';
+import { cannotWriteText, canWrite } from './write-test.ts';
+import type { WriteCheck } from './write-test.ts';
 
 /** Where block cards are mounted (`<root>/<volume id>`). */
 export const MOUNT_ROOT = '/media/aim';
@@ -27,8 +29,8 @@ export interface DropContext {
   storedState(volumeId: string): DropState | undefined;
   /** The walker's clock; default monotonic. */
   now?: () => number;
-  /** Whether a drop folder can be written to (a read-only mount cannot): `after_import` other than `keep` is refused at save without it. Default `fs.access(dir, W_OK)`. */
-  writable?: (dir: string) => Promise<boolean>;
+  /** Whether a drop folder can be written to, proven by making and removing a file (D116): `after_import` other than `keep` is refused at save without it. Default `canWrite`. */
+  canWrite?: (dir: string) => Promise<WriteCheck>;
 }
 
 /** What the worker tells the built-in source types about itself; every part is optional, for tests. */
@@ -142,9 +144,10 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
   capabilities: DROP_CAPABILITIES,
   validate: async (config, settings) => {
     const problems = dropRootProblems(settings, config.dir).map((problem) => ({ path: 'dir', message: dropRootMessage(problem, config.dir) }));
-    // A read-only mount cannot be moved from or deleted in: refused where it is saved, not at the first job's end.
-    if (config.after_import !== 'keep' && !(await (ctx.drop?.writable ?? dropFolderWritable)(config.dir))) {
-      problems.push({ path: 'after_import', message: READ_ONLY_MESSAGE });
+    // A folder that cannot be written to cannot be moved from or deleted in: refused where it is saved, not at the first job's end. A source that only reads is never tested.
+    if (config.after_import !== 'keep') {
+      const check = await (ctx.drop?.canWrite ?? canWrite)(config.dir);
+      if (!check.ok) problems.push({ path: 'after_import', message: cannotWriteText(config.dir, check.reason) });
     }
     return problems;
   },
@@ -160,7 +163,7 @@ const dropType = (ctx: BuiltinSourceContext): SourceType<typeof DropConfigSchema
       continuousMs: config.continuous ? config.continuous_interval_s * 1000 : undefined,
       afterImport: config.after_import,
       doneDir: config.done_dir,
-      writable: ctx.drop?.writable,
+      canWrite: ctx.drop?.canWrite,
       now: ctx.drop?.now,
       storedState: (volumeId) => ctx.drop?.storedState(volumeId),
       log: deps.log,

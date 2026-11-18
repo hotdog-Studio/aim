@@ -41,6 +41,11 @@ const ALLOWED: ReadonlyArray<{ file: string; call: string }> = [
   { file: 'camera/gphoto2-transport.ts', call: 'mkdir(dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'mkdir(wanted.dir, { recursive: true })' },
   { file: 'rclone.ts', call: 'copyFile(this.deps.fs, wanted.src, wanted.dir, wanted.name, { IgnoreChecksum: false })' },
+  // The drop folder's write test (Task 214, D116) makes one empty hidden file in the folder it is asked about and removes it, and removes an empty
+  // leftover of its own name. It is asked only for a drop folder whose source moves or deletes after import (the save of one, its scans, its step)
+  // and for the done folder inside it, never for a card, a camera or a remote; the source types that read only never call it.
+  { file: 'write-test.ts', call: "open(file, 'wx')" },
+  { file: 'write-test.ts', call: 'unlink(file)' },
 ];
 
 /** The file's code: comment lines and trailing `//` comments removed (what the words are looked for in). */

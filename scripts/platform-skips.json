@@ -136,14 +136,38 @@
     },
     {
       "file": "apps/worker/src/sources/after-import.test.ts",
-      "title": "keeps the group when the done folder of a member is not writable (POSIX only: access() reads mode bits; on Windows it cannot see an ACL, so the move itself would refuse)",
+      "title": "keeps the group when the done folder of a member is not writable (POSIX only: a mode 555 folder; the Windows twin is an ACL deny)",
       "group": "posix-modes",
       "cases": 1
     },
     {
       "file": "apps/worker/src/sources/after-import.test.ts",
-      "title": "is false for a read-only folder (POSIX only: access() reads mode bits; a Windows folder has none)",
+      "title": "keeps the group when the done folder of a member is not writable (Windows only: real icacls, the twin of mode 555; skipped where the temp folder keeps no access lists)",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/write-test.test.ts",
+      "title": "is refused by a read-only folder with its reason (POSIX only: mode 555; the Windows twin is an ACL deny)",
       "group": "posix-modes",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/write-test.test.ts",
+      "title": "is refused by a folder an ACL denies writing in, which access() never saw (Windows only: real icacls, the twin of mode 555; skipped where the temp folder keeps no access lists)",
+      "group": "windows-real-os",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/drop-type.test.ts",
+      "title": "refuses the save of a move or a delete, and takes a keep (POSIX only: mode 555; the Windows twin is an ACL deny)",
+      "group": "posix-modes",
+      "cases": 1
+    },
+    {
+      "file": "apps/worker/src/sources/drop-type.test.ts",
+      "title": "refuses the save of a move or a delete, and takes a keep (Windows only: real icacls, the twin of mode 555; skipped where the temp folder keeps no access lists)",
+      "group": "windows-real-os",
       "cases": 1
     },
     {

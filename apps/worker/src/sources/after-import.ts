@@ -1,4 +1,4 @@
-import { access, constants, lstat, mkdir, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath, rmdir, stat, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { AFTER_IMPORT } from '@aim/core/drop';
 import type { AfterImport } from '@aim/core/drop';
@@ -9,6 +9,8 @@ import { withSuffix } from '../exporters/folder.ts';
 import { renameRetry } from '../fsutil.ts';
 import { RULES_BY_EXT, stemKey } from '../scan-pairing.ts';
 import type { SourceEntry } from './entries.ts';
+import { canWrite } from './write-test.ts';
+import type { WriteCheck } from './write-test.ts';
 
 /** The done folder's name when an instance sets none: hidden, so it is never a card. */
 export const DEFAULT_DONE_DIR = '.aim-done';
@@ -180,16 +182,6 @@ export function isDoneDirName(name: string): boolean {
 
 /** The text a refused done folder name gets in Settings. */
 export const DONE_DIR_MESSAGE = 'Use one folder name that starts with a dot, such as .aim-done: it sits inside the drop folder and is never a card';
-
-/** Whether the folder can be written to (the mount is not read-only and the user may write). A missing folder counts as writable: nothing says otherwise yet. */
-export async function dropFolderWritable(dir: string): Promise<boolean> {
-  try {
-    await access(dir, constants.W_OK);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT';
-  }
-}
 
 const LANDED_SKIPS: ReadonlySet<string> = new Set(['already_imported', 'duplicate']);
 
@@ -489,7 +481,7 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
 }
 
 /** The folders a step works in, and their real paths. */
-interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean> }
+interface Where { folder: string; doneRoot: string; realDrop: string; realFolder: string; checked: Map<string, boolean>; writes: Map<string, WriteCheck> }
 
 /** Whether the real path of folder `dir` lies under `realRoot`: a folder that is, or sits under, a link out is not worked in. Answers are kept per folder. */
 async function contained(where: Where, dir: string, realRoot: string): Promise<boolean> {
@@ -584,7 +576,7 @@ async function attempt(plan: AfterImportPlan, where: Where, tally: Tally, entry:
  * (a file in the way, or in a segment above, is the same on every platform: Linux answers ENOTDIR for a path through a file, Windows may answer "not
  * there") that can be written to. A done folder that is not made yet takes its parent's rights.
  */
-async function doneFolderProblem(dir: string): Promise<string | undefined> {
+async function doneFolderProblem(where: Where, dir: string): Promise<string | undefined> {
   for (let at = dir; ; at = path.dirname(at)) {
     try {
       if (!(await stat(at)).isDirectory()) return `is not a folder: ${at} is a file`; // NOSONAR S9382 up one folder at a time, until one exists
@@ -594,13 +586,18 @@ async function doneFolderProblem(dir: string): Promise<string | undefined> {
       if (code === 'ENOENT' && path.dirname(at) !== at) continue;
       return `cannot be looked at: ${messageOf(e)}`;
     }
-    try {
-      await access(at, constants.W_OK); // NOSONAR S9382 the folder that exists
-      return undefined;
-    } catch {
-      return 'is not writable';
-    }
+    const check = await writeProof(where, at); // NOSONAR S9382 the folder that exists
+    return check.ok ? undefined : `is not writable: ${check.reason}`;
   }
+}
+
+/** Whether `folder` can be written to, proven by writing a file as the drop folder is (D116); one proof per folder in a run, so a large move does not make a file per member. */
+async function writeProof(where: Where, folder: string): Promise<WriteCheck> {
+  const known = where.writes.get(folder);
+  if (known !== undefined) return known;
+  const check = await canWrite(folder);
+  where.writes.set(folder, check);
+  return check;
 }
 
 /** Why a member of a group cannot be moved or deleted as the plan says, or undefined when it can; `''` is a change, which needs no words. */
@@ -613,7 +610,7 @@ async function memberProblem(plan: AfterImportPlan, where: Where, entry: AfterIm
   const target = under(where.doneRoot, entry.relpath);
   if (target === undefined) return `${entry.relpath}: not a plain path in the done folder`;
   // A file in the way is said first, in the same words on every platform: realpath of a path through a file is ENOTDIR on Linux and "not there" on Windows.
-  const problem = await doneFolderProblem(path.dirname(target));
+  const problem = await doneFolderProblem(where, path.dirname(target));
   if (problem !== undefined) return `${entry.relpath}: its done folder ${problem}`;
   return (await contained(where, path.dirname(target), where.realDrop)) ? undefined : `${entry.relpath}: its done folder leads outside the drop folder`;
 }
@@ -693,7 +690,7 @@ async function workPlaces(plan: AfterImportPlan, folder: string, doneRoot: strin
   try {
     const problem = await containmentProblem(plan, folder, doneRoot);
     if (problem !== undefined) return { problem };
-    return { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map() };
+    return { folder, doneRoot, realDrop: await realpath(plan.dropDir), realFolder: await realpath(folder), checked: new Map(), writes: new Map() };
   } catch (e) {
     return { problem: messageOf(e) };
   }
