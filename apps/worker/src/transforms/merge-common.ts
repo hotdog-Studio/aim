@@ -46,7 +46,7 @@ export interface Labels {
  * optimization"; 0.6 %: "detection parameters or don't optimize HFOV"), and with 5 it fits it from 0.3 % to 5 % growth with the same 16 points per cell
  * (more points per cell, the first thing tried, fitted it but made the plain bracket's stack less sharp). Debian's Hugin 2022 fits it with the
  * default. That is a fact about a version of the tool, not a platform, so no platform decides it (D115, Task 210): the alignment is run
- * without `-t` first and, when it fails, once more with it (`runAlign`).
+ * without `-t` first and, when that run does not succeed, once more with it (`alignShots`).
  */
 export const alignArgs = (prefix: string, images: readonly string[], magnification = false, tolerance = false): string[] => [
   ...(magnification ? ['-m'] : []),
@@ -225,13 +225,8 @@ export function toolSaid(error: unknown): string | undefined {
 export interface FuseSpec {
   labels: Labels;
   deps: MergeDeps;
-  /** `align_image_stack`'s arguments for the pictures. */
-  align(prefix: string, images: readonly string[]): string[];
-  /**
-   * The arguments of the second run, when the first one failed or timed out (D115, D125, Task 210): the same pictures with the extra
-   * `-t 5`. Absent, the alignment is run once (the HDR merge never needed it).
-   */
-  alignRetry?(prefix: string, images: readonly string[]): string[];
+  /** `align_image_stack`'s arguments for the pictures; `retry` is the second run, after the first did not succeed, which adds `-t 5` (D115). */
+  align(prefix: string, images: readonly string[], retry: boolean): string[];
   /** `enfuse`'s arguments for the aligned TIFFs and the output. */
   enfuse(aligned: readonly string[], out: string): string[];
 }
@@ -248,63 +243,57 @@ export interface FuseRun {
   ctx: ExportContext;
 }
 
-/** What a run of `align_image_stack` that failed or ran out of time said (a cancel and a missing tool are thrown, not returned). */
+/** What a run of `align_image_stack` that did not succeed said (a cancel and a missing tool are thrown, not returned). */
 interface AlignFailure {
   said: string;
   timedOut: boolean;
 }
 
+/** The aligned TIFFs of a run in order, or why it did not succeed. */
+type AlignResult = { aligned: string[] } | AlignFailure;
+
 /**
- * One run of `align_image_stack` with `args`: undefined when it exited 0, what it said when it failed or ran out of its time. A cancel
- * (the job's `cancelled()`, or its abort signal) and a missing tool throw. A timeout is told from a cancel by how the run ended (the
- * runner's kind), never by how long it took.
+ * One run of `align_image_stack`, with the extra argument when `retry`: the aligned TIFFs in order, or what the run said when it did not
+ * succeed: a non-zero exit, a timeout, an exit 0 that wrote too few pictures. A cancel (the job's `cancelled()`, or its abort signal) and
+ * a missing tool throw. A timeout is told from a cancel by how the run ended (the runner's kind), never by how long it took.
  */
-async function alignOnce(run: FuseRun, args: string[]): Promise<AlignFailure | undefined> {
-  const { ctx } = run;
+async function alignOnce(spec: FuseSpec, run: FuseRun, retry: boolean): Promise<AlignResult> {
+  const { shots, scratch, ctx } = run;
   try {
-    await runTool('align_image_stack', args, { ctx, timeoutMs: ALIGN_TIMEOUT_MS });
-    return undefined;
+    await runTool('align_image_stack', spec.align(path.join(scratch, 'aligned-'), shots.map((s) => s.image), retry), { ctx, timeoutMs: ALIGN_TIMEOUT_MS });
   } catch (e) {
     const said = ctx.cancelled() || ctx.signal?.aborted ? undefined : toolSaid(e);
     if (said === undefined) throw e;
     return { said, timedOut: e instanceof ToolError && e.kind === 'timeout' };
   }
+  const aligned = (await readdir(scratch)).filter((name) => /^aligned-\d{4}\.tif$/.test(name)).sort((a, b) => a.localeCompare(b));
+  if (aligned.length !== shots.length) return { said: `align_image_stack wrote ${aligned.length} aligned pictures for ${shots.length}`, timedOut: false };
+  return { aligned: aligned.map((name) => path.join(scratch, name)) };
 }
 
-/** A failed run's pictures and temporary files, gone: the second run must not be counted with what the first one left. */
+/** A run's pictures and temporary files, gone: the second run must not be counted with what the first one left. */
 async function clearAligned(scratch: string): Promise<void> {
   const left = (await readdir(scratch)).filter((name) => name.startsWith('aligned-'));
   await Promise.all(left.map((name) => rm(path.join(scratch, name), { recursive: true, force: true })));
 }
 
 /**
- * Runs `align_image_stack` (D115, D125, Task 210): the old way first and, when it failed or ran out of its time, once more with the extra
- * argument of `spec.alignRetry` under the same time bound, on a scratch folder cleared of what the first run left. A cancel stops
- * the job as it always did and starts no second run; nor does a missing tool, nor a run that exited 0 with too few pictures (the
- * second run would see the same frames). Both failing, the first outcome is what the job reports, with the note that the retry failed
- * or timed out too.
+ * Runs `align_image_stack` for every transform that aligns (D115, D125, R1256, R1257, Task 210): the old way first and, when that run
+ * did not succeed (it failed, ran out of its time, or exited 0 with too few pictures), once more with `-t 5` under the same bound, on a
+ * scratch folder cleared of what the first run left. A cancel stops the job as it always did and starts no second run; nor does a
+ * missing tool. The aligned TIFFs in order, or what the tool said: with both runs unsuccessful that is the first outcome with the
+ * retry's after it.
  */
-async function runAlign(spec: FuseSpec, run: FuseRun): Promise<AlignFailure | undefined> {
-  const { shots, scratch, ctx } = run;
-  const prefix = path.join(scratch, 'aligned-');
-  const images = shots.map((s) => s.image);
-  const first = await alignOnce(run, spec.align(prefix, images));
-  if (first === undefined || spec.alignRetry === undefined) return first;
-  await clearAligned(scratch);
-  const second = await alignOnce(run, spec.alignRetry(prefix, images));
-  if (second !== undefined) return { ...first, said: `${first.said}; the retry with -t 5 ${second.timedOut ? 'timed out' : 'failed'} too (${second.said})` };
-  ctx.log('info', `${spec.labels.label}: ${first.said}; the alignment was retried with -t 5, which worked`);
-  return undefined;
-}
-
-/** Runs `align_image_stack`; the aligned TIFFs in order, or what the tool said when it could not align. A cancel or a missing tool throws. */
 async function alignShots(spec: FuseSpec, run: FuseRun): Promise<{ aligned: string[] } | { said: string }> {
-  const { shots, scratch } = run;
-  const failure = await runAlign(spec, run);
-  if (failure !== undefined) return { said: failure.said };
-  const aligned = (await readdir(scratch)).filter((name) => /^aligned-\d{4}\.tif$/.test(name)).sort((a, b) => a.localeCompare(b));
-  if (aligned.length !== shots.length) return { said: `align_image_stack wrote ${aligned.length} aligned pictures for ${shots.length}` };
-  return { aligned: aligned.map((name) => path.join(scratch, name)) };
+  const first = await alignOnce(spec, run, false);
+  if ('aligned' in first) return first;
+  await clearAligned(run.scratch);
+  const second = await alignOnce(spec, run, true);
+  if ('aligned' in second) {
+    run.ctx.log('info', `${spec.labels.label}: ${first.said}; the alignment was retried with -t 5, which worked`);
+    return second;
+  }
+  return { said: `${first.said}; the retry with -t 5 ${second.timedOut ? 'timed out' : 'failed'} too (${second.said})` };
 }
 
 /** Aligns and blends the shots into `run.out`; the reason when they cannot be aligned (nothing is left at `out`), undefined when it is done. */

@@ -463,13 +463,19 @@ describe('focus-stack transformer', () => {
       expect(calls.find((c) => c.cmd === 'enfuse')!.args.some((a) => a.endsWith('aligned-0003.tif'))).toBe(false);
     });
 
-    it('does not run again when the first run wrote too few pictures without failing (the second would see the same frames)', async () => {
+    it('runs again with -t 5 when the first run exits 0 with too few pictures (R1256), and goes on when the second writes them all', async () => {
       tools = async (call) => {
-        if (call.cmd === 'align_image_stack') await writeFile(`${call.args[call.args.indexOf('-a') + 1]!}0000.tif`, 'one');
-        return ok;
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) {
+          await writeFile(`${call.args[call.args.indexOf('-a') + 1]!}0000.tif`, 'one');
+          return ok;
+        }
+        return fakeTools(call);
       };
-      await run(make(), await bracket(3));
-      expect(alignCalls()).toHaveLength(1);
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(4);
+      expect(alignCalls()).toHaveLength(2);
+      expect(alignCalls()[1]!.args).toContain('-t');
+      expect(ctx.logs.find((l) => l.includes('retried with -t 5'))).toContain('align_image_stack wrote 1 aligned pictures for 3');
     });
 
     it('does not run again when align_image_stack is not installed', async () => {
@@ -512,8 +518,8 @@ describe('focus-stack transformer', () => {
     };
     const out = await run(make(), await bracket(3));
     expect(out).toHaveLength(0);
-    expect(ctx.logs[0]).toMatch(/align_image_stack wrote 1 aligned pictures for 3/);
-    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack']);
+    expect(ctx.logs[0]).toMatch(/align_image_stack wrote 1 aligned pictures for 3; the retry with -t 5 failed too/);
+    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
   });
 
   it('fails the bracket when enfuse fails, removing what it left and handing nothing back', async () => {

@@ -31,8 +31,11 @@ const LABELS: Labels = { label: 'HDR merge', noun: 'merge', unit: 'shots' };
 
 // --- The arguments ---------------------------------------------------------------------------------------
 
-/** `align_image_stack`'s arguments: aligned TIFFs `<prefix>0000.tif`..., cropped to the area every frame covers, 16 control points per grid cell. */
-export const alignArgs = (prefix: string, images: readonly string[]): string[] => mergedAlignArgs(prefix, images);
+/**
+ * `align_image_stack`'s arguments: aligned TIFFs `<prefix>0000.tif`..., cropped to the area every frame covers, 16 control points per grid
+ * cell. `retry` is the second run's, after the first did not succeed: errors up to 5 pixels kept (see `merge-common.ts`).
+ */
+export const alignArgs = (prefix: string, images: readonly string[], retry = false): string[] => mergedAlignArgs(prefix, images, false, retry);
 
 /**
  * `enfuse`'s arguments: exposure weighting first (well-exposed pixels), a little saturation, no contrast weight (that is for

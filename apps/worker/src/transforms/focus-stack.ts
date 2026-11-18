@@ -68,8 +68,7 @@ const jobOf = (instanceId: string, config: FocusStackConfig, deps: FocusStackDep
   instanceId,
   variant: FOCUS_STACK_VARIANT,
   suffix: `.stacked.${config.format === 'tiff' ? 'tif' : 'jpg'}`,
-  align: (prefix, images) => alignArgs(prefix, images),
-  alignRetry: (prefix, images) => alignArgs(prefix, images, true),
+  align: alignArgs,
   enfuse: (aligned, out) => enfuseArgs(aligned, out, config),
   refusal: (group) => refuseKind(group, 'exposure'),
 });
