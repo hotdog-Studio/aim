@@ -1,20 +1,27 @@
 import { fileURLToPath } from 'node:url';
-import { configDefaults, defineConfig } from 'vitest/config';
+import { defineConfig } from 'vitest/config';
+
+// The folders test discovery skips, written out: vitest 4's default list holds only node_modules and .git (vitest 3's also
+// held dist, cypress and others). Here: the dependencies, git, and the build output (dist, and the web's .next).
+const TEST_EXCLUDE = ['**/node_modules/**', '**/.git/**', '**/dist/**', '**/.next/**'];
+// core and worker also skip any cypress folder. The web project does not: it also runs the e2e suite's node-side tests
+// (apps/web/cypress/*.test.ts, R182); the Cypress specs there are *.cy.* and never match the include.
+const TEST_EXCLUDE_NO_CYPRESS = [...TEST_EXCLUDE, '**/cypress/**'];
 
 // Each project is named outright (`--project core`), not by a slice of its path. There is no `passWithNoTests`:
 // vitest reads it only from the root config (a project's own value is ignored, checked on 3.2), and a run that finds
 // no test at all is a misconfigured filter or glob that should fail, not pass (SW-A-09).
-const project = (name: string, dir: string, globalSetup: string[] = [], exclude: string[] = configDefaults.exclude, setupFiles: string[] = []) => ({
+const project = (name: string, dir: string, globalSetup: string[] = [], exclude: string[] = TEST_EXCLUDE_NO_CYPRESS, setupFiles: string[] = []) => ({
   extends: true as const,
   test: { name, root: dir, globalSetup, exclude, setupFiles },
 });
 
-// The web project also runs the e2e suite's node-side tests (apps/web/cypress/*.test.ts, R182), so
-// cypress/ is not excluded there; the Cypress specs are *.cy.* and never match the include.
-const WEB_EXCLUDE = configDefaults.exclude.filter((p) => p !== '**/cypress/**');
-
-// The repository root as a glob prefix: forward slashes, a trailing slash, glob characters escaped.
-const COVERAGE_ROOT = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/').replaceAll(/[()[\]{}*?!+@]/g, String.raw`\$&`);
+// The repository root as a glob prefix: forward slashes, a trailing slash, glob characters escaped. The escaping must equal
+// tinyglobby's own escaping of the root (`escapePath`), which finds the files no test loaded: a character escaped by one and not
+// the other makes that search miss every such file, silently. So ( ) [ ] { } * ? | always, and ! + @ only before a "(".
+const COVERAGE_ROOT = fileURLToPath(new URL('.', import.meta.url)).replaceAll('\\', '/').replaceAll(/[()[\]{}*?|]|[!+@](?=\()/g, String.raw`\$&`);
+// The source files of a tree: .js .cjs .mjs .jsx .ts .cts .mts .tsx.
+const SOURCE_FILES = '**/*.?(c|m)[jt]s?(x)';
 
 export default defineConfig({
   // `@test/*` is the repo root's `test/*` (the shared helpers); tsconfig.base.json has the same alias for the type check.
@@ -24,8 +31,8 @@ export default defineConfig({
     environment: 'node',
     projects: [
       project('core', 'packages/core'),
-      project('worker', 'apps/worker', ['../../test/global-setup.ts'], configDefaults.exclude, ['./test/hermetic-tools.ts']),
-      project('web', 'apps/web', [], WEB_EXCLUDE),
+      project('worker', 'apps/worker', ['../../test/global-setup.ts'], TEST_EXCLUDE_NO_CYPRESS, ['./test/hermetic-tools.ts']),
+      project('web', 'apps/web', [], TEST_EXCLUDE),
     ],
     reporters: process.env.CI
       ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
@@ -34,31 +41,16 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'lcov'],
       reportsDirectory: 'coverage',
-      // Every source file, loaded by a test or not. vitest 3 did this by default (`all: true`, `include: ['**']`, its `extension` and
-      // `exclude` lists); vitest 4 removed `all` and its defaults, and without an `include` the report names only the files a test
-      // loaded, so a source file no test touches would be missing from lcov.info and from the threshold below instead of counting at 0 %.
-      // The two lists are vitest 3.2's defaults written out, less its three patterns for virtual modules (they name no file) and its
-      // `**/[.]**` for dot folders. vitest 4 matches a pattern anywhere in the ABSOLUTE path (picomatch `contains`), where vitest 3
-      // matched from the repository root: the patterns that were root-relative carry the root here (COVERAGE_ROOT), and the dot folders that
-      // can hold source files in this repository (`.next`, `.superpowers`) are named instead.
-      include: ['**/*.{js,cjs,mjs,ts,mts,tsx,jsx,vue,svelte,marko,astro}'],
-      exclude: [
-        '**/node_modules/**',
-        '**/.next/**',
-        `${COVERAGE_ROOT}.superpowers/**`,
-        `${COVERAGE_ROOT}coverage/**`,
-        `${COVERAGE_ROOT}dist/**`,
-        `${COVERAGE_ROOT}packages/*/test?(s)/**`,
-        '**/*.d.ts',
-        `${COVERAGE_ROOT}cypress/**`,
-        `${COVERAGE_ROOT}test?(s)/**`,
-        `${COVERAGE_ROOT}test?(-*).?(c|m)[jt]s?(x)`,
-        '**/*{.,-}{test,spec,bench,benchmark}?(-d).?(c|m)[jt]s?(x)',
-        '**/__tests__/**',
-        '**/{karma,rollup,webpack,vite,vitest,jest,ava,babel,nyc,cypress,tsup,build,eslint,prettier}.config.*',
-        '**/vitest.{workspace,projects}.[jt]s?(on)',
-        '**/.{eslint,mocha,prettier}rc.{?(c|m)js,yml}',
-      ],
+      // What is measured (D127): every source file of the three trees whose coverage Sonar counts, whether a test loaded it or not;
+      // a file no test loads is reported at 0 % (vitest 4 has no `all` option: without an `include` it reports only the files a
+      // test loaded). vitest 4 matches these patterns anywhere in a file's ABSOLUTE path, so each one starts at the repository
+      // root: nothing outside the three trees can match, such as the repository copies under .claude/worktrees in the main
+      // checkout, a build folder or the scripts.
+      include: ['packages/core/src', 'apps/worker/src', 'apps/web/src'].map((tree) => `${COVERAGE_ROOT}${tree}/${SOURCE_FILES}`),
+      // Tests, specs, the Cypress component specs beside the components, declaration files, and a dot folder inside a tree (vitest 3
+      // left dot folders out and Sonar does not count them; this pattern also starts at the root, as the checkout's own path may
+      // hold a dot folder).
+      exclude: ['**/*.{test,spec}.?(c|m)[jt]s?(x)', '**/*.cy.?(c|m)[jt]s?(x)', '**/*.d.ts', `${COVERAGE_ROOT}**/.*/**`],
       // The gate (spec: coverage on src/server only, about 80 % of lines). A per-glob threshold, so
       // every package stays in coverage/lcov.info for Sonar; `test:ci` (Jenkins) and `test:coverage`
       // fail when the web's server code drops below it.

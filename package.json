@@ -16,7 +16,7 @@
     "test": "vitest run",
     "test:unit": "vitest run",
     "test:ci": "vitest run --coverage",
-    "test:coverage": "vitest run --project web --coverage --coverage.include=apps/web/src/server/** --coverage.reportsDirectory=coverage/server",
+    "test:coverage": "vitest run --project web --coverage --coverage.include=src/server/** --coverage.reportsDirectory=coverage/server",
     "test:scripts": "node --test scripts/*.test.mjs scripts/sdd/*.test.mjs",
     "lint": "node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js .",
     "format": "prettier --write",
