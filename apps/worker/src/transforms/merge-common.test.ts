@@ -53,13 +53,13 @@ async function photo(relpath: string, patch: Partial<MediaFile> = {}): Promise<M
 describe('the arguments', () => {
   it('aligns to TIFFs cropped to the common area, 16 control points per cell, and adds -m only when asked', () => {
     expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'])).toEqual(['-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
-    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, 'linux')).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
-    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, 'darwin')).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
-    // Task 198: only the magnification fit on Windows gets `-t 5`; the HDR alignment (no -m) has the default everywhere.
-    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, 'win32')).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg']);
-    for (const platform of ['linux', 'win32', 'darwin'] as const) {
-      expect(alignArgs('/w/aligned-', ['/c/a.jpg'], false, platform)).toEqual(['-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
-    }
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg']);
+  });
+
+  it('adds -t 5 (the largest control point error kept) only when asked, which is the retry of a fit that failed (Task 210, D115)', () => {
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg']);
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], false, true)).toEqual(['-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg']);
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg'], true, false)).not.toContain('-t');
   });
 
   it('copies everything but the embedded images and the stale pixel sizes, keeping the orientation unless told to write it upright', () => {

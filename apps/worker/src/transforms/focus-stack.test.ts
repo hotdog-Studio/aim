@@ -39,11 +39,11 @@ describe('the settings', () => {
 
 describe('the arguments', () => {
   it('aligns with -m (the magnification change of a focus step) to TIFFs, cropped to the common area, 16 control points per cell', () => {
-    for (const platform of ['linux', 'darwin'] as const) {
-      expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], platform)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
-    }
-    // Windows' Hugin 2025 cannot fit the magnification with its default control point error limit of 3 pixels (merge-common.ts, Task 198).
-    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], 'win32')).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg', '/c/b.jpg']);
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'])).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '/c/a.jpg', '/c/b.jpg']);
+  });
+
+  it('adds -t 5 only for the retry (Task 210, D115): Hugin 2025 cannot fit the magnification with its default control point error limit of 3 pixels', () => {
+    expect(alignArgs('/w/aligned-', ['/c/a.jpg', '/c/b.jpg'], true)).toEqual(['-m', '-a', '/w/aligned-', '-C', '-c', '16', '-t', '5', '/c/a.jpg', '/c/b.jpg']);
   });
 
   it('blends by contrast alone, with hard masks and a 5 pixel window, into a JPEG at the instance quality', () => {
@@ -89,7 +89,7 @@ async function fakeTools(call: Call): Promise<StreamResult> {
 }
 
 const tag = (i: number): string => String(i + 1).padStart(4, '0');
-/** The pictures `align_image_stack` was given: after `-c 16` and, on Windows, `-t 5`. */
+/** The pictures `align_image_stack` was given: after `-c 16` and, on the retry, `-t 5`. */
 const inputsOf = (call: Call): string[] => {
   const at = call.args.indexOf('-c') + 2;
   return call.args.slice(call.args[at] === '-t' ? at + 2 : at);
@@ -340,19 +340,164 @@ describe('focus-stack transformer', () => {
     };
     const out = await run(make(), await bracket(3));
     expect(out).toHaveLength(0);
-    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack']);
+    expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack']);
     expect(ctx.logs).toHaveLength(1);
-    expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points/);
+    expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 1: Error: could not find any control points; the retry with -t 5 failed too/);
     await expect(readdir(outDirOf())).resolves.toEqual([]);
   });
 
-  it('treats an alignment that ran out of time as one that failed', async () => {
-    tools = async (call) => {
-      throw new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
-    };
-    const out = await run(make(), await bracket(3));
-    expect(out).toHaveLength(0);
-    expect(ctx.logs[0]).toMatch(/align_image_stack timed out after 1200000ms/);
+  describe('the alignment run the old way first and once more with -t 5 when it fails or times out (Task 210, D115, D125)', () => {
+    const failsBy = (call: Call, said = 'Error: An error occurred during optimization'): SysError => new SysError(call.cmd, call.args, 255, said);
+    const alignCalls = (): Call[] => calls.filter((c) => c.cmd === 'align_image_stack');
+
+    it('runs once, without -t, when the first run succeeds', async () => {
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(4);
+      expect(alignCalls()).toHaveLength(1);
+      expect(alignCalls()[0]!.args).not.toContain('-t');
+      expect(ctx.logs.some((l) => l.includes('retried'))).toBe(false);
+    });
+
+    it('runs again with -t 5 when the first run fails, goes on with what the second made, and says so in the log', async () => {
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw failsBy(call);
+        return fakeTools(call);
+      };
+      const group = await bracket(3);
+      const out = await run(make(), group);
+      expect(out).toHaveLength(4);
+      expect(out[3]!.variant).toBe('stacked');
+      expect(alignCalls()).toHaveLength(2);
+      const prefix = alignCalls()[0]!.args[alignCalls()[0]!.args.indexOf('-a') + 1]!;
+      expect(alignCalls()[0]!.args).toEqual(alignArgs(prefix, group.map((f) => f.path)));
+      expect(alignCalls()[1]!.args).toEqual(alignArgs(prefix, group.map((f) => f.path), true));
+      expect(alignCalls()[1]!.args).toContain('-t');
+      expect(calls.map((c) => c.cmd)).toEqual(['align_image_stack', 'align_image_stack', 'enfuse']);
+      expect(ctx.logs.filter((l) => l.includes('retried with -t 5'))).toHaveLength(1);
+      expect(ctx.logs.find((l) => l.includes('retried with -t 5'))).toContain('An error occurred during optimization');
+      expect(alignCalls()[1]!.opts.timeoutMs).toBe(20 * 60 * 1000);
+    });
+
+    it('reports the first failure and says the retry failed too when both fail', async () => {
+      tools = async (call) => {
+        throw failsBy(call, alignCalls().length === 1 ? 'Error: first words' : 'Error: second words');
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(0);
+      expect(alignCalls()).toHaveLength(2);
+      expect(ctx.logs).toHaveLength(1);
+      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 255: Error: first words; the retry with -t 5 failed too/);
+    });
+
+    it('does not run again when the job is cancelled during the first run', async () => {
+      tools = async (call) => {
+        ctx.cancel();
+        throw failsBy(call);
+      };
+      await expect(run(make(), await bracket(3))).rejects.toThrow(/cancelled/);
+      expect(alignCalls()).toHaveLength(1);
+    });
+
+    const timesOut = (call: Call): SysError => new SysError(call.cmd, call.args, null, '', 'align_image_stack timed out after 1200000ms', 'timeout');
+
+    it('runs again with -t 5 when the first run ran out of time (D125), under the same time bound, and says so in the log', async () => {
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack' && alignCalls().length === 1) throw timesOut(call);
+        return fakeTools(call);
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(4);
+      expect(alignCalls()).toHaveLength(2);
+      expect(alignCalls()[0]!.args).not.toContain('-t');
+      expect(alignCalls()[1]!.args).toContain('-t');
+      expect(alignCalls().map((c) => c.opts.timeoutMs)).toEqual([20 * 60 * 1000, 20 * 60 * 1000]);
+      expect(ctx.logs.filter((l) => l.includes('retried with -t 5'))).toHaveLength(1);
+      expect(ctx.logs.find((l) => l.includes('retried with -t 5'))).toContain('timed out after 1200000ms');
+    });
+
+    it('reports the first timeout and says the retry timed out too when both run out of time', async () => {
+      tools = async (call) => {
+        throw timesOut(call);
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(0);
+      expect(alignCalls()).toHaveLength(2);
+      expect(ctx.logs).toHaveLength(1);
+      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack timed out after 1200000ms; the retry with -t 5 timed out too/);
+    });
+
+    it('reports the first failure when it timed out and the retry failed, and the first timeout when it failed and the retry timed out', async () => {
+      tools = async (call) => {
+        throw alignCalls().length === 1 ? timesOut(call) : failsBy(call, 'Error: second words');
+      };
+      await run(make(), await bracket(3));
+      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack timed out after 1200000ms; the retry with -t 5 failed too \(align_image_stack exited with code 255: Error: second words\)/);
+      calls.length = 0;
+      ctx.logs.length = 0;
+      tools = async (call) => {
+        throw alignCalls().length === 1 ? failsBy(call, 'Error: first words') : timesOut(call);
+      };
+      await run(make(), await bracket(3));
+      expect(ctx.logs[0]).toMatch(/left as they are: align_image_stack exited with code 255: Error: first words; the retry with -t 5 timed out too/);
+    });
+
+    it('takes an abort that lands as the time bound is reached for a cancel: the runner says it timed out, the job says it was cancelled, one call', async () => {
+      tools = async (call) => {
+        ctx.cancel();
+        throw timesOut(call);
+      };
+      await expect(run(make(), await bracket(3))).rejects.toThrow(/cancelled/);
+      expect(alignCalls()).toHaveLength(1);
+    });
+
+    it('does not take what a timed-out first run left as the second run\'s pictures', async () => {
+      tools = async (call) => {
+        if (call.cmd !== 'align_image_stack') return fakeTools(call);
+        if (alignCalls().length === 1) {
+          await writeFile(`${call.args[call.args.indexOf('-a') + 1]!}0003.tif`, 'left over 3');
+          throw timesOut(call);
+        }
+        return fakeTools(call);
+      };
+      expect(await run(make(), await bracket(3))).toHaveLength(4);
+      expect(calls.find((c) => c.cmd === 'enfuse')!.args.some((a) => a.endsWith('aligned-0003.tif'))).toBe(false);
+    });
+
+    it('does not run again when the first run wrote too few pictures without failing (the second would see the same frames)', async () => {
+      tools = async (call) => {
+        if (call.cmd === 'align_image_stack') await writeFile(`${call.args[call.args.indexOf('-a') + 1]!}0000.tif`, 'one');
+        return ok;
+      };
+      await run(make(), await bracket(3));
+      expect(alignCalls()).toHaveLength(1);
+    });
+
+    it('does not run again when align_image_stack is not installed', async () => {
+      tools = async (call) => {
+        throw new Error(`${call.cmd} not found`);
+      };
+      await expect(run(make(), await bracket(3))).rejects.toThrow('align_image_stack not found');
+      expect(alignCalls()).toHaveLength(1);
+    });
+
+    it("does not take what a failed first run left as the second run's pictures", async () => {
+      // The first run writes a fourth picture and fails; the second writes three. Counted together they would be four for three.
+      tools = async (call) => {
+        if (call.cmd !== 'align_image_stack') return fakeTools(call);
+        const prefix = call.args[call.args.indexOf('-a') + 1]!;
+        if (alignCalls().length === 1) {
+          await writeFile(`${prefix}0000.tif`, 'left over 0');
+          await writeFile(`${prefix}0003.tif`, 'left over 3');
+          throw failsBy(call);
+        }
+        return fakeTools(call);
+      };
+      const out = await run(make(), await bracket(3));
+      expect(out).toHaveLength(4);
+      const enfuse = calls.find((c) => c.cmd === 'enfuse')!;
+      expect(enfuse.args.filter((a) => a.endsWith('.tif'))).toHaveLength(3);
+      expect(enfuse.args.some((a) => a.endsWith('aligned-0003.tif'))).toBe(false);
+    });
   });
 
   it('gives align_image_stack a time limit', async () => {

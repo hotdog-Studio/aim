@@ -14,7 +14,7 @@ beforeAll(() => {
   setStreamRunner(async (cmd, args) => {
     if (cmd === 'align_image_stack') {
       const prefix = args[args.indexOf('-a') + 1]!;
-      // After `-c 16` and, on Windows, `-t 5`.
+      // After `-c 16` and, on the retry, `-t 5`.
       const at = args.indexOf('-c') + 2;
       const inputs = args.slice(args[at] === '-t' ? at + 2 : at);
       await Promise.all(inputs.map((_, i) => writeFile(`${prefix}${String(i).padStart(4, '0')}.tif`, `aligned ${i}`)));

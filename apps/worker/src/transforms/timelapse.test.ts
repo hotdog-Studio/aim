@@ -57,17 +57,17 @@ describe('the arguments', () => {
   });
 
   it('builds the encode: concat in, constant frame rate, H.264 yuv420p, no audio, the output last', () => {
-    expect(ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { platform: 'linux', frames: 45 })).toEqual([
+    expect(ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { frames: 45 })).toEqual([
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-progress', 'pipe:1', '-nostats',
       '-f', 'concat', '-safe', '0', '-i', '/work/a.txt',
-      '-vf', String.raw`scale=-2:trunc(min(ih\,1080)/2)*2,format=yuv420p`,
-      '-fps_mode', 'cfr', '-r', '30', '-an',
+      '-vf', String.raw`scale=-2:trunc(min(ih\,1080)/2)*2,scale=out_range=tv,format=yuv420p`,
+      '-fps_mode', 'cfr', '-r', '30', '-frames:v', '45', '-an',
       '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-movflags', '+faststart', '/work/a.mp4',
     ]);
   });
 
   it('dates and attributes the container (R688): creation_time, then the camera as QuickTime keys, which needs use_metadata_tags', () => {
-    const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' }, { platform: 'linux' });
+    const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00Z', make: 'Canon', model: 'EOS R5' });
     expect(args.slice(-9)).toEqual([
       '-metadata', 'creation_time=2026-05-01T10:00:00Z',
       '-metadata', 'com.apple.quicktime.make=Canon',
@@ -75,38 +75,26 @@ describe('the arguments', () => {
       '-movflags', '+faststart+use_metadata_tags', '/work/a.mp4',
     ]);
     // Without a camera there is nothing for the QuickTime keys: plain +faststart, only the date.
-    const dated = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00Z' }, { platform: 'linux' });
+    const dated = ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), { creation_time: '2026-05-01T10:00:00Z' });
     expect(dated.slice(-5)).toEqual(['-metadata', 'creation_time=2026-05-01T10:00:00Z', '-movflags', '+faststart', '/work/a.mp4']);
   });
 });
 
-// Task 198: measured with the real ffmpeg of each machine (timelapse.lane.test.ts proves the result against it). Only Windows' ffmpeg 9 needs the two
-// additions, and the arguments of every other platform are what they always were.
-describe('ffmpegArgs: what ffmpeg 9 on Windows needs beyond the Linux arguments', () => {
-  const linux = ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { platform: 'linux', frames: 45 });
+// Task 210 (design §6.12, D115): the two additions are tool-version fixes, so every platform gets them. They were measured with ffmpeg 9 (the
+// Windows build); Debian's 5.1 takes them without a change in the output (timelapse.lane.test.ts proves both against the real tools).
+describe('ffmpegArgs: the range made explicit and the frame count held, everywhere', () => {
   const vf = (args: string[]): string => args[args.indexOf('-vf') + 1]!;
+  const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { frames: 45 });
 
-  it.each(['linux', 'darwin'] as const)('%s: no range conversion and no frame cap, whatever the frame count', (platform) => {
-    const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { platform, frames: 45 });
-    expect(args).toEqual(linux);
-    expect(args).not.toContain('-frames:v');
-    expect(vf(args)).not.toContain('out_range');
-    expect(ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), {}, { platform })).toEqual(ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), {}, { platform, frames: 7 }));
-  });
-
-  it('win32: the range is made limited before the pixel format, and the video holds one frame per picture', () => {
-    const args = ffmpegArgs('/work/a.txt', '/work/a.mp4', config({ fps: 30, max_height: 1080 }), {}, { platform: 'win32', frames: 45 });
+  it('makes the range limited before the pixel format, and the video holds one frame per picture', () => {
     expect(vf(args)).toBe(String.raw`scale=-2:trunc(min(ih\,1080)/2)*2,scale=out_range=tv,format=yuv420p`);
     expect(args.slice(args.indexOf('-r'), args.indexOf('-an') + 1)).toEqual(['-r', '30', '-frames:v', '45', '-an']);
-    // Everything else is the Linux argument list, in the same order: the two additions are the only difference.
-    const without = [...args];
-    without.splice(without.indexOf('-frames:v'), 2);
-    without[without.indexOf('-vf') + 1] = vf(linux);
-    expect(without).toEqual(linux);
   });
 
-  it('win32 without a frame count caps nothing (a caller that has none)', () => {
-    expect(ffmpegArgs('/work/a.txt', '/work/a.mp4', config(), {}, { platform: 'win32' })).not.toContain('-frames:v');
+  it('caps nothing when the caller has no frame count, and still makes the range explicit', () => {
+    const open = ffmpegArgs('/work/a.txt', '/work/a.mp4', config());
+    expect(open).not.toContain('-frames:v');
+    expect(vf(open)).toContain('scale=out_range=tv,format=yuv420p');
   });
 });
 

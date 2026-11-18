@@ -112,24 +112,23 @@ const metadataArgs = (tags: ContainerTags): string[] => [
   ...(tags.model === undefined ? [] : ['-metadata', `com.apple.quicktime.model=${tags.model}`]),
 ];
 
-/** What `ffmpegArgs` knows of the machine and the run: the platform it encodes on (default: this one) and how many frames the list holds. */
+/** What `ffmpegArgs` knows of the run: how many frames the list holds. */
 export interface EncodeTarget {
-  platform?: Platform;
   frames?: number;
 }
 
 /**
  * ffmpeg's arguments: the list in, an H.264 MP4 at a constant `fps` out, the container dated and attributed (R688), progress on stdout.
  *
- * On Windows (the fetched build is ffmpeg 9, the Linux image's is Debian's 5.1; Task 198) two things differ, measured with the real ffmpeg and
- * fixed there only, so the Linux arguments stay as they were: JPEG frames are full range and 9's `format=yuv420p` no longer converts the range, so
- * the video would be tagged full range (`yuvj420p`) where 5.1 makes limited-range `yuv420p`: `scale=out_range=tv` makes the range explicit; and
- * `-fps_mode cfr` adds one more frame at some rates (45 pictures at 30 fps gave 46 frames, because a duration of 0.033333 s is a hair
- * under a period): `-frames:v` holds the video to one frame per picture, which the rule "one video frame per picture" always meant.
+ * Two things are asked of every ffmpeg, on every platform (D115: they are fixes for a version of the tool, not for a platform, and gating them
+ * hid that; the Windows build is ffmpeg 9, Debian's is 5.1, and both give the same video with them; Task 198 measured the cause, Task 210
+ * widened them): JPEG frames are full range and 9's `format=yuv420p` no longer converts the range, so the video would be tagged full range
+ * (`yuvj420p`) where 5.1 makes limited-range `yuv420p`: `scale=out_range=tv` makes the range explicit; and `-fps_mode cfr` adds one more
+ * frame at some rates (45 pictures at 30 fps gave 46 frames, because a duration of 0.033333 s is a hair under a period): `-frames:v` holds
+ * the video to one frame per picture, which the rule "one video frame per picture" always meant.
  */
-export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, tags: ContainerTags = {}, target: EncodeTarget = {}): string[] => {
-  const windows = (target.platform ?? currentPlatform()) === 'win32';
-  return [
+export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, tags: ContainerTags = {}, target: EncodeTarget = {}): string[] =>
+  [
     '-hide_banner',
     '-loglevel',
     'error',
@@ -145,12 +144,12 @@ export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, t
     '-i',
     list,
     '-vf',
-    `${scaleFilter(config.max_height)}${windows ? ',scale=out_range=tv' : ''},format=yuv420p`,
+    `${scaleFilter(config.max_height)},scale=out_range=tv,format=yuv420p`,
     '-fps_mode',
     'cfr',
     '-r',
     String(config.fps),
-    ...(windows && target.frames !== undefined ? ['-frames:v', String(target.frames)] : []),
+    ...(target.frames !== undefined ? ['-frames:v', String(target.frames)] : []),
     '-an',
     '-c:v',
     'libx264',
@@ -163,7 +162,6 @@ export const ffmpegArgs = (list: string, out: string, config: TimelapseConfig, t
     tags.make === undefined && tags.model === undefined ? '+faststart' : '+faststart+use_metadata_tags',
     out,
   ];
-};
 
 // --- The transformer -------------------------------------------------------------------------------------
 

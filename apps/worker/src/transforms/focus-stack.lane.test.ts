@@ -114,7 +114,10 @@ async function alignedDifference(made: MadeFocusBracket, magnification: boolean)
   const work = path.join(dir, `aligned-${magnification ? 'm' : 'plain'}`);
   await mkdir(work, { recursive: true });
   // The lane test runs the tool directly on purpose: the comparison needs the same alignment without the transform's `-m`.
-  await execFileAsync(await realToolFile('align_image_stack'), alignArgs(path.join(work, 'a-'), made.files, magnification));
+  // Run as the product runs it (D115): the old way first and, when that fails (Hugin 2025 on a bracket whose frames grow), once more with `-t 5`.
+  const tool = await realToolFile('align_image_stack');
+  const prefix = path.join(work, 'a-');
+  await execFileAsync(tool, alignArgs(prefix, made.files, magnification)).catch(() => execFileAsync(tool, alignArgs(prefix, made.files, magnification, true)));
   const aligned = (await readdir(work)).filter((n) => /^a-\d{4}\.tif$/.test(n)).sort((a, b) => a.localeCompare(b));
   const [first, last] = await Promise.all([greySamples(path.join(work, aligned[0]!)), greySamples(path.join(work, aligned.at(-1)!))]);
   return first.reduce((sum, v, i) => sum + Math.abs(v - last[i]!), 0) / first.length;
