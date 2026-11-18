@@ -116,8 +116,8 @@ async function removeLeftovers(dir: string, deps: WriteTestDeps): Promise<string
 async function missingOrNot(dir: string, e: unknown): Promise<WriteCheck> {
   try {
     return (await stat(dir)).isDirectory() ? { ok: false, reason: oneLine(e) } : { ok: false, reason: `${dir} is not a folder` };
-  } catch (inner) {
-    return isMissing(inner) ? { ok: true } : { ok: false, reason: oneLine(inner) };
+  } catch (statError) {
+    return isMissing(statError) ? { ok: true } : { ok: false, reason: oneLine(statError) };
   }
 }
 
