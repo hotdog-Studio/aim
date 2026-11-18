@@ -7,7 +7,7 @@ import type { AfterImportEntry, AfterImportPlan, AfterImportRow } from './after-
 import { ACLS_ON_TEMP, denyOwnAccount, restoreAllDenies } from '../../test/helpers/win-acl.ts';
 
 // A pass-through that fails one call on a name the test sets: a move that breaks (EIO), a delete that breaks and a look at a file that cannot be read (EACCES).
-const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined, before: undefined as (() => Promise<void>) | undefined, after: undefined as (() => Promise<void>) | undefined, failNth: undefined as number | undefined, calls: 0, realpath: undefined as { folder: string; times: number; code: string } | undefined }));
+const broken = vi.hoisted(() => ({ rename: undefined as string | undefined, lstat: undefined as string | undefined, unlink: undefined as string | undefined, before: undefined as (() => Promise<void>) | undefined, after: undefined as (() => Promise<void>) | undefined, failNth: undefined as number | undefined, failWithNothing: false, calls: 0, realpath: undefined as { folder: string; times: number; code: string } | undefined }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -43,6 +43,8 @@ vi.mock('../fsutil.ts', async (importOriginal) => {
         await hook(); // something changes the folders between the proof and the move (a sync tool, another program)
       }
       broken.calls += 1;
+      // A rename that rejects with nothing at all.
+      if (broken.failNth === broken.calls && broken.failWithNothing) throw undefined;
       if (broken.failNth === broken.calls) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
       if (broken.rename !== undefined && String(src).endsWith(broken.rename)) throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' });
       const moved = await actual.renameRetry(src, dst, { wait: async () => undefined, ...deps }); // instant waits (R501)
@@ -84,6 +86,7 @@ afterEach(async () => {
   broken.before = undefined;
   broken.after = undefined;
   broken.failNth = undefined;
+  broken.failWithNothing = false;
   broken.calls = 0;
   broken.realpath = undefined;
   await rm(drop, { recursive: true, force: true });
@@ -845,6 +848,21 @@ describe('runAfterImport: the whole group is judged before its first member move
       expect(out.warnings?.[0]).toContain('could not put it back');
       expect(out.warnings?.[0]).toContain('EPERM');
       expect(await readdir(outside)).toEqual(['A.JPG']);
+      // The step's error points the right way: the warning is on a line of its own ABOVE the summary that carries this error.
+      expect(out.error).toContain('named on a line of its own above');
+      expect(out.error).not.toContain('next line');
+    });
+
+    it('still produces the warning when the put-back rejects with nothing at all', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      broken.before = swapDoneFolder();
+      broken.failNth = 2;
+      broken.failWithNothing = true;
+      const out = await runAfterImport(plan({ entries: [entry], wait: instant }));
+      expect(out).toMatchObject({ handled: 0, stayed: 1 });
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain('could not put it back');
+      expect(out.warnings?.[0]).toContain(path.join(drop, '.aim-done', 'phone', 'DCIM', 'A.JPG'));
     });
 
     it('says it too when an earlier member of the step has already failed: the first error does not hide it', async () => {
@@ -912,8 +930,27 @@ describe('runAfterImport: the whole group is judged before its first member move
       expect(out).toMatchObject({ handled: 1, stayed: 0 });
       expect(out.warnings).toHaveLength(1);
       expect(out.warnings?.[0]).toContain('could not be made');
+      expect(out.warnings?.[0]).toContain('proven inside the drop folder earlier in this step');
+      expect(out.warnings?.[0]).not.toContain('a moment before');
       expect(out.warnings?.[0]).toContain('EPERM');
       expect(out.warnings?.[0]).toContain(path.join(done, 'A.JPG'));
+      expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
+    });
+
+    it('does not retry a look that fails with a code that is no transient refusal (EIO), counts the file moved and says why the check could not be made', async () => {
+      const entry = await put('phone/DCIM/A.JPG', 'abc');
+      const done = path.join(drop, '.aim-done', 'phone', 'DCIM');
+      broken.after = () => {
+        broken.realpath = { folder: done, times: 1, code: 'EIO' };
+        return Promise.resolve();
+      };
+      const waits: number[] = [];
+      const out = await runAfterImport(plan({ entries: [entry], wait: (ms) => { waits.push(ms); return Promise.resolve(); } }));
+      expect(out).toMatchObject({ handled: 1, stayed: 0 });
+      expect(waits).toEqual([]);
+      expect(out.warnings).toHaveLength(1);
+      expect(out.warnings?.[0]).toContain('could not be made');
+      expect(out.warnings?.[0]).toContain('EIO');
       expect(await tree()).toEqual(['.aim-done/phone/DCIM/A.JPG']);
     });
   });

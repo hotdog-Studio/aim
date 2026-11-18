@@ -491,7 +491,7 @@ async function handleOne(plan: AfterImportPlan, where: Where, entry: AfterImport
   if (landed.kind === 'unknown') {
     // The file has moved, into a folder proven inside the drop folder a moment ago: it is counted as moved (the record matches the disk) and the
     // check that could not be made is said. It is not moved back on a guess.
-    where.warnings.push(`${entry.relpath}: AIM moved this file to ${landing}, into a folder that was inside the drop folder a moment before; the check afterwards that it landed there could not be made (${landed.why})`);
+    where.warnings.push(`${entry.relpath}: AIM moved this file to ${landing}, into a folder that was proven inside the drop folder earlier in this step; the check afterwards that it landed there could not be made (${landed.why})`);
     return { result: 'handled', bytes, counted: true };
   }
   throw new Error(await putBack(where, entry, src, landing, landed));
@@ -537,17 +537,17 @@ async function putBack(where: Where, entry: AfterImportEntry, src: string, landi
   let failure: unknown;
   try {
     await renameRetry(landing, src);
-    return `${entry.relpath}: its done folder ${cause} (it changed while the file was moved; the file is back where it was)`;
+    return `its done folder ${cause} (it changed while the file was moved; the file is back where it was)`;
   } catch (e) {
     failure = e;
   }
-  const origin = (failure as NodeJS.ErrnoException).code === 'ENOENT' && (await folderIsGone(path.dirname(src))) ? ' (the folder it came from is not there any more)' : '';
+  const origin = (failure as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' && (await folderIsGone(path.dirname(src))) ? ' (the folder it came from is not there any more)' : '';
   const placed =
     landed.kind === 'outside'
       ? `AIM moved this file to ${landing}, which is in ${landed.real}, outside the drop folder`
       : `AIM moved this file to ${landing}, but that folder was not there when looked at afterwards, so AIM does not know where the file is now`;
   where.warnings.push(`${entry.relpath}: ${placed}, and could not put it back: ${messageOf(failure)}${origin}`);
-  return `${entry.relpath}: its done folder ${cause} (it changed while the file was moved; the file could not be put back, see the next line of the log)`;
+  return `its done folder ${cause} (it changed while the file was moved; the file could not be put back: it is named on a line of its own above)`;
 }
 
 /** The folders a step works in, and their real paths. */
