@@ -799,22 +799,6 @@ describe('<SettingsPage>', () => {
       cy.get(section('Sources')).find('li[aria-label="Card reader"]').should('contain.text', 'Not available on Windows').and('not.contain.text', 'Needs');
     });
 
-    it('says "Built in on this system" for a tool AIM does the work of itself, in the Tools section, and puts no "Needs" on the header', () => {
-      const builtIn: ToolView[] = [
-        { name: 'heif-convert', found: false, builtIn: true, neededBy: [need('transform', 'heif')] },
-        { name: 'heif-info', found: true, path: 'C:\\tools\\heif-info.exe', builtIn: true, neededBy: [need('transform', 'heif')] },
-      ];
-      const withHeif: MaskedSettings = {
-        ...withVideo,
-        settings: AppSettingsSchema.parse({ ...doc, transforms: [{ id: 'pics', type: 'heif', name: 'Pictures', config: {} }] }),
-        plugins: [...plugins, described('transformer', 'heif', {})],
-      };
-      mountWithTools(builtIn, withHeif);
-      cy.get('section#tools li:contains("heif-convert")').should('contain.text', 'Built in on this system: AIM does not use this program (heif)').and('not.contain.text', 'Not installed');
-      cy.get('section#tools li:contains("heif-info")').should('contain.text', 'Built in on this system').and('not.contain.text', 'Found at');
-      cy.get(section('Pipeline')).find('li[aria-label="Pictures"]').should('not.contain.text', 'Needs');
-    });
-
     it('shows no "Needs" line when nothing is missing', () => {
       mountWithTools(tools.map((t) => ({ name: t.name, found: true, path: `/usr/bin/${t.name}`, neededBy: t.neededBy })));
       cy.get(section('Sources')).should('not.contain.text', 'Needs');

@@ -124,28 +124,6 @@ describe('a tool with no Windows build (unavailable)', () => {
   });
 });
 
-describe('a tool AIM does the work of itself (built in)', () => {
-  const heifConvert: ToolView = { name: 'heif-convert', found: false, builtIn: true, neededBy: [need('transform', 'heif')] };
-  const heifInfo: ToolView = { name: 'heif-info', found: true, path: 'C:\\tools\\heif-info.exe', builtIn: true, neededBy: [need('transform', 'heif')] };
-
-  it('is never counted as missing, found or not', () => {
-    expect(missingCount([heifConvert, heifInfo])).toBe(0);
-    expect(missingCount([heifConvert, missing('ffmpeg', need('core', 'thumbnails'))])).toBe(1);
-  });
-
-  it('puts no "Needs … not installed" on the feature that would have needed it', () => {
-    expect(needsNotes([heifConvert, heifInfo], 'transform', 'heif')).toEqual([]);
-    expect(needsNotes([heifConvert, missing('ffmpeg', need('transform', 'heif'))], 'transform', 'heif')).toEqual(['Needs ffmpeg, which is not installed']);
-  });
-
-  it('is a row of the Tools section that says it is built in and which feature does it, whether the program is installed or not', () => {
-    const names = (n: ToolView['neededBy'][number]): string => `${n.kind}:${n.typeId}`;
-    expect(toolLine(heifConvert, names)).toBe('Built in on this system: AIM does not use this program (transform:heif)');
-    expect(toolLine(heifInfo, names)).toBe('Built in on this system: AIM does not use this program (transform:heif)');
-    expect(toolLine({ ...heifConvert, neededBy: [] }, names)).toBe('Built in on this system: AIM does not use this program');
-  });
-});
-
 describe('featureName', () => {
   const plugins = [
     { kind: 'transformer' as const, typeId: 'video', displayName: 'Video proxy / compatible MP4' },

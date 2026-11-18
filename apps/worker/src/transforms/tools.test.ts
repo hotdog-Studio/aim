@@ -237,9 +237,9 @@ describe('runTool', () => {
 
   it('passes a "not found" error through as it is', async () => {
     fake(async () => {
-      throw new Error('heif-convert not found');
+      throw new Error('dnglab not found');
     });
-    await expect(runTool('heif-convert', [], { ctx })).rejects.toThrow('heif-convert not found');
+    await expect(runTool('dnglab', [], { ctx })).rejects.toThrow('dnglab not found');
   });
 
   it('says "<tool> not found" for a binary that is not installed (the real runner)', async () => {

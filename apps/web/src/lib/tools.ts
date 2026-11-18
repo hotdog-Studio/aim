@@ -23,12 +23,9 @@ const HELPER_MISSING = 'missing from this AIM build';
  */
 const UNAVAILABLE = 'Not available on Windows';
 
-/** The words for a tool AIM does the work of itself on the worker's system: nothing to install. */
-const BUILT_IN = 'Built in on this system: AIM does not use this program';
-
 /** How many tools an enabled feature needs and AIM cannot start (a `.cmd` shim counts; one with no build for this system does not). Tools, not features. */
 export function missingCount(tools: readonly ToolView[]): number {
-  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.builtIn !== true && tool.neededBy.some((need) => need.enabled)).length;
+  return tools.filter((tool) => !tool.found && tool.unavailable !== true && tool.neededBy.some((need) => need.enabled)).length;
 }
 
 /** `a`, `a and b`, `a, b and c`. */
@@ -50,7 +47,7 @@ export function needsNotes(tools: readonly ToolView[], kind: Need['kind'], typeI
   const on = tools.some((tool) => needsOf(tool).some((need) => need.enabled));
   const needed = tools.filter((tool) => !tool.found && needsOf(tool).some((need) => need.enabled || !on));
   const notes: string[] = [];
-  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.builtIn !== true && tool.name !== HELPER);
+  const absentTools = needed.filter((tool) => !shimmed(tool) && tool.unavailable !== true && tool.name !== HELPER);
   const absent = absentTools.map((tool) => tool.name);
   const how = absentTools.some((tool) => tool.fetchable === true) ? ` (${FETCH_HINT})` : '';
   if (absent.length > 0) notes.push(`Needs ${listed(absent)}, which ${absent.length === 1 ? 'is' : 'are'} not installed${how}`);
@@ -79,10 +76,6 @@ function neededByText(tool: ToolView, nameOf: (need: Need) => string): string {
 
 /** A row of the Tools section: where a found tool is, or that it is not installed (or a shim) and which features need it. */
 export function toolLine(tool: ToolView, nameOf: (need: Need) => string): string {
-  if (tool.builtIn === true) {
-    const features = neededByText(tool, nameOf);
-    return features === '' ? BUILT_IN : `${BUILT_IN} (${features})`;
-  }
   if (tool.found && tool.bundled === true) return `Included with AIM at ${tool.path ?? ''}`;
   if (tool.found) return tool.runs === undefined ? `Found at ${tool.path ?? ''}` : `Found at ${tool.path ?? ''}, started through ${tool.runs}`;
   const by = neededByText(tool, nameOf);

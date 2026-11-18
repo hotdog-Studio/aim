@@ -641,7 +641,7 @@ async function provingOf({ platform, now, sleep, log, deps }) {
   const pins = deps.pins ?? pinsOf(readFileSync(path.join(ROOT, 'Dockerfile'), 'utf8'), readFileSync(path.join(ROOT, 'scripts', 'ascmhl-requirements.txt'), 'utf8'));
   const spec = probe.probeSpec({ platform, pins });
   const prove = async (exec) => {
-    const problems = await probe.proveImage({ spec, exec, now, sleep, log });
+    const problems = await probe.proveImage({ spec, exec, now, sleep, log, heic: (deps.readFile ?? readFileSync)(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic')) });
     // the image's own deploy is asked here, as a warning (the build folder's is proved at build time: build-app's checkLockedVersions)
     probe.checkImageLock({ exec, dir: '/app/worker', lockText: (deps.readFile ?? readFileSync)(path.join(ROOT, 'pnpm-lock.yaml'), 'utf8'), log });
     return problems;

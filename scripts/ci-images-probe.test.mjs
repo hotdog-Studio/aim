@@ -531,6 +531,79 @@ describe('proveImage', () => {
 });
 
 
+describe('proveImage and the HEIC decoder child (Task 209: the image has no HEIC program, so the child is what a HEIC import stands on)', () => {
+  const spec = probeSpec({ platform: 'arm64', manifest: undefined, pins });
+  const heic = readFileSync(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
+  const OUTPUTS = {
+    ffmpeg: 'ffmpeg version 7', ffprobe: 'ffprobe version 7', rclone: `rclone v${pins.rclone}`, restic: `restic ${pins.restic} compiled`, dnglab: `dnglab ${pins.dnglab}`,
+    align_image_stack: 'align_image_stack: align overlapping images', enfuse: 'enfuse 4', enblend: 'enblend 4',
+    pto_gen: 'pto_gen: generate project file from images', cpfind: 'cpfind 2', cpclean: 'cpclean: remove wrong control points', autooptimiser: 'autooptimiser: optimize image positions',
+    pano_modify: 'pano_modify: change output parameters', hugin_executor: 'x', blockdev: 'blockdev from util-linux',
+  };
+  const probeAnswer = JSON.stringify({
+    login: { setup: 201, login: 200, session: true },
+    tools: spec.probes.map((p) => ({ name: p.name, state: 'answered', path: `/usr/bin/${p.name}`, status: p.name === 'hugin_executor' ? 255 : 0, signal: null, out: OUTPUTS[p.name] })),
+    modules: spec.modules.map((m) => ({ name: m.name, status: 'ok' })),
+  });
+  const clock = () => {
+    let t = 0;
+    return { now: () => t, sleep: async (ms) => void (t += ms) };
+  };
+  const GOOD = { childFile: true, status: 0, size: 900, head: 'ffd8ff' };
+  /** An exec that answers the probe with a good report and the decoder check with `decoder`; it records every command it was given. */
+  const execWith = (decoder, seen = []) => (args) => {
+    seen.push(args);
+    return args[2].includes('aim-heif-') ? JSON.stringify(decoder) : probeAnswer;
+  };
+
+  it('starts the check with the child that sits beside the worker\'s main.mjs, on the committed picture, and logs that it decoded', async () => {
+    const seen = [];
+    const said = [];
+    const problems = await proveImage({ spec, exec: execWith(GOOD, seen), ...clock(), log: (l) => said.push(l), heic });
+    assert.deepEqual(problems, []);
+    const command = seen.find((args) => args[2].includes('aim-heif-'));
+    const given = JSON.parse(Buffer.from(/Buffer\.from\('([^']+)','base64'\)\.toString\(\)\);const fs/.exec(command[2])[1], 'base64').toString());
+    assert.equal(given.child, '/app/worker/dist/heif-wasm-child.mjs');
+    assert.deepEqual(Buffer.from(given.heic, 'base64'), heic);
+    assert.ok(said.includes('start check: probe: the HEIC decoder child decodes a picture to a JPEG in the container'));
+  });
+
+  it('is not asked without a picture (the unit tests of the probe itself bring none)', async () => {
+    const seen = [];
+    assert.deepEqual(await proveImage({ spec, exec: execWith(GOOD, seen), ...clock(), log: () => undefined }), []);
+    assert.equal(seen.some((args) => args[2].includes('aim-heif-')), false);
+  });
+
+  it('fails a build that lost the child file, naming the file', async () => {
+    const problems = await proveImage({ spec, exec: execWith({ childFile: false }), ...clock(), log: () => undefined, heic });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /heif-wasm-child\.mjs is not in the image \(\/app\/worker\/dist\/heif-wasm-child\.mjs\)/);
+  });
+
+  it('fails a child that exits non-zero, with its last line', async () => {
+    const problems = await proveImage({ spec, exec: execWith({ childFile: true, status: 1, stderr: 'Cannot find package libheif-js' }), ...clock(), log: () => undefined, heic });
+    assert.deepEqual(problems, ['the decoder child exited 1: Cannot find package libheif-js']);
+  });
+
+  it('fails an empty output and an output that is not a JPEG', async () => {
+    const empty = await proveImage({ spec, exec: execWith({ childFile: true, status: 0, size: 0 }), ...clock(), log: () => undefined, heic });
+    assert.deepEqual(empty, ['the decoder child exited 0 but wrote no file']);
+    const notJpeg = await proveImage({ spec, exec: execWith({ childFile: true, status: 0, size: 12, head: '524946' }), ...clock(), log: () => undefined, heic });
+    assert.deepEqual(notJpeg, ['the decoder child wrote 12 bytes that do not start like a JPEG (524946)']);
+  });
+
+  it('adds its problem to the probe\'s own, and a decoder check that cannot run is a problem too', async () => {
+    const exec = (args) => {
+      if (args[2].includes('aim-heif-')) throw new Error('docker exec: container is gone');
+      return JSON.stringify({ ...JSON.parse(probeAnswer), login: { setup: 201, login: 200, session: false } });
+    };
+    const problems = await proveImage({ spec, exec, ...clock(), log: () => undefined, heic });
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /^sign-in:/);
+    assert.equal(problems[1], 'the decoder check could not run in the container: docker exec: container is gone');
+  });
+});
+
 describe('the image\'s worker against the lockfile (M11)', () => {
   const lockText = "lockfileVersion: '9.0'\npackages:\n  'sharp@0.34.1': {}\n  '@immich/cli@3.3.5': {}\n  'libheif-js@1.23.5': {}\n";
 

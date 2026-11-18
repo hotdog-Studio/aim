@@ -35,9 +35,6 @@ export interface ShimTool {
 
 export type ResolvedTool = RunnableTool | ShimTool;
 
-/** The names a tool answers to, in the order they are tried in each folder. Newer libheif renames `heif-convert` to `heif-dec`. */
-export const TOOL_ALIASES: Readonly<Record<string, readonly string[]>> = { 'heif-convert': ['heif-convert', 'heif-dec'] };
-
 /** How long a lookup (found or missing) is remembered unless `forgetTools()` drops it first. */
 export const TOOL_CACHE_MS = 30_000;
 
@@ -179,15 +176,12 @@ export function createToolResolver(opts: ToolResolverOptions): ToolResolver {
 
   /** The first file of `name` in `places`, in order. */
   const searchPlaces = async (name: string, places: Place[]): Promise<ResolvedTool | undefined> => {
-    const names = TOOL_ALIASES[name] ?? [name];
     for (const place of places) {
-      for (const alias of names) {
-        for (const ext of extensionsFor(alias, env, platform)) {
-          const file = path.resolve(place.dir, alias + ext);
-          if (!(await runnableFile(file, platform))) continue; // NOSONAR S9382: the first hit in the lookup order wins, so the probes are one after the other
-          if (platform === 'win32' && isShimName(file)) return { name, path: file, via: place.via, runnable: false, reason: 'cmd-shim' };
-          return { name, path: file, via: place.via, runnable: true };
-        }
+      for (const ext of extensionsFor(name, env, platform)) {
+        const file = path.resolve(place.dir, name + ext);
+        if (!(await runnableFile(file, platform))) continue; // NOSONAR S9382: the first hit in the lookup order wins, so the probes are one after the other
+        if (platform === 'win32' && isShimName(file)) return { name, path: file, via: place.via, runnable: false, reason: 'cmd-shim' };
+        return { name, path: file, via: place.via, runnable: true };
       }
     }
     return undefined;

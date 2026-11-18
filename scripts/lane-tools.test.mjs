@@ -343,11 +343,13 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
   it('puts every lane probe in exactly one install group, and every tool AIM starts that has a Windows build in one too', () => {
     const inGroups = WINDOWS_TOOL_GROUPS.flatMap((g) => g.names);
     assert.equal(new Set(inGroups).size, inGroups.length, 'a tool is in two groups');
-    for (const { cmd } of probesFor(PINS)) assert.ok(inGroups.includes(cmd), `probe ${cmd} is in no group`);
+    // heif-enc (the lane's HEIC maker) is asked of Linux only, so no Windows group installs it.
+    for (const { cmd } of probesForHost(PINS, 'win32')) assert.ok(inGroups.includes(cmd), `probe ${cmd} is in no group`);
+    for (const name of LINUX_ONLY_PROBES) assert.ok(!inGroups.includes(name), `${name} is asked of Linux only and is in a Windows group`);
     // The Windows helper is built with AIM, not installed from a group: it has no row in the table. Any other tool, a Windows-only one too, does.
     const onWindows = toolNames().filter((name) => name !== HELPER_TOOL && allNeeds().some((n) => n.tools.includes(name) && n.windows !== false));
     for (const name of onWindows) assert.ok(inGroups.includes(name), `${name} (TOOL_NEEDS) is in no group`);
-    const known = new Set([...probesFor(PINS).map((p) => p.cmd), ...toolNames()]);
+    const known = new Set([...probesForHost(PINS, 'win32').map((p) => p.cmd), ...toolNames()]);
     for (const name of inGroups) assert.ok(known.has(name), `${name} is in a group but is no probe and no TOOL_NEEDS tool`);
   });
 
@@ -460,12 +462,6 @@ describe('the Windows tools list (Task 197): docs/deploy.md, the install groups,
       assert.match(text, /dist\\aim\\tools/);
       assert.match(text, /links or copies/);
       assert.doesNotMatch(text, /nothing is changed anywhere else/);
-    });
-
-    it('says HEIC/HEIF is built into AIM on Windows (no program to fetch), not that it is unavailable', () => {
-      const row = rows.find((l) => l.startsWith('| libheif tools |'));
-      assert.match(row, /built into AIM/);
-      assert.doesNotMatch(row, /not available on Windows|D74|MSYS2/);
     });
 
     it('says what only an owner\u2019s run settles about Hugin: whether msiexec /a works without administrator rights, and what then shows', () => {

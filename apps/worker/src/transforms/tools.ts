@@ -3,7 +3,7 @@ import { stream, SysError } from '../sys.ts';
 import type { SysErrorKind } from '../sys.ts';
 
 /**
- * What every built-in transform runs its tools through (ffmpeg, exiftool, heif-convert, ...): `sys.ts`'s
+ * What every built-in transform runs its tools through (ffmpeg, exiftool, dnglab, ...): `sys.ts`'s
  * streaming runner with the job's cancel wired to the child, the last stderr lines in the error, and
  * ffmpeg's `-progress pipe:1` output turned into the bytes the job's progress counts (R532).
  */

@@ -14,7 +14,7 @@ so an empty folder is fine.
 
 Two ways to use the slot, both the owner's:
 
-- **On a machine with libheif** (`libheif-examples` on Debian or Ubuntu, `libheif` with Homebrew): copy the files in and run
+- **On any machine** (the HEIC transform decodes with the built-in decoder, so no libheif is needed): copy the files in and run
   `corepack pnpm exec vitest run apps/worker/src/transforms/heif.lane.test.ts`. Nothing needs committing. The RAW and MPO
   files need only exiftool and sharp, which every install has: run
   `corepack pnpm exec vitest run apps/worker/src/transforms/preview-jpeg.lane.test.ts`.

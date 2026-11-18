@@ -288,6 +288,13 @@ describe('what the strict-decode offset and the 10-bit behaviour stand on', () =
     // The describe holding the case is gated on heif-enc only, and the case itself is a plain `it` that judges the real 10-bit file against the known scene.
     expect(lane).toMatch(/describe\.skipIf\(!HAS_HEIF\)\('the HEIC\/HEIF transform over files heif-enc makes'/);
     expect(lane).toMatch(/^ {4}it\('makes the picture of the known scene of a 10-bit file[^\n]*\n {6}const jpeg = await deriveOne\('tenBit'\);/m);
+    // The case's body, not only its title: the picture is judged against the scene it was encoded from, and both limits are asserted.
+    const from = lane.search(/^ {4}it\('makes the picture of the known scene of a 10-bit file/m);
+    const body = lane.slice(from, lane.indexOf('\n    });\n', from));
+    expect(body).toMatch(/await writeSceneSource\(truth, \{ width: 320, height: 240 \}\)/);
+    expect(body).toMatch(/await pixelDifference\(jpeg, truth\)/);
+    expect(body).toMatch(/expect\(difference\.mean[^\n]*\)\.toBeLessThan\(\d+(?:\.\d+)?\)/);
+    expect(body).toMatch(/expect\(worstQuarter[^\n]*\)\.toBeLessThan\(\d+(?:\.\d+)?\)/);
     expect(lane).not.toMatch(/\b(?:it|describe)\.(?:skip|todo)\b|\bxit\(|\bxdescribe\(/);
   });
 });

@@ -21,6 +21,7 @@
 import { Buffer } from 'node:buffer';
 import path from 'node:path';
 import { checkTools, PROBE_TIMEOUT_MS } from './assert-lane-tools.mjs';
+import { proveHeifChild } from './heif-child-proof.mjs';
 import { parseLockfile } from './third-party.mjs';
 import { probesFor } from './lane-tools.mjs';
 
@@ -312,7 +313,7 @@ function failureWords(error, printed) {
  * (empty: all good); warnings are logged. An app that answers 401/403 or another non-200 (not a 5xx, which can be the worker a moment before its API
  * answers) ends it at once with that status. `exec(args, { timeoutMs })` is `docker exec <container> ...` returning stdout, throwing on a non-zero exit.
  */
-export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, intervalMs = 3000, log }) {
+export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, intervalMs = 3000, log, heic }) {
   const started = now();
   let last = 'no answer';
   // One round per call, the next one after the wait: sequential and bounded by `timeoutMs`, with no loop around an await.
@@ -326,12 +327,24 @@ export function proveImage({ spec, exec, now, sleep, timeoutMs = 90_000, interva
       if (status !== undefined && status < 500) return [httpProblem(status, printed.step)];
       last = failureWords(error, printed);
     }
-    if (report !== undefined) return judge(report, spec, log);
+    if (report !== undefined) return [...judge(report, spec, log), ...(heic === undefined ? [] : await proveDecoder({ spec, exec, heic, log }))];
     if (now() - started >= timeoutMs) return [`the probe inside the container never got a tools list within ${Math.round(timeoutMs / 1000)} s (last: ${last})`];
     await sleep(intervalMs);
     return round();
   };
   return round();
+}
+
+/**
+ * The built-in HEIC decoder's child in the container decodes `heic` (the bytes of a small picture) to a JPEG, started with the very file the worker starts, beside its `main.mjs`
+ * (scripts/heif-child-proof.mjs): the check that a build lost neither the child's entry nor its way to `libheif-js`. Resolves with the problems (none, or the one line that says which step failed).
+ */
+export async function proveDecoder({ spec, exec, heic, log }) {
+  const from = spec.modules.find((m) => m.name === 'libheif-js')?.from ?? '';
+  const child = from.replace(/main\.mjs$/, 'heif-wasm-child.mjs');
+  const problem = await proveHeifChild({ run: (args) => exec(args, { timeoutMs: 180_000 }), child, heic });
+  if (problem === undefined) log('start check: probe: the HEIC decoder child decodes a picture to a JPEG in the container');
+  return problem === undefined ? [] : [problem];
 }
 
 function judge(report, spec, log) {

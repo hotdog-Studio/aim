@@ -4,7 +4,6 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Platform } from '@aim/core/platform';
 import {
-  TOOL_ALIASES,
   TOOL_CACHE_MS,
   bundledImmichEntry,
   bundledDirOf,
@@ -140,29 +139,6 @@ describe.each<Platform>(['linux', 'win32'])('the lookup order on %s', (platform)
     expect(await lazy.resolve('restic')).toBeUndefined();
     folder.dir = path.join(root, 'tools');
     expect(await lazy.resolve('restic')).toMatchObject({ path: inTools, via: 'tools' });
-  });
-});
-
-describe('heif-convert and its renamed tool', () => {
-  it.each<Platform>(['linux', 'win32'])('%s: heif-dec alone answers a lookup of heif-convert, under the name asked for', async (platform) => {
-    const dec = touch(`onpath/${fileOf(platform, 'heif-dec')}`);
-    expect(TOOL_ALIASES['heif-convert']).toEqual(['heif-convert', 'heif-dec']);
-    expect(await resolverFor(platform).resolver.resolve('heif-convert')).toEqual({ name: 'heif-convert', path: dec, via: 'path', runnable: true });
-  });
-
-  it.each<Platform>(['linux', 'win32'])('%s: heif-convert wins over heif-dec in the same folder, and a folder earlier in the order wins over both', async (platform) => {
-    const convert = touch(`onpath/${fileOf(platform, 'heif-convert')}`);
-    touch(`onpath/${fileOf(platform, 'heif-dec')}`);
-    const { resolver } = resolverFor(platform);
-    expect(await resolver.resolve('heif-convert')).toMatchObject({ path: convert });
-    resolver.forget();
-    const dec = touch(`tools/${fileOf(platform, 'heif-dec')}`);
-    expect(await resolver.resolve('heif-convert')).toMatchObject({ path: dec, via: 'tools' });
-  });
-
-  it('a lookup of heif-dec by that name finds only heif-dec', async () => {
-    touch('onpath/heif-convert');
-    expect(await resolverFor('linux').resolver.resolve('heif-dec')).toBeUndefined();
   });
 });
 

@@ -31,6 +31,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { URL } from 'node:url';
 import { promisify } from 'node:util';
 import { byCodePoint } from '../apps/web/cypress/support/code-point.ts';
+import { proveHeifChild } from './heif-child-proof.mjs';
 import { HEAD_SCRIPT } from '../apps/web/src/lib/theme.ts';
 import { helperProblem, missingToolsMessage, NATIVE_TOOLS, shownPath, smokeOptions, toolFound } from './smoke-options.mjs';
 import { themeScriptProblem } from './theme-script.mjs';
@@ -72,6 +73,8 @@ const TOOLS = [
   ['blockdev', ['--version'], 'blockdev from util-linux'],
 ];
 const TOOL_TIMEOUT_MS = 60_000;
+/** Where the worker's decoder child is in the image (the Dockerfile's `COPY --from=build /out/worker ./worker` under /app). */
+const HEIF_CHILD_IN_IMAGE = '/app/worker/dist/heif-wasm-child.mjs';
 const USER = { username: 'smoke', password: randomBytes(6).toString('hex') };
 const CARD = 'basic';
 const CLIP = 'MOV00004.MP4';
@@ -172,6 +175,24 @@ async function toolCheck(tool, args, expected) {
 /** Every tool a transform needs, one after the other: each one's container is quick and the first failure is the report. */
 async function checkTools() {
   for (const [tool, args, expected] of TOOLS) await toolCheck(tool, args, expected); // NOSONAR one container at a time by design: ordered log lines, and the first failure is the report
+}
+
+/**
+ * The image's HEIC decoder child decodes a small committed picture to a JPEG (scripts/heif-child-proof.mjs, D114): the Linux image has no HEIC program any more, so this is
+ * the check that the child the worker starts is in the build and loads its decoder. One container; the picture travels in the command, no mount.
+ */
+async function checkHeifChild() {
+  const heic = await readFile(path.join(ROOT, 'test', 'fixtures', 'heic', 'scene-320.heic'));
+  const run = async ([cmd, ...args]) => {
+    const { stdout } = await execFileAsync('docker', ['run', '--rm', '--pull', 'never', '--entrypoint', cmd, IMAGE, ...args], { timeout: TOOL_TIMEOUT_MS });
+    return stdout;
+  };
+  const problem = await proveHeifChild({ run, child: HEIF_CHILD_IN_IMAGE, heic });
+  if (problem !== undefined) {
+    last = `docker run ${IMAGE} node -e <the HEIC decoder check> -> ${problem}`;
+    throw new Error(`the image ${IMAGE}: ${problem}`);
+  }
+  ok('image: the HEIC decoder child decodes a picture to a JPEG');
 }
 
 /** A Next HTML page (a 404) runs to kilobytes of markup; its head says enough. */
@@ -536,6 +557,7 @@ async function clipVideoRow(job) {
 
 try {
   if (!OPTIONS.native) await checkTools();
+  if (!OPTIONS.native) await checkHeifChild();
   await waitForHealth();
   await setUp();
   await checkThemeScript();

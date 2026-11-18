@@ -124,14 +124,13 @@ describe('settingsHealth (the Settings page: R117 deliveries, SW-A-01 repairs, o
     expect((await settingsHealth()).tools).toEqual([]);
   });
 
-  it('leaves out a tool whose bundled, fetchable or builtIn flag is not the true the worker sets', async () => {
+  it('leaves out a tool whose bundled or fetchable flag is not the true the worker sets', async () => {
     const tool = { name: 'rclone', found: false, neededBy: [{ kind: 'exporter', typeId: 'rclone', enabled: true }] };
     const flagged = [
       { ...tool, name: 'a', fetchable: true },
       { ...tool, name: 'b', bundled: true, found: true },
-      { ...tool, name: 'c', builtIn: true },
     ];
-    const odd = ['bundled', 'fetchable', 'builtIn'].flatMap((flag) => [{ ...tool, name: `${flag}-false`, [flag]: false }, { ...tool, name: `${flag}-text`, [flag]: 'yes' }]);
+    const odd = ['bundled', 'fetchable'].flatMap((flag) => [{ ...tool, name: `${flag}-false`, [flag]: false }, { ...tool, name: `${flag}-text`, [flag]: 'yes' }]);
     await start({ 'GET /state': () => ({ status: 200, body: healthWith({ tools: [...flagged, ...odd] }) }) });
     expect((await settingsHealth()).tools).toEqual(flagged);
   });

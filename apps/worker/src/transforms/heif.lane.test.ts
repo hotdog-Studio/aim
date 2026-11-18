@@ -224,6 +224,23 @@ describe('the HEIC/HEIF transform with the built-in decoder, over real HEVC file
       await expect(derive(junk)).rejects.toThrow('the file is not a HEIC/HEIF file libheif can read');
     });
   });
+
+  describe('the owner\'s own files', () => {
+    it.skipIf(!existsSync(path.join(OWNER_DIR, OWNER_FILES[0])))('converts the phone HEIC with its capture time and camera', async () => {
+      const source = path.join(OWNER_DIR, OWNER_FILES[0]);
+      const made = await derive(source);
+      expect(made).toHaveLength(1);
+      expect(await datesOf(made[0]!.path!)).toEqual(await datesOf(source));
+      expect((await tagsOf(made[0]!.path!)).Orientation).not.toBe(6);
+    });
+
+    it.skipIf(!existsSync(path.join(OWNER_DIR, OWNER_FILES[1])))('converts or passes through the camera HIF, with its capture time when converted', async () => {
+      const source = path.join(OWNER_DIR, OWNER_FILES[1]);
+      const made = await derive(source);
+      expect(made.length).toBeLessThanOrEqual(1);
+      for (const jpeg of made) expect(await datesOf(jpeg.path!)).toEqual(await datesOf(source));
+    });
+  });
 });
 
 /**
@@ -376,8 +393,9 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform over files heif-enc makes', 
 
     // THE ONLY PROOF that the built-in decoder's 10-bit pictures are right (no encoder on Windows makes one; heif-convert, which this was
     // once held against, is no longer in the product): the 10-bit file was encoded from the known scene (a 16-bit PNG), so the JPEG is
-    // judged against that scene. The limits are wide enough for HEVC and JPEG at quality 90 and narrow enough to fail a decode that drops
-    // or mis-scales the extra bits (off by tens of 255) or uses another colour matrix (off by 5 to 30 on these saturated colours).
+    // judged against that scene. Measured in the Linux lane (Debian bookworm, libheif-js 1.23.5) on 2026-11-18: mean difference 1.12 of 255 and
+    // the worst quarter 1.0. The limits keep about twice that for the encoders' noise (mean 2.5, quarter 3) and stay under what a wrong colour
+    // matrix costs on these saturated colours (5 to 30 in a quarter, R1135's measurement), or a decode that drops or mis-scales the extra bits (tens).
     it('makes the picture of the known scene of a 10-bit file (the one a 10-bit decode is judged by)', async () => {
       const jpeg = await deriveOne('tenBit');
       const truth = path.join(dir, 'ten-bit-source.png');
@@ -385,8 +403,8 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform over files heif-enc makes', 
       const difference = await pixelDifference(jpeg, truth);
       const worstQuarter = worstQuarterOf(difference);
       console.info(`built-in decoder vs the source picture, 10-bit: ${difference.width}x${difference.height}, mean difference ${difference.mean.toFixed(2)}, worst quarter difference ${worstQuarter.toFixed(1)}`);
-      expect(difference.mean, '10-bit: mean difference from the source').toBeLessThan(4);
-      expect(worstQuarter, '10-bit: worst quarter difference from the source').toBeLessThan(10);
+      expect(difference.mean, '10-bit: mean difference from the source').toBeLessThan(2.5);
+      expect(worstQuarter, '10-bit: worst quarter difference from the source').toBeLessThan(3);
     });
 
     it('is why PQ and HLG pass through: the built-in decoder gives both the same pixels, with no tone curve applied', async () => {
@@ -403,23 +421,6 @@ describe.skipIf(!HAS_HEIF)('the HEIC/HEIF transform over files heif-enc makes', 
       const before = ctx.logs.length;
       expect(await derive(heics[name])).toEqual([]);
       expect(ctx.logs.slice(before)).toEqual([expect.stringContaining('10-bit HDR HEIF (PQ or HLG) passes through unconverted')]);
-    });
-  });
-
-  describe('the owner\'s own files', () => {
-    it.skipIf(!existsSync(path.join(OWNER_DIR, OWNER_FILES[0])))('converts the phone HEIC with its capture time and camera', async () => {
-      const source = path.join(OWNER_DIR, OWNER_FILES[0]);
-      const made = await derive(source);
-      expect(made).toHaveLength(1);
-      expect(await datesOf(made[0]!.path!)).toEqual(await datesOf(source));
-      expect((await tagsOf(made[0]!.path!)).Orientation).not.toBe(6);
-    });
-
-    it.skipIf(!existsSync(path.join(OWNER_DIR, OWNER_FILES[1])))('converts or passes through the camera HIF, with its capture time when converted', async () => {
-      const source = path.join(OWNER_DIR, OWNER_FILES[1]);
-      const made = await derive(source);
-      expect(made.length).toBeLessThanOrEqual(1);
-      for (const jpeg of made) expect(await datesOf(jpeg.path!)).toEqual(await datesOf(source));
     });
   });
 });

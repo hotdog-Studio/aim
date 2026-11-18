@@ -9,7 +9,7 @@
 //   machine and wrong on CI.
 //
 // scripts/preflight-lane-native.mjs (Task 197) runs the same probes on a Windows host, through the worker's resolver; WINDOWS_TOOL_GROUPS below
-// says which docs/deploy.md row installs each tool there.
+// says which docs/deploy.md row installs each tool there (a tool asked of Linux only, `heif-enc`, has none).
 //
 // The steps run in /w, whose Dockerfile (the repo's) holds the pins they read with sed: RCLONE_VERSION, DNGLAB_VERSION and its
 // SHA-256s, RESTIC_VERSION and its SHA-256s, IMMICH_CLI_VERSION. scripts/ascmhl-requirements.txt holds the ASC MHL pin.
@@ -185,7 +185,6 @@ export const WINDOWS_TOOL_GROUPS = [
   { label: 'restic', names: ['restic'] },
   { label: 'dnglab', names: ['dnglab'] },
   { label: 'Hugin', names: ['align_image_stack', 'enfuse', 'enblend', 'pto_gen', 'cpfind', 'cpclean', 'autooptimiser', 'pano_modify', 'hugin_executor'] },
-  { label: 'libheif tools', names: ['heif-enc'] },
   { label: 'ascmhl', names: ['ascmhl', 'ascmhl-debug'] },
   { label: 'Immich CLI', names: ['immich'] },
 ];
