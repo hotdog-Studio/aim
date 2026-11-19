@@ -14,7 +14,9 @@
 //
 // The packager downloads programs (Electron's own, and for a full build 7-Zip and NSIS: Task 221's report lists each, with its hash) into its caches. A build never does
 // that by surprise: without `--fetch` the script first checks that every file the packager would look for is in its cache and stops, before any slow step, naming what
-// is missing and the command that fetches it; with `--fetch` the packager may download, once. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
+// is missing and the command that fetches it; with `--fetch` the packager may download, once. Run this on Windows x64. The server folder needs AIM's own Node (`corepack pnpm tools:fetch --only=node`)
+// and every program the build ships (`corepack pnpm tools:fetch`, fetched already on the development PC); both are looked for where `AIM_BUNDLED_TOOLS_DIR` names, else in the checkout's
+// `vendor/tools/win32-x64`, and a build that cannot find them stops before it builds anything.
 import { createHash } from 'node:crypto';
 import { createReadStream, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -23,8 +25,8 @@ import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
 import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, ELECTRON_ZIP } from '../apps/desktop/electron-builder.config.mjs';
-import { buildApp, findLinks, realRun, versionOf } from './build-app.mjs';
-import { platformKey } from './tools-manifest.mjs';
+import { buildApp, findFetchedNode, findFetchedTools, findLinks, realRun, versionOf } from './build-app.mjs';
+import { loadManifest, platformKey } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -226,14 +228,19 @@ export const BUILDER_ARCHIVES = [
   { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', type: 'directory' },
 ];
 
-/** The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. */
-const REDIRECTING_VARIABLES = [
+/**
+ * The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. The four custom-folder names count
+ * as set when they are set at all, even to nothing (`binDownload.js` tests `value != null`, and an empty folder name still changes the release folder); the override URL counts
+ * when it is not blank (`parseValidEnvVarUrl` reads a blank one as unset).
+ */
+const CUSTOM_DIR_VARIABLES = [
   'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
   'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
   'npm_config_electron_builder_binaries_custom_dir',
   'npm_package_config_electron_builder_binaries_custom_dir',
-  'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL',
 ];
+const OVERRIDE_URL_VARIABLE = 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL';
+export const redirectingVariables = (env) => [...CUSTOM_DIR_VARIABLES.filter((name) => env[name] !== undefined), ...((env[OVERRIDE_URL_VARIABLE] ?? '').trim() === '' ? [] : [OVERRIDE_URL_VARIABLE])];
 
 /** The SHA-256 of a file, read as a stream. */
 function sha256Of(file) {
@@ -276,8 +283,9 @@ function localCopy(archive, env) {
  * programs elsewhere is set, the check cannot know where the packager would look or fetch from, so it stops, for either build (`kind: 'unjudged'`). Nothing is downloaded or changed.
  */
 export async function missingDownloads({ electron, builderCacheDir, archives = BUILDER_ARCHIVES, full, env = process.env }) {
-  const redirected = REDIRECTING_VARIABLES.filter((name) => (env[name] ?? '') !== '');
-  const unjudged = redirected.length === 0 ? [] : [{ label: "the packager's environment", why: `${redirected.join(', ')} is set: the packager would then take its programs from another place, and this check cannot say what it would fetch; unset it, or use --fetch`, kind: 'unjudged' }];
+  const redirected = redirectingVariables(env);
+  const note = full ? '' : ' (the unpacked app needs no builder program; the build is stopped only because it cannot be judged)';
+  const unjudged = redirected.length === 0 ? [] : [{ label: "the packager's environment", why: `${redirected.join(', ')} is set: the packager would then take its programs from another place, and this check cannot say what it would fetch; unset it, or use --fetch${note}`, kind: 'unjudged' }];
   const missing = await fileProblems(electron.label, electron.file, electron.sha256);
   if (!full) return [...missing, ...unjudged];
   const local = archives.map((a) => localCopy(a, env));
@@ -336,6 +344,18 @@ export function packagerEnv({ fetch }) {
   return { NO_UPDATE_NOTIFIER: '1', ...(fetch ? {} : { ELECTRON_DOWNLOAD_CACHE_MODE: '0' }) };
 }
 
+/**
+ * What the server folder needs that a build cannot make: AIM's own Node and every program the build ships, fetched where `AIM_BUNDLED_TOOLS_DIR` names (else in the checkout's own
+ * `vendor/tools`). Returns the problems as sentences (none when all is there): it is asked before any slow step, so a build that cannot succeed says so at once.
+ */
+export function serverInputProblems({ root = ROOT, manifest = loadManifest(), env = process.env } = {}) {
+  const input = { root, platform: 'win32', arch: 'x64', manifest, env };
+  const node = findFetchedNode(input);
+  const tools = findFetchedTools(input);
+  const fetchNode = node.command === undefined ? '' : '; fetch it with: ' + node.command;
+  return [...(node.ok ? [] : [node.reason + fetchNode]), ...(tools.ok ? [] : [tools.reason])];
+}
+
 /** The packager's command line: its program run by Node (no shell, no bare name), the configuration, Windows x64 only, nothing published; `--dir` stops at the unpacked app. */
 export function packagerArgs({ cli, configFile = CONFIG_FILE, dirOnly }) {
   return [process.execPath, cli, '--config', configFile, '--win', '--x64', '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
@@ -367,11 +387,12 @@ export async function buildDesktop({
   app = APP,
   run = realRun,
   makeIcons = () => renderIcons({ root, outDir: ICON_DIR, sharp: loadSharp(root) }),
-  makeServer = ({ out }) => buildApp({ root, out, withNode: true, platform: 'win32', arch: 'x64' }),
+  makeServer = ({ out }) => buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: 'win32', arch: 'x64' }),
   cli = packagerCli(app),
   outDir = path.join(root, 'dist', 'desktop'),
   serverDir = path.join(root, 'dist', 'desktop-aim'),
   checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app })), full }),
+  checkInputs = () => serverInputProblems({ root }),
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
@@ -387,6 +408,9 @@ export async function buildDesktop({
     const missing = await checkDownloads({ full: !options.dirOnly });
     if (missing.length > 0) throw new Error(fetchAdvice(missing, options));
   }
+  // Node and the tools the server folder carries are looked for next, before any build step: a build that cannot find them stops now, not after the web build.
+  const absent = checkInputs();
+  if (absent.length > 0) throw new Error(`the server folder cannot be made, so nothing is built:\n  ${absent.join('\n  ')}`);
   log(`build-desktop: icons -> ${ICON_DIR}`);
   await makeIcons();
   await step('the shell (@aim/desktop build)', ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], root);
@@ -396,7 +420,7 @@ export async function buildDesktop({
   const missing = toolsProblems(serverDir, platformKey('win32', options.arch), serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
   clearOutput(outDir, root);
-  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads nothing: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app, packagerEnv(options));
+  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads no program unless a cache file is removed before it reads it: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
   const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);

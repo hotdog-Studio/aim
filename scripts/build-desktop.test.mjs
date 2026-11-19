@@ -23,6 +23,7 @@ import {
   checkLayout,
   checkOutputs,
   clearOutput,
+  serverInputProblems,
   hostProblem,
   packagerArgs,
   packagerCli,
@@ -300,6 +301,7 @@ describe('the build', () => {
       run,
       makeIcons: async () => steps.push('icons'),
       checkDownloads: async () => [],
+      checkInputs: () => [],
       makeServer: async ({ out }) => {
         steps.push(`server:${path.basename(out)}`);
         if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
@@ -357,6 +359,25 @@ describe('the build', () => {
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), (error) => error.message.includes('AIM-1.19.3-win-x64-setup.exe was not made'));
   });
 
+  it('stops before the icons, the shell and the server folder when Node or the tools cannot be found, naming each problem', async () => {
+    const { input, calls, steps } = world();
+    await assert.rejects(
+      buildDesktop({ ...input, checkInputs: () => ['Node 24.22.3 is not fetched', 'the tools this build ships are not all fetched: ffmpeg not found in X'], options: { dirOnly: true, target: 'win', arch: 'x64' } }),
+      /the server folder cannot be made, so nothing is built:\n {2}Node 24\.22\.3 is not fetched\n {2}the tools this build ships are not all fetched: ffmpeg not found in X/,
+    );
+    assert.deepEqual(steps, []);
+    assert.deepEqual(calls, []);
+  });
+
+  it('asks the server folder to take its tools from where Node is taken from', async () => {
+    const { input } = world();
+    const seen = [];
+    await buildDesktop({ ...input, makeServer: async (request) => seen.push(request), options: { dirOnly: true, target: 'win', arch: 'x64' } }).catch(() => undefined);
+    assert.equal(seen.length, 1, 'the server folder is made through the given function');
+    const source = readFileSync(path.join(ROOT, 'scripts', 'build-desktop.mjs'), 'utf8');
+    assert.ok(source.includes("buildApp({ root, out, withNode: true, toolsFromFetchedDir: true, platform: 'win32', arch: 'x64' })"));
+  });
+
   it('fails before the packager and its slow compression when the server folder has no tools, naming the command that fetches them', async () => {
     const { input, calls } = world({ tools: false });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /the packager is not run: .*has no tools folder \(tools\/win32-x64\).*corepack pnpm tools:fetch/);
@@ -366,6 +387,28 @@ describe('the build', () => {
   it('fails the build when the packager exits non-zero', async () => {
     const { input } = world({ makeFails: true });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /electron-builder .* exited with 1/);
+  });
+});
+
+describe('what the server folder needs, asked before anything is built', () => {
+  const KEY = 'win32-x64';
+  const manifest = {
+    platforms: { [KEY]: { node: { provides: ['node'], version: '24.9.9', kind: 'zip', sha256: 'ab'.repeat(32), files: [{ from: 'n/node.exe', to: 'node.exe' }] }, tools: { rclone: { provides: ['rclone'], version: '1', kind: 'zip', ships: true } } } },
+  };
+
+  it('finds nothing wrong when Node and every shipped tool are fetched where the variable names', () => {
+    const base = path.join(dir, 'fetched');
+    put(path.join(base, 'node', 'node.exe'), 'N');
+    put(path.join(base, 'node', '.aim-tool.json'), JSON.stringify({ tool: 'node', version: '24.9.9', sha256: 'ab'.repeat(32) }));
+    put(path.join(base, 'rclone', '.aim-tool.json'), '{}');
+    assert.deepEqual(serverInputProblems({ root: path.join(dir, 'no-vendor'), manifest, env: { AIM_BUNDLED_TOOLS_DIR: base } }), []);
+  });
+
+  it('says what is missing, Node with its fetch command and the tools with where it looked', () => {
+    const problems = serverInputProblems({ root: path.join(dir, 'no-vendor'), manifest, env: {} });
+    assert.equal(problems.length, 2);
+    assert.match(problems[0], /Node 24\.9\.9 is not fetched.*fetch it with: corepack pnpm tools:fetch --only=node/);
+    assert.match(problems[1], /the tools this build ships are not all fetched: rclone not found in this checkout's own .*set AIM_BUNDLED_TOOLS_DIR/);
   });
 });
 

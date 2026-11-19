@@ -10,7 +10,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs } from './build-desktop.mjs';
+import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs, redirectingVariables } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -128,6 +128,25 @@ describe('the check of the packager\'s caches', () => {
     }
   });
 
+  it('counts a custom-folder variable that is set to nothing as set (the packager tests for null, and an empty folder name still moves the release folder), and a blank override URL as not set', async () => {
+    const caches = fillCaches();
+    for (const name of ['ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'npm_config_electron_builder_binaries_custom_dir', 'npm_package_config_electron_builder_binaries_custom_dir']) {
+      const missing = await missingDownloads({ ...caches, full: true, env: { [name]: '' } });
+      assert.equal(missing.length, 1, name);
+      assert.equal(missing[0].kind, 'unjudged');
+    }
+    assert.deepEqual(await missingDownloads({ ...caches, full: true, env: { ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL: '  ' } }), []);
+    assert.deepEqual(redirectingVariables({ ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: '', ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL: 'https://mirror.example/x' }), ['ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL']);
+  });
+
+  it('says, for the unpacked app, that it needs no builder program and is stopped only because it cannot be judged', async () => {
+    const caches = fillCaches();
+    const dirOnly = await missingDownloads({ ...caches, full: false, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' } });
+    assert.match(dirOnly[0].why, /\(the unpacked app needs no builder program; the build is stopped only because it cannot be judged\)/);
+    const full = await missingDownloads({ ...caches, full: true, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' } });
+    assert.doesNotMatch(full[0].why, /unpacked app needs no builder program/);
+  });
+
   it('stops, for either build, when the packager is pointed at another release folder or URL: it cannot be judged, and the message says to unset it or use --fetch', async () => {
     const caches = fillCaches();
     for (const full of [false, true]) {
@@ -180,6 +199,7 @@ describe('a build that is not told to fetch', () => {
       },
       makeIcons: async () => steps.push('icons'),
       makeServer: async () => steps.push('server'),
+      checkInputs: () => [],
       checkDownloads: async (request) => {
         checked.push(request);
         return missing;
@@ -233,24 +253,38 @@ describe('the environment of the packager step', () => {
     assert.ok(cliUtil.includes('if (ci_info_1.isCI || process.env.NO_UPDATE_NOTIFIER != null) {'));
   });
 
-  it('has read every variable the packager reads, and none else can reach the network: a packager update that adds one fails here, to be read again', () => {
-    const { libDir, builderDir, utilDir } = installed();
+  it('has read every variable the packager reads (directly, through its helpers, and in @electron/get), and where a name is built at run time it pins the places that build it: an update that adds one fails here, to be read again', () => {
+    const { libDir, builderDir, utilDir, getDir } = installed();
     const names = new Set();
+    const dynamic = [];
+    const mirrorNames = new Set();
     const walk = (folder) => {
       for (const entry of readdirSync(folder, { withFileTypes: true })) {
         const file = path.join(folder, entry.name);
         if (entry.isDirectory()) walk(file);
-        else if (entry.name.endsWith('.js')) {
-          const text = readFileSync(file, 'utf8');
-          for (const m of text.matchAll(/process\.env\.([A-Za-z_]+)|process\.env\["([A-Za-z_]+)"\]/g)) names.add(m[1] ?? m[2]);
-        }
+        else if (entry.name.endsWith('.js')) scan(readFileSync(file, 'utf8'));
       }
     };
-    for (const folder of [path.join(libDir, 'out'), path.join(builderDir, 'out'), utilDir]) walk(folder);
+    const scan = (text) => {
+      // Read directly: process.env.NAME and process.env["NAME"].
+      for (const m of text.matchAll(/process\.env\.([A-Za-z_]+)|process\.env\["([A-Za-z_]+)"\]/g)) names.add(m[1] ?? m[2]);
+      // Named in a string, in the families these helpers and lists use: the custom-folder array of binDownload.js, the mirror list of electronGet.js, the toolset paths, @electron/get's reads.
+      for (const m of text.matchAll(/["'`]((?:ELECTRON|npm_config|NPM_CONFIG|npm_package|LINUX|CUSTOM|APPIMAGE|SIGNTOOL)[A-Za-z0-9_]*)["'`]/g)) names.add(m[1]);
+      // Passed to a helper that reads it: resolveEnvToolsetPath("NAME", ...), parseValidEnvVarUrl("NAME"), resolveEnvShellValue("NAME").
+      for (const m of text.matchAll(/(?:resolveEnvToolsetPath|parseValidEnvVarUrl|resolveEnvShellValue)\)?\(\s*["']([A-Z][A-Za-z0-9_]+)["']/g)) names.add(m[1]);
+      // @electron/get builds the mirror variables from a short name: mirrorVar("mirror"), mirrorVar("customDir", ...).
+      for (const m of text.matchAll(/mirrorVar\(\s*["']([A-Za-z_]+)["']/g)) mirrorNames.add(m[1]);
+      // Read by a name held in a variable or built from a template: they take the names above (or the mirror family below), and these sites are pinned by hand.
+      for (const m of text.matchAll(/process\.env\[`[^`]*`\]|process\.env\[[a-zA-Z_.]+\]/g)) dynamic.push(m[0]);
+    };
+    for (const folder of [path.join(libDir, 'out'), path.join(builderDir, 'out'), utilDir, getDir]) walk(folder);
     assert.deepEqual([...names].toSorted(), REVIEWED_VARIABLES);
+    assert.deepEqual([...mirrorNames].toSorted(), ['customDir', 'customFilename', 'customVersion', 'mirror', 'nightlyMirror', 'nightly_mirror']);
+    assert.deepEqual(dynamic.toSorted(), REVIEWED_DYNAMIC_READS);
     // The ones that decide a download, each handled by the script: the update check and the cache mode are set for the packager's step, the builder-binaries ones that move a
-    // download are refused without --fetch (REDIRECTING_VARIABLES), the cache folder and the local copies are what the check itself reads.
-    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy']) assert.ok(names.has(handled), handled);
+    // download are refused without --fetch (redirectingVariables), the cache folder and the local copies are what the check itself reads, the mirror family is read by the same code in
+    // the same environment as the check (ELECTRON_MIRROR and the npm_config forms of mirror, customDir, customFilename, customVersion change the URL and so the cache folder).
+    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_DOWNLOAD_CACHE_MODE', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL', 'ELECTRON_BUILDER_BINARIES_MIRROR', 'ELECTRON_BUILDER_7ZIP_PATH', 'ELECTRON_BUILDER_NSIS_DIR', 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'ELECTRON_BUILDER_ICONS_TOOLSET_DIR', 'ELECTRON_GET_USE_PROXY', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy']) assert.ok(names.has(handled), handled);
   });
 
   it('finds no electron-builder.env beside the configuration (the packager reads one from its folder at every start)', () => {
@@ -269,18 +303,149 @@ function installed() {
   return { libDir, getDir, builderDir, utilDir };
 }
 
-/** Every environment variable that app-builder-lib, electron-builder and builder-util 26.18.1 read by name, read once (a test compares). Those that matter here are named in the test above. */
+/**
+ * Every environment variable that app-builder-lib, electron-builder, builder-util and @electron/get (26.18.1 and 3.1.0) read, found by the scan of the test above (read directly, named in
+ * the families of strings the helpers use, or passed to the helpers), read once. A few entries are not variables: `ELECTRONASAR` (a resource id) and `CUSTOM_NSIS_RESOURCES` (a word in
+ * an error message), and `ELECTRON_BUILDER_` is the prefix a template adds to a name. Names built at run time, which a scan cannot collect, are the mirror family (below) and the
+ * dynamic read sites pinned in REVIEWED_DYNAMIC_READS; the families they make are handled by hand in the test above.
+ */
 const REVIEWED_VARIABLES = [
-  'ALLOW_ELECTRON_BUILDER_AS_PRODUCTION_DEPENDENCY', 'APPLE_API_ISSUER', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_ID', 'APPLE_KEYCHAIN', 'APPLE_KEYCHAIN_PROFILE',
-  'APPLE_TEAM_ID', 'APPVEYOR_BUILD_NUMBER', 'APPVEYOR_PULL_REQUEST_NUMBER', 'APPVEYOR_REPO_NAME', 'APP_BUILDER_TMP_DIR', 'BITBUCKET_TOKEN', 'BITRISE_PULL_REQUEST', 'BT_TOKEN', 'BUILD_BUILDNUMBER',
-  'BUILD_NUMBER', 'CIRCLE_BUILD_NUM', 'CIRCLE_PROJECT_REPONAME', 'CIRCLE_PROJECT_USERNAME', 'CIRCLE_PULL_REQUEST', 'CI_PIPELINE_IID', 'CSC_FOR_PULL_REQUEST', 'CSC_IDENTITY_AUTO_DISCOVERY',
-  'CSC_INSTALLER_KEY_PASSWORD', 'CSC_INSTALLER_LINK', 'CSC_KEYCHAIN', 'CSC_KEY_PASSWORD', 'CSC_LINK', 'CSC_NAME', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'ELECTRON_BUILDER_',
-  'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_COMPRESSION_LEVEL', 'ELECTRON_BUILDER_DISABLE_BUILD_CACHE', 'ELECTRON_BUILDER_OFFLINE',
-  'ELECTRON_BUILDER_REMOVE_STAGE_EVEN_IF_DEBUG', 'FPM_DEBUG', 'GH_TOKEN', 'GITHUB_BASE_REF', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GYP_MSVS_VERSION', 'HTTPS_PROXY', 'HTTP_PROXY', 'INIT_CWD', 'JEST_WORKER_ID',
-  'KEYGEN_TOKEN', 'LANG', 'LD_LIBRARY_PATH', 'LOCALAPPDATA', 'MKSQUASHFS_PATH', 'NM_DEBUG_LEVEL', 'NO_UPDATE_NOTIFIER', 'NPM_NO_BIN_LINKS', 'PATH', 'PUBLISH_FOR_PULL_REQUEST', 'SIGNTOOL_TIMEOUT',
-  'SNAPCRAFT_STORE_CREDENTIALS', 'SNAP_DESTRUCTIVE_MODE', 'SystemRoot', 'TEST_SET_BABEL_PRESET', 'TRAVIS', 'TRAVIS_BUILD_NUMBER', 'TRAVIS_PULL_REQUEST', 'TRAVIS_REPO_SLUG', 'USERNAME', 'USE_HARD_LINKS',
-  'USE_SYSTEM_FPM', 'USE_SYSTEM_OSSLSIGNCODE', 'USE_SYSTEM_SIGNCODE', 'USE_SYSTEM_WINE', 'VITEST', 'WINDIR', 'WIN_CSC_KEY_PASSWORD', 'XDG_CACHE_HOME', 'http_proxy', 'https_proxy', 'npm_config_user_agent',
-  'npm_execpath', 'npm_lifecycle_event', 'npm_package_json',
+  'ALLOW_ELECTRON_BUILDER_AS_PRODUCTION_DEPENDENCY',
+  'APPIMAGE_TOOLS_PATH',
+  'APPLE_API_ISSUER',
+  'APPLE_API_KEY',
+  'APPLE_API_KEY_ID',
+  'APPLE_APP_SPECIFIC_PASSWORD',
+  'APPLE_ID',
+  'APPLE_KEYCHAIN',
+  'APPLE_KEYCHAIN_PROFILE',
+  'APPLE_TEAM_ID',
+  'APPVEYOR_BUILD_NUMBER',
+  'APPVEYOR_PULL_REQUEST_NUMBER',
+  'APPVEYOR_REPO_NAME',
+  'APP_BUILDER_TMP_DIR',
+  'BITBUCKET_TOKEN',
+  'BITRISE_PULL_REQUEST',
+  'BT_TOKEN',
+  'BUILD_BUILDNUMBER',
+  'BUILD_NUMBER',
+  'CIRCLE_BUILD_NUM',
+  'CIRCLE_PROJECT_REPONAME',
+  'CIRCLE_PROJECT_USERNAME',
+  'CIRCLE_PULL_REQUEST',
+  'CI_PIPELINE_IID',
+  'CSC_FOR_PULL_REQUEST',
+  'CSC_IDENTITY_AUTO_DISCOVERY',
+  'CSC_INSTALLER_KEY_PASSWORD',
+  'CSC_INSTALLER_LINK',
+  'CSC_KEYCHAIN',
+  'CSC_KEY_PASSWORD',
+  'CSC_LINK',
+  'CSC_NAME',
+  'CUSTOM_FPM_PATH',
+  'CUSTOM_NSIS_RESOURCES',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_LIBRARY_PATH',
+  'ELECTRONASAR',
+  'ELECTRON_BUILDER_',
+  'ELECTRON_BUILDER_7ZIP_PATH',
+  'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP',
+  'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
+  'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL',
+  'ELECTRON_BUILDER_BINARIES_MIRROR',
+  'ELECTRON_BUILDER_CACHE',
+  'ELECTRON_BUILDER_COMPRESSION_LEVEL',
+  'ELECTRON_BUILDER_DISABLE_BUILD_CACHE',
+  'ELECTRON_BUILDER_ICONS_TOOLSET_DIR',
+  'ELECTRON_BUILDER_NSIS_DIR',
+  'ELECTRON_BUILDER_NSIS_RESOURCES_DIR',
+  'ELECTRON_BUILDER_OFFLINE',
+  'ELECTRON_BUILDER_OSSL_SIGNCODE_PATH',
+  'ELECTRON_BUILDER_RCEDIT_PATH',
+  'ELECTRON_BUILDER_REMOVE_STAGE_EVEN_IF_DEBUG',
+  'ELECTRON_BUILDER_WINDOWS_KITS_PATH',
+  'ELECTRON_BUILDER_WINE_TOOLSET_DIR',
+  'ELECTRON_DOWNLOAD_CACHE_MODE',
+  'ELECTRON_GET_NO_PROGRESS',
+  'ELECTRON_GET_USE_PROXY',
+  'FPM_DEBUG',
+  'GH_TOKEN',
+  'GITHUB_BASE_REF',
+  'GITHUB_TOKEN',
+  'GITLAB_TOKEN',
+  'GYP_MSVS_VERSION',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'INIT_CWD',
+  'JEST_WORKER_ID',
+  'KEYGEN_TOKEN',
+  'LANG',
+  'LD_LIBRARY_PATH',
+  'LINUX_TOOLS_MAC_PATH',
+  'LOCALAPPDATA',
+  'MKSQUASHFS_PATH',
+  'NM_DEBUG_LEVEL',
+  'NO_UPDATE_NOTIFIER',
+  'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
+  'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_MIRROR',
+  'NPM_NO_BIN_LINKS',
+  'PATH',
+  'PUBLISH_FOR_PULL_REQUEST',
+  'SIGNTOOL_PATH',
+  'SIGNTOOL_TIMEOUT',
+  'SNAPCRAFT_STORE_CREDENTIALS',
+  'SNAP_DESTRUCTIVE_MODE',
+  'SystemRoot',
+  'TEST_SET_BABEL_PRESET',
+  'TRAVIS',
+  'TRAVIS_BUILD_NUMBER',
+  'TRAVIS_PULL_REQUEST',
+  'TRAVIS_REPO_SLUG',
+  'USERNAME',
+  'USE_HARD_LINKS',
+  'USE_SYSTEM_FPM',
+  'USE_SYSTEM_OSSLSIGNCODE',
+  'USE_SYSTEM_SIGNCODE',
+  'USE_SYSTEM_WINE',
+  'VITEST',
+  'WINDIR',
+  'WIN_CSC_KEY_PASSWORD',
+  'XDG_CACHE_HOME',
+  'http_proxy',
+  'https_proxy',
+  'npm_config_electron_builder_binaries_custom_dir',
+  'npm_config_electron_builder_binaries_mirror',
+  'npm_config_user_agent',
+  'npm_execpath',
+  'npm_lifecycle_event',
+  'npm_package_config_electron_builder_binaries_custom_dir',
+  'npm_package_config_electron_builder_binaries_mirror',
+  'npm_package_json',
+].toSorted();
+
+/**
+ * The places a variable is read by a name that is held or built, not written out. Each takes its name from the lists above or, for the six template ones, from the mirror family
+ * of @electron/get (artifact-utils.js: `ELECTRON_<MIRROR|CUSTOM_DIR|CUSTOM_FILENAME|CUSTOM_VERSION|NIGHTLY_MIRROR>`, `npm_config_electron_<...>` in three spellings, `NPM_CONFIG_ELECTRON_<...>`,
+ * `npm_package_config_electron_<...>`), all read by the same code in the same environment as the cache check.
+ */
+const REVIEWED_DYNAMIC_READS = [
+  'process.env[`ELECTRON_${snakeName.toUpperCase()}`]',
+  'process.env[`NPM_CONFIG_ELECTRON_${snakeName.toUpperCase()}`]',
+  'process.env[`npm_config_electron_${name.toLowerCase()}`]',
+  'process.env[`npm_config_electron_${snakeName}`]',
+  'process.env[`npm_package_config_electron_${name}`]',
+  'process.env[`npm_package_config_electron_${snakeName.toLowerCase()}`]',
+  'process.env[envKey]',
+  'process.env[envName]',
+  'process.env[envVarName]',
+  'process.env[envVarName]',
+  'process.env[envVarName]',
+  'process.env[extraEnvName]',
+  'process.env[key]',
+  'process.env[key]',
+  'process.env[name]',
+  'process.env[name]',
+  'process.env[varName]',
 ].toSorted();
 
 describe('where the packager looks, from its own code', () => {
