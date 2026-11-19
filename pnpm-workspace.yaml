@@ -5,5 +5,8 @@ onlyBuiltDependencies:
   - better-sqlite3
   - cypress
   - esbuild
+# electron-winstaller (a dependency of electron-builder) has an install script that picks a 7-Zip binary for the host, for Squirrel.Windows installers;
+# AIM packages with NSIS and never runs that package, so its script stays off.
 ignoredBuiltDependencies:
+  - electron-winstaller
   - msw

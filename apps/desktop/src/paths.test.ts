@@ -1,6 +1,7 @@
 import { defaultDirs } from '@aim/core/platform';
 import { describe, expect, it } from 'vitest';
-import { desktopPaths, isUnderOneDrive } from './paths.ts';
+import path from 'node:path';
+import { desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 
 const WIN_ENV = { LOCALAPPDATA: String.raw`C:\Users\anna\AppData\Local`, USERPROFILE: String.raw`C:\Users\anna` };
 const WIN_KNOWN = { pictures: String.raw`C:\Users\anna\Pictures`, home: String.raw`C:\Users\anna` };
@@ -89,6 +90,20 @@ describe('desktopPaths: the OneDrive rule (D119)', () => {
     expect(desktopPaths('win32', env, { ...inOneDrive, pictures }).importRoot).toBe(String.raw`C:\Users\anna\OneDrive2\Pictures\AIM`);
   });
 
+  it('Windows: a trailing separator on either folder changes nothing', () => {
+    const env = { ...WIN_ENV, OneDrive: 'C:\\Users\\anna\\OneDrive\\' };
+    expect(isUnderOneDrive('win32', env, 'C:\\Users\\anna\\OneDrive\\Pictures\\')).toBe(true);
+    expect(isUnderOneDrive('win32', { ...WIN_ENV, OneDrive: String.raw`C:\Users\anna\OneDrive` }, 'C:\\Users\\anna\\OneDrive\\')).toBe(true);
+    expect(isUnderOneDrive('win32', env, 'C:\\Users\\anna\\Pictures\\')).toBe(false);
+  });
+
+  it('Windows: a folder inside OneDrive whose name starts with two dots is inside it, and a sibling is not', () => {
+    const env = { ...WIN_ENV, OneDrive: String.raw`C:\Users\anna\OneDrive` };
+    expect(isUnderOneDrive('win32', env, String.raw`C:\Users\anna\OneDrive\..x\Pictures`)).toBe(true);
+    expect(isUnderOneDrive('win32', env, String.raw`C:\Users\anna\..OneDrive\Pictures`)).toBe(false);
+    expect(isUnderOneDrive('win32', env, String.raw`C:\Users\anna\Pictures`)).toBe(false);
+  });
+
   it('Windows: Pictures outside OneDrive, no variable, and an empty variable all keep Pictures\\AIM', () => {
     expect(desktopPaths('win32', { ...WIN_ENV, OneDrive: String.raw`D:\Cloud\OneDrive` }, WIN_KNOWN).importRoot).toBe(String.raw`C:\Users\anna\Pictures\AIM`);
     expect(desktopPaths('win32', WIN_ENV, inOneDrive).importRoot).toBe(String.raw`C:\Users\anna\OneDrive\Pictures\AIM`);
@@ -120,5 +135,12 @@ describe('desktopPaths and the core: one rule for the config folder (ruling of T
   it.each(rows)('the same folder as the core gives with AIM_DESKTOP=1: $platform $env', ({ platform, env, known }) => {
     const core = defaultDirs(platform, { ...env, AIM_DESKTOP: '1' });
     expect(desktopPaths(platform, env, known).configDir).toBe(core.configDir);
+  });
+});
+
+describe('pathOf: the one place a platform picks its path module', () => {
+  it('is path.win32 for Windows and path.posix for Linux, on any machine', () => {
+    expect(pathOf('win32')).toBe(path.win32);
+    expect(pathOf('linux')).toBe(path.posix);
   });
 });

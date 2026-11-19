@@ -40,7 +40,8 @@ is ignored by the sprint scheme (wrong prefix) and stays as a record.
 ## Starting a sprint
 
 The first commit of sprint N sets `"version": "1.N.0"` in `package.json`, `packages/core/package.json`,
-`apps/worker/package.json` and `apps/web/package.json`, `sonar.projectVersion=1.N` in
+`apps/worker/package.json`, `apps/web/package.json` and `apps/desktop/package.json` (`scripts/workspace-packages.test.mjs` fails
+when a package of `packages/*` or `apps/*` carries another version), `sonar.projectVersion=1.N` in
 `sonar-project.properties` (the hand-run fallback; Jenkins overrides it), and `info.version: '1.N'` in `docs/openapi.yaml`
 and `docs/openapi-worker.yaml` (the OpenAPI tests in `apps/web` and `apps/worker` fail until they follow). That is the whole ceremony: the
 first green build of the sprint's branch `sprint-N/<name>` becomes `v1.N.0` (on `main` itself, if the sprint

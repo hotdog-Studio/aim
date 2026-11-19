@@ -111,13 +111,27 @@ async function keepAsBad(file: string, io: SettingsIo): Promise<void> {
   }
 }
 
-/**
- * Writes `settings` to `file`: to a temporary file beside it and then renamed over it, so a reader (or a crash) never sees half a file.
- * The folder is made. When the rename fails the temporary file is removed, the old file stays and the error is thrown.
- */
-export async function writeSettings(file: string, settings: DesktopSettings, io: SettingsIo = realIo): Promise<void> {
-  const temporary = `${file}.${process.pid}.tmp`;
-  const text = `${JSON.stringify(settingsOf(settings as unknown as Record<string, unknown>), null, 2)}\n`;
+/** The settings keys this release knows. */
+const KNOWN_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
+
+/** The keys of the file at `file` that this release does not know (a later release wrote them), or none when it cannot be read as an object. */
+async function unknownKeysOf(file: string, io: SettingsIo): Promise<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse(await io.readFile(file));
+    return isRecord(parsed) ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !KNOWN_KEYS.has(key))) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Counts the temporary files this process has named, so no two calls share a name. */
+let temporaryCount = 0;
+
+/** One write: the folder, the temporary file, the rename. Only `writeSettings` calls it, one call at a time per file. */
+async function writeOnce(file: string, settings: DesktopSettings, io: SettingsIo): Promise<void> {
+  const temporary = `${file}.${process.pid}.${temporaryCount++}.tmp`;
+  const kept = await unknownKeysOf(file, io);
+  const text = `${JSON.stringify({ ...settingsOf(settings as unknown as Record<string, unknown>), ...kept }, null, 2)}\n`;
   await io.mkdir(path.dirname(file));
   await io.writeFile(temporary, text);
   try {
@@ -126,4 +140,31 @@ export async function writeSettings(file: string, settings: DesktopSettings, io:
     await io.rm(temporary).catch(() => undefined);
     throw error;
   }
+}
+
+/** For each file, the end of the writes asked for so far; it never rejects, so a failed write does not stop the next one. */
+const writing = new Map<string, Promise<void>>();
+
+/**
+ * Writes `settings` to `file`: to a temporary file beside it and then renamed over it, so a reader (or a crash) never sees half a file.
+ * The folder is made. When the rename fails the temporary file is removed, the old file stays and the error is thrown.
+ *
+ * Calls for one file run one after another, in the order they were made (the shell saves from several handlers, such as a tray toggle
+ * and a port change): each starts when the one before has finished, whether that one worked or not, so the file ends up holding the
+ * last call's whole document. Each call has a temporary file of its own name. A temporary file that a process leaves when it dies
+ * mid-write is never read (only `file` is) and is harmless; it stays until someone removes it.
+ * Keys this release does not know, in the file as it is, are kept in what is written (a later release's setting survives an older
+ * release saving); they are not read (`readSettings`).
+ */
+export function writeSettings(file: string, settings: DesktopSettings, io: SettingsIo = realIo): Promise<void> {
+  const mine = (writing.get(file) ?? Promise.resolve()).then(() => writeOnce(file, settings, io));
+  const end = mine.then(
+    () => undefined,
+    () => undefined,
+  );
+  writing.set(file, end);
+  void end.then(() => {
+    if (writing.get(file) === end) writing.delete(file);
+  });
+  return mine;
 }

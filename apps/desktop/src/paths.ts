@@ -36,7 +36,7 @@ const ONEDRIVE_VARIABLES = ['OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'
 const given = (value: string | undefined): string | undefined => (value === undefined || value === '' ? undefined : value);
 
 /** `path` for `platform`: Windows paths are built with `path.win32` and the others with `path.posix`, on whatever machine this runs. */
-const pathOf = (platform: DesktopPlatform): path.PlatformPath => (platform === 'win32' ? path.win32 : path.posix);
+export const pathOf = (platform: DesktopPlatform): path.PlatformPath => (platform === 'win32' ? path.win32 : path.posix);
 
 /**
  * The per-user data folder, by the core's rule for the config folder's parent (`desktopConfigDir` in packages/core/src/platform.ts; a test
@@ -70,7 +70,8 @@ export function isUnderOneDrive(platform: DesktopPlatform, env: NodeJS.ProcessEn
     const oneDrive = env[name]?.trim();
     if (oneDrive === undefined || oneDrive === '') return false;
     const inside = path.win32.relative(oneDrive, pictures);
-    return !inside.startsWith('..') && !path.win32.isAbsolute(inside);
+    const outside = inside === '..' || inside.startsWith('..\\');
+    return !outside && !path.win32.isAbsolute(inside);
   });
 }
 

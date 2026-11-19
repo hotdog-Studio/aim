@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
-import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, ServerStartError, serverEnv, startServer } from './server.ts';
+import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, ServerStartError, serverEnv, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
 
 const WIN_ENV = { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local`, USERPROFILE: String.raw`C:\Users\José Müller` };
@@ -304,7 +304,7 @@ describe('startServer: ready', () => {
     await flush();
     expect(ready.error).toBeInstanceOf(ServerStartError);
     expect(ready.error).toMatchObject({ reason: 'timeout' });
-    expect((ready.error as Error).message).toMatch(/did not answer within 180 s/);
+    expect((ready.error as Error).message).toBe('AIM did not answer within 180 s (still running)');
     expect(w.clock.pending).toBe(0);
     // The server is still running: nothing ends it by force, the caller decides.
     expect(exited.done).toBe(false);
@@ -324,6 +324,71 @@ describe('startServer: ready', () => {
     w.clock.advance(1);
     await flush();
     expect(w.fetched).toHaveLength(2);
+  });
+});
+
+describe('startServer: a request that hangs, and a time-out that leaves the server running', () => {
+  it('cuts each health request after REQUEST_TIMEOUT_MS and asks again, so a listener that accepts and stalls does not eat the whole start', async () => {
+    let calls = 0;
+    const w = world({
+      fetch: (_url, init) => {
+        calls += 1;
+        if (calls > 1) return Promise.resolve({ status: 200 });
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+      },
+    });
+    const ready = track(startServer(w.deps).ready);
+    await flush();
+    expect(calls).toBe(1);
+    w.clock.advance(REQUEST_TIMEOUT_MS - 1);
+    await flush();
+    expect(calls).toBe(1);
+    w.clock.advance(1);
+    await flush();
+    expect(ready.done).toBe(false);
+    w.clock.advance(POLL_MS);
+    await flush();
+    expect(calls).toBe(2);
+    expect(ready.done).toBe(true);
+    expect(ready).not.toHaveProperty('error');
+    expect(w.clock.pending).toBe(0);
+  });
+
+  it('a request that answers leaves no request timer behind', async () => {
+    const w = world();
+    w.health.splice(0, 1, 503);
+    startServer(w.deps);
+    await flush();
+    expect(w.clock.pending).toBe(1 + 1); // the deadline and the pause before the next ask
+  });
+
+  it('after a time-out stop() still works: it writes the line stop once and resolves with the exit code', async () => {
+    const w = world({ fetch: (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted')))) });
+    const handle = startServer(w.deps);
+    const ready = track(handle.ready);
+    await flush();
+    w.clock.advance(READY_TIMEOUT_MS);
+    await flush();
+    expect(ready.error).toMatchObject({ reason: 'timeout' });
+    expect(w.child.written).toEqual([]);
+    const stopped = track(handle.stop());
+    await flush();
+    expect(w.child.written).toEqual(['stop\n']);
+    expect(stopped.done).toBe(false);
+    w.child.exit(0);
+    await flush();
+    expect(stopped).toMatchObject({ done: true, value: 0 });
+    expect(w.clock.pending).toBe(0);
+  });
+
+  it('a second error event on the process is heard, not an uncaught exception', async () => {
+    const w = world();
+    w.health.splice(0, 1, 503);
+    const handle = startServer(w.deps);
+    void handle.ready.catch(() => undefined);
+    w.child.emit('error', new Error('first'));
+    w.child.emit('error', new Error('second'));
+    expect(await handle.exited).toBe(-1);
   });
 });
 

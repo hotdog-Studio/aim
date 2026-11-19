@@ -160,3 +160,91 @@ describe('writeSettings', () => {
     expect((await readSettings(file)).network).toBe(true);
   });
 });
+
+describe('writeSettings: overlapping calls (several handlers save at once)', () => {
+  it('leaves the LATER call\'s whole document in the file and no temporary file, on the real file system', async () => {
+    const first = writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 8100, workerPort: 8101 });
+    const second = writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    await Promise.all([first, second]);
+    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, network: true });
+    expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
+  });
+
+  it('keeps the order of ten calls started together: the last one asked is the last one written', async () => {
+    const calls = Array.from({ length: 10 }, (_, i) => writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 9000 + 2 * i, workerPort: 9001 + 2 * i }));
+    await Promise.all(calls);
+    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, webPort: 9018, workerPort: 9019 });
+    expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
+  });
+
+  it('starts a call only when the one before it has finished, and a failed one does not stop the next', async () => {
+    const events: string[] = [];
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let renames = 0;
+    const io: SettingsIo = {
+      readFile: () => Promise.reject(new Error('unused')),
+      mkdir: () => Promise.resolve(),
+      writeFile: async (target) => {
+        events.push(`write ${path.basename(target)}`);
+        if (events.length === 1) await held;
+      },
+      rename: (from) => {
+        events.push(`rename ${path.basename(from)}`);
+        return ++renames === 1 ? Promise.reject(new Error('EBUSY')) : Promise.resolve();
+      },
+      rm: (target) => {
+        events.push(`rm ${path.basename(target)}`);
+        return Promise.resolve();
+      },
+    };
+    const first = writeSettings('/data/desktop.json', DEFAULT_SETTINGS, io);
+    const firstOutcome = first.then(
+      () => 'written',
+      (error: Error) => error.message,
+    );
+    const second = writeSettings('/data/desktop.json', { ...DEFAULT_SETTINGS, network: true }, io);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(events).toHaveLength(1);
+    release();
+    await second;
+    expect(await firstOutcome).toBe('EBUSY');
+    const names = events.map((event) => event.split(' ')[1]);
+    expect(events.map((event) => event.split(' ')[0])).toEqual(['write', 'rename', 'rm', 'write', 'rename']);
+    expect(new Set([names[0], names[1], names[2]]).size).toBe(1);
+    expect(names[3]).toBe(names[4]);
+    expect(names[3]).not.toBe(names[0]);
+  });
+
+  it('a temporary file left by a process that died mid-write is never read, and the next write leaves it alone', async () => {
+    await mkdir(path.dirname(file), { recursive: true });
+    const stale = `${file}.99999.0.tmp`;
+    await writeFile(stale, '{"webPort": 80');
+    expect(await readSettings(file)).toEqual(DEFAULT_SETTINGS);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    expect((await readSettings(file)).network).toBe(true);
+    expect(await readFile(stale, 'utf8')).toBe('{"webPort": 80');
+  });
+});
+
+describe('settings a later release added', () => {
+  it('are ignored when read, and kept when an older release writes the file back', async () => {
+    await written({ webPort: 8040, workerPort: 8041, someNewerKey: { nested: [1, 2] }, anotherOne: 'x' } as Partial<DesktopSettings>);
+    const settings = await readSettings(file);
+    expect(settings).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041 });
+    expect(settings).not.toHaveProperty('someNewerKey');
+    await writeSettings(file, { ...settings, network: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041, network: true, someNewerKey: { nested: [1, 2] }, anotherOne: 'x' });
+  });
+
+  it('never override a setting this release knows, and a file that cannot be read adds nothing', async () => {
+    await written({ network: false, startAtSignIn: 'maybe' } as unknown as Partial<DesktopSettings>);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, network: true });
+    await writeFile(file, 'not json');
+    await writeSettings(file, DEFAULT_SETTINGS);
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(DEFAULT_SETTINGS);
+  });
+});

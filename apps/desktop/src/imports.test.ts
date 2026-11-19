@@ -11,19 +11,28 @@ const SRC = path.dirname(fileURLToPath(import.meta.url));
 const MAY_LOAD = new Set(['main.ts', 'preload.ts']);
 const THIS_FILE = path.basename(fileURLToPath(import.meta.url));
 
-/** A quoted name that is the package `electron` or one of its files (`'electron'`, `"electron/main"`); `electron-builder` and a relative path are not. */
-const SPECIFIER = /['"]electron(?:\/[^'"]*)?['"]/g;
+/** A quoted name (single, double or backtick quotes) that is the package `electron` or one of its files; `electron-builder` and a relative path are not. */
+const SPECIFIER = /['"`]electron(?:\/[^'"`]*)?['"`]/g;
+/** The words that begin a statement that can name a module. */
+const KEYWORD = /\b(?:import|export)\b/g;
 /** A statement that names the package only for its types: `import type …` or `export type …`. */
 const TYPES_ONLY = /^(?:import|export)\s+type\b/;
 
 /**
- * Whether `text` loads the package `electron` as a value: any quoted `electron` that is not the source of an `import type` or `export type`
- * (an import with a value, a side-effect import, `require`, `import()`, `export … from`; an inline `import { type A }` too, which a
- * `verbatimModuleSyntax` build keeps as an import of the package), or a hand-made `require` that could load it under any name.
+ * Whether `text` loads the package `electron` as a value. Each quoted `electron` is judged by the text from the last `import` or `export`
+ * before it (so a file written without semicolons is read right): it is type-only only when that text is `import type …` or
+ * `export type …` and ends in `from`, with the quoted name straight after. Anything else is a load: an import with a value, a
+ * side-effect import, `require`, `import()` in any quotes, `export … from`, and an inline `import { type A }`, which a
+ * `verbatimModuleSyntax` build keeps as an import of the package. So is a hand-made `require` that could load it under any name.
  */
 function loadsElectron(text: string): boolean {
   if (text.includes('createRequire')) return true;
-  return [...text.matchAll(SPECIFIER)].some((found) => !TYPES_ONLY.test(text.slice(text.lastIndexOf(';', found.index) + 1, found.index).trim()));
+  return [...text.matchAll(SPECIFIER)].some((found) => {
+    const before = text.slice(0, found.index);
+    const statementAt = [...before.matchAll(KEYWORD)].at(-1)?.index ?? 0;
+    const statement = before.slice(statementAt).trim();
+    return !(TYPES_ONLY.test(statement) && statement.endsWith('from'));
+  });
 }
 
 /** The shell's source files, relative to src, tests included (a test that loaded the package would fetch Electron too). */
@@ -58,9 +67,14 @@ describe('which modules of the shell load Electron', () => {
       "const e = require('electron');",
       "const e = await import('electron');",
       "const require = createRequire(import.meta.url);",
+      "import type { A } from './a'\nimport { app } from 'electron'",
+      "import type { A } from './a'\nconst e = require('electron')",
+      "import type { A } from './a';\nconst e = require('electron')",
+      'const e = await import(`electron`);',
+      "export * from 'electron'",
     ];
     for (const line of bad) expect(loadsElectron(line), line).toBe(true);
-    const fine = ["import type { App } from 'electron';", "import type { App,\n  Tray } from 'electron';", "export type { App } from 'electron';", "import { x } from './electron-thing.ts';", "import { build } from 'electron-builder';"];
+    const fine = ["import type { App } from 'electron';", "import type { App,\n  Tray } from 'electron';", "export type { App } from 'electron';", "import { x } from './electron-thing.ts';", "import { build } from 'electron-builder';", "import type { A } from './a'\nimport type { App } from 'electron'\nconst x = 1"];
     for (const line of fine) expect(loadsElectron(line), line).toBe(false);
   });
 

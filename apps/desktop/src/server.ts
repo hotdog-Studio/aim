@@ -1,6 +1,6 @@
 // AIM's server as the shell sees it (design 6.1, 6.2): the environment the shell gives it, and its life as a child process. Plain logic:
 // the process, the web request and the clock come in as parameters, so the tests run it on fakes, and nothing here loads Electron.
-import path from 'node:path';
+import { pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 
 /** The exit code of a supervisor that finds another AIM on the same config folder (`ALREADY_RUNNING_EXIT`, apps/worker/src/config-dir.ts). */
@@ -11,6 +11,9 @@ export const READY_TIMEOUT_MS = 180_000;
 
 /** The pause between two asks of the health route. */
 export const POLL_MS = 500;
+
+/** How long one ask of the health route may take before it is cut and asked again: a listener that accepts and stalls must not use up the whole start. */
+export const REQUEST_TIMEOUT_MS = 10_000;
 
 /** The variables whose folders and paths are the shell's default: a non-empty value already in the shell's environment wins (design 6.1). */
 const OVERRIDABLE = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
@@ -44,7 +47,7 @@ function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122).
  */
 export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
-  const p = options.platform === 'win32' ? path.win32 : path.posix;
+  const p = pathOf(options.platform);
   const defaults: Record<string, string | undefined> = {
     AIM_CONFIG_DIR: options.paths.configDir,
     AIM_IMPORT_ROOT: options.paths.importRoot,
@@ -100,7 +103,8 @@ export interface ServerChild {
     write: (chunk: string) => unknown;
     on: (event: 'error', listener: (error: Error) => void) => unknown;
   };
-  once: ((event: 'exit', listener: (code: number | null) => void) => unknown) & ((event: 'error', listener: (error: Error) => void) => unknown);
+  once: (event: 'exit', listener: (code: number | null) => void) => unknown;
+  on: (event: 'error', listener: (error: Error) => void) => unknown;
 }
 
 /** The options the supervisor is started with: the shell's environment, the server folder, a pipe for the parent link and no console window. */
@@ -133,7 +137,10 @@ export interface ServerDeps {
 }
 
 export interface ServerHandle {
-  /** Resolves when `/api/health` answers 200; rejects with a `ServerStartError` otherwise. Never an unhandled rejection. */
+  /**
+   * Resolves when `/api/health` answers 200; rejects with a `ServerStartError` otherwise. Never an unhandled rejection. On `timeout` the
+   * server is STILL RUNNING and nothing has ended it: call `stop()`, or show the log and let the user wait.
+   */
   ready: Promise<void>;
   /**
    * Asks the supervisor to stop in order, with the line `stop` on its standard input, and resolves with its exit code when it has ended.
@@ -160,7 +167,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  * `ready` waits for the web's health route, which is 503 until the database is migrated.
  */
 export function startServer(deps: ServerDeps): ServerHandle {
-  const p = deps.platform === 'win32' ? path.win32 : path.posix;
+  const p = pathOf(deps.platform);
   const life = new AbortController();
   const exit = Promise.withResolvers<number>();
   const stopAsked = Promise.withResolvers<void>();
@@ -190,7 +197,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
     // A write to a supervisor that is already gone is an error of the stream, which nobody may leave unheard.
     child.stdin.on('error', ignore);
     child.once('exit', (code) => finish(code ?? -1));
-    child.once('error', (error) => {
+    child.on('error', (error) => {
       spawnError ??= error;
       finish(-1);
     });
@@ -200,16 +207,27 @@ export function startServer(deps: ServerDeps): ServerHandle {
   async function pollHealth(): Promise<Outcome> {
     const url = `http://127.0.0.1:${deps.webPort}/api/health`;
     while (!life.signal.aborted) {
-      try {
-        const answer = await deps.fetch(url, { signal: life.signal }); // NOSONAR S9382: each ask follows the last answer
-        if (answer.status === 200) return { kind: 'up' };
-      } catch {
-        // Not listening yet, or the start is over: either way, ask again unless it is.
-      }
+      if (await askOnce(url)) return { kind: 'up' }; // NOSONAR S9382: each ask follows the last answer
       if (life.signal.aborted) break;
       await deps.clock.sleep(POLL_MS, life.signal).catch(ignore); // NOSONAR S9382: the pause between two asks
     }
     return { kind: 'stop' };
+  }
+
+  /** One ask of the health route, cut after REQUEST_TIMEOUT_MS or when the start is over; true when it answered 200. */
+  async function askOnce(url: string): Promise<boolean> {
+    const attempt = new AbortController();
+    const signal = AbortSignal.any([life.signal, attempt.signal]);
+    // The bound is the clock's too, so a test moves it; the request's end cancels it.
+    void deps.clock.sleep(REQUEST_TIMEOUT_MS, signal).then(() => attempt.abort(), ignore);
+    try {
+      return (await deps.fetch(url, { signal })).status === 200;
+    } catch {
+      // Not listening yet, cut, or the start is over: not an answer.
+      return false;
+    } finally {
+      attempt.abort();
+    }
   }
 
   async function waitReady(): Promise<void> {
@@ -237,7 +255,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
     if (spawnError !== undefined) return new ServerStartError('spawn-failed', `AIM could not be started: ${messageOf(spawnError)}`, -1);
     if (outcome.kind === 'exit' && outcome.code === ALREADY_RUNNING_EXIT) return new ServerStartError('already-running', 'AIM is already running on this config folder', outcome.code);
     if (stopRequested) return new ServerStartError('stopped', 'AIM was stopped while it started', exitCode);
-    if (outcome.kind === 'timeout') return new ServerStartError('timeout', `AIM did not answer within ${READY_TIMEOUT_MS / 1000} s`);
+    if (outcome.kind === 'timeout') return new ServerStartError('timeout', `AIM did not answer within ${READY_TIMEOUT_MS / 1000} s (still running)`);
     if (outcome.kind === 'exit') return new ServerStartError('exited', `AIM stopped while it started (exit code ${outcome.code})`, outcome.code);
     return new ServerStartError('stopped', 'AIM was stopped while it started', exitCode);
   }
