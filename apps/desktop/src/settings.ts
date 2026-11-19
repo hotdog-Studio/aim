@@ -1,7 +1,8 @@
 // The shell's own settings file, `desktop.json` in the data folder (design 6.2, 6.3). Plain logic: the file system comes in as a parameter,
 // so a failing write is tested on a fake, and nothing here loads Electron.
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { renameOnce, renameRetry, retryRefused, waitFor } from './rename-retry.ts';
 
 /**
  * What the shell remembers. The ports are wave 2's (design 6.2: the web's origin must not change between starts); the three switches are
@@ -27,19 +28,24 @@ export const DEFAULT_SETTINGS: Readonly<DesktopSettings> = Object.freeze({
   trayHintShown: false,
 });
 
-/** The file system calls the settings use, so a test can make one of them fail. */
+/**
+ * The file system calls the settings use, so a test can make one of them fail. `move` is one try at putting a file in place: the settings
+ * retry a refusal of it, and of a read, as the worker does (rename-retry.ts), waiting through `wait`.
+ */
 export interface SettingsIo {
   readFile: (file: string) => Promise<string>;
   writeFile: (file: string, text: string) => Promise<void>;
-  rename: (from: string, to: string) => Promise<void>;
+  move: (from: string, to: string) => Promise<void>;
   mkdir: (folder: string) => Promise<void>;
   rm: (file: string) => Promise<void>;
+  /** Waits `ms` milliseconds between two tries; the real one when missing. */
+  wait?: (ms: number) => Promise<void>;
 }
 
 const realIo: SettingsIo = {
   readFile: (file) => readFile(file, 'utf8'),
   writeFile: (file, text) => writeFile(file, text, 'utf8'),
-  rename,
+  move: renameOnce,
   mkdir: async (folder) => {
     await mkdir(folder, { recursive: true });
   },
@@ -105,7 +111,7 @@ export async function readSettings(file: string, io: SettingsIo = realIo): Promi
 /** Moves an unusable settings file to `<file>.bad`; says nothing when that cannot be done. */
 async function keepAsBad(file: string, io: SettingsIo): Promise<void> {
   try {
-    await io.rename(file, `${file}.bad`);
+    await renameRetry(file, `${file}.bad`, { rename: io.move, wait: io.wait });
   } catch {
     // The defaults are used whether or not the copy could be kept.
   }
@@ -114,14 +120,27 @@ async function keepAsBad(file: string, io: SettingsIo): Promise<void> {
 /** The settings keys this release knows. */
 const KNOWN_KEYS = new Set(Object.keys(DEFAULT_SETTINGS));
 
-/** The keys of the file at `file` that this release does not know (a later release wrote them), or none when it cannot be read as an object. */
+/**
+ * The keys of the file at `file` that this release does not know (a later release wrote them). A file that is not there, is not valid
+ * JSON, or is not an object has none: it is written over. A read that is refused for a moment (a scanner holds the file) is retried on
+ * the rename's schedule; one that still fails, or fails for any other reason, throws, so the write fails and a later release's keys are
+ * never dropped because a read was refused.
+ */
 async function unknownKeysOf(file: string, io: SettingsIo): Promise<Record<string, unknown>> {
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(await io.readFile(file));
-    return isRecord(parsed) ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !KNOWN_KEYS.has(key))) : {};
+    text = await retryRefused(() => io.readFile(file), io.wait ?? waitFor);
+  } catch (error) {
+    if (isAbsent(error)) return {};
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
   } catch {
     return {};
   }
+  return isRecord(parsed) ? Object.fromEntries(Object.entries(parsed).filter(([key]) => !KNOWN_KEYS.has(key))) : {};
 }
 
 /** Counts the temporary files this process has named, so no two calls share a name. */
@@ -133,9 +152,9 @@ async function writeOnce(file: string, settings: DesktopSettings, io: SettingsIo
   const kept = await unknownKeysOf(file, io);
   const text = `${JSON.stringify({ ...settingsOf(settings as unknown as Record<string, unknown>), ...kept }, null, 2)}\n`;
   await io.mkdir(path.dirname(file));
-  await io.writeFile(temporary, text);
   try {
-    await io.rename(temporary, file);
+    await io.writeFile(temporary, text);
+    await renameRetry(temporary, file, { rename: io.move, wait: io.wait });
   } catch (error) {
     await io.rm(temporary).catch(() => undefined);
     throw error;
@@ -146,8 +165,21 @@ async function writeOnce(file: string, settings: DesktopSettings, io: SettingsIo
 const writing = new Map<string, Promise<void>>();
 
 /**
+ * The queue a file belongs to: its resolved path, so a relative and an absolute spelling, or one with `..` in it, share a queue. A path
+ * that is written the Windows way (a drive letter, or a UNC name) is also folded to lower case, because Windows tells `Desktop.json` and
+ * `desktop.json` as one file; any other path keeps its case, because on Linux they are two. The module is given no platform, so the case
+ * is read from the shape of the resolved path itself (`resolve` is the host's, and a test passes the Windows one).
+ */
+export function queueKey(file: string, resolve: (target: string) => string = path.resolve): string {
+  const resolved = resolve(file);
+  return /^(?:[A-Za-z]:\\|\\\\)/.test(resolved) ? resolved.toLowerCase() : resolved;
+}
+
+/**
  * Writes `settings` to `file`: to a temporary file beside it and then renamed over it, so a reader (or a crash) never sees half a file.
- * The folder is made. When the rename fails the temporary file is removed, the old file stays and the error is thrown.
+ * The folder is made. A refused rename is retried as the worker's are (`renameRetry`: EPERM, EBUSY and EACCES, six retries over about a
+ * second: a scanner or the indexer holds the file for a moment). When the write or the rename fails for good the temporary file is
+ * removed, the old file stays and the error is thrown.
  *
  * Calls for one file run one after another, in the order they were made (the shell saves from several handlers, such as a tray toggle
  * and a port change): each starts when the one before has finished, whether that one worked or not, so the file ends up holding the
@@ -157,14 +189,15 @@ const writing = new Map<string, Promise<void>>();
  * release saving); they are not read (`readSettings`).
  */
 export function writeSettings(file: string, settings: DesktopSettings, io: SettingsIo = realIo): Promise<void> {
-  const mine = (writing.get(file) ?? Promise.resolve()).then(() => writeOnce(file, settings, io));
+  const key = queueKey(file);
+  const mine = (writing.get(key) ?? Promise.resolve()).then(() => writeOnce(file, settings, io));
   const end = mine.then(
     () => undefined,
     () => undefined,
   );
-  writing.set(file, end);
+  writing.set(key, end);
   void end.then(() => {
-    if (writing.get(file) === end) writing.delete(file);
+    if (writing.get(key) === end) writing.delete(key);
   });
   return mine;
 }

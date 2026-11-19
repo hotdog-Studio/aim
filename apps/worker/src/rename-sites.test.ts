@@ -110,7 +110,9 @@ describe('no product code renames a finished file around renameRetry', () => {
   /** Product files that may call a rename themselves: the helper's own home. */
   // config-dir.ts moves a stale instance lock aside in one step (Task 182): not a finished file put into place, and a retried
   // rename there would only widen the takeover's window.
-  const ALLOWED = new Set(['apps/worker/src/fsutil.ts', 'apps/worker/src/config-dir.ts']);
+  // The desktop shell has no runtime dependency and cannot import fsutil.ts, so rename-retry.ts is its own renameRetry: the same codes and
+  // waits, pinned equal to this file's by apps/desktop/src/rename-retry.test.ts. The shell's settings save goes through it.
+  const ALLOWED = new Set(['apps/worker/src/fsutil.ts', 'apps/worker/src/config-dir.ts', 'apps/desktop/src/rename-retry.ts']);
   /** A member call on any identifier (`fsp.rename(`, `fs.promises.renameSync(`) or a bare imported `rename(`. */
   const RENAME_CALL = /(?:\.|(?<![\w$]))rename(?:Sync)?\(/;
   /** An import under another name (`import { rename as mv }`), which `mv(a, b)` would hide from `RENAME_CALL`. */
@@ -126,7 +128,7 @@ describe('no product code renames a finished file around renameRetry', () => {
     for (const name of ['a.test.ts', 'a.cy.tsx', 'a.test.tsx', 'notes.md', 'roots', 'a.d.mts']) expect(isProductSource(name)).toBe(false);
   });
 
-  it('only fsutil.ts calls rename in apps/*/src and packages/*/src; the rest call renameRetry', async () => {
+  it('only the allowed files call rename in apps/*/src and packages/*/src (fsutil.ts, the lock takeover, the shell\'s own retry); the rest call renameRetry', async () => {
     const repo = path.resolve(import.meta.dirname, '..', '..', '..');
     const files: string[] = [];
     for (const group of ['apps', 'packages']) {

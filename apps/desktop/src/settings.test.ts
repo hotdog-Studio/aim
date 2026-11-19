@@ -8,6 +8,9 @@ import type { DesktopSettings, SettingsIo } from './settings.ts';
 let folder: string;
 let file: string;
 
+/** What the file system answers for a file that is not there. */
+const absentError = (): Error => Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+
 beforeEach(async () => {
   folder = await mkdtemp(path.join(tmpdir(), 'aim-desktop-settings-'));
   file = path.join(folder, 'AIM', 'desktop.json');
@@ -93,7 +96,7 @@ describe('readSettings', () => {
     const io: SettingsIo = {
       readFile: () => Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })),
       writeFile: () => Promise.resolve(),
-      rename: () => Promise.reject(new Error('EACCES')),
+      move: () => Promise.reject(new Error('EACCES')),
       mkdir: () => Promise.resolve(),
       rm: () => Promise.resolve(),
     };
@@ -117,7 +120,7 @@ describe('writeSettings', () => {
   it('writes to a temporary file and renames it, so a reader never sees half a file', async () => {
     const calls: string[] = [];
     const io: SettingsIo = {
-      readFile: () => Promise.reject(new Error('unused')),
+      readFile: () => Promise.reject(absentError()),
       mkdir: (dir) => {
         calls.push(`mkdir ${dir}`);
         return Promise.resolve();
@@ -127,7 +130,7 @@ describe('writeSettings', () => {
         expect(JSON.parse(text)).toEqual(DEFAULT_SETTINGS);
         return Promise.resolve();
       },
-      rename: (from, to) => {
+      move: (from, to) => {
         calls.push(`rename ${from} ${to}`);
         return Promise.resolve();
       },
@@ -146,10 +149,10 @@ describe('writeSettings', () => {
     await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
     const removed: string[] = [];
     const io: SettingsIo = {
-      readFile: () => Promise.reject(new Error('unused')),
+      readFile: () => Promise.reject(absentError()),
       mkdir: () => Promise.resolve(),
       writeFile: () => Promise.resolve(),
-      rename: () => Promise.reject(new Error('EBUSY')),
+      move: () => Promise.reject(new Error('EBUSY')),
       rm: (target) => {
         removed.push(target);
         return Promise.resolve();
@@ -185,13 +188,13 @@ describe('writeSettings: overlapping calls (several handlers save at once)', () 
     });
     let renames = 0;
     const io: SettingsIo = {
-      readFile: () => Promise.reject(new Error('unused')),
+      readFile: () => Promise.reject(absentError()),
       mkdir: () => Promise.resolve(),
       writeFile: async (target) => {
         events.push(`write ${path.basename(target)}`);
         if (events.length === 1) await held;
       },
-      rename: (from) => {
+      move: (from) => {
         events.push(`rename ${path.basename(from)}`);
         return ++renames === 1 ? Promise.reject(new Error('EBUSY')) : Promise.resolve();
       },
