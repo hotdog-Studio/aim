@@ -6,9 +6,14 @@
 // nothing: no server, no window, no settings read or written. It waits until the lock is free and tells the installer with its exit code.
 export const QUIT_ARGUMENT = '--quit';
 
-/** Exactly `--quit`, as an argument (not the program's own name, the first item), wherever it is among the others. */
+/**
+ * Exactly `--quit`, as an argument (not the program's own name, the first item), wherever it is among the others. An argument after a
+ * `--`, which ends the options, is data (a file or a link handed over) and is never read.
+ */
 export function isQuitRequest(argv: readonly string[]): boolean {
-  return argv.slice(1).includes(QUIT_ARGUMENT);
+  const args = argv.slice(1);
+  const end = args.indexOf('--');
+  return (end === -1 ? args : args.slice(0, end)).includes(QUIT_ARGUMENT);
 }
 
 /** How long the waiting launch waits for the other instance to be gone: the running import's own 30 seconds, the supervisor's bound for the rest of the stop, and room. */
@@ -23,6 +28,8 @@ export interface QuitDeps {
   /** Electron's `app.releaseSingleInstanceLock()`. */
   releaseLock: () => void;
   sleep: (ms: number) => Promise<void>;
+  /** The clock, in milliseconds: the bound is elapsed time, so an ask for the lock that itself blocks (it notifies a busy instance) uses up the wait. */
+  now: () => number;
 }
 
 /**
@@ -30,11 +37,12 @@ export interface QuitDeps {
  * running after `QUIT_WAIT_MS`. It only asks for the lock; it has no way to end the other instance, and never ends it by force.
  */
 export async function waitForOtherInstance(deps: QuitDeps): Promise<number> {
+  const started = deps.now();
   if (deps.tryLock()) {
     deps.releaseLock();
     return 0;
   }
-  for (let waited = 0; waited < QUIT_WAIT_MS; waited += QUIT_POLL_MS) {
+  while (deps.now() - started < QUIT_WAIT_MS) {
     // One ask after another on purpose: each pause is the time the other instance is given.
     await deps.sleep(QUIT_POLL_MS); // NOSONAR S9382: sequential by design
     if (deps.tryLock()) { // NOSONAR S9382: sequential by design

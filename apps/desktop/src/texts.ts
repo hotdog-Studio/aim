@@ -20,9 +20,26 @@ export const IMPORT_FOLDER_NOTE =
 export const PROOF_FAILED_TEXT =
   "Another program is answering on AIM's port, so AIM did not open its page and sent it nothing. Close that program, or restart the computer, then start AIM again.";
 
+/** What the failed page says when the web gave no proof in time, twice: a slow or hung web, not a stranger (design 6.4). */
+export const PROOF_NO_ANSWER_TEXT =
+  "AIM's web did not give its proof in time, so AIM did not open its page and sent it nothing. Start AIM again. If this keeps happening, another program may be using AIM's port.";
+
+/** What the failed page says when the window's old service workers and caches could not be cleared before its page was opened (design 6.4). */
+export const CLEAR_FAILED_TEXT =
+  'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM and delete the window folder in its data folder.';
+
+/** Thrown by the shell's start when the window's session could not be cleared. */
+export class ClearStateError extends Error {
+  constructor() {
+    super('The window\'s stale state could not be cleared');
+    this.name = 'ClearStateError';
+  }
+}
+
 /** Why a start did not end in a server that answers, as the failed page says it. */
 export function failureText(error: unknown): string {
-  if (error instanceof ProofError) return PROOF_FAILED_TEXT;
+  if (error instanceof ProofError) return error.kind === 'wrong' ? PROOF_FAILED_TEXT : PROOF_NO_ANSWER_TEXT;
+  if (error instanceof ClearStateError) return CLEAR_FAILED_TEXT;
   if (error instanceof ServerStartError) {
     switch (error.reason) {
       case 'already-running':

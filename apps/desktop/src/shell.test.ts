@@ -2,13 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
 import type { DesktopPlatform } from './paths.ts';
 import { PROOF_PREFIX, expectedProof } from './proof.ts';
+import type { ProofAnswer } from './proof.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { ServerStartError } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import { createShell } from './shell.ts';
 import type { ShellDeps, ShellWindow, WindowHandlers } from './shell.ts';
-import { PROOF_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
 const SECRET = 'cd'.repeat(32);
 const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
@@ -50,6 +51,9 @@ interface Options {
   /** What answers on the web's port: the web that holds the secret (default), a program that does not, or none. */
   proof?: 'genuine' | 'impostor' | 'silent';
   createWindowThrows?: boolean;
+  prepareFails?: boolean;
+  showErrorThrows?: boolean;
+  quitThrows?: boolean;
   logRejects?: boolean;
 }
 
@@ -57,10 +61,17 @@ function harness(options: Options = {}) {
   const platform = options.platform ?? 'win32';
   const server = fakeServer();
   const events: string[] = [];
-  const showError = vi.fn((message: string) => events.push(`error:${message}`));
+  const showError = vi.fn((message: string) => {
+    events.push(`error:${message}`);
+    if (options.showErrorThrows === true) throw new Error('no message box');
+  });
   const window: ShellWindow = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
     showFailure: vi.fn(() => events.push('failure')),
+    prepare: vi.fn(async () => {
+      events.push('prepare');
+      if (options.prepareFails === true) throw new Error('could not clear the storage');
+    }),
     secure: vi.fn(() => events.push('secure')),
     loadApp: vi.fn(() => events.push('loadApp')),
     reveal: vi.fn(() => events.push('reveal')),
@@ -84,7 +95,10 @@ function harness(options: Options = {}) {
     paths: platform === 'win32' ? WIN_PATHS : LINUX_PATHS,
     env: { PATH: 'x' },
     requestLock: vi.fn(() => options.lock ?? true),
-    quit: vi.fn(() => events.push('quit')),
+    quit: vi.fn(() => {
+      events.push('quit');
+      if (options.quitThrows === true) throw new Error('cannot quit');
+    }),
     createWindow: vi.fn((given: WindowHandlers) => {
       if (options.createWindowThrows === true) throw new Error('no display');
       handlers = given;
@@ -101,10 +115,10 @@ function harness(options: Options = {}) {
     }),
     showError,
     newNonce: vi.fn(() => 'ee'.repeat(32)),
-    askProof: vi.fn(async (_port: number, nonce: string) => {
+    askProof: vi.fn(async (_port: number, nonce: string): Promise<ProofAnswer> => {
       events.push('askProof');
-      if (options.proof === 'silent') return null;
-      return options.proof === 'impostor' ? 'f'.repeat(64) : expectedProof(SECRET, nonce);
+      if (options.proof === 'silent') return { answered: false };
+      return { answered: true, proof: options.proof === 'impostor' ? 'f'.repeat(64) : expectedProof(SECRET, nonce) };
     }),
     startServer,
     spawn: vi.fn(),
@@ -185,7 +199,7 @@ describe('the start', () => {
     h.server.up();
     await started;
     await flush();
-    expect(h.events).toEqual(['createWindow', `status:${STARTING_HEADING}`, 'startServer', 'askProof', 'secure', 'loadApp']);
+    expect(h.events).toEqual(['createWindow', `status:${STARTING_HEADING}`, 'startServer', 'askProof', 'prepare', 'secure', 'loadApp']);
     expect(h.shell.state()).toBe('running');
     expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
     expect(h.window.secure).toHaveBeenCalledWith('http://127.0.0.1:8000', SECRET);
@@ -552,19 +566,23 @@ describe('the server must prove it holds the secret before the window trusts it 
     expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8002');
   });
 
-  it.each([
-    ['answers the health route but gives the wrong proof', 'impostor'],
-    ['gives no proof at all', 'silent'],
-  ] as const)('a program that %s gets no request with the header and no page in the window: the failed page, and the server is stopped', async (_name, proof) => {
-    const h = harness({ proof, log: ['web: EADDRINUSE'] });
+  const failedStart = async (options: Options) => {
+    const h = harness({ log: ['web: EADDRINUSE'], ...options });
     const started = h.shell.start();
     await flush();
     h.server.up();
     await started;
     await flush();
+    return h;
+  };
+
+  it('a program that answers the health route but gives the wrong proof gets no request with the header and no page in the window: the failed page, the server stopped, and no second try', async () => {
+    const h = await failedStart({ proof: 'impostor' });
     expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.prepare).not.toHaveBeenCalled();
     expect(h.window.loadApp).not.toHaveBeenCalled();
     expect(h.events).not.toContain('secure');
+    expect(h.deps.askProof).toHaveBeenCalledTimes(1);
     expect(h.shell.state()).toBe('failed');
     expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: PROOF_FAILED_TEXT, log: ['web: EADDRINUSE'] });
     expect(h.server.stop).toHaveBeenCalledTimes(1);
@@ -574,9 +592,57 @@ describe('the server must prove it holds the secret before the window trusts it 
     expect(h.quits()).toBe(1);
   });
 
-  it('the proof of another start, or one made without the prefix, is no proof', async () => {
+  it('a web that gives no proof at all is asked once more with a fresh nonce, then fails with a text of its own, not "another program"', async () => {
+    const h = harness({ proof: 'silent', log: [] });
+    (h.deps.newNonce as ReturnType<typeof vi.fn>).mockReturnValueOnce('11'.repeat(32)).mockReturnValueOnce('22'.repeat(32));
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(h.deps.askProof).toHaveBeenCalledTimes(2);
+    expect((h.deps.askProof as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[1])).toEqual(['11'.repeat(32), '22'.repeat(32)]);
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: PROOF_NO_ANSWER_TEXT, log: [] });
+    expect(PROOF_NO_ANSWER_TEXT).not.toBe(PROOF_FAILED_TEXT);
+    expect(PROOF_NO_ANSWER_TEXT).not.toContain('Another program is answering');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first answer that is missing and a second that is right starts normally (a cold first hit of the route)', async () => {
     const h = harness();
-    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => expectedProof(SECRET, 'aa'.repeat(32)));
+    const real = h.deps.askProof as ReturnType<typeof vi.fn>;
+    real.mockImplementationOnce(async () => ({ answered: false }));
+    (h.deps.newNonce as ReturnType<typeof vi.fn>).mockReturnValueOnce('11'.repeat(32)).mockReturnValueOnce('22'.repeat(32));
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(real).toHaveBeenCalledTimes(2);
+    expect(h.shell.state()).toBe('running');
+    expect(h.window.loadApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first answer that is missing and a second that is wrong fails as another program, with no third try', async () => {
+    const h = harness();
+    const real = h.deps.askProof as ReturnType<typeof vi.fn>;
+    real.mockImplementationOnce(async () => ({ answered: false })).mockImplementationOnce(async () => ({ answered: true, proof: 'f'.repeat(64) }));
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(real).toHaveBeenCalledTimes(2);
+    expect(h.window.showFailure).toHaveBeenCalledWith(expect.objectContaining({ reason: PROOF_FAILED_TEXT }));
+  });
+
+  it.each([
+    ['a proof of another start', 'aa'.repeat(32)],
+    ['a proof made without the prefix', 'bb'.repeat(32)],
+  ])('%s is no proof', async (_name, other) => {
+    const h = harness();
+    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => ({ answered: true, proof: expectedProof(SECRET, other) }));
     const started = h.shell.start();
     await flush();
     h.server.up();
@@ -585,16 +651,72 @@ describe('the server must prove it holds the secret before the window trusts it 
     expect(PROOF_PREFIX).toBe('aim-desktop-proof-v1:');
   });
 
+  it('a supervisor that died while the proof was awaited is shown as that, not as another program', async () => {
+    for (const [code, reason] of [
+      [7, 'AIM stopped while it was starting (exit code 7).'],
+      [3, failureText(new ServerStartError('already-running', 'x', 3))],
+    ] as const) {
+      const h = harness({ proof: 'silent', log: ['dead'] });
+      (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+        h.server.exit(code);
+        await flush();
+        return { answered: false };
+      });
+      const started = h.shell.start();
+      await flush();
+      h.server.up();
+      await started;
+      await flush();
+      expect(h.window.showFailure, String(code)).toHaveBeenCalledWith({ heading: 'AIM could not start', reason, log: ['dead'] });
+      expect(h.server.stop).not.toHaveBeenCalled();
+      expect(h.window.secure).not.toHaveBeenCalled();
+    }
+  });
+
+  it('clears what an earlier visit left in the window after the proof and BEFORE the secret is attached and the page loaded (design 6.4)', async () => {
+    const h = await running();
+    const order = h.events.filter((event) => ['askProof', 'prepare', 'secure', 'loadApp'].includes(event));
+    expect(order).toEqual(['askProof', 'prepare', 'secure', 'loadApp']);
+    expect(h.window.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it('a clearing that fails is a failed start: no header, no page, the failed page with its own text, the server stopped', async () => {
+    const h = await failedStart({ prepareFails: true });
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.loadApp).not.toHaveBeenCalled();
+    expect(h.shell.state()).toBe('failed');
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: CLEAR_FAILED_TEXT, log: ['web: EADDRINUSE'] });
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stop asked while the clearing runs ends in the stop with nothing loaded', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<void>();
+    (h.window.prepare as ReturnType<typeof vi.fn>).mockImplementation(() => gate.promise);
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await flush();
+    h.shell.requestStop();
+    gate.resolve();
+    await started;
+    h.server.exit(0);
+    await flush();
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.loadApp).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+  });
+
   it('a stop asked while the proof is awaited ends in the stop, with no page loaded', async () => {
     const h = harness();
-    const gate = Promise.withResolvers<string>();
+    const gate = Promise.withResolvers<ProofAnswer>();
     (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(() => gate.promise);
     const started = h.shell.start();
     await flush();
     h.server.up();
     await flush();
     h.shell.requestStop();
-    gate.resolve(expectedProof(SECRET, nonce));
+    gate.resolve({ answered: true, proof: expectedProof(SECRET, nonce) });
     await started;
     h.server.exit(0);
     await flush();
@@ -636,6 +758,16 @@ describe('no path ends with a process that has no window, holds the lock and can
     expect(h.quits()).toBe(1);
   });
 
+  it('a message box that throws, or a quit that throws, leaves start() resolved (it never rejects)', async () => {
+    const box = harness({ createWindowThrows: true, showErrorThrows: true });
+    await expect(box.shell.start()).resolves.toBeUndefined();
+    expect(box.quits()).toBe(1);
+    expect(box.shell.state()).toBe('ended');
+    const quit = harness({ createWindowThrows: true, quitThrows: true });
+    await expect(quit.shell.start()).resolves.toBeUndefined();
+    expect(quit.shell.state()).toBe('ended');
+  });
+
   it('a log that cannot be read does not stop the failed page: it shows with no lines', async () => {
     const h = harness({ logRejects: true });
     void h.shell.start();
@@ -666,9 +798,11 @@ describe('a stop before the start has begun (a signal in the first second)', () 
 });
 
 describe('the origin', () => {
-  it('is the one the URL parser makes of the loopback address and the port', async () => {
-    const h = await running({ saved: { ...DEFAULT_SETTINGS, webPort: 8100, workerPort: 8101 } });
-    expect(h.window.secure).toHaveBeenCalledWith(new URL('http://127.0.0.1:8100').origin, SECRET);
+  it('is the one the URL parser makes of the loopback address and the port (port 80 is not written in it, as a hand-built string would)', async () => {
+    const h = await running({ saved: { ...DEFAULT_SETTINGS, webPort: 80, workerPort: 81 } });
+    expect(h.window.secure).toHaveBeenCalledWith('http://127.0.0.1', SECRET);
+    expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1');
+    expect(h.deps.askProof).toHaveBeenCalledWith(80, expect.any(String));
   });
 });
 

@@ -4,7 +4,7 @@ import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
-import { ALLOWED_PERMISSIONS, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
+import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
 import type { ContentsLike, NavigationDetails, SessionLike, WindowLike } from './window.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
@@ -31,7 +31,16 @@ function fakeSession() {
   let permissionRequest: Parameters<SessionLike['setPermissionRequestHandler']>[0] | undefined;
   let permissionCheck: Parameters<SessionLike['setPermissionCheckHandler']>[0] | undefined;
   let device: Parameters<SessionLike['setDevicePermissionHandler']>[0] | undefined;
+  const cleared: string[] = [];
+  let clearFails: string | undefined;
+  const clearing = async (what: string): Promise<void> => {
+    cleared.push(what);
+    if (clearFails === what) throw new Error(`could not clear ${what}`);
+  };
   const session: SessionLike = {
+    clearStorageData: (options) => clearing(`storage:${options.storages.join('+')}`),
+    clearCache: () => clearing('cache'),
+    clearCodeCaches: () => clearing('code'),
     webRequest: {
       onBeforeSendHeaders: (listener) => {
         beforeSend = listener;
@@ -61,6 +70,10 @@ function fakeSession() {
   };
   return {
     session,
+    cleared,
+    failClearing: (what: string) => {
+      clearFails = what;
+    },
     follow,
     registered: () => ({ beforeSend: beforeSend !== undefined, received: received !== undefined }),
     send: (url: string, requestHeaders: Headers = {}): Headers => follow([url], { headers: requestHeaders }).sent[0] ?? {},
@@ -551,6 +564,21 @@ describe('createShellWindow', () => {
     w.shell.loadApp(ORIGIN);
     expect(w.state.calls).toEqual([]);
     expect(w.loaded).toEqual([]);
+  });
+
+  it('clears the stale state of the window\'s session: service workers, cache storage, the HTTP cache and the code caches; and keeps the page\'s own state', async () => {
+    const w = shellWindow();
+    await w.shell.prepare();
+    expect(w.session.cleared).toEqual(['storage:serviceworkers+cachestorage', 'cache', 'code']);
+    expect(CLEARED_STORAGES).toEqual(['serviceworkers', 'cachestorage']);
+    for (const kept of ['localstorage', 'indexdb', 'cookies', 'filesystem']) expect(CLEARED_STORAGES as readonly string[]).not.toContain(kept);
+  });
+
+  it.each(['storage:serviceworkers+cachestorage', 'cache', 'code'])('says so when the clearing of %s fails, and stops there', async (what) => {
+    const w = shellWindow();
+    w.session.failClearing(what);
+    await expect(w.shell.prepare()).rejects.toThrow('could not clear');
+    expect(w.session.cleared.at(-1)).toBe(what);
   });
 
   it('shows the window again: restores it when it is minimised, then shows and focuses it', () => {

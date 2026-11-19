@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 import { ProofError } from './proof.ts';
-import { IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, ClearStateError, IMPORT_FOLDER_NOTE, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
 
 describe('failureText', () => {
   it('names the config folder when another AIM holds it (exit code 3)', () => {
@@ -23,8 +23,17 @@ describe('failureText', () => {
   });
 
   it('says that another program is answering on the port, when the web could not prove it is AIM\'s', () => {
-    expect(failureText(new ProofError())).toBe(PROOF_FAILED_TEXT);
+    expect(failureText(new ProofError('wrong'))).toBe(PROOF_FAILED_TEXT);
     expect(PROOF_FAILED_TEXT).toContain('Another program is answering on AIM\'s port');
+  });
+
+  it('says that the web gave no proof in time, in words of its own that do not accuse another program', () => {
+    expect(failureText(new ProofError('none'))).toBe(PROOF_NO_ANSWER_TEXT);
+    expect(PROOF_NO_ANSWER_TEXT).not.toContain('Another program');
+  });
+
+  it('says what could not be cleared from the window before its page was opened', () => {
+    expect(failureText(new ClearStateError())).toBe(CLEAR_FAILED_TEXT);
   });
 
   it('gives the reason a program could not be started, and any other error as it is said', () => {

@@ -19,27 +19,37 @@ describe('isQuitRequest', () => {
     }
   });
 
+  it('reads no argument after a --, which ends the options (a file or a link that was handed over after it is data)', () => {
+    expect(isQuitRequest(['AIM.exe', '--', '--quit'])).toBe(false);
+    expect(isQuitRequest(['AIM.exe', '--quit', '--', 'x'])).toBe(true);
+    expect(isQuitRequest(['AIM.exe', 'a', '--', 'b', '--quit'])).toBe(false);
+  });
+
   it('does not read the program\'s own name (the first item) as an argument', () => {
     expect(isQuitRequest(['--quit'])).toBe(false);
   });
 });
 
-/** Deps whose lock is taken for `takenFor` asks and free after, and that count what was done. */
-function deps(takenFor: number) {
+/** Deps on a clock of their own: a lock that is taken for `takenFor` asks and free after, each ask costing `askMs` (a real ask that notifies a busy instance can block). */
+function deps(takenFor: number, askMs = 0) {
   let asks = 0;
+  let time = 1_000;
   const events: string[] = [];
   const quitDeps: QuitDeps = {
     tryLock: vi.fn(() => {
       asks += 1;
+      time += askMs;
       events.push('ask');
       return asks > takenFor;
     }),
     releaseLock: vi.fn(() => events.push('release')),
     sleep: vi.fn(async (ms: number) => {
+      time += ms;
       events.push(`sleep ${ms}`);
     }),
+    now: () => time,
   };
-  return { quitDeps, events, asks: () => asks };
+  return { quitDeps, events, asks: () => asks, elapsed: () => time - 1_000 };
 }
 
 describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running now, 1 = AIM is still running)', () => {
@@ -65,17 +75,28 @@ describe('waitForOtherInstance (what the installer runs: 0 = no AIM is running n
     expect(QUIT_POLL_MS).toBe(500);
     const d = deps(Number.POSITIVE_INFINITY);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(1);
+    expect(d.elapsed()).toBe(QUIT_WAIT_MS);
     expect(d.quitDeps.sleep).toHaveBeenCalledTimes(QUIT_WAIT_MS / QUIT_POLL_MS);
     expect(d.quitDeps.releaseLock).not.toHaveBeenCalled();
   });
 
-  it('exits 0 when the instance goes away on the very last ask', async () => {
-    const d = deps(QUIT_WAIT_MS / QUIT_POLL_MS);
+  it('measures the bound in elapsed time, not in sleeps: an ask that itself blocks uses up the wait', async () => {
+    const d = deps(Number.POSITIVE_INFINITY, 2_000);
+    await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(1);
+    // Each round is a pause and an ask: 2 500 ms. The wait ends in the first round that finds the bound passed.
+    expect(d.elapsed()).toBeGreaterThanOrEqual(QUIT_WAIT_MS);
+    expect(d.elapsed()).toBeLessThan(QUIT_WAIT_MS + QUIT_POLL_MS + 2_000);
+    expect(d.quitDeps.sleep).toHaveBeenCalledTimes(Math.ceil((QUIT_WAIT_MS - 2_000) / 2_500));
+  });
+
+  it('exits 0 when the instance goes away on the very last ask inside the bound', async () => {
+    const d = deps(QUIT_WAIT_MS / QUIT_POLL_MS - 1);
     await expect(waitForOtherInstance(d.quitDeps)).resolves.toBe(0);
+    expect(d.elapsed()).toBeLessThan(QUIT_WAIT_MS);
   });
 
   it('has no way to end the other instance: it only asks for the lock', () => {
     const d = deps(0);
-    expect(Object.keys(d.quitDeps).sort()).toEqual(['releaseLock', 'sleep', 'tryLock']);
+    expect(Object.keys(d.quitDeps).sort()).toEqual(['now', 'releaseLock', 'sleep', 'tryLock']);
   });
 });

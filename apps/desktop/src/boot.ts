@@ -3,6 +3,7 @@
 // in as parameters, so both systems' answers are tested on one machine, and nothing here loads Electron.
 import { desktopPaths, isUnderOneDrive, pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform, KnownFolders } from './paths.ts';
+import { isQuitRequest } from './quit-request.ts';
 import { IMPORT_FOLDER_NOTE } from './texts.ts';
 
 /** The folder inside the data folder that holds the window's own storage (Electron's user data) on Windows, beside `config`, the logs and the settings file. */
@@ -22,11 +23,17 @@ export interface BootInput {
   appPath: string;
   /** The folder of the built main file (`__dirname` of `dist/main.cjs`): the preload is beside it and the pages are in `../static`. */
   moduleDir: string;
+  /** The command line (`process.argv`): `--quit` makes this a launch that only asks the running app to quit (`quit-request.ts`). */
+  argv: readonly string[];
 }
+
+/** What this launch is for: `run` the app, or `quit` the one that is running (the installer's `AIM.exe --quit`). */
+export type LaunchMode = 'run' | 'quit';
 
 export type BootPlan =
   | {
       ok: true;
+      mode: LaunchMode;
       platform: DesktopPlatform;
       paths: DesktopPaths;
       /** The folders Electron is told before it is ready (`app.setPath`): the window's storage on Windows (`userData`), none on Linux, where Electron's own default stays. */
@@ -42,7 +49,7 @@ export type BootPlan =
       /** The sentence for Settings when the import folder was kept out of OneDrive, else `null`. */
       importFolderNote: string | null;
     }
-  | { ok: false; message: string };
+  | { ok: false; mode: LaunchMode; message: string };
 
 /**
  * The plan, or the reason there is none (no home folder to keep the data in). A packaged app has the server folder at `resources/aim`;
@@ -50,17 +57,19 @@ export type BootPlan =
  */
 export function planBoot(input: BootInput): BootPlan {
   const { platform } = input;
-  if (platform !== 'win32' && platform !== 'linux') return { ok: false, message: `AIM's desktop app runs on Windows and Linux, not on ${platform}.` };
+  const mode: LaunchMode = isQuitRequest(input.argv) ? 'quit' : 'run';
+  if (platform !== 'win32' && platform !== 'linux') return { ok: false, mode, message: `AIM's desktop app runs on Windows and Linux, not on ${platform}.` };
   const p = pathOf(platform);
   let paths: DesktopPaths;
   try {
     paths = desktopPaths(platform, input.env, input.known);
   } catch (error) {
-    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    return { ok: false, mode, message: error instanceof Error ? error.message : String(error) };
   }
   const pictures = input.known.pictures === '' ? p.join(input.known.home, 'Pictures') : input.known.pictures;
   return {
     ok: true,
+    mode,
     platform,
     paths,
     electronPaths: platform === 'win32' ? { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) } : {},

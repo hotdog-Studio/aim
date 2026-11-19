@@ -11,6 +11,7 @@ const WIN: BootInput = {
   resourcesPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources`,
   appPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar`,
   moduleDir: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\dist`,
+  argv: [String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\AIM.exe`],
 };
 const LINUX: BootInput = {
   platform: 'linux',
@@ -20,7 +21,26 @@ const LINUX: BootInput = {
   resourcesPath: '/opt/AIM/resources',
   appPath: '/opt/AIM/resources/app.asar',
   moduleDir: '/opt/AIM/resources/app.asar/dist',
+  argv: ['/opt/AIM/aim'],
 };
+
+describe('planBoot: the mode of the launch', () => {
+  it('is run for a launch without --quit, and quit for one with it, in any position, on a plan that works', () => {
+    expect(planBoot(WIN).mode).toBe('run');
+    expect(planBoot({ ...WIN, argv: ['AIM.exe', '--quit'] }).mode).toBe('quit');
+    expect(planBoot({ ...LINUX, argv: ['/opt/AIM/aim', '--no-sandbox', '--quit'] }).mode).toBe('quit');
+    expect(planBoot({ ...LINUX, argv: ['/opt/AIM/aim', '--', '--quit'] }).mode).toBe('run');
+  });
+
+  it('is there on a plan that does not work too, so a --quit launch can still end with its exit code', () => {
+    const noHome = planBoot({ ...LINUX, env: {}, known: { pictures: '', home: '' }, argv: ['/opt/AIM/aim', '--quit'] });
+    expect(noHome.ok).toBe(false);
+    expect(noHome.mode).toBe('quit');
+    const mac = planBoot({ ...LINUX, platform: 'darwin' });
+    expect(mac.ok).toBe(false);
+    expect(mac.mode).toBe('run');
+  });
+});
 
 describe('planBoot', () => {
   it('Windows: the window\'s own storage is a folder beside config, the settings file and the logs, in local app data (design 6.3)', () => {

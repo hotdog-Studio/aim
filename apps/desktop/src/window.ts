@@ -15,8 +15,21 @@ import type { ShellWindow, WindowHandlers } from './shell.ts';
 /** The request header the window's secret travels in; the web reads it (`apps/web/src/server/desktop.ts`). */
 export const SECRET_HEADER = 'x-aim-desktop';
 
+/** The storages that can run code in the page before the real web is asked anything: a service worker, or a script in the cache storage. */
+export type ClearableStorage = 'serviceworkers' | 'cachestorage';
+
+/**
+ * What `prepare` clears from the window's persistent session at every start (design 6.4): service workers and cache storage (and the HTTP
+ * cache and the code caches, beside them). What it keeps is the page's own state that AIM relies on, none of which runs code before the
+ * page does: local storage, IndexedDB (the theme, the upload identity, the kept folders) and the cookies are data the page reads.
+ */
+export const CLEARED_STORAGES: readonly ClearableStorage[] = ['serviceworkers', 'cachestorage'];
+
 /** The part of Electron's `Session` that sets the secret and the permissions. */
 export interface SessionLike {
+  clearStorageData: (options: { storages: ClearableStorage[] }) => Promise<void>;
+  clearCache: () => Promise<void>;
+  clearCodeCaches: (options: { urls?: string[] }) => Promise<void>;
   webRequest: {
     /** Registered with NO filter: the listener must see every request of the session (see `attachSecret`). */
     onBeforeSendHeaders: (listener: (details: { url: string; requestHeaders: Record<string, string> }, callback: (response: { requestHeaders: Record<string, string> }) => void) => void) => void;
@@ -295,6 +308,12 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
 
   return {
     showStatus: (heading, detail) => load(pageUrl(deps.staticDir, { kind: 'status', heading, detail })),
+    prepare: async () => {
+      const { session } = win.webContents;
+      await session.clearStorageData({ storages: [...CLEARED_STORAGES] });
+      await session.clearCache();
+      await session.clearCodeCaches({});
+    },
     showFailure: ({ heading, reason, log }) => load(pageUrl(deps.staticDir, { kind: 'failed', heading, reason, log })),
     secure: (origin, secret) => {
       const { session } = win.webContents;

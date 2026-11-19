@@ -12,11 +12,12 @@
 import { choosePorts } from './ports.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 import { ProofError, proofMatches } from './proof.ts';
+import type { ProofAnswer } from './proof.ts';
 import { isQuitRequest } from './quit-request.ts';
-import { ServerStartError, serverEnv } from './server.ts';
+import { ALREADY_RUNNING_EXIT, ServerStartError, serverEnv } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
-import { FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
+import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
 
 /**
  * Where the shell is. `idle`: not started. `starting`: the window shows the starting page and the server is coming up. `running`: the
@@ -45,6 +46,11 @@ export interface ShellWindow {
   showStatus: (heading: string, detail: string) => void;
   /** The failed page: why, and the last lines of the log. Both are shown as text. */
   showFailure: (failure: { heading: string; reason: string; log: string[] }) => void;
+  /**
+   * Clears what an earlier visit may have left in the window's session that runs code before the page does (service workers, cache
+   * storage, the HTTP cache), keeping the page's own state. After the proof, before `secure`; a rejection is a failed start (design 6.4).
+   */
+  prepare: () => Promise<void>;
   /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. After the proof, before `loadApp`. */
   secure: (origin: string, secret: string) => void;
   loadApp: (origin: string) => void;
@@ -75,8 +81,8 @@ export interface ShellDeps {
   newSecret: () => string;
   /** A fresh nonce for the proof (`proof.ts`). */
   newNonce: () => string;
-  /** The proof the web on `port` gives for `nonce`, or null for none (`askProof` in `proof.ts`; it never throws). */
-  askProof: (port: number, nonce: string) => Promise<string | null>;
+  /** What the web on `port` answers to the proof of `nonce` (`askProof` in `proof.ts`; it never throws). */
+  askProof: (port: number, nonce: string) => Promise<ProofAnswer>;
   /** The last lines of the log; none when it cannot be read. */
   readLog: () => Promise<string[]>;
   startServer: (deps: ServerDeps) => ServerHandle;
@@ -114,6 +120,8 @@ export function createShell(deps: ShellDeps): Shell {
   let handle: ServerHandle | undefined;
   /** The supervisor has been started and has not exited. */
   let alive = false;
+  /** The exit code of the supervisor once it has exited. */
+  let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
 
@@ -124,7 +132,7 @@ export function createShell(deps: ShellDeps): Shell {
   function finish(): void {
     if (state === 'ended') return;
     state = 'ended';
-    deps.quit();
+    attempt(() => deps.quit());
   }
 
   /** Asks the supervisor to stop AIM in order, once. Nothing here ends it any other way. */
@@ -151,6 +159,7 @@ export function createShell(deps: ShellDeps): Shell {
   /** The supervisor has exited, with `code`. */
   function onExited(code: number): void {
     alive = false;
+    exitCode = code;
     if (state === 'stopping') {
       finish();
     } else if (state === 'running') {
@@ -179,7 +188,7 @@ export function createShell(deps: ShellDeps): Shell {
       if (window === undefined) throw new Error('there is no window');
       window.showFailure({ heading, reason, log });
     } catch {
-      deps.showError(reason);
+      attempt(() => deps.showError(reason));
       if (!busy()) finish();
     }
   }
@@ -215,14 +224,42 @@ export function createShell(deps: ShellDeps): Shell {
     await server.ready;
     if (state !== 'starting') return;
     // Whatever answers the health route is not yet known to be AIM's web: another program may have taken the port after the free check.
-    // The web proves it holds the secret, and only then does the secret go on a request or a page into the window (design 6.4).
-    const nonce = deps.newNonce();
-    const answer = await deps.askProof(ports.webPort, nonce);
+    // The web proves it holds the secret, and only then does anything go into the window (design 6.4).
+    if (!(await proveWeb(ports.webPort, secret))) return;
+    // The window's session is kept between runs: whatever an earlier visitor of the port left in it that runs code (a service worker, a
+    // cached script) is cleared before the page loads, and a clearing that fails is a failed start.
+    try {
+      await shown.prepare();
+    } catch {
+      throw new ClearStateError();
+    }
     if (state !== 'starting') return;
-    if (!proofMatches(secret, nonce, answer)) throw new ProofError();
+    if (!alive) throw supervisorEnded();
     shown.secure(origin, secret);
     state = 'running';
     shown.loadApp(origin);
+  }
+
+  /** The error of a start whose supervisor has ended on its own: what the failed page says is that, not another program. */
+  const supervisorEnded = (): ServerStartError =>
+    new ServerStartError(exitCode === ALREADY_RUNNING_EXIT ? 'already-running' : 'exited', 'The supervisor ended while AIM started', exitCode);
+
+  /**
+   * Asks the web for its proof; an answer that did not come is asked once more with a fresh nonce (a cold first hit of the route), a wrong
+   * one fails at once. True when the proof is right; false when a stop came meanwhile; throws when the web is not proven.
+   */
+  async function proveWeb(port: number, secret: string): Promise<boolean> {
+    let nonce = deps.newNonce();
+    let answer = await deps.askProof(port, nonce);
+    if (!answer.answered && state === 'starting' && alive) {
+      nonce = deps.newNonce();
+      answer = await deps.askProof(port, nonce);
+    }
+    if (state !== 'starting') return false;
+    if (answer.answered && proofMatches(secret, nonce, answer.proof)) return true;
+    // The supervisor itself may have ended during the proof: that is what is shown, not "another program".
+    if (!alive) throw supervisorEnded();
+    throw new ProofError(answer.answered ? 'wrong' : 'none');
   }
 
   async function failStart(error: unknown): Promise<void> {
