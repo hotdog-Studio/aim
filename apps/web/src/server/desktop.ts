@@ -6,6 +6,14 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 
 export const DESKTOP_HEADER = 'x-aim-desktop';
 
+/**
+ * The mark the door sets on everything it forwards (design 6.7, D108): the small process through which other devices on the network reach this web, which itself stays on
+ * 127.0.0.1. A request that carries it came from the network and is never the app's window (`isDesktopRequest`, the proof route, the first-run setup). The door also removes
+ * `x-aim-desktop` from every request it carries, so this is a second lock beside that one. Anyone can send the mark to this web directly; it only ever takes rights away.
+ * scripts/lan-door.mjs has the same name (a script test pins the two).
+ */
+export const DOOR_HEADER = 'x-aim-door';
+
 /** What a browser is told, and what `POST /api/auth/setup` answers it with (403), while the secret is configured. */
 export const SETUP_CLOSED_MESSAGE = 'Set a password in the AIM app: Settings, Account';
 
@@ -13,14 +21,14 @@ const digest = (value: string): Buffer => createHash('sha256').update(value).dig
 
 /**
  * Whether `headers` carry the shell's secret: `AIM_DESKTOP_SECRET` is set and not empty and `x-aim-desktop` equals
- * it. Both sides are hashed before the constant-time compare, so the time does not depend on what the header holds,
+ * it, and the request does not carry `x-aim-door` (any value, an empty one too: it came through the door). Both sides are hashed before the constant-time compare, so the time does not depend on what the header holds,
  * its length included. A header sent twice reads as one joined value and never equals the secret; an empty and a
  * wrong one do not either. It reads nothing but the header and the variable: not AIM_DESKTOP, not the address the
  * request came from.
  */
 export function isDesktopRequest(headers: Pick<Headers, 'get'>, env: Readonly<Record<string, string | undefined>>): boolean {
   const secret = env.AIM_DESKTOP_SECRET;
-  if (!secret) return false;
+  if (!secret || headers.get(DOOR_HEADER) !== null) return false;
   return timingSafeEqual(digest(headers.get(DESKTOP_HEADER) ?? ''), digest(secret));
 }
 

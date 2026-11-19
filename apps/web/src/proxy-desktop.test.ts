@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_HEADER } from './server/desktop.ts';
+import { DESKTOP_HEADER, DOOR_HEADER } from './server/desktop.ts';
 import { proxy } from './proxy.ts';
 
 // Design 6.4, D104: the app window's request needs no session cookie.
@@ -31,6 +31,13 @@ describe('proxy and the app window', () => {
     twice.append(DESKTOP_HEADER, SECRET);
     twice.append(DESKTOP_HEADER, SECRET);
     expect(toLogin(proxy(new NextRequest('http://127.0.0.1:8000/jobs', { headers: twice })))).toBe(true);
+  });
+
+  it('sends a request that carries the mark of the door to /login even with the right secret (design 6.7: it came from another device)', () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    for (const mark of ['1', '0', '']) {
+      expect(toLogin(proxy(req({ [DESKTOP_HEADER]: SECRET, [DOOR_HEADER]: mark }))), JSON.stringify(mark)).toBe(true);
+    }
   });
 
   it('treats the header as nothing while the variable is unset or empty', () => {

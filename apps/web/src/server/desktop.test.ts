@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_HEADER, PROOF_PREFIX, SETUP_CLOSED_MESSAGE, desktopCsrf, desktopProof, isDesktopRequest } from './desktop.ts';
+import { DESKTOP_HEADER, DOOR_HEADER, PROOF_PREFIX, SETUP_CLOSED_MESSAGE, desktopCsrf, desktopProof, isDesktopRequest } from './desktop.ts';
 
 const SECRET = 'b7e2f0c4a91d4c3e8a55';
 const withHeader = (value: string | null): Headers => new Headers(value === null ? {} : { [DESKTOP_HEADER]: value });
@@ -44,6 +44,44 @@ describe('isDesktopRequest', () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
     expect(desktopRequest(withHeader(SECRET))).toBe(true);
     expect(desktopRequest(withHeader('nope'))).toBe(false);
+  });
+});
+
+// Design 6.7: the door that carries other devices' requests to this web sets `x-aim-door` on everything it forwards; such a request is never the window, even with the
+// right secret. Anyone can send the header to the web directly: it only ever takes rights away.
+describe('isDesktopRequest and the mark of the door', () => {
+  const marked = (value: string, secret: string | null = SECRET): Headers => {
+    const headers = new Headers({ [DOOR_HEADER]: value });
+    if (secret !== null) headers.set(DESKTOP_HEADER, secret);
+    return headers;
+  };
+
+  it('names the mark as the door does', () => {
+    expect(DOOR_HEADER).toBe('x-aim-door');
+  });
+
+  it('is false for a request that carries the mark, with the right secret, whatever the mark holds (empty too)', () => {
+    for (const value of ['1', '0', '', 'anything', SECRET]) {
+      expect(isDesktopRequest(marked(value), { AIM_DESKTOP_SECRET: SECRET }), JSON.stringify(value)).toBe(false);
+    }
+  });
+
+  it('is false for the mark sent twice, or in another case, with the right secret', () => {
+    const twice = new Headers({ [DESKTOP_HEADER]: SECRET });
+    twice.append('X-AIM-Door', '1');
+    twice.append('x-aim-door', '1');
+    expect(isDesktopRequest(twice, { AIM_DESKTOP_SECRET: SECRET })).toBe(false);
+  });
+
+  it('is still true for the right secret without the mark: the mark only takes rights away', () => {
+    expect(isDesktopRequest(withHeader(SECRET), { AIM_DESKTOP_SECRET: SECRET })).toBe(true);
+  });
+
+  it('is the same through the process environment', async () => {
+    const { desktopRequest } = await import('./desktop.ts');
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    expect(desktopRequest(marked('1'))).toBe(false);
+    expect(desktopRequest(withHeader(SECRET))).toBe(true);
   });
 });
 

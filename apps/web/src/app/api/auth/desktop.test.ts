@@ -6,7 +6,7 @@ import { migrateDb, sessions, users } from '@aim/core/db';
 import { count } from 'drizzle-orm';
 import { CSRF_HEADER, SESSION_COOKIE, hashPassword, requireSession } from '../../../server/auth.ts';
 import { resetBootstrapForTests } from '../../../server/bootstrap.ts';
-import { DESKTOP_HEADER, SETUP_CLOSED_MESSAGE, desktopCsrf } from '../../../server/desktop.ts';
+import { DESKTOP_HEADER, DOOR_HEADER, SETUP_CLOSED_MESSAGE, desktopCsrf } from '../../../server/desktop.ts';
 import { getDb, resetDbForTests } from '../../../server/db.ts';
 import { globalLoginLimiter, loginLimiter } from '../../../server/rate-limit.ts';
 import { POST as login } from './login/route.ts';
@@ -74,6 +74,17 @@ describe('POST /api/auth/setup with AIM_DESKTOP_SECRET set', { timeout: 20_000 }
     for (const o of [{}, { window: true, header: 'wrong' }, { window: true, header: '' }]) {
       const res = await post(setup, 'setup', first, o);
       expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: SETUP_CLOSED_MESSAGE });
+    }
+    expect(userRows()).toBe(0);
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('treats a request that carries the mark of the door as a browser, with the right secret and the right token: 403, no user (design 6.7)', async () => {
+    for (const value of ['1', '0', '']) {
+      const headers = { 'content-type': 'application/json', origin: 'http://localhost', [DESKTOP_HEADER]: SECRET, [DOOR_HEADER]: value };
+      const res = await setup(new Request('http://localhost/api/auth/setup', { method: 'POST', headers: { ...headers, 'x-aim-csrf': desktopCsrf() }, body: JSON.stringify(first) }), noParams);
+      expect(res.status, JSON.stringify(value)).toBe(403);
       expect(await res.json()).toEqual({ error: SETUP_CLOSED_MESSAGE });
     }
     expect(userRows()).toBe(0);

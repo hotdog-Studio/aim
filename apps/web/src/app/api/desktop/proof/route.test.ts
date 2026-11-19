@@ -28,6 +28,15 @@ describe('GET /api/desktop/proof', () => {
     expect(JSON.stringify(await res.json())).not.toContain('proof');
   });
 
+  it('is 404 for a request that carries the mark of the door (design 6.7: it came from another device), and computes nothing', async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', 'ab'.repeat(32));
+    for (const value of ['1', '0', '']) {
+      const res = await GET(new Request(`http://127.0.0.1:8000/api/desktop/proof?nonce=${NONCE}`, { headers: { 'x-aim-door': value } }), noParams);
+      expect(res.status, JSON.stringify(value)).toBe(404);
+      expect(JSON.stringify(await res.json())).not.toContain('proof');
+    }
+  });
+
   it('is 400 for a nonce that is missing, short, long or not hex', async () => {
     vi.stubEnv('AIM_DESKTOP_SECRET', 'ab'.repeat(32));
     for (const query of ['', '?nonce=', '?nonce=abc', `?nonce=${'a'.repeat(129)}`, `?nonce=${'z'.repeat(40)}`]) {
