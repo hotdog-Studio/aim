@@ -167,3 +167,60 @@ describe('logout and password from the window (no user to act on)', { timeout: 2
     expect(((await res.json()) as { error: string }).error).toMatch(/browser/);
   });
 });
+
+describe('POST /api/auth/setup from the window under AIM_AUTH=off', { timeout: 20_000 }, () => {
+  beforeEach(() => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    vi.stubEnv('AIM_AUTH', 'off');
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
+
+  it("is today's login-off rule for the window: the anonymous session's token `off` and an own Origin, and no cookie", async () => {
+    // The window's own token is not the login-off session's token: the anonymous session wins (login off), so it is refused.
+    expect((await post(setup, 'setup', first, { window: true })).status).toBe(403);
+    expect(userRows()).toBe(0);
+    const res = await post(setup, 'setup', first, { window: true, csrf: 'off' });
+    expect(res.status).toBe(201);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(await res.json()).toEqual({ username: 'admin' });
+    expect(userRows()).toBe(1);
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('still closes the setup to a request without the header, and keeps the Origin rule for the window', async () => {
+    const closed = await post(setup, 'setup', first, { csrf: 'off' });
+    expect(closed.status).toBe(403);
+    expect(await closed.json()).toEqual({ error: SETUP_CLOSED_MESSAGE });
+    const noOrigin = await setup(
+      new Request('http://localhost/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', [DESKTOP_HEADER]: SECRET, [CSRF_HEADER]: 'off' },
+        body: JSON.stringify(first),
+      }),
+      noParams,
+    );
+    expect(noOrigin.status).toBe(403);
+    expect(await noOrigin.json()).toEqual({ error: 'Origin not allowed' });
+    expect(userRows()).toBe(0);
+  });
+});
+
+describe('the secret never leaves in an answer', { timeout: 20_000 }, () => {
+  it("is in no body and no header of the setup route's answers, to the window or to a browser", async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    const answers = [
+      await post(setup, 'setup', first),
+      await post(setup, 'setup', first, { window: true, csrf: false }),
+      await post(setup, 'setup', { ...first, confirm: 'other other' }, { window: true }),
+      await post(setup, 'setup', first, { window: true }),
+      await post(setup, 'setup', first, { window: true }),
+      await post(logout, 'logout', {}, { window: true }),
+      await post(password, 'password', { current: 'a', new: 'bbbbbbbb' }, { window: true }),
+    ];
+    expect(answers.map((r) => r.status)).toEqual([403, 403, 400, 201, 409, 204, 400]);
+    for (const res of answers) {
+      expect(JSON.stringify([...res.headers.entries()])).not.toContain(SECRET);
+      expect(await res.text()).not.toContain(SECRET);
+    }
+  });
+});

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, sessions } from '@aim/core/db';
 import { count } from 'drizzle-orm';
-import { CSRF_HEADER, requireCsrf, requireSession, sessionOf, signedInUser } from './auth.ts';
+import { CSRF_HEADER, desktopSession, requireCsrf, requireSession, sessionOf, signedInUser } from './auth.ts';
 import { DESKTOP_HEADER, desktopCsrf } from './desktop.ts';
 import { getDb, resetDbForTests } from './db.ts';
 
@@ -85,5 +85,31 @@ describe('requireSession for the app window', () => {
     expect(session.csrf).toBe('off');
     expect(session.user).toEqual({ id: 0, username: 'anonymous' });
     expect(() => requireSession(fromWindow('POST'))).toThrow(expect.objectContaining({ status: 403 }));
+  });
+});
+
+// Design 6.4, D104: the window's session has no user, and a reader that forgets signedInUser must fail loudly.
+describe('the window session has no readable user', () => {
+  it('throws when `user` is read, whoever reads it', () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    for (const session of [desktopSession(), requireSession(fromWindow())]) {
+      expect(() => session.user).toThrow('The app window has no user');
+      expect(() => session.user.username).toThrow('The app window has no user');
+    }
+  });
+
+  it('is still copied, spread and serialised without reading `user`, and signedInUser answers null', () => {
+    const session = desktopSession();
+    expect(signedInUser(session)).toBeNull();
+    expect(Object.keys(session)).not.toContain('user');
+    expect(() => ({ ...session })).not.toThrow();
+    expect(JSON.parse(JSON.stringify(session))).toEqual({
+      csrf: desktopCsrf(),
+      tokenHash: '',
+      expiresAt: '',
+      slid: false,
+      desktop: true,
+    });
+    expect(() => structuredClone({ ...session })).not.toThrow();
   });
 });

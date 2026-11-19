@@ -25,6 +25,14 @@ describe('proxy and the app window', () => {
     }
   });
 
+  it('sends a header sent twice to /login, even when both copies are right', () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    const twice = new Headers();
+    twice.append(DESKTOP_HEADER, SECRET);
+    twice.append(DESKTOP_HEADER, SECRET);
+    expect(toLogin(proxy(new NextRequest('http://127.0.0.1:8000/jobs', { headers: twice })))).toBe(true);
+  });
+
   it('treats the header as nothing while the variable is unset or empty', () => {
     expect(toLogin(proxy(req({ [DESKTOP_HEADER]: SECRET })))).toBe(true);
     vi.stubEnv('AIM_DESKTOP_SECRET', '');

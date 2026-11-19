@@ -4,15 +4,17 @@ import path from 'node:path';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { migrateDb, users } from '@aim/core/db';
+import { createSession } from '../../server/auth.ts';
 import { resetBootstrapForTests } from '../../server/bootstrap.ts';
 import { desktopCsrf } from '../../server/desktop.ts';
 import { getDb, resetDbForTests } from '../../server/db.ts';
 
 // Design 6.4, D104: what the signed-in layout tells the top bar and the Account section about the app window.
 const SECRET = 'layout-per-start-secret';
-const jar = vi.hoisted(() => ({ secret: undefined as string | undefined }));
+const jar = vi.hoisted(() => ({ secret: undefined as string | undefined, token: undefined as string | undefined }));
 vi.mock('next/headers.js', () => ({
-  cookies: () => Promise.resolve({ get: () => undefined }),
+  cookies: () =>
+    Promise.resolve({ get: (name: string) => (name === 'aim_session' && jar.token ? { name, value: jar.token } : undefined) }),
   headers: () => Promise.resolve(new Headers(jar.secret === undefined ? {} : { 'x-aim-desktop': jar.secret })),
 }));
 vi.mock('next/navigation.js', () => ({
@@ -37,6 +39,7 @@ beforeEach(async () => {
   resetBootstrapForTests();
   migrateDb(getDb());
   jar.secret = undefined;
+  jar.token = undefined;
 });
 
 afterEach(async () => {
@@ -79,5 +82,31 @@ describe('the signed-in layout for the app window', () => {
     const tree = await AppLayout({ children: null });
     expect(find(tree, TopBar)[0]!.props).toMatchObject({ username: 'anonymous', loginDisabled: true });
     expect(find(tree, WindowProvider)[0]!.props.browserUsername).toBeUndefined();
+  });
+
+  it('is the browser layout with the variable set and NO header: a redirect without a session, the user name with one', async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    await expect(AppLayout({ children: null })).rejects.toThrow('REDIRECT:/setup');
+    const id = getDb()
+      .insert(users)
+      .values({ username: 'admin', password_hash: 'x', created_at: new Date().toISOString() })
+      .returning({ id: users.id })
+      .get().id;
+    await expect(AppLayout({ children: null })).rejects.toThrow('REDIRECT:/login');
+    jar.token = (await createSession(getDb(), id, { remember: false })).token;
+    jar.secret = 'wrong';
+    const tree = await AppLayout({ children: null });
+    expect(find(tree, TopBar)[0]!.props).toMatchObject({ username: 'admin', loginDisabled: false });
+    expect(find(tree, WindowProvider)[0]!.props.browserUsername).toBeUndefined();
+    expect(find(tree, 'meta')[0]!.props.content).not.toBe(desktopCsrf());
+  });
+
+  it('puts the secret nowhere in what the layout hands the page, for the window or a browser', async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+    jar.secret = SECRET;
+    const forWindow = JSON.stringify(await AppLayout({ children: <p>page</p> }));
+    expect(forWindow).toContain('page');
+    expect(forWindow).not.toContain(SECRET);
+    expect(forWindow).toContain(desktopCsrf());
   });
 });

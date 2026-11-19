@@ -63,8 +63,8 @@ export interface SessionInfo {
   /** Set-Cookie value carrying the slid expiry to the browser; `getSession` sets it when `slid`. */
   refreshCookie?: string;
   /**
-   * True for the app window's session (design 6.4, D104): signed in with no user. Its `user` is a placeholder
-   * (id 0, no name) that must never be shown or stored: read the user through `signedInUser`.
+   * True for the app window's session (design 6.4, D104): signed in with no user. Reading its `user` throws:
+   * read the user through `signedInUser`.
    */
   desktop?: true;
 }
@@ -194,9 +194,19 @@ export function anonymousSession(): SessionInfo {
 /**
  * The session of a request that carries the desktop shell's secret (design 6.4, D104): no user, no row, no cookie, and
  * a CSRF token made once per web process. `tokenHash` is empty, as for the anonymous session, so nothing looks it up.
+ * Its `user` is typed like any session's (the existing readers' types stay) but reading it throws: a reader that forgets
+ * `signedInUser` fails loudly instead of showing an empty name or acting on user 0. The property is not enumerable, so
+ * copying, spreading or serialising the session never reads it.
  */
 export function desktopSession(): SessionInfo {
-  return { user: { id: 0, username: '' }, csrf: desktopCsrf(), tokenHash: '', expiresAt: '', slid: false, desktop: true };
+  const session = { csrf: desktopCsrf(), tokenHash: '', expiresAt: '', slid: false, desktop: true } as SessionInfo;
+  Object.defineProperty(session, 'user', {
+    enumerable: false,
+    get(): never {
+      throw new Error('The app window has no user: read it through signedInUser()');
+    },
+  });
+  return session;
 }
 
 /** The user a session belongs to, or null for the app window's session, which has none. */

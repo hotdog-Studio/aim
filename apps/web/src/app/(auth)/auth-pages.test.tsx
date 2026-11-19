@@ -66,6 +66,7 @@ describe('the setup page', () => {
     const markup = await html(SetupPage);
     expect(markup).toContain('Set a password in the AIM app: Settings, Account');
     expect(markup).not.toContain('<form');
+    expect(markup).not.toContain(SECRET);
     jar.secret = 'wrong';
     expect(await html(SetupPage)).toContain(SETUP_CLOSED_MESSAGE);
   });
