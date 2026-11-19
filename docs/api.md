@@ -21,7 +21,7 @@ number the root `package.json` carries; the patch of a release is a git tag and 
 
 ## Signing in
 
-Every operation but five needs a session. There are two things to send:
+Every operation but five needs a session (the five are listed below the two items). There are two things to send:
 
 1. **The session cookie.** `POST /api/auth/login` answers `Set-Cookie: aim_session=...` (HttpOnly,
    SameSite=Lax, and `Secure` over HTTPS). A session lasts 12 hours, or 30 days when the login sends
@@ -34,9 +34,9 @@ Every operation but five needs a session. There are two things to send:
    Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
    never needs it. A missing or wrong token is 403 `CSRF token mismatch`.
 
-Four operations need no session: `GET /api/health`, `GET /api/desktop/proof` (the desktop app's own check; 404 elsewhere),
-`POST /api/auth/setup` (only while no account exists) and `POST /api/auth/login`. `POST /api/auth/logout` takes one if there is one: with a valid
-session it needs the CSRF header like any mutation (403 otherwise); without one it still answers 204.
+The five that do not need one: four need none at all, `GET /api/health`, `GET /api/desktop/proof` (the desktop app's own check; 404 elsewhere),
+`POST /api/auth/setup` (only while no account exists; [the desktop app changes who may call it](#the-desktop-apps-window)) and `POST /api/auth/login`; the fifth,
+`POST /api/auth/logout`, takes a session if there is one: with a valid session it needs the CSRF header like any mutation (403 otherwise); without one it still answers 204.
 
 A request body is JSON and must say so: `Content-Type: application/json`, at most 1 MiB. Any other
 type is 415, so a page on another site cannot post a form to AIM. (The upload manifests allow
@@ -55,6 +55,20 @@ request came from. A mutation must carry an `Origin` header that is AIM's own ad
 allowed`), and when `AIM_PUBLIC_URL` is set the `Host` must be that address too (403 `Host not
 allowed`). A script run on the server sends `-H 'Origin: http://localhost:8090' -H 'X-AIM-CSRF: off'`.
 Keep the login on for anything reachable from beyond your own machine.
+
+### The desktop app's window
+
+Only a server that the Windows desktop app started has this (it sets `AIM_DESKTOP_SECRET`, a random value made at each start; a server started any other way, the image included, has no such variable and
+behaves as everything above says). The app's window sends that value in the request header `x-aim-desktop` on every request it makes to its own address, and nothing else sends it. The server compares the header with the
+variable in constant time. A request that carries the right value is signed in with no user and no cookie: the pages need no `/login`, and the CSRF token is not the `off` of a login-off run but a random
+value the server makes once per start and puts in the page (the window sends it as `X-AIM-CSRF`, and a mutation without it is 403). While the variable is set:
+
+- `POST /api/auth/setup` from the window answers `201 {"username": ...}` with **no** `Set-Cookie`, creates no session and still needs the CSRF header. It creates the first browser user, which is how a browser gets a password in the app (Settings, Account). With an account already there it is 409.
+- `POST /api/auth/setup` from anything else, a browser or another program on the computer, is `403 {"error":"Set a password in the AIM app: Settings, Account"}`, **before** the 409 test, so it does not say whether an account exists. The open setup page is closed for the same reason.
+- `POST /api/auth/logout` from the window, with the CSRF header, is a `204` that does nothing and sets no cookie, and `POST /api/auth/password` from it is `400` (the window has no user; change the password from a browser).
+- `GET /api/desktop/proof?nonce=<32 to 128 hexadecimal characters>` answers `200 {"proof": "<hex>"}` with `cache-control: no-store`: the HMAC-SHA256, in hex, of `aim-desktop-proof-v1:` followed by the nonce, under the secret. The app asks it before it sends the secret anywhere, so a program that took AIM's port cannot receive it. `400` for a nonce of another shape; `404 {"error":"Not found"}` when the variable is unset. The secret itself is never in an answer.
+
+A browser signs in as before, with the user the window created. `AIM_AUTH=off` wins over the secret: the window is then the anonymous session of the paragraph above.
 
 ## An example with curl
 

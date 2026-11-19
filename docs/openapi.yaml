@@ -83,6 +83,11 @@ paths:
       description: |
         First-run setup, while no account exists. Creates the account, signs it in and answers its
         `csrf` token with the session cookie. 409 once an account exists.
+
+        On a server the Windows desktop app started (`AIM_DESKTOP_SECRET` is set) the setup is closed to everything but the app's
+        own window: any other request, a browser's included, is `403` before the `409` test is made. The window (a request that
+        carries the secret in the `x-aim-desktop` header, and the `X-AIM-CSRF` token) gets `201` with `{username}`, no
+        cookie and no session, because it needs neither.
       security: []
       requestBody:
         required: true
@@ -91,17 +96,21 @@ paths:
             schema: {$ref: '#/components/schemas/SetupBody'}
       responses:
         '201':
-          description: The account was created and signed in.
+          description: |
+            The account was created. From a browser it is also signed in: `csrf` and the session cookie. From the desktop
+            app's window the answer is `{username}` alone, with no cookie.
           headers:
             Set-Cookie: {$ref: '#/components/headers/SessionCookie'}
           content:
             application/json:
               schema:
                 type: object
-                required: [csrf]
                 properties:
-                  csrf: {type: string, description: The token to send as `X-AIM-CSRF`.}
+                  csrf: {type: string, description: The token to send as `X-AIM-CSRF`. Not in the answer to the desktop app's window.}
+                  username: {type: string, description: The new account's name. Only in the answer to the desktop app's window.}
         '400': {$ref: '#/components/responses/BadRequest'}
+        '403':
+          description: 'On a server the desktop app started, a request that does not carry the app''s secret: "Set a password in the AIM app: Settings, Account". A window request without the right CSRF token is the usual CSRF mismatch.'
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/TooLarge'}
         '415': {$ref: '#/components/responses/UnsupportedMedia'}
