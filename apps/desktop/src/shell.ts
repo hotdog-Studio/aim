@@ -42,6 +42,7 @@ import {
   failureText,
   unexpectedExitText,
 } from './texts.ts';
+import { createQuitFlow } from './quit-flow.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWindowVisibility } from './window-visibility.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
@@ -83,10 +84,6 @@ export function createShell(deps: ShellDeps): Shell {
   let serverEnvironment: NodeJS.ProcessEnv | undefined;
   /** The web is no longer trusted (design 6.7): the window was told, once, and there is no way back in this run. */
   let distrusted = false;
-  /** The quit question is open: a second Quit asks nothing more. */
-  let asking = false;
-  /** A question that could not be shown was answered with Cancel: the next Quit of the run asks nothing, so a person can always quit. */
-  let quitUnasked = false;
 
   /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
   const store = createSettingsStore({
@@ -129,6 +126,17 @@ export function createShell(deps: ShellDeps): Shell {
     log: deps.log,
   });
 
+  /** Quit from the tray with its question, and the question for other devices (`quit-flow.ts`). */
+  const quitFlow = createQuitFlow({
+    window: () => window,
+    state: () => state,
+    activityShown: traySide.activityShown,
+    busy: () => busy(),
+    requestStop,
+    visibility,
+    log: deps.log,
+  });
+
   /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
   const devices = createOtherDevices({
     running: () => state === 'running' && !distrusted,
@@ -140,7 +148,7 @@ export function createShell(deps: ShellDeps): Shell {
       await store.update({ otherDevices: on });
     },
     lan: (command) => handle?.lan(command),
-    ask: askOnWindow,
+    ask: () => quitFlow.askOtherDevices(),
     shown: () => !visibility.hidden() && !pageRevealRecent(),
     now: deps.monotonic,
     sleep: (ms, signal) => deps.clock.sleep(ms, signal),
@@ -162,9 +170,6 @@ export function createShell(deps: ShellDeps): Shell {
     if (next !== 'running') devices.forget();
     if (next !== 'ended') traySide.refresh();
   }
-
-  /** The state as it is now: a check made before an await may no longer hold after it. */
-  const stateNow = (): ShellState => state;
 
   /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
   function finish(): void {
@@ -247,20 +252,6 @@ export function createShell(deps: ShellDeps): Shell {
         return;
       case 'door':
         devices.status(status);
-    }
-  }
-
-  /** The native question for other devices, on the window and in front: true when the user chose Allow. A window that is gone, and a dialog that fails, reject. */
-  async function askOnWindow(): Promise<boolean> {
-    if (window === undefined) throw new Error('there is no window');
-    const putBack = visibility.showForQuestion();
-    try {
-      const allowed = await window.askOtherDevices();
-      if (!allowed) putBack();
-      return allowed;
-    } catch (error) {
-      putBack();
-      throw error;
     }
   }
 
@@ -427,7 +418,7 @@ export function createShell(deps: ShellDeps): Shell {
     try {
       const startHidden = deps.startHidden === true;
       window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
-      const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFromTray });
+      const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
         if (tray === undefined) visibility.reveal();
@@ -437,39 +428,6 @@ export function createShell(deps: ShellDeps): Shell {
       await launch(window);
     } catch (error) {
       await failStart(error);
-    }
-  }
-
-  /** Quit AIM: asks first while an import runs; then the stop is asked as everywhere else. */
-  async function quitFromTray(): Promise<void> {
-    if (state === 'ended' || asking) return;
-    if (state === 'running' && traySide.activityShown() && window !== undefined) {
-      if (quitUnasked) quitUnasked = false;
-      else if (!(await confirmQuit(window))) return;
-    }
-    // The app may have ended while the question was open.
-    if (stateNow() === 'ended') return;
-    // The window shows the stopping page, until the supervisor has exited and the app quits.
-    if (busy()) visibility.reveal();
-    requestStop();
-  }
-
-  /** The question, on the window (shown for it). True when the user chose Quit AIM. Cancel, and a dialog that fails, change nothing. */
-  async function confirmQuit(question: ShellWindow): Promise<boolean> {
-    asking = true;
-    const putBack = visibility.showForQuestion();
-    try {
-      const confirmed = await question.askToQuit();
-      if (!confirmed) putBack();
-      return confirmed;
-    } catch (error) {
-      deps.log(error);
-      // The question could not be shown: nothing changes now, and the next Quit asks nothing, so that a person can always quit.
-      quitUnasked = true;
-      putBack();
-      return false;
-    } finally {
-      asking = false;
     }
   }
 
