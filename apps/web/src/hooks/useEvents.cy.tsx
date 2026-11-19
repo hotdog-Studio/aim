@@ -98,6 +98,7 @@ describe('useEvents', () => {
     cy.wait('@state');
     cy.get('@unauthorized').should('not.have.been.called');
     cy.then(() => FakeEventSource.latest().fail());
+    cy.tick(1_000); // the session probe waits a second after the error (design 6.7)
     cy.wait('@state');
     cy.get('@unauthorized').should('have.been.calledOnce');
     cy.tick(30_000); // well past every backoff step

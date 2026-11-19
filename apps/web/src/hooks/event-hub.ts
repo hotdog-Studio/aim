@@ -6,6 +6,12 @@ const BACKOFF_START_MS = 1000;
 const BACKOFF_MAX_MS = 10_000;
 /** Three of the worker's 15 s pings: a stream that has said nothing for this long is taken as lost, however it looks to the browser. */
 export const STREAM_SILENCE_MS = 45_000;
+/**
+ * After the stream drops, the check of the session waits this long (design 6.7). In the desktop app the supervisor tells the shell that the web ended, and the shell
+ * stops sending anything to the port, within a few milliseconds of the web's end; a second gives it that time before the page sends a request to a port that may have
+ * changed hands. A browser sees no other difference: the check, and the reconnect after it, come a second later.
+ */
+export const SESSION_CHECK_DELAY_MS = 1000;
 
 /** What the hub tells a subscriber, in the order it happens. */
 export type StreamSignal =
@@ -175,7 +181,11 @@ export class EventHub {
       clearTimeout(watchdog);
       es?.close();
       this.setConnected(false);
-      // An EventSource cannot see the status code, so ask whether the session is what failed.
+      // An EventSource cannot see the status code, so ask whether the session is what failed, after a second (`SESSION_CHECK_DELAY_MS`).
+      clearTimeout(timer);
+      timer = setTimeout(checkSession, SESSION_CHECK_DELAY_MS);
+    };
+    const checkSession = () => {
       sessionExpired({ automatic: true })
         .then((expired) => {
           if (cancelled) return;

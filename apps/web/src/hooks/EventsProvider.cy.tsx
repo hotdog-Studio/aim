@@ -331,10 +331,12 @@ describe('EventsProvider', () => {
     cy.then(() => FakeEventSource.latest().fail());
     cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
     cy.get('[data-cy=b-connected]').should('have.text', 'disconnected');
-    // The error's session probe is the second request; its answer is what arms the one backoff timer, and a tick
-    // before that would move a clock with nothing on it.
-    cy.wait('@state').its('request.headers').should('have.property', 'x-aim-automatic', '1');
+    // The session probe waits a second after the error (the desktop shell's time to stop trusting the port, design 6.7): its timer is the first.
     backoffsArmed(delays, 1);
+    cy.tick(1_000);
+    // The probe is the second request; its answer is what arms the one backoff timer, and a tick before that would move a clock with nothing on it.
+    cy.wait('@state').its('request.headers').should('have.property', 'x-aim-automatic', '1');
+    backoffsArmed(delays, 2);
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=a-connected]').should('have.text', 'connected');
@@ -356,6 +358,7 @@ describe('EventsProvider', () => {
     open();
     cy.wait('@state');
     cy.then(() => FakeEventSource.latest().fail());
+    cy.tick(1_000); // the session probe waits a second after the error (design 6.7)
     cy.wait('@state');
     cy.get('@unauthorized').should('have.been.calledOnce');
     cy.tick(30_000);
@@ -370,13 +373,17 @@ describe('EventsProvider', () => {
     cy.wait('@state');
     cy.get('[data-cy=reconnects]').should('have.text', '0');
     cy.then(() => FakeEventSource.latest().fail());
-    // The probe's answer arms the backoff; a tick before that would move a clock with nothing on it.
+    // The probe waits a second after the error (design 6.7), and its answer arms the backoff; a tick before either would move a clock with nothing on it.
     backoffsArmed(delays, 1);
+    cy.tick(1_000);
+    backoffsArmed(delays, 2);
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=reconnects]').should('have.text', '1');
     cy.then(() => FakeEventSource.latest().fail());
-    backoffsArmed(delays, 2); // the open reset the backoff to 1 s: the second timer is the same length
+    backoffsArmed(delays, 3); // the open reset the backoff to 1 s: the next probe's wait is the same length
+    cy.tick(1_000);
+    backoffsArmed(delays, 4);
     cy.tick(1_000);
     streamsOpened(3).then(() => FakeEventSource.latest().open());
     cy.get('[data-cy=reconnects]').should('have.text', '2');
@@ -445,8 +452,10 @@ describe('EventsProvider', () => {
       cy.tick(1);
       cy.get('[data-cy=a-connected]').should('have.text', 'disconnected');
       cy.then(() => expect(FakeEventSource.latest().closed, 'the silent stream is closed').to.equal(true));
-      cy.wait('@state'); // the session probe, as after an error
-      backoffsArmed(delays, 1);
+      backoffsArmed(delays, 1); // the session probe's wait, as after an error (design 6.7)
+      cy.tick(1_000);
+      cy.wait('@state'); // the session probe
+      backoffsArmed(delays, 2);
       cy.tick(1_000);
       streamsOpened(2).then(() => FakeEventSource.latest().open());
       cy.get('[data-cy=a-connected]').should('have.text', 'connected');
@@ -480,6 +489,7 @@ describe('EventsProvider', () => {
       cy.then(() => expect(FakeEventSource.latest().closed).to.equal(false));
       cy.tick(1);
       cy.then(() => expect(FakeEventSource.latest().closed, 'the connection that never opened is dropped').to.equal(true));
+      cy.tick(1_000); // the session probe waits a second (design 6.7)
       cy.wait('@state');
     });
 

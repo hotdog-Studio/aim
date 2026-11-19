@@ -737,10 +737,14 @@ describe('<Dashboard>', () => {
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
     cy.tick(5_000); // 45 s since the ping
     cy.contains('Service').find('[data-tone]').should('have.text', 'down');
+    const armed = (n: number) =>
+      cy.wrap(delays, { log: false }).should((started) => {
+        expect(started.filter((ms) => ms === 1_000)).to.have.length(n);
+      });
+    armed(1); // the session probe waits a second after the stream is lost (design 6.7)
+    cy.tick(1_000);
     cy.wait('@state'); // the session probe; its answer arms the 1 s backoff
-    cy.wrap(delays, { log: false }).should((started) => {
-      expect(started.filter((ms) => ms === 1_000)).to.have.length(1);
-    });
+    armed(2);
     cy.tick(1_000);
     streamsOpened(2).then(() => FakeEventSource.latest().open());
     cy.contains('Service').find('[data-tone]').should('have.text', 'ok');
