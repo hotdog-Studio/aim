@@ -17,6 +17,7 @@
 // and quits. Without one (the system gave none) every close behaves as it did before the tray: it stops AIM.
 import { isHiddenStart } from './autostart.ts';
 import { attempt } from './attempt.ts';
+import { createAutostartFollow } from './autostart-follow.ts';
 import { createOtherDevices } from './network.ts';
 import type { OtherDevicesAccess } from './network.ts';
 import type { PageCalls } from './page-calls.ts';
@@ -29,7 +30,6 @@ import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } fro
 import type { ServerHandle } from './server.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
-import type { DesktopSettings } from './settings.ts';
 import type { StatusLine } from './status-lines.ts';
 import {
   ClearStateError,
@@ -94,12 +94,6 @@ export function createShell(deps: ShellDeps): Shell {
   let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
-  /** What the start entry was last made, or found, to be: a change of the switch acts only when it differs from this. */
-  let entryIs: boolean | undefined;
-  /** How many changes of the switch have been saved: a refused change is stored back only when no later one has been asked, which has its own step. */
-  let switchChanges = 0;
-  /** The end of the steps asked of the start entry so far (never rejects): the system's entry is changed one step at a time. */
-  let entrySteps: Promise<unknown> = Promise.resolve();
   /** The tray, when the system gave one. */
   let tray: TrayHandle | undefined;
   /** The window was hidden by a close and has not been shown since. */
@@ -134,7 +128,7 @@ export function createShell(deps: ShellDeps): Shell {
       if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) refreshTray();
     },
     saved: (next, previous) => {
-      followSwitch(next, previous);
+      autostart.follow(next, previous);
       // An off that could not be written is written again with every change that works (design 6.7).
       devices.saved(next.otherDevices);
       return deps.settingsSaved?.(next, previous);
@@ -163,68 +157,7 @@ export function createShell(deps: ShellDeps): Shell {
   /** What the window's handlers ask of the switch: the state, and the change. */
   const otherDevices: OtherDevicesAccess = { get: () => Promise.resolve(devices.state()), set: (on) => devices.set(on) };
 
-  /** Runs `step` after every step asked of the start entry before it; whatever it does wrong is logged. */
-  function inEntryOrder(step: () => Promise<void>): Promise<void> {
-    const run = entrySteps.then(step).catch((error: unknown) => deps.log(error));
-    entrySteps = run;
-    return run;
-  }
-
-  /**
-   * The start's read of the system's start entry (design 6.6): the real state wins, so the setting is made to say what the entry is (an entry
-   * removed by hand reads as off). A state that cannot be read changes nothing and is logged.
-   */
-  function reconcileAutostart(read: DesktopSettings): Promise<void> {
-    const control = deps.autostart;
-    if (control === undefined) return Promise.resolve();
-    return inEntryOrder(async () => {
-      let real: boolean | undefined;
-      try {
-        real = await control.sync();
-      } catch (error) {
-        deps.log(error);
-        return;
-      }
-      if (real === undefined) return;
-      entryIs = real;
-      // A switch changed since the file was read is the user's later word: the change below follows it, and is not undone here.
-      if (real !== read.startAtSignIn && (store.current()?.startAtSignIn ?? read.startAtSignIn) === read.startAtSignIn) {
-        await store.update({ startAtSignIn: real });
-      }
-    });
-  }
-
-  /**
-   * A write of the settings worked: when `startAtSignIn` changed, the system's start entry follows. When it cannot (the system refuses), the
-   * failure is logged and the setting is stored back as what is real, so neither the menu nor the page shows a switch that is not true; that
-   * write finds the entry already as it says and asks nothing more of it, so it cannot loop.
-   */
-  function followSwitch(next: DesktopSettings, previous: DesktopSettings | undefined): void {
-    const control = deps.autostart;
-    if (control === undefined || previous?.startAtSignIn === next.startAtSignIn) return;
-    const wanted = next.startAtSignIn;
-    const mine = ++switchChanges;
-    void inEntryOrder(async () => {
-      if (wanted === entryIs) return;
-      try {
-        await control.apply(wanted);
-        entryIs = wanted;
-        return;
-      } catch (error) {
-        deps.log(error);
-      }
-      let real: boolean;
-      try {
-        // What is there, read and changing nothing: the replacing read of a start could write a new entry for a refused off.
-        real = (await control.read()) ?? entryIs ?? !wanted;
-      } catch {
-        real = entryIs ?? !wanted;
-      }
-      entryIs = real;
-      // A later change of the switch is the user's later word and is followed by its own step; this one stores back only when it is the last.
-      if (real !== wanted && mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
-    });
-  }
+  const autostart = createAutostartFollow({ autostart: deps.autostart, store, log: deps.log });
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
@@ -438,7 +371,7 @@ export function createShell(deps: ShellDeps): Shell {
 
   async function launch(shown: ShellWindow): Promise<void> {
     const saved = await store.read();
-    await reconcileAutostart(saved);
+    await autostart.reconcile(saved);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
