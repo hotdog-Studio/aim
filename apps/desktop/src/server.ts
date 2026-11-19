@@ -1,0 +1,267 @@
+// AIM's server as the shell sees it (design 6.1, 6.2): the environment the shell gives it, and its life as a child process. Plain logic:
+// the process, the web request and the clock come in as parameters, so the tests run it on fakes, and nothing here loads Electron.
+import path from 'node:path';
+import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+
+/** The exit code of a supervisor that finds another AIM on the same config folder (`ALREADY_RUNNING_EXIT`, apps/worker/src/config-dir.ts). */
+export const ALREADY_RUNNING_EXIT = 3;
+
+/** How long after the start the shell waits for the web's health route to answer: a first start migrates the database and starts Next. */
+export const READY_TIMEOUT_MS = 180_000;
+
+/** The pause between two asks of the health route. */
+export const POLL_MS = 500;
+
+/** The variables whose folders and paths are the shell's default: a non-empty value already in the shell's environment wins (design 6.1). */
+const OVERRIDABLE = ['AIM_CONFIG_DIR', 'AIM_IMPORT_ROOT', 'AIM_LOG_FILE', 'AIM_BUNDLED_TOOLS_DIR', 'AIM_HELPER_PATH'] as const;
+
+export interface ServerEnvOptions {
+  platform: DesktopPlatform;
+  /** The CPU architecture of this machine (`process.arch`), which names the folder of bundled tools: `tools/<platform>-<arch>`. */
+  arch: string;
+  /** The server folder: the build's output with `node/` beside `start.mjs`. */
+  aimDir: string;
+  paths: Pick<DesktopPaths, 'configDir' | 'importRoot' | 'logFile'>;
+  webPort: number;
+  workerPort: number;
+  /** The window's secret (`newSecret`). */
+  secret: string;
+  /** The shell's own environment; it is copied, never changed. */
+  env: NodeJS.ProcessEnv;
+}
+
+/** The value of `name` in `env` when it is set and not blank. */
+function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = env[name];
+  return value === undefined || value.trim() === '' ? undefined : value;
+}
+
+/**
+ * The environment of the supervisor. The shell's contract with the server is always the shell's: `AIM_DESKTOP=1`, the parent link on
+ * standard input, the window's secret, the web's port and loopback address, and the worker's address. The folders and paths are the
+ * shell's default and a non-blank value of their own variable in the shell's environment wins, so a run of the packed app can be pointed
+ * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's on Windows only. Every other variable passes through unchanged;
+ * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122).
+ */
+export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
+  const p = options.platform === 'win32' ? path.win32 : path.posix;
+  const defaults: Record<string, string | undefined> = {
+    AIM_CONFIG_DIR: options.paths.configDir,
+    AIM_IMPORT_ROOT: options.paths.importRoot,
+    AIM_LOG_FILE: options.paths.logFile,
+    AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `${options.platform}-${options.arch}`),
+    AIM_HELPER_PATH: options.platform === 'win32' ? p.join(options.aimDir, 'helper', 'aim-helper.exe') : undefined,
+  };
+  const env: NodeJS.ProcessEnv = { ...options.env };
+  for (const name of OVERRIDABLE) {
+    const value = named(options.env, name) ?? defaults[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return {
+    ...env,
+    AIM_DESKTOP: '1',
+    AIM_PARENT_LINK: 'stdin',
+    AIM_DESKTOP_SECRET: options.secret,
+    PORT: String(options.webPort),
+    HOSTNAME: '127.0.0.1',
+    AIM_WORKER_URL: `http://127.0.0.1:${options.workerPort}`,
+  };
+}
+
+/** Why a start did not end in a server that answers. */
+export type StartFailure =
+  /** The supervisor found another AIM on the same config folder (exit code 3). */
+  | 'already-running'
+  /** The supervisor ended before the web answered. */
+  | 'exited'
+  /** The web did not answer within `READY_TIMEOUT_MS`; the server is still running. */
+  | 'timeout'
+  /** The program could not be started at all (no such file, no permission). */
+  | 'spawn-failed'
+  /** The shell asked to stop during the start. */
+  | 'stopped';
+
+/** The rejection of `ready`: `reason` for the shell's decision, `message` for the window, `exitCode` when the supervisor ended (-1 for none). */
+export class ServerStartError extends Error {
+  readonly reason: StartFailure;
+  readonly exitCode: number | undefined;
+
+  constructor(reason: StartFailure, message: string, exitCode?: number) {
+    super(message);
+    this.name = 'ServerStartError';
+    this.reason = reason;
+    this.exitCode = exitCode;
+  }
+}
+
+/** What the shell needs of the supervisor's process: Node's `ChildProcess` started with standard input as the only pipe is one. */
+export interface ServerChild {
+  stdin: {
+    write: (chunk: string) => unknown;
+    on: (event: 'error', listener: (error: Error) => void) => unknown;
+  };
+  once: ((event: 'exit', listener: (code: number | null) => void) => unknown) & ((event: 'error', listener: (error: Error) => void) => unknown);
+}
+
+/** The options the supervisor is started with: the shell's environment, the server folder, a pipe for the parent link and no console window. */
+export interface SpawnOptions {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** Standard input is the parent link; the output goes to the log file by itself (`AIM_LOG_FILE`), so the shell reads none. */
+  stdio: ['pipe', 'ignore', 'ignore'];
+  windowsHide: true;
+}
+
+export type SpawnFn = (file: string, args: string[], options: SpawnOptions) => ServerChild;
+
+export interface ServerDeps {
+  platform: DesktopPlatform;
+  /** The server folder: `node/node` (`node/node.exe` on Windows) and `start.mjs` are in it. */
+  aimDir: string;
+  /** The supervisor's environment, from `serverEnv`. */
+  env: NodeJS.ProcessEnv;
+  /** The web's port, where `/api/health` is asked. */
+  webPort: number;
+  spawn: SpawnFn;
+  /** A web request. The signal ends it when the start is over. */
+  fetch: (url: string, init: { signal: AbortSignal }) => Promise<{ status: number }>;
+  /**
+   * The clock: `sleep` ends after `ms`, or, when `signal` aborts, rejects at once and clears its timer (Node's `timers/promises`
+   * `setTimeout` does both).
+   */
+  clock: { sleep: (ms: number, signal?: AbortSignal) => Promise<void> };
+}
+
+export interface ServerHandle {
+  /** Resolves when `/api/health` answers 200; rejects with a `ServerStartError` otherwise. Never an unhandled rejection. */
+  ready: Promise<void>;
+  /**
+   * Asks the supervisor to stop in order, with the line `stop` on its standard input, and resolves with its exit code when it has ended.
+   * It waits as long as the supervisor takes (a running import gets its 30 seconds) and never ends anything by force. A second call, or a
+   * call after the end, writes nothing more and gives the same answer.
+   */
+  stop: () => Promise<number>;
+  /** Resolves, never rejects, when the supervisor has ended: its exit code, or -1 when it had none (a signal, or it never started). */
+  exited: Promise<number>;
+}
+
+/** The result of one arm of the race that ends the wait for the web. */
+type Outcome = { kind: 'up' } | { kind: 'timeout' } | { kind: 'stop' } | { kind: 'exit'; code: number };
+
+/** Does nothing: for a listener or a catch that has nothing to say. */
+const ignore = (): void => undefined;
+
+/** The message of anything thrown. */
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/**
+ * Starts AIM's server: `<aimDir>/node/node <aimDir>/start.mjs` with `deps.env` (design 6.1: nothing else is started). The supervisor
+ * reads the parent link on its standard input: the line `stop` stops AIM in order, and so does this process ending, however it ends.
+ * `ready` waits for the web's health route, which is 503 until the database is migrated.
+ */
+export function startServer(deps: ServerDeps): ServerHandle {
+  const p = deps.platform === 'win32' ? path.win32 : path.posix;
+  const life = new AbortController();
+  const exit = Promise.withResolvers<number>();
+  const stopAsked = Promise.withResolvers<void>();
+  let exitCode: number | undefined;
+  let spawnError: Error | undefined;
+  let stopRequested = false;
+
+  const finish = (code: number): void => {
+    if (exitCode !== undefined) return;
+    exitCode = code;
+    exit.resolve(code);
+  };
+
+  let child: ServerChild | undefined;
+  try {
+    child = deps.spawn(p.join(deps.aimDir, 'node', deps.platform === 'win32' ? 'node.exe' : 'node'), [p.join(deps.aimDir, 'start.mjs')], {
+      cwd: deps.aimDir,
+      env: deps.env,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    });
+  } catch (error) {
+    spawnError = error instanceof Error ? error : new Error(String(error));
+    finish(-1);
+  }
+  if (child !== undefined) {
+    // A write to a supervisor that is already gone is an error of the stream, which nobody may leave unheard.
+    child.stdin.on('error', ignore);
+    child.once('exit', (code) => finish(code ?? -1));
+    child.once('error', (error) => {
+      spawnError ??= error;
+      finish(-1);
+    });
+  }
+
+  /** Asks the web's health route until it answers 200 or the start is over. */
+  async function pollHealth(): Promise<Outcome> {
+    const url = `http://127.0.0.1:${deps.webPort}/api/health`;
+    while (!life.signal.aborted) {
+      try {
+        const answer = await deps.fetch(url, { signal: life.signal }); // NOSONAR S9382: each ask follows the last answer
+        if (answer.status === 200) return { kind: 'up' };
+      } catch {
+        // Not listening yet, or the start is over: either way, ask again unless it is.
+      }
+      if (life.signal.aborted) break;
+      await deps.clock.sleep(POLL_MS, life.signal).catch(ignore); // NOSONAR S9382: the pause between two asks
+    }
+    return { kind: 'stop' };
+  }
+
+  async function waitReady(): Promise<void> {
+    if (exitCode === undefined && spawnError === undefined) {
+      // The deadline's sleep is cut by `life` when the start ends, so no timer stays behind.
+      const deadline = deps.clock.sleep(READY_TIMEOUT_MS, life.signal).then(
+        (): Outcome => ({ kind: 'timeout' }),
+        (): Outcome => ({ kind: 'stop' }),
+      );
+      const outcome = await Promise.race<Outcome>([
+        pollHealth(),
+        deadline,
+        exit.promise.then((code): Outcome => ({ kind: 'exit', code })),
+        stopAsked.promise.then((): Outcome => ({ kind: 'stop' })),
+      ]).finally(() => life.abort());
+      if (outcome.kind === 'up') return;
+      throw failureOf(outcome);
+    }
+    life.abort();
+    throw failureOf({ kind: 'exit', code: exitCode ?? -1 });
+  }
+
+  /** What a start that did not reach `up` is called, and what the window says about it. */
+  function failureOf(outcome: Outcome): ServerStartError {
+    if (spawnError !== undefined) return new ServerStartError('spawn-failed', `AIM could not be started: ${messageOf(spawnError)}`, -1);
+    if (outcome.kind === 'exit' && outcome.code === ALREADY_RUNNING_EXIT) return new ServerStartError('already-running', 'AIM is already running on this config folder', outcome.code);
+    if (stopRequested) return new ServerStartError('stopped', 'AIM was stopped while it started', exitCode);
+    if (outcome.kind === 'timeout') return new ServerStartError('timeout', `AIM did not answer within ${READY_TIMEOUT_MS / 1000} s`);
+    if (outcome.kind === 'exit') return new ServerStartError('exited', `AIM stopped while it started (exit code ${outcome.code})`, outcome.code);
+    return new ServerStartError('stopped', 'AIM was stopped while it started', exitCode);
+  }
+
+  const ready = waitReady();
+  // A caller that never looks at `ready` (a quit during the start) must not cause an unhandled rejection; one that does still gets it.
+  ready.catch(ignore);
+
+  let stopping: Promise<number> | undefined;
+  const stop = (): Promise<number> => {
+    stopping ??= (async () => {
+      if (exitCode === undefined) {
+        stopRequested = true;
+        stopAsked.resolve();
+        try {
+          child?.stdin.write('stop\n');
+        } catch {
+          // The supervisor's input is already closed: it is going, or gone, and its exit answers below.
+        }
+      }
+      return await exit.promise;
+    })();
+    return stopping;
+  };
+
+  return { ready, stop, exited: exit.promise };
+}

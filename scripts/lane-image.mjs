@@ -31,6 +31,7 @@ export const CONTEXT_FILES = [
   'packages/core/package.json',
   'apps/worker/package.json',
   'apps/web/package.json',
+  'apps/desktop/package.json',
 ];
 
 /**
@@ -53,6 +54,7 @@ export function laneDockerfile(ascmhlPin) {
     'COPY --chown=node:node packages/core/package.json /w/packages/core/',
     'COPY --chown=node:node apps/worker/package.json /w/apps/worker/',
     'COPY --chown=node:node apps/web/package.json /w/apps/web/',
+    'COPY --chown=node:node apps/desktop/package.json /w/apps/desktop/',
     // The store is only the install's source: node_modules keep their hard links, so the layer does not carry both.
     'RUN corepack prepare --activate && pnpm install --frozen-lockfile && rm -rf /home/node/.local/share/pnpm/store',
     '',

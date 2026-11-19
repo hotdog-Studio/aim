@@ -267,8 +267,8 @@ describe('the licence of the project itself', () => {
     assert.ok(read('LICENSE').startsWith('MIT License\n\nCopyright (c) 2026 Thomas Southcott\n'));
   });
 
-  it('is named MIT by the root package and the three workspace packages', () => {
-    for (const file of ['package.json', 'apps/web/package.json', 'apps/worker/package.json', 'packages/core/package.json']) {
+  it('is named MIT by the root package and the four workspace packages', () => {
+    for (const file of ['package.json', 'apps/web/package.json', 'apps/worker/package.json', 'apps/desktop/package.json', 'packages/core/package.json']) {
       assert.equal(JSON.parse(read(file)).license, 'MIT', file);
     }
   });

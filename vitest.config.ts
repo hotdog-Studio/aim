@@ -11,9 +11,9 @@ const TEST_EXCLUDE_NO_CYPRESS = [...TEST_EXCLUDE, '**/cypress/**'];
 // Each project is named outright (`--project core`), not by a slice of its path. There is no `passWithNoTests`:
 // vitest reads it only from the root config (a project's own value is ignored, checked on 3.2), and a run that finds
 // no test at all is a misconfigured filter or glob that should fail, not pass (SW-A-09).
-const project = (name: string, dir: string, globalSetup: string[] = [], exclude: string[] = TEST_EXCLUDE_NO_CYPRESS, setupFiles: string[] = []) => ({
+const project = (name: string, dir: string, globalSetup: string[] = [], exclude: string[] = TEST_EXCLUDE_NO_CYPRESS, setupFiles: string[] = [], env: Record<string, string> = {}) => ({
   extends: true as const,
-  test: { name, root: dir, globalSetup, exclude, setupFiles },
+  test: { name, root: dir, globalSetup, exclude, setupFiles, env },
 });
 
 // The repository root as a glob prefix: forward slashes, a trailing slash, glob characters escaped. The escaping must equal
@@ -33,6 +33,8 @@ export default defineConfig({
       project('core', 'packages/core'),
       project('worker', 'apps/worker', ['../../test/global-setup.ts'], TEST_EXCLUDE_NO_CYPRESS, ['./test/hermetic-tools.ts']),
       project('web', 'apps/web', [], TEST_EXCLUDE),
+      // Electron's program is fetched the first time anything loads the package: with this set a module that does fails loudly and downloads nothing (imports.test.ts).
+      project('desktop', 'apps/desktop', [], TEST_EXCLUDE_NO_CYPRESS, [], { ELECTRON_SKIP_BINARY_DOWNLOAD: '1' }),
     ],
     reporters: process.env.CI
       ? ['default', ['junit', { outputFile: 'results/vitest/test-results.xml' }]]
@@ -41,12 +43,12 @@ export default defineConfig({
       provider: 'v8',
       reporter: ['text', 'lcov'],
       reportsDirectory: 'coverage',
-      // What is measured (D127): every source file of the three trees whose coverage Sonar counts, whether a test loaded it or not;
+      // What is measured (D127): every source file of the four trees whose coverage Sonar counts, whether a test loaded it or not;
       // a file no test loads is reported at 0 % (vitest 4 has no `all` option: without an `include` it reports only the files a
       // test loaded). vitest 4 matches these patterns anywhere in a file's ABSOLUTE path, so each one starts at the repository
-      // root: nothing outside the three trees can match, such as the repository copies under .claude/worktrees in the main
+      // root: nothing outside the four trees can match, such as the repository copies under .claude/worktrees in the main
       // checkout, a build folder or the scripts.
-      include: ['packages/core/src', 'apps/worker/src', 'apps/web/src'].map((tree) => `${COVERAGE_ROOT}${tree}/${SOURCE_FILES}`),
+      include: ['packages/core/src', 'apps/worker/src', 'apps/web/src', 'apps/desktop/src'].map((tree) => `${COVERAGE_ROOT}${tree}/${SOURCE_FILES}`),
       // Tests, specs, the Cypress component specs beside the components, declaration files, and a dot folder inside a tree (vitest 3
       // left dot folders out and Sonar does not count them; this pattern also starts at the root, as the checkout's own path may
       // hold a dot folder).

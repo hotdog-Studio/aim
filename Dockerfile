@@ -69,9 +69,12 @@ COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY packages/core/package.json packages/core/
 COPY apps/worker/package.json apps/worker/
 COPY apps/web/package.json apps/web/
+# The desktop shell's manifest: a frozen install needs every workspace manifest, but the image never builds or runs the shell, so its
+# development dependencies (electron, electron-builder and what they bring) are left out by the filter below.
+COPY apps/desktop/package.json apps/desktop/
 # CYPRESS_INSTALL_BINARY=0: the image never runs Cypress, so its binary is not downloaded.
 RUN corepack enable && corepack prepare --activate \
- && CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile
+ && CYPRESS_INSTALL_BINARY=0 pnpm install --frozen-lockfile --filter '!@aim/desktop'
 
 # ── build: web standalone output, the worker bundle and the worker's production node_modules ────
 FROM deps AS build

@@ -51,10 +51,10 @@ export default tseslint.config(
   {
     // Type information, for the rules that read types (S4043 `.reverse()` on a value used elsewhere, S5852, S4782): the sources and tests
     // the packages' own tsconfigs cover. Files outside them (scripts, e2e, apps/worker/test) are linted without types.
-    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}', 'apps/web/cypress/**/*.ts'],
+    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/desktop/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}', 'apps/web/cypress/**/*.ts'],
     languageOptions: {
       parserOptions: {
-        project: ['packages/core/tsconfig.test.json', 'apps/worker/tsconfig.test.json', 'apps/web/tsconfig.test.json', 'apps/web/cypress/tsconfig.json'],
+        project: ['packages/core/tsconfig.test.json', 'apps/worker/tsconfig.test.json', 'apps/desktop/tsconfig.test.json', 'apps/web/tsconfig.test.json', 'apps/web/cypress/tsconfig.json'],
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -62,7 +62,7 @@ export default tseslint.config(
     rules: { '@typescript-eslint/no-floating-promises': 'error' },
   },
   {
-    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}'],
+    files: ['packages/core/src/**/*.{ts,tsx}', 'apps/worker/src/**/*.ts', 'apps/desktop/src/**/*.ts', 'apps/web/src/**/*.{ts,tsx}'],
     ignores: testFiles,
     rules: { 'sonarjs/no-alphabetical-sort': 'error' }, // S2871
   },
@@ -93,6 +93,15 @@ export default tseslint.config(
       'sonarjs/assertions-in-tests': 'error', // S2699
       'sonarjs/no-empty-test-file': 'error', // S2187
       'sonarjs/prefer-specific-assertions': 'error', // S5906 (`toHaveLength(n)` and the like, not `expect(x.length).toBe(n)`)
+    },
+  },
+  {
+    // Design 6.1: only the shell's main and preload files load `electron` as a value (its program is fetched the first time anything does);
+    // every other module takes what it needs as a parameter and may name Electron's types with `import type`. imports.test.ts reads the same rule from the source.
+    files: ['apps/desktop/**/*.ts'],
+    ignores: ['apps/desktop/src/main.ts', 'apps/desktop/src/preload.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': ['error', { paths: [{ name: 'electron', message: 'Only main.ts and preload.ts load electron (design 6.1); take what you need as a parameter', allowTypeImports: true }], patterns: [{ group: ['electron/*'], message: 'Only main.ts and preload.ts load electron (design 6.1)', allowTypeImports: true }] }],
     },
   },
   {
