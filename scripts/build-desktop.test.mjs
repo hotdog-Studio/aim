@@ -157,11 +157,11 @@ describe('the layout check of an unpacked app', () => {
     const missing = path.join(dir, 'no-tools');
     makeApp(missing);
     rmSync(path.join(missing, 'resources', 'aim', 'tools'), { recursive: true });
-    assert.match(checkLayout(missing, { version: VERSION }).join('\n'), /no tools folder \(resources\/aim\/tools\/win32-x64\).*tools:fetch/);
+    assert.match(checkLayout(missing, { version: VERSION }).join('\n'), /resources\/aim has no tools folder \(tools\/win32-x64\).*tools:fetch/);
     const empty = path.join(dir, 'empty-tools');
     makeApp(empty);
     rmSync(path.join(empty, 'resources', 'aim', 'tools', 'win32-x64', 'ffmpeg'), { recursive: true });
-    assert.match(checkLayout(empty, { version: VERSION }).join('\n'), /win32-x64 is empty/);
+    assert.match(checkLayout(empty, { version: VERSION }).join('\n'), /resources\/aim: tools\/win32-x64 is empty/);
   });
 
   it('needs the server folder\'s VERSION to be the release\'s', () => {
@@ -270,7 +270,7 @@ describe('the output folder', () => {
 
 describe('the build', () => {
   /** A stand-in repo with a package.json and a fake packager that makes an unpacked app (and the two outputs) when its command line is run. */
-  function world({ makeFails = false, break: breakIt, outputs = true } = {}) {
+  function world({ makeFails = false, break: breakIt, outputs = true, tools = true } = {}) {
     const root = path.join(dir, 'repo');
     put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: VERSION }));
     put(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt'));
@@ -299,7 +299,10 @@ describe('the build', () => {
       serverDir: path.join(root, 'dist', 'desktop-aim'),
       run,
       makeIcons: async () => steps.push('icons'),
-      makeServer: async ({ out }) => steps.push(`server:${path.basename(out)}`),
+      makeServer: async ({ out }) => {
+        steps.push(`server:${path.basename(out)}`);
+        if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
+      },
       log: (line) => lines.push(line),
     };
     return { input, calls, lines, steps, root };
@@ -340,6 +343,12 @@ describe('the build', () => {
   it('fails the build when the installer or the zip was not made', async () => {
     const { input } = world({ outputs: false });
     await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), (error) => error.message.includes('AIM-1.19.3-win-x64-setup.exe was not made'));
+  });
+
+  it('fails before the packager and its slow compression when the server folder has no tools, naming the command that fetches them', async () => {
+    const { input, calls } = world({ tools: false });
+    await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /the packager is not run: .*has no tools folder \(tools\/win32-x64\).*corepack pnpm tools:fetch/);
+    assert.deepEqual(calls.map((c) => c.argv[0]), ['corepack'], 'only the shell was built');
   });
 
   it('fails the build when the packager exits non-zero', async () => {

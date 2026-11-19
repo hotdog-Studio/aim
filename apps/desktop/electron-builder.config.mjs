@@ -5,7 +5,7 @@
 //   dist/desktop/win-unpacked/           AIM.exe, resources/app.asar (the shell: dist/main.cjs, dist/preload.cjs, static/) and resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe, dist/desktop/AIM-<version>-win-x64.zip
 //
-// Everything that needs a program from the internet is named in the report of Task 221; the settings that decide it are `toolsets` and the .ico icons below.
+// Everything that needs a program from the internet is named in the report of Task 221; the settings that keep it short are the .ico icon and the unsigned build below.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -62,7 +62,9 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     copyright: `Copyright © 2026 ${PUBLISHER}`,
     electronVersion: ELECTRON_VERSION,
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
-    extraMetadata: { version },
+    // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
+    // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.
+    extraMetadata: { name: PRODUCT_NAME, version },
     directories: { output: outputDir, buildResources: 'build' },
     // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
     files: ['dist/**/*', 'static/**/*'],
@@ -83,10 +85,8 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     electronFuses: { ...FUSES },
     // No update server: the packager writes no `app-update.yml` into the app (it would otherwise guess one from the repository) and nothing is published.
     publish: null,
-    // The programs the packager fetches on its first build (design 6.10, the finding's section 8.2). Its default `winCodeSign` toolset is a 7z archive that holds symbolic links,
-    // which a standard Windows user (no administrator, no developer mode) cannot unpack: the build would fail there. 1.1.0 is the toolset that downloads only `rcedit-windows-2_0_0.zip`
-    // (the program that puts the icon and the version into AIM.exe), a plain zip. NSIS stays the default one (0.0.0: nsis-3.0.4.1 and its resources), years in use, with no link in it.
-    toolsets: { winCodeSign: '1.1.0' },
+    // No `toolsets`: the packager's defaults. In 26.18.1 an unsigned Windows build fetches no `winCodeSign` archive at all (the icon and the version are put into AIM.exe in JavaScript,
+    // `util/resEdit.js`; signtool and the Windows Kits are reached only through signing and the AppX target), and NSIS is its legacy toolset (nsis-3.0.4.1 and its resources).
     win: {
       target: [
         { target: 'nsis', arch: ['x64'] },
@@ -103,7 +103,8 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     },
     nsis: {
       artifactName: 'AIM-${version}-win-${arch}-setup.${ext}',
-      // One click, for the signed-in user only: no administrator rights asked or needed, no choice of folder, Start menu and uninstall entries.
+      // One click, for the signed-in user only: no choice of folder, Start menu and uninstall entries. What keeps it from asking for administrator rights is `perMachine: false` with
+      // `oneClick` (the installer's template then says `RequestExecutionLevel user`). `allowElevation` is read only by the assisted installer; it is a no-op here and stays as a statement.
       oneClick: true,
       perMachine: false,
       allowElevation: false,
@@ -117,8 +118,8 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       packElevateHelper: false,
       // The orderly stop in place of the packager's forced one (design 6.10); `build/installer.nsh`, found in the build resources folder.
       include: 'installer.nsh',
-      // The install script is not one a machine of this repository has compiled before the first build: a compiler warning must show in that build's output, not stop it.
-      warningsAsErrors: false,
+      // `warningsAsErrors` is left at the packager's default (true), on purpose: it shows no compiler output unless DEBUG is set, so a warning in a script nobody has compiled would pass unseen
+      // if this were off; on, the first build stops with the compiler's own message.
     },
   };
 }

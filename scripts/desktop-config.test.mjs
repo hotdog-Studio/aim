@@ -82,10 +82,11 @@ describe('the identity', () => {
 });
 
 describe('the form of the installer and the zip', () => {
-  it('is per user with no administrator rights asked or needed, a Start menu entry, and the user\'s data left on uninstall', () => {
+  it('is per user: one click and not per machine, so the installer runs at the user\'s own level (its template: RequestExecutionLevel user), with a Start menu entry and the user\'s data left on uninstall', () => {
     assert.equal(sample.nsis.oneClick, true);
     assert.equal(sample.nsis.perMachine, false);
-    assert.equal(sample.nsis.allowElevation, false);
+    const template = readFileSync(path.join(libDir, 'templates', 'nsis', 'installer.nsi'), 'utf8').replaceAll('\r\n', '\n');
+    assert.ok(template.includes('!else\n  RequestExecutionLevel user\n!endif'), 'without INSTALL_MODE_PER_ALL_USERS the installer asks for no elevation');
     assert.equal(sample.win.requestedExecutionLevel, 'asInvoker');
     assert.equal(sample.nsis.createStartMenuShortcut, true);
     assert.equal(sample.nsis.deleteAppDataOnUninstall, false);
@@ -127,17 +128,76 @@ describe('unsigned (D111, D120)', () => {
   });
 });
 
+describe('the names the packager derives from the metadata of the app', () => {
+  const { AppInfo } = fromBuilder('app-builder-lib/out/appInfo');
+  const { getWindowsInstallationDirName } = fromBuilder('app-builder-lib/out/targets/targetUtil');
+  // The packaged package.json is the desktop package's with extraMetadata laid over it; the packager's own AppInfo reads names from it (and the config).
+  const metadata = { ...json('apps', 'desktop', 'package.json'), ...sample.extraMetadata };
+  const appInfo = new AppInfo({ metadata, config: sample, devMetadata: null }, undefined, sample.win);
+
+  it('installs into a folder named AIM: a one-click per-user installer takes the folder from the name of the package, not the product name (targetUtil.js getWindowsInstallationDirName)', () => {
+    const usesProductName = !sample.nsis.oneClick || sample.nsis.perMachine === true; // NsisTarget.js: APP_FILENAME
+    assert.equal(usesProductName, false);
+    assert.equal(getWindowsInstallationDirName(appInfo, usesProductName), 'AIM');
+    assert.equal(getWindowsInstallationDirName(appInfo, true), 'AIM');
+  });
+
+  it('gives the packaged package.json the plain name AIM (the workspace package keeps @aim/desktop), and the product name, which names Electron data folder, the same', () => {
+    assert.equal(sample.extraMetadata.name, 'AIM');
+    assert.equal(json('apps', 'desktop', 'package.json').name, '@aim/desktop');
+    assert.equal(metadata.productName, 'AIM');
+    assert.equal(appInfo.name, 'AIM');
+    assert.equal(appInfo.sanitizedName, 'AIM');
+    assert.equal(appInfo.productFilename, 'AIM');
+  });
+
+  it('derives nothing else from the name that a user sees: the application id, the install key and the user-model id come from the application id', () => {
+    assert.equal(appInfo.id, 'io.github.hotdog-studio.aim');
+    assert.equal(appInfo.version, '1.19.3');
+    assert.equal(appInfo.companyName, 'Thomas Southcott');
+  });
+});
+
 describe('what the packager downloads', () => {
-  it('uses the winCodeSign toolset whose only download is a plain zip (the default one holds symbolic links a standard Windows user cannot unpack), and the default NSIS', () => {
-    assert.deepEqual(sample.toolsets, { winCodeSign: '1.1.0' });
-    const { wincodesignChecksums } = fromBuilder('app-builder-lib/out/toolsets/windows');
-    assert.equal(wincodesignChecksums['1.1.0']['rcedit-windows-2_0_0.zip'], 'c66591ebe0919c60231f0bf79ff223e6504bfa69bc13edc1fa8bfc6177b73402');
+  const callersOf = (name) => {
+    const found = [];
+    const walk = (folder) => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else if (entry.name.endsWith('.js') && readFileSync(file, 'utf8').includes(name)) found.push(path.relative(path.join(libDir, 'out'), file).replaceAll(path.sep, '/'));
+      }
+    };
+    walk(path.join(libDir, 'out'));
+    return found.toSorted();
+  };
+
+  it('sets no toolset: nothing of the winCodeSign family is fetched for an unsigned Windows build (the packager edits the icon and version of AIM.exe in JavaScript, util/resEdit.js)', () => {
+    assert.equal(sample.toolsets, undefined);
+    assert.deepEqual(callersOf('getRceditBundle'), ['toolsets/windows.js'], 'nothing calls the rcedit download');
+    assert.deepEqual(callersOf('getSignToolPath'), ['codeSign/windowsSignToolManager.js', 'toolsets/windows.js']);
+    assert.deepEqual(callersOf('getWindowsKitsBundle'), ['targets/AppxTarget.js', 'toolsets/windows.js']);
+    assert.ok(readFileSync(path.join(libDir, 'out', 'winPackager.js'), 'utf8').includes('editWindowsResources'), 'resources are edited by resedit');
+    assert.ok(!sample.win.target.some((t) => t.target === 'appx' || t === 'appx'), 'no AppX target, the other user of the kits');
+    assert.equal(sample.win.signExecutable, false);
+  });
+
+  it('downloads, for the NSIS installer, the default (legacy) toolset: nsis-3.0.4.1 and its resources, by the hashes the packager holds', () => {
+    assert.equal(sample.toolsets, undefined);
+    const source = readFileSync(path.join(libDir, 'out', 'toolsets', 'windows.js'), 'utf8');
+    assert.ok(source.includes('"nsis-3.0.4.1", "nsis-3.0.4.1.7z", "9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa")'));
+    assert.ok(source.includes('"nsis-resources-3.4.1", "nsis-resources-3.4.1.7z", "593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103")'));
+    const sevenZip = readFileSync(path.join(libDir, 'out', 'toolsets', '7zip.js'), 'utf8');
+    assert.ok(sevenZip.includes('"7zip-win-x64.tar.gz": "be071f15bd6da2f78fe81c6ddef2009b0c4d8a51f36b780cb806c7e6df95e1b3"'));
   });
 
   it('gives the packager an .ico of 256 pixels and more, so that it fetches no icon tool', () => {
     assert.equal(sample.win.icon, 'icons/icon.ico');
     assert.match(read('.gitignore'), /^apps\/desktop\/build\/icons\/$/m);
-    assert.equal(json('apps', 'desktop', 'package.json').name, '@aim/desktop');
+  });
+
+  it('leaves the warnings of the NSIS compiler to fail the build: the packager shows its output only under DEBUG, so nothing may turn them off', () => {
+    assert.equal(sample.nsis.warningsAsErrors, undefined);
   });
 });
 

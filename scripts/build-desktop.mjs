@@ -12,7 +12,7 @@
 // (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into dist/desktop-aim: the packager copies it to resources/aim), then
 // electron-builder with apps/desktop/electron-builder.config.mjs. Then the unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
-// The first build downloads programs of the packager's (Electron's own, NSIS, 7-Zip and a resource editor: Task 221's report lists each, with its hash). Nothing
+// The first build downloads programs of the packager's (Electron's own, and for a full build 7-Zip and NSIS: Task 221's report lists each, with its hash). Nothing
 // here fetches them; the packager does, once, into its cache. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
 import { lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -158,12 +158,15 @@ function archiveProblems(archive, tag) {
   return problems;
 }
 
-/** The problems of the tools folder: `resources/aim/tools/<platform>-<arch>` must exist and hold at least one tool (no tool is silently absent on a target). */
-function toolsProblems(appDir, key) {
-  const tools = path.join(appDir, 'resources', 'aim', 'tools', key);
+/**
+ * The problems of the tools folder of a server folder: `tools/<platform>-<arch>` must exist and hold at least one tool (no tool is silently absent on a target). `where` names the
+ * folder in the message (`resources/aim` inside the app, `dist/desktop-aim` before the packager runs).
+ */
+export function toolsProblems(serverDir, key, where = 'the server folder') {
+  const tools = path.join(serverDir, 'tools', key);
   const stats = statOf(tools);
-  if (stats === undefined || !stats.isDirectory()) return [`the server folder has no tools folder (resources/aim/tools/${key}): run corepack pnpm tools:fetch, then build again`];
-  if (readdirSync(tools).length === 0) return [`resources/aim/tools/${key} is empty: run corepack pnpm tools:fetch, then build again`];
+  if (stats === undefined || !stats.isDirectory()) return [`${where} has no tools folder (tools/${key}): run corepack pnpm tools:fetch, then build again`];
+  if (readdirSync(tools).length === 0) return [`${where}: tools/${key} is empty: run corepack pnpm tools:fetch, then build again`];
   return [];
 }
 
@@ -190,7 +193,7 @@ export function checkLayout(appDir, { version, key = platformKey('win32', 'x64')
   }
   if (statOf(path.join(appDir, 'resources', 'app')) !== undefined) problems.push('resources/app exists beside the archive: the app is the archive only');
   if (statOf(path.join(appDir, 'resources', 'app.asar')) !== undefined) problems.push(...archiveProblems(path.join(appDir, 'resources', 'app.asar'), 'resources/app.asar'));
-  problems.push(...toolsProblems(appDir, key));
+  problems.push(...toolsProblems(path.join(appDir, 'resources', 'aim'), key, 'resources/aim'));
   if (version !== undefined) problems.push(...versionProblems(appDir, version));
   for (const link of findLinks(appDir)) problems.push(`${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
   return problems;
@@ -258,8 +261,11 @@ export async function buildDesktop({
   await step('the shell (@aim/desktop build)', ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], root);
   log(`build-desktop: the server folder with Node -> ${serverDir}`);
   await makeServer({ out: serverDir });
+  // The tools are checked here, before the packager and its slow compression, not only in the layout after them.
+  const missing = toolsProblems(serverDir, platformKey('win32', options.arch), serverDir);
+  if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
   clearOutput(outDir, root);
-  await step('electron-builder (its first run downloads programs: Electron, NSIS, 7-Zip, a resource editor)', packagerArgs({ cli, dirOnly: options.dirOnly }), app);
+  await step('electron-builder (its first run downloads programs: Electron, and for a full build 7-Zip and NSIS)', packagerArgs({ cli, dirOnly: options.dirOnly }), app);
   const unpacked = path.join(outDir, names.unpacked);
   const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
