@@ -1,5 +1,6 @@
 import { connection } from 'next/server.js';
 import type { ReactNode } from 'react';
+import { DesktopBridge } from '../../components/DesktopBridge.tsx';
 import { TabIcon } from '../../components/TabIcon.tsx';
 import { ThemeToggle } from '../../components/ThemeToggle.tsx';
 import { Toasts } from '../../components/Toasts.tsx';
@@ -23,7 +24,8 @@ import { requireSessionRSC } from '../../server/session-rsc.ts';
  * moving between pages never interrupts an upload (R237); its status line sits under the top bar.
  * The tab's one event stream lives here too (R322): the provider gets the unread count read now, so
  * the first render has it, and every page and the bell read the same stream. The toasts and the tab
- * icon's red dot read it too; the toast region is fixed-positioned, so it comes last. A muted
+ * icon's red dot read it too, and so does the desktop app's bridge, which passes the unread count, the new notifications, a device being plugged in
+ * and the activity to the app's shell (it renders nothing, and does nothing in a browser); the toast region is fixed-positioned, so it comes last. A muted
  * `v<version>` closes the page when the build carries one (G-002).
  */
 export default async function AppLayout({ children }: Readonly<{ children: ReactNode }>) {
@@ -51,6 +53,7 @@ export default async function AppLayout({ children }: Readonly<{ children: React
         </UploadProvider>
         <Toasts />
         <TabIcon />
+        <DesktopBridge />
       </EventsProvider>
     </div>
   );
