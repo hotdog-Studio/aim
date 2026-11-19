@@ -179,6 +179,9 @@ function toolProblems(label, tool, manifest) {
   return problems;
 }
 
+/** Whether `value` is a plain object (not null, not a list). */
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /** The program of the Node entry of `key`, as the `to` of one of its files: the one `build:app --with-node` leaves in `<out>/node/` and the app starts. */
 export const nodeProgramOf = (key) => (key.startsWith('win32-') ? 'node.exe' : 'bin/node');
 
@@ -201,6 +204,7 @@ function nodeProblems(key, node, manifest) {
   if (host !== NODE_HOST) problems.push(`${label}.url: Node is fetched from ${NODE_HOST} only, not ${String(host)}`);
   if (node.provides?.length !== 1 || node.provides[0] !== NODE_NAME) problems.push(`${label}.provides is exactly ["${NODE_NAME}"]`);
   if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
+  if (node.alsoChecks !== undefined) problems.push(`${label}.alsoChecks is refused: the fetch checks the programs Node provides and nothing else`);
   if (Array.isArray(node.files)) {
     for (const wanted of [nodeProgramOf(key), 'LICENSE']) {
       if (!node.files.some((file) => file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
@@ -221,7 +225,7 @@ function toolNameProblems(key, name, tool) {
 function platformProblems(key, platform, manifest) {
   const problems = KEY.test(key) ? [] : [`platform key ${JSON.stringify(key)} is not <win32|linux|darwin>-<x64|arm64>`];
   const providedBy = new Map();
-  if (platform.node !== undefined) problems.push(...nodeProblems(key, platform.node, manifest));
+  if (platform.node !== undefined) problems.push(...(isObject(platform.node) ? nodeProblems(key, platform.node, manifest) : [`${key}/${NODE_NAME} is an object (the Node entry), not ${JSON.stringify(platform.node)}`]));
   for (const [name, tool] of Object.entries(platform.tools ?? {})) {
     problems.push(...toolNameProblems(key, name, tool), ...toolProblems(`${key}/${name}`, tool, manifest));
     for (const program of Array.isArray(tool.provides) ? tool.provides : []) {
@@ -251,7 +255,7 @@ export function nodePinProblems(manifest, text) {
   if (!/^\d+$/.test(wanted)) return ['.node-version holds no major version to compare Node with'];
   const problems = [];
   for (const [key, platform] of Object.entries(manifest.platforms ?? {})) {
-    if (platform.node === undefined) continue;
+    if (!isObject(platform.node)) continue;
     const major = String(platform.node.version ?? '').split('.')[0];
     if (major !== wanted) problems.push(`${key}'s Node is ${String(platform.node.version)} but .node-version says ${wanted}`);
   }

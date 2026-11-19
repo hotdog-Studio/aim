@@ -1101,13 +1101,13 @@ describe("AIM's own Node (design 6.1, D106): fetched with the others, never a to
     assert.ok(lines.at(-1).endsWith(`Tools folder: ${to}`), lines.at(-1));
     assert.equal(existsSync(path.join(root, 'vendor')), false);
     const plan = await runFetch(withNode(), { dryRun: true, only: ['node'], to });
-    assert.match(plan.lines.join('\n'), /node 1\.0: https:\/\/nodejs\.org\/dist\/v1\.0\/node-v1\.0-win-x64\.zip .*already in place: would skip/);
+    assert.match(plan.lines.join('\n'), /node 1\.0: https:\/\/nodejs\.org\/dist\/v1\.0\/node-v1\.0-win-x64.zip .*already in place: would skip/);
   });
 
   it('--dry-run plans it with its host and size, and --only names it among the real ones in a usage error', async () => {
     const manifest = withNode();
     const { lines } = await runFetch(manifest, { dryRun: true });
-    assert.match(lines.join('\n'), new RegExp(`node 1\\.0: https://nodejs\\.org/dist/v1\\.0/node-v1\\.0-win-x64\\.zip \\(${(NODE.length / 1e6).toFixed(1)} MB, unzip.*to fetch`));
+    assert.match(lines.join('\n'), new RegExp(`node 1\\.0: https://nodejs\\.org/dist/v1\\.0/node-v1\\.0-win-x64.zip \\(${(NODE.length / 1e6).toFixed(1)} MB, unzip.*to fetch`));
     const unknown = await runFetch(manifest, { only: ['nope'] });
     assert.match(unknown.lines[0], /alpha, beta, gamma, delta, node/);
   });
@@ -1123,6 +1123,6 @@ describe("AIM's own Node (design 6.1, D106): fetched with the others, never a to
     assert.equal(parseArgs(['--to=somewhere/win32-x64']).options.to, path.resolve('somewhere/win32-x64'));
     assert.ok(parseArgs(['--to']).error !== undefined);
     const out = execFileSync(process.execPath, [path.join(HERE, 'tools-fetch.mjs'), '--dry-run', '--for=win32-x64'], { encoding: 'utf8', timeout: 60_000 });
-    assert.match(out, /node 24\.22\.3: https:\/\/nodejs\.org\/dist\/v24\.22\.3\/node-v24\.22\.3-win-x64\.zip \(37\.8 MB, unzip, SHA-256 e612af99f626/);
+    assert.match(out, /node 24\.22\.3: https:\/\/nodejs\.org\/dist\/v24\.22\.3\/node-v24\.22\.3-win-x64.zip \(37\.8 MB, unzip, SHA-256 e612af99f626/);
   });
 });

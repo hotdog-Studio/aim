@@ -40,6 +40,8 @@ import {
   parseWindowsListing,
   proveHeifChild,
   proveOwnNode,
+  nodeRunProblems,
+  runsProgram,
   runNative,
   survivors,
   systemTool,
@@ -450,6 +452,7 @@ function makeWorld(platform, faults = {}) {
   world.deps = {
     platform,
     ownPid: 1,
+    ownNode: faults.ownNode,
     interrupted: faults.interrupted,
     log: (line) => world.log.push(line),
     now: () => clock,
@@ -510,7 +513,13 @@ function makeWorld(platform, faults = {}) {
       groups.set(group, []);
       const supervisor = add(names.supervisor, 1, group);
       const worker = add(names.supervisor, supervisor.pid, group);
-      add(names.supervisor, supervisor.pid, group);
+      const web = add(names.supervisor, supervisor.pid, group);
+      // `ownNode`: AIM was started with the build folder's own Node, so each node process has it as its program; `supervisorNode`, `workerNode` and `webNode` name another one for that process.
+      if (faults.ownNode) {
+        commandLines.set(supervisor.pid, `"${faults.supervisorNode ?? faults.ownNode}" start.mjs`);
+        commandLines.set(worker.pid, `"${faults.workerNode ?? faults.ownNode}" start.mjs`);
+        commandLines.set(web.pid, `"${faults.webNode ?? faults.ownNode}" start.mjs`);
+      }
       if (platform === 'win32' && !faults.noHelper) {
         add(names.helper, supervisor.pid, group);
         add(names.helper, worker.pid, group);
@@ -865,7 +874,7 @@ describe("the Node the smoke starts AIM with (design 6.1, D106): the build folde
     assert.equal(choice.node, 'C:\\Program Files\\nodejs\\node.exe');
     assert.equal(choice.version, undefined);
     assert.ok(!choice.line.includes('\n'), 'one line');
-    assert.match(choice.line, /^preflight:native: Node: no fetched Node \(Node 24\.22\.3 is not fetched .*\): AIM starts with this machine's Node \(C:\\Program Files\\nodejs\\node\.exe\), not the build folder's own; fetch it with: corepack pnpm tools:fetch --only=node$/);
+    assert.match(choice.line, /^preflight:native: Node: no fetched Node: Node 24\.22\.3 is not fetched \(there is no [^)]*\); AIM starts with this machine's Node \(C:\\Program Files\\nodejs\\node\.exe\), not the build folder's own; fetch it with: corepack pnpm tools:fetch --only=node$/);
     const noPin = chooseNode({ found: { ok: false, key: 'linux-x64', reason: 'the manifest pins no Node for linux-x64' }, out, machineNode: '/usr/bin/node' });
     assert.equal(noPin.withNode, false);
     assert.doesNotMatch(noPin.line, /fetch it with/, 'no command is offered for what cannot be fetched');
@@ -928,3 +937,82 @@ describe("proveOwnNode: the build folder's own Node loads better-sqlite3 (design
   });
 });
 
+
+describe("the smoke checks that AIM runs on the build folder's own Node (design 6.1, D106)", () => {
+  const OWN = { win32: 'C:\\aim\\dist\\node\\node.exe', linux: '/aim/dist/node/bin/node' };
+
+  it('runsProgram: the first word of the command line is the program, quoted or not, either slash and any case on Windows, a space in the path kept whole', () => {
+    assert.equal(runsProgram('"C:\\aim\\dist\\node\\node.exe" C:\\aim\\dist\\start.mjs', OWN.win32, 'win32'), true);
+    assert.equal(runsProgram('C:\\aim\\dist\\node\\node.exe C:\\aim\\dist\\start.mjs', OWN.win32, 'win32'), true);
+    assert.equal(runsProgram('"c:/AIM/dist/node/NODE.EXE"', OWN.win32, 'win32'), true);
+    assert.equal(runsProgram('"C:\\My Files\\aim\\node\\node.exe" start.mjs', 'C:\\My Files\\aim\\node\\node.exe', 'win32'), true);
+    assert.equal(runsProgram('/aim/dist/node/bin/node /aim/dist/start.mjs', OWN.linux, 'linux'), true);
+    assert.equal(runsProgram('/aim/dist/node/bin/node', OWN.linux, 'linux'), true);
+    for (const [line, program, platform] of [
+      ['"C:\\Program Files\\nodejs\\node.exe" start.mjs', OWN.win32, 'win32'],
+      ['C:\\aim\\dist\\node\\node.exe.old start.mjs', OWN.win32, 'win32'],
+      ['C:\\aim\\dist\\node\\node.exe2 start.mjs', OWN.win32, 'win32'],
+      ['', OWN.win32, 'win32'],
+      ['/AIM/dist/node/bin/node start.mjs', OWN.linux, 'linux'],
+      ['/usr/bin/node /aim/dist/start.mjs', OWN.linux, 'linux'],
+    ]) {
+      assert.equal(runsProgram(line, program, platform), false, line);
+    }
+  });
+
+  const proc = (pid, name, ppid = 1) => ({ pid, ppid, started: String(pid), name });
+  const tree = [proc(10, 'node.exe'), proc(11, 'node.exe', 10), proc(12, 'node.exe', 10), proc(13, 'aim-helper.exe', 10), proc(14, 'conhost.exe', 13)];
+  const line = (file) => `"${file}" start.mjs`;
+  const linesOf = (over = {}) => new Map([[10, line(OWN.win32)], [11, line(OWN.win32)], [12, line(OWN.win32)], ...Object.entries(over).map(([pid, text]) => [Number(pid), text])]);
+  const problems = (over = {}, given = tree) => nodeRunProblems({ tree: given, supervisorPid: 10, lockPid: 11, lines: linesOf(over), node: OWN.win32, platform: 'win32' });
+
+  it('nodeRunProblems: nothing is wrong when the supervisor, the worker and the web all run the folder\'s Node (the helper and conhost are no node processes)', () => {
+    assert.deepEqual(problems(), []);
+  });
+
+  it('nodeRunProblems: names the supervisor, the worker or the web that runs another Node, with its command line, and a command line that cannot be read', () => {
+    const machine = '"C:\\Program Files\\nodejs\\node.exe" start.mjs';
+    assert.match(problems({ 10: machine }).join('\n'), /^the supervisor \(pid 10\) does not run the build folder's own Node C:\\aim\\dist\\node\\node\.exe: its command line is "C:\\Program Files\\nodejs\\node\.exe" start\.mjs$/);
+    assert.match(problems({ 11: machine }).join('\n'), /^the worker \(pid 11\) does not run/);
+    assert.match(problems({ 12: machine }).join('\n'), /^the web \(or another node process\) \(pid 12\) does not run/);
+    assert.match(problems({ 12: '' }).join('\n'), /pid 12\) does not run .*its command line is \(unreadable\)/);
+    assert.equal(problems({ 10: machine, 12: machine }).length, 2, 'each one that is wrong is named');
+  });
+
+  it('nodeRunProblems: a tree without the supervisor or the worker as a node process, or with fewer than three node processes, fails', () => {
+    assert.match(problems({}, [proc(10, 'cmd.exe'), proc(11, 'node.exe', 10), proc(12, 'node.exe', 10)]).join('\n'), /the supervisor \(pid 10\) is not a node process/);
+    assert.match(problems({}, [proc(10, 'node.exe'), proc(11, 'helper.exe', 10), proc(12, 'node.exe', 10)]).join('\n'), /the worker \(pid 11\) is not a node process/);
+    assert.match(problems({}, tree.filter((p) => p.pid !== 12)).join('\n'), /holds 2 node process\(es\), not the three of AIM/);
+  });
+
+  it('a run started with the folder\'s own Node passes when every Node process of each start runs it, on both platforms, and says so', async () => {
+    for (const platform of ['win32', 'linux']) {
+      const world = makeWorld(platform, { ownNode: OWN[platform] });
+      const code = await runNative(world.deps);
+      const text = world.log.join('\n');
+      assert.equal(code, 0, `${platform}: ${text}`);
+      assert.match(text, new RegExp(`preflight:native: Node: the supervisor, the worker and the web \\(\\d+, \\d+, \\d+\\) all run ${OWN[platform].replaceAll('\\', '\\\\').replaceAll('.', '\\.')}`), platform);
+      assert.equal(text.split('all run').length - 1, world.starts, `${platform}: checked at every start`);
+    }
+  });
+
+  it('a run fails at the first start, naming the process and its command line, when the web (or the worker, or the supervisor) runs another Node, and still cleans up', async () => {
+    for (const [fault, role] of [['webNode', 'the web'], ['workerNode', 'the worker'], ['supervisorNode', 'the supervisor']]) {
+      const world = makeWorld('win32', { ownNode: OWN.win32, [fault]: 'C:\\Program Files\\nodejs\\node.exe' });
+      const code = await runNative(world.deps);
+      const text = world.log.join('\n');
+      assert.equal(code, 1, fault);
+      assert.match(text, new RegExp(`preflight:native: FAILED: AIM was started with the build folder's own Node ${OWN.win32.replaceAll('\\', '\\\\').replaceAll('.', '\\.')} but ${role}`), `${fault}: ${text}`);
+      assert.match(text, /C:\\Program Files\\nodejs\\node\.exe/);
+      assert.equal(world.starts, 1, 'no later start');
+      assert.deepEqual(world.alive(), [], 'everything it started is ended');
+      assert.ok(world.calls.includes('cleanupFolders'));
+    }
+  });
+
+  it("says nothing of it when AIM is started with this machine's Node (the run is what it was)", async () => {
+    const world = makeWorld('win32');
+    assert.equal(await runNative(world.deps), 0, world.log.join('\n'));
+    assert.doesNotMatch(world.log.join('\n'), /all run/);
+  });
+});

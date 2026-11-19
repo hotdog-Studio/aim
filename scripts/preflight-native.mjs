@@ -201,6 +201,45 @@ export function killTarget(shape, { tree, supervisorPid, lockPid }) {
   return tree.find((p) => p.ppid === supervisorPid && /^aim-helper(\.exe)?$/i.test(p.name))?.pid;
 }
 
+/** True for a process of Node itself (`node`, `node.exe`). */
+export const isNodeProcess = (p) => /^node(\.exe)?$/i.test(p.name);
+
+/**
+ * Whether the command line `line` starts the program `program`: its first word is that path (Windows: either slash and any case; a quoted word too), followed by the end
+ * of the line, a space or the closing quote. A path that holds a space is read right on Windows, where the command line quotes it, and on Linux, where the NUL separators
+ * of /proc/<pid>/cmdline became spaces, because the program's own text is compared and not a word cut at the first space.
+ */
+export function runsProgram(line, program, platform) {
+  const norm = (text) => (platform === 'win32' ? text.replaceAll('/', '\\').toLowerCase() : text);
+  const text = norm(line.trim());
+  const rest = text.startsWith('"') ? text.slice(1) : text;
+  const wanted = norm(program);
+  return rest.startsWith(wanted) && (rest.length === wanted.length || /^["\s]/.test(rest.charAt(wanted.length)));
+}
+
+/**
+ * What is wrong when AIM was started with the build folder's own Node `node` (design 6.1, D106): every Node process of the supervisor's tree must run exactly that
+ * program, and the tree must hold the three that make AIM, the supervisor, the worker (the lock's pid) and the web. `tree` is the supervisor and what is below it,
+ * `lines` maps a pid to its command line (empty when it could not be read, which is a failure too). Returns sentences, each naming the process, its role and its
+ * command line; empty when all is right. The roles are what the smoke knows: the supervisor, the worker, and "the web (or another node process)" for the rest.
+ */
+export function nodeRunProblems({ tree, supervisorPid, lockPid, lines, node, platform }) {
+  const nodes = tree.filter((p) => isNodeProcess(p));
+  const roleOf = (pid) => {
+    if (pid === supervisorPid) return 'the supervisor';
+    return pid === lockPid ? 'the worker' : 'the web (or another node process)';
+  };
+  const problems = [];
+  for (const p of nodes) {
+    const line = lines.get(p.pid) ?? '';
+    if (!runsProgram(line, node, platform)) problems.push(`${roleOf(p.pid)} (pid ${p.pid}) does not run the build folder's own Node ${node}: its command line is ${line === '' ? '(unreadable)' : line}`);
+  }
+  if (!nodes.some((p) => p.pid === supervisorPid)) problems.push(`the supervisor (pid ${supervisorPid}) is not a node process in ${describeAll(tree)}`);
+  if (!nodes.some((p) => p.pid === lockPid)) problems.push(`the worker (pid ${lockPid}) is not a node process in ${describeAll(tree)}`);
+  if (nodes.length < 3) problems.push(`the tree holds ${nodes.length} node process(es), not the three of AIM (supervisor, worker, web): ${describeAll(tree)}`);
+  return problems;
+}
+
 /** True for the process of ffmpeg itself (not ffprobe, not a program whose name merely contains it). */
 export const isFfmpeg = (p) => /^ffmpeg(\.exe)?$/i.test(p.name);
 
@@ -250,7 +289,7 @@ export function chooseNode({ found, out, machineNode }) {
     return { withNode: true, node, version: found.node.version, line: `preflight:native: Node: the build folder's own ${found.node.version} (${node}); AIM starts as the app starts it: node/node start.mjs` };
   }
   const fetchWith = found.command === undefined ? '' : '; fetch it with: ' + found.command;
-  return { withNode: false, node: machineNode, version: undefined, line: `preflight:native: Node: no fetched Node (${found.reason}): AIM starts with this machine's Node (${machineNode}), not the build folder's own${fetchWith}` };
+  return { withNode: false, node: machineNode, version: undefined, line: `preflight:native: Node: no fetched Node: ${found.reason}; AIM starts with this machine's Node (${machineNode}), not the build folder's own${fetchWith}` };
 }
 
 /** What the build folder's own Node runs to prove it loads better-sqlite3: resolved from the worker's bundle (`process.argv[1]`), as the worker resolves it, and opens a database. */
@@ -292,7 +331,7 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
 
 /**
  * The whole run; resolves with the exit code. `deps`:
- *   platform, log(line), now() ms, sleep(ms), nodeLine (optional: the one line that says which Node starts AIM, printed before the build), requireTools() (throws the plain message when a program the smoke needs is missing),
+ *   platform, log(line), now() ms, sleep(ms), nodeLine (optional: the one line that says which Node starts AIM, printed before the build), ownNode (optional: the build folder's own Node file, when AIM is started with it: each start then checks the supervisor, worker and web run it), requireTools() (throws the plain message when a program the smoke needs is missing),
  *   build(), prepare() (makes the temp folders and the drop-in), makeLongClip(), plugLongCard() (the card of the long clip appears as a
  *   card is plugged), removeLongCard(), commandLine(pid) -> string, cleanupFolders(),
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
@@ -380,7 +419,21 @@ export async function runNative(deps) {
     const tree = await snapshot(proc);
     check(tree.length >= 3, `the supervisor's tree holds ${tree.length} process(es) (${describeAll(tree)}); expected the supervisor, the worker and the web`);
     d.log(`preflight:native: healthy: ${describeAll(tree)}`);
+    if (d.ownNode !== undefined) await checkOwnNode(proc, tree, lock);
     return { proc, tree, lock };
+  }
+
+  /**
+   * When AIM was started with the build folder's own Node (`d.ownNode`, its file), the live processes are asked what they run: the supervisor, the worker and the web must
+   * each be that program, whatever the folder's own code does to start them (a later change to the supervisor's commands would otherwise go unseen). A failure names each
+   * process that is not, with its command line.
+   */
+  async function checkOwnNode(proc, tree, lock) {
+    const nodes = tree.filter((p) => isNodeProcess(p));
+    const read = await Promise.all(nodes.map(async (p) => [p.pid, await d.commandLine(p.pid)]));
+    const problems = nodeRunProblems({ tree, supervisorPid: proc.pid, lockPid: lock, lines: new Map(read), node: d.ownNode, platform: d.platform });
+    check(problems.length === 0, `AIM was started with the build folder's own Node ${d.ownNode} but ${problems.join('; ')}`);
+    d.log(`preflight:native: Node: the supervisor, the worker and the web (${nodes.map((p) => p.pid).join(', ')}) all run ${d.ownNode}`);
   }
 
   /**
@@ -637,6 +690,7 @@ export async function main() {
     interrupted: () => interrupted,
     ownPid: process.pid,
     nodeLine: choice.line,
+    ownNode: choice.withNode ? choice.node : undefined,
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),

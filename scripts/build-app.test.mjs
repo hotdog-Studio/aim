@@ -10,7 +10,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
 let dir;
@@ -666,6 +666,19 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
 
   it('says it plainly when the manifest pins no Node for the platform (no fetch command is offered for what cannot be fetched)', async () => {
     await assert.rejects(build({ withNode: true, platform: 'linux', arch: 'x64' }), (e) => /pins no Node for linux-x64/.test(e.message) && !e.message.includes('tools:fetch'));
+  });
+
+  it('words the fetch hint so that PowerShell and Git Bash both paste it as written, also when the folder holds a space', async () => {
+    const spaced = path.join(dir, 'José Müller', 'other checkout', 'vendor', 'tools', KEY);
+    await assert.rejects(build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: spaced } }), (e) => {
+      assert.ok(e.message.endsWith(`${FETCH} "--to=${spaced}"`), e.message);
+      return true;
+    });
+    assert.equal(findFetchedNode({ root, platform: 'win32', arch: 'x64', manifest, env: { AIM_BUNDLED_TOOLS_DIR: spaced } }).command, `${FETCH} "--to=${spaced}"`);
+    assert.equal(pasteable('--to=C:/plain/win32-x64'), '--to=C:/plain/win32-x64', 'a plain path is left as it is');
+    assert.equal(pasteable('--to=C:/a b/c'), '"--to=C:/a b/c"');
+    assert.equal(pasteable('--to=/home/a b/$HOME'), "'--to=/home/a b/$HOME'", 'a dollar is expanded inside double quotes: single quotes');
+    assert.equal(pasteable('--to=/home/a`b'), "'--to=/home/a`b'");
   });
 
   it('is asked for by --with-node on the command line, and by nothing else', () => {

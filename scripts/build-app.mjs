@@ -419,6 +419,17 @@ function nodeFolderProblem(folder, node) {
 }
 
 /**
+ * `argument` as one word of a command line that PowerShell and Git Bash both read as that one argument: itself when it holds nothing a shell splits or expands,
+ * else in double quotes (both shells keep a space inside them; they differ on `$` and the backtick, so a text holding either is single-quoted instead, which
+ * neither shell expands). Used for the hints that tell a user what to paste.
+ */
+export function pasteable(argument) {
+  if (!/[\s"'$`&|<>^%!;()]/.test(argument)) return argument;
+  if (!/["$`]/.test(argument)) return `"${argument}"`;
+  return argument.includes("'") ? argument : `'${argument}'`;
+}
+
+/**
  * The fetched Node a build can copy, found where the other fetched tools are found (`fetchedToolsDir`: `AIM_BUNDLED_TOOLS_DIR`, else the checkout's
  * `vendor/tools/<platform>-<arch>`) and checked against the manifest's pin: `{ ok: true, key, node, folder }`, or `{ ok: false, key, node?, reason, command? }` where
  * `command` is the command that fetches it (with `--to=` when `AIM_BUNDLED_TOOLS_DIR` names the folder to look in). Nothing is started or changed.
@@ -432,7 +443,7 @@ export function findFetchedNode({ root, platform, arch, manifest, env }) {
   const folder = path.join(base, NODE_NAME);
   const problem = nodeFolderProblem(folder, node);
   if (problem === undefined) return { ok: true, key, node, folder };
-  const to = env.AIM_BUNDLED_TOOLS_DIR ? ' --to=' + base : '';
+  const to = env.AIM_BUNDLED_TOOLS_DIR ? ' ' + pasteable('--to=' + base) : '';
   return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND + to };
 }
 

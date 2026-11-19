@@ -2,13 +2,14 @@
 // notices need, the versions agree with the Dockerfile's pins where it has one, no URL is plain http, every host is on a short allow-list.
 // Each rule has a mutation in the "refuses" test, so a rule that stopped biting would fail here. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, safeRelative, toolsOf } from './tools-manifest.mjs';
+import { fetchedToolsDir, loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, safeRelative, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -84,6 +85,35 @@ describe('the tools manifest', () => {
       assert.match(mutateNode((n) => (n.ships = true)), /is not a tool: it has no ships field/);
       assert.match(mutateNode((n) => (n.files = n.files.filter((f) => f.to !== 'node.exe'))), /keeps no node\.exe/);
       assert.match(mutateNode((n) => (n.files = n.files.filter((f) => f.to !== 'LICENSE'))), /keeps no LICENSE/);
+    });
+
+    it('refuses alsoChecks on Node (the fetch would fail at the unpack for a program the archive does not keep), and a node entry that is not an object, as a message and not a throw', () => {
+      assert.match(mutateNode((n) => (n.alsoChecks = ['npm'])), /node\.alsoChecks is refused/);
+      for (const bad of [null, 'node', 24, ['node'], true]) {
+        const m = win();
+        m.platforms['win32-x64'].node = bad;
+        let problems;
+        assert.doesNotThrow(() => (problems = manifestProblems(m)), JSON.stringify(bad));
+        assert.match(problems.join('\n'), /win32-x64\/node is an object \(the Node entry\)/, JSON.stringify(bad));
+        assert.doesNotThrow(() => nodePinProblems(m, '24'), JSON.stringify(bad));
+      }
+    });
+
+    it("looks for the fetched Node by the worker's own rule for the bundled tools folder: the same answers for every AIM_BUNDLED_TOOLS_DIR case (set, set to nothing, unset)", async () => {
+      const { bundledDirOf } = await import(new URL('../apps/worker/src/tools.ts', import.meta.url).href);
+      const root = mkdtempSync(path.join(tmpdir(), 'aim-bundled-rule-'));
+      try {
+        const folder = vendorToolsDir(root, 'win32-x64');
+        mkdirSync(folder, { recursive: true });
+        const fromDir = path.join(root, 'apps', 'worker', 'src');
+        const cases = [{ AIM_BUNDLED_TOOLS_DIR: path.join(root, 'elsewhere', 'win32-x64') }, { AIM_BUNDLED_TOOLS_DIR: '' }, {}];
+        for (const env of cases) {
+          assert.equal(fetchedToolsDir(root, 'win32-x64', env), bundledDirOf(env, 'win32', fromDir, 'x64'), JSON.stringify(env));
+        }
+        assert.equal(fetchedToolsDir(root, 'win32-x64', {}), folder, "unset: the checkout's own vendor/tools/<platform>-<arch>");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 
@@ -183,6 +213,12 @@ describe('the tools manifest', () => {
       assert.match(mutate((_, t) => (t['../evil'] = t.restic)), /tool name/);
       assert.match(mutate((_, t) => (t.restic.kind = 'tar')), /kind/);
       assert.match(mutate((m) => (m.redirectHosts = ['http://x'])), /redirectHosts/);
+    });
+
+    it('a tool without a boolean ships (the rule moved from the description to the tool: it still bites)', () => {
+      assert.match(mutate((_, t) => delete t.rclone.ships), /rclone\.ships is true or false/);
+      assert.match(mutate((_, t) => (t.rclone.ships = 'yes')), /rclone\.ships is true or false/);
+      assert.match(mutate((_, t) => (t.ascmhl.ships = 1)), /ascmhl\.ships is true or false/);
     });
 
     it('a pin that differs from the Dockerfile, in any of the four places', () => {
