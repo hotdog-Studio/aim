@@ -43,3 +43,6 @@ dist/aim/
 
 # The programs `corepack pnpm tools:fetch` downloads (Task W3-fetch): hundreds of MB of other people's binaries, never committed, never in the image
 /vendor/
+
+# The desktop app's icons (Task 221): scripts/app-icons.mjs renders them from the web's two SVG icons
+apps/desktop/build/icons/
