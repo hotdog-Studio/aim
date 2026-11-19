@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DESKTOP_HEADER, SETUP_CLOSED_MESSAGE, desktopCsrf, isDesktopRequest } from './desktop.ts';
+import { DESKTOP_HEADER, PROOF_PREFIX, SETUP_CLOSED_MESSAGE, desktopCsrf, desktopProof, isDesktopRequest } from './desktop.ts';
 
 const SECRET = 'b7e2f0c4a91d4c3e8a55';
 const withHeader = (value: string | null): Headers => new Headers(value === null ? {} : { [DESKTOP_HEADER]: value });
@@ -59,5 +59,38 @@ describe('desktopCsrf', () => {
 describe('SETUP_CLOSED_MESSAGE', () => {
   it('names the place in the app where the password is set', () => {
     expect(SETUP_CLOSED_MESSAGE).toBe('Set a password in the AIM app: Settings, Account');
+  });
+});
+
+// The shell proves nothing listens in the web's place before it sends the secret (design 6.4): the web answers an HMAC of a nonce.
+describe('desktopProof', () => {
+  const PROOF_SECRET = 'ab'.repeat(32);
+  const NONCE = '0123456789abcdef'.repeat(4);
+  // The same vector is in the shell's test (apps/desktop/src/proof.test.ts), computed there independently: the two sides agree on it.
+  const VECTOR = 'c10d05d7d00058ae47120d88176e5ce8e0ada8b43b7f4733a035261bdb80125c';
+
+  it('is the HMAC-SHA256 of the fixed prefix and the nonce under the secret, in hex', () => {
+    expect(PROOF_PREFIX).toBe('aim-desktop-proof-v1:');
+    expect(desktopProof(NONCE, { AIM_DESKTOP_SECRET: PROOF_SECRET })).toBe(VECTOR);
+  });
+
+  it('is nothing without the secret: unset or empty', () => {
+    for (const env of [{}, { AIM_DESKTOP_SECRET: undefined }, { AIM_DESKTOP_SECRET: '' }]) expect(desktopProof(NONCE, env)).toBeNull();
+  });
+
+  it('is nothing for a nonce that is not 32 to 128 hex characters', () => {
+    const env = { AIM_DESKTOP_SECRET: PROOF_SECRET };
+    for (const nonce of ['', 'abc', 'a'.repeat(31), 'a'.repeat(129), `${'a'.repeat(31)}g`, `${'a'.repeat(32)} `, '../etc/passwd'.padEnd(40, 'a')]) {
+      expect(desktopProof(nonce, env), nonce).toBeNull();
+    }
+    expect(desktopProof('a'.repeat(32), env)).not.toBeNull();
+    expect(desktopProof('A'.repeat(128), env)).not.toBeNull();
+  });
+
+  it('never contains the secret, and differs by nonce', () => {
+    const env = { AIM_DESKTOP_SECRET: PROOF_SECRET };
+    const one = desktopProof('a'.repeat(32), env);
+    expect(one).not.toContain(PROOF_SECRET);
+    expect(one).not.toBe(desktopProof('b'.repeat(32), env));
   });
 });

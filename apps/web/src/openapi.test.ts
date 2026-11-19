@@ -21,7 +21,7 @@ const API_MD = path.join(REPO, 'docs', 'api.md');
 const README = path.join(REPO, 'README.md');
 const METHOD_NAMES = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 /** Operations no session is ever needed for. Logout is the fifth public-ish one: a session is optional. */
-const PUBLIC_OPERATIONS = ['POST /api/auth/login', 'POST /api/auth/setup', 'GET /api/health'];
+const PUBLIC_OPERATIONS = ['POST /api/auth/login', 'POST /api/auth/setup', 'GET /api/health', 'GET /api/desktop/proof'];
 const OPTIONAL_SESSION = ['POST /api/auth/logout'];
 
 const text = (file: string): string => readFileSync(file, 'utf8');

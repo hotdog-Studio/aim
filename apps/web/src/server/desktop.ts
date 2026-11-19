@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 // The web's side of the app window's sign-in (design 6.4, D104). The desktop shell makes a random secret at each
 // start, hands it to this process as AIM_DESKTOP_SECRET and attaches it as `x-aim-desktop` to every request its own
@@ -38,4 +38,23 @@ export function desktopCsrf(): string {
   const slot = globalThis as { [CSRF_KEY]?: string };
   slot[CSRF_KEY] ??= randomBytes(32).toString('base64url');
   return slot[CSRF_KEY];
+}
+
+/** Put before the nonce under the HMAC, so this answer can never stand in for another use of the secret. The shell has the same constant (apps/desktop/src/proof.ts). */
+export const PROOF_PREFIX = 'aim-desktop-proof-v1:';
+
+const NONCE_MIN = 32;
+const NONCE_MAX = 128;
+
+/**
+ * The proof that this web holds the shell's secret (design 6.4): the HMAC-SHA256, in hex, of `PROOF_PREFIX` and `nonce` under
+ * `AIM_DESKTOP_SECRET`. The shell asks before it sends the secret anywhere or loads the page, so a program that took the port
+ * after the free check cannot receive either. `null`, with nothing computed, when the variable is unset or empty or the nonce is
+ * not 32 to 128 hexadecimal characters. It never returns the secret and reads nothing of the request.
+ */
+export function desktopProof(nonce: string, env: Readonly<Record<string, string | undefined>>): string | null {
+  const secret = env.AIM_DESKTOP_SECRET;
+  if (!secret) return null;
+  if (nonce.length < NONCE_MIN || nonce.length > NONCE_MAX || !/^[0-9a-f]+$/i.test(nonce)) return null;
+  return createHmac('sha256', secret).update(`${PROOF_PREFIX}${nonce}`).digest('hex');
 }

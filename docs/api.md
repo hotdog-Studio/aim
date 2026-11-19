@@ -34,8 +34,8 @@ Every operation but four needs a session. There are two things to send:
    Send that value as the `X-AIM-CSRF` header on every `POST`, `PUT`, `PATCH` and `DELETE`. A `GET`
    never needs it. A missing or wrong token is 403 `CSRF token mismatch`.
 
-Three operations need no session: `GET /api/health`, `POST /api/auth/setup` (only while no account
-exists) and `POST /api/auth/login`. `POST /api/auth/logout` takes one if there is one: with a valid
+Four operations need no session: `GET /api/health`, `GET /api/desktop/proof` (the desktop app's own check; 404 elsewhere),
+`POST /api/auth/setup` (only while no account exists) and `POST /api/auth/login`. `POST /api/auth/logout` takes one if there is one: with a valid
 session it needs the CSRF header like any mutation (403 otherwise); without one it still answers 204.
 
 A request body is JSON and must say so: `Content-Type: application/json`, at most 1 MiB. Any other
@@ -165,6 +165,7 @@ Health, the live state and the event stream.
 | Operation | Needs | What it does |
 | --- | --- | --- |
 | `GET /api/health` | none | Liveness and schema version |
+| `GET /api/desktop/proof` | none | The desktop app's proof that this server holds its secret (an HMAC of a nonce; 404 outside the app) |
 | `GET /api/state` | session | The live state, with the tools report (`health.tools`: each program found or not; `bundled`, `fetchable` and `unavailable` say where it came from or why it is not needed (`builtIn`, which `v1.18.2` to `v1.18.6` set on libheif's tools, is gone: no program is needed for HEIC); on Windows the list also holds `aim-helper`, the helper built with AIM and found by its own path, which is never fetched) |
 | `GET /api/events` | session | Server-sent events |
 

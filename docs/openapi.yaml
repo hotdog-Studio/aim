@@ -224,6 +224,31 @@ paths:
                   status: {type: string, enum: [migrating]}
                   schema: {type: [integer, 'null']}
                   expected: {type: integer}
+  /api/desktop/proof:
+    get:
+      operationId: getDesktopProof
+      tags: [State]
+      summary: The desktop app's proof that this server holds its secret
+      description: |
+        Used by the desktop app before it trusts the server on its port. No session needed. Answers the HMAC-SHA256, in hex, of
+        `aim-desktop-proof-v1:` and the nonce under the app's secret; never the secret. 404 when the server was not started by the
+        desktop app.
+      security: []
+      parameters:
+        - {name: nonce, in: query, required: true, schema: {type: string, description: 32 to 128 hexadecimal characters.}}
+      responses:
+        '200':
+          description: The proof.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [proof]
+                properties:
+                  proof: {type: string}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '404':
+          description: This server holds no desktop secret.
   /api/state:
     get:
       operationId: getState
