@@ -10,7 +10,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findFetchedTools, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
 let dir;
@@ -717,5 +717,95 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
     assert.equal(found.ok, false);
     assert.equal(found.command, FETCH);
     assert.match(found.reason, /Node 24\.22\.3 is not fetched/);
+  });
+});
+
+describe('the tools of the desktop build come from where Node comes from (Task 221, fix round 3)', () => {
+  const KEY = 'win32-x64';
+  const tool = (over = {}) => ({ provides: ['p'], version: '1', kind: 'zip', ships: true, ...over });
+  const manifest = { platforms: { [KEY]: { tools: { ffmpeg: tool({ provides: ['ffmpeg'] }), rclone: tool({ provides: ['rclone'] }), ascmhl: tool({ ships: false, kind: 'pip-venv' }) } } } };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+  const elsewhere = () => path.join(dir, 'main-checkout', 'vendor', 'tools', KEY);
+
+  /** A fetched tool in `base` as the command leaves it: its files and the marker that says it is complete. */
+  function fetchedIn(base, name, files) {
+    for (const [relative, text] of Object.entries(files)) put(path.join(base, name, ...relative.split('/')), text);
+    put(path.join(base, name, '.aim-tool.json'), '{}');
+  }
+  const fetchBoth = (base) => {
+    fetchedIn(base, 'ffmpeg', { 'bin/ffmpeg.exe': 'FFMPEG' });
+    fetchedIn(base, 'rclone', { 'rclone.exe': 'RCLONE', 'sub/x.dll': 'DLL' });
+  };
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
+
+  it('takes the tools from the folder AIM_BUNDLED_TOOLS_DIR names, outside the checkout, when the option is on', async () => {
+    fetchBoth(elsewhere());
+    const lines = [];
+    await build({ toolsFromFetchedDir: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere() }, log: (l) => lines.push(l) });
+    assert.equal(readFileSync(path.join(out, 'tools', KEY, 'ffmpeg', 'bin', 'ffmpeg.exe'), 'utf8'), 'FFMPEG');
+    assert.equal(readFileSync(path.join(out, 'tools', KEY, 'rclone', 'sub', 'x.dll'), 'utf8'), 'DLL');
+    assert.ok(existsSync(path.join(out, 'tools', KEY, 'rclone', '.aim-tool.json')), 'the marker comes along');
+    assert.equal(existsSync(path.join(out, 'tools', KEY, 'ascmhl')), false, 'what a build does not ship stays out');
+    assert.equal(existsSync(path.join(root, 'vendor')), false, 'the checkout has no vendor folder of its own');
+    assert.ok(lines.some((l) => /tools: ffmpeg \(2 files.*rclone \(3 files/.test(l)), lines.join('\n'));
+  });
+
+  it('takes them from the checkout\'s own vendor/tools when the variable is not set', async () => {
+    fetchBoth(vendor());
+    await build({ toolsFromFetchedDir: true });
+    assert.equal(readFileSync(path.join(out, 'tools', KEY, 'rclone', 'rclone.exe'), 'utf8'), 'RCLONE');
+  });
+
+  it('keeps the build\'s rules: a link inside a fetched tool fails the build, and a copy is plain files', async () => {
+    fetchBoth(elsewhere());
+    await build({ toolsFromFetchedDir: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere() } });
+    assert.equal(statSync(path.join(out, 'tools', KEY, 'rclone', 'sub', 'x.dll')).nlink, 1);
+    link(path.join(root, 'apps'), path.join(elsewhere(), 'rclone', 'junction'));
+    await assert.rejects(build({ toolsFromFetchedDir: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere() } }), /is a link/);
+  });
+
+  it('stops in its first second, before the web build and the worker deploy, when a tool it ships is not fetched, saying which folder it looked in', async () => {
+    fetchedIn(elsewhere(), 'ffmpeg', { 'bin/ffmpeg.exe': 'FFMPEG' });
+    put(path.join(elsewhere(), 'rclone', 'half.exe'), 'no marker: not complete');
+    const calls = [];
+    await assert.rejects(build({ toolsFromFetchedDir: true, run: fakeRun(calls), env: { AIM_BUNDLED_TOOLS_DIR: elsewhere() } }), (e) => {
+      assert.ok(e.message.includes(`in ${elsewhere()}`), e.message);
+      assert.match(e.message, /rclone/);
+      assert.doesNotMatch(e.message, /ffmpeg/, 'only what is missing is named');
+      assert.match(e.message, /which AIM_BUNDLED_TOOLS_DIR names/);
+      assert.match(e.message, /corepack pnpm tools:fetch '?--to=/);
+      return true;
+    });
+    assert.deepEqual(calls, [], 'no build step ran');
+    assert.equal(existsSync(out), false, 'the build folder was not touched');
+  });
+
+  it('says, without the variable, that the checkout has none and that AIM_BUNDLED_TOOLS_DIR can name another folder; and what a variable set to nothing means', async () => {
+    const calls = [];
+    await assert.rejects(build({ toolsFromFetchedDir: true, run: fakeRun(calls) }), (e) => {
+      assert.ok(e.message.includes(path.join('vendor', 'tools', KEY)), e.message);
+      assert.match(e.message, /ffmpeg, rclone/);
+      assert.match(e.message, /set AIM_BUNDLED_TOOLS_DIR to the folder that holds them/);
+      return true;
+    });
+    await assert.rejects(build({ toolsFromFetchedDir: true, run: fakeRun(calls), env: { AIM_BUNDLED_TOOLS_DIR: '' } }), /AIM_BUNDLED_TOOLS_DIR is set to nothing/);
+    assert.deepEqual(calls, []);
+  });
+
+  it('leaves a plain build as it is: tools only from the checkout\'s own vendor/tools, the variable named in the log line, and nothing stops it', async () => {
+    fetchBoth(elsewhere());
+    const lines = [];
+    await build({ env: { AIM_BUNDLED_TOOLS_DIR: elsewhere() }, log: (l) => lines.push(l) });
+    assert.equal(existsSync(path.join(out, 'tools')), false);
+    assert.ok(lines.some((l) => /^build-app: no fetched tools in .*corepack pnpm tools:fetch\)/.test(l)), lines.join('\n'));
+  });
+
+  it('findFetchedTools says what is missing without starting anything: ok when every shipped tool is complete', () => {
+    fetchBoth(vendor());
+    assert.deepEqual(findFetchedTools({ root, platform: 'win32', arch: 'x64', manifest, env: {} }), { ok: true, key: KEY, base: vendor() });
+    const none = findFetchedTools({ root: path.join(dir, 'empty'), platform: 'win32', arch: 'x64', manifest, env: {} });
+    assert.equal(none.ok, false);
+    assert.deepEqual(none.missing, ['ffmpeg', 'rclone']);
+    assert.equal(findFetchedTools({ root, platform: 'linux', arch: 'x64', manifest, env: {} }).ok, true, 'a platform whose manifest lists none has nothing to be missing');
   });
 });

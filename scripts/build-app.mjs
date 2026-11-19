@@ -364,12 +364,15 @@ function describePlaced({ name, files, linked, copied }) {
  * the Electron sprint) would change `vendor`'s copy too: copy first, or break the links, before such a step. After a build `dist/aim/tools` therefore
  * holds links or copies of what `vendor/tools` holds, and deleting `vendor/tools` does not free the linked files while the build folder exists. Returns `{ key, placed: [{ name, files, linked, copied, bytes }] }`; a tool that was not fetched is left out.
  */
-export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined, env = process.env }) {
+export function copyTools({ root, out, platform, arch, manifest, link = linkSync, copy = copyFileSync, log = () => undefined, env = process.env, fromFetched = false }) {
   const key = platformKey(platform, arch);
   const listed = Object.entries(toolsOf(manifest, key));
   const placed = [];
+  // The tools come from the checkout's own vendor/tools, or with `fromFetched` (the desktop build) from where `fetchedToolsDir` finds what `tools:fetch` fetched, as Node is found.
+  const base = fromFetched ? fetchedToolsDir(root, key, env) : vendorToolsDir(root, key);
   for (const [name, tool] of listed) {
-    const src = path.join(vendorToolsDir(root, key), name);
+    if (base === undefined) break;
+    const src = path.join(base, name);
     if (tool.ships !== true || !existsSync(path.join(src, MARKER))) continue;
     placed.push({ name, ...placeTree(src, path.join(out, 'tools', key, name), { link, copy: (a, b) => copy(a, b, 1) }) });
   }
@@ -453,6 +456,39 @@ export function findFetchedNode({ root, platform, arch, manifest, env }) {
   return { ok: false, key, node, reason: `${problem} (${why})`, command: `${NODE_FETCH_COMMAND} --to=<folder>` };
 }
 
+/** Where a build looked for the tools and what to do about it, as the end of the sentence of `findFetchedTools`. */
+function missingWhere({ platform, key, base, env }) {
+  if (env.AIM_BUNDLED_TOOLS_DIR === undefined) {
+    return `this checkout's own ${path.join('vendor', 'tools', key)} (${base}); set AIM_BUNDLED_TOOLS_DIR to the folder that holds them (the ${key} folder of a checkout that fetched them), or fetch them here`;
+  }
+  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base)) ?? '--to=<folder>';
+  return `${base}, which AIM_BUNDLED_TOOLS_DIR names (the checkout's own vendor/tools is not looked in); fetch them there with corepack pnpm tools:fetch ${to}`;
+}
+
+/**
+ * Whether every tool the manifest ships for this platform is fetched and complete (it carries the marker) where `fetchedToolsDir` looks: `{ ok: true, key, base }`, or
+ * `{ ok: false, key, base, missing, reason }` with the names missing and a sentence that says which folder was looked in. Nothing is started or changed. The desktop app
+ * ships every tool (no tool is silently absent on a target), so it asks for all of them before it builds anything.
+ */
+export function findFetchedTools({ root, platform, arch, manifest, env }) {
+  const key = platformKey(platform, arch);
+  const shipped = Object.entries(toolsOf(manifest, key)).filter(([, tool]) => tool.ships === true);
+  const base = fetchedToolsDir(root, key, env);
+  if (shipped.length === 0) return { ok: true, key, base };
+  if (base === undefined) return { ok: false, key, base, missing: shipped.map(([name]) => name), reason: 'AIM_BUNDLED_TOOLS_DIR is set to nothing (no fetched tools here): unset it, or name the folder that holds the tools' };
+  const missing = shipped.filter(([name]) => !existsSync(path.join(base, name, MARKER))).map(([name]) => name);
+  if (missing.length === 0) return { ok: true, key, base };
+  const where = missingWhere({ platform, key, base, env });
+  return { ok: false, key, base, missing, reason: `the tools this build ships are not all fetched: ${missing.join(', ')} not found in ${where}` };
+}
+
+/** The fetched tools the desktop build ships, or the failure of `findFetchedTools` as an error. */
+function requireFetchedTools(options) {
+  const found = findFetchedTools(options);
+  if (!found.ok) throw new Error(found.reason);
+  return found;
+}
+
 /** The fetched Node of `--with-node`, or the failure that says what is missing and the command that fetches it. */
 function requireFetchedNode(options) {
   const found = findFetchedNode(options);
@@ -494,6 +530,7 @@ function assembleWeb(root, webOut, log) {
  * fetched tools are placed (`manifest`, `toolsIo`: `{ link, copy }` for the tests); `run(argv,
  * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. `withNode` adds `node/` (the fetched Node, found through
  * `env`'s AIM_BUNDLED_TOOLS_DIR as the tools are) and fails BEFORE anything is built when it is not fetched; without it the folder has no `node/`.
+ * `toolsFromFetchedDir` (the desktop build) takes the tools from where `fetchedToolsDir` finds what `tools:fetch` fetched, as `withNode` finds Node (`AIM_BUNDLED_TOOLS_DIR`, else the checkout's `vendor/tools`), and checks that every shipped tool is there before it builds anything; without it the tools come from the checkout's own `vendor/tools` only, as before.
  * Returns `{ out, version }`.
  */
 export async function buildApp({
@@ -508,11 +545,14 @@ export async function buildApp({
   readLock = (file) => readFileSync(file, 'utf8'),
   log = (line) => process.stdout.write(`${line}\n`),
   withNode = false,
+  toolsFromFetchedDir = false,
   env = process.env,
 } = {}) {
   const version = versionOf(root);
   assertSafeOut(root, out);
   const fetchedNode = withNode ? requireFetchedNode({ root, platform, arch, manifest, env }) : undefined;
+  // The desktop build ships every tool, taken from where Node is taken from; a build that cannot find them stops here, before the web build and the worker's deploy.
+  if (toolsFromFetchedDir) requireFetchedTools({ root, platform, arch, manifest, env });
   const workerOut = path.join(out, 'worker');
   const deployTarget = path.relative(root, workerOut);
   if (platform === 'win32' && /[\s&|<>^"%!]/.test(deployTarget)) {
@@ -544,7 +584,7 @@ export async function buildApp({
 
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
-  copyTools({ root, out, platform, arch, manifest, log, ...toolsIo });
+  copyTools({ root, out, platform, arch, manifest, log, ...(toolsFromFetchedDir ? { env, fromFetched: true } : {}), ...toolsIo });
   if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
 
   const links = findLinks(out);
