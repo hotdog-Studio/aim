@@ -98,6 +98,21 @@ describe('<TopBar>', () => {
     cy.contains('a', 'Settings');
   });
 
+  // Design 6.4, D104: the app window is signed in with no user.
+  it('shows no user name and no Log out in the app window (no username), but keeps the bell and the pills', () => {
+    cy.mount(<TopBar username={null} active="jobs" />);
+    cy.contains('button', 'Log out').should('not.exist');
+    cy.get('header > div')
+      .first()
+      .children()
+      .last()
+      .children()
+      .should(($items) => {
+        expect($items.toArray().map((el) => el.textContent)).to.deep.equal(['Notifications']);
+      });
+    cy.contains('a', 'Settings');
+  });
+
   it('holds the theme toggle inside the header, on a row under the line, after Log out', () => {
     cy.mount(
       <TopBar username="admin" active="jobs">

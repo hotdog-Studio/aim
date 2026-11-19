@@ -21,6 +21,7 @@ export const POST = handle(async (req) => {
   const session = requireSession(req);
   requireCsrf(req, session);
   if (authDisabled()) throw new HttpError(400, 'Login is disabled');
+  if (session.desktop) throw new HttpError(400, 'The app window has no user. Change the password from a browser.');
   const body = await readJson(req, Body);
   const db = getDb();
   const row = db.select().from(users).where(eq(users.id, session.user.id)).get();

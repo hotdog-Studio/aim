@@ -16,6 +16,8 @@ export const POST = handle(async (req) => {
     throw err;
   }
   requireCsrf(req, session);
+  // The app window has no user and no session row (design 6.4): there is nothing to end, and it sets no cookie.
+  if (session.desktop) return new Response(null, { status: 204 });
   const db = getDb();
   if (new URL(req.url).searchParams.get('all') === '1') await deleteAllSessions(db, session.user.id);
   else await deleteSession(db, session.tokenHash);

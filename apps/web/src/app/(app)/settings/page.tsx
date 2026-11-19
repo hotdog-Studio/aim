@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { connection } from 'next/server.js';
 import { AccountSection } from '../../../components/settings/AccountSection.tsx';
 import { SettingsPage } from '../../../components/settings/SettingsPage.tsx';
-import { envUserResets } from '../../../server/auth.ts';
+import { envUserResets, signedInUser } from '../../../server/auth.ts';
 import { settingsHealth } from '../../../server/dashboard.ts';
 import { getDb } from '../../../server/db.ts';
 import { authDisabled, timeZone } from '../../../server/env.ts';
@@ -21,7 +21,8 @@ export const metadata: Metadata = { title: 'Settings' };
 export default async function SettingsRoute() {
   await connection(); // never prerendered: reads SQLite and the worker
   const session = await requireSessionRSC();
-  const username = session.user.username;
+  // The app window (design 6.4) has no user: its Account section reads the browser sign-in from the page's window context.
+  const username = signedInUser(session)?.username ?? '';
   const envUser = envUserResets(username);
   const noLogin = authDisabled();
   const [initial, { deliveries, repairs, tools }] = await Promise.all([settingsForPage(getDb()), settingsHealth()]);

@@ -1,0 +1,41 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+
+// The web's side of the app window's sign-in (design 6.4, D104). The desktop shell makes a random secret at each
+// start, hands it to this process as AIM_DESKTOP_SECRET and attaches it as `x-aim-desktop` to every request its own
+// window sends. A request that carries it is signed in with no user; nothing else about it is special.
+
+export const DESKTOP_HEADER = 'x-aim-desktop';
+
+/** What a browser is told, and what `POST /api/auth/setup` answers it with (403), while the secret is configured. */
+export const SETUP_CLOSED_MESSAGE = 'Set a password in the AIM app: Settings, Account';
+
+const digest = (value: string): Buffer => createHash('sha256').update(value).digest();
+
+/**
+ * Whether `headers` carry the shell's secret: `AIM_DESKTOP_SECRET` is set and not empty and `x-aim-desktop` equals
+ * it. Both sides are hashed before the constant-time compare, so the time does not depend on what the header holds,
+ * its length included. A header sent twice reads as one joined value and never equals the secret; an empty and a
+ * wrong one do not either. It reads nothing but the header and the variable: not AIM_DESKTOP, not the address the
+ * request came from.
+ */
+export function isDesktopRequest(headers: Pick<Headers, 'get'>, env: Readonly<Record<string, string | undefined>>): boolean {
+  const secret = env.AIM_DESKTOP_SECRET;
+  if (!secret) return false;
+  return timingSafeEqual(digest(headers.get(DESKTOP_HEADER) ?? ''), digest(secret));
+}
+
+/** `isDesktopRequest` against this process's environment. */
+export const desktopRequest = (headers: Pick<Headers, 'get'>): boolean => isDesktopRequest(headers, process.env);
+
+const CSRF_KEY = Symbol.for('aim.web.desktop-csrf');
+
+/**
+ * The window's CSRF token: random, made once per web process (so it changes at every start, like the secret) and
+ * kept on `globalThis`, because Next may load this module once per bundle and every copy must hand out the same
+ * token. It is not the `off` of a login-off run, which a cross-site form can send.
+ */
+export function desktopCsrf(): string {
+  const slot = globalThis as { [CSRF_KEY]?: string };
+  slot[CSRF_KEY] ??= randomBytes(32).toString('base64url');
+  return slot[CSRF_KEY];
+}

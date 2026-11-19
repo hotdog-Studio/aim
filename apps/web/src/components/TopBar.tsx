@@ -97,7 +97,8 @@ export function TopBar({
   loginDisabled = false,
   children,
 }: Readonly<{
-  username: string;
+  /** Null in the app window (design 6.4, D104): it is signed in with no user, so there is no name and no Log out. */
+  username: string | null;
   active?: Section;
   /** No login (anonymous session): there is no user to name and nothing to log out of. */
   loginDisabled?: boolean;
@@ -107,6 +108,7 @@ export function TopBar({
   const current = active ?? sectionOf(pathname);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const showUser = !loginDisabled && username !== null;
 
   // Keyed on the path: a client-side navigation keeps this layout mounted but is still a page view.
   useEffect(() => {
@@ -156,14 +158,14 @@ export function TopBar({
           ))}
         </nav>
         <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-2">
-          {!loginDisabled && <span className="hidden max-w-40 truncate text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
-          {!loginDisabled && error && (
+          {showUser && <span className="hidden max-w-40 truncate text-zinc-600 sm:inline dark:text-zinc-400">{username}</span>}
+          {showUser && error && (
             <span role="alert" title={error} className="min-w-0 max-w-24 truncate text-red-700 sm:max-w-64 dark:text-red-400">
               {error}
             </span>
           )}
           <Bell current={current === 'notifications'} />
-          {!loginDisabled && (
+          {showUser && (
             <IconButton label="Log out" title={`Log out ${username}`} loading={busy} onClick={() => void logOut()}>
               <LogoutIcon />
             </IconButton>

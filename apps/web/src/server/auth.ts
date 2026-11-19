@@ -9,6 +9,7 @@ import { count, eq, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import { AUTOMATIC_HEADER } from '../lib/automatic-header.ts';
 import { getDb } from './db.ts';
+import { desktopCsrf, desktopRequest } from './desktop.ts';
 import { authDisabled } from './env.ts';
 import { hostAllowed, originAllowed } from './host-guard.ts';
 
@@ -61,6 +62,11 @@ export interface SessionInfo {
   slid: boolean;
   /** Set-Cookie value carrying the slid expiry to the browser; `getSession` sets it when `slid`. */
   refreshCookie?: string;
+  /**
+   * True for the app window's session (design 6.4, D104): signed in with no user. Its `user` is a placeholder
+   * (id 0, no name) that must never be shown or stored: read the user through `signedInUser`.
+   */
+  desktop?: true;
 }
 
 const randomToken = (): string => randomBytes(32).toString('base64url');
@@ -185,6 +191,19 @@ export function anonymousSession(): SessionInfo {
   return { user: { id: 0, username: 'anonymous' }, csrf: 'off', tokenHash: '', expiresAt: '', slid: false };
 }
 
+/**
+ * The session of a request that carries the desktop shell's secret (design 6.4, D104): no user, no row, no cookie, and
+ * a CSRF token made once per web process. `tokenHash` is empty, as for the anonymous session, so nothing looks it up.
+ */
+export function desktopSession(): SessionInfo {
+  return { user: { id: 0, username: '' }, csrf: desktopCsrf(), tokenHash: '', expiresAt: '', slid: false, desktop: true };
+}
+
+/** The user a session belongs to, or null for the app window's session, which has none. */
+export function signedInUser(session: SessionInfo): SessionInfo['user'] | null {
+  return session.desktop ? null : session.user;
+}
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /**
@@ -205,6 +224,7 @@ function requireLoginOffOrigin(req: Request): void {
 
 /**
  * The session of a request. It throws an HttpError: 401 without a valid session, or the login-off Host/Origin refusal (403).
+ * A request with the desktop shell's secret is the window's session, with no user (the login-off session wins when both apply).
  * It slides the session's expiry (and the response then carries the refreshed cookie) unless `opts.slide` is false or the
  * request carries AUTOMATIC_HEADER: a stream connect and the web app's own timers must not (the owner's D60).
  * The lookup is synchronous (SQLite), so this is no promise: a route calls it plainly inside its async handler, where a throw is
@@ -215,6 +235,8 @@ export function requireSession(req: Request, opts: { slide?: boolean } = {}): Se
   if (authDisabled()) {
     requireLoginOffOrigin(req);
     session = anonymousSession();
+  } else if (desktopRequest(req.headers)) {
+    session = desktopSession();
   } else {
     const slide = opts.slide !== false && req.headers.get(AUTOMATIC_HEADER) !== '1';
     session = getSession(req, undefined, { slide });
@@ -291,6 +313,11 @@ export async function ensureEnvUser(db: Db, env: Record<string, string | undefin
 export function envUserResets(username: string, env: Record<string, string | undefined> = process.env): boolean {
   const password = env.AIM_PASSWORD;
   return username !== '' && env.AIM_USERNAME === username && !!password && PasswordSchema.safeParse(password).success;
+}
+
+/** The name of the first user (the one browser sign-in made from the app window, design 6.4), or null while none exists. */
+export function browserUsername(db: Db): string | null {
+  return db.select({ username: users.username }).from(users).orderBy(users.id).limit(1).get()?.username ?? null;
 }
 
 export function userCount(db: Db): Promise<number> {

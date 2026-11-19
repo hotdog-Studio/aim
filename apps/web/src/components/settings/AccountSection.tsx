@@ -2,12 +2,13 @@
 
 import { useId, useState } from 'react';
 import type { ReactElement, SubmitEvent } from 'react';
-import { api, errorMessages } from '../../lib/api.ts';
+import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import { passwordProblems } from '../../lib/settings-form.ts';
 import type { PasswordForm } from '../../lib/settings-form.ts';
 import { Button } from '../ui/Button.tsx';
 import { Field } from '../ui/Field.tsx';
 import { ERROR, MUTED, WARNING } from '../ui/text.ts';
+import { useWindow } from '../WindowContext.tsx';
 import { ConfirmAction } from './ConfirmAction.tsx';
 
 const EMPTY: PasswordForm = { current: '', next: '', confirm: '' };
@@ -81,6 +82,83 @@ function ChangePassword(): ReactElement {
   );
 }
 
+/**
+ * "Browser sign-in", the app window's only account control (design 6.4, D104): the window is signed in with no user, so a
+ * browser needs a user name and password made here. The form takes the setup page's fields, rules and messages and posts
+ * to the setup route, which accepts the window for that. `onCreated` runs once the user exists (default: reload, so the
+ * page is told who it is). A change of the browser password is not offered from the window.
+ */
+function BrowserSignIn({ username, onCreated }: Readonly<{ username: string | null; onCreated: () => void }>): ReactElement {
+  const [form, setForm] = useState({ username: '', password: '', confirm: '' });
+  const [error, setError] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const set = (key: keyof typeof form, value: string): void => setForm((f) => ({ ...f, [key]: value }));
+
+  async function submit(e: SubmitEvent<HTMLFormElement>): Promise<void> {
+    e.preventDefault();
+    setError(undefined);
+    if (form.password !== form.confirm) {
+      setError('Passwords do not match');
+      return;
+    }
+    if (form.password.length < 8) {
+      setError('Password must be at least 8 characters');
+      return;
+    }
+    setBusy(true);
+    try {
+      await api('/api/auth/setup', { method: 'POST', json: form });
+      onCreated();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Cannot reach AIM. Try again.');
+      setBusy(false);
+    }
+  }
+
+  if (username !== null) {
+    return (
+      <div className="max-w-sm space-y-1">
+        <h3 className={SUBHEAD}>Browser sign-in</h3>
+        <p>
+          Browser sign-in is set up for <span className="font-semibold">{username}</span>. This window needs no password.
+        </p>
+      </div>
+    );
+  }
+  const input = (key: keyof typeof form, label: string, type: string, autoComplete: string, help?: string): ReactElement => (
+    <Field label={label} help={help}>
+      <input
+        type={type}
+        name={key}
+        autoComplete={autoComplete}
+        required
+        className="w-full"
+        value={form[key]}
+        onChange={(e) => set(key, e.target.value)}
+      />
+    </Field>
+  );
+  return (
+    <form onSubmit={(e) => void submit(e)} className="max-w-sm space-y-2">
+      <h3 className={SUBHEAD}>Browser sign-in</h3>
+      <p className={MUTED}>
+        This window is signed in already. To open AIM in a browser, set the user name and password it signs in with.
+      </p>
+      {input('username', 'Username', 'text', 'username')}
+      {input('password', 'Password', 'password', 'new-password', 'At least 8 characters.')}
+      {input('confirm', 'Confirm password', 'password', 'new-password')}
+      {error && (
+        <p role="alert" className={ERROR}>
+          {error}
+        </p>
+      )}
+      <Button type="submit" variant="primary" loading={busy}>
+        Create browser sign-in
+      </Button>
+    </form>
+  );
+}
+
 function ClearThumbnails(): ReactElement {
   const [cleared, setCleared] = useState(false);
   return (
@@ -103,13 +181,50 @@ function ClearThumbnails(): ReactElement {
   );
 }
 
+/** The signed-in user's part of the section (a browser, or a login that exists): who it is, change password, log out everywhere. */
+function SignedInAccount({
+  username,
+  envUser,
+  onLoggedOut,
+}: Readonly<{ username: string; envUser: boolean; onLoggedOut: () => void }>): ReactElement {
+  return (
+    <>
+      <p>
+        Signed in as <span className="font-semibold">{username}</span>
+      </p>
+      {envUser && (
+        <p className={WARNING}>
+          This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at the
+          next restart.
+        </p>
+      )}
+      <ChangePassword />
+      <div className="space-y-1">
+        <h3 className={SUBHEAD}>Sessions</h3>
+        <ConfirmAction
+          label="Log out everywhere"
+          prompt="Log out on every device, this one too?"
+          confirm="Yes, log out everywhere"
+          onConfirm={async () => {
+            await api('/api/auth/logout?all=1', { method: 'POST' });
+            onLoggedOut();
+          }}
+        />
+      </div>
+    </>
+  );
+}
+
 const goToLogin = (): void => window.location.assign('/login');
+const reloadPage = (): void => window.location.reload();
 
 /**
  * Account and storage (spec "Settings", group 5): who is signed in, change password, log out
  * everywhere and clear thumbnails, each destructive one behind an inline confirm. `envUser`
  * says the account is the AIM_USERNAME one, whose password the env resets at every start.
- * `onLoggedOut` runs after the sessions are gone (default: go to /login). Under `AIM_AUTH=off`
+ * `onLoggedOut` runs after the sessions are gone (default: go to /login). In the app window (design 6.4, D104; the page's
+ * `WindowContext`) there is no user, so "Browser sign-in" stands in for all of that, and `onCreated` runs after its first
+ * user is made (default: reload). Under `AIM_AUTH=off`
  * (`authDisabled`) there is no login: one line says so in place of the account and sessions.
  */
 export function AccountSection({
@@ -117,8 +232,17 @@ export function AccountSection({
   envUser,
   authDisabled = false,
   onLoggedOut = goToLogin,
-}: Readonly<{ username: string; envUser: boolean; authDisabled?: boolean; onLoggedOut?: () => void }>): ReactElement {
+  onCreated = reloadPage,
+}: Readonly<{
+  username: string;
+  envUser: boolean;
+  authDisabled?: boolean;
+  onLoggedOut?: () => void;
+  onCreated?: () => void;
+}>): ReactElement {
   const id = useId();
+  const inWindow = useWindow();
+  const windowSignIn = inWindow ? <BrowserSignIn username={inWindow.browserUsername} onCreated={onCreated} /> : null;
   return (
     <section aria-labelledby={id} className="space-y-3 border-t border-zinc-200 pt-3 dark:border-zinc-800">
       <h2 id={id} className="font-semibold">
@@ -129,30 +253,7 @@ export function AccountSection({
           Login is disabled (<span className="font-mono">AIM_AUTH=off</span>).
         </p>
       ) : (
-        <>
-          <p>
-            Signed in as <span className="font-semibold">{username}</span>
-          </p>
-          {envUser && (
-            <p className={WARNING}>
-              This account comes from <span className="font-mono">AIM_USERNAME</span>. A password changed here is reset at
-              the next restart.
-            </p>
-          )}
-          <ChangePassword />
-          <div className="space-y-1">
-            <h3 className={SUBHEAD}>Sessions</h3>
-            <ConfirmAction
-              label="Log out everywhere"
-              prompt="Log out on every device, this one too?"
-              confirm="Yes, log out everywhere"
-              onConfirm={async () => {
-                await api('/api/auth/logout?all=1', { method: 'POST' });
-                onLoggedOut();
-              }}
-            />
-          </div>
-        </>
+        (windowSignIn ?? <SignedInAccount username={username} envUser={envUser} onLoggedOut={onLoggedOut} />)
       )}
       <ClearThumbnails />
     </section>

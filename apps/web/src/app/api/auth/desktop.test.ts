@@ -1,0 +1,169 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { migrateDb, sessions, users } from '@aim/core/db';
+import { count } from 'drizzle-orm';
+import { CSRF_HEADER, SESSION_COOKIE, hashPassword, requireSession } from '../../../server/auth.ts';
+import { resetBootstrapForTests } from '../../../server/bootstrap.ts';
+import { DESKTOP_HEADER, SETUP_CLOSED_MESSAGE, desktopCsrf } from '../../../server/desktop.ts';
+import { getDb, resetDbForTests } from '../../../server/db.ts';
+import { globalLoginLimiter, loginLimiter } from '../../../server/rate-limit.ts';
+import { POST as login } from './login/route.ts';
+import { POST as logout } from './logout/route.ts';
+import { POST as password } from './password/route.ts';
+import { POST as setup } from './setup/route.ts';
+
+// Design 6.4, D104: the web's side of the app window's sign-in, through the routes.
+const SECRET = 'route-per-start-secret';
+const noParams = { params: Promise.resolve({}) };
+const IP = '10.9.9.9';
+let configDir: string;
+
+beforeEach(async () => {
+  configDir = await mkdtemp(path.join(tmpdir(), 'aim-web-desktoproutes-'));
+  vi.stubEnv('AIM_CONFIG_DIR', configDir);
+  resetDbForTests();
+  resetBootstrapForTests();
+  migrateDb(getDb());
+  globalLoginLimiter.reset('*');
+});
+
+afterEach(async () => {
+  loginLimiter.reset(IP);
+  globalLoginLimiter.reset('*');
+  resetDbForTests();
+  resetBootstrapForTests();
+  vi.unstubAllEnvs();
+  await rm(configDir, { recursive: true, force: true });
+});
+
+interface Opts {
+  window?: boolean;
+  csrf?: string | false;
+  query?: string;
+  header?: string;
+}
+function post(route: typeof login, name: string, body: unknown, o: Opts = {}): Promise<Response> {
+  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-forwarded-for': IP, origin: 'http://localhost' };
+  if (o.window) headers[DESKTOP_HEADER] = o.header ?? SECRET;
+  // The window sends its token unless a case says `csrf: false`; a browser sends one only when a case gives it.
+  if (typeof o.csrf === 'string') headers[CSRF_HEADER] = o.csrf;
+  else if (o.window && o.csrf !== false) headers[CSRF_HEADER] = desktopCsrf();
+  return route(
+    new Request(`http://localhost/api/auth/${name}${o.query ?? ''}`, { method: 'POST', headers, body: JSON.stringify(body) }),
+    noParams,
+  );
+}
+const first = { username: 'admin', password: 'correct horse', confirm: 'correct horse' };
+const userRows = (): number => getDb().select({ n: count() }).from(users).get()!.n;
+const sessionRows = (): number => getDb().select({ n: count() }).from(sessions).get()!.n;
+async function seedUser(): Promise<void> {
+  getDb()
+    .insert(users)
+    .values({ username: 'admin', password_hash: await hashPassword('correct horse'), created_at: new Date().toISOString() })
+    .run();
+}
+
+describe('POST /api/auth/setup with AIM_DESKTOP_SECRET set', { timeout: 20_000 }, () => {
+  beforeEach(() => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+  });
+
+  it('answers 403 with the closed message to a request without the right header and makes no user', async () => {
+    for (const o of [{}, { window: true, header: 'wrong' }, { window: true, header: '' }]) {
+      const res = await post(setup, 'setup', first, o);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: SETUP_CLOSED_MESSAGE });
+    }
+    expect(userRows()).toBe(0);
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('answers 403 before 409: a browser is not told whether a user exists', async () => {
+    await seedUser();
+    expect((await post(setup, 'setup', first)).status).toBe(403);
+  });
+
+  it('lets the window create the first user: 201, no cookie, no session, no csrf in the answer', async () => {
+    const res = await post(setup, 'setup', first, { window: true });
+    expect(res.status).toBe(201);
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(await res.json()).toEqual({ username: 'admin' });
+    expect(userRows()).toBe(1);
+    expect(sessionRows()).toBe(0);
+  });
+
+  it('keeps the CSRF check for the window: no token, a wrong one and the login-off constant are 403 and make no user', async () => {
+    for (const csrf of [false, 'wrong', 'off'] as const) {
+      expect((await post(setup, 'setup', first, { window: true, csrf })).status, String(csrf)).toBe(403);
+    }
+    expect(userRows()).toBe(0);
+  });
+
+  it("keeps setup's other answers for the window: 400 for mismatched or short passwords, 409 once a user exists", async () => {
+    const mismatch = await post(setup, 'setup', { ...first, confirm: 'other other' }, { window: true });
+    expect(mismatch.status).toBe(400);
+    expect(await mismatch.json()).toEqual({ error: 'Passwords do not match' });
+    const short = await post(setup, 'setup', { username: 'a', password: 'short', confirm: 'short' }, { window: true });
+    expect(short.status).toBe(400);
+    expect(await short.json()).toEqual({ error: 'Password must be at least 8 characters' });
+    expect((await post(setup, 'setup', first, { window: true })).status).toBe(201);
+    const again = await post(setup, 'setup', { ...first, username: 'other' }, { window: true });
+    expect(again.status).toBe(409);
+    expect(await again.json()).toEqual({ error: 'Setup is already complete' });
+    expect(userRows()).toBe(1);
+  });
+
+  it('lets a browser sign in with the password the window set', async () => {
+    expect((await post(setup, 'setup', first, { window: true })).status).toBe(201);
+    const wrong = await post(login, 'login', { username: 'admin', password: 'wrong password' });
+    expect(wrong.status).toBe(401);
+    const ok = await post(login, 'login', { username: 'admin', password: 'correct horse' });
+    expect(ok.status).toBe(200);
+    const cookie = (ok.headers.get('set-cookie') ?? '').split(';')[0]!;
+    expect(cookie).toContain(`${SESSION_COOKIE}=`);
+    const s = requireSession(new Request('http://localhost/x', { headers: { cookie } }));
+    expect(s.user.username).toBe('admin');
+  });
+});
+
+describe('POST /api/auth/setup with the variable unset', { timeout: 20_000 }, () => {
+  it("is today's setup: a request carrying the header is an ordinary one that gets its cookie and session", async () => {
+    const res = await post(setup, 'setup', first, { window: true, csrf: false });
+    expect(res.status).toBe(201);
+    expect(res.headers.get('set-cookie')).toContain(`${SESSION_COOKIE}=`);
+    expect(typeof ((await res.json()) as { csrf: string }).csrf).toBe('string');
+    expect(sessionRows()).toBe(1);
+  });
+
+  it("is today's setup under an empty variable, too", async () => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', '');
+    expect((await post(setup, 'setup', first)).status).toBe(201);
+  });
+});
+
+describe('logout and password from the window (no user to act on)', { timeout: 20_000 }, () => {
+  beforeEach(() => {
+    vi.stubEnv('AIM_DESKTOP_SECRET', SECRET);
+  });
+
+  it('logout is a no-op that sets no cookie, also with ?all=1, and still wants the CSRF token', async () => {
+    await seedUser();
+    for (const query of ['', '?all=1']) {
+      const res = await post(logout, 'logout', {}, { window: true, query });
+      expect(res.status).toBe(204);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+    expect((await post(logout, 'logout', {}, { window: true, csrf: 'wrong' })).status).toBe(403);
+  });
+
+  it('password change answers 400 and says to use a browser, after the CSRF check', async () => {
+    await seedUser();
+    const body = { current: 'correct horse', new: 'another horse' };
+    expect((await post(password, 'password', body, { window: true, csrf: 'wrong' })).status).toBe(403);
+    const res = await post(password, 'password', body, { window: true });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/browser/);
+  });
+});

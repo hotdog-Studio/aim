@@ -7,6 +7,11 @@ export const configDir = (): string => configDirOf(process.env);
 export const workerUrl = (): string => withoutTrailingSlashes(process.env.AIM_WORKER_URL ?? 'http://127.0.0.1:8001');
 /** No login: `AIM_AUTH=off`, or `AIM_USERNAME` set to an empty string (unset still means /setup). */
 export const authDisabled = (): boolean => process.env.AIM_AUTH === 'off' || process.env.AIM_USERNAME === '';
+/**
+ * Whether the desktop shell's per-start secret is configured (`AIM_DESKTOP_SECRET`, design 6.4, D104). While it is, the
+ * first-run setup is closed to a request that does not carry it. Unset or empty: nothing about sign-in changes.
+ */
+export const desktopSecretSet = (): boolean => !!process.env.AIM_DESKTOP_SECRET;
 /** AIM_PUBLIC_URL as the owner wrote it; undefined when unset or empty. Use `publicOrigin` for the validated value. */
 export const rawPublicUrl = (): string | undefined => process.env.AIM_PUBLIC_URL || undefined;
 

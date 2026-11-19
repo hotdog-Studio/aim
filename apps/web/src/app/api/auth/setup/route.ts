@@ -7,18 +7,30 @@ import {
   createSession,
   hashPassword,
   isSecureRequest,
+  requireCsrf,
+  requireSession,
   sessionCookie,
   userCount,
 } from '../../../../server/auth.ts';
 import { bootstrap } from '../../../../server/bootstrap.ts';
 import { getDb } from '../../../../server/db.ts';
+import { SETUP_CLOSED_MESSAGE, desktopRequest } from '../../../../server/desktop.ts';
+import { desktopSecretSet } from '../../../../server/env.ts';
 import { clientIp, handle, json, readJson } from '../../../../server/http.ts';
 
 export const runtime = 'nodejs';
 
 const Body = z.object({ username: z.string().trim().min(1), password: z.string(), confirm: z.string() });
 
+/**
+ * First-run setup. While the desktop shell's secret is configured (design 6.4, D104) the open setup is closed to
+ * everyone but the app's own window: a browser, or any program on the computer, gets 403. The window creates the first
+ * user from its Account section under the CSRF check, and gets neither a cookie nor a session, since it needs none.
+ */
 export const POST = handle(async (req) => {
+  const fromWindow = desktopSecretSet() && desktopRequest(req.headers);
+  if (desktopSecretSet() && !fromWindow) throw new HttpError(403, SETUP_CLOSED_MESSAGE);
+  if (fromWindow) requireCsrf(req, requireSession(req));
   await bootstrap();
   const db = getDb();
   if ((await userCount(db)) > 0) throw new HttpError(409, 'Setup is already complete');
@@ -37,6 +49,7 @@ export const POST = handle(async (req) => {
     .values({ username: body.username, password_hash: passwordHash, created_at: new Date().toISOString() })
     .returning({ id: users.id })
     .get();
+  if (fromWindow) return json({ username: body.username }, { status: 201 });
   const session = await createSession(db, created.id, {
     remember: false,
     ip: clientIp(req),

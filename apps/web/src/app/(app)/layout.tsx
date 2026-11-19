@@ -4,10 +4,12 @@ import { TabIcon } from '../../components/TabIcon.tsx';
 import { ThemeToggle } from '../../components/ThemeToggle.tsx';
 import { Toasts } from '../../components/Toasts.tsx';
 import { TopBar } from '../../components/TopBar.tsx';
+import { WindowProvider } from '../../components/WindowContext.tsx';
 import { VersionFooter } from '../../components/VersionFooter.tsx';
 import { UploadProvider } from '../../components/upload/UploadProvider.tsx';
 import { UploadStatusLine } from '../../components/upload/UploadStatusLine.tsx';
 import { EventsProvider } from '../../hooks/EventsProvider.tsx';
+import { browserUsername } from '../../server/auth.ts';
 import { getDb } from '../../server/db.ts';
 import { authDisabled } from '../../server/env.ts';
 import { unreadNotifications } from '../../server/queries.ts';
@@ -28,18 +30,21 @@ export default async function AppLayout({ children }: Readonly<{ children: React
   await connection(); // never prerendered: sessions live in SQLite
   const session = await requireSessionRSC();
   const unread = unreadNotifications(getDb());
+  // The app window (design 6.4, D104) is signed in with no user: the top bar names none, and the Account section offers
+  // the browser sign-in instead, so it is told which user a browser signs in as (none yet, or the first one's name).
+  const inWindow = session.desktop === true;
   return (
     <div className="mx-auto max-w-5xl px-4">
       {/* React hoists this into <head>; under AIM_AUTH=off the token is 'off' and api() still sends it. */}
       <meta name="aim-csrf" content={session.csrf} />
       <EventsProvider initialUnread={unread}>
         <UploadProvider>
-          <TopBar username={session.user.username} loginDisabled={authDisabled()}>
+          <TopBar username={inWindow ? null : session.user.username} loginDisabled={authDisabled()}>
             <ThemeToggle />
           </TopBar>
           <UploadStatusLine />
           <main id="main" className="py-4">
-            {children}
+            <WindowProvider browserUsername={inWindow ? browserUsername(getDb()) : undefined}>{children}</WindowProvider>
           </main>
           {/* Inlined at build time; "dev" or none shows no footer (G-002). */}
           <VersionFooter version={process.env.NEXT_PUBLIC_APP_VERSION} />
