@@ -1,0 +1,155 @@
+// The shell's types (design 6.2): where it is, what the window's close asks of it, the window as it uses it, what it is given and what it gives back.
+// Types only: `shell.ts` makes the shell, and re-exports these for the files that name them (`window.ts`, the tests' harness).
+import type { AutostartControl } from './autostart.ts';
+import type { SettingsAccess } from './ipc.ts';
+import type { OtherDevicesAccess } from './network.ts';
+import type { Notice } from './notify.ts';
+import type { PageCalls } from './page-calls.ts';
+import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import type { ProofAnswer } from './proof.ts';
+import type { ServerDeps, ServerHandle } from './server.ts';
+import type { DesktopSettings } from './settings.ts';
+import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
+
+/**
+ * Where the shell is. `idle`: not started. `starting`: the window shows the starting page and the server is coming up. `running`: the
+ * app is loaded. `stopping`: the window says AIM is stopping and the supervisor has not exited yet. `failed`: the failed page is shown
+ * (the server may still be ending). `ended`: the app was told to quit (also a second launch, which never starts anything).
+ */
+export type ShellState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed' | 'ended';
+
+/** What the window's close and the system's end of the session ask of the shell. */
+export interface WindowHandlers {
+  /** The window is about to close: true lets it, false keeps it (and the shell stops AIM). */
+  mayClose: () => boolean;
+  /**
+   * The system asks whether the session may end (Windows `query-session-end`, which another program or the user can still cancel). True
+   * holds the shut-down back: a server lives, the reasons hold no `critical`, and the orderly stop has been asked, so the app quits (and the
+   * system goes on) when the supervisor has exited. Otherwise false: nothing is held back.
+   */
+  holdSessionEnd: (reasons: readonly string[]) => boolean;
+  /** The session has ended (final): the stop is sent if it was not yet. */
+  sessionEnded: () => void;
+  /** The four calls by which the window's page tells the shell what is going on (design 6.6); the window's handlers pass them on. */
+  page: PageCalls;
+  /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */
+  otherDevices: OtherDevicesAccess;
+}
+
+/** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
+export interface ShellWindow {
+  /** A page with a heading and a line: starting, stopping. */
+  showStatus: (heading: string, detail: string) => void;
+  /** The failed page: why, and the last lines of the log. Both are shown as text. */
+  showFailure: (failure: { heading: string; reason: string; log: string[] }) => void;
+  /**
+   * Clears what an earlier visit may have left in the window's session that runs code before the page does (service workers, cache
+   * storage, the HTTP cache), keeping the page's own state. After the proof, before `secure`; a rejection is a failed start (design 6.4).
+   */
+  prepare: () => Promise<void>;
+  /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. After the proof, before `loadApp`. */
+  secure: (origin: string, secret: string) => void;
+  /** Loads the app at `origin`, at `path` (of that origin only) when one is given, else at its root. */
+  loadApp: (origin: string, path?: string) => void;
+  /** Brings the window to the front: restores it when minimised, shows it, focuses it. */
+  reveal: () => void;
+  /** Hides the window; the page in it keeps running. */
+  hide: () => void;
+  /** The native question Quit asks while an import runs, on this window: true when the user chose Quit AIM. A dialog that fails rejects. */
+  askToQuit: () => Promise<boolean>;
+  /** The native question "Let other devices open AIM?" (design 6.7), on this window: true when the user chose Allow. A dialog that fails rejects. */
+  askOtherDevices: () => Promise<boolean>;
+  /**
+   * The web is no longer trusted (design 6.7): from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
+   * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.
+   */
+  distrust: () => void;
+  /** Whether the user can see the page now: the window is shown, not minimised, and focused. */
+  inFront: () => boolean;
+}
+
+export interface ShellDeps {
+  platform: DesktopPlatform;
+  /** The CPU architecture (`process.arch`). */
+  arch: string;
+  /** The server folder. */
+  aimDir: string;
+  paths: DesktopPaths;
+  /** The shell's own environment: the server's, plus what the shell sets (`serverEnv`). */
+  env: NodeJS.ProcessEnv;
+  /** Electron's `app.requestSingleInstanceLock()`. */
+  requestLock: () => boolean;
+  /** Electron's `app.quit()`. Asked for only when no server lives. */
+  quit: () => void;
+  /** A native message box, for a failure with no window to show it in (Electron's `dialog.showErrorBox`). */
+  showError: (message: string) => void;
+  /**
+   * `settings` is the settings file as the window's page reads and changes it: the shell sees every change, so the tray's check marks follow.
+   * `options.hidden`: the window is made and not shown (a start with `--hidden`; the shell shows it when there is no tray).
+   */
+  createWindow: (handlers: WindowHandlers, settings: SettingsAccess, options: { hidden: boolean }) => ShellWindow;
+  readSettings: () => Promise<DesktopSettings>;
+  writeSettings: (settings: DesktopSettings) => Promise<void>;
+  /** Whether a port is free on every address the check looks at (`free-port.ts`). */
+  isPortFree: (port: number) => Promise<boolean>;
+  newSecret: () => string;
+  /** A fresh nonce for the proof (`proof.ts`). */
+  newNonce: () => string;
+  /** What the web on `port` answers to the proof of `nonce` (`askProof` in `proof.ts`; it never throws). */
+  askProof: (port: number, nonce: string) => Promise<ProofAnswer>;
+  /** The last lines of the log; none when it cannot be read. */
+  readLog: () => Promise<string[]>;
+  startServer: (deps: ServerDeps) => ServerHandle;
+  spawn: ServerDeps['spawn'];
+  fetch: ServerDeps['fetch'];
+  clock: ServerDeps['clock'];
+  /** Where something that failed without stopping the shell is reported (the main process's log). */
+  log: (error: unknown) => void;
+  /** This computer's name (`os.hostname()`): the address "Other devices" shows beside the numbers (design 6.7). */
+  hostName: () => string;
+  /** A clock in milliseconds that cannot go backwards (`performance.now()`): the switch's refusals after a Keep off are measured on it, never on the wall clock. */
+  monotonic: () => number;
+  /** Electron's `shell.openPath`: opens a folder in the file manager; resolves with an error text, empty when it worked. */
+  openPath: (folder: string) => Promise<string>;
+  /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
+  createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
+  /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes; `onClick` runs when the user clicks it. */
+  notify?: (notice: Notice, tray?: TrayHandle, onClick?: () => void) => void;
+  /** The clock, in milliseconds, that the page's notifications are rate-limited by. Default: `Date.now`. */
+  now?: () => number;
+  /** This launch is the start entry's (`--hidden`, `isHiddenStart`): the window is made and not shown. Absent: it is shown. */
+  startHidden?: boolean;
+  /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
+  autostart?: AutostartControl;
+  /**
+   * Called after every write of the settings that worked (the tray's menu, the page, the hint, the ports a start chooses), with the document
+   * written and the one remembered before it (none before the first read). It may return a promise. A throw or a rejection is logged
+   * (`log`) and the write stands; a change it makes itself (`store.update`) queues behind the one that called it.
+   */
+  settingsSaved?: (next: DesktopSettings, previous: DesktopSettings | undefined) => void | Promise<void>;
+}
+
+export interface Shell {
+  /** The whole start: the lock, the window, the ports, the server, the proof, the app. Resolves when the start has ended in `running` or `failed`, or the stop was asked for. Never rejects. */
+  start: () => Promise<void>;
+  /**
+   * Another launch found the lock taken (`argv` is its command line): with `--quit` this instance quits the orderly way; with `--hidden` (the sign-in
+   * entry firing for an AIM that is already up) nothing is shown and nothing changes; any other shows the window.
+   */
+  secondInstance: (argv?: readonly string[]) => void;
+  /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once. */
+  requestStop: () => void;
+  /** Electron's `before-quit`: true when no server lives. Otherwise asks the stop and says false; the quit comes by itself at the exit. */
+  mayQuit: () => boolean;
+  /** Electron's `window-all-closed`: the app quits when no server lives, else the stop is asked for. */
+  windowsClosed: () => void;
+  state: () => ShellState;
+  /** Shows the window again (the tray's Open AIM, a second launch): restored, shown, focused. */
+  reveal: () => void;
+  /** Shows the window and, when the app is loaded, opens it at `path` of the app's own origin; in any other state it only shows the window. */
+  openApp: (path: string) => void;
+  /** Whether the window was hidden by a close and not shown since. */
+  windowHidden: () => boolean;
+  /** What the page says AIM is doing (the page's `setActivity`): the tray's second line. Empty means idle; only a running AIM takes it. */
+  setActivity: (text: string) => void;
+}
