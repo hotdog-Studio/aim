@@ -136,9 +136,15 @@ describe('the names the packager derives from the metadata of the app', () => {
   const appInfo = new AppInfo({ metadata, config: sample, devMetadata: null }, undefined, sample.win);
 
   it('installs into a folder named AIM: a one-click per-user installer takes the folder from the name of the package, not the product name (targetUtil.js getWindowsInstallationDirName)', () => {
-    const usesProductName = !sample.nsis.oneClick || sample.nsis.perMachine === true; // NsisTarget.js: APP_FILENAME
-    assert.equal(usesProductName, false);
-    assert.equal(getWindowsInstallationDirName(appInfo, usesProductName), 'AIM');
+    // The flag the packager passes is read out of its source, not restated: these three lines of NsisTarget.js are the whole computation, and the test fails if any of them changes.
+    const source = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8');
+    assert.ok(source.includes('const oneClick = options.oneClick !== false;'));
+    assert.ok(source.includes('const isPerMachine = options.perMachine === true;'));
+    assert.ok(source.includes('APP_FILENAME: (0, targetUtil_1.getWindowsInstallationDirName)(appInfo, !oneClick || isPerMachine),'));
+    const oneClick = sample.nsis.oneClick !== false;
+    const isPerMachine = sample.nsis.perMachine === true;
+    assert.equal(getWindowsInstallationDirName(appInfo, !oneClick || isPerMachine), 'AIM');
+    assert.equal(getWindowsInstallationDirName(appInfo, false), 'AIM', 'the packager\'s own function, for a one-click per-user installer');
     assert.equal(getWindowsInstallationDirName(appInfo, true), 'AIM');
   });
 

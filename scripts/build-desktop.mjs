@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/build-desktop.mjs — the desktop app, built (design 6.10, Task 221):
 //
-//   corepack pnpm build:desktop [--dir] [--target=win|linux] [--arch=x64|arm64]
+//   corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]
 //
 //   dist/desktop/win-unpacked/                     the unpacked app: AIM.exe, resources/app.asar (the shell), resources/aim/ (the server folder)
 //   dist/desktop/AIM-<version>-win-x64-setup.exe   the per-user installer
@@ -16,7 +16,7 @@
 // that by surprise: without `--fetch` the script first checks that every file the packager would look for is in its cache and stops, before any slow step, naming what
 // is missing and the command that fetches it; with `--fetch` the packager may download, once. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -217,13 +217,13 @@ export function checkOutputs(outDir, version) {
 
 /**
  * The archives the packager fetches for the full build (the 7-Zip it makes the zip and the installer's archive with, and the two NSIS archives of its default toolset), each with
- * the SHA-256 the packager holds for it (a test compares them with its source) and the variable that names a local copy instead. The packager keeps each, after a download, at
+ * the SHA-256 the packager holds for it (a test compares them with its source) and the variable that names a local copy instead (an absolute path to a `file` or a `directory`, as the packager's `resolveEnvToolsetPath` asks). The packager keeps each, after a download, at
  * `<cache>/<release>/<file>` (its `downloadAndExtract`: it looks there first and checks the hash before it touches the network). `--dir` needs none of them.
  */
 export const BUILDER_ARCHIVES = [
-  { label: '7-Zip', release: '7zip@1.0.0', file: '7zip-win-x64.tar.gz', sha256: 'be071f15bd6da2f78fe81c6ddef2009b0c4d8a51f36b780cb806c7e6df95e1b3', env: 'ELECTRON_BUILDER_7ZIP_PATH' },
-  { label: 'NSIS', release: 'nsis-3.0.4.1', file: 'nsis-3.0.4.1.7z', sha256: '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa', env: 'ELECTRON_BUILDER_NSIS_DIR' },
-  { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR' },
+  { label: '7-Zip', release: '7zip@1.0.0', file: '7zip-win-x64.tar.gz', sha256: 'be071f15bd6da2f78fe81c6ddef2009b0c4d8a51f36b780cb806c7e6df95e1b3', env: 'ELECTRON_BUILDER_7ZIP_PATH', type: 'file' },
+  { label: 'NSIS', release: 'nsis-3.0.4.1', file: 'nsis-3.0.4.1.7z', sha256: '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa', env: 'ELECTRON_BUILDER_NSIS_DIR', type: 'directory' },
+  { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR', type: 'directory' },
 ];
 
 /** The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. */
@@ -255,32 +255,50 @@ async function fileProblems(label, file, sha256) {
 }
 
 /**
- * What the packager would have to download for this build, as `[{ label, file, why }]` (empty when its caches hold everything): Electron's zip, and for a `full` build the
- * builder archives. `electron` is `{ label, file, sha256 }`, `file` being where @electron/get looks; `builderCacheDir` is the packager's own cache folder. An archive whose
- * own variable names an existing local copy is not looked for. Nothing is downloaded or changed.
+ * The problem of a variable that names a local copy: none when it is not set, or names an existing absolute path of the right type (the archive is then not looked for, `skip`);
+ * otherwise a `fix` item. The packager's `resolveEnvToolsetPath` stops with an error on a relative path, a missing one or one of the wrong type, and does not download, so `--fetch`
+ * would not help: the message says what is true.
  */
-export async function missingDownloads({ electron, builderCacheDir, archives = BUILDER_ARCHIVES, full, env = process.env }) {
-  const missing = await fileProblems(electron.label, electron.file, electron.sha256);
-  if (!full) return missing;
-  const redirected = REDIRECTING_VARIABLES.filter((name) => (env[name] ?? '') !== '');
-  if (redirected.length > 0) {
-    const why = `${redirected.join(', ')} is set: the packager then keeps its programs in another place, so this check cannot check them; unset it, or use --fetch`;
-    return [...missing, { label: "the packager's environment", why }];
-  }
-  const wanted = archives.filter((a) => !((env[a.env] ?? '') !== '' && existsSync(env[a.env])));
-  const checks = await Promise.all(wanted.map((a) => fileProblems(a.label, path.join(builderCacheDir, a.release, a.file), a.sha256)));
-  return [...missing, ...checks.flat()];
+function localCopy(archive, env) {
+  const value = (env[archive.env] ?? '').trim();
+  if (value === '') return { skip: false, problems: [] };
+  const stats = path.isAbsolute(value) ? statOf(value) : undefined;
+  const right = stats !== undefined && (archive.type === 'file' ? stats.isFile() : stats.isDirectory());
+  if (right) return { skip: true, problems: [] };
+  const why = `is named by ${archive.env}, which is not an existing absolute path of a ${archive.type}: the packager stops on that, it does not download; correct or unset the variable`;
+  return { skip: true, problems: [{ label: archive.label, file: value, why, kind: 'fix' }] };
 }
 
-/** The text of a build that stops for want of downloads: each missing file and where the packager looks, the command that fetches them, and that later builds need none. */
+/**
+ * What the packager would have to download for this build, as `[{ label, file, why, kind? }]` (empty when its caches hold everything): Electron's zip, and for a `full` build the
+ * builder archives. `electron` is `{ label, file, sha256 }`, `file` being where @electron/get looks; `builderCacheDir` is the packager's own cache folder. An archive whose own
+ * variable names an existing local copy is not looked for; one that names something else is a `fix` item (the packager stops on it). When a variable that moves the builder
+ * programs elsewhere is set, the check cannot know where the packager would look or fetch from, so it stops, for either build (`kind: 'unjudged'`). Nothing is downloaded or changed.
+ */
+export async function missingDownloads({ electron, builderCacheDir, archives = BUILDER_ARCHIVES, full, env = process.env }) {
+  const redirected = REDIRECTING_VARIABLES.filter((name) => (env[name] ?? '') !== '');
+  const unjudged = redirected.length === 0 ? [] : [{ label: "the packager's environment", why: `${redirected.join(', ')} is set: the packager would then take its programs from another place, and this check cannot say what it would fetch; unset it, or use --fetch`, kind: 'unjudged' }];
+  const missing = await fileProblems(electron.label, electron.file, electron.sha256);
+  if (!full) return [...missing, ...unjudged];
+  const local = archives.map((a) => localCopy(a, env));
+  const wanted = archives.filter((_, i) => !local[i].skip);
+  const checks = await Promise.all(wanted.map((a) => fileProblems(a.label, path.join(builderCacheDir, a.release, a.file), a.sha256)));
+  return [...missing, ...checks.flat(), ...local.flatMap((l) => l.problems), ...unjudged];
+}
+
+/**
+ * The text of a build that stops for want of downloads: each problem with where the packager looks. For what `--fetch` can mend (a file not in its cache) the command that fetches
+ * it and that later builds need none; a variable the packager stops on (`fix`) is to be corrected first; one this check cannot judge (`unjudged`) is to be unset or the build run with `--fetch`.
+ */
 export function fetchAdvice(missing, { dirOnly }) {
   const lines = missing.map((m) => (m.file === undefined ? `  - ${m.label}: ${m.why}` : `  - ${m.label}: ${m.file} ${m.why}`));
   const command = `corepack pnpm build:desktop${dirOnly ? ' --dir' : ''} --fetch`;
+  const absent = missing.some((m) => m.kind === undefined);
   return [
-    'the packager would have to download programs, and this build was not told it may (no --fetch). Not in its caches:',
+    'the packager would have to download programs, or cannot be judged, and this build was not told it may download (no --fetch). Not settled:',
     ...lines,
-    `Fetch them once, with: ${command}`,
-    'Later builds need no --fetch: they run from the caches and download nothing.',
+    ...(missing.some((m) => m.kind === 'fix') ? ['Correct the variable named above first: --fetch would not help with it.'] : []),
+    ...(absent ? [`Fetch what is missing once, with: ${command} (the packager uses what it already has and downloads only what it lacks)`, 'Later builds need no --fetch: they run from the caches and download nothing.'] : []),
   ].join('\n');
 }
 
@@ -307,6 +325,16 @@ export async function packagerCaches({ app = APP } = {}) {
 }
 
 // ── The build ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The environment laid over the packager's own (and nothing else of it is touched). Always `NO_UPDATE_NOTIFIER=1`: the packager's command asks the npm registry whether a newer
+ * electron-builder exists, at most once a day (`cli/cli-util.js checkIsOutdated`), a request nobody asked for (AIM pins the packager). Without `--fetch`, also
+ * `ELECTRON_DOWNLOAD_CACHE_MODE=0`, `ReadWrite`, the packager's own default: `@electron/get` reads its cache first. The variable can otherwise be `2` (WriteOnly) or `3` (Bypass),
+ * which make it ignore the cache and download Electron's zip after this script's check passed. With `--fetch` the variable is left as the environment has it.
+ */
+export function packagerEnv({ fetch }) {
+  return { NO_UPDATE_NOTIFIER: '1', ...(fetch ? {} : { ELECTRON_DOWNLOAD_CACHE_MODE: '0' }) };
+}
 
 /** The packager's command line: its program run by Node (no shell, no bare name), the configuration, Windows x64 only, nothing published; `--dir` stops at the unpacked app. */
 export function packagerArgs({ cli, configFile = CONFIG_FILE, dirOnly }) {
@@ -349,9 +377,9 @@ export async function buildDesktop({
   const version = versionOf(root);
   const names = artifactNames(version, options.arch);
   log(`build-desktop: AIM ${version}, ${options.target} ${options.arch}${options.dirOnly ? ' (unpacked app only)' : ''}`);
-  const step = async (label, argv, cwd) => {
+  const step = async (label, argv, cwd, env = {}) => {
     log(`build-desktop: ${label}`);
-    const code = await run(argv, { cwd, env: {} });
+    const code = await run(argv, { cwd, env });
     if (code !== 0) throw new Error(`${label} exited with ${code}`);
   };
   if (!options.fetch) {
@@ -368,7 +396,7 @@ export async function buildDesktop({
   const missing = toolsProblems(serverDir, platformKey('win32', options.arch), serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
   clearOutput(outDir, root);
-  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads nothing: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app);
+  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads nothing: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app, packagerEnv(options));
   const unpacked = path.join(outDir, names.unpacked);
   const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);

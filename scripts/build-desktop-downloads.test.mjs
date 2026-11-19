@@ -3,14 +3,14 @@
 // the files and hashes it expects are pinned against the packager's own source and the installed Electron package. Nothing here downloads or runs the packager.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, parseArgs } from './build-desktop.mjs';
+import { BUILDER_ARCHIVES, CONFIG_FILE, buildDesktop, fetchAdvice, missingDownloads, packagerCaches, packagerEnv, parseArgs } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const APP = path.join(ROOT, 'apps', 'desktop');
@@ -95,25 +95,51 @@ describe('the check of the packager\'s caches', () => {
     assert.match(missing[0].why, /is not the file expected \(its SHA-256 differs\)/);
   });
 
-  it('does not look for an archive its own variable names a local copy of', async () => {
+  it('does not look for an archive its own variable names a local copy of (an absolute path of the right type)', async () => {
     const caches = fillCaches();
     for (const a of archives) rmSync(path.join(caches.builderCacheDir, a.release), { recursive: true });
-    const local = path.join(dir, 'local');
-    mkdirSync(local);
-    const env = { ELECTRON_BUILDER_7ZIP_PATH: local, ELECTRON_BUILDER_NSIS_DIR: local };
-    const missing = await missingDownloads({ ...caches, full: true, env });
-    assert.deepEqual(missing.map((m) => m.label), ['NSIS resources'], 'a variable naming nothing that exists does not count either');
-    assert.deepEqual((await missingDownloads({ ...caches, full: true, env: { ...env, ELECTRON_BUILDER_7ZIP_PATH: path.join(dir, 'gone') } })).map((m) => m.label), ['7-Zip', 'NSIS resources']);
+    const folder = path.join(dir, 'local-folder');
+    const file = path.join(dir, 'local-7za.exe');
+    mkdirSync(folder);
+    writeFileSync(file, 'x');
+    const env = { ELECTRON_BUILDER_7ZIP_PATH: file, ELECTRON_BUILDER_NSIS_DIR: folder };
+    assert.deepEqual((await missingDownloads({ ...caches, full: true, env })).map((m) => m.label), ['NSIS resources']);
   });
 
-  it('cannot look in the right place when the packager is pointed at another release folder or URL, and says so', async () => {
+  it('says what is true of a variable that names a path that is not there, or of the wrong kind: the packager stops on it and does not download, so --fetch would not help', async () => {
     const caches = fillCaches();
-    for (const name of ['ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'npm_config_electron_builder_binaries_custom_dir', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL']) {
-      const missing = await missingDownloads({ ...caches, full: true, env: { [name]: 'somewhere' } });
-      assert.equal(missing.length, 1, name);
-      assert.match(missing[0].why, new RegExp(`${name}.*cannot check`), name);
+    const folder = path.join(dir, 'a-folder');
+    mkdirSync(folder);
+    for (const [name, value] of [
+      ['ELECTRON_BUILDER_7ZIP_PATH', path.join(dir, 'gone.exe')],
+      ['ELECTRON_BUILDER_7ZIP_PATH', folder],
+      ['ELECTRON_BUILDER_NSIS_DIR', path.join(dir, 'local-7za.exe')],
+      ['ELECTRON_BUILDER_NSIS_RESOURCES_DIR', 'relative/path'],
+    ]) {
+      writeFileSync(path.join(dir, 'local-7za.exe'), 'x');
+      const missing = await missingDownloads({ ...caches, full: true, env: { [name]: value } });
+      assert.equal(missing.length, 1, `${name}=${value}`);
+      assert.equal(missing[0].kind, 'fix');
+      assert.equal(missing[0].file, value);
+      assert.match(missing[0].why, new RegExp(`is named by ${name}, which is not an existing absolute path of a (file|directory): the packager stops on that, it does not download`));
+      const advice = fetchAdvice(missing, { dirOnly: false });
+      assert.match(advice, /Correct the variable named above first: --fetch would not help with it\./);
+      assert.doesNotMatch(advice, /Fetch what is missing/);
     }
-    assert.deepEqual(await missingDownloads({ ...caches, full: false, env: { ELECTRON_BUILDER_BINARIES_CUSTOM_DIR: 'x' } }), [], 'the unpacked app fetches no builder program');
+  });
+
+  it('stops, for either build, when the packager is pointed at another release folder or URL: it cannot be judged, and the message says to unset it or use --fetch', async () => {
+    const caches = fillCaches();
+    for (const full of [false, true]) {
+      for (const name of ['ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR', 'npm_config_electron_builder_binaries_custom_dir', 'npm_package_config_electron_builder_binaries_custom_dir', 'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL']) {
+        const missing = await missingDownloads({ ...caches, full, env: { [name]: 'somewhere' } });
+        assert.equal(missing.length, 1, `${name} ${full}`);
+        assert.equal(missing[0].kind, 'unjudged');
+        assert.match(missing[0].why, new RegExp(`${name} is set: .*cannot say what it would fetch; unset it, or use --fetch`));
+        const advice = fetchAdvice(missing, { dirOnly: !full });
+        assert.doesNotMatch(advice, /Fetch what is missing/);
+      }
+    }
   });
 });
 
@@ -121,9 +147,9 @@ describe('the advice', () => {
   it('lists each missing file with where the packager looks, and the command that fetches (with --dir for the unpacked app)', () => {
     const missing = [{ label: 'Electron 45.3.4 for Windows x64', file: 'C:/cache/e.zip', why: 'is not there' }];
     const text = fetchAdvice(missing, { dirOnly: true });
-    assert.match(text, /would have to download programs, and this build was not told it may \(no --fetch\)/);
+    assert.match(text, /would have to download programs, or cannot be judged, and this build was not told it may download \(no --fetch\)/);
     assert.match(text, /- Electron 45\.3\.4 for Windows x64: C:\/cache\/e\.zip is not there/);
-    assert.match(text, /corepack pnpm build:desktop --dir --fetch/);
+    assert.match(text, /Fetch what is missing once, with: corepack pnpm build:desktop --dir --fetch \(the packager uses what it already has and downloads only what it lacks\)/);
     assert.match(text, /later builds need no --fetch/i);
     assert.match(fetchAdvice(missing, { dirOnly: false }), /corepack pnpm build:desktop --fetch\b(?! --dir)/);
   });
@@ -187,6 +213,76 @@ describe('a build that is not told to fetch', () => {
   });
 });
 
+describe('the environment of the packager step', () => {
+  it('always switches the update check off, and without --fetch forces the packager\'s reading cache mode', () => {
+    assert.deepEqual(packagerEnv({ fetch: false }), { NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' });
+    assert.deepEqual(packagerEnv({ fetch: true }), { NO_UPDATE_NOTIFIER: '1' });
+    assert.deepEqual(packagerEnv({}), packagerEnv({ fetch: false }));
+  });
+
+  it('uses values that mean what is claimed, in the packager\'s and @electron/get\'s source: 0 is ReadWrite (read the cache first), 2 and 3 ignore it; the update check is skipped by NO_UPDATE_NOTIFIER', () => {
+    const { libDir, getDir, builderDir } = installed();
+    const types = readFileSync(path.join(getDir, 'types.js'), 'utf8');
+    assert.ok(types.includes('ElectronDownloadCacheMode[ElectronDownloadCacheMode["ReadWrite"] = 0]'));
+    assert.ok(types.includes('ElectronDownloadCacheMode[ElectronDownloadCacheMode["WriteOnly"] = 2]') && types.includes('ElectronDownloadCacheMode[ElectronDownloadCacheMode["Bypass"] = 3]'));
+    const utils = readFileSync(path.join(getDir, 'utils.js'), 'utf8');
+    assert.match(utils, /function shouldTryReadCache\(cacheMode\) \{\s+return \(cacheMode === types_1\.ElectronDownloadCacheMode\.ReadOnly \|\|\s+cacheMode === types_1\.ElectronDownloadCacheMode\.ReadWrite\);/);
+    const electronGet = readFileSync(path.join(libDir, 'out', 'util', 'electronGet.js'), 'utf8');
+    assert.ok(electronGet.includes('const varName = "ELECTRON_DOWNLOAD_CACHE_MODE";') && electronGet.includes('return get_1.ElectronDownloadCacheMode.ReadWrite;'));
+    const cliUtil = readFileSync(path.join(builderDir, 'out', 'cli', 'cli-util.js'), 'utf8');
+    assert.ok(cliUtil.includes('if (ci_info_1.isCI || process.env.NO_UPDATE_NOTIFIER != null) {'));
+  });
+
+  it('has read every variable the packager reads, and none else can reach the network: a packager update that adds one fails here, to be read again', () => {
+    const { libDir, builderDir, utilDir } = installed();
+    const names = new Set();
+    const walk = (folder) => {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        const file = path.join(folder, entry.name);
+        if (entry.isDirectory()) walk(file);
+        else if (entry.name.endsWith('.js')) {
+          const text = readFileSync(file, 'utf8');
+          for (const m of text.matchAll(/process\.env\.([A-Za-z_]+)|process\.env\["([A-Za-z_]+)"\]/g)) names.add(m[1] ?? m[2]);
+        }
+      }
+    };
+    for (const folder of [path.join(libDir, 'out'), path.join(builderDir, 'out'), utilDir]) walk(folder);
+    assert.deepEqual([...names].toSorted(), REVIEWED_VARIABLES);
+    // The ones that decide a download, each handled by the script: the update check and the cache mode are set for the packager's step, the builder-binaries ones that move a
+    // download are refused without --fetch (REDIRECTING_VARIABLES), the cache folder and the local copies are what the check itself reads.
+    for (const handled of ['NO_UPDATE_NOTIFIER', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'LOCALAPPDATA', 'XDG_CACHE_HOME', 'HTTPS_PROXY', 'https_proxy']) assert.ok(names.has(handled), handled);
+  });
+
+  it('finds no electron-builder.env beside the configuration (the packager reads one from its folder at every start)', () => {
+    assert.equal(existsSync(path.join(APP, 'electron-builder.env')), false);
+  });
+});
+
+/** The packager's own installed code: its library, @electron/get's files, its command's folder and builder-util. */
+function installed() {
+  const fromBuilder = createRequire(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json'));
+  const builderDir = path.dirname(createRequire(path.join(APP, 'package.json')).resolve('electron-builder/package.json'));
+  const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
+  const fromLib = createRequire(path.join(libDir, 'package.json'));
+  const getDir = path.dirname(fromLib.resolve('@electron/get'));
+  const utilDir = path.join(path.dirname(createRequire(path.join(libDir, 'package.json')).resolve('builder-util/package.json')), 'out');
+  return { libDir, getDir, builderDir, utilDir };
+}
+
+/** Every environment variable that app-builder-lib, electron-builder and builder-util 26.18.1 read by name, read once (a test compares). Those that matter here are named in the test above. */
+const REVIEWED_VARIABLES = [
+  'ALLOW_ELECTRON_BUILDER_AS_PRODUCTION_DEPENDENCY', 'APPLE_API_ISSUER', 'APPLE_API_KEY', 'APPLE_API_KEY_ID', 'APPLE_APP_SPECIFIC_PASSWORD', 'APPLE_ID', 'APPLE_KEYCHAIN', 'APPLE_KEYCHAIN_PROFILE',
+  'APPLE_TEAM_ID', 'APPVEYOR_BUILD_NUMBER', 'APPVEYOR_PULL_REQUEST_NUMBER', 'APPVEYOR_REPO_NAME', 'APP_BUILDER_TMP_DIR', 'BITBUCKET_TOKEN', 'BITRISE_PULL_REQUEST', 'BT_TOKEN', 'BUILD_BUILDNUMBER',
+  'BUILD_NUMBER', 'CIRCLE_BUILD_NUM', 'CIRCLE_PROJECT_REPONAME', 'CIRCLE_PROJECT_USERNAME', 'CIRCLE_PULL_REQUEST', 'CI_PIPELINE_IID', 'CSC_FOR_PULL_REQUEST', 'CSC_IDENTITY_AUTO_DISCOVERY',
+  'CSC_INSTALLER_KEY_PASSWORD', 'CSC_INSTALLER_LINK', 'CSC_KEYCHAIN', 'CSC_KEY_PASSWORD', 'CSC_LINK', 'CSC_NAME', 'DYLD_FALLBACK_LIBRARY_PATH', 'DYLD_LIBRARY_PATH', 'ELECTRON_BUILDER_',
+  'ELECTRON_BUILDER_BINARIES_ALLOW_HTTP', 'ELECTRON_BUILDER_CACHE', 'ELECTRON_BUILDER_COMPRESSION_LEVEL', 'ELECTRON_BUILDER_DISABLE_BUILD_CACHE', 'ELECTRON_BUILDER_OFFLINE',
+  'ELECTRON_BUILDER_REMOVE_STAGE_EVEN_IF_DEBUG', 'FPM_DEBUG', 'GH_TOKEN', 'GITHUB_BASE_REF', 'GITHUB_TOKEN', 'GITLAB_TOKEN', 'GYP_MSVS_VERSION', 'HTTPS_PROXY', 'HTTP_PROXY', 'INIT_CWD', 'JEST_WORKER_ID',
+  'KEYGEN_TOKEN', 'LANG', 'LD_LIBRARY_PATH', 'LOCALAPPDATA', 'MKSQUASHFS_PATH', 'NM_DEBUG_LEVEL', 'NO_UPDATE_NOTIFIER', 'NPM_NO_BIN_LINKS', 'PATH', 'PUBLISH_FOR_PULL_REQUEST', 'SIGNTOOL_TIMEOUT',
+  'SNAPCRAFT_STORE_CREDENTIALS', 'SNAP_DESTRUCTIVE_MODE', 'SystemRoot', 'TEST_SET_BABEL_PRESET', 'TRAVIS', 'TRAVIS_BUILD_NUMBER', 'TRAVIS_PULL_REQUEST', 'TRAVIS_REPO_SLUG', 'USERNAME', 'USE_HARD_LINKS',
+  'USE_SYSTEM_FPM', 'USE_SYSTEM_OSSLSIGNCODE', 'USE_SYSTEM_SIGNCODE', 'USE_SYSTEM_WINE', 'VITEST', 'WINDIR', 'WIN_CSC_KEY_PASSWORD', 'XDG_CACHE_HOME', 'http_proxy', 'https_proxy', 'npm_config_user_agent',
+  'npm_execpath', 'npm_lifecycle_event', 'npm_package_json',
+].toSorted();
+
 describe('where the packager looks, from its own code', () => {
   it('is Electron\'s zip in @electron/get\'s cache under the folder its URL names, and the builder archives in electron-builder\'s cache', async () => {
     const caches = await packagerCaches({ app: APP, env: {} });
@@ -195,6 +291,21 @@ describe('where the packager looks, from its own code', () => {
     assert.equal(caches.electron.sha256, config.ELECTRON_CHECKSUMS['electron-v45.3.4-win32-x64.zip']);
     assert.ok(path.isAbsolute(caches.builderCacheDir));
     assert.deepEqual(caches.archives, BUILDER_ARCHIVES);
+  });
+
+  it('is where an independent reading puts them: the SHA-256 of the download folder\'s URL under the electron cache, and the builder cache under the same root as the packager\'s own', async () => {
+    const names = ['ELECTRON_BUILDER_CACHE', 'ELECTRON_MIRROR', 'ELECTRON_CUSTOM_DIR', 'ELECTRON_CUSTOM_FILENAME', 'ELECTRON_CUSTOM_VERSION', 'npm_config_electron_mirror', 'NPM_CONFIG_ELECTRON_MIRROR'];
+    const before = Object.fromEntries(names.map((n) => [n, process.env[n]]));
+    for (const n of names) delete process.env[n];
+    try {
+      const root = process.platform === 'win32' ? (process.env.LOCALAPPDATA ?? path.join(homedir(), 'AppData', 'Local')) : (process.env.XDG_CACHE_HOME ?? path.join(homedir(), '.cache'));
+      const folder = createHash('sha256').update('https://github.com/electron/electron/releases/download/v45.3.4').digest('hex');
+      const caches = await packagerCaches({ app: APP });
+      assert.equal(caches.electron.file, process.platform === 'win32' ? path.join(root, 'electron', 'Cache', folder, 'electron-v45.3.4-win32-x64.zip') : path.join(root, 'electron', folder, 'electron-v45.3.4-win32-x64.zip'));
+      assert.equal(caches.builderCacheDir, process.platform === 'win32' ? path.join(root, 'electron-builder', 'Cache') : path.join(root, 'electron-builder'));
+    } finally {
+      for (const [n, v] of Object.entries(before)) if (v !== undefined) process.env[n] = v;
+    }
   });
 
   it('follows ELECTRON_BUILDER_CACHE the way the packager does', async () => {

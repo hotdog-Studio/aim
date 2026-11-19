@@ -320,11 +320,22 @@ describe('the build', () => {
     assert.equal(calls[0].cwd, root);
     assert.equal(calls[1].cwd, path.join(root, 'apps', 'desktop'));
     assert.deepEqual(calls[1].argv.slice(5), ['--x64', '--publish', 'never']);
+    assert.deepEqual(calls[0].env, {}, 'the build of the shell is run as it is');
+    assert.deepEqual(calls[1].env, { NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' }, 'without --fetch the packager asks no registry and reads its cache');
     assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt')), false, 'an older build\'s files are cleared first');
     assert.equal(made.version, VERSION);
     assert.equal(made.installer, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64-setup.exe'));
     assert.equal(made.zip, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64.zip'));
     assert.ok(lines.some((l) => /the layout is right/.test(l)));
+  });
+
+  it('runs the packager with the update check off and, only with --fetch, the cache mode left as the environment has it', async () => {
+    const fetching = world();
+    await buildDesktop({ ...fetching.input, options: { dirOnly: false, target: 'win', arch: 'x64', fetch: true } });
+    assert.deepEqual(fetching.calls[1].env, { NO_UPDATE_NOTIFIER: '1' });
+    const plain = world();
+    await buildDesktop({ ...plain.input, options: { dirOnly: true, target: 'win', arch: 'x64', fetch: false } });
+    assert.deepEqual(plain.calls[1].env, { NO_UPDATE_NOTIFIER: '1', ELECTRON_DOWNLOAD_CACHE_MODE: '0' });
   });
 
   it('with --dir stops at the unpacked app: the packager is asked for the directory only, and no installer or zip is needed', async () => {
