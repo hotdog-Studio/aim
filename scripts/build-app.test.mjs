@@ -10,7 +10,7 @@ import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findFetchedTools, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, copyWebServer, findFetchedNode, findFetchedTools, findLinks, LINK_MIN_BYTES, flattenStore, pasteable, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
 import { loadManifest } from './tools-manifest.mjs';
 
 let dir;
@@ -306,6 +306,190 @@ describe('flattenStore', () => {
     assert.equal(readFileSync(path.join(dir, 'flat', 'a', 'index.js'), 'utf8'), "module.exports = 'a@1.0.0';");
     assert.equal(readFileSync(path.join(dir, 'flat', '@s', 'b', 'index.js'), 'utf8'), "module.exports = '@s/b@1.0.0';");
     assert.deepEqual(findLinks(path.join(dir, 'flat')), []);
+  });
+
+  describe('two versions of one name: a dependency against pnpm\'s hoisted fallback', () => {
+    const modulesOf = (store, id) => path.join(store, id, 'node_modules');
+
+    /** A package of the store with all its files, as `<id>/node_modules/<name>`. */
+    function putEntry(store, id, name, version) {
+      const folder = path.join(modulesOf(store, id), ...name.split('/'));
+      putPackage(folder, name, version);
+      return folder;
+    }
+
+    /** The entry pnpm's hoisting leaves for a version Next's trace reached only through the hoisting folder: its package.json alone. */
+    function putFallbackEntry(store, id, name, version) {
+      const folder = path.join(modulesOf(store, id), ...name.split('/'));
+      put(path.join(folder, 'package.json'), JSON.stringify({ name, version }));
+      return folder;
+    }
+
+    /** pnpm's hoisting folder, `.pnpm/node_modules/<name>`, linking to the entry. */
+    function hoist(store, name, target) {
+      link(target, path.join(store, 'node_modules', ...name.split('/')));
+    }
+
+    const messages = () => {
+      const said = [];
+      return { said, log: (line) => said.push(line) };
+    };
+
+    for (const name of ['semver', '@scope/semver']) {
+      it(`${name}: keeps the version a package depends on, complete, and leaves out the fallback, saying so in one line`, () => {
+        const store = path.join(dir, 'store');
+        const kept = putEntry(store, 'semver@7.8.5', name, '7.8.5');
+        const fallback = putFallbackEntry(store, 'semver@7.7.4', name, '7.7.4');
+        putEntry(store, 'sharp@1', 'sharp', '1.0.0');
+        link(kept, path.join(modulesOf(store, 'sharp@1'), ...name.split('/')));
+        hoist(store, name, fallback);
+        const { said, log } = messages();
+
+        flattenStore(store, path.join(dir, 'flat'), { log });
+
+        const flat = path.join(dir, 'flat', ...name.split('/'));
+        assert.equal(readFileSync(path.join(flat, 'index.js'), 'utf8'), `module.exports = '${name}@7.8.5';`);
+        assert.equal(JSON.parse(readFileSync(path.join(flat, 'package.json'), 'utf8')).version, '7.8.5');
+        assert.equal(said.length, 1);
+        assert.match(said[0], new RegExp(`${name}.*7\\.8\\.5.*7\\.7\\.4`));
+        assert.match(said[0], /hoist/);
+        assert.deepEqual(findLinks(path.join(dir, 'flat')), []);
+      });
+    }
+
+    it('keeps the dependency whichever comes first in the store', () => {
+      const store = path.join(dir, 'store');
+      const fallback = putFallbackEntry(store, 'a-low@1', 'x', '1.0.0');
+      const kept = putEntry(store, 'z-high@1', 'x', '2.0.0');
+      putEntry(store, 'user@1', 'user', '1.0.0');
+      link(kept, path.join(modulesOf(store, 'user@1'), 'x'));
+      hoist(store, 'x', fallback);
+
+      flattenStore(store, path.join(dir, 'flat'));
+
+      assert.equal(readFileSync(path.join(dir, 'flat', 'x', 'index.js'), 'utf8'), "module.exports = 'x@2.0.0';");
+    });
+
+    it('keeps a dependency that only the app\'s own node_modules links to', () => {
+      const store = path.join(dir, 'store');
+      const kept = putEntry(store, 'x@2', 'x', '2.0.0');
+      const fallback = putFallbackEntry(store, 'x@1', 'x', '1.0.0');
+      hoist(store, 'x', fallback);
+      const appLink = path.join(dir, 'app', 'node_modules', 'x');
+      link(kept, appLink);
+      const { said, log } = messages();
+
+      flattenStore(store, path.join(dir, 'flat'), { externalLinks: [appLink], log });
+
+      assert.equal(readFileSync(path.join(dir, 'flat', 'x', 'index.js'), 'utf8'), "module.exports = 'x@2.0.0';");
+      assert.equal(said.length, 1);
+    });
+
+    it('does not count the hoisting folder as a dependency', () => {
+      const store = path.join(dir, 'store');
+      const kept = putEntry(store, 'x@2', 'x', '2.0.0');
+      const fallback = putFallbackEntry(store, 'x@1', 'x', '1.0.0');
+      hoist(store, 'x', fallback);
+      putEntry(store, 'user@1', 'user', '1.0.0');
+      link(kept, path.join(modulesOf(store, 'user@1'), 'x'));
+
+      flattenStore(store, path.join(dir, 'flat'));
+
+      assert.equal(JSON.parse(readFileSync(path.join(dir, 'flat', 'x', 'package.json'), 'utf8')).version, '2.0.0');
+    });
+
+    it('fails, with the message it always had, when two versions are both depended on', () => {
+      const store = path.join(dir, 'store');
+      const one = putEntry(store, 'x@1', 'x', '1.0.0');
+      const two = putEntry(store, 'x@2', 'x', '2.0.0');
+      putEntry(store, 'a@1', 'a', '1.0.0');
+      putEntry(store, 'b@1', 'b', '1.0.0');
+      link(one, path.join(modulesOf(store, 'a@1'), 'x'));
+      link(two, path.join(modulesOf(store, 'b@1'), 'x'));
+      hoist(store, 'x', two);
+
+      assert.throws(() => flattenStore(store, path.join(dir, 'flat')), /^Error: the web output holds two versions of x \(1\.0\.0 and 2\.0\.0\); a flat node_modules cannot hold both$/);
+    });
+
+    it('fails when one version is depended on by a package and the other by the app', () => {
+      const store = path.join(dir, 'store');
+      const one = putEntry(store, 'x@1', 'x', '1.0.0');
+      const two = putEntry(store, 'x@2', 'x', '2.0.0');
+      putEntry(store, 'a@1', 'a', '1.0.0');
+      link(one, path.join(modulesOf(store, 'a@1'), 'x'));
+      const appLink = path.join(dir, 'app', 'node_modules', 'x');
+      link(two, appLink);
+
+      assert.throws(() => flattenStore(store, path.join(dir, 'flat'), { externalLinks: [appLink] }), /two versions of x \(1\.0\.0 and 2\.0\.0\)/);
+    });
+
+    it('fails when two versions are both only fallbacks: nothing says which to keep', () => {
+      const store = path.join(dir, 'store');
+      putFallbackEntry(store, 'x@1', 'x', '1.0.0');
+      putFallbackEntry(store, 'x@2', 'x', '2.0.0');
+
+      assert.throws(() => flattenStore(store, path.join(dir, 'flat')), /two versions of x/);
+    });
+
+    it('places an entry only the hoisting folder leads to when its name has no other version', () => {
+      const store = path.join(dir, 'store');
+      const alone = putEntry(store, 'alone@1', 'alone', '1.0.0');
+      hoist(store, 'alone', alone);
+      const { said, log } = messages();
+
+      flattenStore(store, path.join(dir, 'flat'), { log });
+
+      assert.equal(readFileSync(path.join(dir, 'flat', 'alone', 'index.js'), 'utf8'), "module.exports = 'alone@1.0.0';");
+      assert.deepEqual(said, []);
+    });
+
+    it('places the same version once when two store entries hold it', () => {
+      const store = path.join(dir, 'store');
+      putEntry(store, 'x@1_a', 'x', '1.0.0');
+      putEntry(store, 'x@1_b', 'x', '1.0.0');
+      const { said, log } = messages();
+
+      flattenStore(store, path.join(dir, 'flat'), { log });
+
+      assert.equal(readFileSync(path.join(dir, 'flat', 'x', 'index.js'), 'utf8'), "module.exports = 'x@1.0.0';");
+      assert.deepEqual(said, []);
+    });
+  });
+});
+
+describe('copyWebServer, two versions of a name in the standalone output', () => {
+  it('keeps the version the web depends on and leaves out the one only the hoisting folder reached, links gone', () => {
+    const standalone = path.join(dir, 'standalone');
+    makeStandalone(standalone);
+    const store = path.join(standalone, 'node_modules', '.pnpm');
+    const modulesOf = (id) => path.join(store, id, 'node_modules');
+    putPackage(path.join(modulesOf('semver@7.8.5'), 'semver'), 'semver', '7.8.5');
+    put(path.join(modulesOf('semver@7.7.4'), 'semver', 'package.json'), JSON.stringify({ name: 'semver', version: '7.7.4' }));
+    link(path.join(modulesOf('semver@7.8.5'), 'semver'), path.join(modulesOf('next@1'), 'semver'));
+    link(path.join(modulesOf('semver@7.7.4'), 'semver'), path.join(store, 'node_modules', 'semver'));
+    const said = [];
+
+    copyWebServer(standalone, path.join(dir, 'web'), (line) => said.push(line));
+
+    assert.equal(readFileSync(path.join(dir, 'web', 'node_modules', 'semver', 'index.js'), 'utf8'), "module.exports = 'semver@7.8.5';");
+    assert.equal(said.length, 1);
+    assert.match(said[0], /semver/);
+    assert.deepEqual(findLinks(path.join(dir, 'web')), []);
+  });
+
+  it('keeps the version only the app\'s own node_modules links to', () => {
+    const standalone = path.join(dir, 'standalone');
+    makeStandalone(standalone);
+    const store = path.join(standalone, 'node_modules', '.pnpm');
+    const modulesOf = (id) => path.join(store, id, 'node_modules');
+    putPackage(path.join(modulesOf('semver@7.8.5'), 'semver'), 'semver', '7.8.5');
+    put(path.join(modulesOf('semver@7.7.4'), 'semver', 'package.json'), JSON.stringify({ name: 'semver', version: '7.7.4' }));
+    link(path.join(modulesOf('semver@7.7.4'), 'semver'), path.join(store, 'node_modules', 'semver'));
+    link(path.join(modulesOf('semver@7.8.5'), 'semver'), path.join(standalone, 'apps', 'web', 'node_modules', 'semver'));
+
+    copyWebServer(standalone, path.join(dir, 'web'), () => undefined);
+
+    assert.equal(readFileSync(path.join(dir, 'web', 'node_modules', 'semver', 'index.js'), 'utf8'), "module.exports = 'semver@7.8.5';");
   });
 });
 

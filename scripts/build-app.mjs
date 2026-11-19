@@ -22,7 +22,7 @@
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
 // to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -83,29 +83,86 @@ function packageVersion(dir) {
   }
 }
 
+/** The real path of `file` (a link followed, as a junction on Windows or a symlink elsewhere), or '' when it leads nowhere. */
+function realPathOrEmpty(file) {
+  try {
+    return realpathSync(file);
+  } catch {
+    return '';
+  }
+}
+
+/** The `{ name, from }` of every package folder or link directly in `modules` (scoped names as `@scope/name`). */
+function entriesOf(modules) {
+  const entries = [];
+  for (const name of readdirSync(modules)) {
+    if (!name.startsWith('@')) entries.push({ name, from: path.join(modules, name) });
+    else for (const sub of readdirSync(path.join(modules, name))) entries.push({ name: `${name}/${sub}`, from: path.join(modules, name, sub) });
+  }
+  return entries;
+}
+
+/** Every `<id>/node_modules/<name>` of the virtual store, as `{ name, from }`; pnpm's hoisting folder (`.pnpm/node_modules`) is not an id. */
+function storeEntries(store) {
+  return readdirSync(store)
+    .filter((id) => id !== 'node_modules')
+    .flatMap((id) => entriesOf(path.join(store, id, 'node_modules')));
+}
+
+/**
+ * The versions of each name in the store, in the order they were met: `name -> Map(version -> { from, dependedOn })`. A version is a
+ * fallback (`dependedOn: false`) when pnpm's hoisting folder leads to it and nothing else does. It is depended on when some link leads to
+ * it: a link among the store's own entries (a package's dependency, which pnpm puts in that package's node_modules) or one of
+ * `externalLinks` (the app's own node_modules and the like). The hoisting folder is no dependency: it is pnpm's fallback for packages that
+ * require what they do not declare, and holds one version per name whichever the packages asked for. An entry nothing leads to at all is
+ * counted as depended on, the cautious reading.
+ */
+function versionsOfStore(store, externalLinks) {
+  const entries = storeEntries(store);
+  const hoistedDir = path.join(store, 'node_modules');
+  const hoisted = new Set(existsSync(hoistedDir) ? entriesOf(hoistedDir).map((e) => realPathOrEmpty(e.from)) : []);
+  const linked = new Set([...entries.filter((e) => lstatSync(e.from).isSymbolicLink()).map((e) => e.from), ...externalLinks].map((file) => realPathOrEmpty(file)));
+  const names = new Map();
+  for (const { name, from } of entries) {
+    const versions = names.get(name) ?? new Map();
+    names.set(name, versions);
+    const version = packageVersion(from);
+    const real = realPathOrEmpty(from);
+    const dependedOn = linked.has(real) || lstatSync(from).isSymbolicLink() || !hoisted.has(real);
+    const known = versions.get(version);
+    if (known === undefined) versions.set(version, { from, dependedOn });
+    else known.dependedOn ||= dependedOn;
+  }
+  return names;
+}
+
+/**
+ * Which version of `name` the flat node_modules holds, and the line to say for each one left out. One version: that one. Several: the one
+ * version something depends on, the others being pnpm's hoisted fallbacks (in a flat layout whatever would have reached one finds the kept
+ * version, and no package may rely on the version of something it does not declare); more or fewer than one depended-on version cannot be
+ * decided and fails the build.
+ */
+function chooseVersion(name, versions) {
+  const all = [...versions.entries()];
+  if (all.length === 1) return { kept: all[0], leftOut: [] };
+  const depended = all.filter(([, info]) => info.dependedOn);
+  if (depended.length !== 1) throw new Error(`the web output holds two versions of ${name} (${all[0][0]} and ${all[1][0]}); a flat node_modules cannot hold both`);
+  return { kept: depended[0], leftOut: all.filter((entry) => entry !== depended[0]) };
+}
+
 /**
  * Flattens a pnpm virtual store (`.pnpm/<id>/node_modules/<name>`, the packages as folders and their dependencies as links) into one
  * node_modules of real folders at `destModules`, the layout Node resolves without any link: every package once, by name. Two versions of
- * one name cannot share a folder, so they fail the build (none of the standalone output's packages has two). Links are followed.
+ * one name cannot share a folder: when packages of the output depend on both, the build fails; when only one is depended on and the other is
+ * a fallback only pnpm's hoisting folder leads to, the dependency is kept and `log` says which version was left out. `externalLinks` are the
+ * links outside the store (the app's own node_modules) whose targets count as depended on. Links are followed.
  */
-export function flattenStore(store, destModules) {
-  const placed = new Map();
-  const place = (name, from) => {
-    const dest = path.join(destModules, ...name.split('/'));
-    const version = packageVersion(from);
-    if (placed.has(name)) {
-      if (placed.get(name) !== version) throw new Error(`the web output holds two versions of ${name} (${placed.get(name)} and ${version}); a flat node_modules cannot hold both`);
-      return;
-    }
-    placed.set(name, version);
-    cpSync(from, dest, { recursive: true, dereference: true });
-  };
-  for (const id of readdirSync(store)) {
-    if (id === 'node_modules') continue; // pnpm's hoisting folder: only links to packages the ids below hold
-    const modules = path.join(store, id, 'node_modules');
-    for (const name of readdirSync(modules)) {
-      if (!name.startsWith('@')) place(name, path.join(modules, name));
-      else for (const sub of readdirSync(path.join(modules, name))) place(`${name}/${sub}`, path.join(modules, name, sub));
+export function flattenStore(store, destModules, { externalLinks = [], log = () => undefined } = {}) {
+  for (const [name, versions] of versionsOfStore(store, externalLinks)) {
+    const { kept, leftOut } = chooseVersion(name, versions);
+    cpSync(kept[1].from, path.join(destModules, ...name.split('/')), { recursive: true, dereference: true });
+    for (const [version] of leftOut) {
+      log(`build-app: ${name}: kept ${kept[0]}, which the web output depends on; left out ${version}, which only pnpm's hoisting folder leads to (a fallback no package declares)`);
     }
   }
 }
@@ -122,7 +179,7 @@ export function isDeveloperFile(name) {
  * node_modules (`apps/web/node_modules/next`) are dropped for the flat copy, and the output's `.next/node_modules` (the hashed names of
  * the packages the server bundle leaves external) are copied as the folders they point to.
  */
-export function copyWebServer(standalone, webOut) {
+export function copyWebServer(standalone, webOut, log = () => undefined) {
   const store = path.join(standalone, 'node_modules', '.pnpm');
   const appsDir = path.join(standalone, 'apps');
   const dropped = [];
@@ -141,7 +198,11 @@ export function copyWebServer(standalone, webOut) {
       return true;
     },
   });
-  if (existsSync(store)) flattenStore(store, path.join(webOut, 'node_modules'));
+  if (existsSync(store)) {
+    // Every link of the output outside the store (the apps' own node_modules, the hashed externals of .next) is a dependency of the web.
+    const externalLinks = findLinks(standalone, { readdir: (d) => readdirSync(d).filter((name) => path.join(d, name) !== store) });
+    flattenStore(store, path.join(webOut, 'node_modules'), { externalLinks, log });
+  }
   for (const name of dropped) {
     if (!existsSync(path.join(webOut, 'node_modules', name))) throw new Error(`the web output's ${name} is not in its virtual store`);
   }
@@ -519,7 +580,7 @@ function assembleWeb(root, webOut, log) {
   const standalone = path.join(web, '.next', 'standalone');
   if (!existsSync(path.join(standalone, 'apps', 'web', 'server.js'))) throw new Error(`the web build left no ${path.join(standalone, 'apps', 'web', 'server.js')}`);
   log('build-app: copying the web server');
-  copyWebServer(standalone, webOut);
+  copyWebServer(standalone, webOut, log);
   cpSync(path.join(web, '.next', 'static'), path.join(webOut, 'apps', 'web', '.next', 'static'), { recursive: true, dereference: true });
   cpSync(path.join(web, 'public'), path.join(webOut, 'apps', 'web', 'public'), { recursive: true, dereference: true });
   removeBinFolders(webOut);
