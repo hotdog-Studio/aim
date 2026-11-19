@@ -147,7 +147,7 @@ describe('the layout check of an unpacked app', () => {
   });
 
   it('needs the program, its licences, the notice file and the icons', () => {
-    for (const file of ['AIM.exe', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'resources/THIRD-PARTY-NOTICES.md', 'resources/LICENSE.txt', 'resources/icons/icon-unread.png']) {
+    for (const file of ['AIM.exe', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'resources/THIRD-PARTY-NOTICES.md', 'resources/LICENSE.txt', 'resources/icons/icon.ico', 'resources/icons/icon-unread.png']) {
       const appDir = path.join(dir, file.replaceAll('/', '_'));
       makeApp(appDir);
       rmSync(path.join(appDir, ...file.split('/')));

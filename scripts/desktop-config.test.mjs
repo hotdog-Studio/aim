@@ -76,7 +76,7 @@ describe('the identity', () => {
     assert.equal(json('apps', 'desktop', 'package.json').main, 'dist/main.cjs');
     assert.deepEqual(
       sample.extraResources.slice(1).map((r) => r.to),
-      ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt', 'icons/icon.png', 'icons/icon-unread.png', 'icons/icon-unread.ico'],
+      ['THIRD-PARTY-NOTICES.md', 'LICENSE.txt', 'icons/icon.ico', 'icons/icon.png', 'icons/icon-unread.png', 'icons/icon-unread.ico'],
     );
   });
 });

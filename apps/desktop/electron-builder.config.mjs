@@ -84,6 +84,7 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
       { from: serverDir, to: SERVER_FOLDER },
       { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },
       { from: path.join(ROOT, 'LICENSE'), to: 'LICENSE.txt' },
+      { from: path.join(APP, 'build', 'icons', 'icon.ico'), to: 'icons/icon.ico' },
       { from: path.join(APP, 'build', 'icons', 'icon.png'), to: 'icons/icon.png' },
       { from: path.join(APP, 'build', 'icons', 'icon-unread.png'), to: 'icons/icon-unread.png' },
       { from: path.join(APP, 'build', 'icons', 'icon-unread.ico'), to: 'icons/icon-unread.ico' },

@@ -106,6 +106,7 @@ export const REQUIRED_FILES = [
   'resources/app.asar',
   'resources/THIRD-PARTY-NOTICES.md',
   'resources/LICENSE.txt',
+  'resources/icons/icon.ico',
   'resources/icons/icon.png',
   'resources/icons/icon-unread.png',
   'resources/icons/icon-unread.ico',
