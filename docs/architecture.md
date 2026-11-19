@@ -6,7 +6,7 @@ How AIM is built, for someone who is about to change it. For what each setting d
 ## The parts
 
 AIM is one Docker image that runs two Node processes under a small supervisor, and shares one SQLite file between them. On Windows the same two
-processes run natively under `scripts/start.mjs`, with no Docker (see "The Windows helper" below).
+processes run natively under `scripts/start.mjs`, with no Docker (see "The Windows helper" below), or under the desktop app, whose shell starts that same supervisor and shows the web in a window (see "The desktop app" below).
 
 ```mermaid
 flowchart LR
@@ -31,6 +31,7 @@ flowchart LR
 | `@aim/core` | `packages/core` | Shared, side-effect-free code: the SQLite schema and migrations, the zod schemas of settings and card rules, the plugin and event contracts, the layout (destination path) engine, notification text. Both processes import it. |
 | `@aim/worker` | `apps/worker` | The long-running process. Detects cards, runs imports, writes the files, sends notifications. Its API listens on `127.0.0.1:8001` only. |
 | `@aim/web` | `apps/web` | The Next.js app (App Router, `output: 'standalone'`). Login and sessions, the pages, the HTTP API the browser calls, and a relay of the worker's event stream. |
+| `@aim/desktop` | `apps/desktop` | The Windows desktop app's shell (Electron's main process and one preload script). It starts `start.mjs` as a child and shows the web in a window; it holds no AIM logic and no runtime dependency. Neither the image nor a native run uses it ([The desktop app](#the-desktop-app)). |
 
 `scripts/start.mjs` is the container's entry (`tini -- node start.mjs`). It starts the worker first and the web second. A web process that dies is
 started again with a back-off, and the worker is untouched, so a running import survives a web crash. The worker dying stops the web and ends
@@ -138,7 +139,7 @@ production deploy, `dist/main.mjs` and `node_modules`), `web/` (Next's standalon
 folders, the same locked versions the image installs with its isolated linker, and the build checks every deployed package against the lockfile. Next's standalone output
 holds absolute junctions that break Next's own dependency lookup when copied as folders, so the build flattens it into one `web/node_modules` (a package present in two
 versions fails the build) and removes the `.bin` folders. Any link left under the folder, and any `.env` or log file copied into it, fails the build. The Linux Dockerfile does not
-use this script. Since `v1.19.0` nothing else uses it: the Windows container image that `Dockerfile.windows` built from its output is gone ([deploy.md](deploy.md#the-two-images)). See [deploy.md](deploy.md#build-the-folder-from-a-clone).
+use this script. Since `v1.19.0` nothing else uses it: the Windows container image that `Dockerfile.windows` built from its output is gone ([deploy.md](deploy.md#the-two-images)). See [deploy.md](deploy.md#build-the-folder-from-a-clone). With `--with-node` (what the desktop app's build passes, [The desktop app](#the-desktop-app)) the folder also holds `node/` with AIM's own Node, `node.exe` and its `LICENSE`, copied (not linked) from the fetched archive and pinned in `scripts/tools-manifest.json`; Node is not a tool and appears in no tools report or `tools/` folder. The build stops before it builds anything when the flag is given and no fetched Node matches the pin.
 
 ### The Windows helper
 
@@ -349,6 +350,82 @@ every connection and when health or "paused" changes), `device`, `device_removed
 `EventsProvider` per tab owns the connection and `applyEvent` folds each event into the state that components read through `useEvents`. When the
 connection drops, or 45 s pass with no event at all, it reconnects and fetches `/api/state` again to resync.
 
+## The desktop app
+
+`apps/desktop` (`@aim/desktop`) is the shell of the Windows desktop app (design §6.1). Nothing of it runs in the image or in a native run. It is written to what the design says and has not run as an app: every module below is tested with stand-ins for Electron ([testing.md](testing.md#what-the-desktop-app-has-and-has-not-been-shown)). The Linux app is a later wave and macOS waits (D101); the shell's platform type is `'linux' | 'win32'`, with no macOS.
+
+### Three layers
+
+1. **The shell**, `apps/desktop`: Electron's main process and one preload script, in TypeScript. It owns the window, the single-instance lock and the life of the server, and holds no AIM logic. (The tray, notifications and start at sign-in are the next wave's.)
+2. **The server folder**: `corepack pnpm build:app --with-node`'s output, which is [the build folder](#the-build-folder) plus `node/` (AIM's own Node: `node.exe` and its `LICENSE`, [deploy.md](deploy.md#building-the-app-from-a-checkout)). The shell starts `node/node.exe start.mjs` and nothing else (D106): there is no second supervisor, and the shell does not use Electron's own Node for AIM. The folder is plain files beside the shell's archive, because a program cannot be started from inside it.
+3. **The tools**: `tools/win32-x64/` inside the server folder, as in a native Windows build folder.
+
+In a packaged app the shell is `resources/app.asar` (`dist/main.cjs`, `dist/preload.cjs`, `static/`) and the server folder is `resources/aim/`; in an unpackaged run (`electron .` in `apps/desktop`) the server folder is the repository's `dist/aim`. The installer and the zip are made by `corepack pnpm build:desktop` ([deploy.md](deploy.md#building-the-app-from-a-checkout)).
+
+**Only `src/main.ts` and `src/preload.ts` load Electron.** Every other module takes Electron's objects as parameters (the dialog, the session, the window, the lock, the clock, `fetch`, the process) and is run in the tests with fakes. Two things hold that: a lint rule on `electron` imports, and `src/imports.test.ts`, which reads every source and refuses any way of loading the package (a type-only import excepted) outside the two files. The `desktop` test project also sets `ELECTRON_SKIP_BINARY_DOWNLOAD=1`, so a slip fails instead of downloading Electron's program.
+
+### The modules of `apps/desktop/src`
+
+| Module | What it owns |
+| --- | --- |
+| `entry.ts` | How a launch begins: the plan, the folder Electron keeps the window's storage in (made with its parents, then told to Electron), and the choice between running the shell and `--quit`. Any failure of a normal launch is a message box and exit code 1; a `--quit` launch shows nothing and always exits 0 or 1. |
+| `boot.ts` | The plan made before Electron is ready: the shell's folders, the window's storage folder (`%LOCALAPPDATA%\AIM\window` on Windows; Linux keeps Electron's default), the server folder, whether developer tools are allowed (an unpackaged run only), the launch mode, and the OneDrive note. A system that is not Windows or Linux has no plan. |
+| `paths.ts` | The folders of design §6.3: `%LOCALAPPDATA%\AIM` (`~/.local/share/aim`, or `$XDG_DATA_HOME/aim` when that is absolute, on Linux), `config\` inside it, the log `logs\aim.log`, the settings file `desktop.json`, and the import folder (`Pictures\AIM`, or `AIM` in the user's folder when Pictures is inside OneDrive: D119). The config folder equals the core's `defaultDirs` with `AIM_DESKTOP=1`, and a test compares them. |
+| `settings.ts`, `rename-retry.ts` | `desktop.json`: `webPort` and `workerPort` (8000 and 8001), and the switches `startAtSignIn`, `openOnCard`, `network` and `trayHintShown` that the next wave uses. A missing file gives the defaults; a file that is not JSON or not an object is moved to `desktop.json.bad`; a bad field takes its default; keys a later release adds are kept when the file is written. A file that could not be read (refused past the retry schedule, a folder in its place) stops the start with a plain reason and moves nothing. Writes are one after another, through a temporary file and a rename; a rename or read refused by a scanner is retried 20, 40, 80, 160, 320 and 400 ms, the same schedule as the worker's (`rename-retry.ts` is the shell's copy, and a test compares it with the worker's). |
+| `ports.ts`, `free-port.ts` | The pair of ports. The remembered pair if both are free, else the next pair upward, by two (8002 and 8003, ...), at most 50 pairs. A port is free only when the shell can listen on it on `127.0.0.1` and on `0.0.0.0` (on Windows another program can hold one and not the other). A changed pair is saved. |
+| `secret.ts`, `proof.ts` | The window's secret (32 random bytes, 64 hex digits, new at each start), and the proof: a nonce, the HMAC the web must answer, a constant-time compare, and the request (5 s, no redirect, at most 1024 bytes read). |
+| `server.ts` | The environment the shell gives AIM (`serverEnv`) and AIM's life as a child process (`startServer`). |
+| `shell.ts`, `texts.ts` | The state machine, and every sentence the shell says. |
+| `window.ts` | The window's options, the secret on its requests, the navigation and permission rules, the clearing of stale state, and the adapter from an Electron window to the state machine. |
+| `ipc.ts`, `bridge.ts`, `pickers.ts` | The bridge `window.aimDesktop` and what answers its calls in the main process. |
+| `quit-request.ts` | `AIM.exe --quit`: whether the command line asks for it, and the wait. |
+| `log-tail.ts` | The last 30 lines of the log (each cut at 1000 characters, control characters removed, at most the last 64 KiB read) for the failed page. |
+| `main.ts`, `preload.ts` | Wiring only. `main.ts` gives the modules Electron's objects, the real files, the real clock and `fetch`, and registers Electron's events; the one `if` of it acts on an answer a tested module gave (`before-quit`). `preload.ts` hands `installBridge` three Electron objects. No test can load either; Sonar does not count their coverage. |
+
+### The state machine
+
+`createShell` (`shell.ts`) has six states. **`idle`**: nothing started. **`starting`**: the window shows "Starting AIM…" and the server is coming up. **`running`**: the app's page is loaded. **`stopping`**: the window shows "Stopping AIM…" and the supervisor has not exited. **`failed`**: the failed page is shown (the server may still be ending). **`ended`**: the app was told to quit (a second launch ends here too, without starting anything).
+
+The start, in order: ask for Electron's single-instance lock (refused: this is a second launch, which quits at once; the first instance shows its window, or with `--quit` quits in order); make the window and show the starting page; read the settings; choose the ports and save them if they changed; make the secret and start the server; wait for the web's health route; **the proof**; clear the window's stale state; attach the secret to the window's session and register its rules (`secure`); load `http://127.0.0.1:<webPort>/`. A start that fails shows the failed page with the reason and the log's last lines. If the failure left a server running (a time-out, a proof that failed) the shell asks it to stop in order, because nobody else owns it. A start that fails with no window to show it in (a window that could not be made, or a page that could not be shown) is a message box, and the app quits once no server lives.
+
+A close of the window (in this release there is no tray and no Quit item: closing the window is how a person quits), a `--quit` launch, a system sign-out or shut-down (Windows' `query-session-end` and `session-end` events) and a stop signal to the process (`SIGINT`, `SIGTERM`, `SIGHUP`) all go through one `requestStop`: the state becomes `stopping`, the window says so, the supervisor is asked **once** to stop, and the app quits **only when the supervisor has exited** (`before-quit` is held back meanwhile). The shell never ends the server any other way: it writes `stop` and waits. A supervisor that ends while the app is `running` is the failed page "AIM has stopped" with the log.
+
+### The server as a child, and the parent link
+
+`startServer` spawns `<server folder>\node\node.exe <server folder>\start.mjs` with the server folder as its working folder, no console window, standard input a pipe and the output ignored: the supervisor writes its own log (`AIM_LOG_FILE`), so a stop that follows the shell's death is still in the file. `serverEnv` gives it `AIM_DESKTOP=1` ([deploy.md](deploy.md#the-desktop-switches)), `AIM_PARENT_LINK=stdin`, `AIM_DESKTOP_SECRET`, `PORT`, `HOSTNAME=127.0.0.1` and `AIM_WORKER_URL`, always. The folders (`AIM_CONFIG_DIR`, `AIM_IMPORT_ROOT`, `AIM_LOG_FILE`, `AIM_BUNDLED_TOOLS_DIR`, `AIM_HELPER_PATH`) are the shell's defaults and a non-blank value of the same variable in the shell's own environment wins. `AIM_ALLOWED_ROOTS` is not set (unset means any folder in desktop mode). Everything else passes through.
+
+The **parent link** is that pipe. A `stop` line on it, or the pipe closing, makes the supervisor stop AIM in order with the usual 30 seconds for a running import ([operations.md](operations.md#how-a-stop-reaches-the-worker)). A shell that is killed outright closes the pipe, so AIM stops by itself. `ready` polls `/api/health` every 500 ms (each ask cut at 10 s) for up to 180 s, and races that against the supervisor's exit: exit code 3 is "AIM is already running on this config folder", any other early exit is a failed start with its code, 180 s without an answer is a time-out (the server is then stopped).
+
+### The secret, step by step
+
+1. The shell makes the secret at each start and puts it in the supervisor's environment as `AIM_DESKTOP_SECRET`. The supervisor removes it from every child but the web (`childEnv` in `scripts/start.mjs`), so the worker, and the programs the worker starts, never hold it; the helper, `taskkill` and PowerShell the supervisor starts do not inherit it either.
+2. The web (`apps/web/src/server/desktop.ts`) reads it, compares a request's `x-aim-desktop` header with it in constant time, and treats a request that carries it as the signed-in window, with no user ([api.md](api.md#the-desktop-apps-window)).
+3. **The proof.** Whatever answers the health route may not be AIM's web: another program can take the port between the shell's free check and the server's start. So the shell sends a nonce to `GET /api/desktop/proof` and requires the HMAC-SHA256 of `aim-desktop-proof-v1:` and the nonce under the secret. A nonce that gets no answer is asked once more with a new one; a wrong answer fails at once ("Another program is answering on AIM's port"). Until the proof is right the secret is attached to nothing and the page is not loaded.
+4. **Cleared.** The window keeps its own session (`persist:aim`) between runs, so each start clears what an earlier visitor of the port could have left that runs code before the page does: service workers and cache storage, the HTTP cache and the code caches. Local storage, IndexedDB and cookies (the theme, the upload identity, kept folders) are kept. A failed clearing is a failed start.
+5. **The header** is added by a listener on the window's session to every request whose URL's origin is exactly `http://127.0.0.1:<webPort>` (not `localhost`, not another port, not the worker), and taken off every other request, including one the page set itself under that name. A response of the origin that redirects a request outside it is cancelled (except a top-level navigation, which the navigation guard refuses). Electron allows one such listener per session, which the next wave must remember.
+6. The page never sees the secret: it is added in the main process, and no call of the bridge returns it or any environment variable.
+
+### The window's rules
+
+`contextIsolation` and `sandbox` are on, `nodeIntegration` (in the page, in workers and in frames), `webviewTag`, `experimentalFeatures` and insecure content are off, `webSecurity` and `safeDialogs` are on, there is no application menu, and developer tools exist only in an unpackaged run. The window may navigate only inside its own origin: an `http` or `https` link elsewhere is opened in the system's browser (at most 3 in 60 seconds), every new window is refused, and a redirect, a frame, `file:`, `javascript:`, a custom scheme or an address with a password opens nothing. Every permission request and device is refused except `clipboard-sanitized-write`. No client certificate is offered to any host. The shell's two own pages (`static/starting.html` and `static/failed.html`, loaded from `file:`) take their words from the address and set them as text, under a content security policy that allows only the hash of their one script; nothing in a log line can become markup.
+
+### The bridge and its calls
+
+`window.aimDesktop` exists only on the app's own page (an `http:` page: the shell's two `file:` pages get none). It holds `version`, `platform`, `importFolderNote` (the OneDrive sentence, or `null`; these three come to the preload on the command line, not by a call) and four calls, each an IPC `invoke` that the main process answers only for the window's own contents, its top frame, whose address has exactly the app's origin (anything else is refused with `AIM refused this call`, the same words for every cause):
+
+| Call | Does |
+| --- | --- |
+| `getSettings()` | The shell's settings. |
+| `setSettings(patch)` | Changes `startAtSignIn`, `openOnCard`, `network` or `trayHintShown`, each true or false, one change after another. The ports are the shell's alone and a patch that names them is refused. |
+| `pickFolder({ defaultPath? })` | The system's folder dialog, answering the path the user chose or `null`. |
+| `pickFile({ kind, defaultPath? })` | The system's file dialog for a kind from a fixed list (today `lut`: "LUT files", `*.cube`). The page names a kind and never a filter, a title or dialog options. |
+
+At most one dialog is open per window; a starting folder is passed on only when it is a plain local absolute path. A failure of the file system or a dialog is logged in the main process and the page is told a fixed sentence with no path. The bridge's type is written in `bridge.ts` and mirrored in `apps/web/src/lib/desktop.ts`; `web-mirror.test.ts` compiles both and fails when the two are not the same type.
+
+### Quitting from outside
+
+`AIM.exe --quit` is a launch that starts nothing: it asks for the single-instance lock. If it gets it, no AIM is running; it lets go and exits 0. If it is refused, Electron hands the command line to the running instance, which quits in order as if its window had been closed, and the `--quit` process asks for the lock again every 500 ms for up to 90 seconds, then exits 0 (the lock was free) or 1 (an AIM is still running). It cannot end the other process. The installer uses it ([deploy.md](deploy.md#upgrade)).
+
 ## From a plugged card to a finished job
 
 ```mermaid
@@ -480,6 +557,7 @@ running job keeps the settings it started with.
 | Change how a file is placed | The layout engine in `packages/core/src/layout` and the Folder exporter in `apps/worker/src/exporters/folder.ts` |
 | Add a worker command | `commands.ts` and a route in `api.ts`, then a forwarding route in the web app |
 | Behave differently on Windows (or another system) | Take a `Platform` from `@aim/core/platform` as a parameter and test every value on every machine ("Where the platform matters"); the default folders are in `packages/core/src/platform.ts` and nowhere else |
+| Change the desktop app's window, folders or sign-in | `apps/desktop/src` (a module takes Electron's objects as parameters and a test runs it on fakes; only `main.ts` and `preload.ts` load Electron), and the web's side in `apps/web/src/server/desktop.ts`; [The desktop app](#the-desktop-app) |
 | Support a new camera or card layout | The scan's folder and sidecar rules in `apps/worker/src/scan.ts` and `scan-pairing.ts`, and a fixture card in `test/fixtures/cards.ts` |
 | Read cameras another way (a new transport) | Implement `CameraTransport` (`sources/camera/transport.ts`) and wire it as `PtpIpSource` and `WpdSource` are; every camera rule lives in `sources/camera/core.ts` and is tested there with a fake transport (`core.test.ts`); [the camera core](#the-camera-core-and-its-transports) |
 
