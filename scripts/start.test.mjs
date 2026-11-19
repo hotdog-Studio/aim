@@ -251,6 +251,9 @@ describe('start.mjs', () => {
     assert.ok(!sup.stderr().includes('stopping the rest'));
 
     if (process.platform !== 'win32') {
+      // The second web logs its start before it installs its SIGTERM handler, and writes `.ready` after the log: wait for the ready file of THAT start, or the signal can arrive
+      // first and kill it (a code of null, which the supervisor turns into 1). It was a race of this test on the base too.
+      await waitUntil(() => existsSync(join(dir, 'web.ready')) && readFileSync(join(dir, 'web.ready'), 'utf8') === readFileSync(join(dir, 'web.log'), 'utf8').trim().split('\n').at(-1), 'the second web to be ready');
       sup.child.kill('SIGTERM');
       const result = await sup.exited;
       assert.equal(result.code, 0);
@@ -261,6 +264,9 @@ describe('start.mjs', () => {
   it('exits 0 on SIGTERM while the web waits to restart', { skip: POSIX_ONLY, timeout: 20_000 }, async () => {
     const sup = startSupervisor([sleeper('worker'), flaky('web', [0])], SLOW_BACKOFF);
     await waitUntil(() => delaysOf(sup.stderr()).length >= 1, 'the web to die');
+    // The web has died at once, long before a slow worker (a loaded machine) has installed its SIGTERM handler: a worker that the signal reaches first is killed, its code is
+    // null and the supervisor exits 1. That was a race of this test on the base too; the signal is sent when the worker is ready.
+    await waitFor(join(dir, 'worker.ready'));
     sup.child.kill('SIGTERM');
     const result = await sup.exited;
     assert.equal(result.code, 0);
