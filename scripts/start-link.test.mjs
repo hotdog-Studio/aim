@@ -28,6 +28,7 @@ import {
   PARENT_LINK_ENV,
   PARENT_STOP,
   PARENT_WATCH_ENV,
+  WEB_ENDED_EXIT,
   bufferStopSignals,
   childEnv,
   childSpawnOptions,
@@ -250,11 +251,13 @@ describe('the supervisor under a parent (both machines)', () => {
 
   it("the children's stdio: a pipe for standard input when the supervisor watches, none under the link without a watch (a child must not read the stop line), inherited otherwise; the log file for output", () => {
     assert.deepEqual(childStdio(), ['inherit', 'inherit', 'inherit']);
-    assert.deepEqual(childStdio({ link: true }), ['ignore', 'inherit', 'inherit'], "Windows under a parent: the supervisor's stdin is the parent's pipe");
+    assert.deepEqual(childStdio({ link: true }), ['ignore', 2, 2], "Windows under a parent: the supervisor's stdin is the parent's pipe; its stdout carries the status lines, so a child's output goes to its stderr");
     assert.deepEqual(childStdio({ watch: true }), ['pipe', 'inherit', 'inherit']);
-    assert.deepEqual(childStdio({ link: true, watch: true }), ['pipe', 'inherit', 'inherit'], "a pipe of its own, not the parent's");
+    assert.deepEqual(childStdio({ link: true, watch: true }), ['pipe', 2, 2], "a pipe of its own, not the parent's");
     assert.deepEqual(childStdio({ link: true, watch: true, logFd: 7 }), ['pipe', 7, 7]);
     assert.deepEqual(childStdio({ logFd: 9 }), ['inherit', 9, 9]);
+    assert.deepEqual(childStdio({ link: true, watch: true, door: true }), ['pipe', 'pipe', 2], "the door's standard output is its report: a pipe the supervisor reads");
+    assert.deepEqual(childStdio({ link: true, door: true, logFd: 7 }), ['ignore', 'pipe', 7]);
   });
 
   it('the parent-death watch is on everywhere but Windows, where the job ends the children', () => {
@@ -845,27 +848,21 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
   });
 
   describe('a closed output pipe', () => {
-    it('never ends the supervisor: it writes to a closed stderr and stdout, restarts its web, and stops in order afterwards', { timeout: 20_000 }, async () => {
-      const sup = startSupervisor({ AIM_PARENT_LINK: 'stdin', AIM_START_WEB_BACKOFF_MS: '50', AIM_START_WEB_BACKOFF_MAX_MS: '50' });
+    it('never ends the supervisor by itself: it writes to a closed stderr and stdout, and when the web dies it stops in order and ends with the code of its own rule, not a crash', { timeout: 20_000 }, async () => {
+      const sup = startSupervisor({ AIM_PARENT_LINK: 'stdin' });
       await ready();
       // The parent closes its ends of the supervisor's output: every line the supervisor says from now on meets a closed pipe.
       sup.child.stderr.destroy();
       sup.child.stdout.destroy();
-      // The web dies on its own: the supervisor says so ("restarting in 50 ms"), into the closed pipe, and starts it again.
-      await writeFile(join(dir, 'web.die'), '1');
-      const deadline = Date.now() + 20_000;
-      while (startsOfWeb() < 2) {
-        assert.ok(Date.now() < deadline, 'the supervisor did not start the web again');
-        assert.equal(sup.child.exitCode, null, 'the supervisor ended on a write error');
-        await sleep(20); // NOSONAR S9382: a poll
-      }
+      await sleep(100); // NOSONAR S9382: the pipes are closed on both sides before the web dies
       assert.equal(sup.child.exitCode, null, 'the supervisor is still running');
-      // The stop itself says its steps into the closed pipe too, and still happens, in order.
-      sup.child.stdin.write('stop\n');
+      // The web dies on its own: under the parent link that ends AIM, in order, with the code of that rule.
+      await writeFile(join(dir, 'web.die'), '1');
       const result = await sup.exited;
-      assert.deepEqual({ code: result.code, signal: result.signal }, { code: 0, signal: null });
+      assert.deepEqual({ code: result.code, signal: result.signal }, { code: WEB_ENDED_EXIT, signal: null });
       assert.ok(existsSync(join(dir, 'w.stopping')), 'the worker was stopped in order');
       assert.equal(await webIsUp(), false);
+      assert.equal(startsOfWeb(), 1, 'and the web was not started again');
     });
   });
 });
