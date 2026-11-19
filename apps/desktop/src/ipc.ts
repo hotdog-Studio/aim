@@ -99,6 +99,20 @@ function slotOf(dialog: PickerDialog): { open: boolean } {
   return made;
 }
 
+/** What `createHandlers` is made of, by name. */
+export interface HandlerParts {
+  rule: CallerRule;
+  settings: SettingsAccess;
+  dialog: PickerDialog;
+  platform: DesktopPlatform;
+  /** Where a failure the page is not told about goes. Default: nowhere. */
+  log?: (error: unknown) => void;
+  /** The four calls that tell the shell what is going on. Default: a shell that has none. */
+  calls?: PageCalls;
+  /** The two calls of the switch for other devices. Default: a shell that has none (each fails with the general sentence). */
+  otherDevices?: OtherDevicesAccess;
+}
+
 /**
  * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is the settings' own `update`, which reads, merges and writes one change at a time. A picker opens the
  * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
@@ -110,15 +124,8 @@ function slotOf(dialog: PickerDialog): { open: boolean } {
  * The two calls of the switch for other devices (`otherDevices`, design 6.7) answer the state; the shell's own refusals (`OtherDevicesError`) keep their sentence, and
  * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
-export function createHandlers(
-  rule: CallerRule,
-  settings: SettingsAccess,
-  dialog: PickerDialog,
-  platform: DesktopPlatform,
-  log: (error: unknown) => void = () => undefined,
-  calls: PageCalls = NO_PAGE_CALLS,
-  otherDevices: OtherDevicesAccess = NO_OTHER_DEVICES,
-): Record<ChannelName, Handler> {
+export function createHandlers(parts: HandlerParts): Record<ChannelName, Handler> {
+  const { rule, settings, dialog, platform, log = () => undefined, calls = NO_PAGE_CALLS, otherDevices = NO_OTHER_DEVICES } = parts;
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
   const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {

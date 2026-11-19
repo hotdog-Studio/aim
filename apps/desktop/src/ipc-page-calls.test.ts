@@ -27,7 +27,7 @@ function made() {
     setActivity: vi.fn<PageCalls['setActivity']>(),
   } satisfies PageCalls;
   const log = vi.fn();
-  const handlers = createHandlers(rule, settings, dialog, 'win32', log, calls);
+  const handlers = createHandlers({ rule, settings, dialog, platform: 'win32', log, calls });
   return { settings, dialog, calls, log, handlers };
 }
 
@@ -122,7 +122,7 @@ describe('the four calls that tell the shell what is going on', () => {
 
   it('do nothing when the handlers were made without them, and never touch the settings or a dialog', async () => {
     const { settings, dialog } = made();
-    const bare = createHandlers(rule, settings, dialog, 'win32');
+    const bare = createHandlers({ rule, settings, dialog, platform: 'win32' });
     await expect(bare[CHANNELS.notify](good, NOTICE)).resolves.toBeUndefined();
     await expect(bare[CHANNELS.deviceAttached](good)).resolves.toBeUndefined();
     expect(settings.read).not.toHaveBeenCalled();

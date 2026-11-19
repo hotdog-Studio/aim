@@ -403,7 +403,11 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents, distrusted: trust.distrusted }, deps.settings, deps.dialog, deps.platform, deps.log, deps.handlers.page, deps.handlers.otherDevices));
+      const rule = { origin, isOwnContents, distrusted: trust.distrusted };
+      registerHandlers(
+        deps.ipc,
+        createHandlers({ rule, settings: deps.settings, dialog: deps.dialog, platform: deps.platform, log: deps.log, calls: deps.handlers.page, otherDevices: deps.handlers.otherDevices }),
+      );
     },
     loadApp: (origin, appPath = '/') => {
       // A web that is no longer trusted is never loaded again in this run (design 6.7).
