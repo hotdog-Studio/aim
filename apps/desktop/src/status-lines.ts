@@ -64,6 +64,21 @@ export function isAddressOf(address: string, family: 4 | 6): boolean {
   return !address.includes('%') && isIP(address) === family;
 }
 
+/**
+ * Whether `address` is one the door may listen in (design 6.7): IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`, IPv6 `fd00::/8`; never unspecified, loopback,
+ * broadcast, link-local, public or IPv4-mapped. The same ranges as the door's own `addressRange` in scripts/lan-door.mjs, which `status-lines.test.ts` runs one table through; the shell
+ * keeps only such addresses, so a report that names any other (a relayed or planted one) shows nothing of it.
+ */
+export function isDoorAddress(address: string, family: 4 | 6): boolean {
+  if (!isAddressOf(address, family)) return false;
+  if (family === 4) {
+    const [a = -1, b = -1] = address.split('.').map(Number);
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  const first = address.split(':')[0] ?? '';
+  return first.length > 0 && Number.parseInt(first, 16) >> 8 === 0xfd;
+}
+
 /** The members of a list as the door sends them: each of the first `MAX_MEMBERS` must have the types of one (else the line is malformed); one whose address is not an address of its family is left out. */
 function membersOf(list: unknown[], failed: boolean): DoorMember[] | FailedMember[] | undefined {
   const kept: Array<DoorMember | FailedMember> = [];
@@ -72,7 +87,7 @@ function membersOf(list: unknown[], failed: boolean): DoorMember[] | FailedMembe
     const { address, family, interface: name, code } = item;
     if (typeof address !== 'string' || (family !== 4 && family !== 6) || typeof name !== 'string') return undefined;
     if (failed && typeof code !== 'string') return undefined;
-    if (!isAddressOf(address, family)) continue;
+    if (!isDoorAddress(address, family)) continue;
     const member: DoorMember = { address, family, interface: interfaceText(name) };
     kept.push(failed ? { ...member, code: (code as string).slice(0, 32) } : member);
   }

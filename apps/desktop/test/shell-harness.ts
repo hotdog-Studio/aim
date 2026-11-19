@@ -98,6 +98,8 @@ export function harness(options: Options = {}) {
   /** Whether the user can see the page now, and the clock the page's notices are rate-limited by. */
   let front = options.front === true;
   let clockNow = 1_000_000;
+  /** The clock that cannot go backwards (`performance.now()`), which the switch's bounds are measured on: it moves only when the test moves it. */
+  let monotonicNow = 5_000;
   /** The quit question, as the window's dialog: each one waits until the test answers it. */
   const questions: Array<PromiseWithResolvers<boolean>> = [];
   /** The question for other devices, as the window's dialog: each one waits until the test answers it. */
@@ -246,6 +248,7 @@ export function harness(options: Options = {}) {
     openPath,
     settingsSaved,
     now: () => clockNow,
+    monotonic: () => monotonicNow,
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
@@ -278,6 +281,10 @@ export function harness(options: Options = {}) {
     },
     advance: (ms: number) => {
       clockNow += ms;
+    },
+    /** Moves the clock that cannot go backwards (the switch's refusals are measured on it, not on the wall clock `advance` moves). */
+    advanceMonotonic: (ms: number) => {
+      monotonicNow += ms;
     },
     /** What the shell told `createWindow` for each window it made. */
     windowOptions,

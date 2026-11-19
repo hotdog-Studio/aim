@@ -124,6 +124,8 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     clock: { sleep: (ms, signal) => sleep(ms, undefined, { signal }) },
     log,
     hostName: () => hostname(),
+    // A clock that cannot go backwards, for the switch's refusals after a Keep off (the wall clock may be set back).
+    monotonic: () => performance.now(),
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({

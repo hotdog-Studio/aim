@@ -1,4 +1,4 @@
-import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
+import { OFF, installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
 import type { OtherDevicesState } from '../../lib/desktop.ts';
 import { WindowProvider } from '../WindowContext.tsx';
 import { OtherDevices } from './OtherDevices.tsx';
@@ -118,6 +118,22 @@ describe('<OtherDevices> in the app window (design 6.7)', () => {
     cy.contains('p', 'Another program is answering at http://10.0.0.9:8000. Do not sign in there.').should('have.class', 'text-amber-700');
     cy.contains('p', 'The part of AIM that other devices connect through stopped, and AIM is starting it again.').should('have.class', 'text-red-700');
     cy.contains('This computer\'s name works').should('not.exist');
+  });
+
+  it('shows the sentence of an off that could not be saved, under a switch that reads off', () => {
+    const sentence = 'Other devices are off now, but AIM could not save that: it will open to them again at its next start. Turn it off again then.';
+    installBridge({ otherDevices: { state: { ...OFF, problem: sentence } } });
+    mount();
+    toggle().should('not.be.checked').and('be.enabled');
+    cy.contains('p', sentence).should('have.class', 'text-red-700');
+    cy.get('ul[aria-label="Addresses"]').should('not.exist');
+  });
+
+  it('shows no problem line under a switch that is off and has nothing to say', () => {
+    installBridge();
+    mount();
+    toggle().should('not.be.checked');
+    cy.get('section#other-devices p.text-red-700').should('not.exist');
   });
 
   it('shows what is given as text, never as markup', () => {

@@ -118,6 +118,7 @@ function OtherDevicesSection({ desktop, authDisabled }: Readonly<{ desktop: AimD
         </p>
       )}
       {on && state !== undefined && <Reach state={state} />}
+      {!on && state?.problem != null && <p className={ERROR}>{state.problem}</p>}
     </section>
   );
 }

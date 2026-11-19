@@ -117,10 +117,17 @@ export const PROBLEM_DOOR_DOWN = 'The part of AIM that other devices connect thr
 export const PROBLEM_NOT_LISTENING = 'AIM could not start listening for other devices.';
 export const PROBLEM_NOT_RUNNING = 'AIM is not running.';
 export const PROBLEM_NO_ADDRESS = 'AIM found no address of this computer on a private network, so no other device can reach it yet.';
+/** The door found addresses and holds none of them (every bind failed): the warnings for the ones another program holds are shown beside this. */
+export const PROBLEM_NOT_LISTENING_ANYWHERE = 'AIM is not listening on any address of this computer yet.';
+/** The switch was turned off and the settings file could not say so: the door is closed, but the next start would open it again. */
+export const PROBLEM_OFF_NOT_SAVED = 'Other devices are off now, but AIM could not save that: it will open to them again at its next start. Turn it off again then.';
 
 /** Why a call to the switch was refused (the call rejects with the sentence). */
 export const OTHER_DEVICES_ASKING = 'AIM is already asking whether to let other devices in. Answer that first.';
-export const OTHER_DEVICES_DECLINED = 'You chose to keep other devices off a moment ago. Try again in a minute.';
+export const OTHER_DEVICES_BUSY = 'AIM is already turning this on. Wait a moment.';
+export const OTHER_DEVICES_HIDDEN = 'Show the AIM window first: AIM asks this question only while its window is shown.';
+/** After a Keep off the question is not asked again for a while (a minute, doubling at each Keep off up to 32 minutes): `minutes` is what is left, rounded up. */
+export const declinedSentence = (minutes: number): string => `You chose to keep other devices off a moment ago. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
 export const OTHER_DEVICES_FAILED = 'AIM could not change that just now.';
 
 /** The warning for an address another program already answers at (`{url}` is replaced by the address the person would type). */
@@ -130,9 +137,10 @@ export const warningAnotherProgram = (url: string): string => `Another program i
 export const STOPPING_UNASKED_DETAIL = 'AIM is ending and finishing what it is doing. An import that is running is ended in order, which can take up to half a minute.';
 
 /**
- * What the failed page says when AIM's web part ended and the supervisor ended AIM with it (design 6.7). What the worker does with the import is what
- * the quit question says (`QUIT_QUESTION_DETAIL`): a stop gives it until its file boundary, then it is recorded as failed (interrupted), and the
- * next start imports a card or camera that is still plugged in again when automatic import is on, skipping the files already copied.
+ * What the failed page says when AIM's web part ended and the supervisor ended AIM with it (design 6.7). It is shown when the line arrives, while the worker may
+ * still be finishing the file it is copying (up to 30 seconds), so it speaks in the present. What the worker does with the import is what the quit question says
+ * (`QUIT_QUESTION_DETAIL`): a stop gives it until its file boundary, then it is recorded as failed (interrupted), and the next start imports a card or camera that is
+ * still plugged in again when automatic import is on, skipping the files already imported; otherwise the person starts the import.
  */
 export const WEB_ENDED_TEXT =
-  "AIM's web part stopped, so AIM was ended. Start AIM again. An import that was running was ended in order and is recorded as failed (interrupted); the files already copied stay copied, and a card or camera that is still plugged in imports again, skipping those files, when automatic import is on.";
+  "AIM's web part stopped, so AIM is being ended in order. Close this window or quit AIM from the tray, then start it again. An import that was running is being ended and is recorded as failed (interrupted); the files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.";

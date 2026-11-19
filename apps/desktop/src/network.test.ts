@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authDisabled } from '../../web/src/server/env.ts';
 import {
   DOOR_WAIT_MS,
+  KEEP_OFF_REFUSAL_MAX_MS,
   KEEP_OFF_REFUSAL_MS,
   OtherDevicesError,
   askAllowOtherDevices,
@@ -15,7 +16,11 @@ import type { QuestionOptions } from './quit-question.ts';
 import type { DoorMember, FailedMember, StatusLine } from './status-lines.ts';
 import {
   OTHER_DEVICES_ASKING,
-  OTHER_DEVICES_DECLINED,
+  OTHER_DEVICES_BUSY,
+  OTHER_DEVICES_HIDDEN,
+  PROBLEM_NOT_LISTENING_ANYWHERE,
+  PROBLEM_OFF_NOT_SAVED,
+  declinedSentence,
   OTHER_DEVICES_FAILED,
   OTHER_DEVICES_QUESTION_DETAIL,
   OTHER_DEVICES_QUESTION_MESSAGE,
@@ -83,7 +88,7 @@ const member = (address: string, name = 'Ethernet', family: 4 | 6 = 4) => ({ add
 const failedMember = (address: string, code: string, family: 4 | 6 = 4) => ({ ...member(address, 'Tailscale', family), code });
 
 function input(extra: Partial<StateInput> = {}): StateInput {
-  return { on: true, running: true, loginOff: false, door: { kind: 'unknown' }, timedOut: false, port: PORT, hostName: 'anna-pc', ...extra };
+  return { on: true, running: true, loginOff: false, door: { kind: 'unknown' }, timedOut: false, pendingOff: false, port: PORT, hostName: 'anna-pc', ...extra };
 }
 const doorOn = (held: DoorMember[], failed: FailedMember[] = []): DoorView => ({ kind: 'on', held, failed });
 
@@ -156,8 +161,36 @@ describe('describeState: what the page is told (design 6.7)', () => {
     expect(state.warnings[0]).toBe('Another program is answering at http://10.0.0.9:8000. Do not sign in there.');
   });
 
-  it('says there is no address to reach when the door holds none', () => {
+  it('says there is no address to reach when the door found none', () => {
     expect(describeState(input({ door: doorOn([]) }))).toMatchObject({ addresses: [], problem: PROBLEM_NO_ADDRESS });
+  });
+
+  it('says AIM is not listening anywhere yet when the door found addresses and holds none of them (every bind failed), and still warns for the ones another program holds', () => {
+    const state = describeState(input({ door: doorOn([], [failedMember('10.0.0.9', 'EADDRINUSE'), failedMember('10.0.0.10', 'EADDRNOTAVAIL')]) }));
+    expect(state).toMatchObject({ addresses: [], nameUrl: null, problem: PROBLEM_NOT_LISTENING_ANYWHERE, warnings: [warningAnotherProgram('http://10.0.0.9:8000')] });
+    expect(PROBLEM_NOT_LISTENING_ANYWHERE).toBe('AIM is not listening on any address of this computer yet.');
+    expect(PROBLEM_NOT_LISTENING_ANYWHERE).not.toBe(PROBLEM_NO_ADDRESS);
+  });
+
+  it('keeps only the door\'s own ranges: a held or failed address outside them shows nothing, no warning', () => {
+    const state = describeState(
+      input({
+        door: doorOn(
+          [member('0.0.0.0'), member('127.0.0.1'), member('8.8.8.8'), member('255.255.255.255'), member('192.168.0.3')],
+          [failedMember('8.8.8.8', 'EADDRINUSE'), failedMember('127.0.0.1', 'EADDRINUSE')],
+        ),
+      }),
+    );
+    expect(state.addresses.map((a) => a.url)).toEqual(['http://192.168.0.3:8000']);
+    expect(state.warnings).toEqual([]);
+  });
+
+  it('says the off could not be saved while it is pending, with the switch off, and not while AIM is not running', () => {
+    const pending = describeState(input({ on: false, pendingOff: true }));
+    expect(pending).toEqual({ on: false, port: null, addresses: [], nameUrl: null, warnings: [], problem: PROBLEM_OFF_NOT_SAVED });
+    expect(PROBLEM_OFF_NOT_SAVED).toBe('Other devices are off now, but AIM could not save that: it will open to them again at its next start. Turn it off again then.');
+    expect(describeState(input({ on: false, pendingOff: false })).problem).toBeNull();
+    expect(describeState(input({ on: false, pendingOff: true, running: false })).problem).toBe(PROBLEM_NOT_RUNNING);
   });
 
   it('leaves out a member whose address is not an address of its family, even if one reached it', () => {
@@ -206,6 +239,9 @@ describe('askAllowOtherDevices (the native question)', () => {
 /** The switch over fakes: a run state, a settings file, the supervisor's input, the question and a clock the test moves. */
 function harness(options: { remembered?: boolean; env?: NodeJS.ProcessEnv; running?: boolean } = {}) {
   let running = options.running ?? true;
+  let shown = true;
+  /** Writes held back until the test lets them go: the gap between Allow and the decision. */
+  let hold: PromiseWithResolvers<void> | undefined;
   let file = options.remembered ?? false;
   let clock = 1_000_000;
   let remembering: Error | undefined;
@@ -221,11 +257,12 @@ function harness(options: { remembered?: boolean; env?: NodeJS.ProcessEnv; runni
     env: () => options.env ?? { AIM_USERNAME: undefined },
     hostName: () => 'anna-pc',
     remembered: () => file,
-    remember: (on) => {
-      if (remembering !== undefined) return Promise.reject(remembering);
+    shown: () => shown,
+    remember: async (on) => {
+      if (hold !== undefined) await hold.promise;
+      if (remembering !== undefined) throw remembering;
       written.push(on);
       file = on;
-      return Promise.resolve();
     },
     lan: (command) => sent.push(command),
     ask: () => {
@@ -259,6 +296,9 @@ function harness(options: { remembered?: boolean; env?: NodeJS.ProcessEnv; runni
     failQuestion: (error: Error) => questions.shift()?.reject(error),
     setRunning: (value: boolean) => (running = value),
     advance: (ms: number) => (clock += ms),
+    setShown: (value: boolean) => (shown = value),
+    holdWrites: () => (hold = Promise.withResolvers<void>()),
+    releaseWrites: () => hold?.resolve(),
     breakWrites: (error: Error | undefined) => (remembering = error),
   };
 }
@@ -357,16 +397,181 @@ describe('turning it on', () => {
     await first;
   });
 
-  it('refuses every ask for 60 seconds after a Keep off, by the shell\'s clock, then asks again', async () => {
+  it('refuses every ask for a minute after a Keep off, by the injected clock that cannot go back, then asks again', async () => {
     const h = harness();
     const first = h.devices.set(true);
     await flush();
     h.answer(false);
     await first;
     h.advance(KEEP_OFF_REFUSAL_MS - 1);
-    await expect(h.devices.set(true)).rejects.toThrow(OTHER_DEVICES_DECLINED);
+    await expect(h.devices.set(true)).rejects.toThrow(declinedSentence(1));
     expect(h.asked).toHaveBeenCalledTimes(1);
     h.advance(1);
+    const again = h.devices.set(true);
+    await flush();
+    expect(h.asked).toHaveBeenCalledTimes(2);
+    h.answer(false);
+    await again;
+  });
+
+  it('doubles the refusal after each Keep off, up to 32 minutes, and says the minutes that are left', async () => {
+    const h = harness();
+    const minutes = [1, 2, 4, 8, 16, 32, 32, 32];
+    for (const [index, refusal] of minutes.entries()) {
+      const call = h.devices.set(true);
+      await flush();
+      h.answer(false);
+      await call;
+      const ms = refusal * KEEP_OFF_REFUSAL_MS;
+      expect(ms, `round ${index}`).toBeLessThanOrEqual(KEEP_OFF_REFUSAL_MAX_MS);
+      h.advance(ms - 1);
+      await expect(h.devices.set(true), `round ${index}`).rejects.toThrow(declinedSentence(1));
+      h.advance(1);
+    }
+    expect(KEEP_OFF_REFUSAL_MAX_MS).toBe(32 * 60_000);
+    expect(h.asked).toHaveBeenCalledTimes(minutes.length);
+  });
+
+  it('says the whole minutes that are left, rounded up', async () => {
+    const h = harness();
+    for (let round = 0; round < 3; round++) {
+      const call = h.devices.set(true);
+      await flush();
+      h.answer(false);
+      await call;
+      if (round < 2) h.advance(KEEP_OFF_REFUSAL_MS * 2 ** round);
+    }
+    // Three Keep offs: the refusal is 4 minutes; 90 seconds in, 3 minutes are left (2 minutes 30 s, rounded up).
+    h.advance(90_000);
+    await expect(h.devices.set(true)).rejects.toThrow(declinedSentence(3));
+    expect(declinedSentence(1)).toBe('You chose to keep other devices off a moment ago. Try again in 1 minute.');
+    expect(declinedSentence(5)).toBe('You chose to keep other devices off a moment ago. Try again in 5 minutes.');
+  });
+
+  it('goes back to a minute after an Allow', async () => {
+    const h = harness();
+    const first = h.devices.set(true);
+    await flush();
+    h.answer(false);
+    await first;
+    h.advance(KEEP_OFF_REFUSAL_MS);
+    const second = h.devices.set(true);
+    await flush();
+    h.answer(false);
+    await second;
+    // Two Keep offs: the refusal is two minutes. After it, an Allow.
+    h.advance(2 * KEEP_OFF_REFUSAL_MS);
+    const allow = h.devices.set(true);
+    await flush();
+    h.answer(true);
+    await flush();
+    h.door(h.on(member('10.0.0.2')));
+    await allow;
+    await h.devices.set(false);
+    const next = h.devices.set(true);
+    await flush();
+    h.answer(false);
+    await next;
+    h.advance(KEEP_OFF_REFUSAL_MS - 1);
+    await expect(h.devices.set(true)).rejects.toThrow(declinedSentence(1));
+    h.advance(1);
+    const again = h.devices.set(true);
+    await flush();
+    expect(h.asked).toHaveBeenCalledTimes(5);
+    h.answer(false);
+    await again;
+  });
+
+  it('does not count a question that could not be shown, or a refusal for a hidden window, toward the doubling', async () => {
+    const h = harness();
+    const broken = h.devices.set(true);
+    await flush();
+    h.failQuestion(new Error('no window'));
+    await broken;
+    h.setShown(false);
+    await expect(h.devices.set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+    h.setShown(true);
+    const first = h.devices.set(true);
+    await flush();
+    h.answer(false);
+    await first;
+    h.advance(KEEP_OFF_REFUSAL_MS);
+    const second = h.devices.set(true);
+    await flush();
+    expect(h.asked).toHaveBeenCalledTimes(3);
+    h.answer(false);
+    await second;
+  });
+
+  it('never reads the wall clock for its bounds', async () => {
+    const wall = vi.spyOn(Date, 'now').mockImplementation(() => {
+      throw new Error('the wall clock was read');
+    });
+    try {
+      const h = harness();
+      const first = h.devices.set(true);
+      await flush();
+      h.answer(false);
+      await first;
+      h.advance(KEEP_OFF_REFUSAL_MS);
+      const again = h.devices.set(true);
+      await flush();
+      h.answer(false);
+      await again;
+      expect(wall).not.toHaveBeenCalled();
+    } finally {
+      wall.mockRestore();
+    }
+  });
+
+  it('asks only while the window is shown: a call from a hidden window is refused with a fixed sentence, asks nothing and starts no refusal', async () => {
+    const h = harness();
+    h.setShown(false);
+    await expect(h.devices.set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+    await expect(h.devices.set(true)).rejects.toBeInstanceOf(OtherDevicesError);
+    expect(h.asked).not.toHaveBeenCalled();
+    expect(h.sent).toEqual([]);
+    h.setShown(true);
+    const call = h.devices.set(true);
+    await flush();
+    expect(h.asked).toHaveBeenCalledTimes(1);
+    h.answer(false);
+    await call;
+  });
+
+  it('is one turning-on at a time, from the question until the decision: a second call in the gap after Allow asks nothing', async () => {
+    const h = harness();
+    h.holdWrites();
+    const first = h.devices.set(true);
+    await flush();
+    await expect(h.devices.set(true)).rejects.toThrow(OTHER_DEVICES_ASKING);
+    h.answer(true);
+    await flush();
+    // Allowed, the switch not yet stored: the gap.
+    expect(h.asked).toHaveBeenCalledTimes(1);
+    await expect(h.devices.set(true)).rejects.toThrow(OTHER_DEVICES_BUSY);
+    expect(h.asked).toHaveBeenCalledTimes(1);
+    h.releaseWrites();
+    await flush();
+    h.door(h.on(member('10.0.0.2')));
+    await first;
+    // Decided: a further call is the state, no question.
+    await expect(h.devices.set(true)).resolves.toMatchObject({ on: true });
+    expect(h.asked).toHaveBeenCalledTimes(1);
+    expect(h.sent).toEqual(['on']);
+  });
+
+  it('is free again when the turning-on fails or is not allowed', async () => {
+    const h = harness();
+    h.holdWrites();
+    h.breakWrites(new Error('disk full'));
+    const failing = h.devices.set(true);
+    await flush();
+    h.answer(true);
+    await flush();
+    h.releaseWrites();
+    await expect(failing).rejects.toThrow(OTHER_DEVICES_FAILED);
+    h.breakWrites(undefined);
     const again = h.devices.set(true);
     await flush();
     expect(h.asked).toHaveBeenCalledTimes(2);
@@ -449,12 +654,130 @@ describe('turning it off', () => {
     expect(h.asked).not.toHaveBeenCalled();
   });
 
-  it('closes the door even when the switch cannot be stored, and tells the page it could not', async () => {
+  it('closes the door even when the switch cannot be stored: the call answers the state, off, with the sentence that says the off is not saved', async () => {
     const h = harness({ remembered: true });
     h.breakWrites(new Error('disk full'));
-    await expect(h.devices.set(false)).rejects.toThrow(OTHER_DEVICES_FAILED);
+    const state = await h.devices.set(false);
     expect(h.sent).toEqual(['off']);
-    expect(h.devices.state().on).toBe(false);
+    expect(state).toEqual({ on: false, port: null, addresses: [], nameUrl: null, warnings: [], problem: PROBLEM_OFF_NOT_SAVED });
+    expect(h.devices.state()).toEqual(state);
+    expect(h.devices.offPending()).toBe(true);
+    expect(h.log).toHaveBeenCalledTimes(1);
+  });
+
+  describe('an off that could not be saved stays pending (design 6.7)', () => {
+    async function pending() {
+      const h = harness({ remembered: true });
+      h.breakWrites(new Error('disk full'));
+      await h.devices.set(false);
+      return h;
+    }
+
+    it('is written again when a later change of the settings file works, and then the sentence is gone', async () => {
+      const h = await pending();
+      h.breakWrites(undefined);
+      h.devices.saved(true);
+      await flush();
+      expect(h.written).toEqual([false]);
+      expect(h.file()).toBe(false);
+      expect(h.devices.offPending()).toBe(false);
+      expect(h.devices.state().problem).toBeNull();
+    });
+
+    it('is tried at each such change until it works, one write at a time', async () => {
+      const h = await pending();
+      h.devices.saved(true);
+      h.devices.saved(true);
+      await flush();
+      expect(h.written).toEqual([]);
+      expect(h.devices.offPending()).toBe(true);
+      expect(h.devices.state().problem).toBe(PROBLEM_OFF_NOT_SAVED);
+      h.breakWrites(undefined);
+      h.holdWrites();
+      h.devices.saved(true);
+      h.devices.saved(true);
+      h.releaseWrites();
+      await flush();
+      expect(h.written).toEqual([false]);
+    });
+
+    it('is not written again for a change that finds the file already off, or when nothing is pending', async () => {
+      const h = harness({ remembered: true });
+      h.devices.saved(true);
+      await flush();
+      expect(h.written).toEqual([]);
+      const pend = await pending();
+      pend.breakWrites(undefined);
+      pend.devices.saved(false);
+      await flush();
+      expect(pend.written).toEqual([]);
+      expect(pend.devices.offPending()).toBe(true);
+    });
+
+    it('is tried once more by retryOff (when a stop is asked), which never rejects, whether it works or not', async () => {
+      const h = await pending();
+      await expect(h.devices.retryOff()).resolves.toBeUndefined();
+      expect(h.devices.offPending()).toBe(true);
+      expect(h.devices.state().on).toBe(false);
+      h.breakWrites(undefined);
+      await expect(h.devices.retryOff()).resolves.toBeUndefined();
+      expect(h.written).toEqual([false]);
+      expect(h.devices.offPending()).toBe(false);
+      // Nothing pending: nothing is written.
+      await h.devices.retryOff();
+      expect(h.written).toEqual([false]);
+    });
+
+    it('is dropped when the user turns the switch on again, and is not written after it', async () => {
+      const h = await pending();
+      h.breakWrites(undefined);
+      const call = h.devices.set(true);
+      await flush();
+      h.answer(true);
+      await flush();
+      h.door(h.on(member('10.0.0.2')));
+      await call;
+      expect(h.written).toEqual([true]);
+      expect(h.devices.offPending()).toBe(false);
+      expect(h.devices.state()).toMatchObject({ on: true, problem: null });
+      h.devices.saved(true);
+      await h.devices.retryOff();
+      expect(h.written).toEqual([true]);
+    });
+
+    it('stays pending when the question is answered Keep off, and the next start with the file on opens the door again (what the sentence says)', async () => {
+      const h = await pending();
+      const call = h.devices.set(true);
+      await flush();
+      h.answer(false);
+      await call;
+      expect(h.devices.offPending()).toBe(true);
+      expect(h.devices.state().problem).toBe(PROBLEM_OFF_NOT_SAVED);
+      // The next start reads the file, which still says on: the door is opened with no question.
+      const next = harness({ remembered: h.file() });
+      next.devices.started();
+      expect(next.sent).toEqual(['on']);
+      expect(next.asked).not.toHaveBeenCalled();
+    });
+
+    it('when it was saved, the next start opens nothing', async () => {
+      const h = await pending();
+      h.breakWrites(undefined);
+      await h.devices.retryOff();
+      const next = harness({ remembered: h.file() });
+      next.devices.started();
+      expect(next.sent).toEqual([]);
+    });
+
+    it('is forgotten with the picture of the door only when the user turns it on: leaving running keeps it, so a retry at the exit still writes', async () => {
+      const h = await pending();
+      h.setRunning(false);
+      h.devices.forget();
+      expect(h.devices.offPending()).toBe(true);
+      h.breakWrites(undefined);
+      await h.devices.retryOff();
+      expect(h.written).toEqual([false]);
+    });
   });
 
   it('ends a wait for the door that a call to turn it on began, and a late `on` line shows nothing while it is off', async () => {

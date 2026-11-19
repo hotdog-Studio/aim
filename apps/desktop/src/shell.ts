@@ -173,6 +173,8 @@ export interface ShellDeps {
   log: (error: unknown) => void;
   /** This computer's name (`os.hostname()`): the address "Other devices" shows beside the numbers (design 6.7). */
   hostName: () => string;
+  /** A clock in milliseconds that cannot go backwards (`performance.now()`): the switch's refusals after a Keep off are measured on it, never on the wall clock. */
+  monotonic: () => number;
   /** Electron's `shell.openPath`: opens a folder in the file manager; resolves with an error text, empty when it worked. */
   openPath: (folder: string) => Promise<string>;
   /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
@@ -276,6 +278,8 @@ export function createShell(deps: ShellDeps): Shell {
     },
     saved: (next, previous) => {
       followSwitch(next, previous);
+      // An off that could not be written is written again with every change that works (design 6.7).
+      devices.saved(next.otherDevices);
       return deps.settingsSaved?.(next, previous);
     },
     log: deps.log,
@@ -293,7 +297,8 @@ export function createShell(deps: ShellDeps): Shell {
     },
     lan: (command) => handle?.lan(command),
     ask: askOnWindow,
-    now: () => (deps.now ?? Date.now)(),
+    shown: () => !hidden,
+    now: deps.monotonic,
     sleep: (ms, signal) => deps.clock.sleep(ms, signal),
     log: deps.log,
   });
@@ -384,6 +389,8 @@ export function createShell(deps: ShellDeps): Shell {
   function statusLine(): string {
     switch (state) {
       case 'running':
+        // A stop nobody asked for has begun (design 6.7): the page is already the stopping page.
+        if (distrusted) return TRAY_STATUS_STOPPING;
         return activity === '' ? TRAY_STATUS_IDLE : activity;
       case 'stopping':
         return TRAY_STATUS_STOPPING;
@@ -429,7 +436,10 @@ export function createShell(deps: ShellDeps): Shell {
     stopAsked = true;
     // On Linux a stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
     distrustWeb();
-    void handle.stop();
+    const server = handle;
+    // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits only as long as the store's own bound.
+    if (devices.offPending()) void devices.retryOff().then(() => void server.stop());
+    else void server.stop();
   }
 
   /**
@@ -462,6 +472,7 @@ export function createShell(deps: ShellDeps): Shell {
   function onStoppingUnasked(): void {
     distrustWeb();
     if (state === 'running') attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_UNASKED_DETAIL));
+    refreshTray();
   }
 
   /** What the supervisor says on its standard output (`status-lines.ts`), already checked. */
@@ -516,6 +527,7 @@ export function createShell(deps: ShellDeps): Shell {
     exitCode = code;
     // No server is left: whatever answers on its port now is not AIM's.
     distrustWeb();
+    void devices.retryOff();
     if (state === 'stopping') {
       finish();
     } else if (state === 'running' && code === WEB_ENDED_EXIT) {

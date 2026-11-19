@@ -101,10 +101,25 @@ export function createDistrust(): Distrust {
   };
 }
 
-/** Whether `url`, of any scheme, is on the host and port of `origin`: after the web is no longer trusted nothing is asked of that address, `http:` or not. */
+/** Whether `hostname` (as `URL` writes it: lower case, an IPv4 address in dotted decimal, an IPv6 one in brackets) is the machine's own address, in any of its spellings. */
+function isLoopbackName(hostname: string): boolean {
+  const name = hostname.endsWith('.') ? hostname.slice(0, -1) : hostname;
+  if (name === 'localhost' || name.endsWith('.localhost') || name === '[::1]' || name === '[::]' || name === '0.0.0.0') return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(name)) return true;
+  // `::ffff:127.0.0.1` is written `[::ffff:7f00:1]`.
+  const mapped = /^\[::ffff:([\da-f]{1,4}):[\da-f]{1,4}\]$/.exec(name);
+  return mapped !== null && Number.parseInt(mapped[1] ?? '0', 16) >> 8 === 127;
+}
+
+/**
+ * Whether `url`, of any scheme, is on the host and port of `origin`, or on the web's port at any spelling of this machine's own address (`localhost`, `[::1]`, anything in 127/8):
+ * after the web is no longer trusted nothing is asked of that port, whoever may have taken it and however the page spells the address.
+ */
 function onOriginHost(url: string, origin: string): boolean {
   try {
-    return new URL(url).host === new URL(origin).host;
+    const target = new URL(url);
+    const web = new URL(origin);
+    return target.host === web.host || (target.port === web.port && isLoopbackName(target.hostname));
   } catch {
     return false;
   }

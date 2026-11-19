@@ -78,17 +78,24 @@ describe('the words of the switch for other devices (design 6.7)', () => {
     expect(t.PROBLEM_NOT_RUNNING).toBe('AIM is not running.');
     expect(t.PROBLEM_NO_ADDRESS).toBe('AIM found no address of this computer on a private network, so no other device can reach it yet.');
     expect(t.OTHER_DEVICES_ASKING).toBe('AIM is already asking whether to let other devices in. Answer that first.');
-    expect(t.OTHER_DEVICES_DECLINED).toBe('You chose to keep other devices off a moment ago. Try again in a minute.');
+    expect(t.declinedSentence(1)).toBe('You chose to keep other devices off a moment ago. Try again in 1 minute.');
+    expect(t.declinedSentence(32)).toBe('You chose to keep other devices off a moment ago. Try again in 32 minutes.');
+    expect(t.OTHER_DEVICES_BUSY).toBe('AIM is already turning this on. Wait a moment.');
+    expect(t.OTHER_DEVICES_HIDDEN).toBe('Show the AIM window first: AIM asks this question only while its window is shown.');
+    expect(t.PROBLEM_NOT_LISTENING_ANYWHERE).toBe('AIM is not listening on any address of this computer yet.');
+    expect(t.PROBLEM_OFF_NOT_SAVED).toBe('Other devices are off now, but AIM could not save that: it will open to them again at its next start. Turn it off again then.');
     expect(t.OTHER_DEVICES_FAILED).toBe('AIM could not change that just now.');
     expect(t.warningAnotherProgram('http://192.168.0.9:8000')).toBe('Another program is answering at http://192.168.0.9:8000. Do not sign in there.');
   });
 
   it('say about a web that ended only what the worker does: the import is recorded as failed (interrupted), the files stay, a card still plugged in imports again with automatic import', async () => {
     const t = await import('./texts.ts');
-    expect(t.WEB_ENDED_TEXT).toMatch(/^AIM's web part stopped, so AIM was ended\. Start AIM again\./);
-    expect(t.WEB_ENDED_TEXT).toContain('recorded as failed (interrupted)');
+    // It is shown when the line arrives, while the worker may still be finishing its file (up to 30 s): what it says is what is going on, in the present.
+    expect(t.WEB_ENDED_TEXT).toMatch(/^AIM's web part stopped, so AIM is being ended in order\. Close this window or quit AIM from the tray, then start it again\. /);
+    expect(t.WEB_ENDED_TEXT).not.toContain('was ended');
+    expect(t.WEB_ENDED_TEXT).toContain('is recorded as failed (interrupted)');
     expect(t.WEB_ENDED_TEXT).toContain('the files already copied stay copied');
-    expect(t.WEB_ENDED_TEXT).toContain('when automatic import is on');
+    expect(t.WEB_ENDED_TEXT).toContain('imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.');
     // What QUIT_QUESTION_DETAIL says of the same stop: the same word for the same thing.
     expect(t.QUIT_QUESTION_DETAIL).toContain('recorded as failed (interrupted)');
     expect(t.WEB_ENDED_TEXT).not.toContain('goes on from where it stopped');

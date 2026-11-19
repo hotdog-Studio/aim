@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { MAX_LINE_BYTES, MAX_MEMBERS, MAX_NAME_CHARS, STATUS_PREFIX, UNNAMED_INTERFACE, createLineReader, createStatusReader, interfaceText, isAddressOf, parseStatusLine } from './status-lines.ts';
+import { MAX_LINE_BYTES, MAX_MEMBERS, MAX_NAME_CHARS, STATUS_PREFIX, UNNAMED_INTERFACE, createLineReader, createStatusReader, interfaceText, isAddressOf, isDoorAddress, parseStatusLine } from './status-lines.ts';
 import type { StatusLine } from './status-lines.ts';
 
 const PORT = 8000;
@@ -116,7 +116,7 @@ describe('parseStatusLine: what a member may hold', () => {
       held('fd7a:115c:a1e0::1', 'Tailscale', 6),
       held('::ffff:10.0.0.9', 'mapped', 6),
     ]);
-    expect(report.held.map((member) => member.address)).toEqual(['192.168.0.3', 'fd7a:115c:a1e0::1', '::ffff:10.0.0.9']);
+    expect(report.held.map((member) => member.address)).toEqual(['192.168.0.3', 'fd7a:115c:a1e0::1']);
   });
 
   it('leaves out a failed member whose address is not one, too', () => {
@@ -132,7 +132,7 @@ describe('parseStatusLine: what a member may hold', () => {
 
   it('keeps an interface\'s name as bounded text: no control or invisible character, no more than 64 characters', () => {
     const rlo = String.fromCodePoint(0x202e);
-    const report = heldOf([held('10.0.0.2', `Eth er
+    const report = heldOf([held('10.0.0.2', `Eth\u0000er
 net${rlo} ${'x'.repeat(200)}`), held('10.0.0.3', `  ${rlo}
  `), held('10.0.0.4', '<script>alert(1)</script>')]);
     const [first, second, third] = report.held.map((member) => member.interface);
@@ -281,5 +281,77 @@ describe('createStatusReader', () => {
     expect(seen).toHaveLength(2);
     expect(log).toHaveBeenCalledTimes(1);
     expect(String(log.mock.calls[0]?.[0])).toContain('the handler broke');
+  });
+});
+
+/** One table of addresses for the shell's range check and the door's own (scripts/lan-door.mjs `addressRange`): [address, family, in a range the door may listen in]. */
+const RANGES: Array<[string, 4 | 6, boolean]> = [
+  ['10.0.0.0', 4, true],
+  ['10.255.255.255', 4, true],
+  ['9.255.255.255', 4, false],
+  ['11.0.0.0', 4, false],
+  ['172.15.255.255', 4, false],
+  ['172.16.0.0', 4, true],
+  ['172.31.255.255', 4, true],
+  ['172.32.0.0', 4, false],
+  ['192.167.255.255', 4, false],
+  ['192.168.0.0', 4, true],
+  ['192.168.255.255', 4, true],
+  ['192.169.0.0', 4, false],
+  ['100.63.255.255', 4, false],
+  ['100.64.0.0', 4, true],
+  ['100.127.255.255', 4, true],
+  ['100.128.0.0', 4, false],
+  ['0.0.0.0', 4, false],
+  ['127.0.0.1', 4, false],
+  ['127.255.255.254', 4, false],
+  ['8.8.8.8', 4, false],
+  ['169.254.1.1', 4, false],
+  ['255.255.255.255', 4, false],
+  ['224.0.0.1', 4, false],
+  ['fd00::', 6, true],
+  ['fd00::1', 6, true],
+  ['fd7a:115c:a1e0::1', 6, true],
+  ['fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff', 6, true],
+  ['FD00::1', 6, true],
+  ['fc00::1', 6, false],
+  ['fe00::1', 6, false],
+  ['fe80::1', 6, false],
+  ['::', 6, false],
+  ['::1', 6, false],
+  ['::ffff:10.0.0.1', 6, false],
+  ['::ffff:192.168.0.1', 6, false],
+  ['2001:db8::1', 6, false],
+  ['2606:4700::1111', 6, false],
+  ['ff02::1', 6, false],
+  ['00fd::1', 6, false],
+  ['10.0.0.1', 6, false],
+  ['fd00::1', 4, false],
+  ['not an address', 4, false],
+  ['', 6, false],
+];
+
+describe('isDoorAddress: the ranges the door listens in (design 6.7)', () => {
+  it.each(RANGES)('%s as IPv%i: %s', (address, family, inRange) => {
+    expect(isDoorAddress(address, family)).toBe(inRange);
+  });
+
+  it('says the same as the function of the door itself on the whole table (scripts/lan-door.mjs, read by importing it)', async () => {
+    const door = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/lan-door.mjs');
+    const { addressRange } = (await import(/* @vite-ignore */ pathToFileURL(door).href)) as { addressRange: (address: string, family: 4 | 6) => string | undefined };
+    for (const [address, family, inRange] of RANGES) {
+      expect(addressRange(address, family) !== undefined, `the door, ${address}`).toBe(inRange);
+      expect(isDoorAddress(address, family), `the shell, ${address}`).toBe(addressRange(address, family) !== undefined);
+    }
+  });
+
+  it('keeps only such addresses of a report, held and failed alike', () => {
+    const four = ['10.0.0.2', '0.0.0.0', '127.0.0.1', '8.8.8.8', '255.255.255.255', '172.20.1.1', '192.168.1.1', '100.100.1.1'];
+    const six = ['fd00::2', '::', '::1', '::ffff:10.0.0.1', 'fe80::1', '2001:db8::1'];
+    const all = [...four.map((address) => ({ address, family: 4 as const, interface: 'x', code: 'EADDRINUSE' })), ...six.map((address) => ({ address, family: 6 as const, interface: 'x', code: 'EADDRINUSE' }))];
+    const parsed = parseStatusLine(line({ type: 'door', state: 'on', port: PORT, held: all, failed: all }), PORT);
+    if (parsed.kind !== 'status' || parsed.status.type !== 'door' || parsed.status.state !== 'on') throw new Error('not a report');
+    expect(parsed.status.held.map((member) => member.address)).toEqual(['10.0.0.2', '172.20.1.1', '192.168.1.1', '100.100.1.1', 'fd00::2']);
+    expect(parsed.status.failed.map((member) => member.address)).toEqual(['10.0.0.2', '172.20.1.1', '192.168.1.1', '100.100.1.1', 'fd00::2']);
   });
 });

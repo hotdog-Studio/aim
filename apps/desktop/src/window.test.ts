@@ -750,7 +750,62 @@ describe('declineClientCertificate', () => {
 
 describe('a web that is no longer trusted (design 6.7: the web ended, or a stop began)', () => {
   const ALL_URLS = [`${ORIGIN}/`, `${ORIGIN}/api/events`, `${ORIGIN}/_next/static/chunks/main.js`, 'ws://127.0.0.1:8000/socket', 'https://127.0.0.1:8000/', 'http://127.0.0.1:8000/a@b/'];
-  const OTHER_URLS = ['https://example.com/', 'http://localhost:8000/', 'http://127.0.0.1:8001/state', 'http://127.0.0.1:80001/', 'file:///C:/app/static/failed.html', 'not a url', ''];
+  const OTHER_URLS = ['https://example.com/', 'http://127.0.0.1:8001/state', 'http://127.0.0.1:80001/', 'file:///C:/app/static/failed.html', 'not a url', ''];
+
+  // Design 6.7: the web's port may change hands under any spelling of the machine's own address, so after the throw all of them are cancelled.
+  const LOOPBACK_URLS = [
+    'http://localhost:8000/',
+    'http://LOCALHOST:8000/x',
+    'http://localhost.:8000/',
+    'http://app.localhost:8000/',
+    'https://localhost:8000/',
+    'http://[::1]:8000/',
+    'ws://[::1]:8000/socket',
+    'http://127.0.0.2:8000/',
+    'http://127.255.255.255:8000/',
+    'http://127.1:8000/',
+    'http://2130706433:8000/',
+    'http://0x7f.1:8000/',
+    'http://0.0.0.0:8000/',
+    'http://[::]:8000/',
+    'http://[::ffff:127.0.0.1]:8000/',
+    'http://[::ffff:7f00:1]:8000/',
+  ];
+  const NOT_THE_PORT = [
+    'http://localhost:8001/',
+    'http://localhost/',
+    'http://127.0.0.2:8001/',
+    'http://[::1]:80001/',
+    'http://128.0.0.1:8000/',
+    'http://126.255.255.255:8000/',
+    'http://localhost.example.com:8000/',
+    'http://notlocalhost:8000/',
+    'http://example.com:8000/',
+    'http://[::2]:8000/',
+    'http://[::ffff:10.0.0.1]:8000/',
+    'http://10.0.0.1:8000/',
+  ];
+
+  it('cancels every spelling of the machine\'s own address on the web\'s port once thrown (localhost, ::1, all of 127/8), before and in flight, and no other host or port', () => {
+    const fake = fakeSession();
+    const trust = createDistrust();
+    attachSecret(fake.session, ORIGIN, SECRET, trust);
+    refuseAfterDistrust(fake.session, ORIGIN, trust);
+    const ok = { statusCode: 200, resourceType: 'xhr' };
+    for (const url of [...LOOPBACK_URLS, ...NOT_THE_PORT]) {
+      expect(fake.cancelled(url), `before: ${url}`).toBe(false);
+      expect(fake.answer({ url, ...ok }), `before: ${url}`).toEqual({});
+    }
+    trust.distrust();
+    for (const url of LOOPBACK_URLS) {
+      expect(fake.cancelled(url), url).toBe(true);
+      expect(fake.answer({ url, ...ok }), url).toEqual({ cancel: true });
+    }
+    for (const url of NOT_THE_PORT) {
+      expect(fake.cancelled(url), url).toBe(false);
+      expect(fake.answer({ url, ...ok }), url).toEqual({});
+    }
+  });
 
   it('is a switch that is off, can be thrown once, and has no way back', () => {
     const trust = createDistrust();

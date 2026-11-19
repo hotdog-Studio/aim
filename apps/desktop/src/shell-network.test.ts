@@ -5,11 +5,14 @@ import { DEFAULT_SETTINGS } from './settings.ts';
 import type { StatusLine } from './status-lines.ts';
 import {
   OTHER_DEVICES_ASKING,
-  OTHER_DEVICES_DECLINED,
+  OTHER_DEVICES_HIDDEN,
   PROBLEM_LOGIN_OFF,
   PROBLEM_NOT_RUNNING,
+  PROBLEM_OFF_NOT_SAVED,
   PROBLEM_REFUSED,
   STOPPING_HEADING,
+  TRAY_STATUS_STOPPING,
+  declinedSentence,
   STOPPING_UNASKED_DETAIL,
   UNEXPECTED_EXIT_HEADING,
   WEB_ENDED_TEXT,
@@ -92,11 +95,8 @@ describe('turning it on', () => {
     expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true, otherDevices: true });
   });
 
-  it('keeps off on Keep off: nothing is stored or sent, and a window that was hidden is hidden again', async () => {
+  it('keeps off on Keep off: nothing is stored or sent, and the window stays as it was', async () => {
     const h = await running({ tray: true });
-    expect(h.handlers().mayClose()).toBe(false);
-    await flush();
-    expect(h.shell.windowHidden()).toBe(true);
     h.events.length = 0;
     const call = devices(h).set(true);
     await flush();
@@ -105,7 +105,7 @@ describe('turning it on', () => {
     await expect(call).resolves.toMatchObject({ on: false, problem: null });
     expect(h.file().otherDevices).toBe(false);
     expect(h.lan).not.toHaveBeenCalled();
-    expect(h.events.at(-1)).toBe('hide');
+    expect(h.events).not.toContain('hide');
   });
 
   it('refuses a second call while the question is open, and for a minute after Keep off, by the shell\'s own clock', async () => {
@@ -116,14 +116,34 @@ describe('turning it on', () => {
     expect(h.openDeviceQuestions()).toBe(1);
     h.answerDevices(false);
     await first;
-    h.advance(59_999);
-    await expect(devices(h).set(true)).rejects.toThrow(OTHER_DEVICES_DECLINED);
-    h.advance(1);
+    // The wall clock does not end it, and the clock that cannot go backwards does.
+    h.advance(10 * 60_000);
+    h.advanceMonotonic(59_999);
+    await expect(devices(h).set(true)).rejects.toThrow(declinedSentence(1));
+    h.advanceMonotonic(1);
     const again = devices(h).set(true);
     await flush();
     expect(h.openDeviceQuestions()).toBe(1);
     h.answerDevices(false);
     await again;
+  });
+
+  it('asks only while the window is shown: a call from a hidden window is refused, with no question and without showing the window', async () => {
+    const h = await running({ tray: true });
+    h.handlers().mayClose();
+    await flush();
+    expect(h.shell.windowHidden()).toBe(true);
+    h.events.length = 0;
+    await expect(devices(h).set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+    expect(h.openDeviceQuestions()).toBe(0);
+    expect(h.events).toEqual([]);
+    expect(h.shell.windowHidden()).toBe(true);
+    h.shell.reveal();
+    const call = devices(h).set(true);
+    await flush();
+    expect(h.openDeviceQuestions()).toBe(1);
+    h.answerDevices(false);
+    await call;
   });
 
   it('counts a question that cannot be shown as Keep off, logs it, and does not start the minute', async () => {
@@ -214,11 +234,83 @@ describe('turning it off', () => {
     expect(h.openDeviceQuestions()).toBe(0);
   });
 
-  it('closes the door even when the settings file cannot be written, and tells the page it could not save', async () => {
+  it('closes the door even when the settings file cannot be written: the switch reads off and the state says the off is not saved', async () => {
     const h = await running({ saved: { ...DEFAULT_SETTINGS, otherDevices: true } });
     h.breakWrites(true);
-    await expect(devices(h).set(false)).rejects.toThrow('AIM could not change that just now.');
+    await expect(devices(h).set(false)).resolves.toEqual({ on: false, port: null, addresses: [], nameUrl: null, warnings: [], problem: PROBLEM_OFF_NOT_SAVED });
     expect(h.lan.mock.calls.at(-1)).toEqual(['off']);
+    expect(h.file().otherDevices).toBe(true);
+  });
+
+  describe('an off that could not be saved (design 6.7)', () => {
+    async function pending() {
+      const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true } });
+      h.breakWrites(true);
+      await devices(h).set(false);
+      return h;
+    }
+
+    it('is written with the next change of the settings file that works, through the same chain, and the sentence goes', async () => {
+      const h = await pending();
+      expect(h.file().otherDevices).toBe(true);
+      h.breakWrites(false);
+      await h.pageSettings().update({ trayHintShown: true });
+      await flush();
+      expect(h.file()).toMatchObject({ otherDevices: false, trayHintShown: true });
+      await expect(devices(h).get()).resolves.toMatchObject({ on: false, problem: null });
+    });
+
+    it('is tried when a stop is asked, before the stop is sent, and the stop is sent whether it worked or not', async () => {
+      const works = await pending();
+      works.breakWrites(false);
+      works.shell.requestStop();
+      expect(works.server.stop).not.toHaveBeenCalled();
+      await flush();
+      expect(works.file().otherDevices).toBe(false);
+      expect(works.server.stop).toHaveBeenCalledOnce();
+      const lastWrite = works.writeSettings.mock.invocationCallOrder.at(-1) ?? Number.POSITIVE_INFINITY;
+      expect(lastWrite).toBeLessThan(works.server.stop.mock.invocationCallOrder[0] ?? 0);
+
+      const fails = await pending();
+      fails.shell.requestStop();
+      await flush();
+      expect(fails.file().otherDevices).toBe(true);
+      expect(fails.server.stop).toHaveBeenCalledOnce();
+    });
+
+    it('is tried when the supervisor ends, too', async () => {
+      const h = await pending();
+      h.breakWrites(false);
+      h.server.exit(1);
+      await flush();
+      expect(h.file().otherDevices).toBe(false);
+    });
+
+    it('is dropped when the user turns the switch on again: nothing is written for the off after it', async () => {
+      const h = await pending();
+      h.breakWrites(false);
+      h.shell.reveal();
+      const call = devices(h).set(true);
+      await flush();
+      h.answerDevices(true);
+      await flush();
+      h.say(doorOn(held('10.0.0.2')));
+      await call;
+      expect(h.file().otherDevices).toBe(true);
+      await h.pageSettings().update({ trayHintShown: true });
+      h.shell.requestStop();
+      await flush();
+      expect(h.file().otherDevices).toBe(true);
+    });
+
+    it('what the next start does: opens the door again while the file still says on, and nothing once it says off', async () => {
+      const failed = await pending();
+      expect((await running({ saved: failed.file() })).lan.mock.calls).toEqual([['on']]);
+      failed.breakWrites(false);
+      await failed.pageSettings().update({ trayHintShown: true });
+      await flush();
+      expect((await running({ saved: failed.file() })).lan).not.toHaveBeenCalled();
+    });
   });
 });
 
@@ -435,6 +527,16 @@ describe('a web that has ended (design 6.7)', () => {
 });
 
 describe('a stop the shell did not ask for', () => {
+  it('on the `stopping` line the tray says AIM is stopping, not idle or an import that no longer runs', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing 3 of 9');
+    expect(h.trayView().status).toBe('Importing 3 of 9');
+    const refreshes = h.trayHandle.refresh.mock.calls.length;
+    h.say(STOPPING);
+    expect(h.trayView().status).toBe(TRAY_STATUS_STOPPING);
+    expect(h.trayHandle.refresh.mock.calls.length).toBeGreaterThan(refreshes);
+  });
+
   it('on the `stopping` line, while running: the window is distrusted first and shows the stopping page; the exit then says how it ended', async () => {
     const h = await running();
     h.events.length = 0;

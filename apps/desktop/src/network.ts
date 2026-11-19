@@ -12,13 +12,14 @@
 //   - what the page is told of the door is built from the supervisor's status lines only, each member checked (`status-lines.ts`), the port the
 //     web's, every problem one fixed sentence of the shell, never an error's or a line's own text.
 import type { QuestionDialog } from './quit-question.ts';
-import { isAddressOf } from './status-lines.ts';
+import { isDoorAddress } from './status-lines.ts';
 import type { DoorMember, FailedMember, StatusLine } from './status-lines.ts';
 import {
   OTHER_DEVICES_ALLOW,
   OTHER_DEVICES_ASKING,
-  OTHER_DEVICES_DECLINED,
+  OTHER_DEVICES_BUSY,
   OTHER_DEVICES_FAILED,
+  OTHER_DEVICES_HIDDEN,
   OTHER_DEVICES_KEEP_OFF,
   OTHER_DEVICES_QUESTION_DETAIL,
   OTHER_DEVICES_QUESTION_MESSAGE,
@@ -26,9 +27,12 @@ import {
   PROBLEM_DOOR_DOWN,
   PROBLEM_LOGIN_OFF,
   PROBLEM_NOT_LISTENING,
+  PROBLEM_NOT_LISTENING_ANYWHERE,
   PROBLEM_NOT_RUNNING,
   PROBLEM_NO_ADDRESS,
+  PROBLEM_OFF_NOT_SAVED,
   PROBLEM_REFUSED,
+  declinedSentence,
   warningAnotherProgram,
 } from './texts.ts';
 
@@ -74,8 +78,9 @@ export type LanCommand = 'on' | 'off';
 /** How long a call that opens the door waits for the supervisor to say something about it. */
 export const DOOR_WAIT_MS = 10_000;
 
-/** After a Keep off, a further ask is refused for this long. */
+/** After a Keep off, a further ask is refused for this long; the refusal doubles after each Keep off (a minute, two, four, ...) up to `KEEP_OFF_REFUSAL_MAX_MS`, and is a minute again after an Allow or at a new start. */
 export const KEEP_OFF_REFUSAL_MS = 60_000;
+export const KEEP_OFF_REFUSAL_MAX_MS = 32 * 60_000;
 
 /** The web's own test of "the login is off" (`authDisabled` in apps/web/src/server/env.ts; `network.test.ts` compares the two on a table). */
 export const loginIsOff = (env: NodeJS.ProcessEnv): boolean => env.AIM_AUTH === 'off' || env.AIM_USERNAME === '';
@@ -111,6 +116,8 @@ export interface StateInput {
   door: DoorView;
   /** The supervisor said nothing about the door in `DOOR_WAIT_MS` after it was opened. */
   timedOut: boolean;
+  /** The user turned the switch off and the settings file could not be written: it still says on. */
+  pendingOff: boolean;
   /** The web's port, when there is one. */
   port: number | undefined;
   /** The computer's name (`os.hostname()`), as the system gives it. */
@@ -123,12 +130,18 @@ const urlOf = (member: DoorMember, port: number): string => {
   return `http://${host}:${port}`;
 };
 
+/** What is wrong with a door that is on: nothing when it holds an address; no address found at all; or addresses found and none held (every bind failed). */
+function listeningProblem(held: number, failed: number): string | null {
+  if (held > 0) return null;
+  return failed === 0 ? PROBLEM_NO_ADDRESS : PROBLEM_NOT_LISTENING_ANYWHERE;
+}
+
 /** What the page is told, from what the shell knows. Every sentence is one of `texts.ts`. */
 export function describeState(input: StateInput): OtherDevicesState {
   const { on, door, port } = input;
   const bare = (problem: string | null, shownPort: number | null = null): OtherDevicesState => ({ on, port: shownPort, addresses: [], nameUrl: null, warnings: [], problem });
   if (!input.running || port === undefined) return bare(PROBLEM_NOT_RUNNING);
-  if (!on) return bare(null);
+  if (!on) return bare(input.pendingOff ? PROBLEM_OFF_NOT_SAVED : null);
   if (input.loginOff) return bare(PROBLEM_LOGIN_OFF);
   switch (door.kind) {
     case 'unknown':
@@ -139,8 +152,8 @@ export function describeState(input: StateInput): OtherDevicesState {
     case 'down':
       return bare(PROBLEM_DOOR_DOWN, port);
     case 'on': {
-      const held = door.held.filter((member) => isAddressOf(member.address, member.family));
-      const warnings = door.failed.filter((member) => ANOTHER_PROGRAM_CODES.has(member.code) && isAddressOf(member.address, member.family)).map((member) => warningAnotherProgram(urlOf(member, port)));
+      const held = door.held.filter((member) => isDoorAddress(member.address, member.family));
+      const warnings = door.failed.filter((member) => ANOTHER_PROGRAM_CODES.has(member.code) && isDoorAddress(member.address, member.family)).map((member) => warningAnotherProgram(urlOf(member, port)));
       const named = held.length > 0 && door.failed.length === 0 && isHostName(input.hostName);
       return {
         on,
@@ -148,7 +161,7 @@ export function describeState(input: StateInput): OtherDevicesState {
         addresses: held.map((member) => ({ url: urlOf(member, port), interface: member.interface })),
         nameUrl: named ? `http://${input.hostName}:${port}` : null,
         warnings,
-        problem: held.length === 0 ? PROBLEM_NO_ADDRESS : null,
+        problem: listeningProblem(held.length, door.failed.length),
       };
     }
   }
@@ -185,10 +198,13 @@ export interface OtherDevicesDeps {
   remembered: () => boolean;
   /** Writes `otherDevices` through the settings store; rejects when it cannot. */
   remember: (on: boolean) => Promise<void>;
+  /** The window is shown (not hidden by a close): the question is asked only then. */
+  shown: () => boolean;
   /** Writes `lan on` or `lan off` to the supervisor. */
   lan: (command: LanCommand) => void;
   /** The native question: true for Allow. A question that cannot be shown rejects. */
   ask: () => Promise<boolean>;
+  /** A clock that cannot go backwards, in milliseconds (`performance.now()`): every time bound here is measured on it, never on the wall clock. */
   now: () => number;
   /** A pause that rejects when `signal` aborts (the shell's clock). */
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -206,6 +222,12 @@ export interface OtherDevices {
   started: () => void;
   /** AIM is no longer `running`: the picture of the door is forgotten. */
   forget: () => void;
+  /** A change of the settings file worked (`stored` is what it says of the switch): an off that was not saved is written again when the file still says on. */
+  saved: (stored: boolean) => void;
+  /** Writes an off that was not saved once more (when a stop is asked); never rejects. */
+  retryOff: () => Promise<void>;
+  /** An off is waiting to be saved. */
+  offPending: () => boolean;
 }
 
 const ignore = (): void => undefined;
@@ -218,8 +240,14 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
   let timedOut = false;
   /** The question is open. */
   let asking = false;
-  /** When the user last chose Keep off. */
+  /** When the user last chose Keep off, and how many Keep offs have followed one another since the last Allow. */
   let keptOffAt: number | undefined;
+  let keptOffCount = 0;
+  /** A turning-on is under way, from the question until it is decided. */
+  let turningOn = false;
+  /** The user turned the switch off and the file could not be written: kept for this run, written again at every change that works and when a stop is asked. */
+  let pendingOff = false;
+  let retrying: Promise<void> | undefined;
   /** The wait for the supervisor's first word on the door, with the timer that ends it. */
   let waiting: { done: PromiseWithResolvers<void>; timer: AbortController } | undefined;
 
@@ -230,7 +258,7 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
   };
 
   const state = (): OtherDevicesState =>
-    describeState({ on: isOn(), running: deps.running(), loginOff: loginOff(), door, timedOut, port: deps.port(), hostName: deps.hostName() });
+    describeState({ on: isOn(), running: deps.running(), loginOff: loginOff(), door, timedOut, pendingOff, port: deps.port(), hostName: deps.hostName() });
 
   /** Ends the wait, whether the supervisor spoke or the time was up. */
   function release(): void {
@@ -282,14 +310,21 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
     release();
   }
 
-  /** The question, at most one at a time, and not again for a minute after Keep off. True when the user allowed. */
+  /** The question, not again for a while after Keep off (a minute, doubling at each one up to 32 minutes). True when the user allowed. */
   async function allowed(): Promise<boolean> {
-    if (asking) throw new OtherDevicesError(OTHER_DEVICES_ASKING);
-    if (keptOffAt !== undefined && deps.now() - keptOffAt < KEEP_OFF_REFUSAL_MS) throw new OtherDevicesError(OTHER_DEVICES_DECLINED);
+    if (keptOffAt !== undefined) {
+      const left = keptOffAt + Math.min(KEEP_OFF_REFUSAL_MS * 2 ** (keptOffCount - 1), KEEP_OFF_REFUSAL_MAX_MS) - deps.now();
+      if (left > 0) throw new OtherDevicesError(declinedSentence(Math.ceil(left / KEEP_OFF_REFUSAL_MS)));
+    }
     asking = true;
     try {
       const answer = await deps.ask();
-      if (!answer) keptOffAt = deps.now();
+      if (answer) {
+        keptOffCount = 0;
+      } else {
+        keptOffCount++;
+        keptOffAt = deps.now();
+      }
       return answer;
     } catch (error) {
       // A question that cannot be shown counts as Keep off, and does not start the minute: the user did not refuse.
@@ -305,17 +340,27 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
   async function turnOn(): Promise<OtherDevicesState> {
     if (isOn()) return state();
     if (loginOff()) throw new OtherDevicesError(PROBLEM_LOGIN_OFF);
-    if (!(await allowed())) return state();
-    // The question was open for as long as the user took: AIM may have ended meanwhile.
-    if (!deps.running()) throw notRunning();
+    // The question is asked only while the window is shown, and only one turning-on is under way, from the question until it is decided.
+    if (!deps.shown()) throw new OtherDevicesError(OTHER_DEVICES_HIDDEN);
+    if (turningOn) throw new OtherDevicesError(asking ? OTHER_DEVICES_ASKING : OTHER_DEVICES_BUSY);
+    turningOn = true;
     try {
-      await deps.remember(true);
-    } catch (error) {
-      deps.log(error);
-      throw new OtherDevicesError(OTHER_DEVICES_FAILED);
+      if (!(await allowed())) return state();
+      // The question was open for as long as the user took: AIM may have ended meanwhile.
+      if (!deps.running()) throw notRunning();
+      try {
+        await deps.remember(true);
+      } catch (error) {
+        deps.log(error);
+        throw new OtherDevicesError(OTHER_DEVICES_FAILED);
+      }
+      if (!deps.running()) throw notRunning();
+      decided = true;
+      // An off that was not saved is dropped: the user has said on, and the file now says it too.
+      pendingOff = false;
+    } finally {
+      turningOn = false;
     }
-    if (!deps.running()) throw notRunning();
-    decided = true;
     door = { kind: 'unknown' };
     deps.lan('on');
     await waitForDoor();
@@ -331,11 +376,29 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
     release();
     try {
       await deps.remember(false);
+      pendingOff = false;
     } catch (error) {
+      // The door is closed, but the file still says on: the off stays pending and is written again (`saved`, `retryOff`); the state says so.
       deps.log(error);
-      throw new OtherDevicesError(OTHER_DEVICES_FAILED);
+      pendingOff = decided === false;
     }
     return state();
+  }
+
+  /** Writes the pending off once more; never rejects. One write at a time. */
+  function retryOff(): Promise<void> {
+    if (!pendingOff) return Promise.resolve();
+    retrying ??= (async () => {
+      try {
+        await deps.remember(false);
+        if (decided !== true) pendingOff = false;
+      } catch (error) {
+        deps.log(error);
+      } finally {
+        retrying = undefined;
+      }
+    })();
+    return retrying;
   }
 
   return {
@@ -354,5 +417,11 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
       void waitForDoor();
     },
     forget,
+    saved: (stored) => {
+      // Not while the user is turning it on: the write that says on is theirs, and the off it replaces is dropped when it is decided.
+      if (pendingOff && stored && !turningOn) void retryOff();
+    },
+    retryOff,
+    offPending: () => pendingOff,
   };
 }
