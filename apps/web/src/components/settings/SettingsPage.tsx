@@ -6,6 +6,7 @@ import type { HealthView, ToolView } from '@aim/core/events';
 import type { NotifyEventName } from '@aim/core/notifications';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { AppSettings, GeneralSettings, NotifierInstance, SourceInstance } from '@aim/core/settings';
+import { useDesktop } from '../../hooks/useDesktop.ts';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '@aim/core/util';
 import { sameJson } from '../../lib/json.ts';
@@ -35,6 +36,7 @@ import { ERROR, HINT, MUTED, WARNING } from '../ui/text.ts';
 import { AccountSection } from './AccountSection.tsx';
 import { AddInstance } from './AddInstance.tsx';
 import { EventChecklist } from './EventChecklist.tsx';
+import { FilePicker } from './FilePicker.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
 import { PipelineList } from './PipelineList.tsx';
@@ -45,7 +47,11 @@ import { ToolsSection } from './ToolsSection.tsx';
 
 /** Custom SchemaForm widgets by their `widget` meta name: `dir` is the directory picker. */
 const WIDGETS: Widgets = { dir: RootPicker };
-const REGISTERED = Object.keys(WIDGETS);
+/**
+ * The same in the desktop app, which also has the system's file dialog: `file` is the file picker (design 6.5). A browser does not
+ * register it, so a `file` field falls through to its plain text input there, exactly as a field with no widget does.
+ */
+const APP_WIDGETS: Widgets = { ...WIDGETS, file: FilePicker };
 
 /** What a PUT of the whole document came to. */
 type PutResult =
@@ -272,6 +278,8 @@ export function SettingsPage({
   tz,
 }: Readonly<SettingsPageProps>): ReactElement {
   const { plugins, plugin_errors } = initial;
+  const widgets = useDesktop() === undefined ? WIDGETS : APP_WIDGETS;
+  const registered = Object.keys(widgets);
   const [doc, setDoc] = useState(() => inPipelineOrder(initial.settings));
   const [general, setGeneral] = useState(() => generalFormOf(doc.general));
   const [pipeline, setPipeline] = useState(() => pipelineOf(doc));
@@ -460,7 +468,7 @@ export function SettingsPage({
           void save(
             'sources',
             (stored) => ({ ...stored, sources }),
-            sourceClaims(sources, plugins, REGISTERED),
+            sourceClaims(sources, plugins, registered),
             (saved) => setSources(afterSave(sources, saved.sources)),
           )
         }
@@ -470,7 +478,7 @@ export function SettingsPage({
           plugins={plugins}
           pluginErrors={plugin_errors}
           errors={errorsOf('sources')}
-          widgets={WIDGETS}
+          widgets={widgets}
           tools={tools}
           onChange={changeSources}
         />
@@ -480,7 +488,7 @@ export function SettingsPage({
         showWarnings
         {...sectionProps('pipeline', !sameJson(pipeline, pipelineOf(doc)))}
         onSave={() =>
-          void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, REGISTERED), (saved) =>
+          void save('pipeline', (stored) => ({ ...stored, ...pipeline }), pipelineClaims(pipeline, plugins, registered), (saved) =>
             setPipeline(afterSave(pipeline, pipelineOf(saved))),
           )
         }
@@ -490,7 +498,7 @@ export function SettingsPage({
           exporters={pipeline.exporters}
           plugins={plugins}
           errors={errorsOf('pipeline')}
-          widgets={WIDGETS}
+          widgets={widgets}
           tools={tools}
           onChange={changePipeline}
         />
@@ -503,7 +511,7 @@ export function SettingsPage({
             'notifiers',
             // inbox_events is `general`'s only key this section owns: the rest of the stored general stays.
             (stored) => ({ ...stored, general: { ...stored.general, inbox_events: inbox }, notifiers }),
-            notifierClaims(notifiers, plugins, REGISTERED),
+            notifierClaims(notifiers, plugins, registered),
             (saved) => {
               setNotifiers(afterSave(notifiers, saved.notifiers));
               setInbox(afterSave(inbox, saved.general.inbox_events));
@@ -531,7 +539,7 @@ export function SettingsPage({
                   errors={errorsOf('notifiers')}
                   lastDelivery={notifierHealth[notifier.id]}
                   tz={tz}
-                  widgets={WIDGETS}
+                  widgets={widgets}
                   onChange={(next) => changeNotifiers(notifiers.map((n, i) => (i === index ? next : n)))}
                   onRemove={() => changeNotifiers(notifiers.filter((_, i) => i !== index))}
                 />

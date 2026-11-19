@@ -1,11 +1,13 @@
 import { useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
+import { useDesktop } from '../../hooks/useDesktop.ts';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import { formatBytes } from '../../lib/format.ts';
 import { dirsUrl, notesMountpoint, parentOf } from '../../lib/root-picker.ts';
 import type { DirListing } from '../../lib/root-picker.ts';
 import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
+import { ChooseField } from './ChooseField.tsx';
 import type { WidgetProps } from './SchemaForm.tsx';
 
 /** What the inline browser shows: nothing yet, a listing, or why there is none. */
@@ -61,7 +63,7 @@ function Listing({ listing, onPick }: Readonly<{ listing: DirListing; onPick(pat
  * shows inline, with the allowed roots one click away. An emptied input removes the key, so
  * the default applies. While the browser is open, Browse names it (`aria-controls`).
  */
-export function RootPicker({ value, onChange, error, schema, label }: Readonly<WidgetProps>): ReactElement {
+function WebRootPicker({ value, onChange, error, schema, label }: Readonly<WidgetProps>): ReactElement {
   const id = useId();
   const text = typeof value === 'string' ? value : '';
   const draft = useDraftText(text);
@@ -155,5 +157,33 @@ export function RootPicker({ value, onChange, error, schema, label }: Readonly<W
         </div>
       )}
     </div>
+  );
+}
+
+/** What the system's folder dialog says when it cannot be opened. */
+export const FOLDER_DIALOG_FAILED = 'AIM could not open the folder dialog. Type the folder instead.';
+
+/**
+ * A directory setting (`widget: 'dir'`). In a browser it is the web's own picker, above. In the desktop app (design 6.5) it is the text
+ * input and **Choose…**, which opens the system's folder dialog at the field's value, where a new folder may be made; the web's own
+ * folder list is not shown there. The typed value still works: a restic repository, which also takes a URL, is typed and saved as it
+ * was typed. `note` is a sentence for under the field in the app (the OneDrive note, D119).
+ */
+export function RootPicker({ note, ...field }: Readonly<WidgetProps & { note?: string }>): ReactElement {
+  const desktop = useDesktop();
+  if (desktop === undefined) return <WebRootPicker {...field} />;
+  const text = typeof field.value === 'string' ? field.value : '';
+  const description = field.schema['description'];
+  return (
+    <ChooseField
+      label={field.label}
+      value={text}
+      onChange={field.onChange}
+      error={field.error}
+      help={typeof description === 'string' && description !== '' ? description : undefined}
+      note={note}
+      choose={() => desktop.pickFolder(text === '' ? {} : { defaultPath: text })}
+      failure={FOLDER_DIALOG_FAILED}
+    />
   );
 }

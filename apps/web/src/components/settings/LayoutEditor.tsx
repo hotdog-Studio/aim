@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { LAYOUT_PRESETS, PRESET_IDS } from '@aim/core/layout';
 import type { PresetId, TreeNode } from '@aim/core/layout';
+import { useDesktop } from '../../hooks/useDesktop.ts';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api } from '../../lib/api.ts';
 import type { FieldError } from '@aim/core/util';
@@ -155,6 +156,8 @@ function FolderName({
 
 /** The root pickers, when the type declares `root`; each with its default from the schema. */
 function RootPickers({ value, fields, mirrored, errorAt, set, pathPrefix }: Readonly<PartProps & { pathPrefix: string }>): ReactElement | null {
+  // The app says under the root why its default import folder is not in Pictures, when it kept it out of OneDrive (D119).
+  const importFolderNote = useDesktop()?.importFolderNote ?? undefined;
   if (!Object.hasOwn(fields, 'root')) return null;
   const props = ({ key, label, schema }: (typeof ROOTS)[number]): WidgetProps => {
     const merged = { ...schema, ...fields[key] };
@@ -170,7 +173,7 @@ function RootPickers({ value, fields, mirrored, errorAt, set, pathPrefix }: Read
   return (
     <div className="space-y-2">
       {ROOTS.filter((root) => Object.hasOwn(fields, root.key) && !(mirrored && MIRRORED_KEYS.includes(root.key))).map((root) => (
-        <RootPicker key={root.key} {...props(root)} />
+        <RootPicker key={root.key} {...props(root)} note={root.key === 'root' ? importFolderNote : undefined} />
       ))}
     </div>
   );
