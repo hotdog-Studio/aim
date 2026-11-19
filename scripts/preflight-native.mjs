@@ -38,7 +38,7 @@
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, readlink } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -163,10 +163,26 @@ export async function commandLineOf(platform, env, io, pid) {
   try {
     if (platform === 'win32') {
       const powershell = systemTool(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const script = `Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | ForEach-Object { $_.CommandLine }`;
+      // PowerShell writes to a pipe in the console's OEM code page (a `ü` comes back as U+FFFD) unless told: the command line of a folder with a non-ASCII letter is read as UTF-8.
+      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' | ForEach-Object { $_.CommandLine }`;
       return (await io.run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script])).trim();
     }
     return (await io.readFile(`/proc/${pid}/cmdline`)).replaceAll('\0', ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * What the process `pid` runs, as the text the check compares with the folder's own Node (see `nodeRunProblems`): on Windows its command line, elsewhere the target
+ * of /proc/<pid>/exe (the real path of its executable, which a process cannot rename the way Next's server renames its title and its command line), without the
+ * " (deleted)" the kernel appends to a file that was removed. Empty when it cannot be read. `io` as for `listProcesses`, with `readlink(file)` too.
+ */
+export async function programOf(platform, env, io, pid) {
+  if (platform === 'win32') return commandLineOf(platform, env, io, pid);
+  if (!Number.isInteger(pid) || pid <= 0) return '';
+  try {
+    return (await io.readlink(`/proc/${pid}/exe`)).replace(/ \(deleted\)$/, '');
   } catch {
     return '';
   }
@@ -201,13 +217,28 @@ export function killTarget(shape, { tree, supervisorPid, lockPid }) {
   return tree.find((p) => p.ppid === supervisorPid && /^aim-helper(\.exe)?$/i.test(p.name))?.pid;
 }
 
-/** True for a process of Node itself (`node`, `node.exe`). */
-export const isNodeProcess = (p) => /^node(\.exe)?$/i.test(p.name);
+/** True for a program of AIM's own Windows job that is not one of the three (the helper that ends the job, and the console host of a child). */
+const isHelperProcess = (p) => /^(aim-helper|conhost)(\.exe)?$/i.test(p.name);
+
+/**
+ * The three that make AIM, found by their place in the supervisor's tree and never by a process's name or command line (Next's server renames its own process:
+ * `next-server (v16.4.5)`): the supervisor, the worker (the lock's pid) and the web, which is the supervisor's other child (the helpers of the Windows job are not).
+ * Returns `[{ role, pid }]` for those that are there.
+ */
+export function appRoles({ tree, supervisorPid, lockPid }) {
+  const roles = [];
+  if (tree.some((p) => p.pid === supervisorPid)) roles.push({ role: 'the supervisor', pid: supervisorPid });
+  if (tree.some((p) => p.pid === lockPid)) roles.push({ role: 'the worker', pid: lockPid });
+  for (const p of tree) {
+    if (p.ppid === supervisorPid && p.pid !== lockPid && p.pid !== supervisorPid && !isHelperProcess(p)) roles.push({ role: 'the web', pid: p.pid });
+  }
+  return roles;
+}
 
 /**
  * Whether the command line `line` starts the program `program`: its first word is that path (Windows: either slash and any case; a quoted word too), followed by the end
- * of the line, a space or the closing quote. A path that holds a space is read right on Windows, where the command line quotes it, and on Linux, where the NUL separators
- * of /proc/<pid>/cmdline became spaces, because the program's own text is compared and not a word cut at the first space.
+ * of the line, a space or the closing quote. A path that holds a space is read right on Windows, where the command line quotes it, because the program's own text is
+ * compared and not a word cut at the first space.
  */
 export function runsProgram(line, program, platform) {
   const norm = (text) => (platform === 'win32' ? text.replaceAll('/', '\\').toLowerCase() : text);
@@ -218,25 +249,25 @@ export function runsProgram(line, program, platform) {
 }
 
 /**
- * What is wrong when AIM was started with the build folder's own Node `node` (design 6.1, D106): every Node process of the supervisor's tree must run exactly that
- * program, and the tree must hold the three that make AIM, the supervisor, the worker (the lock's pid) and the web. `tree` is the supervisor and what is below it,
- * `lines` maps a pid to its command line (empty when it could not be read, which is a failure too). Returns sentences, each naming the process, its role and its
- * command line; empty when all is right. The roles are what the smoke knows: the supervisor, the worker, and "the web (or another node process)" for the rest.
+ * What is wrong when AIM was started with the build folder's own Node `node` (design 6.1, D106): the supervisor, the worker and the web must each run exactly that
+ * program. `seen` maps a pid to what it runs, `programOf`'s answer: the command line on Windows (`runsProgram`), the real path of the executable elsewhere
+ * (/proc/<pid>/exe, which no process can rename: compared with `node`, the folder's Node by real path); `''` when it could not be read, `null` when the process ended
+ * before it could. Returns sentences naming the role, the pid and what it runs; empty when all is right.
  */
-export function nodeRunProblems({ tree, supervisorPid, lockPid, lines, node, platform }) {
-  const nodes = tree.filter((p) => isNodeProcess(p));
-  const roleOf = (pid) => {
-    if (pid === supervisorPid) return 'the supervisor';
-    return pid === lockPid ? 'the worker' : 'the web (or another node process)';
-  };
+export function nodeRunProblems({ tree, supervisorPid, lockPid, seen, node, platform }) {
+  const roles = appRoles({ tree, supervisorPid, lockPid });
+  const what = platform === 'win32' ? 'command line' : 'executable';
+  const runs = (text) => (platform === 'win32' ? runsProgram(text, node, platform) : text === node);
   const problems = [];
-  for (const p of nodes) {
-    const line = lines.get(p.pid) ?? '';
-    if (!runsProgram(line, node, platform)) problems.push(`${roleOf(p.pid)} (pid ${p.pid}) does not run the build folder's own Node ${node}: its command line is ${line === '' ? '(unreadable)' : line}`);
+  for (const { role, pid } of roles) {
+    const text = seen.get(pid);
+    if (text === null) problems.push(`${role} (pid ${pid}) ended before what it runs could be read`);
+    else if (!runs(text ?? '')) problems.push(`${role} (pid ${pid}) does not run the build folder's own Node ${node}: its ${what} is ${text ? text : '(unreadable)'}`);
   }
-  if (!nodes.some((p) => p.pid === supervisorPid)) problems.push(`the supervisor (pid ${supervisorPid}) is not a node process in ${describeAll(tree)}`);
-  if (!nodes.some((p) => p.pid === lockPid)) problems.push(`the worker (pid ${lockPid}) is not a node process in ${describeAll(tree)}`);
-  if (nodes.length < 3) problems.push(`the tree holds ${nodes.length} node process(es), not the three of AIM (supervisor, worker, web): ${describeAll(tree)}`);
+  for (const [role, pid] of [['supervisor', supervisorPid], ['worker', lockPid]]) {
+    if (!roles.some((r) => r.pid === pid)) problems.push(`the ${role} (pid ${pid}) is not in ${describeAll(tree)}`);
+  }
+  if (!roles.some((r) => r.role === 'the web')) problems.push(`the supervisor has no child besides the worker (and the Windows job's helpers): no web in ${describeAll(tree)}`);
   return problems;
 }
 
@@ -331,7 +362,7 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
 
 /**
  * The whole run; resolves with the exit code. `deps`:
- *   platform, log(line), now() ms, sleep(ms), nodeLine (optional: the one line that says which Node starts AIM, printed before the build), ownNode (optional: the build folder's own Node file, when AIM is started with it: each start then checks the supervisor, worker and web run it), requireTools() (throws the plain message when a program the smoke needs is missing),
+ *   platform, log(line), now() ms, sleep(ms), nodeLine (optional: the one line that says which Node starts AIM, printed before the build), ownNode (optional: the build folder's own Node file, when AIM is started with it: each start then checks with programOf(pid) that the supervisor, worker and web run it; ownNode is the real path off Windows), requireTools() (throws the plain message when a program the smoke needs is missing),
  *   build(), prepare() (makes the temp folders and the drop-in), makeLongClip(), plugLongCard() (the card of the long clip appears as a
  *   card is plugged), removeLongCard(), commandLine(pid) -> string, cleanupFolders(),
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
@@ -429,11 +460,22 @@ export async function runNative(deps) {
    * process that is not, with its command line.
    */
   async function checkOwnNode(proc, tree, lock) {
-    const nodes = tree.filter((p) => isNodeProcess(p));
-    const read = await Promise.all(nodes.map(async (p) => [p.pid, await d.commandLine(p.pid)]));
-    const problems = nodeRunProblems({ tree, supervisorPid: proc.pid, lockPid: lock, lines: new Map(read), node: d.ownNode, platform: d.platform });
+    const given = { tree, supervisorPid: proc.pid, lockPid: lock };
+    const roles = appRoles(given);
+    const read = await Promise.all(roles.map(async ({ pid }) => [pid, await programOfOnce(pid)]));
+    const problems = nodeRunProblems({ ...given, seen: new Map(read), node: d.ownNode, platform: d.platform });
     check(problems.length === 0, `AIM was started with the build folder's own Node ${d.ownNode} but ${problems.join('; ')}`);
-    d.log(`preflight:native: Node: the supervisor, the worker and the web (${nodes.map((p) => p.pid).join(', ')}) all run ${d.ownNode}`);
+    d.log(`preflight:native: Node: the supervisor, the worker and the web (${roles.map((r) => r.pid).join(', ')}) all run ${d.ownNode}`);
+  }
+
+  /** What `pid` runs; an answer that is empty (a PowerShell call that timed out, a busy machine) is asked once more, and one that stays empty is told from a process that ended meanwhile (`null`). */
+  async function programOfOnce(pid) {
+    let text = await d.programOf(pid);
+    if (text === '') {
+      await d.sleep(500);
+      text = await d.programOf(pid);
+    }
+    return text === '' && !d.pidAlive(pid) ? null : text;
   }
 
   /**
@@ -667,7 +709,7 @@ export async function main() {
   /** The run's temp folder, made on first use: the tool check needs the config folder's name before the build has run. */
   const workDir = () => (work ??= mkdtempSync(path.join(realpathSync.native(tmpdir()), 'aim-native-')));
   const fakeDir = () => path.join(workDir(), 'fake');
-  const ioOf = { run: execText, readFile: (file) => readFile(file, 'utf8') };
+  const ioOf = { run: execText, readFile: (file) => readFile(file, 'utf8'), readlink: (file) => readlink(file) };
   // A Ctrl+C or a SIGTERM ends the run at its next wait, through the same clean-up as a failed step. (The smoke and the build share the console and end themselves.)
   for (const signal of platform === 'win32' ? ['SIGINT', 'SIGBREAK', 'SIGTERM'] : ['SIGINT', 'SIGTERM']) {
     process.on(signal, () => {
@@ -690,7 +732,11 @@ export async function main() {
     interrupted: () => interrupted,
     ownPid: process.pid,
     nodeLine: choice.line,
-    ownNode: choice.withNode ? choice.node : undefined,
+    // The folder's Node by its real path off Windows (what /proc/<pid>/exe says); read when the first start asks, after the build made the file.
+    get ownNode() {
+      if (!choice.withNode) return undefined;
+      return platform === 'win32' ? choice.node : realpathSync.native(choice.node);
+    },
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
@@ -744,6 +790,7 @@ export async function main() {
       rmSync(path.join(fakeDir(), 'long'), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
     },
     commandLine: (pid) => commandLineOf(platform, process.env, ioOf, pid),
+    programOf: (pid) => programOf(platform, process.env, ioOf, pid),
     start() {
       const child = spawn(choice.node, [path.join(appDir, 'start.mjs')], { cwd: appDir, env: env(), stdio: ['ignore', logFd, logFd], windowsHide: true });
       const proc = { pid: child.pid, result: undefined };

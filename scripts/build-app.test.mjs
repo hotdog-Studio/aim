@@ -634,7 +634,7 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
   it('finds the fetched Node where the bundled tools are found: AIM_BUNDLED_TOOLS_DIR names the platform folder, and the failure says --to for it', async () => {
     const elsewhere = path.join(dir, 'other-checkout', 'vendor', 'tools', KEY);
     await assert.rejects(build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere } }), (e) => {
-      assert.ok(e.message.includes(`${FETCH} --to=${elsewhere}`), e.message);
+      assert.ok(e.message.includes(FETCH + ' ' + pasteable('--to=' + elsewhere.replaceAll('\\', '/'))), e.message);
       return true;
     });
     fetchedNode(elsewhere);
@@ -668,17 +668,41 @@ describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
     await assert.rejects(build({ withNode: true, platform: 'linux', arch: 'x64' }), (e) => /pins no Node for linux-x64/.test(e.message) && !e.message.includes('tools:fetch'));
   });
 
-  it('words the fetch hint so that PowerShell and Git Bash both paste it as written, also when the folder holds a space', async () => {
+  it('words the fetch hint so that PowerShell and Git Bash both paste it as written: forward slashes, one quoting both read alike, and a plain message when none can be right', async () => {
     const spaced = path.join(dir, 'José Müller', 'other checkout', 'vendor', 'tools', KEY);
+    const slashed = spaced.replaceAll('\\', '/');
     await assert.rejects(build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: spaced } }), (e) => {
-      assert.ok(e.message.endsWith(`${FETCH} "--to=${spaced}"`), e.message);
+      assert.ok(e.message.endsWith(`${FETCH} '--to=${slashed}'`), e.message);
       return true;
     });
-    assert.equal(findFetchedNode({ root, platform: 'win32', arch: 'x64', manifest, env: { AIM_BUNDLED_TOOLS_DIR: spaced } }).command, `${FETCH} "--to=${spaced}"`);
-    assert.equal(pasteable('--to=C:/plain/win32-x64'), '--to=C:/plain/win32-x64', 'a plain path is left as it is');
-    assert.equal(pasteable('--to=C:/a b/c'), '"--to=C:/a b/c"');
-    assert.equal(pasteable('--to=/home/a b/$HOME'), "'--to=/home/a b/$HOME'", 'a dollar is expanded inside double quotes: single quotes');
-    assert.equal(pasteable('--to=/home/a`b'), "'--to=/home/a`b'");
+    const both = { platforms: { [KEY]: manifest.platforms[KEY], 'linux-x64': { node: node() } } };
+    const hint = (folder, platform = 'win32') => findFetchedNode({ root, platform, arch: 'x64', manifest: both, env: { AIM_BUNDLED_TOOLS_DIR: folder } });
+    // The reviewer's cases: a plain Windows path with backslashes (Git Bash would eat them), a trailing backslash (`\"` is an escaped quote), `!`, `$`, a backtick, a space.
+    assert.equal(hint('C:\\Users\\x\\vendor\\tools\\win32-x64').command, `${FETCH} --to=C:/Users/x/vendor/tools/win32-x64`);
+    assert.equal(hint('C:\\a b\\').command, `${FETCH} '--to=C:/a b/'`);
+    assert.equal(hint('C:\\a!b').command, `${FETCH} '--to=C:/a!b'`);
+    assert.equal(hint('/home/a b/$HOME', 'linux').command, `${FETCH} '--to=/home/a b/$HOME'`);
+    assert.equal(hint('/home/a`b', 'linux').command, `${FETCH} '--to=/home/a\`b'`);
+    assert.equal(hint('/home/a"b', 'linux').command, `${FETCH} '--to=/home/a"b'`);
+    assert.equal(hint("/home/it's", 'linux').command, `${FETCH} "--to=/home/it's"`);
+    // A single quote with a character that double quotes still expand: no form pastes into both shells, and the message says so instead of printing one.
+    const stuck = hint("/home/it's $HOME", 'linux');
+    assert.equal(stuck.command, `${FETCH} --to=<folder>`);
+    assert.match(stuck.reason, /holds a single quote together with a character the two shells read differently, so no one form of it pastes into both PowerShell and Git Bash/);
+    assert.equal(hint('C:\\plain').command.includes('<folder>'), false);
+    // Without the variable no --to is added.
+    assert.equal(findFetchedNode({ root, platform: 'win32', arch: 'x64', manifest, env: {} }).command, FETCH);
+    for (const [argument, wanted] of [
+      ['--to=C:/plain/win32-x64', '--to=C:/plain/win32-x64'],
+      ['--to=C:/a b/c', "'--to=C:/a b/c'"],
+      ['--to=/home/a b/$HOME', "'--to=/home/a b/$HOME'"],
+      ['--to=/home/a\\b', "'--to=/home/a\\b'"],
+      ["--to=/it's", '"--to=/it\'s"'],
+      ["--to=/it's\\", undefined],
+      ['--to=/it\'s"', undefined],
+    ]) {
+      assert.equal(pasteable(argument), wanted, argument);
+    }
   });
 
   it('is asked for by --with-node on the command line, and by nothing else', () => {

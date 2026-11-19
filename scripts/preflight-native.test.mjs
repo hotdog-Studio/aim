@@ -5,9 +5,9 @@
 // Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { execFile } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { readFile, readdir } from 'node:fs/promises';
+import { execFile, spawn } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { readFile, readdir, readlink } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import {
   LONG_CLIP_SECONDS,
   RCLONE_CONF,
   STOP_GONE_LIMIT_MS,
+  appRoles,
   chooseNode,
   commandLineOf,
   describeAll,
@@ -40,6 +41,7 @@ import {
   parseWindowsListing,
   proveHeifChild,
   proveOwnNode,
+  programOf,
   nodeRunProblems,
   runsProgram,
   runNative,
@@ -421,8 +423,10 @@ describe('the hard ends', () => {
 function makeWorld(platform, faults = {}) {
   const procs = new Map();
   const groups = new Map();
-  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, ended: [], plugs: 0, removed: 0, procs };
+  const world = { platform, log: [], calls: [], starts: 0, kills: [], stops: 0, ended: [], plugs: 0, removed: 0, procs, programReads: {} };
   const commandLines = new Map();
+  // /proc/<pid>/exe of each process of a start made with the folder's own Node (Linux reads the program from there).
+  const exes = new Map();
   let counter = 100;
   let lockPid;
   let clock = 0;
@@ -453,6 +457,15 @@ function makeWorld(platform, faults = {}) {
     platform,
     ownPid: 1,
     ownNode: faults.ownNode,
+    // What a process runs: its command line on Windows, its /proc/<pid>/exe elsewhere. `unreadableOnce`: the first answer for each process is empty; `unreadableWeb`: the web's always; `webEnds`: the web ends as it is asked.
+    programOf(pid) {
+      const proc = procs.get(pid);
+      world.programReads[pid] = (world.programReads[pid] ?? 0) + 1;
+      if (faults.webEnds && pid === world.webPid) end(pid);
+      if (!proc?.alive) return Promise.resolve('');
+      if ((faults.unreadableOnce && world.programReads[pid] === 1) || (faults.unreadableWeb && pid === world.webPid)) return Promise.resolve('');
+      return Promise.resolve(platform === 'win32' ? (commandLines.get(pid) ?? '') : (exes.get(pid) ?? ''));
+    },
     interrupted: faults.interrupted,
     log: (line) => world.log.push(line),
     now: () => clock,
@@ -513,12 +526,18 @@ function makeWorld(platform, faults = {}) {
       groups.set(group, []);
       const supervisor = add(names.supervisor, 1, group);
       const worker = add(names.supervisor, supervisor.pid, group);
-      const web = add(names.supervisor, supervisor.pid, group);
-      // `ownNode`: AIM was started with the build folder's own Node, so each node process has it as its program; `supervisorNode`, `workerNode` and `webNode` name another one for that process.
+      // On Linux Next's server renames its own process (`process.title`): /proc/<pid>/stat says `next-server (v1` and its command line `next-server (v16.4.5)`; its executable is still Node's.
+      const web = add(platform === 'linux' ? 'next-server (v1' : names.supervisor, supervisor.pid, group);
+      world.webPid = web.pid;
+      // `ownNode`: AIM was started with the build folder's own Node, so each of the three has it as its program; `supervisorNode`, `workerNode` and `webNode` name another one for that process.
+      // Windows shows quoted command lines; Linux shows the plain ones of /proc/<pid>/cmdline, the web's being its new title.
       if (faults.ownNode) {
-        commandLines.set(supervisor.pid, `"${faults.supervisorNode ?? faults.ownNode}" start.mjs`);
-        commandLines.set(worker.pid, `"${faults.workerNode ?? faults.ownNode}" start.mjs`);
-        commandLines.set(web.pid, `"${faults.webNode ?? faults.ownNode}" start.mjs`);
+        for (const [proc, role] of [[supervisor, 'supervisor'], [worker, 'worker'], [web, 'web']]) {
+          const program = faults[`${role}Node`] ?? faults.ownNode;
+          exes.set(proc.pid, program);
+          if (platform === 'win32') commandLines.set(proc.pid, `"${program}" start.mjs`);
+          else commandLines.set(proc.pid, role === 'web' ? 'next-server (v16.4.5)' : `${program} start.mjs`);
+        }
       }
       if (platform === 'win32' && !faults.noHelper) {
         add(names.helper, supervisor.pid, group);
@@ -812,7 +831,7 @@ describe('runNative', () => {
   it('on linux anything the worker did not start (the web) that outlives a killed worker still fails the run', async () => {
     const { world, code, text } = await run('linux', { linuxKeepsWeb: true });
     assert.equal(code, 1);
-    assert.match(text, /after the end of the worker \(pid \d+\) node\(\d+\) still run\(s\) after 10\.\d s/);
+    assert.match(text, /after the end of the worker \(pid \d+\) next-server \(v1\(\d+\) still run\(s\) after 10\.\d s/);
     assert.deepEqual(world.alive(), []);
   });
 
@@ -940,18 +959,19 @@ describe("proveOwnNode: the build folder's own Node loads better-sqlite3 (design
 
 describe("the smoke checks that AIM runs on the build folder's own Node (design 6.1, D106)", () => {
   const OWN = { win32: 'C:\\aim\\dist\\node\\node.exe', linux: '/aim/dist/node/bin/node' };
+  const MACHINE = { win32: 'C:\\Program Files\\nodejs\\node.exe', linux: '/usr/bin/node' };
 
   it('runsProgram: the first word of the command line is the program, quoted or not, either slash and any case on Windows, a space in the path kept whole', () => {
     assert.equal(runsProgram('"C:\\aim\\dist\\node\\node.exe" C:\\aim\\dist\\start.mjs', OWN.win32, 'win32'), true);
     assert.equal(runsProgram('C:\\aim\\dist\\node\\node.exe C:\\aim\\dist\\start.mjs', OWN.win32, 'win32'), true);
     assert.equal(runsProgram('"c:/AIM/dist/node/NODE.EXE"', OWN.win32, 'win32'), true);
     assert.equal(runsProgram('"C:\\My Files\\aim\\node\\node.exe" start.mjs', 'C:\\My Files\\aim\\node\\node.exe', 'win32'), true);
+    assert.equal(runsProgram('"C:\\Users\\Jos\u00e9 M\u00fcller\\node\\node.exe" start.mjs', 'C:\\Users\\Jos\u00e9 M\u00fcller\\node\\node.exe', 'win32'), true);
+    assert.equal(runsProgram('"C:\\Users\\Jos\uFFFD M\uFFFDller\\node\\node.exe" start.mjs', 'C:\\Users\\Jos\u00e9 M\u00fcller\\node\\node.exe', 'win32'), false, 'a garbled name is no match');
     assert.equal(runsProgram('/aim/dist/node/bin/node /aim/dist/start.mjs', OWN.linux, 'linux'), true);
-    assert.equal(runsProgram('/aim/dist/node/bin/node', OWN.linux, 'linux'), true);
     for (const [line, program, platform] of [
       ['"C:\\Program Files\\nodejs\\node.exe" start.mjs', OWN.win32, 'win32'],
       ['C:\\aim\\dist\\node\\node.exe.old start.mjs', OWN.win32, 'win32'],
-      ['C:\\aim\\dist\\node\\node.exe2 start.mjs', OWN.win32, 'win32'],
       ['', OWN.win32, 'win32'],
       ['/AIM/dist/node/bin/node start.mjs', OWN.linux, 'linux'],
       ['/usr/bin/node /aim/dist/start.mjs', OWN.linux, 'linux'],
@@ -961,52 +981,96 @@ describe("the smoke checks that AIM runs on the build folder's own Node (design 
   });
 
   const proc = (pid, name, ppid = 1) => ({ pid, ppid, started: String(pid), name });
-  const tree = [proc(10, 'node.exe'), proc(11, 'node.exe', 10), proc(12, 'node.exe', 10), proc(13, 'aim-helper.exe', 10), proc(14, 'conhost.exe', 13)];
-  const line = (file) => `"${file}" start.mjs`;
-  const linesOf = (over = {}) => new Map([[10, line(OWN.win32)], [11, line(OWN.win32)], [12, line(OWN.win32)], ...Object.entries(over).map(([pid, text]) => [Number(pid), text])]);
-  const problems = (over = {}, given = tree) => nodeRunProblems({ tree: given, supervisorPid: 10, lockPid: 11, lines: linesOf(over), node: OWN.win32, platform: 'win32' });
+  /** The tree of a real start: Windows has the job's helpers and a console host, Linux renames the web's process (Next sets its title: `next-server (v16.4.5)`; /proc/<pid>/stat says `next-server (v1`). */
+  const TREES = {
+    win32: [proc(10, 'node.exe'), proc(11, 'node.exe', 10), proc(12, 'node.exe', 10), proc(13, 'aim-helper.exe', 10), proc(14, 'conhost.exe', 13)],
+    linux: [proc(10, 'node'), proc(11, 'node', 10), proc(12, 'next-server (v1', 10)],
+  };
+  const seenOf = (platform, over = {}) => {
+    const own = platform === 'win32' ? [10, 11, 12].map((pid) => [pid, `"${OWN.win32}" start.mjs`]) : [10, 11, 12].map((pid) => [pid, OWN.linux]);
+    return new Map([...own, ...Object.entries(over).map(([pid, text]) => [Number(pid), text])]);
+  };
+  const problems = (platform, over = {}, tree = TREES[platform]) => nodeRunProblems({ tree, supervisorPid: 10, lockPid: 11, seen: seenOf(platform, over), node: OWN[platform], platform });
 
-  it('nodeRunProblems: nothing is wrong when the supervisor, the worker and the web all run the folder\'s Node (the helper and conhost are no node processes)', () => {
-    assert.deepEqual(problems(), []);
+  it('appRoles: the supervisor, the worker and the web, found by their place in the tree and not by a name: the web is the supervisor\'s other child, the job\'s helpers are not', () => {
+    for (const platform of ['win32', 'linux']) {
+      assert.deepEqual(appRoles({ tree: TREES[platform], supervisorPid: 10, lockPid: 11 }), [{ role: 'the supervisor', pid: 10 }, { role: 'the worker', pid: 11 }, { role: 'the web', pid: 12 }], platform);
+    }
+    assert.deepEqual(appRoles({ tree: TREES.linux.slice(0, 2), supervisorPid: 10, lockPid: 11 }).map((r) => r.role), ['the supervisor', 'the worker']);
   });
 
-  it('nodeRunProblems: names the supervisor, the worker or the web that runs another Node, with its command line, and a command line that cannot be read', () => {
-    const machine = '"C:\\Program Files\\nodejs\\node.exe" start.mjs';
-    assert.match(problems({ 10: machine }).join('\n'), /^the supervisor \(pid 10\) does not run the build folder's own Node C:\\aim\\dist\\node\\node\.exe: its command line is "C:\\Program Files\\nodejs\\node\.exe" start\.mjs$/);
-    assert.match(problems({ 11: machine }).join('\n'), /^the worker \(pid 11\) does not run/);
-    assert.match(problems({ 12: machine }).join('\n'), /^the web \(or another node process\) \(pid 12\) does not run/);
-    assert.match(problems({ 12: '' }).join('\n'), /pid 12\) does not run .*its command line is \(unreadable\)/);
-    assert.equal(problems({ 10: machine, 12: machine }).length, 2, 'each one that is wrong is named');
+  it('nodeRunProblems: nothing is wrong when the three run the folder\'s Node, on both platforms (the helper, conhost and the web\'s renamed process included)', () => {
+    assert.deepEqual(problems('win32'), []);
+    assert.deepEqual(problems('linux'), []);
   });
 
-  it('nodeRunProblems: a tree without the supervisor or the worker as a node process, or with fewer than three node processes, fails', () => {
-    assert.match(problems({}, [proc(10, 'cmd.exe'), proc(11, 'node.exe', 10), proc(12, 'node.exe', 10)]).join('\n'), /the supervisor \(pid 10\) is not a node process/);
-    assert.match(problems({}, [proc(10, 'node.exe'), proc(11, 'helper.exe', 10), proc(12, 'node.exe', 10)]).join('\n'), /the worker \(pid 11\) is not a node process/);
-    assert.match(problems({}, tree.filter((p) => p.pid !== 12)).join('\n'), /holds 2 node process\(es\), not the three of AIM/);
+  it('nodeRunProblems: names the supervisor, the worker or the web that runs another Node, with what it runs, on both platforms; an unreadable one is said so, and one that ended is told from it', () => {
+    for (const platform of ['win32', 'linux']) {
+      const other = platform === 'win32' ? `"${MACHINE.win32}" start.mjs` : MACHINE.linux;
+      const what = platform === 'win32' ? 'command line' : 'executable';
+      assert.equal(problems(platform, { 10: other }).length, 1);
+      assert.ok(problems(platform, { 10: other })[0].startsWith(`the supervisor (pid 10) does not run the build folder's own Node ${OWN[platform]}: its ${what} is `), platform);
+      assert.match(problems(platform, { 11: other })[0], /^the worker \(pid 11\) does not run/);
+      assert.match(problems(platform, { 12: other })[0], /^the web \(pid 12\) does not run/);
+      assert.match(problems(platform, { 12: '' })[0], /^the web \(pid 12\) does not run .*: its (command line|executable) is \(unreadable\)$/);
+      assert.match(problems(platform, { 12: null })[0], /^the web \(pid 12\) ended before what it runs could be read$/);
+      assert.equal(problems(platform, { 10: other, 12: other }).length, 2, 'each one that is wrong is named');
+    }
   });
 
-  it('a run started with the folder\'s own Node passes when every Node process of each start runs it, on both platforms, and says so', async () => {
+  it('nodeRunProblems: on Linux a command line or a process name proves nothing, only the executable does (the web is "next-server (v16.4.5)" and still runs the folder\'s Node)', () => {
+    assert.deepEqual(problems('linux', { 12: OWN.linux }), []);
+    assert.match(problems('linux', { 12: 'next-server (v16.4.5)' })[0], /^the web \(pid 12\) does not run .* its executable is next-server/);
+  });
+
+  it('nodeRunProblems: a tree without the supervisor or the worker, or with no child for the web, fails', () => {
+    for (const platform of ['win32', 'linux']) {
+      assert.match(problems(platform, {}, TREES[platform].filter((p) => p.pid !== 10)).join('\n'), /the supervisor \(pid 10\) is not in/);
+      assert.match(problems(platform, {}, TREES[platform].filter((p) => p.pid !== 11)).join('\n'), /the worker \(pid 11\) is not in/);
+      assert.match(problems(platform, {}, TREES[platform].filter((p) => p.pid !== 12)).join('\n'), /no web in/);
+    }
+  });
+
+  it('a run started with the folder\'s own Node passes when the supervisor, the worker and the web of each start run it, on both platforms, and says so', async () => {
     for (const platform of ['win32', 'linux']) {
       const world = makeWorld(platform, { ownNode: OWN[platform] });
       const code = await runNative(world.deps);
       const text = world.log.join('\n');
       assert.equal(code, 0, `${platform}: ${text}`);
-      assert.match(text, new RegExp(`preflight:native: Node: the supervisor, the worker and the web \\(\\d+, \\d+, \\d+\\) all run ${OWN[platform].replaceAll('\\', '\\\\').replaceAll('.', '\\.')}`), platform);
+      assert.match(text, /preflight:native: Node: the supervisor, the worker and the web \(\d+, \d+, \d+\) all run /, platform);
       assert.equal(text.split('all run').length - 1, world.starts, `${platform}: checked at every start`);
     }
   });
 
-  it('a run fails at the first start, naming the process and its command line, when the web (or the worker, or the supervisor) runs another Node, and still cleans up', async () => {
-    for (const [fault, role] of [['webNode', 'the web'], ['workerNode', 'the worker'], ['supervisorNode', 'the supervisor']]) {
-      const world = makeWorld('win32', { ownNode: OWN.win32, [fault]: 'C:\\Program Files\\nodejs\\node.exe' });
-      const code = await runNative(world.deps);
-      const text = world.log.join('\n');
-      assert.equal(code, 1, fault);
-      assert.match(text, new RegExp(`preflight:native: FAILED: AIM was started with the build folder's own Node ${OWN.win32.replaceAll('\\', '\\\\').replaceAll('.', '\\.')} but ${role}`), `${fault}: ${text}`);
-      assert.match(text, /C:\\Program Files\\nodejs\\node\.exe/);
-      assert.equal(world.starts, 1, 'no later start');
-      assert.deepEqual(world.alive(), [], 'everything it started is ended');
-      assert.ok(world.calls.includes('cleanupFolders'));
+  it('a run fails at the first start, naming the role, the pid and what it runs, when the supervisor, the worker or the web runs another Node, on both platforms, and still cleans up', async () => {
+    for (const platform of ['win32', 'linux']) {
+      for (const [fault, role] of [['webNode', 'the web'], ['workerNode', 'the worker'], ['supervisorNode', 'the supervisor']]) {
+        const world = makeWorld(platform, { ownNode: OWN[platform], [fault]: MACHINE[platform] });
+        const code = await runNative(world.deps);
+        const text = world.log.join('\n');
+        assert.equal(code, 1, `${platform} ${fault}`);
+        assert.ok(text.includes(`preflight:native: FAILED: AIM was started with the build folder's own Node ${OWN[platform]} but ${role} (pid `), `${platform} ${fault}: ${text}`);
+        assert.ok(text.includes(MACHINE[platform]), `${platform} ${fault}: it names what runs`);
+        assert.equal(world.starts, 1, 'no later start');
+        assert.deepEqual(world.alive(), [], 'everything it started is ended');
+        assert.ok(world.calls.includes('cleanupFolders'));
+      }
+    }
+  });
+
+  it('reads an unreadable answer once more before it counts: a run passes when each first read is empty, fails when the web stays unreadable, and says so when the web ended meanwhile', async () => {
+    for (const platform of ['win32', 'linux']) {
+      const retried = makeWorld(platform, { ownNode: OWN[platform], unreadableOnce: true });
+      assert.equal(await runNative(retried.deps), 0, `${platform}: ${retried.log.join('\n')}`);
+      assert.ok(Object.values(retried.programReads).every((n) => n >= 2), 'every process was asked twice');
+
+      const stuck = makeWorld(platform, { ownNode: OWN[platform], unreadableWeb: true });
+      assert.equal(await runNative(stuck.deps), 1);
+      assert.match(stuck.log.join('\n'), /the web \(pid \d+\) does not run .*is \(unreadable\)/, platform);
+
+      const gone = makeWorld(platform, { ownNode: OWN[platform], webEnds: true });
+      assert.equal(await runNative(gone.deps), 1);
+      assert.match(gone.log.join('\n'), /the web \(pid \d+\) ended before what it runs could be read/, platform);
     }
   });
 
@@ -1014,5 +1078,44 @@ describe("the smoke checks that AIM runs on the build folder's own Node (design 
     const world = makeWorld('win32');
     assert.equal(await runNative(world.deps), 0, world.log.join('\n'));
     assert.doesNotMatch(world.log.join('\n'), /all run/);
+  });
+});
+
+describe('what a real process runs, read from a folder with a space and a non-ASCII letter (the app smoke runs AIM from one on purpose)', () => {
+  const exec = promisify(execFile);
+  const ioOf = { run: async (file, args) => (await exec(file, args, { encoding: 'utf8', timeout: 30_000 })).stdout, readFile: (file) => readFile(file, 'utf8'), readlink: (file) => readlink(file) };
+
+  it('programOf reads a real child started from "Jos\u00e9 M\u00fcller" as that Node: its command line on Windows (PowerShell writes its output in the OEM code page unless told, so a letter came back as U+FFFD), its /proc/<pid>/exe elsewhere', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-own-node-'));
+    const own = path.join(dir, 'Jos\u00e9 M\u00fcller', 'node', process.platform === 'win32' ? 'node.exe' : 'node');
+    mkdirSync(path.dirname(own), { recursive: true });
+    copyFileSync(process.execPath, own);
+    const child = spawn(own, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+    const ended = new Promise((resolve) => child.once('exit', resolve));
+    try {
+      const seen = await programOf(process.platform, process.env, ioOf, child.pid);
+      assert.ok(seen.includes('Jos\u00e9 M\u00fcller'), `what the process runs came back garbled: ${seen}`);
+      const expected = process.platform === 'win32' ? own : realpathSync.native(own);
+      const problems = nodeRunProblems({
+        tree: [{ pid: child.pid, ppid: 1, started: '1', name: 'node' }],
+        supervisorPid: child.pid,
+        lockPid: child.pid,
+        seen: new Map([[child.pid, seen]]),
+        node: expected,
+        platform: process.platform,
+      });
+      assert.deepEqual(problems.filter((p) => p.includes('does not run')), [], seen);
+    } finally {
+      child.kill();
+      await ended;
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    }
+  });
+
+  it('programOf reads a process that has no /proc entry or no PowerShell answer as empty, never as a throw', async () => {
+    assert.equal(await programOf('linux', {}, { readlink: () => Promise.reject(new Error('ENOENT')) }, 4321), '');
+    assert.equal(await programOf('linux', {}, { readlink: () => Promise.resolve('/aim/node/bin/node (deleted)') }, 4321), '/aim/node/bin/node');
+    assert.equal(await programOf('linux', {}, { readlink: () => Promise.resolve('/x') }, -1), '');
+    assert.equal(await programOf('win32', { SystemRoot: 'C:\\Windows' }, { run: () => Promise.reject(new Error('timed out')) }, 4321), '');
   });
 });

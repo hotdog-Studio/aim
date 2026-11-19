@@ -419,14 +419,16 @@ function nodeFolderProblem(folder, node) {
 }
 
 /**
- * `argument` as one word of a command line that PowerShell and Git Bash both read as that one argument: itself when it holds nothing a shell splits or expands,
- * else in double quotes (both shells keep a space inside them; they differ on `$` and the backtick, so a text holding either is single-quoted instead, which
- * neither shell expands). Used for the hints that tell a user what to paste.
+ * `argument` as one word of a command line that PowerShell and Git Bash both read as that one argument, or undefined when no single form does. Itself when it holds
+ * only letters, digits and `/ : . _ = -` (nothing either shell splits, expands or unescapes); else in SINGLE quotes, which neither shell expands inside (a space, `$`,
+ * a backtick, `!`, `%`, a backslash all stay as they are); else, when it holds a single quote itself (which neither shell can escape the same way inside single
+ * quotes), in double quotes if it holds none of the characters that double quotes still expand or unescape (`"`, `$`, a backtick, `!`, a backslash); else undefined.
+ * The caller writes paths with forward slashes, which Node and `tools:fetch` take on Windows, so no backslash reaches Git Bash. Used for the hints that tell a user what to paste.
  */
 export function pasteable(argument) {
-  if (!/[\s"'$`&|<>^%!;()]/.test(argument)) return argument;
-  if (!/["$`]/.test(argument)) return `"${argument}"`;
-  return argument.includes("'") ? argument : `'${argument}'`;
+  if (/^[\w/:.=-]+$/.test(argument)) return argument;
+  if (!argument.includes("'")) return `'${argument}'`;
+  return /["$`!\\]/.test(argument) ? undefined : `"${argument}"`;
 }
 
 /**
@@ -443,8 +445,12 @@ export function findFetchedNode({ root, platform, arch, manifest, env }) {
   const folder = path.join(base, NODE_NAME);
   const problem = nodeFolderProblem(folder, node);
   if (problem === undefined) return { ok: true, key, node, folder };
-  const to = env.AIM_BUNDLED_TOOLS_DIR ? ' ' + pasteable('--to=' + base) : '';
-  return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND + to };
+  if (!env.AIM_BUNDLED_TOOLS_DIR) return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND };
+  // Forward slashes (Node and tools:fetch take them on Windows) so that Git Bash has no backslash to eat, and a quoting that both shells read the same.
+  const to = pasteable('--to=' + (platform === 'win32' ? base.replaceAll('\\', '/') : base));
+  if (to !== undefined) return { ok: false, key, node, reason: problem, command: `${NODE_FETCH_COMMAND} ${to}` };
+  const why = `the folder ${base} holds a single quote together with a character the two shells read differently, so no one form of it pastes into both PowerShell and Git Bash: write --to= with that folder for your shell`;
+  return { ok: false, key, node, reason: `${problem} (${why})`, command: `${NODE_FETCH_COMMAND} --to=<folder>` };
 }
 
 /** The fetched Node of `--with-node`, or the failure that says what is missing and the command that fetches it. */
