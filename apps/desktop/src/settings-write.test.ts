@@ -57,10 +57,10 @@ describe('writeSettings: a refused rename (a scanner holds the file), retried as
   it('lands the file when the rename is refused once and then allowed, after the schedule\'s 20 ms through the injected wait', async () => {
     let moves = 0;
     const { io, waits } = recording({ move: (from, to) => (++moves === 1 ? Promise.reject(busyError()) : rename(from, to)) });
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true }, io);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true }, io);
     expect(moves).toBe(2);
     expect(waits).toEqual([20]);
-    expect((await readSettings(file)).network).toBe(true);
+    expect((await readSettings(file)).otherDevices).toBe(true);
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
   });
 
@@ -74,7 +74,7 @@ describe('writeSettings: a refused rename (a scanner holds the file), retried as
   it('refused past the schedule, fails with the refusal, removes its temporary file and leaves the settings file as it was', async () => {
     await writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 8050, workerPort: 8051 });
     const { io, waits } = recording({ move: () => Promise.reject(busyError('EPERM')) });
-    await expect(writeSettings(file, { ...DEFAULT_SETTINGS, network: true }, io)).rejects.toThrow('EPERM: held');
+    await expect(writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true }, io)).rejects.toThrow('EPERM: held');
     expect(waits).toEqual([20, 40, 80, 160, 320, 400]);
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
     expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, webPort: 8050, workerPort: 8051 });
@@ -101,11 +101,11 @@ describe('writeSettings: a temporary file whose write fails', () => {
   });
 
   it('leaves an earlier settings file untouched', async () => {
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
     const io = fsIo({ writeFile: () => Promise.reject(new Error('EIO')) });
     await expect(writeSettings(file, DEFAULT_SETTINGS, io)).rejects.toThrow('EIO');
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
-    expect((await readSettings(file)).network).toBe(true);
+    expect((await readSettings(file)).otherDevices).toBe(true);
   });
 });
 
@@ -116,16 +116,16 @@ describe('writeSettings: the read of the file as it is, to keep a later release\
     await withNewerKey();
     let reads = 0;
     const { io, waits } = recording({ readFile: (target) => (++reads <= 2 ? Promise.reject(busyError('EPERM')) : readFile(target, 'utf8')) });
-    await writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 8060, workerPort: 8061, network: true }, io);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 8060, workerPort: 8061, otherDevices: true }, io);
     expect(waits).toEqual([20, 40]);
-    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ newerKey: 7, network: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ newerKey: 7, otherDevices: true });
   });
 
   it('that still fails makes the write fail, and the file keeps its keys', async () => {
     await withNewerKey();
     const before = await readFile(file, 'utf8');
     const { io, waits } = recording({ readFile: () => Promise.reject(busyError('EBUSY')) });
-    await expect(writeSettings(file, { ...DEFAULT_SETTINGS, network: true }, io)).rejects.toThrow('EBUSY');
+    await expect(writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true }, io)).rejects.toThrow('EBUSY');
     expect(waits).toEqual([20, 40, 80, 160, 320, 400]);
     expect(await readFile(file, 'utf8')).toBe(before);
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
@@ -144,8 +144,8 @@ describe('writeSettings: the read of the file as it is, to keep a later release\
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(DEFAULT_SETTINGS);
     for (const text of ['', 'not json', '[1]', 'null']) {
       await writeFile(file, text);
-      await writeSettings(file, { ...DEFAULT_SETTINGS, network: true } satisfies DesktopSettings);
-      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, network: true });
+      await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true } satisfies DesktopSettings);
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
     }
   });
 });
@@ -185,7 +185,7 @@ describe('writeSettings: one queue for one file, whatever its spelling', () => {
     });
     const relative = path.join('queue-test', 'desktop.json');
     const first = writeSettings(relative, DEFAULT_SETTINGS, io);
-    const second = writeSettings(path.resolve(relative), { ...DEFAULT_SETTINGS, network: true }, io);
+    const second = writeSettings(path.resolve(relative), { ...DEFAULT_SETTINGS, otherDevices: true }, io);
     await new Promise((resolve) => setImmediate(resolve));
     expect(events).toHaveLength(1);
     release();

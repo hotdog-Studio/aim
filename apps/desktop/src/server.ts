@@ -2,9 +2,14 @@
 // the process, the web request and the clock come in as parameters, so the tests run it on fakes, and nothing here loads Electron.
 import { pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
+import { createStatusReader } from './status-lines.ts';
+import type { StatusLine } from './status-lines.ts';
 
 /** The exit code of a supervisor that finds another AIM on the same config folder (`ALREADY_RUNNING_EXIT`, apps/worker/src/config-dir.ts). */
 export const ALREADY_RUNNING_EXIT = 3;
+
+/** The exit code of a supervisor whose web ended under it (`WEB_ENDED_EXIT` in scripts/start.mjs; `shell-network.test.ts` compares the two): AIM was ended with it (design 6.7). */
+export const WEB_ENDED_EXIT = 70;
 
 /** How long after the start the shell waits for the web's health route to answer: a first start migrates the database and starts Next. */
 export const READY_TIMEOUT_MS = 180_000;
@@ -33,6 +38,12 @@ export interface ServerEnvOptions {
   env: NodeJS.ProcessEnv;
 }
 
+/**
+ * The variables the supervisor reads as its own test seams (`AIM_START_CMDS` replaces its children's commands, `AIM_START_DOOR_CMD` the door's, ...): they are not
+ * for an installation, so none reaches it from the shell's environment (design 6.7). Matched in any case, as Windows names its variables.
+ */
+const SUPERVISOR_SEAMS = 'AIM_START_';
+
 /** The value of `name` in `env` when it is set and not blank. */
 function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const value = env[name];
@@ -44,7 +55,8 @@ function named(env: NodeJS.ProcessEnv, name: string): string | undefined {
  * standard input, the window's secret, the web's port and loopback address, and the worker's address. The folders and paths are the
  * shell's default and a non-blank value of their own variable in the shell's environment wins, so a run of the packed app can be pointed
  * at another folder (design 6.1). `AIM_HELPER_PATH` is the shell's on Windows only. Every other variable passes through unchanged;
- * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122).
+ * `AIM_ALLOWED_ROOTS` is not set, because unset means any folder in desktop mode (D113, D122). Every variable whose name begins with
+ * `AIM_START_` is dropped (the supervisor's test seams: a value planted in the user's environment must not replace its children's commands).
  */
 export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
   const p = pathOf(options.platform);
@@ -55,7 +67,7 @@ export function serverEnv(options: ServerEnvOptions): NodeJS.ProcessEnv {
     AIM_BUNDLED_TOOLS_DIR: p.join(options.aimDir, 'tools', `${options.platform}-${options.arch}`),
     AIM_HELPER_PATH: options.platform === 'win32' ? p.join(options.aimDir, 'helper', 'aim-helper.exe') : undefined,
   };
-  const env: NodeJS.ProcessEnv = { ...options.env };
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(options.env).filter(([name]) => !name.toUpperCase().startsWith(SUPERVISOR_SEAMS)));
   for (const name of OVERRIDABLE) {
     const value = named(options.env, name) ?? defaults[name];
     if (value !== undefined) env[name] = value;
@@ -103,16 +115,21 @@ export interface ServerChild {
     write: (chunk: string) => unknown;
     on: (event: 'error', listener: (error: Error) => void) => unknown;
   };
+  /** What the supervisor writes (design 6.7): read for as long as it lives, because a pipe nobody reads would one day block the writer. */
+  stdout: {
+    on(event: 'data', listener: (chunk: string | Uint8Array) => void): unknown;
+    on(event: 'error', listener: (error: Error) => void): unknown;
+  };
   once: (event: 'exit', listener: (code: number | null) => void) => unknown;
   on: (event: 'error', listener: (error: Error) => void) => unknown;
 }
 
-/** The options the supervisor is started with: the shell's environment, the server folder, a pipe for the parent link and no console window. */
+/** The options the supervisor is started with: the shell's environment, the server folder, a pipe for the parent link and one for its status lines, and no console window. */
 export interface SpawnOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
-  /** Standard input is the parent link; the output goes to the log file by itself (`AIM_LOG_FILE`), so the shell reads none. */
-  stdio: ['pipe', 'ignore', 'ignore'];
+  /** Standard input is the parent link, standard output is the supervisor's status lines (`status-lines.ts`), and its other output goes to the log file by itself (`AIM_LOG_FILE`). */
+  stdio: ['pipe', 'pipe', 'ignore'];
   windowsHide: true;
   /**
    * Windows: true. Node starts a child that is not detached inside a job object that is closed with its parent, so a shell that is killed outright would end the supervisor at
@@ -140,6 +157,10 @@ export interface ServerDeps {
    * `setTimeout` does both).
    */
   clock: { sleep: (ms: number, signal?: AbortSignal) => Promise<void> };
+  /** Hears each status line the supervisor writes (`status-lines.ts`), already checked, for the web's own port. A throw is logged, never raised. */
+  onStatus?: (status: StatusLine) => void;
+  /** Where a line that was dropped (once) and a listener that threw are told. */
+  log?: (error: unknown) => void;
 }
 
 export interface ServerHandle {
@@ -156,6 +177,11 @@ export interface ServerHandle {
   stop: () => Promise<number>;
   /** Resolves, never rejects, when the supervisor has ended: its exit code, or -1 when it had none (a signal, or it never started). */
   exited: Promise<number>;
+  /**
+   * Writes `lan on` or `lan off` to the supervisor, which opens or closes the door (design 6.7). A typed choice: nothing else is ever written by it. Nothing is
+   * written once a stop was asked or the supervisor has ended; a write that fails is not an error of the caller.
+   */
+  lan: (command: 'on' | 'off') => void;
 }
 
 /** The result of one arm of the race that ends the wait for the web. */
@@ -192,7 +218,7 @@ export function startServer(deps: ServerDeps): ServerHandle {
     child = deps.spawn(p.join(deps.aimDir, 'node', deps.platform === 'win32' ? 'node.exe' : 'node'), [p.join(deps.aimDir, 'start.mjs')], {
       cwd: deps.aimDir,
       env: deps.env,
-      stdio: ['pipe', 'ignore', 'ignore'],
+      stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
       detached: deps.platform === 'win32',
     });
@@ -203,6 +229,14 @@ export function startServer(deps: ServerDeps): ServerHandle {
   if (child !== undefined) {
     // A write to a supervisor that is already gone is an error of the stream, which nobody may leave unheard.
     child.stdin.on('error', ignore);
+    // The supervisor's status lines are read from its first byte to its end: the reading is what keeps its pipe from filling.
+    const reader = createStatusReader({
+      webPort: deps.webPort,
+      onStatus: (status) => deps.onStatus?.(status),
+      log: (message) => deps.log?.(new Error(message)),
+    });
+    child.stdout.on('data', reader.push);
+    child.stdout.on('error', ignore);
     child.once('exit', (code) => finish(code ?? -1));
     child.on('error', (error) => {
       spawnError ??= error;
@@ -288,5 +322,16 @@ export function startServer(deps: ServerDeps): ServerHandle {
     return stopping;
   };
 
-  return { ready, stop, exited: exit.promise };
+  /** The only two lines the shell writes for the door; a command that is neither is not written. */
+  const LAN_LINES: Readonly<Record<'on' | 'off', string>> = { on: 'lan on\n', off: 'lan off\n' };
+  const lan = (command: 'on' | 'off'): void => {
+    if (exitCode !== undefined || stopRequested || typeof command !== 'string' || !Object.hasOwn(LAN_LINES, command)) return;
+    try {
+      child?.stdin.write(LAN_LINES[command]);
+    } catch {
+      // The supervisor's input is already closed: it is going, or gone.
+    }
+  };
+
+  return { ready, stop, exited: exit.promise, lan };
 }

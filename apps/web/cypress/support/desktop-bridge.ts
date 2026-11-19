@@ -1,9 +1,11 @@
 // A stand-in for the desktop app's bridge, `window.aimDesktop` (design 6.5), for the component specs: the page is mounted in an ordinary
 // browser, so the shell's preload is not there and a spec sets the object itself. Each picker is a stub that answers with what the spec
 // says the "user" chose in the system's dialog, so what the page asks of the dialog can be read back. The four calls that tell the shell what is
-// going on (design 6.6) are stubs too: `@notify`, `@setUnread`, `@deviceAttached` and `@setActivity` record what the page passed.
+// going on (design 6.6) are stubs too: `@notify`, `@setUnread`, `@deviceAttached` and `@setActivity` record what the page passed. The two calls of the switch
+// for other devices (design 6.7) are `@getOtherDevices` and `@setOtherDevices`, and the shell behind them is what `installBridge` gives back: it remembers the switch
+// as the shell does (turning it on makes the state the spec said it becomes, turning it off makes it off), and the spec may change what it says or make it refuse.
 
-import type { AimDesktop } from '../../src/lib/desktop.ts';
+import type { AimDesktop, DesktopPlatform, OtherDevicesState } from '../../src/lib/desktop.ts';
 
 const holder = (win: Window): { aimDesktop?: unknown } => win as unknown as { aimDesktop?: unknown };
 
@@ -16,11 +18,56 @@ export interface StandInOptions {
   note?: string | null;
   /** The pickers fail instead (the dialog could not be opened). */
   fail?: boolean;
+  /** The system the app runs on. Default: win32. */
+  platform?: DesktopPlatform;
+  /** The switch for other devices: the state `getOtherDevices` answers first (default: off), the state turning it on makes it (default: the first one), and the sentence a change is refused with. */
+  otherDevices?: { state?: OtherDevicesState; turnedOn?: OtherDevicesState; refuse?: string };
 }
 
-/** Puts a bridge on the page's window; its pickers are the stubs `@pickFolder` and `@pickFile`. */
-export function installBridge(options: StandInOptions = {}): void {
-  const { folder = null, file = null, note = null, fail = false } = options;
+/** The shell behind the two calls of the switch: what a spec changes while the page is mounted. */
+export interface OtherDevicesShell {
+  /** What `getOtherDevices` answers from now on. */
+  say: (state: OtherDevicesState) => void;
+  /** The sentence the next changes are refused with (a rejection), or `undefined` for none. */
+  refuseWith: (sentence: string | undefined) => void;
+  /** The sentence the next asks for the state fail with (a rejection), or `undefined` for none. */
+  failAskWith: (sentence: string | undefined) => void;
+}
+
+/** The state of a switch that is off and has nothing to say. */
+export const OFF: OtherDevicesState = { on: false, port: null, addresses: [], nameUrl: null, warnings: [], problem: null };
+
+/** The two calls of the switch for other devices, as stubs the spec reads back by their aliases, over a shell the spec can change. */
+function otherDevicesStubs(options: StandInOptions['otherDevices'] = {}): { calls: Pick<AimDesktop, 'getOtherDevices' | 'setOtherDevices'>; shell: OtherDevicesShell } {
+  const { state = OFF, turnedOn = state, refuse } = options;
+  let current = state;
+  let refusal = refuse;
+  let askFailure: string | undefined;
+  const getStub = cy.stub().as('getOtherDevices').callsFake(() => (askFailure === undefined ? Promise.resolve(current) : Promise.reject(new Error(askFailure))));
+  const setStub = cy.stub().as('setOtherDevices').callsFake((on: boolean) => {
+    if (refusal !== undefined) return Promise.reject(new Error(refusal));
+    current = on ? turnedOn : OFF;
+    return Promise.resolve(current);
+  });
+  return {
+    calls: { getOtherDevices: getStub as unknown as AimDesktop['getOtherDevices'], setOtherDevices: setStub as unknown as AimDesktop['setOtherDevices'] },
+    shell: {
+      say: (next) => {
+        current = next;
+      },
+      refuseWith: (sentence) => {
+        refusal = sentence;
+      },
+      failAskWith: (sentence) => {
+        askFailure = sentence;
+      },
+    },
+  };
+}
+
+/** Puts a bridge on the page's window; its pickers are the stubs `@pickFolder` and `@pickFile`. It gives back the shell behind the switch for other devices. */
+export function installBridge(options: StandInOptions = {}): OtherDevicesShell {
+  const { folder = null, file = null, note = null, fail = false, platform = 'win32' } = options;
   const pickFolder = cy.stub().as('pickFolder');
   const pickFile = cy.stub().as('pickFile');
   if (fail) {
@@ -30,19 +77,22 @@ export function installBridge(options: StandInOptions = {}): void {
     pickFolder.resolves(folder);
     pickFile.resolves(file);
   }
+  const devices = otherDevicesStubs(options.otherDevices);
   const bridge: AimDesktop = {
     version: '1.19.0',
-    platform: 'win32',
+    platform,
     importFolderNote: note,
-    getSettings: cy.stub().resolves({ webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: true, network: false, trayHintShown: false }) as AimDesktop['getSettings'],
+    getSettings: cy.stub().resolves({ webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false }) as AimDesktop['getSettings'],
     setSettings: cy.stub().rejects(new Error('not used here')) as AimDesktop['setSettings'],
     pickFolder: pickFolder as unknown as AimDesktop['pickFolder'],
     pickFile: pickFile as unknown as AimDesktop['pickFile'],
     ...tellStubs(),
+    ...devices.calls,
   };
   cy.window().then((win) => {
     holder(win).aimDesktop = bridge;
   });
+  return devices.shell;
 }
 
 /** The four calls that tell the shell what is going on, as stubs the spec reads back by their aliases. */
@@ -73,6 +123,7 @@ export function installHeldBridge(): { close(answer: string | null): void } {
     pickFolder,
     pickFile: cy.stub().as('pickFile').resolves(null),
     ...tellStubs(),
+    ...otherDevicesStubs().calls,
   };
   cy.window().then((win) => {
     holder(win).aimDesktop = bridge;

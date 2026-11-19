@@ -8,8 +8,10 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
 import { appPath } from '../../web/src/lib/desktop-feed.ts';
+import { LOGIN_OFF } from '../../web/src/lib/other-devices.ts';
 import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS, isAppPath } from './page-calls.ts';
 import { FILE_KINDS } from './pickers.ts';
+import { PROBLEM_LOGIN_OFF } from './texts.ts';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DESKTOP = path.resolve(SRC, '../../web/src/lib/desktop.ts');
@@ -23,6 +25,7 @@ const PAIRS = [
   ['PickFileOptions', 'bridge'],
   ['PageNotice', 'page-calls'],
   ['DesktopSettings', 'settings'],
+  ['OtherDevicesState', 'network'],
   ['DesktopPlatform', 'paths'],
   ['FileKind', 'pickers'],
 ] as const;
@@ -89,6 +92,12 @@ describe('the web\'s mirror of the bridge', () => {
       'an optional member added to the folder options': real.replace('export interface PickFolderOptions {\n  defaultPath?: string;', 'export interface PickFolderOptions {\n  defaultPath?: string;\n  title?: string;'),
       'an optional member added to the file options': real.replace('  kind: FileKind;\n  defaultPath?: string;', '  kind: FileKind;\n  defaultPath?: string;\n  filters?: string[];'),
       'an optional member added to the settings': real.replace('  trayHintShown: boolean;\n}', '  trayHintShown: boolean;\n  extra?: boolean;\n}'),
+      'a dropped call of the switch': real.replace('  setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;\n', ''),
+      'a state with a member more': real.replace('  warnings: string[];\n  problem: string | null;', '  warnings: string[];\n  problem: string | null;\n  extra: boolean;'),
+      'a state whose port may be text': real.replace('  port: number | null;\n  addresses', '  port: number | string | null;\n  addresses'),
+      'an address with a part more': real.replace('addresses: { url: string; interface: string }[];', 'addresses: { url: string; interface: string; family: number }[];'),
+      'the retired network switch still in the settings': real.replace('  otherDevices: boolean;\n  trayHintShown: boolean;\n}', '  otherDevices: boolean;\n  network: boolean;\n  trayHintShown: boolean;\n}'),
+      'a page that may set the switch itself': real.replace("'startAtSignIn' | 'openOnCard' | 'trayHintShown'", "'startAtSignIn' | 'openOnCard' | 'otherDevices' | 'trayHintShown'"),
       'a readonly flip': real.replace('export interface AimDesktopInfo {\n  version: string;', 'export interface AimDesktopInfo {\n  readonly version: string;'),
       'a call that may answer undefined': real.replace('pickFolder: (options: PickFolderOptions) => Promise<string | null>', 'pickFolder: (options: PickFolderOptions) => Promise<string | null | undefined>'),
     };
@@ -118,7 +127,7 @@ describe('the web\'s mirror of the bridge', () => {
     ['no leading slash', 'jobs/12', false],
     ['another host without a scheme', '//host/x', false],
     ['a backslash after the slash', String.raw`/\host`, false],
-    ['two backslashes after the slash', String.raw`/\host`, false],
+    ['two backslashes after the slash', String.raw`/\\host`, false],
     ['a backslash inside', String.raw`/jobs\12`, false],
     ['an address', 'https://host/', false],
     ['a script', 'javascript:alert(1)', false],
@@ -134,6 +143,10 @@ describe('the web\'s mirror of the bridge', () => {
     expect(appPath(href) === href, 'the page').toBe(valid);
     // What the page does with one that is not: the notifications page, which both accept.
     if (!valid) expect(isAppPath(appPath(href))).toBe(true);
+  });
+
+  it('says the same sentence for "the login is off" on the page as the shell does', () => {
+    expect(LOGIN_OFF).toBe(PROBLEM_LOGIN_OFF);
   });
 
   it('filters each kind to the same extension in the web\'s table as in the shell\'s list', () => {

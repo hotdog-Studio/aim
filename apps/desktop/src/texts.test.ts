@@ -62,3 +62,41 @@ describe('the other texts', () => {
     expect(IMPORT_FOLDER_NOTE).toContain('choose a OneDrive folder');
   });
 });
+
+describe('the words of the switch for other devices (design 6.7)', () => {
+  it('are the shell\'s fixed sentences, one by one: the question, the problems, the refusals, the warning and the end of the web', async () => {
+    const t = await import('./texts.ts');
+    expect(t.OTHER_DEVICES_QUESTION_MESSAGE).toBe('Let other devices open AIM?');
+    expect(t.OTHER_DEVICES_QUESTION_DETAIL).toBe(
+      "Anyone on your network can then reach AIM's sign-in page at this computer's address. They need the browser sign-in's name and password. The connection is not encrypted: use it only on a network you trust.",
+    );
+    expect([t.OTHER_DEVICES_ALLOW, t.OTHER_DEVICES_KEEP_OFF]).toEqual(['Allow', 'Keep off']);
+    expect(t.PROBLEM_LOGIN_OFF).toBe('Other devices need the sign-in to be on.');
+    expect(t.PROBLEM_REFUSED).toBe('AIM could not open itself to other devices.');
+    expect(t.PROBLEM_DOOR_DOWN).toBe('The part of AIM that other devices connect through stopped, and AIM is starting it again.');
+    expect(t.PROBLEM_NOT_LISTENING).toBe('AIM could not start listening for other devices.');
+    expect(t.PROBLEM_NOT_RUNNING).toBe('AIM is not running.');
+    expect(t.PROBLEM_NO_ADDRESS).toBe('AIM found no address of this computer on a private network, so no other device can reach it yet.');
+    expect(t.OTHER_DEVICES_ASKING).toBe('AIM is already asking whether to let other devices in. Answer that first.');
+    expect(t.OTHER_DEVICES_DECLINED).toBe('You chose to keep other devices off a moment ago. Try again in a minute.');
+    expect(t.OTHER_DEVICES_FAILED).toBe('AIM could not change that just now.');
+    expect(t.warningAnotherProgram('http://192.168.0.9:8000')).toBe('Another program is answering at http://192.168.0.9:8000. Do not sign in there.');
+  });
+
+  it('say about a web that ended only what the worker does: the import is recorded as failed (interrupted), the files stay, a card still plugged in imports again with automatic import', async () => {
+    const t = await import('./texts.ts');
+    expect(t.WEB_ENDED_TEXT).toMatch(/^AIM's web part stopped, so AIM was ended\. Start AIM again\./);
+    expect(t.WEB_ENDED_TEXT).toContain('recorded as failed (interrupted)');
+    expect(t.WEB_ENDED_TEXT).toContain('the files already copied stay copied');
+    expect(t.WEB_ENDED_TEXT).toContain('when automatic import is on');
+    // What QUIT_QUESTION_DETAIL says of the same stop: the same word for the same thing.
+    expect(t.QUIT_QUESTION_DETAIL).toContain('recorded as failed (interrupted)');
+    expect(t.WEB_ENDED_TEXT).not.toContain('goes on from where it stopped');
+  });
+
+  it('say that a stop nobody asked for ends AIM in order, and not that the window closes by itself', async () => {
+    const t = await import('./texts.ts');
+    expect(t.STOPPING_UNASKED_DETAIL).not.toContain('closes by itself');
+    expect(t.STOPPING_UNASKED_DETAIL).toContain('ended in order');
+  });
+});

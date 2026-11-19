@@ -5,6 +5,7 @@
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { autostartFor, isHiddenStart, nodeFs } from './autostart.ts';
@@ -122,6 +123,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     fetch: (url, init) => fetch(url, init),
     clock: { sleep: (ms, signal) => sleep(ms, undefined, { signal }) },
     log,
+    hostName: () => hostname(),
     openPath: (folder) => electronShell.openPath(folder),
     createTray: (control) =>
       createTray({

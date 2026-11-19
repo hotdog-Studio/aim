@@ -99,3 +99,40 @@ export const QUIT_QUESTION_DETAIL =
   'Quitting ends the import after the file AIM is copying now, which can take up to half a minute, and the import is recorded as failed (interrupted). The files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.';
 export const QUIT_QUESTION_QUIT = 'Quit AIM';
 export const QUIT_QUESTION_CANCEL = 'Cancel';
+
+// ── Other devices (design 6.7) ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The question the switch asks before AIM opens to other devices (design 6.7): fixed text of the shell, never the page's. Keep off is the default and the one Escape gives. */
+export const OTHER_DEVICES_QUESTION_TITLE = 'AIM';
+export const OTHER_DEVICES_QUESTION_MESSAGE = 'Let other devices open AIM?';
+export const OTHER_DEVICES_QUESTION_DETAIL =
+  "Anyone on your network can then reach AIM's sign-in page at this computer's address. They need the browser sign-in's name and password. The connection is not encrypted: use it only on a network you trust.";
+export const OTHER_DEVICES_ALLOW = 'Allow';
+export const OTHER_DEVICES_KEEP_OFF = 'Keep off';
+
+/** What the page is told is wrong (`OtherDevicesState.problem`): one fixed sentence chosen by the shell, never the text of an error or of the supervisor's line. */
+export const PROBLEM_LOGIN_OFF = 'Other devices need the sign-in to be on.';
+export const PROBLEM_REFUSED = 'AIM could not open itself to other devices.';
+export const PROBLEM_DOOR_DOWN = 'The part of AIM that other devices connect through stopped, and AIM is starting it again.';
+export const PROBLEM_NOT_LISTENING = 'AIM could not start listening for other devices.';
+export const PROBLEM_NOT_RUNNING = 'AIM is not running.';
+export const PROBLEM_NO_ADDRESS = 'AIM found no address of this computer on a private network, so no other device can reach it yet.';
+
+/** Why a call to the switch was refused (the call rejects with the sentence). */
+export const OTHER_DEVICES_ASKING = 'AIM is already asking whether to let other devices in. Answer that first.';
+export const OTHER_DEVICES_DECLINED = 'You chose to keep other devices off a moment ago. Try again in a minute.';
+export const OTHER_DEVICES_FAILED = 'AIM could not change that just now.';
+
+/** The warning for an address another program already answers at (`{url}` is replaced by the address the person would type). */
+export const warningAnotherProgram = (url: string): string => `Another program is answering at ${url}. Do not sign in there.`;
+
+/** The detail of the page shown while an unasked stop (a signal, the worker's end) runs: the window is not closed by the shell then. */
+export const STOPPING_UNASKED_DETAIL = 'AIM is ending and finishing what it is doing. An import that is running is ended in order, which can take up to half a minute.';
+
+/**
+ * What the failed page says when AIM's web part ended and the supervisor ended AIM with it (design 6.7). What the worker does with the import is what
+ * the quit question says (`QUIT_QUESTION_DETAIL`): a stop gives it until its file boundary, then it is recorded as failed (interrupted), and the
+ * next start imports a card or camera that is still plugged in again when automatic import is on, skipping the files already copied.
+ */
+export const WEB_ENDED_TEXT =
+  "AIM's web part stopped, so AIM was ended. Start AIM again. An import that was running was ended in order and is recorded as failed (interrupted); the files already copied stay copied, and a card or camera that is still plugged in imports again, skipping those files, when automatic import is on.";

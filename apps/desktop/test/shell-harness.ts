@@ -9,6 +9,7 @@ import type { ProofAnswer } from '../src/proof.ts';
 import { DEFAULT_SETTINGS } from '../src/settings.ts';
 import type { DesktopSettings } from '../src/settings.ts';
 import type { ServerStartError } from '../src/server.ts';
+import type { StatusLine } from '../src/status-lines.ts';
 import type { ServerDeps, ServerHandle } from '../src/server.ts';
 import { createShell } from '../src/shell.ts';
 import type { ShellDeps, ShellWindow, WindowHandlers } from '../src/shell.ts';
@@ -30,10 +31,13 @@ export function fakeServer() {
   const exited = Promise.withResolvers<number>();
   ready.promise.catch(() => undefined);
   const stop = vi.fn(() => exited.promise);
-  const handle: ServerHandle = { ready: ready.promise, stop, exited: exited.promise };
+  /** What the shell wrote for the door: `lan on` and `lan off`, as the typed choice. */
+  const lan = vi.fn<(command: 'on' | 'off') => void>();
+  const handle: ServerHandle = { ready: ready.promise, stop, exited: exited.promise, lan };
   return {
     handle,
     stop,
+    lan,
     up: () => ready.resolve(),
     // As the real one: a start that fails ends with the supervisor gone, except a timeout, which leaves it running.
     fail: (error: ServerStartError) => {
@@ -77,6 +81,10 @@ export interface Options {
   autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error };
   /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
   front?: boolean;
+  /** The shell's own environment (`ShellDeps.env`). Default: `{ PATH: 'x' }`. */
+  env?: NodeJS.ProcessEnv;
+  /** The computer's name. Default: `anna-pc`. */
+  hostName?: string;
 }
 
 export function harness(options: Options = {}) {
@@ -92,6 +100,10 @@ export function harness(options: Options = {}) {
   let clockNow = 1_000_000;
   /** The quit question, as the window's dialog: each one waits until the test answers it. */
   const questions: Array<PromiseWithResolvers<boolean>> = [];
+  /** The question for other devices, as the window's dialog: each one waits until the test answers it. */
+  const deviceQuestions: Array<PromiseWithResolvers<boolean>> = [];
+  /** The pauses the shell asked its clock for, and the means to end one. */
+  const sleeps: Array<{ ms: number; end: () => void }> = [];
   const window = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
     showFailure: vi.fn(() => events.push('failure')),
@@ -113,6 +125,13 @@ export function harness(options: Options = {}) {
       questions.push(question);
       return question.promise;
     }),
+    askOtherDevices: vi.fn(() => {
+      events.push('askDevices');
+      const question = Promise.withResolvers<boolean>();
+      deviceQuestions.push(question);
+      return question.promise;
+    }),
+    distrust: vi.fn(() => events.push('distrust')),
   } satisfies ShellWindow;
   let handlers: WindowHandlers | undefined;
   let pageSettings: SettingsAccess | undefined;
@@ -183,7 +202,8 @@ export function harness(options: Options = {}) {
     arch: 'x64',
     aimDir: platform === 'win32' ? String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim` : '/opt/AIM/resources/aim',
     paths: platform === 'win32' ? WIN_PATHS : LINUX_PATHS,
-    env: { PATH: 'x' },
+    env: options.env ?? { PATH: 'x' },
+    hostName: () => options.hostName ?? 'anna-pc',
     requestLock: vi.fn(() => options.lock ?? true),
     quit: vi.fn(() => {
       events.push('quit');
@@ -212,7 +232,16 @@ export function harness(options: Options = {}) {
     startServer,
     spawn: vi.fn(),
     fetch: vi.fn(),
-    clock: { sleep: vi.fn() },
+    clock: {
+      // A pause the test ends when it wants to: each one is recorded, and rejects when the shell cancels it, as the real clock's does.
+      sleep: vi.fn(
+        (ms: number, signal?: AbortSignal) =>
+          new Promise<void>((resolve, reject) => {
+            sleeps.push({ ms, end: resolve });
+            signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+          }),
+      ),
+    },
     log,
     openPath,
     settingsSaved,
@@ -273,6 +302,16 @@ export function harness(options: Options = {}) {
     },
     heldWrites: () => heldWrites.length,
     releaseWrite: () => required(heldWrites.shift(), 'held write').resolve(),
+    /** The question for other devices that is open, and its answer. */
+    openDeviceQuestions: () => deviceQuestions.length,
+    answerDevices: (allowed: boolean) => required(deviceQuestions.shift(), 'question for other devices').resolve(allowed),
+    failDevices: (error: Error) => required(deviceQuestions.shift(), 'question for other devices').reject(error),
+    /** The supervisor's status lines, as the shell hears them. */
+    say: (status: StatusLine) => required(startServer.mock.calls[0]?.[0].onStatus, 'status listener')(status),
+    /** The pauses the shell asked its clock for. */
+    sleeps,
+    /** The server's `lan` sends. */
+    lan: server.lan,
     /** The quit question that is open, and its answer. */
     openQuestions: () => questions.length,
     answer: (confirmed: boolean) => required(questions.shift(), 'question').resolve(confirmed),

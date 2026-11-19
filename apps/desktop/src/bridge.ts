@@ -5,6 +5,7 @@
 // What the page gets is only what it could not do for itself and what it may know: the app's version, the platform, a sentence about the
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
 // page did not already have (design 6.4); the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
+import type { OtherDevicesState } from './network.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { PageNotice } from './page-calls.ts';
 import type { FileKind } from './pickers.ts';
@@ -18,8 +19,11 @@ export interface AimDesktopInfo {
   importFolderNote: string | null;
 }
 
-/** The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), so the type and the main process both refuse them. */
-export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'network', 'trayHintShown'] as const;
+/**
+ * The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), and so is `otherDevices` (design 6.7: it is
+ * written only after the native question, through `setOtherDevices`), so the type and the main process both refuse them.
+ */
+export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'trayHintShown'] as const;
 
 export type PageSetting = (typeof PAGE_SETTINGS)[number];
 
@@ -41,8 +45,8 @@ export interface PickFileOptions {
 }
 
 /**
- * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs (design 6.5), and the four calls by which
- * the page tells the shell what is going on (design 6.6). A picker answers with the path the user chose, or `null` when they cancelled.
+ * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs (design 6.5), the four calls by which
+ * the page tells the shell what is going on (design 6.6), and the two calls of the switch for other devices (design 6.7). A picker answers with the path the user chose, or `null` when they cancelled.
  * The four calls are fire-and-forget: they answer nothing, and a refused one is dropped without a word to the page.
  */
 export interface AimDesktop extends AimDesktopInfo {
@@ -58,6 +62,10 @@ export interface AimDesktop extends AimDesktopInfo {
   deviceAttached: () => void;
   /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
   setActivity: (text: string) => void;
+  /** The switch "Let other devices open AIM" as it is now: what the shell remembers, the addresses to type, and what is wrong (design 6.7). */
+  getOtherDevices: () => Promise<OtherDevicesState>;
+  /** Turns the switch. Turning it on asks the user in a message box of the shell; the call answers when the supervisor has said something about the door, or after 10 seconds. A refusal rejects with a sentence. */
+  setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -70,6 +78,8 @@ export const CHANNELS = {
   setUnread: 'aim:unread',
   deviceAttached: 'aim:device-attached',
   setActivity: 'aim:activity',
+  getOtherDevices: 'aim:other-devices:get',
+  setOtherDevices: 'aim:other-devices:set',
 } as const;
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
@@ -116,6 +126,28 @@ function send(invoke: Invoke, channel: string, ...args: unknown[]): void {
   })();
 }
 
+/** What the page is shown when a refusal comes back with no sentence of the shell's (`OTHER_DEVICES_FAILED` in texts.ts, which this file does not import: the preload is one file with no module but Electron; `bridge.test.ts` compares the two). */
+export const CALL_FAILED = 'AIM could not change that just now.';
+
+/** The longest sentence passed to the page; the shell's own are far shorter. */
+const MAX_SENTENCE = 300;
+
+/** What Electron puts before the message of a call the main process refused: `Error invoking remote method 'channel': Error: the sentence`. */
+const REMOTE_PREFIX = /^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/;
+
+/**
+ * A call of the switch for other devices, whose refusal is a sentence the page shows (design 6.7). The main process rejects with the shell's own fixed sentence;
+ * Electron wraps it, and the wrapper is taken off here, so the page gets the sentence and nothing else. Anything that is not a short message is the general sentence.
+ */
+async function sentenceCall(invoke: Invoke, channel: string, ...args: unknown[]): Promise<unknown> {
+  try {
+    return await invoke(channel, ...args);
+  } catch (error) {
+    const message = error instanceof Error ? error.message.replace(REMOTE_PREFIX, '').trim() : '';
+    throw new Error(message === '' || message.length > MAX_SENTENCE ? CALL_FAILED : message);
+  }
+}
+
 /** The bridge: the information, and the calls over `invoke`. Each call carries what the page gave and nothing else; the main process checks it (`ipc.ts`). */
 export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
   return {
@@ -130,6 +162,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     setUnread: (count) => send(invoke, CHANNELS.setUnread, count),
     deviceAttached: () => send(invoke, CHANNELS.deviceAttached),
     setActivity: (text) => send(invoke, CHANNELS.setActivity, text),
+    getOtherDevices: async () => (await sentenceCall(invoke, CHANNELS.getOtherDevices)) as OtherDevicesState,
+    setOtherDevices: async (on) => (await sentenceCall(invoke, CHANNELS.setOtherDevices, on)) as OtherDevicesState,
   };
 }
 

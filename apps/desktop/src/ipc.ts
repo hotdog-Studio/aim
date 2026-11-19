@@ -2,12 +2,15 @@
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
+import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
+import type { OtherDevicesAccess } from './network.ts';
 import { NO_PAGE_CALLS, parseActivity, parseNotice, parseUnread } from './page-calls.ts';
 import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { DesktopSettings } from './settings.ts';
+import { OTHER_DEVICES_FAILED } from './texts.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
 export interface FrameLike {
@@ -28,6 +31,11 @@ export interface CallerRule {
   /** The web's origin, `http://127.0.0.1:<port>`. */
   origin: string;
   isOwnContents: (sender: unknown) => boolean;
+  /**
+   * True once the shell no longer trusts the web on the origin (design 6.7: the web ended, or a stop began): from then on every call is refused, whatever the
+   * page says it is. Absent: never.
+   */
+  distrusted?: () => boolean;
 }
 
 /** The message of every refusal. It says nothing about why, so a page learns nothing from the difference. */
@@ -38,6 +46,7 @@ export const REFUSED = 'AIM refused this call';
  * (including one reached by a redirect or a link), another window's contents, and a frame that is gone are all refused.
  */
 export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean {
+  if (rule.distrusted?.() === true) return false;
   if (!rule.isOwnContents(event.sender)) return false;
   const frame = event.senderFrame;
   // Only a parent of exactly `null` is a top frame: a gone frame (`null`) and a frame with a parent, or with none said, are refused.
@@ -97,6 +106,9 @@ function slotOf(dialog: PickerDialog): { open: boolean } {
  *
  * The four calls that tell the shell what is going on (`calls`, design 6.6) are checked the same way and then do not answer: a refused or malformed
  * call is dropped (the page is told nothing, so it learns nothing either), and a shell that fails in one is logged.
+ *
+ * The two calls of the switch for other devices (`otherDevices`, design 6.7) answer the state; the shell's own refusals (`OtherDevicesError`) keep their sentence, and
+ * any other failure is logged and answered with a fixed one. `rule.distrusted` makes every handler refuse, the four fire-and-forget calls by dropping.
  */
 export function createHandlers(
   rule: CallerRule,
@@ -105,6 +117,7 @@ export function createHandlers(
   platform: DesktopPlatform,
   log: (error: unknown) => void = () => undefined,
   calls: PageCalls = NO_PAGE_CALLS,
+  otherDevices: OtherDevicesAccess = NO_OTHER_DEVICES,
 ): Record<ChannelName, Handler> {
   const slot = slotOf(dialog);
   /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
@@ -133,6 +146,15 @@ export function createHandlers(
       throw failed(error, PICKER_FAILED);
     } finally {
       slot.open = false;
+    }
+  };
+  /** A call of the switch for other devices: the shell's own sentence of a refusal goes to the page, anything else is logged and the page gets a fixed sentence. */
+  const switching = async (answer: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await answer();
+    } catch (error) {
+      if (error instanceof OtherDevicesError) throw error;
+      throw failed(error, OTHER_DEVICES_FAILED);
     }
   };
   return {
@@ -181,6 +203,15 @@ export function createHandlers(
         const text = parseActivity(payload);
         if (text !== undefined) calls.setActivity(text);
       }),
+    [CHANNELS.getOtherDevices]: async (event) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      return await switching(() => otherDevices.get());
+    },
+    [CHANNELS.setOtherDevices]: async (event, payload) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      if (typeof payload !== 'boolean') throw new Error(REFUSED);
+      return await switching(() => otherDevices.set(payload));
+    },
   };
 }
 

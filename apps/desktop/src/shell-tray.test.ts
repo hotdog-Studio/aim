@@ -140,13 +140,13 @@ describe('what the close does, by state (design 6.6, 6.2)', () => {
 
 describe('the hint, once (design 6.6)', () => {
   it('the first hide says AIM is still running, and saves that it did, keeping every other setting', async () => {
-    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, network: true, openOnCard: false } });
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true, openOnCard: false } });
     close(h);
     await flush();
     expect(h.notify).toHaveBeenCalledExactlyOnceWith({ title: 'AIM is still running', body: TRAY_HINT_BODY }, h.trayHandle);
     expect(TRAY_HINT_TITLE).toBe('AIM is still running');
     expect(TRAY_HINT_BODY).toBe("AIM stays in the tray so imports keep going. To stop it, choose Quit AIM from the tray icon's menu.");
-    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, network: true, openOnCard: false, trayHintShown: true });
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true, openOnCard: false, trayHintShown: true });
   });
 
   it('is not said again at a later close, in this run or in the next (the file says it was)', async () => {
@@ -343,14 +343,14 @@ describe('the two check items (design 6.6)', () => {
   });
 
   it('write the changed value into the file, keeping every other key, and the menu is built again with it', async () => {
-    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, network: true, webPort: 8100, workerPort: 8101 } });
+    const h = await running({ tray: true, saved: { ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101 } });
     const refreshes = h.trayHandle.refresh.mock.calls.length;
     await h.trayActions().setSwitch('startAtSignIn', true);
-    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, network: true, webPort: 8100, workerPort: 8101, startAtSignIn: true });
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101, startAtSignIn: true });
     expect(h.trayView().startAtSignIn).toBe(true);
     expect(h.trayHandle.refresh.mock.calls.length).toBeGreaterThan(refreshes);
     await h.trayActions().setSwitch('openOnCard', false);
-    expect(h.file()).toMatchObject({ startAtSignIn: true, openOnCard: false, network: true });
+    expect(h.file()).toMatchObject({ startAtSignIn: true, openOnCard: false, otherDevices: true });
     expect(h.trayView()).toMatchObject({ startAtSignIn: true, openOnCard: false });
   });
 
@@ -373,7 +373,7 @@ describe('the two check items (design 6.6)', () => {
   it('a page write of something else leaves the menu alone, and a page read that finds a changed file brings the menu to it', async () => {
     const h = await running({ tray: true });
     const before = h.trayHandle.refresh.mock.calls.length;
-    await h.pageSettings().update({ network: true });
+    await h.pageSettings().update({ trayHintShown: true });
     expect(h.trayHandle.refresh.mock.calls).toHaveLength(before);
     await h.writeSettings({ ...DEFAULT_SETTINGS, openOnCard: false });
     await h.pageSettings().read();
@@ -714,7 +714,7 @@ describe('Quit AIM (design 6.6)', () => {
     await flush();
     h.answer(true);
     await quitting;
-    expect(Object.keys(h.server.handle).toSorted()).toEqual(['exited', 'ready', 'stop']);
+    expect(Object.keys(h.server.handle).toSorted()).toEqual(['exited', 'lan', 'ready', 'stop']);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
     expect(h.quits()).toBe(0);
   });
@@ -760,7 +760,7 @@ describe('a hidden window is still AIM running (design 6.6)', () => {
     h.server.exit(7);
     await flush();
     expect(h.shell.state()).toBe('failed');
-    expect(h.events).toEqual(['trayRefresh', 'failure', 'reveal']);
+    expect(h.events).toEqual(['distrust', 'trayRefresh', 'failure', 'reveal']);
     expect(h.shell.windowHidden()).toBe(false);
     expect(h.trayView().status).toBe('AIM has stopped');
   });
@@ -858,7 +858,7 @@ describe('one chain for every change of the settings file: the page, the menu, t
     h.holdWrites(true);
     const reads = h.readSettings.mock.calls.length;
     const menu = h.trayActions().setSwitch('openOnCard', false);
-    const page = h.pageSettings().update({ network: true });
+    const page = h.pageSettings().update({ trayHintShown: true });
     await flush();
     expect(h.heldWrites()).toBe(1);
     expect(h.readSettings.mock.calls).toHaveLength(reads + 1);
@@ -867,8 +867,8 @@ describe('one chain for every change of the settings file: the page, the menu, t
     expect(h.readSettings.mock.calls).toHaveLength(reads + 2);
     h.releaseWrite();
     await menu;
-    await expect(page).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, network: true });
-    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, network: true });
+    await expect(page).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, trayHintShown: true });
     await expect(h.pageSettings().read()).resolves.toEqual(h.file());
   });
 
@@ -893,14 +893,14 @@ describe('one chain for every change of the settings file: the page, the menu, t
     void h.shell.start();
     await flush();
     expect(h.heldWrites()).toBe(1);
-    const page = h.pageSettings().update({ network: true });
+    const page = h.pageSettings().update({ trayHintShown: true });
     await flush();
     h.releaseWrite();
     await flush();
     h.releaseWrite();
     await page;
     await flush();
-    expect(h.file().network).toBe(true);
+    expect(h.file().trayHintShown).toBe(true);
     expect(h.file().webPort).not.toBe(8000);
     expect(h.file().webPort).toBe(h.serverDeps().webPort);
   });
@@ -908,7 +908,7 @@ describe('one chain for every change of the settings file: the page, the menu, t
   it('a change that fails inside the chain is told to its own caller only, and the next one is made', async () => {
     const h = await running({ tray: true });
     h.holdWrites(true);
-    const page = h.pageSettings().update({ network: true });
+    const page = h.pageSettings().update({ trayHintShown: true });
     const menu = h.trayActions().setSwitch('openOnCard', false);
     const refused = expect(page).rejects.toThrow('disk full');
     await flush();

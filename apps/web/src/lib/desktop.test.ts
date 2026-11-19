@@ -17,6 +17,8 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     setUnread: vi.fn(),
     deviceAttached: vi.fn(),
     setActivity: vi.fn(),
+    getOtherDevices: vi.fn(),
+    setOtherDevices: vi.fn(),
     ...extra,
   };
 }
@@ -55,6 +57,8 @@ describe('aimDesktop', () => {
     ['a bridge whose setUnread is not a function', bridge({ setUnread: 3 })],
     ['a bridge with no deviceAttached call', bridge({ deviceAttached: undefined })],
     ['a bridge with no setActivity call', bridge({ setActivity: undefined })],
+    ['a bridge with no getOtherDevices call (a shell of an older build)', bridge({ getOtherDevices: undefined })],
+    ['a bridge whose setOtherDevices is not a function', bridge({ setOtherDevices: 'on' })],
   ])('is undefined for %s', (_name, found) => {
     holder.aimDesktop = found;
     expect(aimDesktop()).toBeUndefined();

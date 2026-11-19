@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CALL_FAILED, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 import { FILE_KINDS } from './pickers.ts';
+import { OTHER_DEVICES_FAILED } from './texts.ts';
 
 const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.' };
 
@@ -24,9 +25,9 @@ describe('the information the window starts with', () => {
 });
 
 describe('the bridge', () => {
-  it('has the information, the two settings calls, the two pickers and the four calls that tell the shell what is going on, and nothing else', () => {
+  it('has the information, the two settings calls, the two pickers, the two calls of the switch for other devices and the four calls that tell the shell what is going on, and nothing else', () => {
     const bridge = createBridge(INFO, vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setSettings', 'setUnread', 'version']);
+    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getOtherDevices', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setOtherDevices', 'setSettings', 'setUnread', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
@@ -42,15 +43,15 @@ describe('the bridge', () => {
     const bridge = createBridge(INFO, vi.fn());
     // @ts-expect-error the ports are the shell's to choose
     void bridge.setSettings({ webPort: 9000 });
-    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'openOnCard', 'network', 'trayHintShown']);
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'openOnCard', 'trayHintShown']);
   });
 
   it('sends each call over its own channel with the patch the page gave and no more', async () => {
     const invoke = vi.fn(async (channel: string) => ({ channel }));
     const bridge: AimDesktop = createBridge(INFO, invoke);
     await expect(bridge.getSettings()).resolves.toEqual({ channel: CHANNELS.getSettings });
-    await expect(bridge.setSettings({ network: true })).resolves.toEqual({ channel: CHANNELS.setSettings });
-    expect(invoke.mock.calls).toEqual([[CHANNELS.getSettings], [CHANNELS.setSettings, { network: true }]]);
+    await expect(bridge.setSettings({ trayHintShown: true })).resolves.toEqual({ channel: CHANNELS.setSettings });
+    expect(invoke.mock.calls).toEqual([[CHANNELS.getSettings], [CHANNELS.setSettings, { trayHintShown: true }]]);
   });
 
   it('sends each picker over its own channel with the options the page gave and no more, and answers with what came back', async () => {
@@ -77,6 +78,41 @@ describe('the bridge', () => {
   });
 });
 
+
+describe('the two calls of the switch for other devices (design 6.7)', () => {
+  it('send over their own channels: the state is asked for with nothing, and the switch is turned with a true or false, and answer what came back', async () => {
+    const invoke = vi.fn(async (channel: string) => ({ channel }));
+    const bridge = createBridge(INFO, invoke);
+    await expect(bridge.getOtherDevices()).resolves.toEqual({ channel: CHANNELS.getOtherDevices });
+    await expect(bridge.setOtherDevices(true)).resolves.toEqual({ channel: CHANNELS.setOtherDevices });
+    expect(invoke.mock.calls).toEqual([[CHANNELS.getOtherDevices], [CHANNELS.setOtherDevices, true]]);
+    expect(CHANNELS.getOtherDevices).not.toBe(CHANNELS.setOtherDevices);
+  });
+
+  it('take off the wrapper Electron puts round a refusal, so the page is shown the sentence and nothing else', async () => {
+    const wrapped = (message: string) => createBridge(INFO, () => Promise.reject(new Error(message)));
+    const sentence = 'Other devices need the sign-in to be on.';
+    for (const message of [`Error invoking remote method 'aim:other-devices:set': Error: ${sentence}`, `Error invoking remote method 'aim:other-devices:set': OtherDevicesError: ${sentence}`, sentence]) {
+      await expect(wrapped(message).setOtherDevices(true), message).rejects.toThrow(new Error(sentence));
+      await expect(wrapped(message).getOtherDevices(), message).rejects.toThrow(new Error(sentence));
+    }
+  });
+
+  it('give the general sentence for a rejection that has no short message: an empty one, a long one, a value that is not an error', async () => {
+    const rejecting = (reason: unknown) => createBridge(INFO, () => Promise.reject(reason));
+    for (const reason of [new Error(''), new Error("Error invoking remote method 'x': Error: "), new Error('x'.repeat(301)), 'a string', undefined, { message: 'text' }]) {
+      await expect(rejecting(reason).setOtherDevices(false)).rejects.toThrow(new Error(CALL_FAILED));
+    }
+    expect(CALL_FAILED).toBe(OTHER_DEVICES_FAILED);
+  });
+
+  it('reject with what the main process says, so the page can show its sentence', async () => {
+    const bridge = createBridge(INFO, () => Promise.reject(new Error('Other devices need the sign-in to be on.')));
+    await expect(bridge.setOtherDevices(true)).rejects.toThrow('Other devices need the sign-in to be on.');
+    await expect(bridge.getOtherDevices()).rejects.toThrow('Other devices need the sign-in to be on.');
+  });
+});
+
 describe('the four calls that tell the shell what is going on (design 6.6)', () => {
   const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files', href: '/jobs/12' };
 
@@ -93,7 +129,7 @@ describe('the four calls that tell the shell what is going on (design 6.6)', () 
       [CHANNELS.deviceAttached],
       [CHANNELS.setActivity, 'Importing 41 of 120'],
     ]);
-    expect(new Set([CHANNELS.notify, CHANNELS.setUnread, CHANNELS.deviceAttached, CHANNELS.setActivity, CHANNELS.getSettings, CHANNELS.setSettings, CHANNELS.pickFolder, CHANNELS.pickFile]).size).toBe(8);
+    expect(new Set([CHANNELS.notify, CHANNELS.setUnread, CHANNELS.deviceAttached, CHANNELS.setActivity, CHANNELS.getSettings, CHANNELS.setSettings, CHANNELS.pickFolder, CHANNELS.pickFile, CHANNELS.getOtherDevices, CHANNELS.setOtherDevices]).size).toBe(10);
   });
 
   it('never throw into the page: not when the main process refuses (a rejected answer), and not when the call cannot be made at all', async () => {

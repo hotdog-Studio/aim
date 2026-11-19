@@ -1,7 +1,7 @@
 // The page's view of the desktop app's bridge, `window.aimDesktop` (design 6.2, 6.5). In the app's own window the shell's preload puts it
 // there; in a browser, and while the server renders the page, there is none and `aimDesktop()` says so.
 //
-// The declarations below mirror the shell's (`apps/desktop/src/bridge.ts`, `settings.ts`, `pickers.ts`, `page-calls.ts`): the web cannot import the
+// The declarations below mirror the shell's (`apps/desktop/src/bridge.ts`, `settings.ts`, `pickers.ts`, `page-calls.ts`, `network.ts`): the web cannot import the
 // shell's package. `apps/desktop/src/web-mirror.test.ts` compiles both and fails when they differ, so a change to one side without the
 // other is caught by the desktop tests. Only what the shell offers today is declared; each wave adds its calls on both sides.
 
@@ -14,12 +14,12 @@ export interface DesktopSettings {
   workerPort: number;
   startAtSignIn: boolean;
   openOnCard: boolean;
-  network: boolean;
+  otherDevices: boolean;
   trayHintShown: boolean;
 }
 
-/** The settings the page may change: the shell's switches. The ports are the shell's to choose. */
-export type PageSetting = 'startAtSignIn' | 'openOnCard' | 'network' | 'trayHintShown';
+/** The settings the page may change: the shell's switches. The ports are the shell's to choose, and so is `otherDevices` (it is turned with `setOtherDevices`, after a question the shell asks). */
+export type PageSetting = 'startAtSignIn' | 'openOnCard' | 'trayHintShown';
 
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
@@ -49,6 +49,20 @@ export interface PageNotice {
 /** The most characters of a notice's parts that the shell takes (`MAX_TITLE_CHARS`, `MAX_BODY_CHARS`, `MAX_HREF_CHARS` in the shell's `page-calls.ts`; `web-mirror.test.ts` compares them). */
 export const NOTICE_LIMITS = { title: 200, body: 1000, href: 500 } as const;
 
+/**
+ * The switch "Let other devices open AIM" as the shell tells it (design 6.7; `OtherDevicesState` in the shell's `network.ts`, which `web-mirror.test.ts` compares).
+ * `on` is what the shell remembers; `addresses` are what a person types, each with its interface's name; `nameUrl` is the computer's name, when it reaches
+ * every address; `warnings` and `problem` are fixed sentences of the shell, shown as text.
+ */
+export interface OtherDevicesState {
+  on: boolean;
+  port: number | null;
+  addresses: { url: string; interface: string }[];
+  nameUrl: string | null;
+  warnings: string[];
+  problem: string | null;
+}
+
 /** What the page is told at once, without a call. */
 export interface AimDesktopInfo {
   version: string;
@@ -58,8 +72,8 @@ export interface AimDesktopInfo {
 }
 
 /**
- * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs and the four calls that tell the shell what
- * is going on. A picker answers with the path the user chose, or `null` on a cancel. The four calls answer nothing and never throw.
+ * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs, the four calls that tell the shell what
+ * is going on, and the two calls of the switch for other devices. A picker answers with the path the user chose, or `null` on a cancel. The four calls answer nothing and never throw.
  */
 export interface AimDesktop extends AimDesktopInfo {
   getSettings: () => Promise<DesktopSettings>;
@@ -74,6 +88,10 @@ export interface AimDesktop extends AimDesktopInfo {
   deviceAttached: () => void;
   /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
   setActivity: (text: string) => void;
+  /** The switch "Let other devices open AIM" as it is now (design 6.7). */
+  getOtherDevices: () => Promise<OtherDevicesState>;
+  /** Turns the switch. Turning it on asks the user in a message box of the shell, and answers when the door has reported or after 10 seconds. A refusal rejects with the shell's sentence. */
+  setOtherDevices: (on: boolean) => Promise<OtherDevicesState>;
 }
 
 /** The extension, with its dot, that the shell's dialog filters each kind to. `web-mirror.test.ts` compares it with the shell's list. */
@@ -100,7 +118,7 @@ function isAimDesktop(value: unknown): value is AimDesktop {
     typeof bridge['version'] === 'string' &&
     (bridge['platform'] === 'win32' || bridge['platform'] === 'linux') &&
     (note === null || typeof note === 'string') &&
-    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity'].every((name) => isCallable(bridge[name]))
+    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity', 'getOtherDevices', 'setOtherDevices'].every((name) => isCallable(bridge[name]))
   );
 }
 

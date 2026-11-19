@@ -39,11 +39,11 @@ function storeOver(start?: DesktopSettings) {
 
 describe('reading', () => {
   it('gives the file\'s document, remembers it and says it was adopted, with nothing before it the first time', async () => {
-    const s = storeOver({ ...DEFAULT_SETTINGS, network: true });
+    const s = storeOver({ ...DEFAULT_SETTINGS, otherDevices: true });
     expect(s.store.current()).toBeUndefined();
-    await expect(s.store.read()).resolves.toEqual({ ...DEFAULT_SETTINGS, network: true });
-    expect(s.store.current()).toEqual({ ...DEFAULT_SETTINGS, network: true });
-    expect(s.adopted).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SETTINGS, network: true }, undefined);
+    await expect(s.store.read()).resolves.toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
+    expect(s.store.current()).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
+    expect(s.adopted).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SETTINGS, otherDevices: true }, undefined);
   });
 
   it('a read that fails throws what the file gave and remembers nothing', async () => {
@@ -85,15 +85,15 @@ describe('a read is one step of the same chain', () => {
   it('a read waits for the change before it and answers with what that change wrote', async () => {
     const s = storeOver();
     s.state.gateWrites = true;
-    const writing = s.store.update({ network: true });
+    const writing = s.store.update({ otherDevices: true });
     await flush();
     const reading = s.store.read();
     await flush();
     expect(s.read).toHaveBeenCalledTimes(1);
     s.release();
     await writing;
-    await expect(reading).resolves.toMatchObject({ network: true });
-    expect(s.store.current()?.network).toBe(true);
+    await expect(reading).resolves.toMatchObject({ otherDevices: true });
+    expect(s.store.current()?.otherDevices).toBe(true);
   });
 
   it('a failed read does not stop the change after it', async () => {
@@ -102,16 +102,16 @@ describe('a read is one step of the same chain', () => {
     const reading = s.store.read().catch((error: unknown) => error);
     await flush();
     s.state.readError = undefined;
-    await expect(s.store.update({ network: true })).resolves.toMatchObject({ network: true });
+    await expect(s.store.update({ otherDevices: true })).resolves.toMatchObject({ otherDevices: true });
     expect(await reading).toBeInstanceOf(Error);
   });
 });
 
 describe('update: read, merge, write, as one step', () => {
   it('merges the patch into the file as it is NOW, writes the whole document, remembers it and answers with it', async () => {
-    const s = storeOver({ ...DEFAULT_SETTINGS, network: true, webPort: 8100, workerPort: 8101 });
+    const s = storeOver({ ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101 });
     const next = await s.store.update({ startAtSignIn: true });
-    expect(next).toEqual({ ...DEFAULT_SETTINGS, network: true, webPort: 8100, workerPort: 8101, startAtSignIn: true });
+    expect(next).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true, webPort: 8100, workerPort: 8101, startAtSignIn: true });
     expect(s.file()).toEqual(next);
     expect(s.write).toHaveBeenCalledExactlyOnceWith(next);
     expect(s.store.current()).toEqual(next);
@@ -129,7 +129,7 @@ describe('update: read, merge, write, as one step', () => {
   it('two changes made together are applied one after the other: the second reads only after the first has been written, and both are in the file', async () => {
     const s = storeOver();
     s.state.gateWrites = true;
-    const first = s.store.update({ network: true });
+    const first = s.store.update({ otherDevices: true });
     const second = s.store.update({ openOnCard: false });
     await flush();
     expect(s.held()).toBe(1);
@@ -138,15 +138,15 @@ describe('update: read, merge, write, as one step', () => {
     await flush();
     expect(s.read).toHaveBeenCalledTimes(2);
     s.release();
-    await expect(first).resolves.toEqual({ ...DEFAULT_SETTINGS, network: true });
-    await expect(second).resolves.toEqual({ ...DEFAULT_SETTINGS, network: true, openOnCard: false });
-    expect(s.file()).toEqual({ ...DEFAULT_SETTINGS, network: true, openOnCard: false });
+    await expect(first).resolves.toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
+    await expect(second).resolves.toEqual({ ...DEFAULT_SETTINGS, otherDevices: true, openOnCard: false });
+    expect(s.file()).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true, openOnCard: false });
   });
 
   it('a change that fails writes nothing, tells nobody it was saved, is thrown to its caller, and does not block the next one', async () => {
     const s = storeOver();
     s.state.writeError = new Error('disk full');
-    const failed = s.store.update({ network: true });
+    const failed = s.store.update({ otherDevices: true });
     const next = s.store.update({ openOnCard: false });
     await expect(failed).rejects.toThrow('disk full');
     await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
@@ -157,7 +157,7 @@ describe('update: read, merge, write, as one step', () => {
   it('a file that cannot be read fails the change before anything is written', async () => {
     const s = storeOver();
     s.state.readError = new Error('held by a scanner');
-    await expect(s.store.update({ network: true })).rejects.toThrow('held by a scanner');
+    await expect(s.store.update({ otherDevices: true })).rejects.toThrow('held by a scanner');
     expect(s.write).not.toHaveBeenCalled();
     expect(s.saved).not.toHaveBeenCalled();
   });
@@ -190,7 +190,7 @@ describe('the hook', () => {
     s.adopted.mockImplementation(() => {
       throw failure;
     });
-    await expect(s.store.update({ network: true })).resolves.toMatchObject({ network: true });
+    await expect(s.store.update({ otherDevices: true })).resolves.toMatchObject({ otherDevices: true });
     expect(s.log).toHaveBeenCalledWith(failure);
   });
 
@@ -210,6 +210,6 @@ describe('the hook', () => {
   it('works with no hook and no listener', async () => {
     const f = fileOf();
     const store = createSettingsStore({ read: f.read, write: f.write, log: vi.fn() });
-    await expect(store.update({ network: true })).resolves.toMatchObject({ network: true });
+    await expect(store.update({ otherDevices: true })).resolves.toMatchObject({ otherDevices: true });
   });
 });

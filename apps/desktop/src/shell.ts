@@ -18,6 +18,8 @@
 import { isHiddenStart } from './autostart.ts';
 import type { AutostartControl } from './autostart.ts';
 import type { SettingsAccess } from './ipc.ts';
+import { createOtherDevices } from './network.ts';
+import type { OtherDevicesAccess } from './network.ts';
 import type { PageCalls } from './page-calls.ts';
 import type { Notice } from './notify.ts';
 import { createPageNotices } from './page-notices.ts';
@@ -27,11 +29,12 @@ import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import type { ProofAnswer } from './proof.ts';
 import { isQuitRequest } from './quit-request.ts';
-import { ALREADY_RUNNING_EXIT, ServerStartError, serverEnv } from './server.ts';
+import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { DesktopSettings } from './settings.ts';
+import type { StatusLine } from './status-lines.ts';
 import {
   ClearStateError,
   FAILED_HEADING,
@@ -44,7 +47,9 @@ import {
   TRAY_STATUS_IDLE,
   TRAY_STATUS_STARTING,
   TRAY_STATUS_STOPPING,
+  STOPPING_UNASKED_DETAIL,
   UNEXPECTED_EXIT_HEADING,
+  WEB_ENDED_TEXT,
   failureText,
   unexpectedExitText,
 } from './texts.ts';
@@ -93,6 +98,8 @@ export interface WindowHandlers {
   sessionEnded: () => void;
   /** The four calls by which the window's page tells the shell what is going on (design 6.6); the window's handlers pass them on. */
   page: PageCalls;
+  /** The two calls of the switch for other devices (design 6.7); the window's handlers pass them on. */
+  otherDevices: OtherDevicesAccess;
 }
 
 /** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
@@ -116,6 +123,13 @@ export interface ShellWindow {
   hide: () => void;
   /** The native question Quit asks while an import runs, on this window: true when the user chose Quit AIM. A dialog that fails rejects. */
   askToQuit: () => Promise<boolean>;
+  /** The native question "Let other devices open AIM?" (design 6.7), on this window: true when the user chose Allow. A dialog that fails rejects. */
+  askOtherDevices: () => Promise<boolean>;
+  /**
+   * The web is no longer trusted (design 6.7): from this call on the window attaches the secret to nothing, cancels every request to the app's origin, never loads the
+   * app again and refuses every call of the bridge. Synchronous, and there is no way back in this run.
+   */
+  distrust: () => void;
   /** Whether the user can see the page now: the window is shown, not minimised, and focused. */
   inFront: () => boolean;
 }
@@ -157,6 +171,8 @@ export interface ShellDeps {
   clock: ServerDeps['clock'];
   /** Where something that failed without stopping the shell is reported (the main process's log). */
   log: (error: unknown) => void;
+  /** This computer's name (`os.hostname()`): the address "Other devices" shows beside the numbers (design 6.7). */
+  hostName: () => string;
   /** Electron's `shell.openPath`: opens a folder in the file manager; resolves with an error text, empty when it worked. */
   openPath: (folder: string) => Promise<string>;
   /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
@@ -237,8 +253,13 @@ export function createShell(deps: ShellDeps): Shell {
   let activity = '';
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
-  /** The app's origin, once the window may load it. */
+  /** The app's origin, once the window may load it; none again once the web is no longer trusted. */
   let appOrigin: string | undefined;
+  /** The web's port and the environment the supervisor was given, once the start has chosen them: what the switch for other devices checks the login against (design 6.7). */
+  let webPort: number | undefined;
+  let serverEnvironment: NodeJS.ProcessEnv | undefined;
+  /** The web is no longer trusted (design 6.7): the window was told, once, and there is no way back in this run. */
+  let distrusted = false;
   /** The quit question is open: a second Quit asks nothing more. */
   let asking = false;
   /** The first-hide hint has been decided for this run (shown, or the file says it was shown before), or is being decided. */
@@ -259,6 +280,26 @@ export function createShell(deps: ShellDeps): Shell {
     },
     log: deps.log,
   });
+
+  /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
+  const devices = createOtherDevices({
+    running: () => state === 'running' && !distrusted,
+    port: () => webPort,
+    env: () => serverEnvironment,
+    hostName: deps.hostName,
+    remembered: () => store.current()?.otherDevices === true,
+    remember: async (on) => {
+      await store.update({ otherDevices: on });
+    },
+    lan: (command) => handle?.lan(command),
+    ask: askOnWindow,
+    now: () => (deps.now ?? Date.now)(),
+    sleep: (ms, signal) => deps.clock.sleep(ms, signal),
+    log: deps.log,
+  });
+
+  /** What the window's handlers ask of the switch: the state, and the change. */
+  const otherDevices: OtherDevicesAccess = { get: () => Promise.resolve(devices.state()), set: (on) => devices.set(on) };
 
   /** Runs `step` after every step asked of the start entry before it; whatever it does wrong is logged. */
   function inEntryOrder(step: () => Promise<void>): Promise<void> {
@@ -330,6 +371,7 @@ export function createShell(deps: ShellDeps): Shell {
   function setState(next: ShellState): void {
     state = next;
     if (next !== 'running') activity = '';
+    if (next !== 'running') devices.forget();
     if (next !== 'ended') refreshTray();
   }
 
@@ -385,7 +427,71 @@ export function createShell(deps: ShellDeps): Shell {
   function askStop(): void {
     if (handle === undefined || !alive || stopAsked) return;
     stopAsked = true;
+    // On Linux a stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
+    distrustWeb();
     void handle.stop();
+  }
+
+  /**
+   * The web is no longer trusted (design 6.7): the window attaches the secret to nothing, cancels every request to the app's origin, never loads the app again and refuses
+   * every call of the bridge, and the shell forgets the door. Synchronous: nothing is awaited between the reason (a status line, the supervisor's exit, a stop) and this.
+   */
+  function distrustWeb(): void {
+    distrusted = true;
+    appOrigin = undefined;
+    attempt(() => window?.distrust());
+    devices.forget();
+  }
+
+  /**
+   * The supervisor says the web ended (design 6.7), or its exit code does. The window is distrusted before anything else; then, when AIM was starting or running, the
+   * failed page says why at once (the log's last lines follow when they are read), a hidden window is shown, and the state is `failed`. During a stop the stopping page stays.
+   * Said again, or after the failed page is up, it changes nothing.
+   */
+  function onWebEnded(): void {
+    distrustWeb();
+    if (state !== 'starting' && state !== 'running') return;
+    failedHeading = UNEXPECTED_EXIT_HEADING;
+    setState('failed');
+    attempt(() => window?.showFailure({ heading: UNEXPECTED_EXIT_HEADING, reason: WEB_ENDED_TEXT, log: [] }));
+    if (hidden) reveal();
+    void present(UNEXPECTED_EXIT_HEADING, WEB_ENDED_TEXT);
+  }
+
+  /** The supervisor says a stop began that the shell did not ask for (a signal, the worker's end): distrusted at once, the stopping page shown; the exit then says how it ended. */
+  function onStoppingUnasked(): void {
+    distrustWeb();
+    if (state === 'running') attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_UNASKED_DETAIL));
+  }
+
+  /** What the supervisor says on its standard output (`status-lines.ts`), already checked. */
+  function onStatus(status: StatusLine): void {
+    switch (status.type) {
+      case 'web':
+        onWebEnded();
+        return;
+      case 'stopping':
+        onStoppingUnasked();
+        return;
+      case 'door':
+        devices.status(status);
+    }
+  }
+
+  /** The native question for other devices, on the window and in front: true when the user chose Allow. A window that is gone, and a dialog that fails, reject. */
+  async function askOnWindow(): Promise<boolean> {
+    if (window === undefined) throw new Error('there is no window');
+    const wasHidden = hidden;
+    reveal();
+    const revealedAt = revealCount;
+    try {
+      const allowed = await window.askOtherDevices();
+      if (!allowed) putBack(wasHidden, revealedAt);
+      return allowed;
+    } catch (error) {
+      putBack(wasHidden, revealedAt);
+      throw error;
+    }
   }
 
   function requestStop(): void {
@@ -395,6 +501,8 @@ export function createShell(deps: ShellDeps): Shell {
       return;
     }
     if (state !== 'stopping') {
+      // The window trusts the web no more before it shows anything else (design 6.7).
+      distrustWeb();
       setState('stopping');
       attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_DETAIL));
     }
@@ -406,8 +514,13 @@ export function createShell(deps: ShellDeps): Shell {
   function onExited(code: number): void {
     alive = false;
     exitCode = code;
+    // No server is left: whatever answers on its port now is not AIM's.
+    distrustWeb();
     if (state === 'stopping') {
       finish();
+    } else if (state === 'running' && code === WEB_ENDED_EXIT) {
+      // The web's end, and the line that says so was not read first.
+      onWebEnded();
     } else if (state === 'running') {
       failedHeading = UNEXPECTED_EXIT_HEADING;
       setState('failed');
@@ -467,7 +580,9 @@ export function createShell(deps: ShellDeps): Shell {
       secret,
       env: deps.env,
     });
-    const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock });
+    webPort = ports.webPort;
+    serverEnvironment = env;
+    const server = deps.startServer({ platform: deps.platform, aimDir: deps.aimDir, env, webPort: ports.webPort, spawn: deps.spawn, fetch: deps.fetch, clock: deps.clock, onStatus, log: deps.log });
     handle = server;
     alive = true;
     void server.exited.then(onExited);
@@ -484,11 +599,14 @@ export function createShell(deps: ShellDeps): Shell {
       throw new ClearStateError();
     }
     if (state !== 'starting') return;
-    if (!alive) throw supervisorEnded();
+    // A stop that began without the shell (the supervisor said so, design 6.7) leaves nothing to open.
+    if (!alive || distrusted) throw supervisorEnded();
     shown.secure(origin, secret);
     appOrigin = origin;
     setState('running');
     shown.loadApp(origin);
+    // A switch that was left on opens the door now, with no question, and only after the proof (design 6.7).
+    devices.started();
   }
 
   /** The error of a start whose supervisor has ended on its own: what the failed page says is that, not another program. */
@@ -535,7 +653,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop, page: pageCalls }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
       tray = makeTray();
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {

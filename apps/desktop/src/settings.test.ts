@@ -24,7 +24,7 @@ const written = (settings: Partial<DesktopSettings>): Promise<void> => mkdir(pat
 
 describe('the defaults', () => {
   it('are the shared names and values of the sprint', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: true, network: false, trayHintShown: false });
+    expect(DEFAULT_SETTINGS).toEqual({ webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: true, otherDevices: false, trayHintShown: false });
   });
 });
 
@@ -41,7 +41,7 @@ describe('readSettings', () => {
   });
 
   it('reads a file written by writeSettings', async () => {
-    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, openOnCard: false, network: true, trayHintShown: true };
+    const settings = { webPort: 8010, workerPort: 8011, startAtSignIn: true, openOnCard: false, otherDevices: true, trayHintShown: true };
     await writeSettings(file, settings);
     expect(await readSettings(file)).toEqual(settings);
   });
@@ -88,8 +88,8 @@ describe('readSettings', () => {
   });
 
   it('a switch that is not true or false gives that switch its default', async () => {
-    await written({ startAtSignIn: 'yes', openOnCard: 0, network: true } as unknown as Partial<DesktopSettings>);
-    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, network: true });
+    await written({ startAtSignIn: 'yes', openOnCard: 0, otherDevices: true } as unknown as Partial<DesktopSettings>);
+    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
   });
 });
 
@@ -102,8 +102,8 @@ describe('writeSettings', () => {
 
   it('replaces an earlier file', async () => {
     await writeSettings(file, DEFAULT_SETTINGS);
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
-    expect((await readSettings(file)).network).toBe(true);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
+    expect((await readSettings(file)).otherDevices).toBe(true);
   });
 
   it('writes to a temporary file and renames it, so a reader never sees half a file', async () => {
@@ -135,7 +135,7 @@ describe('writeSettings', () => {
   });
 
   it('a rename that fails leaves the old file, removes the temporary file and reports the error', async () => {
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
     const removed: string[] = [];
     const io: SettingsIo = {
       readFile: () => Promise.reject(absentError()),
@@ -149,16 +149,16 @@ describe('writeSettings', () => {
     };
     await expect(writeSettings(file, DEFAULT_SETTINGS, io)).rejects.toThrow('EBUSY');
     expect(removed).toHaveLength(1);
-    expect((await readSettings(file)).network).toBe(true);
+    expect((await readSettings(file)).otherDevices).toBe(true);
   });
 });
 
 describe('writeSettings: overlapping calls (several handlers save at once)', () => {
   it('leaves the LATER call\'s whole document in the file and no temporary file, on the real file system', async () => {
     const first = writeSettings(file, { ...DEFAULT_SETTINGS, webPort: 8100, workerPort: 8101 });
-    const second = writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
+    const second = writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
     await Promise.all([first, second]);
-    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, network: true });
+    expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);
   });
 
@@ -197,7 +197,7 @@ describe('writeSettings: overlapping calls (several handlers save at once)', () 
       () => 'written',
       (error: Error) => error.message,
     );
-    const second = writeSettings('/data/desktop.json', { ...DEFAULT_SETTINGS, network: true }, io);
+    const second = writeSettings('/data/desktop.json', { ...DEFAULT_SETTINGS, otherDevices: true }, io);
     await new Promise((resolve) => setImmediate(resolve));
     expect(events).toHaveLength(1);
     release();
@@ -215,8 +215,8 @@ describe('writeSettings: overlapping calls (several handlers save at once)', () 
     const stale = `${file}.99999.0.tmp`;
     await writeFile(stale, '{"webPort": 80');
     expect(await readSettings(file)).toEqual(DEFAULT_SETTINGS);
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
-    expect((await readSettings(file)).network).toBe(true);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
+    expect((await readSettings(file)).otherDevices).toBe(true);
     expect(await readFile(stale, 'utf8')).toBe('{"webPort": 80');
   });
 });
@@ -227,16 +227,41 @@ describe('settings a later release added', () => {
     const settings = await readSettings(file);
     expect(settings).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041 });
     expect(settings).not.toHaveProperty('someNewerKey');
-    await writeSettings(file, { ...settings, network: true });
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041, network: true, someNewerKey: { nested: [1, 2] }, anotherOne: 'x' });
+    await writeSettings(file, { ...settings, otherDevices: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041, otherDevices: true, someNewerKey: { nested: [1, 2] }, anotherOne: 'x' });
   });
 
   it('never override a setting this release knows, and a file that cannot be read adds nothing', async () => {
-    await written({ network: false, startAtSignIn: 'maybe' } as unknown as Partial<DesktopSettings>);
-    await writeSettings(file, { ...DEFAULT_SETTINGS, network: true });
-    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, network: true });
+    await written({ otherDevices: false, startAtSignIn: 'maybe' } as unknown as Partial<DesktopSettings>);
+    await writeSettings(file, { ...DEFAULT_SETTINGS, otherDevices: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, otherDevices: true });
     await writeFile(file, 'not json');
     await writeSettings(file, DEFAULT_SETTINGS);
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe('the retired key `network` (design 6.7)', () => {
+  const LEGACY = { webPort: 8040, workerPort: 8041, network: true } as unknown as Partial<DesktopSettings>;
+
+  it('is not a setting of this release: a file that holds `network: true` opens nothing, and no key of that name is read', async () => {
+    await written(LEGACY);
+    const settings = await readSettings(file);
+    expect(settings.otherDevices).toBe(false);
+    expect(settings).not.toHaveProperty('network');
+    expect(DEFAULT_SETTINGS).not.toHaveProperty('network');
+  });
+
+  it('is kept in the file as a key this release does not know, and never turns into the new one', async () => {
+    await written(LEGACY);
+    await writeSettings(file, { ...(await readSettings(file)), startAtSignIn: true });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ ...DEFAULT_SETTINGS, webPort: 8040, workerPort: 8041, startAtSignIn: true, otherDevices: false, network: true });
+  });
+
+  it('does not read `otherDevices` from anything but true or false', async () => {
+    for (const value of ['true', 1, null, [], {}]) {
+      await written({ otherDevices: value } as unknown as Partial<DesktopSettings>);
+      expect((await readSettings(file)).otherDevices, JSON.stringify(value)).toBe(false);
+    }
   });
 });

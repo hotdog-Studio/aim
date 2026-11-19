@@ -10,6 +10,7 @@ import { infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
+import { askAllowOtherDevices } from './network.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { PickerDialog } from './pickers.ts';
 import { askToQuit } from './quit-question.ts';
@@ -43,6 +44,8 @@ export interface SessionLike {
         callback: (response: { cancel?: boolean }) => void,
       ) => void,
     ) => void;
+    /** Registered with NO filter, once: a session keeps one listener for each event, so every rule about a request about to be made is in the one this module registers (`refuseAfterDistrust`). */
+    onBeforeRequest: (listener: (details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void) => void;
   };
   setPermissionRequestHandler: (handler: (contents: unknown, permission: string, callback: (granted: boolean) => void) => void) => void;
   setPermissionCheckHandler: (handler: (contents: unknown, permission: string) => boolean) => void;
@@ -79,20 +82,60 @@ function redirectsOutside(details: { url: string; statusCode: number; resourceTy
 }
 
 /**
+ * Whether the shell still trusts the web on the window's origin (design 6.7). It starts trusting and is thrown once, by the shell, the moment the web has ended or a stop
+ * began: from then on the secret is attached to nothing, every request to the origin is cancelled, the app is never loaded again and every call of the bridge is refused.
+ * There is no way back: a web that is trusted again is a new start, with a new window state, a new secret and a new proof.
+ */
+export interface Distrust {
+  distrusted: () => boolean;
+  distrust: () => void;
+}
+
+export function createDistrust(): Distrust {
+  let thrown = false;
+  return {
+    distrusted: () => thrown,
+    distrust: () => {
+      thrown = true;
+    },
+  };
+}
+
+/** Whether `url`, of any scheme, is on the host and port of `origin`: after the web is no longer trusted nothing is asked of that address, `http:` or not. */
+function onOriginHost(url: string, origin: string): boolean {
+  try {
+    return new URL(url).host === new URL(origin).host;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Puts the secret on every request the window's session sends to `origin`, and on nothing else (design 6.4). `origin` is exactly
  * `http://127.0.0.1:<port>`: not `localhost`, not another port. The listener sees EVERY request of the session, because Chromium carries a
  * custom header across a redirect: a request that arrives at a hop with the header (or one the page set under this name, in any case)
  * has it taken off unless the hop's own URL is on the origin. A response of the origin that redirects a request outside it is cancelled
  * (except a top-level navigation, which `guardNavigation` refuses), so the request never leaves, with the header or without it. This
- * is the one place that does it.
+ * is the one place that does it. Once `trust` is thrown (design 6.7) it attaches the secret to nothing, and cancels every response from the origin's host.
  */
-export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: string, secret: string): void {
+export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: string, secret: string, trust?: Pick<Distrust, 'distrusted'>): void {
   session.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = Object.fromEntries(Object.entries(details.requestHeaders).filter(([name]) => name.toLowerCase() !== SECRET_HEADER));
-    if (originOf(details.url) === origin) requestHeaders[SECRET_HEADER] = secret;
+    if (trust?.distrusted() !== true && originOf(details.url) === origin) requestHeaders[SECRET_HEADER] = secret;
     callback({ requestHeaders });
   });
-  session.webRequest.onHeadersReceived((details, callback) => callback(redirectsOutside(details, origin) ? { cancel: true } : {}));
+  session.webRequest.onHeadersReceived((details, callback) => {
+    const cancel = (trust?.distrusted() === true && onOriginHost(details.url, origin)) || redirectsOutside(details, origin);
+    callback(cancel ? { cancel: true } : {});
+  });
+}
+
+/**
+ * Once `trust` is thrown (design 6.7), every request to the origin's host is cancelled before it is made (and a response of one already in flight is cancelled by
+ * `attachSecret`'s listener). Registered with no filter, and the only listener this module registers for the event: a session keeps one listener for each event.
+ */
+export function refuseAfterDistrust(session: Pick<SessionLike, 'webRequest'>, origin: string, trust: Pick<Distrust, 'distrusted'>): void {
+  session.webRequest.onBeforeRequest((details, callback) => callback(trust.distrusted() && onOriginHost(details.url, origin) ? { cancel: true } : {}));
 }
 
 /** The permissions the web needs: copying text with the clipboard. Anything else it asks for is refused (the pickers are native: `pickers.ts`). */
@@ -313,6 +356,7 @@ export interface ShellWindowDeps {
 /** The shell's window over a `BrowserWindow`: its pages, its security and its close. */
 export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
   const { win } = deps;
+  const trust = createDistrust();
   // A load that fails, or is cut by the next one (ERR_ABORTED), is not an error of the shell: the next page replaces it.
   const load = (url: string): void => {
     if (win.isDestroyed()) return;
@@ -339,17 +383,22 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
     showFailure: ({ heading, reason, log }) => load(pageUrl(deps.staticDir, { kind: 'failed', heading, reason, log })),
     secure: (origin, secret) => {
       const { session } = win.webContents;
-      attachSecret(session, origin, secret);
+      attachSecret(session, origin, secret, trust);
+      refuseAfterDistrust(session, origin, trust);
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.platform, deps.log, deps.handlers.page));
+      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents, distrusted: trust.distrusted }, deps.settings, deps.dialog, deps.platform, deps.log, deps.handlers.page, deps.handlers.otherDevices));
     },
     loadApp: (origin, appPath = '/') => {
+      // A web that is no longer trusted is never loaded again in this run (design 6.7).
+      if (trust.distrusted()) return;
       // A path of the app's own origin only: whatever the path says, the window never leaves it.
       const target = new URL(appPath, origin);
       if (target.origin === origin) load(target.href);
     },
+    distrust: trust.distrust,
+    askOtherDevices: () => askAllowOtherDevices(deps.questionDialog),
     hide: () => {
       if (!win.isDestroyed()) win.hide();
     },

@@ -138,7 +138,7 @@ describe('a second launch', () => {
 describe('the start reads the system\'s start entry', () => {
   /** A running shell whose file says `stored` for the switch and whose system holds `entry`. */
   const startedWith = (stored: boolean, entry: boolean | null, extra: Options = {}) =>
-    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, openOnCard: true, network: false, trayHintShown: false }, autostart: { entry }, ...extra });
+    running({ tray: true, saved: { webPort: 8000, workerPort: 8001, startAtSignIn: stored, openOnCard: true, otherDevices: false, trayHintShown: false }, autostart: { entry }, ...extra });
 
   it('an entry that is there while the switch says off: the switch becomes on, and the entry is not touched', async () => {
     const h = await startedWith(false, true);

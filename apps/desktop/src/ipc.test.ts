@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
+import { OTHER_DEVICES_FAILED } from './texts.ts';
 import { PICKER_FAILED, REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
+import { NO_OTHER_DEVICES, OtherDevicesError } from './network.ts';
+import type { OtherDevicesAccess, OtherDevicesState } from './network.ts';
 import { MAX_START_LENGTH } from './pickers.ts';
 import type { OpenDialogOptions, PickerDialog } from './pickers.ts';
 import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
@@ -70,26 +73,26 @@ describe('isTrustedCall', () => {
 
 describe('validatePatch', () => {
   it('takes a patch of the shell\'s switches, each true or false, and an empty one', () => {
-    expect(validatePatch({ network: true, startAtSignIn: false })).toEqual({ network: true, startAtSignIn: false });
+    expect(validatePatch({ trayHintShown: true, startAtSignIn: false })).toEqual({ trayHintShown: true, startAtSignIn: false });
     expect(validatePatch({})).toEqual({});
     expect(validatePatch(Object.assign(Object.create(null) as object, { openOnCard: true }))).toEqual({ openOnCard: true });
-    expect([...PAGE_SETTINGS].sort()).toEqual(['network', 'openOnCard', 'startAtSignIn', 'trayHintShown']);
+    expect([...PAGE_SETTINGS].sort()).toEqual(['openOnCard', 'startAtSignIn', 'trayHintShown']);
   });
 
   it.each([
     ['nothing', undefined],
     ['null', null],
-    ['a string', 'network'],
+    ['a string', 'trayHintShown'],
     ['a number', 1],
     ['an array', [true]],
     ['a class instance', new Date()],
     ['a port (the shell chooses them)', { webPort: 9000 }],
-    ['a port beside a switch', { network: true, workerPort: 9001 }],
+    ['a port beside a switch', { trayHintShown: true, workerPort: 9001 }],
     ['a key nobody knows', { color: 'red' }],
-    ['a switch that is not a boolean', { network: 'yes' }],
-    ['a switch that is 1', { network: 1 }],
-    ['a switch that is null', { network: null }],
-    ['an own __proto__ key', JSON.parse('{"__proto__": {"network": true}}') as unknown],
+    ['a switch that is not a boolean', { trayHintShown: 'yes' }],
+    ['a switch that is 1', { trayHintShown: 1 }],
+    ['a switch that is null', { trayHintShown: null }],
+    ['an own __proto__ key', JSON.parse('{"__proto__": {"trayHintShown": true}}') as unknown],
   ])('refuses %s', (_name, payload) => {
     expect(() => validatePatch(payload)).toThrow(REFUSED);
   });
@@ -97,9 +100,9 @@ describe('validatePatch', () => {
 
 describe('the handlers', () => {
   it('reads the settings for the window\'s own page', async () => {
-    const settings = fakeSettings({ ...DEFAULT_SETTINGS, network: true });
+    const settings = fakeSettings({ ...DEFAULT_SETTINGS, trayHintShown: true });
     const handlers = createHandlers(rule, settings, noDialog(), 'win32');
-    await expect(handlers[CHANNELS.getSettings](good)).resolves.toEqual({ ...DEFAULT_SETTINGS, network: true });
+    await expect(handlers[CHANNELS.getSettings](good)).resolves.toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true });
   });
 
   it('changes the settings: merges the patch into what is stored, writes it and answers with it', async () => {
@@ -114,8 +117,8 @@ describe('the handlers', () => {
     const settings = fakeSettings();
     const update = vi.spyOn(settings, 'update');
     const handlers = createHandlers(rule, settings, noDialog(), 'win32');
-    await handlers[CHANNELS.setSettings](good, { network: true });
-    expect(update).toHaveBeenCalledExactlyOnceWith({ network: true });
+    await handlers[CHANNELS.setSettings](good, { trayHintShown: true });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ trayHintShown: true });
   });
 
   it('does a call from another frame or origin refuse before it reads or writes anything, for each channel', async () => {
@@ -129,7 +132,7 @@ describe('the handlers', () => {
     ];
     for (const event of bad) {
       await expect(handlers[CHANNELS.getSettings](event)).rejects.toThrow(REFUSED);
-      await expect(handlers[CHANNELS.setSettings](event, { network: true })).rejects.toThrow(REFUSED);
+      await expect(handlers[CHANNELS.setSettings](event, { trayHintShown: true })).rejects.toThrow(REFUSED);
     }
     expect(settings.read).not.toHaveBeenCalled();
     expect(settings.write).not.toHaveBeenCalled();
@@ -146,16 +149,16 @@ describe('the handlers', () => {
   it('applies two changes made at once one after the other, so neither is lost', async () => {
     const settings = fakeSettings();
     const handlers = createHandlers(rule, settings, noDialog(), 'win32');
-    const [a, b] = await Promise.all([handlers[CHANNELS.setSettings](good, { network: true }), handlers[CHANNELS.setSettings](good, { openOnCard: false })]);
-    expect(a).toEqual({ ...DEFAULT_SETTINGS, network: true });
-    expect(b).toEqual({ ...DEFAULT_SETTINGS, network: true, openOnCard: false });
+    const [a, b] = await Promise.all([handlers[CHANNELS.setSettings](good, { trayHintShown: true }), handlers[CHANNELS.setSettings](good, { openOnCard: false })]);
+    expect(a).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true });
+    expect(b).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, openOnCard: false });
   });
 
   it('goes on after a write that failed: the next change is applied and the failed one is told', async () => {
     const settings = fakeSettings();
     settings.write.mockRejectedValueOnce(new Error('disk full'));
     const handlers = createHandlers(rule, settings, noDialog(), 'win32');
-    const failed = handlers[CHANNELS.setSettings](good, { network: true });
+    const failed = handlers[CHANNELS.setSettings](good, { trayHintShown: true });
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
     await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
     await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
@@ -173,7 +176,7 @@ describe('a failure inside a handler', () => {
     settings.read.mockRejectedValue(failure);
     const read = await handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
     expect(read.message).toBe(SETTINGS_NOT_READ);
-    const save = await handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    const save = await handlers[CHANNELS.setSettings](good, { trayHintShown: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
     expect(save.message).toBe(SETTINGS_NOT_SAVED);
     expect(settings.write).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(failure);
@@ -189,10 +192,10 @@ describe('a failure inside a handler', () => {
     expect((await read).message).toBe(SETTINGS_NOT_READ);
     expect(log).toHaveBeenCalledWith(failure);
     settings.write.mockRejectedValueOnce(failure);
-    const write = handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    const write = handlers[CHANNELS.setSettings](good, { trayHintShown: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
     expect((await write).message).toBe(SETTINGS_NOT_SAVED);
     settings.read.mockRejectedValueOnce(failure);
-    const readBeforeWrite = handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    const readBeforeWrite = handlers[CHANNELS.setSettings](good, { trayHintShown: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
     expect((await readBeforeWrite).message).toBe(SETTINGS_NOT_SAVED);
     expect(log).toHaveBeenCalledTimes(3);
     for (const sentence of [SETTINGS_NOT_READ, SETTINGS_NOT_SAVED]) expect(sentence).not.toMatch(/[\\/:]|EPERM|desktop\.json/);
@@ -347,6 +350,121 @@ describe('the pickers\' handlers', () => {
   });
 });
 
+describe('the switch for other devices (design 6.7)', () => {
+  type Handlers = ReturnType<typeof createHandlers>;
+  const folderCall = (handlers: Handlers, event: InvokeEventLike, payload?: unknown) => handlers[CHANNELS.pickFolder](event, payload);
+  const fileCall = (handlers: Handlers, event: InvokeEventLike, payload?: unknown) => handlers[CHANNELS.pickFile](event, payload);
+  const failureOf = (call: Promise<unknown>) => call.then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+  const STATE: OtherDevicesState = { on: true, port: 8000, addresses: [{ url: 'http://10.0.0.2:8000', interface: 'Ethernet' }], nameUrl: null, warnings: [], problem: null };
+
+  function devices() {
+    const get = vi.fn(() => Promise.resolve(STATE));
+    const set = vi.fn((on: boolean) => Promise.resolve({ ...STATE, on }));
+    const access: OtherDevicesAccess = { get, set };
+    return { access, get, set };
+  }
+
+  const handlersOf = (access: OtherDevicesAccess, ruleOf: CallerRule = rule, log: (error: unknown) => void = () => undefined) =>
+    createHandlers(ruleOf, fakeSettings(), noDialog(), 'win32', log, undefined, access);
+
+  it('cannot be changed by the page\'s settings call: neither the new key nor the old one is a switch the page may set', () => {
+    for (const key of ['otherDevices', 'network']) {
+      expect(() => validatePatch({ [key]: true }), key).toThrow(REFUSED);
+      expect(() => validatePatch({ [key]: false }), key).toThrow(REFUSED);
+    }
+    expect(PAGE_SETTINGS as readonly string[]).not.toContain('otherDevices');
+    expect(PAGE_SETTINGS as readonly string[]).not.toContain('network');
+  });
+
+  it('answers the state to the window\'s own page, and turns the switch only for a true or false', async () => {
+    const { access, get, set } = devices();
+    const handlers = handlersOf(access);
+    await expect(handlers[CHANNELS.getOtherDevices](good)).resolves.toEqual(STATE);
+    await expect(handlers[CHANNELS.setOtherDevices](good, true)).resolves.toMatchObject({ on: true });
+    await expect(handlers[CHANNELS.setOtherDevices](good, false)).resolves.toMatchObject({ on: false });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.each([
+    ['nothing', undefined],
+    ['null', null],
+    ['text', 'true'],
+    ['a number', 1],
+    ['zero', 0],
+    ['an object', { on: true }],
+    ['a list', [true]],
+  ])('refuses a payload of %s, before the shell is asked', async (_name, payload) => {
+    const { access, set } = devices();
+    await expect(handlersOf(access)[CHANNELS.setOtherDevices](good, payload)).rejects.toThrow(REFUSED);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('refuses both calls from another frame, another origin, other contents and a frame that is gone, before the shell is asked', async () => {
+    const { access, get, set } = devices();
+    const handlers = handlersOf(access);
+    const bad: InvokeEventLike[] = [
+      { sender: { id: 'x' }, senderFrame: good.senderFrame },
+      { sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } },
+      { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: {} } },
+      { sender: OWN, senderFrame: { url: 'file:///C:/app/static/failed.html', parent: null } },
+      { sender: OWN, senderFrame: null },
+    ];
+    for (const event of bad) {
+      await expect(handlers[CHANNELS.getOtherDevices](event)).rejects.toThrow(REFUSED);
+      await expect(handlers[CHANNELS.setOtherDevices](event, true)).rejects.toThrow(REFUSED);
+    }
+    expect(get).not.toHaveBeenCalled();
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('refuses every call, for the right page too, once the shell distrusts the web: whatever origin the page claims', async () => {
+    let distrusted = false;
+    const calls = vi.fn(() => undefined);
+    const { access, get, set } = devices();
+    const settings = fakeSettings();
+    const handlers = createHandlers({ ...rule, distrusted: () => distrusted }, settings, noDialog(), 'win32', undefined, { notify: calls, setUnread: calls, deviceAttached: calls, setActivity: calls }, access);
+    await expect(handlers[CHANNELS.getOtherDevices](good)).resolves.toEqual(STATE);
+    distrusted = true;
+    await expect(handlers[CHANNELS.getOtherDevices](good)).rejects.toThrow(REFUSED);
+    await expect(handlers[CHANNELS.setOtherDevices](good, true)).rejects.toThrow(REFUSED);
+    await expect(handlers[CHANNELS.getSettings](good)).rejects.toThrow(REFUSED);
+    await expect(handlers[CHANNELS.setSettings](good, { trayHintShown: true })).rejects.toThrow(REFUSED);
+    await expect(folderCall(handlers, good, {})).rejects.toThrow(REFUSED);
+    await expect(fileCall(handlers, good, { kind: 'lut' })).rejects.toThrow(REFUSED);
+    await handlers[CHANNELS.notify](good, { id: 1, title: 'a', body: 'b', href: '/' });
+    await handlers[CHANNELS.setUnread](good, 4);
+    await handlers[CHANNELS.deviceAttached](good);
+    await handlers[CHANNELS.setActivity](good, 'x');
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(set).not.toHaveBeenCalled();
+    expect(calls).not.toHaveBeenCalled();
+    expect(settings.write).not.toHaveBeenCalled();
+  });
+
+  it('passes the shell\'s own sentence of a refusal on to the page, and gives any other failure a fixed sentence, keeping the real error in the log', async () => {
+    const refusal = new OtherDevicesError('Other devices need the sign-in to be on.');
+    const failure = new Error(String.raw`EACCES: C:\Users\José Müller\AppData\desktop.json`);
+    const set = vi.fn<OtherDevicesAccess['set']>().mockRejectedValueOnce(refusal).mockRejectedValueOnce(failure);
+    const get = vi.fn<OtherDevicesAccess['get']>().mockRejectedValueOnce(failure);
+    const log = vi.fn();
+    const handlers = handlersOf({ get, set }, rule, log);
+    await expect(handlers[CHANNELS.setOtherDevices](good, true)).rejects.toThrow('Other devices need the sign-in to be on.');
+    const second = await failureOf(handlers[CHANNELS.setOtherDevices](good, true));
+    expect(second.message).toBe(OTHER_DEVICES_FAILED);
+    expect(second.message).not.toMatch(/Users|EACCES|[\\/]/);
+    expect((await failureOf(handlers[CHANNELS.getOtherDevices](good))).message).toBe(OTHER_DEVICES_FAILED);
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(failure);
+  });
+
+  it('refuses with a fixed sentence when the handlers were made with no switch at all', async () => {
+    const handlers = createHandlers(rule, fakeSettings(), noDialog(), 'win32');
+    expect((await failureOf(handlers[CHANNELS.getOtherDevices](good))).message).toBe(OTHER_DEVICES_FAILED);
+    await expect(NO_OTHER_DEVICES.set(true)).rejects.toBeInstanceOf(OtherDevicesError);
+  });
+});
+
 describe('registerHandlers', () => {
   it('registers each channel once, replacing an earlier handler, and removes them on request', async () => {
     const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
@@ -364,12 +482,14 @@ describe('registerHandlers', () => {
       [CHANNELS.setUnread]: seen as Handler,
       [CHANNELS.deviceAttached]: seen as Handler,
       [CHANNELS.setActivity]: seen as Handler,
+      [CHANNELS.getOtherDevices]: seen as Handler,
+      [CHANNELS.setOtherDevices]: seen as Handler,
     };
     const dispose = registerHandlers(ipc, handlers);
     expect([...registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
-    expect(ipc.removeHandler).toHaveBeenCalledTimes(8);
-    await registered.get(CHANNELS.setSettings)?.(good, { network: true }, 'ignored');
-    expect(seen).toHaveBeenCalledWith(good, { network: true });
+    expect(ipc.removeHandler).toHaveBeenCalledTimes(10);
+    await registered.get(CHANNELS.setSettings)?.(good, { trayHintShown: true }, 'ignored');
+    expect(seen).toHaveBeenCalledWith(good, { trayHintShown: true });
     dispose();
     expect(registered.size).toBe(0);
   });

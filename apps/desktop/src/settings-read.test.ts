@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 const refusal = (code: string): Error => Object.assign(new Error(`${code}: held`), { code });
-const GOOD = JSON.stringify({ webPort: 8070, workerPort: 8071, network: true, someNewerKey: 1 });
+const GOOD = JSON.stringify({ webPort: 8070, workerPort: 8071, otherDevices: true, someNewerKey: 1 });
 
 /** The file system itself with some calls replaced; `waits` collects the waits it was asked for. */
 function io(over: Partial<SettingsIo> = {}): { io: SettingsIo; waits: number[]; moves: string[] } {
@@ -55,7 +55,7 @@ describe('a file that could not be read is never taken for an unusable one', () 
     await writeFile(file, GOOD);
     let reads = 0;
     const world = io({ readFile: (target) => (++reads <= 2 ? Promise.reject(refusal('EBUSY')) : readFile(target, 'utf8')) });
-    expect(await readSettings(file, world.io)).toEqual({ ...DEFAULT_SETTINGS, webPort: 8070, workerPort: 8071, network: true });
+    expect(await readSettings(file, world.io)).toEqual({ ...DEFAULT_SETTINGS, webPort: 8070, workerPort: 8071, otherDevices: true });
     expect(world.waits).toEqual([20, 40]);
     expect(world.moves).toEqual([]);
     expect(await readdir(path.dirname(file))).toEqual(['desktop.json']);

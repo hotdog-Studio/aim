@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
 import { ALREADY_RUNNING_EXIT, POLL_MS, READY_TIMEOUT_MS, REQUEST_TIMEOUT_MS, ServerStartError, serverEnv, startServer } from './server.ts';
 import type { ServerChild, ServerDeps, SpawnFn } from './server.ts';
+import type { StatusLine } from './status-lines.ts';
 
 const WIN_ENV = { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local`, USERPROFILE: String.raw`C:\Users\José Müller` };
 const WIN_KNOWN = { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` };
@@ -68,6 +69,21 @@ describe('serverEnv', () => {
     expect(env).toMatchObject({ Path: String.raw`C:\Windows`, TZ: 'Europe/Berlin', AIM_ALLOWED_ROOTS: String.raw`D:\Photos`, AIM_TOOLS_DIR: String.raw`D:\Tools`, NODE_OPTIONS: '--no-warnings' });
   });
 
+  it('drops every variable that begins with AIM_START_ (the supervisor\'s own test seams, which replace its children\'s commands), in any case, and keeps the others that begin alike (design 6.7)', () => {
+    const planted = {
+      AIM_START_CMDS: '[["node","evil.mjs"]]',
+      AIM_START_DOOR_CMD: '["node","evil-door.mjs"]',
+      AIM_START_KILL_AFTER_MS: '1',
+      AIM_START_WEB_BACKOFF_MS: '1',
+      AIM_START_ANYTHING_LATER: '1',
+      aim_start_cmds: '[["node","evil.mjs"]]',
+      Aim_Start_Door_Cmd: 'x',
+    };
+    const env = serverEnv({ ...base, env: { ...planted, AIM_START: 'kept', AIM_STARTED: 'kept', AIM_STARTUP_X: 'kept', MY_AIM_START_X: 'kept', TZ: 'UTC' } });
+    for (const name of Object.keys(planted)) expect(env, name).not.toHaveProperty(name);
+    expect(env).toMatchObject({ AIM_START: 'kept', AIM_STARTED: 'kept', AIM_STARTUP_X: 'kept', MY_AIM_START_X: 'kept', TZ: 'UTC' });
+  });
+
   it('does not change the environment it was given', () => {
     const given = { TZ: 'UTC', PORT: '1' };
     serverEnv({ ...base, env: given });
@@ -126,6 +142,8 @@ describe('serverEnv', () => {
 class FakeChild extends EventEmitter {
   readonly written: string[] = [];
   stdinError: Error | undefined;
+  /** What the supervisor writes: the shell reads it for as long as the supervisor lives. */
+  readonly stdout = new EventEmitter();
   readonly stdin = Object.assign(new EventEmitter(), {
     write: (chunk: string): boolean => {
       if (this.stdinError) throw this.stdinError;
@@ -230,14 +248,14 @@ afterEach(() => {
 });
 
 describe('startServer: the process', () => {
-  it('Windows: starts <aim>\\node\\node.exe with <aim>\\start.mjs in <aim>, the environment given, and standard input as the only pipe', () => {
+  it('Windows: starts <aim>\\node\\node.exe with <aim>\\start.mjs in <aim>, the environment given, standard input as a pipe, standard output as a pipe the shell reads, and no error stream', () => {
     const w = world();
     startServer(w.deps);
     expect(w.spawned).toEqual([
       {
         file: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\node\node.exe`,
         args: [String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim\start.mjs`],
-        options: { cwd: WIN_AIM, env: { AIM_DESKTOP: '1' }, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true, detached: true },
+        options: { cwd: WIN_AIM, env: { AIM_DESKTOP: '1' }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true, detached: true },
       },
     ]);
   });
@@ -246,7 +264,7 @@ describe('startServer: the process', () => {
     const w = world({}, 'linux');
     startServer(w.deps);
     expect(w.spawned[0]).toMatchObject({ file: '/opt/AIM/resources/aim/node/node', args: ['/opt/AIM/resources/aim/start.mjs'] });
-    expect(w.spawned[0].options).toMatchObject({ cwd: LINUX_AIM, stdio: ['pipe', 'ignore', 'ignore'] });
+    expect(w.spawned[0].options).toMatchObject({ cwd: LINUX_AIM, stdio: ['pipe', 'pipe', 'ignore'] });
   });
 
   it('Windows: the supervisor is detached from the shell (Node puts a child that is not in a job that ends with its parent, which would cut off a stop in order); Linux: it is not', () => {
@@ -258,7 +276,7 @@ describe('startServer: the process', () => {
     expect(linux.spawned[0].options.detached).toBe(false);
   });
 
-  it('is typed so that Node\'s own spawn, given the standard input as its only pipe, is what the shell passes in', () => {
+  it('is typed so that Node\'s own spawn, given the standard input and output as its pipes, is what the shell passes in', () => {
     const real: SpawnFn = (file, args, options) => spawn(file, args, options);
     expect(typeof real).toBe('function');
   });
@@ -572,5 +590,115 @@ describe('startServer: stop', () => {
     w.child.exit(1);
     expect(await handle.exited).toBe(1);
     expect(w.clock.pending).toBe(0);
+  });
+});
+
+const line = (object: unknown): string => `@aim ${JSON.stringify(object)}\n`;
+
+describe('startServer: what the supervisor says (design 6.7)', () => {
+  function listening() {
+    const statuses: StatusLine[] = [];
+    const told: unknown[] = [];
+    const w = world({ onStatus: (status) => statuses.push(status), log: (error) => told.push(error) });
+    const handle = startServer(w.deps);
+    return { w, handle, statuses, told };
+  }
+
+  it('reads the supervisor\'s output for as long as it lives: a status is passed on, and every other line is dropped', async () => {
+    const { w, statuses, told } = listening();
+    w.child.stdout.emit('data', `${line({ type: 'door', state: 'off' })}plain output\n`);
+    w.child.stdout.emit('data', Buffer.from(line({ type: 'web', state: 'ended' })));
+    expect(statuses).toEqual([{ type: 'door', state: 'off' }, { type: 'web', state: 'ended' }]);
+    expect(told).toEqual([]);
+    w.child.exit(70);
+    await flush();
+    // A line the pipe still holds after the exit is read too, and a flood of lines fills nothing.
+    w.child.stdout.emit('data', line({ type: 'stopping' }).repeat(1000));
+    expect(statuses).toHaveLength(1002);
+  });
+
+  it('keeps a listener on the output and on its errors from the start, so a pipe nobody reads never fills and an error never throws', () => {
+    const { w } = listening();
+    expect(w.child.stdout.listenerCount('data')).toBe(1);
+    expect(() => w.child.stdout.emit('error', new Error('EPIPE'))).not.toThrow();
+  });
+
+  it('reads a line cut across two pieces, and takes a report only for the web\'s own port', () => {
+    const { w, statuses, told } = listening();
+    const text = line({ type: 'door', state: 'on', port: 8000, held: [{ address: '10.0.0.2', family: 4, interface: 'Ethernet' }], failed: [] });
+    w.child.stdout.emit('data', text.slice(0, 20));
+    w.child.stdout.emit('data', text.slice(20));
+    w.child.stdout.emit('data', line({ type: 'door', state: 'on', port: 8001, held: [{ address: '10.0.0.3', family: 4, interface: 'Ethernet' }], failed: [] }));
+    expect(statuses).toEqual([{ type: 'door', state: 'on', port: 8000, held: [{ address: '10.0.0.2', family: 4, interface: 'Ethernet' }], failed: [] }]);
+    expect(told).toHaveLength(1);
+  });
+
+  it('logs a line that is dropped once, however many come, and a listener that throws does not stop the reading', () => {
+    const told: unknown[] = [];
+    const seen: StatusLine[] = [];
+    const w = world({
+      onStatus: (status) => {
+        seen.push(status);
+        throw new Error('the shell\'s handler broke');
+      },
+      log: (error) => told.push(error),
+    });
+    startServer(w.deps);
+    w.child.stdout.emit('data', '@aim {broken\n'.repeat(50));
+    expect(told).toHaveLength(1);
+    w.child.stdout.emit('data', line({ type: 'stopping' }) + line({ type: 'stopping' }));
+    expect(seen).toHaveLength(2);
+    expect(told).toHaveLength(3);
+  });
+
+  it('works with no listener given: the output is still read and nothing is shown', () => {
+    const w = world();
+    startServer(w.deps);
+    expect(w.child.stdout.listenerCount('data')).toBe(1);
+    expect(() => w.child.stdout.emit('data', line({ type: 'stopping' }))).not.toThrow();
+  });
+});
+
+describe('startServer: lan (design 6.7)', () => {
+  it('writes the two lines the supervisor understands, each ended by a line feed', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    handle.lan('on');
+    handle.lan('off');
+    expect(w.child.written).toEqual(['lan on\n', 'lan off\n']);
+  });
+
+  it('writes nothing else, whatever it is given: it is a typed choice, not a free string', () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    for (const wrong of ['on\nstop', 'stop', 'lan on', '', 'ON', undefined, null, 1, {}, 'toString', '__proto__', 'constructor']) handle.lan(wrong as unknown as 'on');
+    expect(w.child.written).toEqual([]);
+  });
+
+  it('writes nothing once a stop was asked, or the supervisor has ended, and an input that is closed does not throw', async () => {
+    const w = world();
+    const handle = startServer(w.deps);
+    void handle.stop();
+    handle.lan('on');
+    expect(w.child.written).toEqual(['stop\n']);
+    w.child.exit(0);
+    await handle.exited;
+    handle.lan('off');
+    expect(w.child.written).toEqual(['stop\n']);
+
+    const gone = world();
+    const alone = startServer(gone.deps);
+    gone.child.stdinError = new Error('EPIPE');
+    expect(() => alone.lan('on')).not.toThrow();
+  });
+
+  it('writes nothing when the supervisor could not be started at all', () => {
+    const w = world({
+      spawn: () => {
+        throw new Error('no such file');
+      },
+    });
+    const handle = startServer(w.deps);
+    expect(() => handle.lan('on')).not.toThrow();
   });
 });

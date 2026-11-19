@@ -8,7 +8,9 @@ import type { PickerDialog } from './pickers.ts';
 import type { QuestionDialog } from './quit-question.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
-import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
+import { NO_OTHER_DEVICES } from './network.ts';
+import type { OtherDevicesAccess } from './network.ts';
+import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createDistrust, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, refuseAfterDistrust, windowOptions } from './window.ts';
 import type { ContentsLike, NavigationDetails, SessionLike, WindowLike } from './window.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
@@ -16,6 +18,7 @@ const SECRET = 'ab'.repeat(32);
 
 type BeforeSend = Parameters<SessionLike['webRequest']['onBeforeSendHeaders']>[0];
 type Received = Parameters<SessionLike['webRequest']['onHeadersReceived']>[0];
+type BeforeRequest = Parameters<SessionLike['webRequest']['onBeforeRequest']>[0];
 type Headers = Record<string, string>;
 
 /** A request followed through its redirects: the headers each hop left with, and where a response was cancelled. */
@@ -32,6 +35,7 @@ interface Followed {
 function fakeSession() {
   let beforeSend: BeforeSend | undefined;
   let received: Received | undefined;
+  let beforeRequest: BeforeRequest | undefined;
   let permissionRequest: Parameters<SessionLike['setPermissionRequestHandler']>[0] | undefined;
   let permissionCheck: Parameters<SessionLike['setPermissionCheckHandler']>[0] | undefined;
   let device: Parameters<SessionLike['setDevicePermissionHandler']>[0] | undefined;
@@ -51,6 +55,9 @@ function fakeSession() {
       },
       onHeadersReceived: (listener) => {
         received = listener;
+      },
+      onBeforeRequest: (listener) => {
+        beforeRequest = listener;
       },
     },
     setPermissionRequestHandler: (handler) => (permissionRequest = handler),
@@ -80,6 +87,13 @@ function fakeSession() {
     },
     follow,
     registered: () => ({ beforeSend: beforeSend !== undefined, received: received !== undefined }),
+    registeredBeforeRequest: () => beforeRequest !== undefined,
+    /** Whether the listener cancels a request about to be made to `url`. */
+    cancelled: (url: string): boolean => {
+      let cancel = false;
+      beforeRequest?.({ url }, (response) => (cancel = response.cancel === true));
+      return cancel;
+    },
     send: (url: string, requestHeaders: Headers = {}): Headers => follow([url], { headers: requestHeaders }).sent[0] ?? {},
     /** What the response listener answers for one response. */
     answer: (details: Parameters<Received>[0]): { cancel?: boolean } => {
@@ -520,7 +534,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, page: NO_PAGE_CALLS, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, page: NO_PAGE_CALLS, otherDevices: NO_OTHER_DEVICES, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -563,6 +577,7 @@ describe('createShellWindow', () => {
     expect(w.openExternal).toHaveBeenCalledWith('https://example.com/');
     expect(w.session.request('media')).toBe(false);
     expect([...w.registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+    expect(w.session.registeredBeforeRequest()).toBe(true);
   });
 
   it('hands the four calls that tell the shell what is going on to the handlers: the shell\'s own, only for the window\'s own page', async () => {
@@ -730,5 +745,125 @@ describe('declineClientCertificate', () => {
     declineClientCertificate({ preventDefault }, callback);
     expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(callback).toHaveBeenCalledWith();
+  });
+});
+
+describe('a web that is no longer trusted (design 6.7: the web ended, or a stop began)', () => {
+  const ALL_URLS = [`${ORIGIN}/`, `${ORIGIN}/api/events`, `${ORIGIN}/_next/static/chunks/main.js`, 'ws://127.0.0.1:8000/socket', 'https://127.0.0.1:8000/', 'http://127.0.0.1:8000/a@b/'];
+  const OTHER_URLS = ['https://example.com/', 'http://localhost:8000/', 'http://127.0.0.1:8001/state', 'http://127.0.0.1:80001/', 'file:///C:/app/static/failed.html', 'not a url', ''];
+
+  it('is a switch that is off, can be thrown once, and has no way back', () => {
+    const trust = createDistrust();
+    expect(trust.distrusted()).toBe(false);
+    trust.distrust();
+    trust.distrust();
+    expect(trust.distrusted()).toBe(true);
+    expect(Object.keys(trust).sort()).toEqual(['distrust', 'distrusted']);
+  });
+
+  it('stops attaching the secret to any request once thrown, and still takes a copy a page set off every request', () => {
+    const fake = fakeSession();
+    const trust = createDistrust();
+    attachSecret(fake.session, ORIGIN, SECRET, trust);
+    expect(fake.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
+    trust.distrust();
+    for (const url of [...ALL_URLS, ...OTHER_URLS]) expect(fake.send(url, { Accept: '*/*' }), url).toEqual({ Accept: '*/*' });
+    for (const name of ['x-aim-desktop', 'X-AIM-Desktop']) expect(fake.send(`${ORIGIN}/`, { [name]: 'guess' })).toEqual({});
+  });
+
+  it('cancels a response of the origin\'s host, of any kind, once thrown; before that only a redirect outside is cancelled', () => {
+    const fake = fakeSession();
+    const trust = createDistrust();
+    attachSecret(fake.session, ORIGIN, SECRET, trust);
+    const ok = { statusCode: 200, resourceType: 'xhr' };
+    expect(fake.answer({ url: `${ORIGIN}/api/state`, ...ok })).toEqual({});
+    trust.distrust();
+    for (const url of ALL_URLS) expect(fake.answer({ url, ...ok }), url).toEqual({ cancel: true });
+    expect(fake.answer({ url: `${ORIGIN}/`, statusCode: 200, resourceType: 'mainFrame' })).toEqual({ cancel: true });
+    for (const url of OTHER_URLS) expect(fake.answer({ url, ...ok }), url).toEqual({});
+  });
+
+  it('cancels a request about to be made to the origin\'s host, of any scheme, once thrown, and no other', () => {
+    const fake = fakeSession();
+    const trust = createDistrust();
+    refuseAfterDistrust(fake.session, ORIGIN, trust);
+    expect(fake.registeredBeforeRequest()).toBe(true);
+    for (const url of [...ALL_URLS, ...OTHER_URLS]) expect(fake.cancelled(url), url).toBe(false);
+    trust.distrust();
+    for (const url of ALL_URLS) expect(fake.cancelled(url), url).toBe(true);
+    for (const url of OTHER_URLS) expect(fake.cancelled(url), url).toBe(false);
+  });
+
+  it('registers one listener for each event of the session, so what Electron keeps (one listener for each event) is all of it', () => {
+    const w = shellWindow();
+    const registrations = { beforeSend: 0, received: 0, beforeRequest: 0 };
+    const original = w.win.webContents.session.webRequest;
+    w.win.webContents.session.webRequest = {
+      onBeforeSendHeaders: (listener) => (registrations.beforeSend++, original.onBeforeSendHeaders(listener)),
+      onHeadersReceived: (listener) => (registrations.received++, original.onHeadersReceived(listener)),
+      onBeforeRequest: (listener) => (registrations.beforeRequest++, original.onBeforeRequest(listener)),
+    };
+    w.shell.secure(ORIGIN, SECRET);
+    expect(registrations).toEqual({ beforeSend: 1, received: 1, beforeRequest: 1 });
+  });
+
+  it('the window: once distrusted, the secret is off, the origin\'s requests are cancelled, the app is never loaded again, and every call is refused', async () => {
+    const page = { notify: vi.fn(), setUnread: vi.fn(), deviceAttached: vi.fn(), setActivity: vi.fn() } satisfies PageCalls;
+    const otherDevices: OtherDevicesAccess = { get: vi.fn(() => Promise.reject(new Error('should not be asked'))), set: vi.fn(() => Promise.reject(new Error('should not be asked'))) };
+    const w = shellWindow({ page, otherDevices });
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    expect(w.session.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).resolves.toEqual(DEFAULT_SETTINGS);
+    w.shell.loadApp(ORIGIN);
+    expect(w.loaded).toEqual([`${ORIGIN}/`]);
+
+    w.shell.distrust();
+
+    expect(w.session.send(`${ORIGIN}/`)).toEqual({});
+    expect(w.session.cancelled(`${ORIGIN}/api/state`)).toBe(true);
+    w.shell.loadApp(ORIGIN);
+    w.shell.loadApp(ORIGIN, '/settings');
+    expect(w.loaded).toEqual([`${ORIGIN}/`]);
+    // Even a page that claims to be the app's own, in the window's own contents, is refused: every channel.
+    for (const channel of Object.values(CHANNELS)) {
+      const call = w.registered.get(channel)?.(own, channel === CHANNELS.setOtherDevices ? true : { defaultPath: '/x', kind: 'lut' });
+      await Promise.resolve(call).catch(() => undefined);
+    }
+    await expect(w.registered.get(CHANNELS.getSettings)?.(own)).rejects.toThrow();
+    await expect(w.registered.get(CHANNELS.setOtherDevices)?.(own, true)).rejects.toThrow();
+    await expect(w.registered.get(CHANNELS.getOtherDevices)?.(own)).rejects.toThrow();
+    expect(w.showOpenDialog).not.toHaveBeenCalled();
+    expect(page.setUnread).not.toHaveBeenCalled();
+    expect(otherDevices.get).not.toHaveBeenCalled();
+    expect(otherDevices.set).not.toHaveBeenCalled();
+    // The shell's own pages still load.
+    w.shell.showFailure({ heading: 'AIM has stopped', reason: 'because', log: [] });
+    expect(w.loaded).toHaveLength(2);
+    expect(w.loaded.at(-1)).toMatch(/failed\.html/);
+  });
+
+  it('a window not yet distrusted answers the switch\'s two calls through the shell\'s own access, for its own page only', async () => {
+    const state = { on: false, port: 8000, addresses: [], nameUrl: null, warnings: [], problem: null };
+    const otherDevices: OtherDevicesAccess = { get: vi.fn(() => Promise.resolve(state)), set: vi.fn(() => Promise.resolve({ ...state, on: true })) };
+    const w = shellWindow({ otherDevices });
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.getOtherDevices)?.(own)).resolves.toEqual(state);
+    await expect(w.registered.get(CHANNELS.setOtherDevices)?.(own, true)).resolves.toMatchObject({ on: true });
+    await expect(w.registered.get(CHANNELS.setOtherDevices)?.({ ...own, sender: { id: 8 } }, true)).rejects.toThrow();
+    await expect(w.registered.get(CHANNELS.setOtherDevices)?.({ ...own, senderFrame: { url: 'https://example.com/', parent: null } }, true)).rejects.toThrow();
+    expect(otherDevices.set).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks the native question for other devices on its own dialog, in the shell\'s words, and gives its answer', async () => {
+    const w = shellWindow();
+    w.showMessageBox.mockResolvedValueOnce({ response: 0 });
+    await expect(w.shell.askOtherDevices()).resolves.toBe(true);
+    w.showMessageBox.mockResolvedValueOnce({ response: 1 });
+    await expect(w.shell.askOtherDevices()).resolves.toBe(false);
+    expect(w.showMessageBox.mock.calls[0]?.[0]).toMatchObject({ message: 'Let other devices open AIM?', buttons: ['Allow', 'Keep off'], defaultId: 1, cancelId: 1 });
+    w.showMessageBox.mockRejectedValueOnce(new Error('no window'));
+    await expect(w.shell.askOtherDevices()).rejects.toThrow('no window');
   });
 });
