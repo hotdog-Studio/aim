@@ -20,8 +20,7 @@ import { attempt } from './attempt.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { createOtherDevices } from './network.ts';
 import type { OtherDevicesAccess } from './network.ts';
-import type { PageCalls } from './page-calls.ts';
-import { createPageNotices } from './page-notices.ts';
+import { createPageSide } from './page-side.ts';
 import { choosePorts } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { isQuitRequest } from './quit-request.ts';
@@ -48,6 +47,7 @@ import { createWindowVisibility } from './window-visibility.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
 
 export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from './shell-types.ts';
+export { OPEN_ON_CARD_GAP_MS } from './page-side.ts';
 export { MAX_ACTIVITY_CHARS, activityText } from './tray-side.ts';
 
 /** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
@@ -55,13 +55,6 @@ export const OTHER_DEVICES_PATH = '/settings#other-devices';
 
 /** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
 export const OFF_WRITE_WAIT_MS = 2000;
-
-/** The question for other devices is refused for this long after a reveal that a page call caused (design 6.7), so a page cannot show the window and ask at once. */
-export const PAGE_REVEAL_REFUSAL_MS = 5000;
-
-/** The window opens for a card at most once in this long (design 6.6): a card, or a page that says so in a loop, cannot hold it in front. */
-export const OPEN_ON_CARD_GAP_MS = 5000;
-
 
 export function createShell(deps: ShellDeps): Shell {
   let state: ShellState = 'idle';
@@ -75,8 +68,6 @@ export function createShell(deps: ShellDeps): Shell {
   let stopAsked = false;
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
-  /** When a page call last made the window come forward, on the clock that cannot go backwards (design 6.7): the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
-  let pageRevealedAt: number | undefined;
   /** The app's origin, once the window may load it; none again once the web is no longer trusted. */
   let appOrigin: string | undefined;
   /** The web's port and the environment the supervisor was given, once the start has chosen them: what the switch for other devices checks the login against (design 6.7). */
@@ -137,6 +128,22 @@ export function createShell(deps: ShellDeps): Shell {
     log: deps.log,
   });
 
+  /** The page's four calls, and what the shell does with each (`page-side.ts`). */
+  const page = createPageSide({
+    window: () => window,
+    state: () => state,
+    tray: traySide.handle,
+    notify: deps.notify,
+    openOnCard: () => store.current()?.openOnCard === true,
+    reveal: visibility.reveal,
+    openApp: (path) => openApp(path),
+    setUnread: traySide.setUnread,
+    setActivity: traySide.setActivity,
+    now: deps.now ?? Date.now,
+    monotonic: deps.monotonic,
+    log: deps.log,
+  });
+
   /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
   const devices = createOtherDevices({
     running: () => state === 'running' && !distrusted,
@@ -149,7 +156,7 @@ export function createShell(deps: ShellDeps): Shell {
     },
     lan: (command) => handle?.lan(command),
     ask: () => quitFlow.askOtherDevices(),
-    shown: () => !visibility.hidden() && !pageRevealRecent(),
+    shown: () => !visibility.hidden() && !page.revealRecent(),
     now: deps.monotonic,
     sleep: (ms, signal) => deps.clock.sleep(ms, signal),
     log: deps.log,
@@ -204,9 +211,6 @@ export function createShell(deps: ShellDeps): Shell {
     await Promise.race([work, deps.clock.sleep(OFF_WRITE_WAIT_MS, timer.signal).catch(() => undefined)]);
     timer.abort();
   }
-
-  /** A page call brought the window forward less than `PAGE_REVEAL_REFUSAL_MS` ago. */
-  const pageRevealRecent = (): boolean => pageRevealedAt !== undefined && deps.monotonic() - pageRevealedAt < PAGE_REVEAL_REFUSAL_MS;
 
   /**
    * The web is no longer trusted (design 6.7): the window attaches the secret to nothing, cancels every request to the app's origin, never loads the app again and refuses
@@ -417,7 +421,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, page: page.calls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
       const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFlow.quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
@@ -430,50 +434,6 @@ export function createShell(deps: ShellDeps): Shell {
       await failStart(error);
     }
   }
-
-  /** Whether and how a notification the page passed is shown (`page-notices.ts`); a click shows the window at its page, in any state but the end. */
-  const notices = createPageNotices({
-    seen: () => window?.inFront() === true,
-    show: (notice, onClick) => {
-      try {
-        deps.notify?.(notice, traySide.handle(), onClick);
-      } catch (error) {
-        deps.log(error);
-      }
-    },
-    open: (href) => {
-      if (state !== 'ended') openApp(href);
-    },
-    now: deps.now ?? Date.now,
-    log: deps.log,
-  });
-
-  /** When `deviceAttached` last showed the window. */
-  let openedOnCardAt: number | undefined;
-
-  /**
-   * The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written (design 6.6),
-   * at most once in `OPEN_ON_CARD_GAP_MS`, so a page that calls in a loop cannot keep the window in front. It never navigates.
-   */
-  function deviceAttached(): void {
-    if (state !== 'running' || store.current()?.openOnCard !== true) return;
-    const time = (deps.now ?? Date.now)();
-    if (openedOnCardAt !== undefined && time - openedOnCardAt < OPEN_ON_CARD_GAP_MS) return;
-    openedOnCardAt = time;
-    // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits (design 6.7).
-    if (window?.inFront() !== true) pageRevealedAt = deps.monotonic();
-    visibility.reveal();
-  }
-
-  /** The four calls the window's page makes (design 6.6): each waits for a running AIM, and the window's handlers have checked who is calling and what. */
-  const pageCalls: PageCalls = {
-    notify: (notice) => {
-      if (state === 'running') notices.accept(notice);
-    },
-    setUnread: traySide.setUnread,
-    deviceAttached,
-    setActivity: (text) => traySide.setActivity(text),
-  };
 
   return {
     start,
