@@ -125,7 +125,7 @@ export function startDesktopFeed(source: FeedSource, bridge: AimDesktop): () => 
   /** One frame of a device. `announced`: it came as a `device` frame (the worker saying so now), not as part of a state. */
   const observe = (device: DeviceView, announced: boolean): void => {
     let now = standing.get(device.id);
-    if (now === undefined) now = announced && baselined ? 'plugging' : 'known';
+    now ??= announced && baselined ? 'plugging' : 'known';
     if (now === 'plugging' && attachable(device)) {
       now = 'counted';
       attempt(() => bridge.deviceAttached());

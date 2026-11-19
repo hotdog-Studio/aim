@@ -29,6 +29,9 @@ export function activityText(text: unknown): string {
   return characters.length > MAX_ACTIVITY_CHARS ? `${characters.slice(0, MAX_ACTIVITY_CHARS - 1).join('').trimEnd()}…` : line;
 }
 
+/** The menu's items that are not the tray's own: the shell gives them (the two switches and the log folder are made here). */
+export type ShellTrayActions = Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>;
+
 export interface TraySideDeps {
   platform: DesktopPlatform;
   paths: DesktopPaths;
@@ -46,7 +49,7 @@ export interface TraySideDeps {
 
 export interface TraySide {
   /** Makes the tray, or goes on without one (design 6.6): a system that refuses, or an icon that is missing, is logged. `actions` are the items that are not the tray's own. */
-  make: (actions: Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>) => TrayHandle | undefined;
+  make: (actions: ShellTrayActions) => TrayHandle | undefined;
   /** The tray, when the system gave one. */
   handle: () => TrayHandle | undefined;
   /** Builds the menu again; nothing when there is no tray. Never throws. */
@@ -111,12 +114,12 @@ export function createTraySide(deps: TraySideDeps): TraySide {
     if (failed !== '') deps.log(new Error(failed));
   }
 
-  function make(actions: Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>): TrayHandle | undefined {
+  function make(actions: ShellTrayActions): TrayHandle | undefined {
     tray = makeTray(actions);
     return tray;
   }
 
-  function makeTray(actions: Pick<TrayActions, 'open' | 'otherDevices' | 'quit'>): TrayHandle | undefined {
+  function makeTray(actions: ShellTrayActions): TrayHandle | undefined {
     if (deps.createTray === undefined) return undefined;
     try {
       return deps.createTray({ view, actions: { ...actions, openLogFolder, setSwitch } });
