@@ -14,6 +14,7 @@ import { setImmediate } from 'node:timers';
 import { configDirOf } from '../packages/core/src/platform.ts';
 import {
   HELPER_SPAWN_OPTIONS,
+  ownToolEnv,
   bufferStopSignals,
   childEnv,
   defaultConfigDir,
@@ -74,6 +75,28 @@ describe('workerUrlOf', () => {
     assert.equal(workerUrlOf({ AIM_WORKER_URL: '' }), 'http://127.0.0.1:8001');
     assert.equal(workerUrlOf({ AIM_WORKER_URL: 'http://127.0.0.1:9001' }), 'http://127.0.0.1:9001');
     assert.equal(workerUrlOf({ AIM_WORKER_URL: 'http://127.0.0.1:9001//' }), 'http://127.0.0.1:9001');
+  });
+});
+
+describe('ownToolEnv (the programs the supervisor starts for itself: the job helper, taskkill, PowerShell)', () => {
+  it("is the environment it was given without the desktop window's secret, and does not change the given one", () => {
+    const env = { AIM_DESKTOP_SECRET: 'ab'.repeat(32), PATH: 'x', AIM_AUTH: 'off' };
+    const out = ownToolEnv(env);
+    assert.equal('AIM_DESKTOP_SECRET' in out, false);
+    assert.deepEqual(out, { PATH: 'x', AIM_AUTH: 'off' });
+    assert.equal(env.AIM_DESKTOP_SECRET, 'ab'.repeat(32));
+    assert.deepEqual(ownToolEnv({ PATH: 'x' }), { PATH: 'x' });
+  });
+
+  it("reads this process's environment by default", () => {
+    process.env.AIM_DESKTOP_SECRET = 'ab'.repeat(32);
+    try {
+      const out = ownToolEnv();
+      assert.equal('AIM_DESKTOP_SECRET' in out, false);
+      assert.equal(out.PATH, process.env.PATH);
+    } finally {
+      delete process.env.AIM_DESKTOP_SECRET;
+    }
   });
 });
 

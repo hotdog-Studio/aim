@@ -21,7 +21,7 @@ number the root `package.json` carries; the patch of a release is a git tag and 
 
 ## Signing in
 
-Every operation but four needs a session. There are two things to send:
+Every operation but five needs a session. There are two things to send:
 
 1. **The session cookie.** `POST /api/auth/login` answers `Set-Cookie: aim_session=...` (HttpOnly,
    SameSite=Lax, and `Secure` over HTTPS). A session lasts 12 hours, or 30 days when the login sends
