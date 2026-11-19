@@ -156,7 +156,7 @@ describe('a failure inside a handler', () => {
   it('tells the page the fixed sentence for a settings file that could not be read, and writes nothing after it', async () => {
     const settings = fakeSettings();
     const log = vi.fn();
-    const handlers = createHandlers(rule, settings, log);
+    const handlers = createHandlers(rule, settings, noDialog(), 'win32', log);
     const failure = new SettingsReadError(String.raw`C:\Users\José Müller\AppData\Local\AIM\desktop.json`, new Error('EBUSY'));
     settings.read.mockRejectedValue(failure);
     const read = await handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
