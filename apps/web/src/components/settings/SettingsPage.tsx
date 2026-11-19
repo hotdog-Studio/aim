@@ -10,6 +10,7 @@ import { useDesktop } from '../../hooks/useDesktop.ts';
 import { ApiError, api, errorMessages } from '../../lib/api.ts';
 import type { FieldError } from '@aim/core/util';
 import { sameJson } from '../../lib/json.ts';
+import { ACCOUNT_ANCHOR } from '../../lib/other-devices.ts';
 import { messagesAt } from '../../lib/schema-form.ts';
 import type { Claim } from '../../lib/schema-form.ts';
 import { mergeEdits } from '../../lib/settings-merge.ts';
@@ -39,6 +40,7 @@ import { EventChecklist } from './EventChecklist.tsx';
 import { FilePicker } from './FilePicker.tsx';
 import { ImportBehaviour } from './ImportBehaviour.tsx';
 import { NotifierInstanceForm } from './NotifierInstanceForm.tsx';
+import { OtherDevices } from './OtherDevices.tsx';
 import { PipelineList } from './PipelineList.tsx';
 import { RootPicker } from './RootPicker.tsx';
 import type { Widgets } from './SchemaForm.tsx';
@@ -550,7 +552,10 @@ export function SettingsPage({
         <AddInstance kind="notifier" plugins={plugins} onAdd={(p) => changeNotifiers([...notifiers, newNotifier(p)])} />
       </SettingsSection>
       <ToolsSection tools={tools} plugins={plugins} />
-      <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
+      <div id={ACCOUNT_ANCHOR}>
+        <AccountSection username={username} envUser={envUser} authDisabled={authDisabled} />
+      </div>
+      <OtherDevices authDisabled={authDisabled} />
     </div>
   );
 }

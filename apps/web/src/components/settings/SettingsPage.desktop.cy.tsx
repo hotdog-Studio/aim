@@ -2,6 +2,7 @@ import type { PluginDescription } from '@aim/core/plugins';
 import { AppSettingsSchema } from '@aim/core/settings';
 import type { MaskedSettings } from '../../server/settings.ts';
 import { installBridge, removeBridge } from '../../../cypress/support/desktop-bridge.ts';
+import { WindowProvider } from '../WindowContext.tsx';
 import { SettingsPage } from './SettingsPage.tsx';
 
 const NOTE = 'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead.';
@@ -122,5 +123,32 @@ describe('<SettingsPage> pickers in a browser', () => {
     cy.get(instance('Proxy')).contains('label', 'LUT (.cube)').find('input').type('/luts/film.cube');
     cy.get(pipeline).contains('button', 'Save').click();
     cy.wait('@put').its('request.body.transforms.0.config').should('deep.equal', { lut: '/luts/film.cube' });
+  });
+});
+
+describe('<SettingsPage> other devices in the desktop app (design 6.7)', () => {
+  beforeEach(removeBridge);
+  afterEach(removeBridge);
+
+  it('shows the Other devices section after the Account section, which has the anchor its link points at', () => {
+    installBridge();
+    cy.intercept({ method: 'GET', pathname: '/api/settings' }, { body: initial });
+    cy.mount(
+      <WindowProvider browserUsername={null}>
+        <SettingsPage initial={initial} username="admin" envUser={false} tz="UTC" />
+      </WindowProvider>,
+    );
+    cy.get('#account').find('h2').should('contain.text', 'Account and storage');
+    cy.get('section#other-devices').should('be.visible');
+    cy.get('#account').next().should('have.id', 'other-devices');
+    cy.contains('a', 'Go to Account and storage').should('have.attr', 'href', '#account');
+  });
+
+  it('shows no Other devices section in a browser', () => {
+    cy.intercept({ method: 'GET', pathname: '/api/settings' }, { body: initial });
+    cy.mount(<SettingsPage initial={initial} username="admin" envUser={false} tz="UTC" />);
+    cy.contains('h2', 'Account and storage').should('be.visible');
+    cy.contains('Other devices').should('not.exist');
+    cy.get('section#other-devices').should('not.exist');
   });
 });
