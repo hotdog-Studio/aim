@@ -437,6 +437,16 @@ function makeWorld(platform, faults = {}) {
     groups.get(group).push(proc.pid);
     return proc;
   };
+  // `ownNode`: AIM was started with the build folder's own Node, so each of the three has it as its program; `supervisorNode`, `workerNode` and `webNode` name another one for that process.
+  // Windows shows quoted command lines; Linux shows the plain ones of /proc/<pid>/cmdline, the web's being its new title.
+  const runOwnNode = (roles) => {
+    for (const [proc, role] of roles) {
+      const program = faults[`${role}Node`] ?? faults.ownNode;
+      exes.set(proc.pid, program);
+      if (platform === 'win32') commandLines.set(proc.pid, `"${program}" start.mjs`);
+      else commandLines.set(proc.pid, role === 'web' ? 'next-server (v16.4.5)' : `${program} start.mjs`);
+    }
+  };
   const end = (pid) => {
     const proc = procs.get(pid);
     if (proc) proc.alive = false;
@@ -529,16 +539,7 @@ function makeWorld(platform, faults = {}) {
       // On Linux Next's server renames its own process (`process.title`): /proc/<pid>/stat says `next-server (v1` and its command line `next-server (v16.4.5)`; its executable is still Node's.
       const web = add(platform === 'linux' ? 'next-server (v1' : names.supervisor, supervisor.pid, group);
       world.webPid = web.pid;
-      // `ownNode`: AIM was started with the build folder's own Node, so each of the three has it as its program; `supervisorNode`, `workerNode` and `webNode` name another one for that process.
-      // Windows shows quoted command lines; Linux shows the plain ones of /proc/<pid>/cmdline, the web's being its new title.
-      if (faults.ownNode) {
-        for (const [proc, role] of [[supervisor, 'supervisor'], [worker, 'worker'], [web, 'web']]) {
-          const program = faults[`${role}Node`] ?? faults.ownNode;
-          exes.set(proc.pid, program);
-          if (platform === 'win32') commandLines.set(proc.pid, `"${program}" start.mjs`);
-          else commandLines.set(proc.pid, role === 'web' ? 'next-server (v16.4.5)' : `${program} start.mjs`);
-        }
-      }
+      if (faults.ownNode) runOwnNode([[supervisor, 'supervisor'], [worker, 'worker'], [web, 'web']]);
       if (platform === 'win32' && !faults.noHelper) {
         add(names.helper, supervisor.pid, group);
         add(names.helper, worker.pid, group);
