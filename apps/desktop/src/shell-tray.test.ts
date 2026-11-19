@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import { ServerStartError } from './server.ts';
 import { MAX_ACTIVITY_CHARS, OTHER_DEVICES_PATH, activityText } from './shell.ts';
-import { flush, harness, running } from './shell-harness.ts';
-import type { Options } from './shell-harness.ts';
+import { flush, harness, running } from '../test/shell-harness.ts';
+import type { Options } from '../test/shell-harness.ts';
 import { FAILED_HEADING, TRAY_HINT_BODY, TRAY_HINT_TITLE, UNEXPECTED_EXIT_HEADING } from './texts.ts';
 
 type Harness = ReturnType<typeof harness>;
@@ -164,19 +164,26 @@ describe('the hint, once (design 6.6)', () => {
     expect(later.window.hide).toHaveBeenCalledTimes(1);
   });
 
-  it('a settings file that cannot be read does not stop the hide, says nothing, and is asked again at the next close', async () => {
+  it('a settings file that cannot be read does not stop the hide and the hint IS shown, once in this run, with nothing written; the next run decides again from the file', async () => {
     const h = await running({ tray: true });
     h.breakReads(new Error('held by a scanner'));
     expect(close(h)).toBe(false);
     await flush();
     expect(h.window.hide).toHaveBeenCalledTimes(1);
-    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.notify).toHaveBeenCalledExactlyOnceWith({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, h.trayHandle);
+    expect(h.writeSettings).not.toHaveBeenCalled();
     expect(h.log).toHaveBeenCalledTimes(1);
     h.breakReads(undefined);
     h.shell.reveal();
     close(h);
     await flush();
     expect(h.notify).toHaveBeenCalledTimes(1);
+    expect(h.file().trayHintShown).toBe(false);
+    const later = await running({ tray: true });
+    close(later);
+    await flush();
+    expect(later.notify).toHaveBeenCalledTimes(1);
+    expect(later.file().trayHintShown).toBe(true);
   });
 
   it('a settings file that cannot be written does not stop the hide: the notice is shown, and it may show again another day', async () => {
@@ -357,7 +364,7 @@ describe('the two check items (design 6.6)', () => {
     const h = await running({ tray: true });
     expect(h.trayView().startAtSignIn).toBe(false);
     const before = h.trayHandle.refresh.mock.calls.length;
-    await h.pageSettings().write({ ...DEFAULT_SETTINGS, startAtSignIn: true });
+    await h.pageSettings().update({ startAtSignIn: true });
     expect(h.trayView().startAtSignIn).toBe(true);
     expect(h.trayHandle.refresh.mock.calls).toHaveLength(before + 1);
     expect(h.settingsSaved).toHaveBeenLastCalledWith(expect.objectContaining({ startAtSignIn: true }), expect.objectContaining({ startAtSignIn: false }));
@@ -366,29 +373,32 @@ describe('the two check items (design 6.6)', () => {
   it('a page write of something else leaves the menu alone, and a page read that finds a changed file brings the menu to it', async () => {
     const h = await running({ tray: true });
     const before = h.trayHandle.refresh.mock.calls.length;
-    await h.pageSettings().write({ ...DEFAULT_SETTINGS, network: true });
+    await h.pageSettings().update({ network: true });
     expect(h.trayHandle.refresh.mock.calls).toHaveLength(before);
     await h.writeSettings({ ...DEFAULT_SETTINGS, openOnCard: false });
     await h.pageSettings().read();
     expect(h.trayView().openOnCard).toBe(false);
   });
 
-  it('a file that cannot be read leaves the item as it was, logs, and never throws', async () => {
+  it.each(['startAtSignIn', 'openOnCard'] as const)('%s: a file that cannot be read leaves the item as it was, logs, and never throws', async (key) => {
     const h = await running({ tray: true });
+    const before = h.trayView()[key];
     h.breakReads(new Error('held by a scanner'));
-    await expect(h.trayActions().setSwitch('startAtSignIn', true)).resolves.toBeUndefined();
+    await expect(h.trayActions().setSwitch(key, !before)).resolves.toBeUndefined();
     expect(h.log).toHaveBeenCalledTimes(1);
-    expect(h.trayView().startAtSignIn).toBe(false);
+    expect(h.trayView()[key]).toBe(before);
     expect(h.settingsSaved).not.toHaveBeenCalled();
+    expect(h.writeSettings).not.toHaveBeenCalled();
   });
 
-  it('a file that cannot be written leaves the item as it was, logs, and never throws', async () => {
+  it.each(['startAtSignIn', 'openOnCard'] as const)('%s: a file that cannot be written leaves the item as it was, logs, and never throws', async (key) => {
     const h = await running({ tray: true });
+    const before = h.trayView()[key];
     h.breakWrites(true);
-    await expect(h.trayActions().setSwitch('openOnCard', false)).resolves.toBeUndefined();
+    await expect(h.trayActions().setSwitch(key, !before)).resolves.toBeUndefined();
     expect(h.log).toHaveBeenCalledTimes(1);
-    expect(h.trayView().openOnCard).toBe(true);
-    expect(h.file().openOnCard).toBe(true);
+    expect(h.trayView()[key]).toBe(before);
+    expect(h.file()[key]).toBe(before);
     expect(h.settingsSaved).not.toHaveBeenCalled();
   });
 
@@ -409,14 +419,25 @@ describe('the two check items (design 6.6)', () => {
     expect(h.file().startAtSignIn).toBe(true);
   });
 
-  it('a hook that throws does not undo a write that worked', async () => {
+  it('a hook that throws does not undo a write that worked, and is logged (a failed start entry must leave a trace)', async () => {
     const h = await running({ tray: true });
+    const failure = new Error('the start entry could not be made');
     h.settingsSaved.mockImplementation(() => {
-      throw new Error('the hook failed');
+      throw failure;
     });
     await h.trayActions().setSwitch('startAtSignIn', true);
     expect(h.file().startAtSignIn).toBe(true);
-    expect(h.log).not.toHaveBeenCalled();
+    expect(h.log).toHaveBeenCalledExactlyOnceWith(failure);
+  });
+
+  it('a hook that returns a rejected promise is logged the same way', async () => {
+    const h = await running({ tray: true });
+    const failure = new Error('the registry refused');
+    h.settingsSaved.mockReturnValue(Promise.reject(failure));
+    await h.pageSettings().update({ startAtSignIn: true });
+    await flush();
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.log).toHaveBeenCalledExactlyOnceWith(failure);
   });
 });
 
@@ -636,7 +657,7 @@ describe('Quit AIM (design 6.6)', () => {
     expect(h.window.askToQuit).toHaveBeenCalledTimes(1);
   });
 
-  it('a question that cannot be shown is logged, changes nothing, and can be asked again', async () => {
+  it('a question that cannot be shown is logged and changes nothing, and the next Quit goes through without it', async () => {
     const h = await running({ tray: true });
     h.shell.setActivity('Importing');
     close(h);
@@ -647,11 +668,8 @@ describe('Quit AIM (design 6.6)', () => {
     expect(h.log).toHaveBeenCalledTimes(1);
     expect(h.shell.state()).toBe('running');
     expect(h.server.stop).not.toHaveBeenCalled();
-    const again = h.trayActions().quit();
-    await flush();
-    expect(h.window.askToQuit).toHaveBeenCalledTimes(2);
-    h.answer(true);
-    await again;
+    await h.trayActions().quit();
+    expect(h.window.askToQuit).toHaveBeenCalledTimes(1);
     expect(h.shell.state()).toBe('stopping');
   });
 
@@ -828,6 +846,133 @@ describe('a hidden window is still AIM running (design 6.6)', () => {
       throw new Error('already gone');
     });
     h.shell.requestStop();
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+});
+
+describe('one chain for every change of the settings file: the page, the menu, the hint and the ports', () => {
+  it('a menu click and a page write made together are both in the file, and the page is answered with the document that holds both', async () => {
+    const h = await running({ tray: true });
+    h.holdWrites(true);
+    const reads = h.readSettings.mock.calls.length;
+    const menu = h.trayActions().setSwitch('openOnCard', false);
+    const page = h.pageSettings().update({ network: true });
+    await flush();
+    expect(h.heldWrites()).toBe(1);
+    expect(h.readSettings.mock.calls).toHaveLength(reads + 1);
+    h.releaseWrite();
+    await flush();
+    expect(h.readSettings.mock.calls).toHaveLength(reads + 2);
+    h.releaseWrite();
+    await menu;
+    await expect(page).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, network: true });
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false, network: true });
+    await expect(h.pageSettings().read()).resolves.toEqual(h.file());
+  });
+
+  it('the hint of the first hide and a menu click made together are both in the file', async () => {
+    const h = await running({ tray: true });
+    h.holdWrites(true);
+    close(h);
+    await flush();
+    expect(h.heldWrites()).toBe(1);
+    const menu = h.trayActions().setSwitch('startAtSignIn', true);
+    await flush();
+    h.releaseWrite();
+    await flush();
+    h.releaseWrite();
+    await menu;
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, trayHintShown: true, startAtSignIn: true });
+  });
+
+  it('the ports a start chooses and a page write made together are both in the file', async () => {
+    const h = harness({ tray: true, busy: [8000] });
+    h.holdWrites(true);
+    void h.shell.start();
+    await flush();
+    expect(h.heldWrites()).toBe(1);
+    const page = h.pageSettings().update({ network: true });
+    await flush();
+    h.releaseWrite();
+    await flush();
+    h.releaseWrite();
+    await page;
+    await flush();
+    expect(h.file().network).toBe(true);
+    expect(h.file().webPort).not.toBe(8000);
+    expect(h.file().webPort).toBe(h.serverDeps().webPort);
+  });
+
+  it('a change that fails inside the chain is told to its own caller only, and the next one is made', async () => {
+    const h = await running({ tray: true });
+    h.holdWrites(true);
+    const page = h.pageSettings().update({ network: true });
+    const menu = h.trayActions().setSwitch('openOnCard', false);
+    const refused = expect(page).rejects.toThrow('disk full');
+    await flush();
+    h.breakWrites(true);
+    h.releaseWrite();
+    await refused;
+    h.breakWrites(false);
+    await flush();
+    h.releaseWrite();
+    await menu;
+    expect(h.file()).toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
+    expect(h.log).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Quit that must not be impossible (design 6.6)', () => {
+  it('a question that could not be shown arms the next Quit of the run to quit without asking, as with nothing running', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing');
+    const first = h.trayActions().quit();
+    await flush();
+    h.failQuestion(new Error('no dialog'));
+    await first;
+    expect(h.server.stop).not.toHaveBeenCalled();
+    await h.trayActions().quit();
+    expect(h.window.askToQuit).toHaveBeenCalledTimes(1);
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('a question that was answered Cancel arms nothing: the next Quit asks again', async () => {
+    const h = await running({ tray: true });
+    h.shell.setActivity('Importing');
+    const first = h.trayActions().quit();
+    await flush();
+    h.answer(false);
+    await first;
+    const second = h.trayActions().quit();
+    await flush();
+    expect(h.window.askToQuit).toHaveBeenCalledTimes(2);
+    expect(h.server.stop).not.toHaveBeenCalled();
+    h.answer(false);
+    await second;
+  });
+});
+
+describe('--quit and the end of the session while the window is hidden during the start', () => {
+  it('--quit stops the start without a question and the app quits at the exit', async () => {
+    const h = await inState('starting', { tray: true });
+    close(h);
+    h.shell.secondInstance(['AIM.exe', '--quit']);
+    expect(h.window.askToQuit).not.toHaveBeenCalled();
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('a system shut-down is held back, the stop is asked at once, and the app quits at the exit', async () => {
+    const h = await inState('starting', { tray: true });
+    close(h);
+    expect(h.handlers().holdSessionEnd(['shutdown'])).toBe(true);
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
     h.server.exit(0);
     await flush();
     expect(h.quits()).toBe(1);

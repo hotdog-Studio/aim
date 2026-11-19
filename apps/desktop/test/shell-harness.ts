@@ -1,18 +1,18 @@
 // What the shell's tests are built on (shell.test.ts, shell-tray.test.ts): a shell over fakes, with a server, a window, a settings file and a
 // tray whose every step the test decides. It holds no test of its own, and nothing here loads Electron.
 import { vi } from 'vitest';
-import { desktopPaths } from './paths.ts';
-import type { DesktopPlatform } from './paths.ts';
-import { expectedProof } from './proof.ts';
-import type { ProofAnswer } from './proof.ts';
-import { DEFAULT_SETTINGS } from './settings.ts';
-import type { DesktopSettings } from './settings.ts';
-import type { ServerStartError } from './server.ts';
-import type { ServerDeps, ServerHandle } from './server.ts';
-import { createShell } from './shell.ts';
-import type { ShellDeps, ShellWindow, WindowHandlers } from './shell.ts';
-import type { SettingsAccess } from './ipc.ts';
-import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
+import { desktopPaths } from '../src/paths.ts';
+import type { DesktopPlatform } from '../src/paths.ts';
+import { expectedProof } from '../src/proof.ts';
+import type { ProofAnswer } from '../src/proof.ts';
+import { DEFAULT_SETTINGS } from '../src/settings.ts';
+import type { DesktopSettings } from '../src/settings.ts';
+import type { ServerStartError } from '../src/server.ts';
+import type { ServerDeps, ServerHandle } from '../src/server.ts';
+import { createShell } from '../src/shell.ts';
+import type { ShellDeps, ShellWindow, WindowHandlers } from '../src/shell.ts';
+import type { SettingsAccess } from '../src/ipc.ts';
+import type { TrayActions, TrayHandle, TrayView } from '../src/tray.ts';
 
 export const SECRET = 'cd'.repeat(32);
 const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
@@ -110,10 +110,17 @@ export function harness(options: Options = {}) {
   let store: DesktopSettings = options.saved ?? { ...DEFAULT_SETTINGS };
   let readError: Error | undefined = options.readFails;
   let writeFails = options.writeFails === true;
-  const writeSettings = vi.fn<(settings: DesktopSettings) => Promise<void>>((settings) => {
-    if (writeFails) return Promise.reject(new Error('disk full'));
+  /** Writes held back until the test lets one go: a change that is mid-write while another is asked. */
+  const heldWrites: Array<PromiseWithResolvers<void>> = [];
+  let holdWrites = false;
+  const writeSettings = vi.fn<(settings: DesktopSettings) => Promise<void>>(async (settings) => {
+    if (holdWrites) {
+      const gate = Promise.withResolvers<void>();
+      heldWrites.push(gate);
+      await gate.promise;
+    }
+    if (writeFails) throw new Error('disk full');
     store = { ...settings };
-    return Promise.resolve();
   });
   const readSettings = vi.fn(async () => {
     await options.settingsGate;
@@ -209,6 +216,12 @@ export function harness(options: Options = {}) {
     breakWrites: (broken: boolean) => {
       writeFails = broken;
     },
+    /** Holds every write back until `releaseWrite()` lets the oldest one go. */
+    holdWrites: (held: boolean) => {
+      holdWrites = held;
+    },
+    heldWrites: () => heldWrites.length,
+    releaseWrite: () => required(heldWrites.shift(), 'held write').resolve(),
     /** The quit question that is open, and its answer. */
     openQuestions: () => questions.length,
     answer: (confirmed: boolean) => required(questions.shift(), 'question').resolve(confirmed),

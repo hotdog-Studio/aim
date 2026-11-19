@@ -3,8 +3,8 @@ import { PROOF_PREFIX, expectedProof } from './proof.ts';
 import type { ProofAnswer } from './proof.ts';
 import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
 import { ServerStartError } from './server.ts';
-import { SECRET, flush, harness, running } from './shell-harness.ts';
-import type { Options } from './shell-harness.ts';
+import { SECRET, flush, harness, running } from '../test/shell-harness.ts';
+import type { Options } from '../test/shell-harness.ts';
 import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, SETTINGS_UNREADABLE_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
 describe('a second launch (review focus 3)', () => {

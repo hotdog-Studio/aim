@@ -64,10 +64,13 @@ export function validatePatch(payload: unknown): PageSettingsPatch {
   return patch;
 }
 
-/** The settings file as the handlers use it. */
+/**
+ * The settings file as the handlers use it: a read, and `update`, which reads the file, puts the patch over it, writes it and answers with the
+ * document written. The shell's one chain makes every change one after another (`settings-store.ts`), the page's among the tray's and the rest.
+ */
 export interface SettingsAccess {
   read: () => Promise<DesktopSettings>;
-  write: (settings: DesktopSettings) => Promise<void>;
+  update: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
 }
 
 export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unknown>;
@@ -86,8 +89,7 @@ function slotOf(dialog: PickerDialog): { open: boolean } {
 }
 
 /**
- * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is read,
- * merged and written one at a time, so two calls do not each start from the file the other has not written yet. A picker opens the
+ * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is the settings' own `update`, which reads, merges and writes one change at a time. A picker opens the
  * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
  * is refused, so a page cannot stack dialogs (the flag belongs to `dialog`, not to this call, so handlers made again for the same window still see it). A starting folder that is not a plain local absolute path of `platform` is dropped (`pickers.ts`). The pickers do not go through the settings.
  */
@@ -98,7 +100,6 @@ export function createHandlers(
   platform: DesktopPlatform,
   log: (error: unknown) => void = () => undefined,
 ): Record<ChannelName, Handler> {
-  let changing: Promise<unknown> = Promise.resolve();
   const slot = slotOf(dialog);
   /** A failure of the file system: the real error goes to `log` in the main process, the page gets a fixed sentence (no path, no system message). */
   const failed = (error: unknown, sentence: string): Error => {
@@ -129,14 +130,8 @@ export function createHandlers(
     [CHANNELS.setSettings]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
       const patch = validatePatch(payload);
-      const change = changing.then(async () => {
-        const next: DesktopSettings = { ...(await settings.read()), ...patch };
-        await settings.write(next);
-        return next;
-      });
-      changing = change.catch(() => undefined);
       try {
-        return await change;
+        return await settings.update(patch);
       } catch (error) {
         throw failed(error, SETTINGS_NOT_SAVED);
       }

@@ -24,6 +24,7 @@ import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, serverEnv } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
+import { createSettingsStore } from './settings-store.ts';
 import type { DesktopSettings } from './settings.ts';
 import {
   ClearStateError,
@@ -203,14 +204,23 @@ export function createShell(deps: ShellDeps): Shell {
   let failedHeading = FAILED_HEADING;
   /** The app's origin, once the window may load it. */
   let appOrigin: string | undefined;
-  /** The settings as last read or written, for the menu's check marks. */
-  let lastSettings: DesktopSettings | undefined;
   /** The quit question is open: a second Quit asks nothing more. */
   let asking = false;
   /** The first-hide hint has been decided for this run (shown, or the file says it was shown before), or is being decided. */
   let hintDecided = false;
-  /** The changes the menu makes to the settings file, one after another. */
-  let changing: Promise<void> = Promise.resolve();
+  /** A question that could not be shown was answered with Cancel: the next Quit of the run asks nothing, so a person can always quit. */
+  let quitUnasked = false;
+
+  /** The one chain every change of the settings file goes through, the page's among them; it remembers the document for the menu's check marks (`settings-store.ts`). */
+  const store = createSettingsStore({
+    read: deps.readSettings,
+    write: deps.writeSettings,
+    adopted: (next, previous) => {
+      if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) refreshTray();
+    },
+    saved: deps.settingsSaved,
+    log: deps.log,
+  });
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
@@ -242,7 +252,7 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   const view = (): TrayView => {
-    const switches = lastSettings ?? DEFAULT_SETTINGS;
+    const switches = store.current() ?? DEFAULT_SETTINGS;
     return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard };
   };
 
@@ -332,12 +342,11 @@ export function createShell(deps: ShellDeps): Shell {
   }
 
   async function launch(shown: ShellWindow): Promise<void> {
-    const saved = await deps.readSettings();
-    adopt(saved);
+    const saved = await store.read();
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
-      await save({ ...saved, webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
+      await store.update({ webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
     }
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
     if (ports === undefined || state === 'stopping') {
@@ -423,7 +432,7 @@ export function createShell(deps: ShellDeps): Shell {
     }
     setState('starting');
     try {
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, settingsAccess);
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, { read: store.read, update: store.update });
       tray = makeTray();
       window.showStatus(STARTING_HEADING, STARTING_DETAIL);
       await launch(window);
@@ -446,33 +455,36 @@ export function createShell(deps: ShellDeps): Shell {
     return false;
   }
 
-  function hideWindow(): void {
+  /** Hides the window; the page in it keeps running. */
+  function hide(): void {
     hidden = true;
     attempt(() => window?.hide());
+  }
+
+  function hideWindow(): void {
+    hide();
     void showHint();
   }
 
   /**
-   * The first time a close hides the window, a notice says AIM is still running in the tray, and the settings remember it was said. A file
-   * that cannot be read gives no notice (it is not known whether it was shown); one that cannot be written has shown it, and it may show
-   * again another day. Neither stops the hide.
+   * The first time a close hides the window, a notice says AIM is still running in the tray, and the settings remember it was said. A
+   * settings file that cannot be read cannot say whether it was: the notice is shown all the same, once in this run, and nothing is written
+   * (the next run decides again from the file); one that cannot be written has shown it, and it may show again another day. Neither stops the hide.
    */
   async function showHint(): Promise<void> {
     if (hintDecided) return;
     hintDecided = true;
-    let saved: DesktopSettings;
+    let shownBefore = false;
     try {
-      saved = await deps.readSettings();
+      shownBefore = (await store.read()).trayHintShown;
     } catch (error) {
       deps.log(error);
-      // Not known whether it was shown: the next close asks again.
-      hintDecided = false;
+      attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, tray));
       return;
     }
-    if (saved.trayHintShown) return;
+    if (shownBefore) return;
     attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, tray));
-    // The notice has been shown whether or not this is saved: a file that cannot be written shows it again another day.
-    await save({ ...saved, trayHintShown: true }).catch((error: unknown) => deps.log(error));
+    await store.update({ trayHintShown: true }).catch((error: unknown) => deps.log(error));
   }
 
   function holdSessionEnd(reasons: readonly string[]): boolean {
@@ -481,39 +493,12 @@ export function createShell(deps: ShellDeps): Shell {
     return !reasons.includes('critical');
   }
 
-  /** The settings file as the window's page uses it, seen by the shell: what the page reads is what the menu wrote, and what the page writes shows in the menu. */
-  const settingsAccess: SettingsAccess = {
-    read: async () => {
-      const settings = await deps.readSettings();
-      adopt(settings);
-      return settings;
-    },
-    write: (settings) => save(settings),
-  };
-
-  /** Remembers `next` as the settings in the file, and rebuilds the menu when one of its two switches changed. */
-  function adopt(next: DesktopSettings): void {
-    const before = lastSettings;
-    lastSettings = next;
-    if (before?.startAtSignIn !== next.startAtSignIn || before.openOnCard !== next.openOnCard) refreshTray();
-  }
-
-  /** Writes the settings; once they are written the menu follows and `settingsSaved` is told. A write that fails throws and changes nothing. */
-  async function save(next: DesktopSettings): Promise<void> {
-    const previous = lastSettings;
-    await deps.writeSettings(next);
-    adopt(next);
-    attempt(() => deps.settingsSaved?.(next, previous));
-  }
-
-  /** A check item was clicked: read the file, change the one key, write it back, one change after another. A failure is logged and leaves the item as it was. */
+  /** A check item was clicked: one change of the file on the one chain. A failure is logged and leaves the item as it was. */
   function setSwitch(key: TraySwitch, value: boolean): Promise<void> {
-    const change = changing.then(async () => {
-      const current = await deps.readSettings();
-      await save({ ...current, [key]: value });
-    });
-    changing = change.catch(() => undefined);
-    return change.catch((error: unknown) => deps.log(error));
+    return store.update({ [key]: value }).then(
+      () => undefined,
+      (error: unknown) => deps.log(error),
+    );
   }
 
   async function openLogFolder(): Promise<void> {
@@ -525,7 +510,8 @@ export function createShell(deps: ShellDeps): Shell {
   async function quitFromTray(): Promise<void> {
     if (state === 'ended' || asking) return;
     if (state === 'running' && activity !== '' && window !== undefined) {
-      if (!(await confirmQuit(window))) return;
+      if (quitUnasked) quitUnasked = false;
+      else if (!(await confirmQuit(window))) return;
     }
     // The app may have ended while the question was open.
     if (stateNow() === 'ended') return;
@@ -546,6 +532,8 @@ export function createShell(deps: ShellDeps): Shell {
       return confirmed;
     } catch (error) {
       deps.log(error);
+      // The question could not be shown: nothing changes now, and the next Quit asks nothing, so that a person can always quit.
+      quitUnasked = true;
       putBack(wasHidden, revealedAt);
       return false;
     } finally {
@@ -556,8 +544,7 @@ export function createShell(deps: ShellDeps): Shell {
   /** After a question that changed nothing: the window the question showed is hidden again, unless something else showed it meanwhile. */
   function putBack(wasHidden: boolean, revealedAt: number): void {
     if (wasHidden && revealCount === revealedAt && tray !== undefined && (state === 'starting' || state === 'running')) {
-      hidden = true;
-      attempt(() => window?.hide());
+      hide();
     }
   }
 

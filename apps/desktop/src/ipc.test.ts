@@ -5,6 +5,7 @@ import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
 import { MAX_START_LENGTH } from './pickers.ts';
 import type { OpenDialogOptions, PickerDialog } from './pickers.ts';
 import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
+import { createSettingsStore } from './settings-store.ts';
 import type { DesktopSettings } from './settings.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
@@ -15,14 +16,15 @@ const good: InvokeEventLike = { sender: OWN, senderFrame: { url: `${ORIGIN}/sett
 function fakeSettings(start: DesktopSettings = { ...DEFAULT_SETTINGS }) {
   let stored = start;
   const writes: DesktopSettings[] = [];
-  return {
-    writes,
-    read: vi.fn(async () => ({ ...stored })),
-    write: vi.fn(async (next: DesktopSettings) => {
-      writes.push(next);
-      stored = next;
-    }),
-  };
+  const read = vi.fn(() => Promise.resolve({ ...stored }));
+  const write = vi.fn((next: DesktopSettings) => {
+    writes.push(next);
+    stored = next;
+    return Promise.resolve();
+  });
+  // What the handlers are given: the file's read and the shell's own `update` over the file's read and write (`settings-store.ts`), which the mocks stand behind.
+  const store = createSettingsStore({ read, write, log: () => undefined });
+  return { writes, read, write, update: store.update };
 }
 
 /** A dialog that is never opened: the settings tests do not use it, and a call that reaches it fails loudly. */
@@ -106,6 +108,14 @@ describe('the handlers', () => {
     const next = await handlers[CHANNELS.setSettings](good, { startAtSignIn: true });
     expect(next).toEqual({ ...DEFAULT_SETTINGS, startAtSignIn: true });
     expect(settings.writes).toEqual([{ ...DEFAULT_SETTINGS, startAtSignIn: true }]);
+  });
+
+  it('changes them through the one update of the settings, with only the patch the page sent', async () => {
+    const settings = fakeSettings();
+    const update = vi.spyOn(settings, 'update');
+    const handlers = createHandlers(rule, settings, noDialog(), 'win32');
+    await handlers[CHANNELS.setSettings](good, { network: true });
+    expect(update).toHaveBeenCalledExactlyOnceWith({ network: true });
   });
 
   it('does a call from another frame or origin refuse before it reads or writes anything, for each channel', async () => {

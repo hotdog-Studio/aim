@@ -506,7 +506,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
     openExternal,
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
-    settings: { read: async () => ({ ...stored }), write: async (next) => void (stored = next) },
+    settings: { read: async () => ({ ...stored }), update: async (patch) => (stored = { ...stored, ...patch }) },
     dialog: { showOpenDialog },
     questionDialog: { showMessageBox },
     platform: 'win32',
