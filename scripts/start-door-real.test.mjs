@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const START = join(import.meta.dirname, 'start.mjs');
-const WINDOWS = process.platform === 'win32';
 
 // The worker stand-in: the lock, the token and the stop route of the real one. When it is stopped (the route, or SIGTERM) it first tries the door's port (`<dir>/d.port`, written by
 // the door stand-in) and records whether anything answered: a stop that ended the door first finds nothing there.
@@ -39,6 +38,8 @@ const stop = async () => {
   if (stopped) return;
   stopped = true;
   writeFileSync(marker + '.doorUpAtStop', String(await doorAnswers()));
+  // A test holds the worker in its stop (like a worker finishing an import) until it removes this file.
+  while (existsSync(marker + '.hold')) await new Promise((resolve) => setTimeout(resolve, 20));
   writeFileSync(marker + '.stopping', '1');
   rmSync(join(cfg, 'aim.lock'), { force: true });
   process.exit(0);
@@ -92,6 +93,7 @@ writeFileSync(marker + '.env', JSON.stringify({
   AIM_DOOR_PORT: process.env.AIM_DOOR_PORT ?? null,
   AIM_DESKTOP_SECRET: process.env.AIM_DESKTOP_SECRET ?? null,
   AIM_PARENT_WATCH: process.env.AIM_PARENT_WATCH ?? null,
+  names: Object.keys(process.env),
   argv: process.argv.slice(2),
 }));
 process.on('SIGTERM', () => { writeFileSync(marker + '.ended', String(process.hrtime.bigint())); process.exit(0); });
@@ -159,7 +161,7 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
   /** Runs start.mjs over the fake tree and the fake door; `stdout()` is what it wrote to its standard output, `stderr()` its log. */
   function startSupervisor(env = {}) {
     const child = spawn(process.execPath, [START], {
-      env: { ...baseEnv(), ...env, AIM_START_CMDS: JSON.stringify(tree()), AIM_START_DOOR_CMD: JSON.stringify([process.execPath, join(dir, 'door.mjs'), join(dir, 'd')]) },
+      env: { ...baseEnv(), AIM_START_DOOR_CMD: JSON.stringify([process.execPath, join(dir, 'door.mjs'), join(dir, 'd')]), ...env, AIM_START_CMDS: JSON.stringify(tree()) },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -234,8 +236,24 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     assert.equal(env.AIM_DOOR_PORT, String(webPort));
     assert.equal(env.AIM_DESKTOP_SECRET, null);
     assert.deepEqual(env.argv, [join(dir, 'd')], 'only what the test seam gave (the real command has the script and nothing else)');
-    assert.equal(env.AIM_PARENT_WATCH, WINDOWS ? null : '1');
+    assert.equal(env.AIM_PARENT_WATCH, '1', 'on Windows too: the door ends itself when its standard input ends');
     assert.equal(JSON.parse(await readFile(join(dir, 'web.env'), 'utf8')).secret, 'the-window-secret');
+    sup.child.stdin.write('stop\n');
+    assert.equal((await sup.exited).code, 0);
+  });
+
+  it('the door gets an allow-list: none of the passwords, paths or switches of the supervisor\'s own environment reach it', { timeout: 30_000 }, async () => {
+    const sup = await ready(
+      startSupervisor({ AIM_PASSWORD: 'a-password', RCLONE_CONFIG_PASS: 'rclone-pass', AIM_USERNAME: 'admin', AIM_WORKER_TOKEN: 'tok', SOME_API_KEY: 'key' }),
+    );
+    sup.child.stdin.write('lan on\n');
+    await until(() => existsSync(join(dir, 'd.env')), 'the door');
+    const { names } = JSON.parse(await readFile(join(dir, 'd.env'), 'utf8'));
+    const lower = names.map((n) => n.toLowerCase());
+    for (const secret of ['aim_password', 'rclone_config_pass', 'aim_username', 'aim_worker_token', 'some_api_key', 'aim_desktop_secret', 'aim_start_cmds', 'aim_start_door_cmd', 'aim_config_dir', 'aim_parent_link', 'aim_worker_url', 'port', 'hostname', 'aim_log_file']) {
+      assert.equal(lower.includes(secret), false, `${secret} reached the door`);
+    }
+    assert.ok(lower.includes('aim_door_port') && lower.includes('aim_parent_watch'));
     sup.child.stdin.write('stop\n');
     assert.equal((await sup.exited).code, 0);
   });
@@ -356,6 +374,59 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     assert.equal(sup.child.exitCode, null, 'the supervisor keeps running');
     assert.equal(doorStarts(), 0);
     assert.doesNotMatch(sup.stdout(), /@aim/, 'no status line without the link (what the children write is theirs, as it always was)');
+    sup.child.kill('SIGKILL');
+    await sup.exited;
+  });
+
+  it('the first act of a web that ends is the line that says so, while the worker is still in its stop; exit 70 comes after, and the door is gone by then', { timeout: 30_000 }, async () => {
+    const sup = await ready(startSupervisor());
+    sup.child.stdin.write('lan on\n');
+    await until(() => statusOf(sup, 'on').length === 1, 'the on line');
+    await writeFile(join(dir, 'w.hold'), '1');
+    await writeFile(join(dir, 'web.die'), '1');
+    await until(() => sup.stdout().includes('@aim {"type":"web","state":"ended"}\n'), 'the web-ended line');
+    assert.equal(sup.child.exitCode, null, 'the supervisor is still winding down: the worker is held in its stop');
+    assert.ok(sup.statuses().findIndex((s) => s.type === 'web') > sup.statuses().findIndex((s) => s.state === 'on'));
+    await until(() => existsSync(join(dir, 'w.doorUpAtStop')), 'the worker to be in its stop');
+    assert.equal(readFileSync(join(dir, 'w.doorUpAtStop'), 'utf8'), 'false', 'the door was gone before the worker was stopped');
+    assert.equal(sup.child.exitCode, null);
+    await rm(join(dir, 'w.hold'));
+    const result = await sup.exited;
+    assert.equal(result.code, 70, result.stderr);
+  });
+
+  it('`lan on` after the supervisor\'s standard output is destroyed still starts the door, and the supervisor goes on and stops in order', { timeout: 30_000 }, async () => {
+    const sup = await ready(startSupervisor());
+    sup.child.stdout.destroy();
+    await sleep(100); // NOSONAR S9382: the reader is gone on our side before the line is sent
+    sup.child.stdin.write('lan on\n');
+    await until(() => existsSync(join(dir, 'd.port')), 'the door to start');
+    assert.equal(doorStarts(), 1);
+    assert.equal(await doorAnswers(), true);
+    assert.equal(sup.child.exitCode, null, 'the write to the closed pipe did not end the supervisor');
+    sup.child.stdin.write('lan off\n');
+    await until(async () => !(await doorAnswers()), 'the door to end');
+    sup.child.stdin.write('stop\n');
+    assert.equal((await sup.exited).code, 0);
+  });
+
+  for (const value of ['{bad', '"just-a-string"', '[]', '[1]']) {
+    it(`a door command that is not an array of strings (${value}) is refused as unavailable under the link: the supervisor runs on, nothing loops, stop works`, { timeout: 30_000 }, async () => {
+      const sup = await ready(startSupervisor({ AIM_START_DOOR_CMD: value }));
+      sup.child.stdin.write('lan on\nlan on\n');
+      await until(() => statusOf(sup, 'refused').length === 2, 'the refused lines');
+      assert.deepEqual(statusOf(sup, 'refused'), [{ type: 'door', state: 'refused', reason: 'unavailable' }, { type: 'door', state: 'refused', reason: 'unavailable' }]);
+      assert.equal(doorStarts(), 0);
+      assert.equal(sup.child.exitCode, null);
+      sup.child.stdin.write('stop\n');
+      assert.equal((await sup.exited).code, 0);
+    });
+  }
+
+  it('WITHOUT the link a malformed AIM_START_DOOR_CMD changes nothing: it is not even read, and AIM starts', { timeout: 30_000 }, async () => {
+    const sup = await ready(startSupervisor({ AIM_PARENT_LINK: undefined, AIM_START_DOOR_CMD: '{bad' }));
+    assert.equal(sup.child.exitCode, null);
+    assert.doesNotMatch(sup.stderr(), /SyntaxError|JSON/);
     sup.child.kill('SIGKILL');
     await sup.exited;
   });

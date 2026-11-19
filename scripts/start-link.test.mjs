@@ -257,7 +257,7 @@ describe('the supervisor under a parent (both machines)', () => {
     assert.deepEqual(childStdio({ link: true, watch: true, logFd: 7 }), ['pipe', 7, 7]);
     assert.deepEqual(childStdio({ logFd: 9 }), ['inherit', 9, 9]);
     assert.deepEqual(childStdio({ link: true, watch: true, door: true }), ['pipe', 'pipe', 2], "the door's standard output is its report: a pipe the supervisor reads");
-    assert.deepEqual(childStdio({ link: true, door: true, logFd: 7 }), ['ignore', 'pipe', 7]);
+    assert.deepEqual(childStdio({ link: true, door: true, logFd: 7 }), ['pipe', 'pipe', 7], 'Windows too: the door ends itself when its input ends');
   });
 
   it('the parent-death watch is on everywhere but Windows, where the job ends the children', () => {

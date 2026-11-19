@@ -26,7 +26,7 @@
 //   node start.mjs stop                                   # stops a running AIM, from another console
 //   AIM_START_CMDS='[["node","a.mjs"],["node","b.mjs"]]' node scripts/start.mjs
 //
-// AIM_START_CMDS (the commands), AIM_START_DOOR_CMD (the door's command, below), AIM_START_KILL_AFTER_MS (the SIGKILL delay) and
+// AIM_START_CMDS (the commands), AIM_START_DOOR_CMD (the door's command, below; honoured only with AIM_START_CMDS set), AIM_START_KILL_AFTER_MS (the SIGKILL delay) and
 // AIM_START_WEB_BACKOFF_MS / AIM_START_WEB_BACKOFF_MAX_MS / AIM_START_WEB_STABLE_MS (the web restart
 // delay, its ceiling and the up-time that resets it) exist for the supervisor's own tests
 // (scripts/start.test.mjs); the image sets none of them.
@@ -35,7 +35,7 @@
 // `lan-door.mjs` (beside this file) as a child of its own: a small process that listens on the machine's private network addresses and passes every request to the
 // web, which itself stays on 127.0.0.1. It is refused when the login is off (the web's own test, `loginOffOf`) or when the web's `HOSTNAME` is not exactly 127.0.0.1.
 // `lan off` ends it, and a stop ends it first. The supervisor tells its parent what the door is doing as lines on its OWN standard output, each exactly `@aim ` and one JSON
-// object (`statusLine`), and writes nothing else there under the link. A web that ends ends AIM under the parent link (`WEB_ENDED_EXIT`): in the gap of a restart another
+// object (`statusLine`), and writes nothing else there under the link. A web that ends ends AIM under the parent link: the first act is the status line `@aim {"type":"web","state":"ended"}`, then everything is stopped in order and the exit code is `WEB_ENDED_EXIT`: in the gap of a restart another
 // program could take 127.0.0.1 on the web's port, and the window's secret and the door's requests would go to it. Without the link the web is started again as before.
 //
 // The logic is `createSupervisor`, which takes its process, clock and timer functions as arguments:
@@ -333,11 +333,11 @@ export async function endByHandleFirst(child, signal, { platform, waitExit, end 
  * when the supervisor dies; else under the parent link nothing (`ignore`: the supervisor's own stdin is the parent's pipe, which only the supervisor may
  * read: a child that inherited it could read the `stop` line); else inherited, as always. Output and error: the log file `logFd` when there is one, else inherited; under the
  * parent link without a log file both go to the supervisor's standard ERROR (descriptor 2): its standard output carries the status lines (`statusLine`) and nothing else.
- * The door's standard output (`door`) is a pipe the supervisor reads: its report.
+ * The door (`door`) always has a pipe for its standard input, Windows too (it ends itself when that pipe ends), and its standard output is a pipe the supervisor reads: its report.
  */
 export function childStdio({ link = false, watch = false, logFd, door = false } = {}) {
   let input = 'inherit';
-  if (watch) input = 'pipe';
+  if (watch || door) input = 'pipe';
   else if (link) input = 'ignore';
   let output = logFd ?? 'inherit';
   if (logFd === undefined && link) output = 2;
@@ -403,6 +403,25 @@ export function workerUrlOf(env) {
   return url.slice(0, end);
 }
 
+/** The names of the environment the door is given besides its two own variables, compared without regard to case (Windows reads them so): what a Node program needs to start. */
+export const DOOR_ENV_NAMES = Object.freeze(['PATH', 'SystemRoot', 'windir', 'TEMP', 'TMP']);
+
+/**
+ * The door's environment, built from an allow-list: `DOOR_ENV_NAMES` from the supervisor's own, the web's port (`AIM_DOOR_PORT`, when given) and `AIM_PARENT_WATCH=1` on every
+ * platform (the door, unlike the worker, can safely read its standard input: it ends itself when that pipe ends). It faces the network and has no use for the rest, which holds
+ * passwords (`AIM_PASSWORD`, `RCLONE_CONFIG_PASS`), the desktop secret and the paths of the config.
+ */
+function doorEnv(env, doorPort) {
+  const allowed = new Set(DOOR_ENV_NAMES.map((name) => name.toLowerCase()));
+  const out = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (allowed.has(name.toLowerCase())) out[name] = value;
+  }
+  if (doorPort !== undefined) out[DOOR_PORT_ENV] = String(doorPort);
+  out[PARENT_WATCH_ENV] = '1';
+  return out;
+}
+
 /**
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
  * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
@@ -413,14 +432,14 @@ export function workerUrlOf(env) {
  * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop.
  */
 export function childEnv({ role, env, helperPath, watch = false, doorPort }) {
+  if (role === 'door') return doorEnv(env, doorPort);
   const out = { ...env };
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
   if (role !== 'web') delete out[DESKTOP_SECRET_ENV];
-  // The door's one input: the web's port. Nobody else gets it, and what the supervisor's own environment holds under that name is never passed on.
-  if (role === 'door' && doorPort !== undefined) out[DOOR_PORT_ENV] = String(doorPort);
-  else delete out[DOOR_PORT_ENV];
+  // The door's one input is the web's port; nobody else gets it, and what the supervisor's own environment holds under that name is never passed on.
+  delete out[DOOR_PORT_ENV];
   if (watch) out[PARENT_WATCH_ENV] = '1';
   else delete out[PARENT_WATCH_ENV];
   return out;
@@ -692,6 +711,23 @@ export function doorRefusalOf(env) {
 /** The command that starts the door: this Node, and the script beside start.mjs, nothing else in its arguments. */
 export const doorCommand = (bin, execPath = process.execPath) => [execPath, join(bin, 'lan-door.mjs')];
 
+/**
+ * The door's command at `lan on`: `doorCommand`, unless the supervisor's own tests replaced it with `AIM_START_DOOR_CMD` (a JSON array of strings). That variable is honoured
+ * only together with `AIM_START_CMDS`, which every test of the supervisor sets and no installation does, so a stray variable cannot swap the real door alone. A value that is
+ * not a non-empty array of non-empty strings gives undefined (the door is "unavailable"); nothing here throws.
+ */
+export function doorCommandOf(env, bin, execPath = process.execPath) {
+  const given = env.AIM_START_DOOR_CMD;
+  if (!env.AIM_START_CMDS || given === undefined || given === '') return doorCommand(bin, execPath);
+  let value;
+  try {
+    value = JSON.parse(given);
+  } catch {
+    return undefined;
+  }
+  return Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string' && item !== '') ? value : undefined;
+}
+
 /** What a status line starts with (`statusLine`). */
 export const STATUS_PREFIX = '@aim ';
 
@@ -959,10 +995,12 @@ const DOOR_REPORT_MAX_BYTES = 64 * 1024;
  * the kill delay running out, the exit code): the parent app and the start checks read them when a stop goes wrong. Only a supervisor under a parent
  * passes it (`underParentLink`); elsewhere it says nothing, as before.
  *
- * Under a parent (`link`, design 6.7) three things are different. A web that ends ends AIM: everything is stopped in order and `exit` gets `WEB_ENDED_EXIT`. `lan(true)`
- * starts the door (`doorArgv`, a child with the role 'door' whose standard output is its report) unless `doorRefusal()` says why not, and `lan(false)` ends it; a door that dies
- * is started again with the web's back-off while `lan(true)` holds. `status(object)` is told every event of the door: `{ type: 'door', state: 'on' | 'off' | 'down' | 'refused', ... }`.
- * A stop ends the door first, and goes on to the worker when it has ended or after `DOOR_END_BOUND_MS`.
+ * Under a parent (`link`, design 6.7) three things are different. A web that ends ends AIM: the FIRST thing is the status line `{ type: 'web', state: 'ended' }` (the window
+ * must stop trusting the web's port at once: it may be taken in the gap), then everything is stopped in order and `exit` gets `WEB_ENDED_EXIT`. `lan(true)` starts the door
+ * (`doorArgvOf()`, read at that moment: a child with the role 'door' whose standard output is its report) unless `doorRefusal()` says why not, and `lan(false)` ends it; a door
+ * that dies is started again with the web's back-off while `lan(true)` holds. `status(object)` is told every event of the door: `{ type: 'door', state: 'on' | 'off' | 'down' |
+ * 'refused', ... }`. The door is ended by force on every path (it has nothing to finish, and one that lingers forwards to whoever holds the port); a stop ends it first and goes
+ * on to the worker when it has gone or after `DOOR_END_BOUND_MS`.
  */
 export function createSupervisor({
   spawnChild,
@@ -981,7 +1019,7 @@ export function createSupervisor({
   hardExit = exit,
   stopBoundMs,
   link = false,
-  doorArgv,
+  doorArgvOf = () => undefined,
   doorRefusal = () => undefined,
   status = () => undefined,
 }) {
@@ -996,22 +1034,24 @@ export function createSupervisor({
   let killTimer;
   /** The supervisor's own bound once a stop has begun (`stopBoundMs`, under a parent link only). */
   let boundTimer;
-  /** A stop is under way (a forwarded signal, or the worker or the web ending): nothing is restarted any more. */
+  /** A stop is under way (`stopAll` or `stopWindows` has begun it): nothing is restarted any more. */
   let stopping = false;
+  /** A stop has been asked for (`beginStop`) and may still wait for the door: lines of the parent and restarts are over. */
+  let stopRequested = false;
   /** How the worker ended (a number, or null for a signal); win32 reads its stop result from it. */
   let workerCode;
   /** When the stop began (`now()`), for `stopLog`. */
   let stopBegan;
-  /** win32: the worker has been asked to stop. */
-  let workerAsked = false;
   /** The web ended under the parent link: the stop that follows exits with `WEB_ENDED_EXIT`. */
   let webEnded = false;
 
   /** `lan on` holds: the door is wanted. */
   let doorWanted = false;
+  /** The command the door was started with at `lan on`; a restart uses the same. */
+  let doorArgv;
   /** The door that is running (not one that has been asked to end). */
   let door;
-  /** The doors asked to end and not gone yet, each with its escalation timer. */
+  /** The doors asked to end and not gone yet; `said` is whether the status line `off` was written for that ending already. */
   const endingDoors = new Map();
   /** The delay before the next start of a door that died. */
   let doorDelay = backoffMs;
@@ -1025,8 +1065,12 @@ export function createSupervisor({
   let badReportSaid = false;
 
   const stoppedCleanly = (code) => code === 0 || forwardedCodes.has(code);
+  /** 70 means only that the web ended (`WEB_ENDED_EXIT`): a child's own exit code 70 is passed on as 1. */
+  const ownCode = (code) => (code === WEB_ENDED_EXIT ? 1 : code);
   const sinceStop = () => Math.round(now() - stopBegan);
   const doorsAlive = () => door !== undefined || endingDoors.size > 0;
+  /** A stop has begun or is waiting for the door. */
+  const stopped = () => stopping || stopRequested;
 
   function clearRestarts() {
     for (const timer of restarts) clearTimer(timer);
@@ -1061,8 +1105,7 @@ export function createSupervisor({
 
   /** win32: the worker is asked to stop through its route, once; the kill delay is the only force. */
   function stopWindows(signal) {
-    if (workerAsked) return;
-    workerAsked = true;
+    if (stopping) return;
     stopping = true;
     stopBegan ??= now();
     clearRestarts();
@@ -1086,22 +1129,24 @@ export function createSupervisor({
       return;
     }
     if (windows) {
-      const code = workerCode === 0 ? 0 : (workerCode ?? 1);
+      const code = ownCode(workerCode === 0 ? 0 : (workerCode ?? 1));
       if (stopBegan !== undefined) stopLog(`start: stop: every child has ended (${sinceStop()} ms); letting the helper's job go, exit ${code}`);
       exit(code);
       return;
     }
     if (forwardedCodes.size > 0 && exitCodes.every((code) => stoppedCleanly(code))) exit(0);
-    else exit(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1);
+    else exit(ownCode(exitCodes.find((code) => code !== null && !stoppedCleanly(code)) ?? 1));
   }
 
   // ---- the door (design 6.7) ----
 
-  /** Asks `child` (the door) to end: by its handle, and by force when it has not gone after `DOOR_END_BOUND_MS`. */
-  function endDoor(child) {
-    const timer = setTimer(() => child.kill('SIGKILL'), DOOR_END_BOUND_MS);
-    endingDoors.set(child, timer);
-    Promise.resolve(child.kill('SIGTERM')).catch(() => undefined);
+  /**
+   * Ends `child` (the door) by force: through its handle on Windows, with SIGKILL elsewhere. It has nothing to finish, and a door that lingers (a Linux door finishing a read of the
+   * interfaces before it closes its sockets) can forward to a program that has taken the web's port. `said` is whether the status line `off` has been written for this ending.
+   */
+  function endDoor(child, said) {
+    endingDoors.set(child, { said });
+    Promise.resolve(child.kill('SIGKILL')).catch(() => undefined);
   }
 
   /** What a stop does after the door: nothing is left to wait for, or the stop goes on. */
@@ -1119,16 +1164,16 @@ export function createSupervisor({
    * runs at once, as it always did. A stop that is already waiting for the door is not started twice.
    */
   function beginStop(next) {
-    stopping = true;
-    stopBegan ??= now();
+    stopRequested = true;
     clearRestarts();
     doorWanted = false;
     doorDeferred = false;
     if (door !== undefined) {
       const child = door;
       door = undefined;
+      stopBegan ??= now();
       stopLog('start: stop: ending the door first');
-      endDoor(child);
+      endDoor(child, false);
     }
     if (!doorsAlive()) {
       next();
@@ -1141,13 +1186,13 @@ export function createSupervisor({
 
   /** A door has gone (it ended, or was ended). */
   function doorGone(child, how, ranMs) {
-    const asked = endingDoors.has(child);
-    clearTimer(endingDoors.get(child));
+    const ending = endingDoors.get(child);
+    const asked = ending !== undefined;
     endingDoors.delete(child);
     if (door === child) door = undefined;
-    if (stopping) {
+    if (stopped()) {
       stopLog(`start: stop: the door ${how} (${sinceStop()} ms)`);
-      status({ type: 'door', state: 'off' });
+      if (ending?.said !== true) status({ type: 'door', state: 'off' });
       if (pendingStop !== undefined && !doorsAlive()) proceedWithStop();
       else if (running.size === 0 && !doorsAlive() && pendingStop === undefined) finish();
       return;
@@ -1155,7 +1200,7 @@ export function createSupervisor({
     if (asked) {
       if (doorDeferred && endingDoors.size === 0) {
         doorDeferred = false;
-        launchDoor();
+        launchDoor(doorArgv);
       }
       return;
     }
@@ -1167,7 +1212,7 @@ export function createSupervisor({
     const timer = setTimer(() => {
       restarts.delete(timer);
       doorRestart = undefined;
-      if (doorWanted && !stopping && door === undefined && endingDoors.size === 0) launchDoor();
+      if (doorWanted && !stopped() && door === undefined && endingDoors.size === 0) launchDoor(doorArgv);
     }, wait);
     restarts.add(timer);
     doorRestart = timer;
@@ -1185,9 +1230,9 @@ export function createSupervisor({
     status({ type: 'door', state: 'on', port: report.port, held: report.held, failed: report.failed });
   }
 
-  function launchDoor() {
+  function launchDoor(argv) {
     const startedAt = now();
-    const child = spawnChild(doorArgv, 'door');
+    const child = spawnChild(argv, 'door');
     door = child;
     const splitter = createLineSplitter(DOOR_REPORT_MAX_BYTES);
     if (child.stdout) {
@@ -1209,18 +1254,20 @@ export function createSupervisor({
 
   /** `lan on` (true) or `lan off` (false), from the parent. Ignored during a stop. */
   function lan(wanted) {
-    if (stopping) return;
+    if (stopped()) return;
     if (wanted) {
       if (doorWanted) return;
-      const reason = doorArgv === undefined ? 'unavailable' : doorRefusal();
+      const argv = doorArgvOf();
+      const reason = doorRefusal() ?? (argv === undefined ? 'unavailable' : undefined);
       if (reason !== undefined) {
         status({ type: 'door', state: 'refused', reason });
         return;
       }
       doorWanted = true;
       doorDelay = backoffMs;
+      doorArgv = argv;
       if (endingDoors.size > 0) doorDeferred = true;
-      else launchDoor();
+      else launchDoor(argv);
       return;
     }
     doorWanted = false;
@@ -1233,7 +1280,7 @@ export function createSupervisor({
     if (door !== undefined) {
       const child = door;
       door = undefined;
-      endDoor(child);
+      endDoor(child, true);
     }
     status({ type: 'door', state: 'off' });
   }
@@ -1252,7 +1299,7 @@ export function createSupervisor({
       ended = true;
       running.delete(child);
       if (role === 'worker') workerCode = code;
-      if (!stopping) {
+      if (!stopped()) {
         onDeath(code, how, now() - startedAt);
         return;
       }
@@ -1286,6 +1333,8 @@ export function createSupervisor({
   function startWeb(argv, delayMs = backoffMs) {
     launch(argv, (_code, how, ranMs) => {
       if (link) {
+        // The first act: the parent must stop trusting the web's port at once, not when the stop has run its course (the worker's grace is 30 s): the port may be taken in the gap.
+        status({ type: 'web', state: 'ended' });
         webEnded = true;
         log(`start: ${argv.join(' ')} ${how}; under the parent link a web that ends ends AIM: stopping everything`);
         beginStop(() => (windows ? stopWindows('SIGTERM') : stopAll('SIGTERM')));
@@ -1408,9 +1457,8 @@ async function supervise() {
 
   const ms = (name, fallback) => envMs(process.env, name, fallback, log);
   const backoffMs = ms('AIM_START_WEB_BACKOFF_MS', 1000);
-  // The door's command (AIM_START_DOOR_CMD is for this supervisor's own tests, as AIM_START_CMDS is), and where its status lines go: the supervisor's own standard output,
-  // whatever its logging is redirected to; a reader that has gone away is ignored.
-  const doorArgv = process.env.AIM_START_DOOR_CMD ? JSON.parse(process.env.AIM_START_DOOR_CMD) : doorCommand(import.meta.dirname);
+  // Where the status lines go: the supervisor's own standard output, whatever its logging is redirected to; a reader that has gone away is ignored. The door's command is
+  // worked out at `lan on` (`doorCommandOf`; AIM_START_DOOR_CMD is for this supervisor's own tests and counts only beside AIM_START_CMDS), and only under the link.
   const status = (object) => {
     try {
       process.stdout.write(statusLine(object));
@@ -1464,7 +1512,7 @@ async function supervise() {
     askWorkerToStop: () => requestWorkerStop({ platform, env: process.env }),
     stopLog: link ? log : undefined,
     link,
-    ...(link ? { doorArgv, doorRefusal: () => doorRefusalOf(process.env), status } : {}),
+    ...(link ? { doorArgvOf: () => doorCommandOf(process.env, import.meta.dirname), doorRefusal: () => doorRefusalOf(process.env), status } : {}),
   });
   supervisorRef = supervisor;
   // A stop that came during the handshake: nothing has been started, so there is nothing to stop. The job is let go and AIM ends.

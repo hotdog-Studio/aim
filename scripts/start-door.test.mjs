@@ -21,6 +21,7 @@ import {
   createOutput,
   createSupervisor,
   doorCommand,
+  doorCommandOf,
   doorRefusalOf,
   loginOffOf,
   parseDoorReport,
@@ -37,7 +38,7 @@ const FAILED = { address: 'fd7a:115c:a1e0::1', family: 6, interface: 'Tailscale'
 const report = (held = [HELD], failed = [], port = 8000) => `${JSON.stringify({ held, failed, port })}\n`;
 
 /** A supervisor under the parent link (or not) on fake children and a fake clock. `refusal` is what `doorRefusal` says now. */
-function world({ platform = 'linux', link = true, refusal, withDoor = true } = {}) {
+function world({ platform = 'linux', link = true, refusal, withDoor = true, onStatus = () => undefined } = {}) {
   let clock = 0;
   const timers = [];
   const children = [];
@@ -46,7 +47,7 @@ function world({ platform = 'linux', link = true, refusal, withDoor = true } = {
   const statuses = [];
   const exits = [];
   const asked = [];
-  const state = { refusal };
+  const state = { refusal, argv: DOOR };
   const supervisor = createSupervisor({
     spawnChild: (argv, role) => {
       const child = Object.assign(new EventEmitter(), { argv, role, signals: [], stdout: new PassThrough() });
@@ -76,7 +77,16 @@ function world({ platform = 'linux', link = true, refusal, withDoor = true } = {
     },
     stopLog: (line) => stopLines.push(line),
     link,
-    ...(withDoor ? { doorArgv: DOOR, doorRefusal: () => state.refusal, status: (object) => statuses.push(object) } : {}),
+    ...(withDoor
+      ? {
+          doorArgvOf: () => state.argv,
+          doorRefusal: () => state.refusal,
+          status: (object) => {
+            onStatus(object);
+            statuses.push(object);
+          },
+        }
+      : {}),
   });
   supervisor.start(['worker'], [['web']]);
   const advance = (ms) => {
@@ -130,10 +140,21 @@ describe('lan on', () => {
     });
   }
 
-  it('is refused ("unavailable") by a supervisor that was given no door', () => {
+  it('is refused ("unavailable") by a supervisor that was given no door, and by one whose door command is not usable', () => {
     const w = world({ withDoor: false });
     assert.doesNotThrow(() => w.supervisor.lan(true));
     assert.equal(w.doors().length, 0);
+    const bad = world();
+    bad.state.argv = undefined;
+    bad.supervisor.lan(true);
+    bad.supervisor.lan(true);
+    assert.deepEqual(bad.statuses, [
+      { type: 'door', state: 'refused', reason: 'unavailable' },
+      { type: 'door', state: 'refused', reason: 'unavailable' },
+    ]);
+    assert.equal(bad.doors().length, 0, 'and nothing loops');
+    bad.advance(60_000);
+    assert.equal(bad.doors().length, 0);
   });
 });
 
@@ -212,7 +233,7 @@ describe('lan off', () => {
       w.supervisor.lan(true);
       const door = w.doors()[0];
       w.supervisor.lan(false);
-      assert.deepEqual(door.signals, ['SIGTERM']);
+      assert.deepEqual(door.signals, ['SIGKILL']);
       assert.deepEqual(w.statuses, [{ type: 'door', state: 'off' }]);
       door.emit('exit', 0, null);
       w.advance(60_000);
@@ -229,15 +250,14 @@ describe('lan off', () => {
     });
   }
 
-  it('ends a door that does not go by force after the bound', () => {
+  it('ends the door by force at once: it has nothing to finish, and one that lingers forwards to whoever holds the port', () => {
     const w = world();
     w.supervisor.lan(true);
     const door = w.doors()[0];
     w.supervisor.lan(false);
-    w.advance(DOOR_END_BOUND_MS - 1);
-    assert.deepEqual(door.signals, ['SIGTERM']);
-    w.advance(1);
-    assert.deepEqual(door.signals, ['SIGTERM', 'SIGKILL']);
+    assert.deepEqual(door.signals, ['SIGKILL']);
+    w.advance(DOOR_END_BOUND_MS * 2);
+    assert.deepEqual(door.signals, ['SIGKILL'], 'and sends nothing more');
   });
 
   it('a lan on that comes while the old door is still ending waits for it: two doors never hold the addresses at once', () => {
@@ -261,6 +281,27 @@ describe('lan off', () => {
     w.advance(60_000);
     assert.equal(w.doors().length, 1, 'the door is not started after lan off');
     assert.deepEqual(w.statuses.at(-1), { type: 'door', state: 'off' });
+  });
+});
+
+describe('one off for each ending of the door', () => {
+  it('a door ended by lan off that is still ending when a stop begins is not said off twice', () => {
+    const w = world();
+    w.supervisor.lan(true);
+    const door = w.doors()[0];
+    w.supervisor.lan(false);
+    w.supervisor.forward(PARENT_STOP, 143);
+    door.emit('exit', 0, null);
+    assert.deepEqual(w.statuses.filter((s) => s.state === 'off'), [{ type: 'door', state: 'off' }]);
+  });
+
+  it('a door ended by a stop is said off once, when it has gone', () => {
+    const w = world();
+    w.supervisor.lan(true);
+    w.supervisor.forward(PARENT_STOP, 143);
+    assert.deepEqual(w.statuses, []);
+    w.doors()[0].emit('exit', 0, null);
+    assert.deepEqual(w.statuses, [{ type: 'door', state: 'off' }]);
   });
 });
 
@@ -322,7 +363,7 @@ describe('a stop ends the door first', () => {
       w.supervisor.lan(true);
       const door = w.doors()[0];
       w.supervisor.forward(PARENT_STOP, 143);
-      assert.deepEqual(door.signals, ['SIGTERM']);
+      assert.deepEqual(door.signals, ['SIGKILL']);
       assert.deepEqual(w.worker().signals, [], 'the worker is not signalled before the door is gone');
       assert.deepEqual(w.web().signals, []);
       assert.deepEqual(w.asked, [], 'and is not asked to stop');
@@ -343,7 +384,7 @@ describe('a stop ends the door first', () => {
       assert.deepEqual(w.worker().signals, []);
       w.advance(1);
       await Promise.resolve();
-      assert.deepEqual(door.signals, ['SIGTERM', 'SIGKILL']);
+      assert.deepEqual(door.signals, ['SIGKILL'], 'by force at once, nothing sent before it');
       if (platform === 'win32') assert.equal(w.asked.length, 1);
       else assert.deepEqual(w.worker().signals, ['SIGTERM']);
     });
@@ -352,7 +393,7 @@ describe('a stop ends the door first', () => {
       const w = world({ platform });
       w.supervisor.lan(true);
       w.supervisor.forward(PARENT_STOP, 143);
-      assert.deepEqual(w.doors()[0].signals, ['SIGTERM']);
+      assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
       assert.deepEqual(w.worker().signals, []);
     });
 
@@ -391,7 +432,7 @@ describe('a stop ends the door first', () => {
     w.supervisor.lan(true);
     w.supervisor.forward(PARENT_STOP, 143);
     w.supervisor.forward('SIGINT', 130);
-    assert.deepEqual(w.doors()[0].signals, ['SIGTERM']);
+    assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
     assert.deepEqual(w.worker().signals, []);
   });
 
@@ -406,12 +447,82 @@ describe('a stop ends the door first', () => {
     const w = world();
     w.supervisor.lan(true);
     w.worker().emit('exit', 1, null);
-    assert.deepEqual(w.doors()[0].signals, ['SIGTERM']);
+    assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
     assert.deepEqual(w.web().signals, []);
     w.doors()[0].emit('exit', 0, null);
     assert.deepEqual(w.web().signals, ['SIGTERM']);
     w.web().emit('exit', 143, null);
     assert.deepEqual(w.exits, [1]);
+  });
+});
+
+describe('the web that ends under the parent link: the shell is told first', () => {
+  for (const platform of PLATFORMS) {
+    it(`${platform}: the first act is the line that says the web ended, before the door is ended and before the worker is asked or signalled`, () => {
+      const seen = [];
+      const w = world({ platform, onStatus: (object) => seen.push({ ...object, doorSignals: w.doors().flatMap((d) => d.signals), workerSignals: [...w.worker().signals], asked: w.asked.length, exits: w.exits.length }) });
+      w.supervisor.lan(true);
+      seen.length = 0;
+      w.web().emit('exit', 1, null);
+      assert.equal(seen[0].type, 'web');
+      assert.equal(seen[0].state, 'ended');
+      assert.deepEqual([seen[0].doorSignals, seen[0].workerSignals, seen[0].asked, seen[0].exits], [[], [], 0, 0], 'nothing of the stop had begun');
+      assert.deepEqual(w.doors()[0].signals, ['SIGKILL'], 'and then the door is ended, by force');
+      assert.deepEqual(w.statuses.filter((s) => s.type === 'web'), [{ type: 'web', state: 'ended' }], 'said once');
+    });
+
+    it(`${platform}: with no door the line is still the first act`, () => {
+      const seen = [];
+      const w = world({ platform, onStatus: (object) => seen.push({ ...object, workerSignals: [...w.worker().signals], asked: w.asked.length }) });
+      w.web().emit('exit', 1, null);
+      assert.deepEqual(seen, [{ type: 'web', state: 'ended', workerSignals: [], asked: 0 }]);
+    });
+  }
+
+  it('WITHOUT the link nothing is said about the web, and it is started again', () => {
+    const w = world({ link: false });
+    w.web().emit('exit', 1, null);
+    assert.deepEqual(w.statuses, []);
+  });
+
+  it('a web that ends while a stop already waits for the door is part of that stop: no line, and the exit code stays the stop\'s', () => {
+    const w = world();
+    w.supervisor.lan(true);
+    w.supervisor.forward(PARENT_STOP, 143);
+    w.web().emit('exit', 143, null);
+    assert.deepEqual(w.statuses.filter((s) => s.type === 'web'), []);
+    w.doors()[0].emit('exit', 0, null);
+    w.worker().emit('exit', 0, null);
+    assert.deepEqual(w.exits, [0]);
+  });
+});
+
+describe('exit code 70 means only that the web ended', () => {
+  for (const platform of PLATFORMS) {
+    it(`${platform}: a child that exits with 70 by itself is passed on as 1`, () => {
+      const w = world({ platform });
+      w.worker().emit('exit', WEB_ENDED_EXIT, null);
+      w.web().emit('exit', 143, null);
+      assert.deepEqual(w.exits, [1]);
+    });
+  }
+
+  it('a web that exits with 70 after the supervisor began a stop does not make the stop a web-ended one', () => {
+    const w = world({ platform: 'linux' });
+    w.supervisor.forward(PARENT_STOP, 143);
+    w.worker().emit('exit', 0, null);
+    w.web().emit('exit', WEB_ENDED_EXIT, null);
+    assert.deepEqual(w.exits, [1]);
+  });
+});
+
+describe('a run without the parent link is what it was (win32)', () => {
+  it('a Ctrl+C after the worker ended by itself is nothing: the worker is not asked through its route', () => {
+    const w = world({ platform: 'win32', link: false, withDoor: false });
+    w.worker().emit('exit', 1, null);
+    w.supervisor.forward('SIGINT', 130);
+    assert.deepEqual(w.asked, []);
+    assert.deepEqual(w.lines.filter((l) => l.includes('could not ask the worker')), []);
   });
 });
 
@@ -434,7 +545,7 @@ describe('a web that ends, under the parent link and without it', () => {
       const w = world({ platform });
       w.supervisor.lan(true);
       w.web().emit('exit', 1, null);
-      assert.deepEqual(w.doors()[0].signals, ['SIGTERM']);
+      assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
       assert.deepEqual(w.worker().signals, []);
       w.doors()[0].emit('exit', 0, null);
       await Promise.resolve();
@@ -617,8 +728,7 @@ describe('the rules the supervisor reads', () => {
     assert.equal(door.AIM_DESKTOP_SECRET, undefined);
     assert.equal(door.AIM_DOOR_PORT, '9000');
     assert.equal(door.AIM_PARENT_WATCH, '1');
-    assert.equal(door.KEEP, 'yes');
-    assert.equal(childEnv({ role: 'door', env, doorPort: 9000 }).AIM_PARENT_WATCH, undefined);
+    assert.equal(childEnv({ role: 'door', env, doorPort: 9000 }).AIM_PARENT_WATCH, '1', 'on every platform: the door ends itself when its standard input ends');
     for (const role of ['worker', 'web']) assert.equal(childEnv({ role, env, doorPort: 9000 }).AIM_DOOR_PORT, undefined, role);
     assert.equal(childEnv({ role: 'door', env }).AIM_DOOR_PORT, undefined, 'never the one the supervisor itself was given');
     assert.equal(childEnv({ role: 'web', env }).AIM_DESKTOP_SECRET, 'secret', 'only the web keeps the secret');
@@ -626,6 +736,77 @@ describe('the rules the supervisor reads', () => {
 
   it('the door is started inside the job and watched like the others: the same stdio rules, plus a pipe for its report', () => {
     assert.deepEqual(childStdio({ link: true, watch: true, door: true, logFd: 5 }), ['pipe', 'pipe', 5]);
-    assert.deepEqual(childStdio({ link: true, watch: false, door: true, logFd: 5 }), ['ignore', 'pipe', 5], 'Windows: the job is the watch, its input is not the parent\'s pipe');
+    assert.deepEqual(childStdio({ link: true, watch: false, door: true, logFd: 5 }), ['pipe', 'pipe', 5], 'Windows too: a pipe of its own, which ends with the supervisor');
+  });
+});
+
+describe('the door environment is an allow-list', () => {
+  const dirty = {
+    PATH: '/bin',
+    Path: 'C:\\Windows',
+    SystemRoot: 'C:\\Windows',
+    WINDIR: 'C:\\Windows',
+    temp: '/tmp',
+    TMP: '/tmp',
+    HOME: '/home/x',
+    AIM_PASSWORD: 'pw',
+    AIM_USERNAME: 'u',
+    RCLONE_CONFIG_PASS: 'rc',
+    AIM_DESKTOP_SECRET: 'secret',
+    AIM_START_CMDS: '[]',
+    AIM_START_DOOR_CMD: '[]',
+    AIM_CONFIG_DIR: '/c',
+    AIM_PARENT_LINK: 'stdin',
+    AIM_LOG_FILE: '/l',
+    PORT: '8000',
+    HOSTNAME: '127.0.0.1',
+    AIM_DOOR_PORT: '1',
+    AIM_PARENT_WATCH: '0',
+  };
+
+  it('holds PATH, SystemRoot, windir, TEMP and TMP (in any case), the web\'s port and the watch, and nothing else', () => {
+    for (const watch of [true, false]) {
+      const env = childEnv({ role: 'door', env: dirty, watch, doorPort: 9000, helperPath: 'C:\\h.exe' });
+      const allowed = new Set(['path', 'systemroot', 'windir', 'temp', 'tmp', 'aim_door_port', 'aim_parent_watch']);
+      for (const name of Object.keys(env)) assert.ok(allowed.has(name.toLowerCase()), `${name} reached the door`);
+      assert.equal(env.AIM_DOOR_PORT, '9000');
+      assert.equal(env.AIM_PARENT_WATCH, '1');
+      assert.deepEqual(
+        Object.keys(env).map((n) => n.toLowerCase()).toSorted(),
+        ['aim_door_port', 'aim_parent_watch', 'path', 'path', 'systemroot', 'temp', 'tmp', 'windir'],
+        'every name the supervisor had of the allowed ones is passed, and none other',
+      );
+    }
+  });
+
+  it('without a port in the call the door has none (the supervisor\'s own AIM_DOOR_PORT is never passed on)', () => {
+    assert.equal(childEnv({ role: 'door', env: dirty }).AIM_DOOR_PORT, undefined);
+  });
+
+  it('the other children keep the whole environment, as before', () => {
+    assert.equal(childEnv({ role: 'worker', env: dirty }).AIM_PASSWORD, 'pw');
+    assert.equal(childEnv({ role: 'web', env: dirty }).RCLONE_CONFIG_PASS, 'rc');
+  });
+});
+
+describe('the door command is read only at lan on, from a test seam that needs AIM_START_CMDS', () => {
+  const BIN = join('x', 'aim');
+  it('is the real command with no variable, and when AIM_START_DOOR_CMD is set without AIM_START_CMDS (a stray variable swaps nothing)', () => {
+    const real = doorCommand(BIN, 'node-binary');
+    assert.deepEqual(doorCommandOf({}, BIN, 'node-binary'), real);
+    assert.deepEqual(doorCommandOf({ AIM_START_DOOR_CMD: '["evil","x"]' }, BIN, 'node-binary'), real);
+    assert.deepEqual(doorCommandOf({ AIM_START_DOOR_CMD: '{bad' }, BIN, 'node-binary'), real);
+    assert.deepEqual(doorCommandOf({ AIM_START_CMDS: '[]' }, BIN, 'node-binary'), real);
+    assert.deepEqual(doorCommandOf({ AIM_START_CMDS: '[]', AIM_START_DOOR_CMD: '' }, BIN, 'node-binary'), real);
+  });
+
+  it('is the array of strings when AIM_START_CMDS is set too', () => {
+    assert.deepEqual(doorCommandOf({ AIM_START_CMDS: '[]', AIM_START_DOOR_CMD: '["node","d.mjs","m"]' }, BIN), ['node', 'd.mjs', 'm']);
+  });
+
+  it('is undefined (the door is "unavailable") for anything that is not a non-empty array of non-empty strings, and never throws', () => {
+    for (const value of ['{bad', '"just-a-string"', '{}', '[]', '[1]', '[null]', '[["a"]]', '[""]', 'null', 'true', '42']) {
+      assert.equal(doorCommandOf({ AIM_START_CMDS: '[]', AIM_START_DOOR_CMD: value }, BIN), undefined, value);
+    }
   });
 });
