@@ -10,6 +10,7 @@ const WIN: BootInput = {
   packaged: true,
   resourcesPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources`,
   appPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar`,
+  moduleDir: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\dist`,
 };
 const LINUX: BootInput = {
   platform: 'linux',
@@ -18,6 +19,7 @@ const LINUX: BootInput = {
   packaged: true,
   resourcesPath: '/opt/AIM/resources',
   appPath: '/opt/AIM/resources/app.asar',
+  moduleDir: '/opt/AIM/resources/app.asar/dist',
 };
 
 describe('planBoot', () => {
@@ -26,7 +28,7 @@ describe('planBoot', () => {
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
     expect(plan.paths.dataDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM`);
-    expect(plan.userDataDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM\window`);
+    expect(plan.electronPaths).toEqual({ userData: String.raw`C:\Users\José Müller\AppData\Local\AIM\window` });
     expect(plan.paths.configDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM\config`);
     expect(plan.aimDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim`);
     expect(plan.importFolderNote).toBeNull();
@@ -36,10 +38,24 @@ describe('planBoot', () => {
     const plan = planBoot(LINUX);
     expect(plan.ok).toBe(true);
     if (!plan.ok) return;
-    expect(plan.userDataDir).toBeUndefined();
+    expect(plan.electronPaths).toEqual({});
     expect(plan.paths.dataDir).toBe('/home/anna/.local/share/aim');
     expect(plan.aimDir).toBe('/opt/AIM/resources/aim');
     expect(plan.importFolderNote).toBeNull();
+  });
+
+  it('finds the preload and the pages beside the built main file, and the developer tools only unpackaged (the three things that decide whether the window works)', () => {
+    const win = planBoot(WIN);
+    const linux = planBoot(LINUX);
+    expect(win.ok && win.preloadFile).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\dist\preload.cjs`);
+    expect(win.ok && win.staticDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar\static`);
+    expect(linux.ok && linux.preloadFile).toBe('/opt/AIM/resources/app.asar/dist/preload.cjs');
+    expect(linux.ok && linux.staticDir).toBe('/opt/AIM/resources/app.asar/static');
+    expect(win.ok && win.devTools).toBe(false);
+    const dev = planBoot({ ...LINUX, packaged: false, appPath: '/repo/apps/desktop', moduleDir: '/repo/apps/desktop/dist' });
+    expect(dev.ok && dev.devTools).toBe(true);
+    expect(dev.ok && dev.preloadFile).toBe('/repo/apps/desktop/dist/preload.cjs');
+    expect(dev.ok && dev.staticDir).toBe('/repo/apps/desktop/static');
   });
 
   it('an unpackaged run uses the build folder of the repository, dist/aim, found from apps/desktop', () => {

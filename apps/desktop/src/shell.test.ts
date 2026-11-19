@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { desktopPaths } from './paths.ts';
 import type { DesktopPlatform } from './paths.ts';
+import { PROOF_PREFIX, expectedProof } from './proof.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { ServerStartError } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import { createShell } from './shell.ts';
 import type { ShellDeps, ShellWindow, WindowHandlers } from './shell.ts';
-import { STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
+import { PROOF_FAILED_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
 const SECRET = 'cd'.repeat(32);
 const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
@@ -29,7 +30,11 @@ function fakeServer() {
     handle,
     stop,
     up: () => ready.resolve(),
-    fail: (error: ServerStartError) => ready.reject(error),
+    // As the real one: a start that fails ends with the supervisor gone, except a timeout, which leaves it running.
+    fail: (error: ServerStartError) => {
+      ready.reject(error);
+      if (error.reason !== 'timeout') exited.resolve(error.exitCode ?? -1);
+    },
     exit: (code: number) => exited.resolve(code),
   };
 }
@@ -42,12 +47,17 @@ interface Options {
   log?: string[];
   writeFails?: boolean;
   settingsGate?: Promise<void>;
+  /** What answers on the web's port: the web that holds the secret (default), a program that does not, or none. */
+  proof?: 'genuine' | 'impostor' | 'silent';
+  createWindowThrows?: boolean;
+  logRejects?: boolean;
 }
 
 function harness(options: Options = {}) {
   const platform = options.platform ?? 'win32';
   const server = fakeServer();
   const events: string[] = [];
+  const showError = vi.fn((message: string) => events.push(`error:${message}`));
   const window: ShellWindow = {
     showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
     showFailure: vi.fn(() => events.push('failure')),
@@ -76,6 +86,7 @@ function harness(options: Options = {}) {
     requestLock: vi.fn(() => options.lock ?? true),
     quit: vi.fn(() => events.push('quit')),
     createWindow: vi.fn((given: WindowHandlers) => {
+      if (options.createWindowThrows === true) throw new Error('no display');
       handlers = given;
       events.push('createWindow');
       return window;
@@ -84,7 +95,17 @@ function harness(options: Options = {}) {
     writeSettings,
     isPortFree: vi.fn(async (port: number) => !(options.busy ?? []).includes(port)),
     newSecret: vi.fn(() => SECRET),
-    readLog: vi.fn(async () => options.log ?? ['the last line']),
+    readLog: vi.fn(async () => {
+      if (options.logRejects === true) throw new Error('the log is locked');
+      return options.log ?? ['the last line'];
+    }),
+    showError,
+    newNonce: vi.fn(() => 'ee'.repeat(32)),
+    askProof: vi.fn(async (_port: number, nonce: string) => {
+      events.push('askProof');
+      if (options.proof === 'silent') return null;
+      return options.proof === 'impostor' ? 'f'.repeat(64) : expectedProof(SECRET, nonce);
+    }),
     startServer,
     spawn: vi.fn(),
     fetch: vi.fn(),
@@ -96,6 +117,7 @@ function harness(options: Options = {}) {
     deps,
     window,
     server,
+    showError,
     events,
     startServer,
     writeSettings,
@@ -131,7 +153,7 @@ describe('a second launch (review focus 3)', () => {
     expect(h.deps.newSecret).not.toHaveBeenCalled();
     expect(h.deps.readLog).not.toHaveBeenCalled();
     expect(h.quits()).toBe(1);
-    expect(h.shell.state()).toBe('idle');
+    expect(h.shell.state()).toBe('ended');
     expect(h.shell.mayQuit()).toBe(true);
   });
 
@@ -155,7 +177,7 @@ describe('a second launch (review focus 3)', () => {
 });
 
 describe('the start', () => {
-  it('goes in order: the window with the starting page, the server, the secret on the window, and only then the app', async () => {
+  it('goes in order: the window with the starting page, the server, the server\'s proof, the secret on the window, and only then the app', async () => {
     const h = harness();
     const started = h.shell.start();
     await flush();
@@ -163,7 +185,7 @@ describe('the start', () => {
     h.server.up();
     await started;
     await flush();
-    expect(h.events).toEqual(['createWindow', `status:${STARTING_HEADING}`, 'startServer', 'secure', 'loadApp']);
+    expect(h.events).toEqual(['createWindow', `status:${STARTING_HEADING}`, 'startServer', 'askProof', 'secure', 'loadApp']);
     expect(h.shell.state()).toBe('running');
     expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8000');
     expect(h.window.secure).toHaveBeenCalledWith('http://127.0.0.1:8000', SECRET);
@@ -195,16 +217,13 @@ describe('the start', () => {
   });
 
   it('gives the secret to the server and to the window and to nothing else (design 6.4)', async () => {
-    const h = harness({ log: ['a log line'] });
-    void h.shell.start();
-    await flush();
-    h.server.fail(new ServerStartError('exited', 'x', 1));
-    await flush();
+    const h = await running({ log: ['a log line'] });
     const everywhere = JSON.stringify([
       (h.window.showStatus as ReturnType<typeof vi.fn>).mock.calls,
       (h.window.showFailure as ReturnType<typeof vi.fn>).mock.calls,
       (h.window.loadApp as ReturnType<typeof vi.fn>).mock.calls,
       h.writeSettings.mock.calls,
+      (h.deps.askProof as ReturnType<typeof vi.fn>).mock.calls,
     ]);
     expect(everywhere).not.toContain(SECRET);
     expect(JSON.stringify((h.window.secure as ReturnType<typeof vi.fn>).mock.calls)).toContain(SECRET);
@@ -329,7 +348,10 @@ describe('a start that does not come up (design 6.2)', () => {
     (h.window.secure as ReturnType<typeof vi.fn>).mockImplementation(() => {
       throw new Error('the handler is already registered');
     });
-    await h.shell.start();
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
     await flush();
     expect(h.shell.state()).toBe('failed');
     expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: 'AIM could not start: the handler is already registered', log: ['x'] });
@@ -443,16 +465,50 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
     expect(h.server.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('a system shut-down or sign-out sends the stop and waits for the exit', async () => {
+  it('a shut-down asked while a server lives is held back, the orderly stop is asked at once, and the app quits when the supervisor has exited (design 6.2)', async () => {
     const h = await running();
-    h.handlers().sessionEnding();
+    expect(h.handlers().holdSessionEnd(['shutdown'])).toBe(true);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.shell.state()).toBe('stopping');
     expect(h.shell.mayQuit()).toBe(false);
-    h.handlers().sessionEnding();
+    expect(h.handlers().holdSessionEnd(['logoff'])).toBe(true);
     expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.quits()).toBe(0);
     h.server.exit(0);
     await flush();
     expect(h.quits()).toBe(1);
+  });
+
+  it('a critical end of the session is not held back, but the stop is asked all the same', async () => {
+    const h = await running();
+    expect(h.handlers().holdSessionEnd(['critical'])).toBe(false);
+    expect(h.handlers().holdSessionEnd(['shutdown', 'critical'])).toBe(false);
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('nothing is held back when no server lives (the failed page of a dead server, a second launch)', async () => {
+    const dead = await running();
+    dead.server.exit(1);
+    await flush();
+    expect(dead.shell.state()).toBe('failed');
+    expect(dead.handlers().holdSessionEnd(['shutdown'])).toBe(false);
+    expect(dead.server.stop).not.toHaveBeenCalled();
+    const second = harness({ lock: false });
+    await second.shell.start();
+    expect(second.shell.state()).toBe('ended');
+  });
+
+  it('the final session end sends the stop when it was not sent, and does not send it twice', async () => {
+    const direct = await running();
+    direct.handlers().sessionEnded();
+    expect(direct.server.stop).toHaveBeenCalledTimes(1);
+    const held = await running();
+    held.handlers().holdSessionEnd(['shutdown']);
+    held.handlers().sessionEnded();
+    expect(held.server.stop).toHaveBeenCalledTimes(1);
+    held.server.exit(0);
+    await flush();
+    expect(held.quits()).toBe(1);
   });
 
   it('Quit from anywhere (app.quit, before-quit) is held until the supervisor has exited, and asks it to stop', async () => {
@@ -482,5 +538,210 @@ describe('closing the window stops AIM, visibly (design 6.2)', () => {
     h.shell.windowsClosed();
     expect(h.handlers().mayClose()).toBe(true);
     expect(h.quits()).toBe(1);
+  });
+});
+
+describe('the server must prove it holds the secret before the window trusts it (design 6.4)', () => {
+  const nonce = 'ee'.repeat(32);
+
+  it('asks the web on the chosen port with a fresh nonce after it is ready, and loads the app only when the proof is right', async () => {
+    const h = await running({ busy: [8000] });
+    expect(h.deps.newNonce).toHaveBeenCalledTimes(1);
+    expect(h.deps.askProof).toHaveBeenCalledWith(8002, nonce);
+    expect(h.shell.state()).toBe('running');
+    expect(h.window.loadApp).toHaveBeenCalledWith('http://127.0.0.1:8002');
+  });
+
+  it.each([
+    ['answers the health route but gives the wrong proof', 'impostor'],
+    ['gives no proof at all', 'silent'],
+  ] as const)('a program that %s gets no request with the header and no page in the window: the failed page, and the server is stopped', async (_name, proof) => {
+    const h = harness({ proof, log: ['web: EADDRINUSE'] });
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    await flush();
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.loadApp).not.toHaveBeenCalled();
+    expect(h.events).not.toContain('secure');
+    expect(h.shell.state()).toBe('failed');
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: PROOF_FAILED_TEXT, log: ['web: EADDRINUSE'] });
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.shell.mayQuit()).toBe(false);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('the proof of another start, or one made without the prefix, is no proof', async () => {
+    const h = harness();
+    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(async () => expectedProof(SECRET, 'aa'.repeat(32)));
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await started;
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(PROOF_PREFIX).toBe('aim-desktop-proof-v1:');
+  });
+
+  it('a stop asked while the proof is awaited ends in the stop, with no page loaded', async () => {
+    const h = harness();
+    const gate = Promise.withResolvers<string>();
+    (h.deps.askProof as ReturnType<typeof vi.fn>).mockImplementation(() => gate.promise);
+    const started = h.shell.start();
+    await flush();
+    h.server.up();
+    await flush();
+    h.shell.requestStop();
+    gate.resolve(expectedProof(SECRET, nonce));
+    await started;
+    h.server.exit(0);
+    await flush();
+    expect(h.window.secure).not.toHaveBeenCalled();
+    expect(h.window.loadApp).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+  });
+});
+
+describe('no path ends with a process that has no window, holds the lock and cannot quit (design 6.2)', () => {
+  it('a window that cannot be made: a message box says so, the app quits, and start() does not reject', async () => {
+    const h = harness({ createWindowThrows: true });
+    await expect(h.shell.start()).resolves.toBeUndefined();
+    expect(h.showError).toHaveBeenCalledWith('AIM could not start: no display');
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+    expect(h.shell.state()).toBe('ended');
+    expect(h.shell.mayQuit()).toBe(true);
+  });
+
+  it('a starting page that cannot be shown still ends in the failed page', async () => {
+    const h = harness();
+    (h.window.showStatus as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+      throw new Error('the window is gone');
+    });
+    await h.shell.start();
+    expect(h.window.showFailure).toHaveBeenCalledWith(expect.objectContaining({ reason: 'AIM could not start: the window is gone' }));
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.handlers().mayClose()).toBe(true);
+  });
+
+  it('a failed page that cannot be shown either ends in the message box and the quit', async () => {
+    const h = harness({ busy: Array.from({ length: 120 }, (_, index) => 8000 + index) });
+    (h.window.showFailure as ReturnType<typeof vi.fn>).mockImplementation(() => {
+      throw new Error('the window is gone');
+    });
+    await h.shell.start();
+    expect(h.showError).toHaveBeenCalledWith(expect.stringContaining('No free pair of ports'));
+    expect(h.quits()).toBe(1);
+  });
+
+  it('a log that cannot be read does not stop the failed page: it shows with no lines', async () => {
+    const h = harness({ logRejects: true });
+    void h.shell.start();
+    await flush();
+    h.server.fail(new ServerStartError('exited', 'x', 2));
+    await flush();
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: 'AIM stopped while it was starting (exit code 2).', log: [] });
+  });
+
+  it('a log that cannot be read does not stop the page of a server that ended while it ran', async () => {
+    const h = await running({ logRejects: true });
+    h.server.exit(9);
+    await flush();
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM has stopped', reason: 'AIM stopped unexpectedly (exit code 9).', log: [] });
+  });
+});
+
+describe('a stop before the start has begun (a signal in the first second)', () => {
+  it('ends the app, and the start that comes after does nothing', async () => {
+    const h = harness();
+    h.shell.requestStop();
+    expect(h.quits()).toBe(1);
+    await h.shell.start();
+    expect(h.deps.requestLock).not.toHaveBeenCalled();
+    expect(h.deps.createWindow).not.toHaveBeenCalled();
+    expect(h.quits()).toBe(1);
+  });
+});
+
+describe('the origin', () => {
+  it('is the one the URL parser makes of the loopback address and the port', async () => {
+    const h = await running({ saved: { ...DEFAULT_SETTINGS, webPort: 8100, workerPort: 8101 } });
+    expect(h.window.secure).toHaveBeenCalledWith(new URL('http://127.0.0.1:8100').origin, SECRET);
+  });
+});
+
+describe('a second launch with --quit (the installer: quit the running AIM)', () => {
+  const QUIT = ['C:\\AIM\\AIM.exe', '--quit'];
+
+  it('quits the orderly way a running instance: the stopping page, the stop once, the quit when the supervisor has exited', async () => {
+    const h = await running();
+    h.shell.secondInstance(QUIT);
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.window.showStatus).toHaveBeenLastCalledWith(STOPPING_HEADING, expect.any(String));
+    expect(h.window.reveal).not.toHaveBeenCalled();
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.quits()).toBe(0);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('does the same while the instance is starting, with the argument among others and in another position', async () => {
+    const h = harness();
+    void h.shell.start();
+    await flush();
+    h.shell.secondInstance(['aim', '--no-sandbox', '--quit', '--x']);
+    expect(h.shell.state()).toBe('stopping');
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    h.server.fail(new ServerStartError('stopped', 'x'));
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('does nothing harmful while the instance is already stopping', async () => {
+    const h = await running();
+    h.handlers().mayClose();
+    h.shell.secondInstance(QUIT);
+    h.shell.secondInstance(QUIT);
+    expect(h.server.stop).toHaveBeenCalledTimes(1);
+    expect(h.quits()).toBe(0);
+  });
+
+  it('quits at once when the instance shows the failed page of a server that is gone', async () => {
+    const h = await running();
+    h.server.exit(1);
+    await flush();
+    h.shell.secondInstance(QUIT);
+    expect(h.quits()).toBe(1);
+  });
+
+  it('stops the server first when the failed page is up and the server still lives (a timeout)', async () => {
+    const h = harness();
+    void h.shell.start();
+    await flush();
+    h.server.fail(new ServerStartError('timeout', 'x'));
+    await flush();
+    h.shell.secondInstance(QUIT);
+    expect(h.quits()).toBe(0);
+    h.server.exit(0);
+    await flush();
+    expect(h.quits()).toBe(1);
+  });
+
+  it('quits an instance that has not begun its start', async () => {
+    const h = harness();
+    h.shell.secondInstance(QUIT);
+    expect(h.quits()).toBe(1);
+  });
+
+  it('a second launch without the argument only shows the window, whatever else it carries', async () => {
+    const h = await running();
+    h.shell.secondInstance(['C:\\AIM\\AIM.exe']);
+    h.shell.secondInstance(['C:\\AIM\\AIM.exe', '--quit=1', 'quit', '--quiet']);
+    expect(h.window.reveal).toHaveBeenCalledTimes(2);
+    expect(h.server.stop).not.toHaveBeenCalled();
+    expect(h.shell.state()).toBe('running');
   });
 });

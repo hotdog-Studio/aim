@@ -3,21 +3,25 @@
 // is tested on fakes, and nothing here loads Electron.
 //
 // The rules it keeps, from the design:
-//   - a second launch shows the first window and starts nothing;
+//   - a second launch shows the first window and starts nothing (with `--quit` it asks the first to quit instead);
 //   - the window stays and says AIM is stopping until the supervisor has exited, and only then does the app quit;
 //   - the app never exits while its server lives, and never ends the server any other way than the supervisor's own stop;
-//   - a start that does not come up shows why and the log's last lines, and a server nobody owns is stopped.
+//   - a start that does not come up shows why and the log's last lines, and a server nobody owns is stopped;
+//   - the web must prove it holds the secret before the secret is attached to any request or its page is loaded (design 6.4);
+//   - no path ends with a process that has no window, holds the lock and cannot quit.
 import { choosePorts } from './ports.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
-import { serverEnv } from './server.ts';
+import { ProofError, proofMatches } from './proof.ts';
+import { isQuitRequest } from './quit-request.ts';
+import { ServerStartError, serverEnv } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import type { DesktopSettings } from './settings.ts';
 import { FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
 
 /**
- * Where the shell is. `idle`: not started (or a second launch, which never leaves it). `starting`: the window shows the starting page
- * and the server is coming up. `running`: the app is loaded. `stopping`: the window says AIM is stopping and the supervisor has not
- * exited yet. `failed`: the failed page is shown (the server may still be ending). `ended`: the app was told to quit.
+ * Where the shell is. `idle`: not started. `starting`: the window shows the starting page and the server is coming up. `running`: the
+ * app is loaded. `stopping`: the window says AIM is stopping and the supervisor has not exited yet. `failed`: the failed page is shown
+ * (the server may still be ending). `ended`: the app was told to quit (also a second launch, which never starts anything).
  */
 export type ShellState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed' | 'ended';
 
@@ -25,8 +29,14 @@ export type ShellState = 'idle' | 'starting' | 'running' | 'stopping' | 'failed'
 export interface WindowHandlers {
   /** The window is about to close: true lets it, false keeps it (and the shell stops AIM). */
   mayClose: () => boolean;
-  /** The system is shutting down or signing out. */
-  sessionEnding: () => void;
+  /**
+   * The system asks whether the session may end (Windows `query-session-end`, which another program or the user can still cancel). True
+   * holds the shut-down back: a server lives, the reasons hold no `critical`, and the orderly stop has been asked, so the app quits (and the
+   * system goes on) when the supervisor has exited. Otherwise false: nothing is held back.
+   */
+  holdSessionEnd: (reasons: readonly string[]) => boolean;
+  /** The session has ended (final): the stop is sent if it was not yet. */
+  sessionEnded: () => void;
 }
 
 /** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
@@ -35,7 +45,7 @@ export interface ShellWindow {
   showStatus: (heading: string, detail: string) => void;
   /** The failed page: why, and the last lines of the log. Both are shown as text. */
   showFailure: (failure: { heading: string; reason: string; log: string[] }) => void;
-  /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. Before `loadApp`. */
+  /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. After the proof, before `loadApp`. */
   secure: (origin: string, secret: string) => void;
   loadApp: (origin: string) => void;
   /** Brings the window to the front: restores it when minimised, shows it, focuses it. */
@@ -55,12 +65,18 @@ export interface ShellDeps {
   requestLock: () => boolean;
   /** Electron's `app.quit()`. Asked for only when no server lives. */
   quit: () => void;
+  /** A native message box, for a failure with no window to show it in (Electron's `dialog.showErrorBox`). */
+  showError: (message: string) => void;
   createWindow: (handlers: WindowHandlers) => ShellWindow;
   readSettings: () => Promise<DesktopSettings>;
   writeSettings: (settings: DesktopSettings) => Promise<void>;
   /** Whether a port is free on every address the check looks at (`free-port.ts`). */
   isPortFree: (port: number) => Promise<boolean>;
   newSecret: () => string;
+  /** A fresh nonce for the proof (`proof.ts`). */
+  newNonce: () => string;
+  /** The proof the web on `port` gives for `nonce`, or null for none (`askProof` in `proof.ts`; it never throws). */
+  askProof: (port: number, nonce: string) => Promise<string | null>;
   /** The last lines of the log; none when it cannot be read. */
   readLog: () => Promise<string[]>;
   startServer: (deps: ServerDeps) => ServerHandle;
@@ -70,17 +86,26 @@ export interface ShellDeps {
 }
 
 export interface Shell {
-  /** The whole start: the lock, the window, the ports, the server, the app. Resolves when the start has ended in `running` or `failed`, or the stop was asked for. */
+  /** The whole start: the lock, the window, the ports, the server, the proof, the app. Resolves when the start has ended in `running` or `failed`, or the stop was asked for. Never rejects. */
   start: () => Promise<void>;
-  /** Another launch found the lock taken: show this window. */
-  secondInstance: () => void;
-  /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. */
+  /** Another launch found the lock taken (`argv` is its command line): with `--quit` this instance quits the orderly way, else its window is shown. */
+  secondInstance: (argv?: readonly string[]) => void;
+  /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once. */
   requestStop: () => void;
   /** Electron's `before-quit`: true when no server lives. Otherwise asks the stop and says false; the quit comes by itself at the exit. */
   mayQuit: () => boolean;
   /** Electron's `window-all-closed`: the app quits when no server lives, else the stop is asked for. */
   windowsClosed: () => void;
   state: () => ShellState;
+}
+
+/** Does `action`, and says nothing when it fails: a window that is already gone has nothing to show. */
+function attempt(action: () => void): void {
+  try {
+    action();
+  } catch {
+    // Nothing to show it to.
+  }
 }
 
 export function createShell(deps: ShellDeps): Shell {
@@ -102,21 +127,25 @@ export function createShell(deps: ShellDeps): Shell {
     deps.quit();
   }
 
+  /** Asks the supervisor to stop AIM in order, once. Nothing here ends it any other way. */
+  function askStop(): void {
+    if (handle === undefined || !alive || stopAsked) return;
+    stopAsked = true;
+    void handle.stop();
+  }
+
   function requestStop(): void {
-    if (state === 'ended' || state === 'idle') return;
-    if (!busy()) {
+    if (state === 'ended') return;
+    if (state === 'idle' || !busy()) {
       finish();
       return;
     }
     if (state !== 'stopping') {
       state = 'stopping';
-      window?.showStatus(STOPPING_HEADING, STOPPING_DETAIL);
+      attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_DETAIL));
     }
-    // The supervisor stops AIM in order and exits; its exit is what quits the app (`onExited`). Nothing here ends it any other way.
-    if (handle !== undefined && alive && !stopAsked) {
-      stopAsked = true;
-      void handle.stop();
-    }
+    // The supervisor's exit is what quits the app (`onExited`).
+    askStop();
   }
 
   /** The supervisor has exited, with `code`. */
@@ -126,17 +155,36 @@ export function createShell(deps: ShellDeps): Shell {
       finish();
     } else if (state === 'running') {
       state = 'failed';
-      void showFailure(UNEXPECTED_EXIT_HEADING, unexpectedExitText(code));
+      void present(UNEXPECTED_EXIT_HEADING, unexpectedExitText(code));
     }
   }
 
-  /** Shows the failed page with the log's last lines, unless a stop or a close has moved on while the log was read. */
-  async function showFailure(heading: string, reason: string): Promise<void> {
-    const log = await deps.readLog();
-    if (state === 'failed') window?.showFailure({ heading, reason, log });
+  /** The last lines of the log, none when they cannot be read. */
+  async function logLines(): Promise<string[]> {
+    try {
+      return await deps.readLog();
+    } catch {
+      return [];
+    }
   }
 
-  async function launch(): Promise<void> {
+  /**
+   * Shows the failed page with the log's last lines, unless a stop or a close has moved on while the log was read. When the page cannot be
+   * shown (there is no window, or it is gone) a message box says the reason, and the app quits if no server lives.
+   */
+  async function present(heading: string, reason: string): Promise<void> {
+    const log = await logLines();
+    if (state !== 'failed') return;
+    try {
+      if (window === undefined) throw new Error('there is no window');
+      window.showFailure({ heading, reason, log });
+    } catch {
+      deps.showError(reason);
+      if (!busy()) finish();
+    }
+  }
+
+  async function launch(shown: ShellWindow): Promise<void> {
     const saved = await deps.readSettings();
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
@@ -149,7 +197,7 @@ export function createShell(deps: ShellDeps): Shell {
       return;
     }
     const secret = deps.newSecret();
-    const origin = `http://127.0.0.1:${ports.webPort}`;
+    const origin = new URL(`http://127.0.0.1:${ports.webPort}`).origin;
     const env = serverEnv({
       platform: deps.platform,
       arch: deps.arch,
@@ -164,40 +212,42 @@ export function createShell(deps: ShellDeps): Shell {
     handle = server;
     alive = true;
     void server.exited.then(onExited);
-    // The window is made ready for the app before anything is loaded into it: the secret is on its requests from the first one.
-    window?.secure(origin, secret);
     await server.ready;
     if (state !== 'starting') return;
+    // Whatever answers the health route is not yet known to be AIM's web: another program may have taken the port after the free check.
+    // The web proves it holds the secret, and only then does the secret go on a request or a page into the window (design 6.4).
+    const nonce = deps.newNonce();
+    const answer = await deps.askProof(ports.webPort, nonce);
+    if (state !== 'starting') return;
+    if (!proofMatches(secret, nonce, answer)) throw new ProofError();
+    shown.secure(origin, secret);
     state = 'running';
-    window?.loadApp(origin);
+    shown.loadApp(origin);
   }
 
   async function failStart(error: unknown): Promise<void> {
     if (state === 'stopping' && handle === undefined) finish();
     if (state !== 'starting') return;
     state = 'failed';
-    // A server that is still running after a start that failed (it did not answer in time, or the window could not be made ready for it)
-    // is one nobody owns: it is stopped in order, never left running and never ended by force.
-    if (handle !== undefined && alive && !stopAsked) {
-      stopAsked = true;
-      void handle.stop();
-    }
-    const log = await deps.readLog();
-    if (state === 'failed') window?.showFailure({ heading: FAILED_HEADING, reason: failureText(error), log });
+    // Every start that fails with the supervisor's end has no server left; a timeout and a proof that failed leave one running, which
+    // nobody owns: it is stopped in order, never left running and never ended by force.
+    if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
+    askStop();
+    await present(FAILED_HEADING, failureText(error));
   }
 
   async function start(): Promise<void> {
     if (state !== 'idle') return;
     // A second launch: the first one shows its window (`secondInstance`), and this one starts nothing, reads nothing and writes nothing.
     if (!deps.requestLock()) {
-      deps.quit();
+      finish();
       return;
     }
     state = 'starting';
-    window = deps.createWindow({ mayClose, sessionEnding: requestStop });
-    window.showStatus(STARTING_HEADING, STARTING_DETAIL);
     try {
-      await launch();
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop });
+      window.showStatus(STARTING_HEADING, STARTING_DETAIL);
+      await launch(window);
     } catch (error) {
       await failStart(error);
     }
@@ -209,18 +259,26 @@ export function createShell(deps: ShellDeps): Shell {
     return false;
   }
 
+  function holdSessionEnd(reasons: readonly string[]): boolean {
+    if (!busy()) return false;
+    requestStop();
+    return !reasons.includes('critical');
+  }
+
   return {
     start,
-    secondInstance: () => window?.reveal(),
+    secondInstance: (argv = []) => {
+      if (isQuitRequest(argv)) requestStop();
+      else attempt(() => window?.reveal());
+    },
     requestStop,
     mayQuit: () => {
-      if (state === 'ended' || state === 'idle' || !busy()) return true;
+      if (state === 'ended' || !busy()) return true;
       requestStop();
       return false;
     },
     windowsClosed: () => {
-      if (state === 'idle') return;
-      requestStop();
+      if (state !== 'idle') requestStop();
     },
     state: () => state,
   };

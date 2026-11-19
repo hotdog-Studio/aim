@@ -18,9 +18,13 @@ export const SECRET_HEADER = 'x-aim-desktop';
 /** The part of Electron's `Session` that sets the secret and the permissions. */
 export interface SessionLike {
   webRequest: {
-    onBeforeSendHeaders: (
-      filter: { urls: string[] },
-      listener: (details: { url: string; requestHeaders: Record<string, string> }, callback: (response: { requestHeaders: Record<string, string> }) => void) => void,
+    /** Registered with NO filter: the listener must see every request of the session (see `attachSecret`). */
+    onBeforeSendHeaders: (listener: (details: { url: string; requestHeaders: Record<string, string> }, callback: (response: { requestHeaders: Record<string, string> }) => void) => void) => void;
+    onHeadersReceived: (
+      listener: (
+        details: { url: string; statusCode: number; resourceType: string; responseHeaders?: Record<string, string[]> },
+        callback: (response: { cancel?: boolean }) => void,
+      ) => void,
     ) => void;
   };
   setPermissionRequestHandler: (handler: (contents: unknown, permission: string, callback: (granted: boolean) => void) => void) => void;
@@ -37,22 +41,41 @@ function originOf(url: string): string | undefined {
   }
 }
 
+/** The Location of a response, whatever the case of the header's name. */
+function locationOf(headers: Record<string, string[]> | undefined): string | undefined {
+  const found = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'location');
+  return found?.[1][0];
+}
+
+/** Whether a response of the origin redirects a request outside it (a Location that cannot be read counts as outside). */
+function redirectsOutside(details: { url: string; statusCode: number; resourceType: string; responseHeaders?: Record<string, string[]> }, origin: string): boolean {
+  if (originOf(details.url) !== origin || details.statusCode < 300 || details.statusCode >= 400) return false;
+  // A top-level navigation is the navigation guard's: it refuses the redirect and opens nothing.
+  if (details.resourceType === 'mainFrame') return false;
+  const location = locationOf(details.responseHeaders);
+  if (location === undefined) return false;
+  try {
+    return new URL(location, details.url).origin !== origin;
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Puts the secret on every request the window's session sends to `origin`, and on nothing else: page loads, the framework's data
- * requests, the event stream, downloads, and the request a redirect inside the origin makes. A request to any other origin, a
- * redirect that leaves it included (each hop is a request of its own), gets none. A header of that name that the page set is replaced.
- * This is the one place that does it (design 6.4). `origin` is exactly `http://127.0.0.1:<port>`: not `localhost`, not another port.
+ * Puts the secret on every request the window's session sends to `origin`, and on nothing else (design 6.4). `origin` is exactly
+ * `http://127.0.0.1:<port>`: not `localhost`, not another port. The listener sees EVERY request of the session, because Chromium carries a
+ * custom header across a redirect: a request that arrives at a hop with the header (or one the page set under this name, in any case)
+ * has it taken off unless the hop's own URL is on the origin. A response of the origin that redirects a request outside it is cancelled
+ * (except a top-level navigation, which `guardNavigation` refuses), so the request never leaves, with the header or without it. This
+ * is the one place that does it.
  */
 export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: string, secret: string): void {
-  session.webRequest.onBeforeSendHeaders({ urls: [`${origin}/*`] }, (details, callback) => {
-    if (originOf(details.url) !== origin) {
-      callback({ requestHeaders: details.requestHeaders });
-      return;
-    }
+  session.webRequest.onBeforeSendHeaders((details, callback) => {
     const requestHeaders = Object.fromEntries(Object.entries(details.requestHeaders).filter(([name]) => name.toLowerCase() !== SECRET_HEADER));
-    requestHeaders[SECRET_HEADER] = secret;
+    if (originOf(details.url) === origin) requestHeaders[SECRET_HEADER] = secret;
     callback({ requestHeaders });
   });
+  session.webRequest.onHeadersReceived((details, callback) => callback(redirectsOutside(details, origin) ? { cancel: true } : {}));
 }
 
 /** The permissions the web needs: copying text with the clipboard. Anything else it asks for is refused (the pickers are native, Task 220). */
@@ -80,8 +103,9 @@ export interface ContentsLike {
   setWindowOpenHandler: (handler: (details: { url: string }) => { action: 'deny' }) => void;
 }
 
-/** The shortest time between two links that open in the system's browser: a page cannot open a hundred of them. */
-export const EXTERNAL_OPEN_GAP_MS = 1000;
+/** The budget of links that open in the system's browser: at most this many in any window of this many milliseconds, so a page that is not trusted cannot open them without end. */
+export const EXTERNAL_OPEN_LIMIT = 3;
+export const EXTERNAL_OPEN_WINDOW_MS = 60_000;
 
 /** `inside` the origin, `external` (an http or https address elsewhere, to open in the system's browser) or `refused`. */
 function classify(url: string, origin: string): { kind: 'inside' } | { kind: 'external'; href: string } | { kind: 'refused' } {
@@ -99,15 +123,17 @@ function classify(url: string, origin: string): { kind: 'inside' } | { kind: 'ex
 
 /**
  * Keeps the window inside `origin` (design 6.4). A navigation of the page, a frame in it or a redirect to anywhere else is stopped. A
- * link that goes to an http or https address elsewhere is opened by `openExternal`, at most once each `EXTERNAL_OPEN_GAP_MS`; a redirect
+ * link that goes to an http or https address elsewhere is opened by `openExternal`, within a budget (`EXTERNAL_OPEN_LIMIT` a minute); a redirect
  * or a frame that goes elsewhere opens nothing (a server or an embedded page did that, not the user), and anything but http and https
  * (`file:`, a custom scheme, `javascript:`, an address with a password) is refused outright. Every new window is denied.
  */
 export function guardNavigation(contents: ContentsLike, origin: string, openExternal: (url: string) => void, now: () => number = Date.now): void {
-  let lastOpen = Number.NEGATIVE_INFINITY;
+  let opened: number[] = [];
   const open = (href: string): void => {
-    if (now() - lastOpen < EXTERNAL_OPEN_GAP_MS) return;
-    lastOpen = now();
+    const time = now();
+    opened = opened.filter((at) => time - at < EXTERNAL_OPEN_WINDOW_MS);
+    if (opened.length >= EXTERNAL_OPEN_LIMIT) return;
+    opened.push(time);
     openExternal(href);
   };
   contents.on('will-navigate', (details) => {
@@ -116,9 +142,8 @@ export function guardNavigation(contents: ContentsLike, origin: string, openExte
     details.preventDefault();
     if (where.kind === 'external') open(where.href);
   });
-  // A frame inside the page: the main frame's own navigation is will-navigate's, so it can open a link outside.
+  // Any frame: a second guard for the main frame, which will-navigate also guards (and is the one that opens a link outside).
   contents.on('will-frame-navigate', (details) => {
-    if (details.isMainFrame === true) return;
     if (classify(details.url, origin).kind !== 'inside') details.preventDefault();
   });
   contents.on('will-redirect', (details) => {
@@ -131,6 +156,9 @@ export function guardNavigation(contents: ContentsLike, origin: string, openExte
   });
 }
 
+/** The window's session: `persist:` keeps the page's own storage (its theme, its upload identity) between runs. */
+export const SESSION_PARTITION = 'persist:aim';
+
 /** The options of the window as Electron's `BrowserWindow` takes them (it is passed to `new BrowserWindow`). */
 export interface WindowOptions {
   width: number;
@@ -142,6 +170,8 @@ export interface WindowOptions {
   autoHideMenuBar: boolean;
   webPreferences: {
     preload: string;
+    /** The window's own session, kept between runs: the secret's listeners and the permission handlers are on it and on no other. */
+    partition: string;
     additionalArguments: string[];
     contextIsolation: boolean;
     sandbox: boolean;
@@ -172,6 +202,7 @@ export function windowOptions(input: { preload: string; info: AimDesktopInfo; de
     autoHideMenuBar: true,
     webPreferences: {
       preload: input.preload,
+      partition: SESSION_PARTITION,
       additionalArguments: [infoArgument(input.info)],
       contextIsolation: true,
       sandbox: true,
@@ -220,8 +251,9 @@ export interface WindowLike {
     loadURL: (url: string) => Promise<void>;
   };
   on(event: 'close', listener: (event: { preventDefault: () => void }) => void): unknown;
-  on(event: 'query-session-end', listener: (event: { preventDefault: () => void }) => void): unknown;
-  on(event: 'session-end', listener: (event: { preventDefault: () => void }) => void): unknown;
+  on(event: 'query-session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
+  on(event: 'session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
+  isDestroyed: () => boolean;
   isMinimized: () => boolean;
   restore: () => void;
   show: () => void;
@@ -237,6 +269,8 @@ export interface ShellWindowDeps {
   /** Electron's `ipcMain`. */
   ipc: IpcMainLike;
   settings: SettingsAccess;
+  /** Where the real error of a failed settings call goes (the main process's log); the page is told a fixed sentence. */
+  log?: (error: unknown) => void;
   handlers: WindowHandlers;
   now?: () => number;
 }
@@ -246,15 +280,18 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
   const { win } = deps;
   // A load that fails, or is cut by the next one (ERR_ABORTED), is not an error of the shell: the next page replaces it.
   const load = (url: string): void => {
+    if (win.isDestroyed()) return;
     win.webContents.loadURL(url).catch(() => undefined);
   };
   win.on('close', (event) => {
     if (!deps.handlers.mayClose()) event.preventDefault();
   });
-  // Windows tells the window twice that the session is ending; the stop is asked for at the first and again, harmlessly, at the second.
-  // The shut-down is not held back: that is the user's choice to end the session.
-  win.on('query-session-end', () => deps.handlers.sessionEnding());
-  win.on('session-end', () => deps.handlers.sessionEnding());
+  // Windows asks (`query-session-end`: another program, or the user, may still stop the shut-down) and then tells (`session-end`: final).
+  // The shell holds the shut-down back while a server lives, so the orderly stop can finish; it does not hold back the final one.
+  win.on('query-session-end', (event) => {
+    if (deps.handlers.holdSessionEnd(event.reasons ?? [])) event.preventDefault();
+  });
+  win.on('session-end', () => deps.handlers.sessionEnded());
 
   return {
     showStatus: (heading, detail) => load(pageUrl(deps.staticDir, { kind: 'status', heading, detail })),
@@ -265,13 +302,23 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings));
+      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.log));
     },
     loadApp: (origin) => load(`${origin}/`),
     reveal: () => {
+      if (win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();
       win.show();
       win.focus();
     },
   };
+}
+
+/**
+ * Electron's `select-client-certificate`: with no handler it uses the first certificate in the user's store for any https host a page
+ * names, which would tell that host who the user is. The window offers none.
+ */
+export function declineClientCertificate(event: { preventDefault: () => void }, callback: (certificate?: undefined) => void): void {
+  event.preventDefault();
+  callback();
 }

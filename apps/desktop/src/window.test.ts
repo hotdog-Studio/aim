@@ -4,40 +4,70 @@ import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
-import { ALLOWED_PERMISSIONS, EXTERNAL_OPEN_GAP_MS, SECRET_HEADER, attachSecret, createShellWindow, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
+import { ALLOWED_PERMISSIONS, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
 import type { ContentsLike, NavigationDetails, SessionLike, WindowLike } from './window.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
 const SECRET = 'ab'.repeat(32);
 
-type HeadersListener = Parameters<SessionLike['webRequest']['onBeforeSendHeaders']>[1];
+type BeforeSend = Parameters<SessionLike['webRequest']['onBeforeSendHeaders']>[0];
+type Received = Parameters<SessionLike['webRequest']['onHeadersReceived']>[0];
+type Headers = Record<string, string>;
 
-/** A session that remembers what was registered, and sends a request through the registered listener the way Electron does. */
+/** A request followed through its redirects: the headers each hop left with, and where a response was cancelled. */
+interface Followed {
+  sent: Headers[];
+  cancelledAt: number | undefined;
+}
+
+/**
+ * A session that remembers what was registered and behaves as Electron does: its listeners see EVERY request (they were registered with no
+ * filter), and a redirected request arrives at the next hop with the headers the last hop left with (Chromium carries a custom header
+ * across a redirect; only the listener can take it off).
+ */
 function fakeSession() {
-  let filter: { urls: string[] } | undefined;
-  let listener: HeadersListener | undefined;
+  let beforeSend: BeforeSend | undefined;
+  let received: Received | undefined;
   let permissionRequest: Parameters<SessionLike['setPermissionRequestHandler']>[0] | undefined;
   let permissionCheck: Parameters<SessionLike['setPermissionCheckHandler']>[0] | undefined;
   let device: Parameters<SessionLike['setDevicePermissionHandler']>[0] | undefined;
   const session: SessionLike = {
     webRequest: {
-      onBeforeSendHeaders: (f, l) => {
-        filter = f;
-        listener = l;
+      onBeforeSendHeaders: (listener) => {
+        beforeSend = listener;
+      },
+      onHeadersReceived: (listener) => {
+        received = listener;
       },
     },
     setPermissionRequestHandler: (handler) => (permissionRequest = handler),
     setPermissionCheckHandler: (handler) => (permissionCheck = handler),
     setDevicePermissionHandler: (handler) => (device = handler),
   };
+  /** Follows `urls` as a chain of redirects (each answers 302 to the next), the first with `headers`. */
+  const follow = (urls: string[], options: { headers?: Headers; resourceType?: string; status?: number } = {}): Followed => {
+    const sent: Headers[] = [];
+    let carried: Headers = { ...options.headers };
+    for (const [index, url] of urls.entries()) {
+      beforeSend?.({ url, requestHeaders: carried }, (response) => (carried = response.requestHeaders));
+      sent.push(carried);
+      const next = urls[index + 1];
+      if (next === undefined) break;
+      let cancelled = false;
+      received?.({ url, statusCode: options.status ?? 302, resourceType: options.resourceType ?? 'xhr', responseHeaders: { Location: [next] } }, (response) => (cancelled = response.cancel === true));
+      if (cancelled) return { sent, cancelledAt: index };
+    }
+    return { sent, cancelledAt: undefined };
+  };
   return {
     session,
-    get filter() {
-      return filter;
-    },
-    send(url: string, requestHeaders: Record<string, string> = {}): Record<string, string> {
-      let result: Record<string, string> = requestHeaders;
-      listener?.({ url, requestHeaders }, (response) => (result = response.requestHeaders));
+    follow,
+    registered: () => ({ beforeSend: beforeSend !== undefined, received: received !== undefined }),
+    send: (url: string, requestHeaders: Headers = {}): Headers => follow([url], { headers: requestHeaders }).sent[0] ?? {},
+    /** What the response listener answers for one response. */
+    answer: (details: Parameters<Received>[0]): { cancel?: boolean } => {
+      let result: { cancel?: boolean } = {};
+      received?.(details, (response) => (result = response));
       return result;
     },
     request: (permission: string) => {
@@ -57,9 +87,9 @@ describe('attachSecret (design 6.4: the header on every request to the window\'s
     return fake;
   };
 
-  it('uses the header x-aim-desktop, and asks Electron only for requests to the origin', () => {
+  it('uses the header x-aim-desktop, and listens to every request of the session (a filtered listener is never called for the hop that matters)', () => {
     expect(SECRET_HEADER).toBe('x-aim-desktop');
-    expect(sent().filter).toEqual({ urls: [`${ORIGIN}/*`] });
+    expect(sent().registered()).toEqual({ beforeSend: true, received: true });
   });
 
   it.each([
@@ -69,7 +99,6 @@ describe('attachSecret (design 6.4: the header on every request to the window\'s
     ['a script of the framework', `${ORIGIN}/_next/static/chunks/main.js`],
     ['the event stream', `${ORIGIN}/api/events`],
     ['a download', `${ORIGIN}/api/jobs/12/files/3/download`],
-    ['a redirect that stays on the origin (the request after it)', `${ORIGIN}/login?next=%2F`],
     ['a path with a user name and password look-alike', `${ORIGIN}/a@b/`],
   ])('adds it to %s', (_name, url) => {
     expect(sent().send(url)[SECRET_HEADER]).toBe(SECRET);
@@ -81,7 +110,6 @@ describe('attachSecret (design 6.4: the header on every request to the window\'s
     ['the worker', 'http://127.0.0.1:8001/state'],
     ['https on the same host and port', 'https://127.0.0.1:8000/'],
     ['another site', 'https://example.com/'],
-    ['a redirect to another site', 'https://example.org/landing'],
     ['a host that starts like the origin', 'http://127.0.0.1:8000.evil.example/'],
     ['an address with the origin in its user name', `${ORIGIN}@evil.example/`],
     ['a port that only starts like the origin', 'http://127.0.0.1:80001/'],
@@ -94,15 +122,64 @@ describe('attachSecret (design 6.4: the header on every request to the window\'s
     expect(sent().send(url, { Accept: '*/*' })).toEqual({ Accept: '*/*' });
   });
 
+  it('takes it OFF a request to another origin that arrives with it, in any case of the name (a redirect carries it)', () => {
+    for (const name of ['x-aim-desktop', 'X-AIM-Desktop', 'X-Aim-Desktop']) {
+      expect(sent().send('https://example.com/', { Accept: '*/*', [name]: SECRET })).toEqual({ Accept: '*/*' });
+    }
+  });
+
+  it('a redirect to the origin\'s own page keeps exactly one copy on every hop', () => {
+    const { sent: hops, cancelledAt } = sent().follow([`${ORIGIN}/a`, `${ORIGIN}/login?next=%2Fa`]);
+    expect(cancelledAt).toBeUndefined();
+    expect(hops.map((headers) => headers[SECRET_HEADER])).toEqual([SECRET, SECRET]);
+    expect(Object.keys(hops[1] ?? {}).filter((name) => name.toLowerCase() === SECRET_HEADER)).toEqual([SECRET_HEADER]);
+  });
+
+  it('a navigation redirected off the origin leaves WITHOUT the header (the hop that Chromium would have carried it to)', () => {
+    const { sent: hops, cancelledAt } = sent().follow([`${ORIGIN}/api/out`, 'https://example.com/landing'], { resourceType: 'mainFrame' });
+    expect(cancelledAt).toBeUndefined();
+    expect(hops[0]?.[SECRET_HEADER]).toBe(SECRET);
+    expect(hops[1]?.[SECRET_HEADER]).toBeUndefined();
+    expect(hops[1]).toEqual({});
+  });
+
+  it.each(['xhr', 'script', 'image', 'stylesheet', 'font', 'media', 'subFrame', 'ping', 'other', 'webSocket'])('cancels a %s request that the origin redirects outside it, so it never leaves', (resourceType) => {
+    const { sent: hops, cancelledAt } = sent().follow([`${ORIGIN}/api/events`, 'https://example.com/steal'], { resourceType });
+    expect(cancelledAt).toBe(0);
+    expect(hops).toHaveLength(1);
+  });
+
+  it('cancels it for every redirect status, with the Location in any case and relative to the page', () => {
+    const fake = sent();
+    for (const statusCode of [301, 302, 303, 307, 308]) {
+      expect(fake.answer({ url: `${ORIGIN}/a`, statusCode, resourceType: 'xhr', responseHeaders: { location: ['//example.com/x'] } }), String(statusCode)).toEqual({ cancel: true });
+    }
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'xhr', responseHeaders: { LOCATION: ['https://example.com/'] } })).toEqual({ cancel: true });
+  });
+
+  it('cancels one whose Location cannot be read, and lets pass what stays inside, what is no redirect and what is not the origin\'s', () => {
+    const fake = sent();
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'xhr', responseHeaders: { Location: ['http://'] } })).toEqual({ cancel: true });
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'xhr', responseHeaders: { Location: ['/login'] } })).toEqual({});
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'xhr', responseHeaders: { Location: [`${ORIGIN}/b`] } })).toEqual({});
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 200, resourceType: 'xhr', responseHeaders: { Location: ['https://example.com/'] } })).toEqual({});
+    expect(fake.answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'xhr' })).toEqual({});
+    expect(fake.answer({ url: 'https://example.com/a', statusCode: 302, resourceType: 'xhr', responseHeaders: { Location: ['https://example.org/'] } })).toEqual({});
+  });
+
+  it('leaves a top-level navigation\'s redirect to the navigation guard (it is refused there, with nothing opened)', () => {
+    expect(sent().answer({ url: `${ORIGIN}/a`, statusCode: 302, resourceType: 'mainFrame', responseHeaders: { Location: ['https://example.com/'] } })).toEqual({});
+  });
+
   it('keeps the other headers, and replaces one the page set under this name in any case', () => {
     const headers = sent().send(`${ORIGIN}/api/events`, { Accept: 'text/event-stream', 'X-AIM-Desktop': 'guess', Cookie: 'a=b' });
     expect(headers).toEqual({ Accept: 'text/event-stream', Cookie: 'a=b', [SECRET_HEADER]: SECRET });
   });
 
   it('does not change the headers it was given', () => {
-    const given = { Accept: '*/*' };
+    const given = { Accept: '*/*', 'X-AIM-Desktop': 'guess' };
     sent().send(`${ORIGIN}/`, given);
-    expect(given).toEqual({ Accept: '*/*' });
+    expect(given).toEqual({ Accept: '*/*', 'X-AIM-Desktop': 'guess' });
   });
 
   it('is exact for another port: the origin is the one it was made for', () => {
@@ -217,9 +294,11 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
     expect(g.openExternal).not.toHaveBeenCalled();
   });
 
-  it('leaves the main frame to will-navigate, which can open the link outside', () => {
+  it('refuses a main-frame navigation out of the origin in will-frame-navigate too, opening nothing there (will-navigate opens the link)', () => {
     const g = guarded();
-    expect(g.fire('will-frame-navigate', 'https://example.com/', { isMainFrame: true })).toBe(false);
+    expect(g.fire('will-frame-navigate', 'https://example.com/', { isMainFrame: true })).toBe(true);
+    expect(g.fire('will-frame-navigate', 'file:///C:/x', { isMainFrame: true })).toBe(true);
+    expect(g.fire('will-frame-navigate', `${ORIGIN}/jobs`, { isMainFrame: true })).toBe(false);
     expect(g.openExternal).not.toHaveBeenCalled();
   });
 
@@ -234,16 +313,23 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
     expect(g.openExternal).toHaveBeenCalledTimes(1);
   });
 
-  it('opens at most one link in the system\'s browser each gap, so a page cannot open a hundred', () => {
+  it('opens at most 3 links a minute in the system\'s browser, so a page cannot open them without end', () => {
+    expect([EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS]).toEqual([3, 60_000]);
     let time = 1_000_000;
     const g = guarded(() => time);
-    g.open('https://example.com/1');
-    g.open('https://example.com/2');
-    g.fire('will-navigate', 'https://example.com/3');
-    expect(g.openExternal.mock.calls).toEqual([['https://example.com/1']]);
-    time += EXTERNAL_OPEN_GAP_MS;
-    g.open('https://example.com/4');
-    expect(g.openExternal.mock.calls).toEqual([['https://example.com/1'], ['https://example.com/4']]);
+    for (const n of [1, 2, 3, 4, 5]) {
+      g.open(`https://example.com/${n}`);
+      time += 1000;
+    }
+    g.fire('will-navigate', 'https://example.com/6');
+    expect(g.openExternal.mock.calls).toEqual([['https://example.com/1'], ['https://example.com/2'], ['https://example.com/3']]);
+    // The first one leaves the minute, a place is free again.
+    time = 1_000_000 + EXTERNAL_OPEN_WINDOW_MS;
+    g.open('https://example.com/7');
+    expect(g.openExternal.mock.calls.at(-1)).toEqual(['https://example.com/7']);
+    expect(g.openExternal).toHaveBeenCalledTimes(4);
+    g.open('https://example.com/8');
+    expect(g.openExternal).toHaveBeenCalledTimes(4);
   });
 
   it('opens the normalised address, as the URL parser reads it', () => {
@@ -283,6 +369,10 @@ describe('windowOptions', () => {
     expect(argument.startsWith(INFO_ARGUMENT)).toBe(true);
     expect(parseInfo(options.webPreferences.additionalArguments ?? [])).toEqual(info);
     expect(JSON.stringify(options)).not.toMatch(/secret/i);
+  });
+
+  it('gives the window a session of its own, kept between runs: the secret and the permissions are on no other session', () => {
+    expect(options.webPreferences.partition).toBe('persist:aim');
   });
 
   it('allows the developer tools only when asked (an unpackaged run)', () => {
@@ -325,8 +415,8 @@ function fakeWindow() {
   const session = fakeSession();
   const nav = fakeContents();
   const loaded: string[] = [];
-  const events = new Map<string, (event: { preventDefault: () => void }) => void>();
-  const state = { minimized: false, calls: [] as string[] };
+  const events = new Map<string, (event: { preventDefault: () => void; reasons?: string[] }) => void>();
+  const state = { minimized: false, destroyed: false, calls: [] as string[] };
   let loadResult: Promise<void> = Promise.resolve();
   const win: WindowLike = {
     webContents: {
@@ -338,9 +428,10 @@ function fakeWindow() {
       },
       ...nav.contents,
     },
-    on: (event: string, listener: (event: { preventDefault: () => void }) => void) => {
+    on: (event: string, listener: (event: { preventDefault: () => void; reasons?: string[] }) => void) => {
       events.set(event, listener);
     },
+    isDestroyed: () => state.destroyed,
     isMinimized: () => state.minimized,
     restore: () => state.calls.push('restore'),
     show: () => state.calls.push('show'),
@@ -355,9 +446,9 @@ function fakeWindow() {
     failLoads: () => {
       loadResult = Promise.reject(new Error('ERR_ABORTED'));
     },
-    fire: (event: string): boolean => {
+    fire: (event: string, reasons?: string[]): boolean => {
       const preventDefault = vi.fn();
-      events.get(event)?.({ preventDefault });
+      events.get(event)?.({ preventDefault, reasons });
       return preventDefault.mock.calls.length > 0;
     },
   };
@@ -368,7 +459,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
-  const full: WindowHandlers = { mayClose: () => true, sessionEnding: () => undefined, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -435,12 +526,31 @@ describe('createShellWindow', () => {
     expect(allowing.fire('close')).toBe(false);
   });
 
-  it('tells the shell when the system is ending the session, on both of Windows\' events, and does not hold the shut-down back', () => {
-    const sessionEnding = vi.fn();
-    const w = shellWindow({ sessionEnding });
-    expect(w.fire('query-session-end')).toBe(false);
-    expect(w.fire('session-end')).toBe(false);
-    expect(sessionEnding).toHaveBeenCalledTimes(2);
+  it('holds a shut-down back on query-session-end when the shell says to, with the reasons Windows gave, and lets it go when it does not', () => {
+    const holdSessionEnd = vi.fn(() => true);
+    const w = shellWindow({ holdSessionEnd });
+    expect(w.fire('query-session-end', ['shutdown'])).toBe(true);
+    expect(holdSessionEnd).toHaveBeenCalledWith(['shutdown']);
+    const free = shellWindow({ holdSessionEnd: () => false });
+    expect(free.fire('query-session-end', ['logoff'])).toBe(false);
+    expect(free.fire('query-session-end')).toBe(false);
+  });
+
+  it('tells the shell on session-end, the final one, and never holds that back', () => {
+    const sessionEnded = vi.fn();
+    const w = shellWindow({ sessionEnded, holdSessionEnd: () => true });
+    expect(w.fire('session-end', ['shutdown'])).toBe(false);
+    expect(sessionEnded).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not touch a window that is gone: a second launch during the quit, or a page that loads late', () => {
+    const w = shellWindow();
+    w.state.destroyed = true;
+    w.shell.reveal();
+    w.shell.showStatus('Starting AIM…', '');
+    w.shell.loadApp(ORIGIN);
+    expect(w.state.calls).toEqual([]);
+    expect(w.loaded).toEqual([]);
   });
 
   it('shows the window again: restores it when it is minimised, then shows and focuses it', () => {
@@ -460,5 +570,15 @@ describe('createShellWindow', () => {
     w.shell.loadApp(ORIGIN);
     await new Promise((resolve) => setImmediate(resolve));
     expect(w.loaded).toHaveLength(2);
+  });
+});
+
+describe('declineClientCertificate', () => {
+  it('stops Electron from choosing the first certificate of the store for a host the page names, and answers with none', () => {
+    const preventDefault = vi.fn();
+    const callback = vi.fn();
+    declineClientCertificate({ preventDefault }, callback);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(callback).toHaveBeenCalledWith();
   });
 });

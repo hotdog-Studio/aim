@@ -1,5 +1,6 @@
 // The words the shell says to the user: the headings of its own pages, why a start did not work, and the sentence about the import folder.
 // Plain logic. Everything here is shown as TEXT (the pages set `textContent`), never as markup.
+import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
 
 export const STARTING_HEADING = 'Starting AIM…';
@@ -15,8 +16,13 @@ export const UNEXPECTED_EXIT_HEADING = 'AIM has stopped';
 export const IMPORT_FOLDER_NOTE =
   'Your Pictures folder is inside OneDrive, so the default import folder is the AIM folder in your user folder instead: OneDrive would upload your raw photos and video and replace them with online-only placeholders. You can still choose a OneDrive folder yourself.';
 
+/** What the failed page says when the program on AIM's port could not prove it is AIM's own web (design 6.4). */
+export const PROOF_FAILED_TEXT =
+  "Another program is answering on AIM's port, so AIM did not open its page and sent it nothing. Close that program, or restart the computer, then start AIM again.";
+
 /** Why a start did not end in a server that answers, as the failed page says it. */
 export function failureText(error: unknown): string {
+  if (error instanceof ProofError) return PROOF_FAILED_TEXT;
   if (error instanceof ServerStartError) {
     switch (error.reason) {
       case 'already-running':

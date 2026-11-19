@@ -20,6 +20,8 @@ export interface BootInput {
   resourcesPath: string;
   /** Electron's `app.getAppPath()`: in an unpackaged run, `apps/desktop`. */
   appPath: string;
+  /** The folder of the built main file (`__dirname` of `dist/main.cjs`): the preload is beside it and the pages are in `../static`. */
+  moduleDir: string;
 }
 
 export type BootPlan =
@@ -27,8 +29,14 @@ export type BootPlan =
       ok: true;
       platform: DesktopPlatform;
       paths: DesktopPaths;
-      /** Where the window's storage goes, or `undefined` to keep Electron's own default (Linux). */
-      userDataDir: string | undefined;
+      /** The folders Electron is told before it is ready (`app.setPath`): the window's storage on Windows (`userData`), none on Linux, where Electron's own default stays. */
+      electronPaths: { userData?: string };
+      /** The preload script the window loads. */
+      preloadFile: string;
+      /** The folder of `starting.html` and `failed.html`. */
+      staticDir: string;
+      /** The developer tools are allowed only in an unpackaged run. */
+      devTools: boolean;
       /** The server folder: `start.mjs`, `node/` and `tools/` are in it. */
       aimDir: string;
       /** The sentence for Settings when the import folder was kept out of OneDrive, else `null`. */
@@ -55,7 +63,10 @@ export function planBoot(input: BootInput): BootPlan {
     ok: true,
     platform,
     paths,
-    userDataDir: platform === 'win32' ? p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) : undefined,
+    electronPaths: platform === 'win32' ? { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) } : {},
+    preloadFile: p.join(input.moduleDir, 'preload.cjs'),
+    staticDir: p.join(input.moduleDir, '..', 'static'),
+    devTools: !input.packaged,
     aimDir: input.packaged ? p.join(input.resourcesPath, 'aim') : p.join(input.appPath, '..', '..', 'dist', 'aim'),
     importFolderNote: isUnderOneDrive(platform, input.env, pictures) ? IMPORT_FOLDER_NOTE : null,
   };
