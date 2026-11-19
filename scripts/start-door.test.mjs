@@ -897,3 +897,78 @@ describe('the door command is read only at lan on, from a test seam that needs A
     }
   });
 });
+
+describe('a signal or the parent\'s stop during the wind-down of a web that ended (under the link)', () => {
+  for (const platform of PLATFORMS) {
+    for (const [name, signal, code] of [
+      ['a SIGTERM', 'SIGTERM', 143],
+      ['a SIGINT', 'SIGINT', 130],
+      ['the parent\'s own stop', PARENT_STOP, 143],
+    ]) {
+      it(`${platform}: ${name} after the web ended does not change the exit code: still WEB_ENDED_EXIT, and no second line`, async () => {
+        const w = world({ platform });
+        w.web().emit('exit', 1, null);
+        w.supervisor.forward(signal, code);
+        await Promise.resolve();
+        w.worker().emit('exit', 0, null);
+        assert.deepEqual(w.exits, [WEB_ENDED_EXIT]);
+        assert.deepEqual(w.statuses, [{ type: 'web', state: 'ended' }]);
+      });
+    }
+  }
+
+  it('and WITHOUT the link, a SIGTERM while a dead web waits for its restart ends 0, as on the base: the restart is cancelled, only the worker is waited for', () => {
+    const w = world({ link: false, withDoor: false });
+    w.web().emit('exit', 37, null);
+    w.supervisor.forward('SIGTERM', 143);
+    w.worker().emit('exit', 143, null);
+    assert.deepEqual(w.exits, [0]);
+    w.advance(120_000);
+    assert.equal(w.children.filter((c) => c.role === 'web').length, 1, 'the web was not started again');
+  });
+});
+
+describe('dropped lines of the parent, told one by one', () => {
+  /** A stand-in for standard input: the two methods `watchParentLines` uses, and `emit`. */
+  function fakeInput() {
+    const handlers = new Map();
+    return { setEncoding: () => undefined, on: (name, fn) => handlers.set(name, fn), emit: (name, value) => handlers.get(name)(value) };
+  }
+
+  it('tells each dropped line to the handler', () => {
+    const input = fakeInput();
+    let told = 0;
+    watchParentLines(input, { onStop: () => undefined, onDropped: () => (told += 1), maxBytes: 8 });
+    input.emit('data', `${'x'.repeat(20)}\n${'y'.repeat(20)}\n${'z'.repeat(20)}\n`);
+    assert.equal(told, 3);
+  });
+
+  it('a stop that comes during the dropped lines ends the telling at once, and the lines of the same chunk are not read', () => {
+    const input = fakeInput();
+    const stops = [];
+    const lines = [];
+    let told = 0;
+    watchParentLines(input, {
+      onStop: (reason) => stops.push(reason),
+      onLine: (text) => lines.push(text),
+      onDropped: () => {
+        told += 1;
+        if (told === 2) input.emit('end');
+      },
+      maxBytes: 8,
+    });
+    input.emit('data', `${'x'.repeat(20)}\n${'y'.repeat(20)}\n${'z'.repeat(20)}\nlan on\n`);
+    assert.equal(told, 2, 'the third dropped line is not told');
+    assert.deepEqual(stops, ['stdin closed: the parent is gone']);
+    assert.deepEqual(lines, [], 'and nothing is read after the stop');
+  });
+
+  it('nothing is told once the stop has come', () => {
+    const input = fakeInput();
+    let told = 0;
+    watchParentLines(input, { onStop: () => undefined, onDropped: () => (told += 1), maxBytes: 8 });
+    input.emit('end');
+    input.emit('data', `${'x'.repeat(20)}\n`);
+    assert.equal(told, 0);
+  });
+});

@@ -101,3 +101,13 @@ describe('selectAddresses: the decision over what os.networkInterfaces() returns
     assert.equal(selectAddresses({ eth0: many }, { max: 2 }).chosen.length, 2);
   });
 });
+
+describe('addressRange names the range it found (the labels the shell and its tests read)', () => {
+  it('gives the five names, each for its own range', () => {
+    assert.equal(addressRange('10.1.2.3', 4), '10.0.0.0/8');
+    assert.equal(addressRange('172.20.0.1', 4), '172.16.0.0/12');
+    assert.equal(addressRange('192.168.0.3', 4), '192.168.0.0/16');
+    assert.equal(addressRange('100.64.1.2', 4), '100.64.0.0/10');
+    assert.equal(addressRange('fd7a:115c:a1e0::1', 6), 'fd00::/8');
+  });
+});
