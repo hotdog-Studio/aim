@@ -86,7 +86,7 @@ function packageVersion(dir) {
 /** The real path of `file` (a link followed, as a junction on Windows or a symlink elsewhere), or '' when it leads nowhere. */
 function realPathOrEmpty(file) {
   try {
-    return realpathSync(file);
+    return realpathSync.native(file);
   } catch {
     return '';
   }
@@ -146,7 +146,10 @@ function chooseVersion(name, versions) {
   const all = [...versions.entries()];
   if (all.length === 1) return { kept: all[0], leftOut: [] };
   const depended = all.filter(([, info]) => info.dependedOn);
-  if (depended.length !== 1) throw new Error(`the web output holds two versions of ${name} (${all[0][0]} and ${all[1][0]}); a flat node_modules cannot hold both`);
+  if (depended.length !== 1) {
+    const named = depended.length > 1 ? depended : all; // the versions packages depend on, not a fallback met before them
+    throw new Error(`the web output holds two versions of ${name} (${named[0][0]} and ${named[1][0]}); a flat node_modules cannot hold both`);
+  }
   return { kept: depended[0], leftOut: all.filter((entry) => entry !== depended[0]) };
 }
 

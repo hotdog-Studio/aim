@@ -370,19 +370,30 @@ describe('flattenStore', () => {
       assert.equal(readFileSync(path.join(dir, 'flat', 'x', 'index.js'), 'utf8'), "module.exports = 'x@2.0.0';");
     });
 
-    it('keeps a dependency that only the app\'s own node_modules links to', () => {
+    it("counts a link of the app's own node_modules as a dependency, even to the version pnpm hoisted: the other version, a package's, then fails the build", () => {
       const store = path.join(dir, 'store');
-      const kept = putEntry(store, 'x@2', 'x', '2.0.0');
-      const fallback = putFallbackEntry(store, 'x@1', 'x', '1.0.0');
-      hoist(store, 'x', fallback);
+      const hoisted = putEntry(store, 'x@1', 'x', '1.0.0');
+      const other = putEntry(store, 'x@2', 'x', '2.0.0');
+      hoist(store, 'x', hoisted);
+      putEntry(store, 'a@1', 'a', '1.0.0');
+      link(other, path.join(modulesOf(store, 'a@1'), 'x'));
       const appLink = path.join(dir, 'app', 'node_modules', 'x');
-      link(kept, appLink);
-      const { said, log } = messages();
+      link(hoisted, appLink);
 
-      flattenStore(store, path.join(dir, 'flat'), { externalLinks: [appLink], log });
+      assert.throws(() => flattenStore(store, path.join(dir, 'flat'), { externalLinks: [appLink] }), /^Error: the web output holds two versions of x \((1\.0\.0 and 2\.0\.0|2\.0\.0 and 1\.0\.0)\); a flat node_modules cannot hold both$/);
+    });
 
-      assert.equal(readFileSync(path.join(dir, 'flat', 'x', 'index.js'), 'utf8'), "module.exports = 'x@2.0.0';");
-      assert.equal(said.length, 1);
+    it("without the app's link the same hoisted version is only a fallback and is left out", () => {
+      const store = path.join(dir, 'store');
+      const hoisted = putEntry(store, 'x@1', 'x', '1.0.0');
+      const other = putEntry(store, 'x@2', 'x', '2.0.0');
+      hoist(store, 'x', hoisted);
+      putEntry(store, 'a@1', 'a', '1.0.0');
+      link(other, path.join(modulesOf(store, 'a@1'), 'x'));
+
+      flattenStore(store, path.join(dir, 'flat'));
+
+      assert.equal(JSON.parse(readFileSync(path.join(dir, 'flat', 'x', 'package.json'), 'utf8')).version, '2.0.0');
     });
 
     it('does not count the hoisting folder as a dependency', () => {
@@ -419,11 +430,27 @@ describe('flattenStore', () => {
       link(one, path.join(modulesOf(store, 'a@1'), 'x'));
       const appLink = path.join(dir, 'app', 'node_modules', 'x');
       link(two, appLink);
+      hoist(store, 'x', two);
 
       assert.throws(() => flattenStore(store, path.join(dir, 'flat'), { externalLinks: [appLink] }), /two versions of x \(1\.0\.0 and 2\.0\.0\)/);
     });
 
-    it('fails when two versions are both only fallbacks: nothing says which to keep', () => {
+    it('names the two versions that are depended on, not a fallback met before them', () => {
+      const store = path.join(dir, 'store');
+      // The ids sort so that the fallback is met first (the walk is in id order).
+      const fallback = putFallbackEntry(store, '0-x@1', 'x', '1.0.0');
+      const two = putEntry(store, '1-x@2', 'x', '2.0.0');
+      const three = putEntry(store, '2-x@3', 'x', '3.0.0');
+      hoist(store, 'x', fallback);
+      putEntry(store, 'a@1', 'a', '1.0.0');
+      putEntry(store, 'b@1', 'b', '1.0.0');
+      link(two, path.join(modulesOf(store, 'a@1'), 'x'));
+      link(three, path.join(modulesOf(store, 'b@1'), 'x'));
+
+      assert.throws(() => flattenStore(store, path.join(dir, 'flat')), /two versions of x \(2\.0\.0 and 3\.0\.0\);/);
+    });
+
+    it('fails when two versions are both orphans (nothing leads to either): nothing says which to keep', () => {
       const store = path.join(dir, 'store');
       putFallbackEntry(store, 'x@1', 'x', '1.0.0');
       putFallbackEntry(store, 'x@2', 'x', '2.0.0');
@@ -477,7 +504,7 @@ describe('copyWebServer, two versions of a name in the standalone output', () =>
     assert.deepEqual(findLinks(path.join(dir, 'web')), []);
   });
 
-  it('keeps the version only the app\'s own node_modules links to', () => {
+  it("counts a link of the app's own node_modules as a dependency, even to the version pnpm hoisted: next's version then fails the build", () => {
     const standalone = path.join(dir, 'standalone');
     makeStandalone(standalone);
     const store = path.join(standalone, 'node_modules', '.pnpm');
@@ -485,11 +512,10 @@ describe('copyWebServer, two versions of a name in the standalone output', () =>
     putPackage(path.join(modulesOf('semver@7.8.5'), 'semver'), 'semver', '7.8.5');
     put(path.join(modulesOf('semver@7.7.4'), 'semver', 'package.json'), JSON.stringify({ name: 'semver', version: '7.7.4' }));
     link(path.join(modulesOf('semver@7.7.4'), 'semver'), path.join(store, 'node_modules', 'semver'));
-    link(path.join(modulesOf('semver@7.8.5'), 'semver'), path.join(standalone, 'apps', 'web', 'node_modules', 'semver'));
+    link(path.join(modulesOf('semver@7.7.4'), 'semver'), path.join(standalone, 'apps', 'web', 'node_modules', 'semver'));
+    link(path.join(modulesOf('semver@7.8.5'), 'semver'), path.join(modulesOf('next@1'), 'semver'));
 
-    copyWebServer(standalone, path.join(dir, 'web'), () => undefined);
-
-    assert.equal(readFileSync(path.join(dir, 'web', 'node_modules', 'semver', 'index.js'), 'utf8'), "module.exports = 'semver@7.8.5';");
+    assert.throws(() => copyWebServer(standalone, path.join(dir, 'web'), () => undefined), /^Error: the web output holds two versions of semver \((7\.7\.4 and 7\.8\.5|7\.8\.5 and 7\.7\.4)\); a flat node_modules cannot hold both$/);
   });
 });
 
