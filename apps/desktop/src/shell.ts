@@ -36,8 +36,6 @@ import {
   STARTING_HEADING,
   STOPPING_DETAIL,
   STOPPING_HEADING,
-  TRAY_HINT_BODY,
-  TRAY_HINT_TITLE,
   STOPPING_UNASKED_DETAIL,
   UNEXPECTED_EXIT_HEADING,
   WEB_ENDED_TEXT,
@@ -45,6 +43,7 @@ import {
   unexpectedExitText,
 } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
+import { createWindowVisibility } from './window-visibility.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
 
 export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from './shell-types.ts';
@@ -73,10 +72,6 @@ export function createShell(deps: ShellDeps): Shell {
   let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
-  /** The window was hidden by a close and has not been shown since. */
-  let hidden = false;
-  /** How many times the window has been shown: a question that was asked on a hidden window puts it back only if nothing showed it meanwhile. */
-  let revealCount = 0;
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
   /** When a page call last made the window come forward, on the clock that cannot go backwards (design 6.7): the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
@@ -90,8 +85,6 @@ export function createShell(deps: ShellDeps): Shell {
   let distrusted = false;
   /** The quit question is open: a second Quit asks nothing more. */
   let asking = false;
-  /** The first-hide hint has been decided for this run (shown, or the file says it was shown before), or is being decided. */
-  let hintDecided = false;
   /** A question that could not be shown was answered with Cancel: the next Quit of the run asks nothing, so a person can always quit. */
   let quitUnasked = false;
 
@@ -124,6 +117,18 @@ export function createShell(deps: ShellDeps): Shell {
     log: deps.log,
   });
 
+  /** The window's visibility and close: hidden or shown, what a close does by state, the first-hide hint (`window-visibility.ts`). */
+  const visibility = createWindowVisibility({
+    window: () => window,
+    state: () => state,
+    tray: traySide.handle,
+    busy: () => busy(),
+    requestStop,
+    store,
+    notify: (notice, tray) => deps.notify?.(notice, tray),
+    log: deps.log,
+  });
+
   /** The switch "Let other devices open AIM" (design 6.7): the decisions are `network.ts`'s; this is what it is given. */
   const devices = createOtherDevices({
     running: () => state === 'running' && !distrusted,
@@ -136,7 +141,7 @@ export function createShell(deps: ShellDeps): Shell {
     },
     lan: (command) => handle?.lan(command),
     ask: askOnWindow,
-    shown: () => !hidden && !pageRevealRecent(),
+    shown: () => !visibility.hidden() && !pageRevealRecent(),
     now: deps.monotonic,
     sleep: (ms, signal) => deps.clock.sleep(ms, signal),
     log: deps.log,
@@ -169,16 +174,9 @@ export function createShell(deps: ShellDeps): Shell {
     attempt(() => deps.quit());
   }
 
-  /** Shows the window (restored, in front), whether it was hidden or not. */
-  function reveal(): void {
-    hidden = false;
-    revealCount++;
-    attempt(() => window?.reveal());
-  }
-
   /** Shows the window and opens the app at `path` when it is loaded; otherwise the window is only shown. */
   function openApp(path: string): void {
-    reveal();
+    visibility.reveal();
     const origin = appOrigin;
     if (state === 'running' && origin !== undefined) attempt(() => window?.loadApp(origin, path));
   }
@@ -227,7 +225,7 @@ export function createShell(deps: ShellDeps): Shell {
     failedHeading = UNEXPECTED_EXIT_HEADING;
     setState('failed');
     attempt(() => window?.showFailure({ heading: UNEXPECTED_EXIT_HEADING, reason: WEB_ENDED_TEXT, log: [] }));
-    if (hidden) reveal();
+    if (visibility.hidden()) visibility.reveal();
     void present(UNEXPECTED_EXIT_HEADING, WEB_ENDED_TEXT);
   }
 
@@ -255,15 +253,13 @@ export function createShell(deps: ShellDeps): Shell {
   /** The native question for other devices, on the window and in front: true when the user chose Allow. A window that is gone, and a dialog that fails, reject. */
   async function askOnWindow(): Promise<boolean> {
     if (window === undefined) throw new Error('there is no window');
-    const wasHidden = hidden;
-    reveal();
-    const revealedAt = revealCount;
+    const putBack = visibility.showForQuestion();
     try {
       const allowed = await window.askOtherDevices();
-      if (!allowed) putBack(wasHidden, revealedAt);
+      if (!allowed) putBack();
       return allowed;
     } catch (error) {
-      putBack(wasHidden, revealedAt);
+      putBack();
       throw error;
     }
   }
@@ -325,7 +321,7 @@ export function createShell(deps: ShellDeps): Shell {
       if (window === undefined) throw new Error('there is no window');
       window.showFailure({ heading, reason, log });
       // A window that was hidden is shown: a server that ended by itself while nobody looked is something the user must see (design 6.6).
-      if (hidden) reveal();
+      if (visibility.hidden()) visibility.reveal();
     } catch {
       attempt(() => deps.showError(reason));
       if (!busy()) finish();
@@ -430,70 +426,18 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
-      const tray = traySide.make({ open: reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFromTray });
+      window = deps.createWindow({ mayClose: visibility.mayClose, holdSessionEnd: visibility.holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
+      const tray = traySide.make({ open: visibility.reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
-        if (tray === undefined) reveal();
-        else hidden = true;
+        if (tray === undefined) visibility.reveal();
+        else visibility.madeHidden();
       }
       window.showStatus(STARTING_HEADING, STARTING_DETAIL);
       await launch(window);
     } catch (error) {
       await failStart(error);
     }
-  }
-
-  /**
-   * The window's close. With a tray, while AIM starts or runs, the window is hidden and AIM goes on; while it stops the close is refused
-   * and a failed start or run ends the app once no server lives, as without a tray (design 6.6, 6.2).
-   */
-  function mayClose(): boolean {
-    if (traySide.handle() !== undefined && (state === 'starting' || state === 'running')) {
-      hideWindow();
-      return false;
-    }
-    if (!busy()) return true;
-    requestStop();
-    return false;
-  }
-
-  /** Hides the window; the page in it keeps running. */
-  function hide(): void {
-    hidden = true;
-    attempt(() => window?.hide());
-  }
-
-  function hideWindow(): void {
-    hide();
-    void showHint();
-  }
-
-  /**
-   * The first time a close hides the window, a notice says AIM is still running in the tray, and the settings remember it was said. A
-   * settings file that cannot be read cannot say whether it was: the notice is shown all the same, once in this run, and nothing is written
-   * (the next run decides again from the file); one that cannot be written has shown it, and it may show again another day. Neither stops the hide.
-   */
-  async function showHint(): Promise<void> {
-    if (hintDecided) return;
-    hintDecided = true;
-    let shownBefore = false;
-    try {
-      shownBefore = (await store.read()).trayHintShown;
-    } catch (error) {
-      deps.log(error);
-      attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, traySide.handle()));
-      return;
-    }
-    if (shownBefore) return;
-    attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, traySide.handle()));
-    await store.update({ trayHintShown: true }).catch((error: unknown) => deps.log(error));
-  }
-
-  function holdSessionEnd(reasons: readonly string[]): boolean {
-    if (!busy()) return false;
-    requestStop();
-    return !reasons.includes('critical');
   }
 
   /** Quit AIM: asks first while an import runs; then the stop is asked as everywhere else. */
@@ -506,35 +450,26 @@ export function createShell(deps: ShellDeps): Shell {
     // The app may have ended while the question was open.
     if (stateNow() === 'ended') return;
     // The window shows the stopping page, until the supervisor has exited and the app quits.
-    if (busy()) reveal();
+    if (busy()) visibility.reveal();
     requestStop();
   }
 
   /** The question, on the window (shown for it). True when the user chose Quit AIM. Cancel, and a dialog that fails, change nothing. */
   async function confirmQuit(question: ShellWindow): Promise<boolean> {
     asking = true;
-    const wasHidden = hidden;
-    reveal();
-    const revealedAt = revealCount;
+    const putBack = visibility.showForQuestion();
     try {
       const confirmed = await question.askToQuit();
-      if (!confirmed) putBack(wasHidden, revealedAt);
+      if (!confirmed) putBack();
       return confirmed;
     } catch (error) {
       deps.log(error);
       // The question could not be shown: nothing changes now, and the next Quit asks nothing, so that a person can always quit.
       quitUnasked = true;
-      putBack(wasHidden, revealedAt);
+      putBack();
       return false;
     } finally {
       asking = false;
-    }
-  }
-
-  /** After a question that changed nothing: the window the question showed is hidden again, unless something else showed it meanwhile. */
-  function putBack(wasHidden: boolean, revealedAt: number): void {
-    if (wasHidden && revealCount === revealedAt && traySide.handle() !== undefined && (state === 'starting' || state === 'running')) {
-      hide();
     }
   }
 
@@ -569,7 +504,7 @@ export function createShell(deps: ShellDeps): Shell {
     openedOnCardAt = time;
     // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits (design 6.7).
     if (window?.inFront() !== true) pageRevealedAt = deps.monotonic();
-    reveal();
+    visibility.reveal();
   }
 
   /** The four calls the window's page makes (design 6.6): each waits for a running AIM, and the window's handlers have checked who is calling and what. */
@@ -586,7 +521,7 @@ export function createShell(deps: ShellDeps): Shell {
     start,
     secondInstance: (argv = []) => {
       if (isQuitRequest(argv)) requestStop();
-      else if (!isHiddenStart(argv)) reveal();
+      else if (!isHiddenStart(argv)) visibility.reveal();
     },
     requestStop,
     mayQuit: () => {
@@ -598,9 +533,9 @@ export function createShell(deps: ShellDeps): Shell {
       if (state !== 'idle') requestStop();
     },
     state: () => state,
-    reveal,
+    reveal: visibility.reveal,
     openApp,
-    windowHidden: () => hidden,
+    windowHidden: visibility.hidden,
     setActivity: traySide.setActivity,
   };
 }
