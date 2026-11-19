@@ -407,7 +407,7 @@ The Windows desktop app (Windows 10 or 11, x64) is AIM with a window. A per-user
 | The app | `%LOCALAPPDATA%\Programs\AIM` (installer), or the folder the zip was unzipped to. Never written at run time. |
 | The app's data | `%LOCALAPPDATA%\AIM` (local, not roaming: a database must not follow a roaming profile) |
 | AIM's config folder: the database, the settings, the worker token, the lock, thumbnails, work files, `plugins\`, `scripts\`, `tools\` | `%LOCALAPPDATA%\AIM\config` |
-| The app's own settings | `%LOCALAPPDATA%\AIM\desktop.json` (the two ports, and the switches of later releases) |
+| The app's own settings | `%LOCALAPPDATA%\AIM\desktop.json` (the two ports, and the switches of later releases; the file is made the first time there is something to remember, such as a pair of ports other than 8000 and 8001, and when it is absent the pair is 8000 and 8001) |
 | The log | `%LOCALAPPDATA%\AIM\logs\aim.log` (rotated at the start of AIM over 5 MiB; `aim.log.1` to `aim.log.3` are the old ones) |
 | The window's own storage (its theme, the upload identity, kept folders) | `%LOCALAPPDATA%\AIM\window` |
 | The default import folder | `Pictures\AIM` in your user folder |
@@ -470,7 +470,7 @@ The app uses **8000** for the web server and **8001** for the worker, both on `1
 
 ### Two Windows accounts signed in at once
 
-Each Windows account that runs the app has **its own** AIM: its own `%LOCALAPPDATA%\AIM` (database, settings, history, log, `desktop.json`), its own single-instance lock and its own `aim.lock`, so neither refuses the other as "already running" and neither sees the other's imports. What they share is the PC's ports. The account that starts first takes 8000 and 8001. The second finds them held, takes 8002 and 8003 and remembers that in its own `desktop.json`: its browser address is `http://127.0.0.1:8002`, and it keeps that pair even when the first account later closes AIM. Which account's AIM answers at 8000 is whichever started first, so two people on one PC should not rely on the address; each reads `webPort` in its own `desktop.json`. Both read removable drives, and nothing in AIM tells one account's AIM about the other's, so a card that both are set to import is read by both. That has not been tried; what is built is the separation above.
+Each Windows account that runs the app has **its own** AIM: its own `%LOCALAPPDATA%\AIM` (database, settings, history, log, `desktop.json`), its own single-instance lock and its own `aim.lock`, so neither refuses the other as "already running" and neither sees the other's imports. What they share is the PC's ports. The account that starts first takes 8000 and 8001. The second finds them held, takes 8002 and 8003 and remembers that in its own `desktop.json`: its browser address is `http://127.0.0.1:8002`, and it keeps that pair even when the first account later closes AIM. Which account's AIM answers at 8000 is whichever started first, so two people on one PC should not rely on the address; each reads `webPort` in its own `desktop.json` (no file means 8000). Both read removable drives, and nothing in AIM tells one account's AIM about the other's, so a card that both are set to import is read by both. That has not been tried; what is built is the separation above.
 
 ### Moving a native install's settings into the app
 
