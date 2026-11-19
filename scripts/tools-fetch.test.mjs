@@ -1007,3 +1007,122 @@ describe('the pieces a retry, a link and a cap need (W3-fetch fix round 1)', () 
     await assert.rejects(measureTree(tree, { maxEntries: 10, maxUnpackedBytes: 1000 }), /is a link: refused/);
   });
 });
+
+describe("AIM's own Node (design 6.1, D106): fetched with the others, never a tool", () => {
+  const NODE = makeZip([
+    { name: 'node-v1.0-win-x64/node.exe', data: 'NODE-EXE' },
+    { name: 'node-v1.0-win-x64/LICENSE', data: 'Node.js is licensed for use as follows' },
+    { name: 'node-v1.0-win-x64/npm.cmd', data: 'npm' },
+    { name: 'node-v1.0-win-x64/node_modules/npm/package.json', data: '{}' },
+    { name: 'node-v1.0-win-x64/node_modules/corepack/package.json', data: '{}' },
+  ]);
+
+  /** The four stand-in tools and a Node entry as the real manifest shapes it: beside `tools`, from nodejs.org, without a `ships` field. */
+  function withNode(manifest = manifestFor(), change = () => undefined) {
+    const node = common(['node'], {
+      kind: 'zip',
+      url: 'https://nodejs.org/dist/v1.0/node-v1.0-win-x64.zip',
+      file: 'node-v1.0-win-x64.zip',
+      sha256: sha(NODE),
+      size: NODE.length,
+      maxBytes: 50_000_000,
+      files: [{ from: 'node-v1.0-win-x64/node.exe', to: 'node.exe' }, { from: 'node-v1.0-win-x64/LICENSE', to: 'LICENSE' }],
+      limits: LIMITS,
+    });
+    delete node.ships;
+    const key = Object.keys(manifest.platforms)[0];
+    manifest.allowedHosts.push('nodejs.org');
+    manifest.platforms[key].node = node;
+    change(node, manifest);
+    return manifest;
+  }
+
+  /** A folder of already downloaded archives, as `--from` takes them. */
+  function downloads(files = { 'node-v1.0-win-x64.zip': NODE, 'alpha-1.0.zip': ALPHA }) {
+    const from = path.join(root, 'downloads');
+    mkdirSync(from, { recursive: true });
+    for (const [name, bytes] of Object.entries(files)) writeFileSync(path.join(from, name), bytes);
+    return from;
+  }
+
+  it('--only=node unpacks the program and the licence into node/ with a marker, and leaves npm, corepack and the rest of the archive out', async () => {
+    const { exitCode, results, lines } = await runFetch(withNode(), { from: downloads(), only: ['node'] });
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.deepEqual(statuses(results), { node: 'fetched' });
+    const folder = path.join(platformDir(), 'node');
+    assert.deepEqual(sorted(readdirSync(folder)), [MARKER, 'LICENSE', 'node.exe']);
+    assert.equal(readFileSync(path.join(folder, 'node.exe'), 'utf8'), 'NODE-EXE');
+    const marker = JSON.parse(readFileSync(path.join(folder, MARKER), 'utf8'));
+    assert.deepEqual([marker.tool, marker.version, marker.sha256], ['node', '1.0', sha(NODE)]);
+    assert.deepEqual(sorted(readdirSync(platformDir())), ['node'], 'no other tool, no temporary folder');
+  });
+
+  it('is fetched with the others when nothing is asked for, and a second run says it is in place', async () => {
+    const manifest = withNode(serveGood());
+    served.set('/node.zip', NODE);
+    const first = await runFetch(manifest, { from: downloads({ 'node-v1.0-win-x64.zip': NODE, 'alpha-1.0.zip': ALPHA, 'beta-1.0.zip': BETA, 'gamma-1.0.msi': GAMMA_MSI }) });
+    assert.equal(first.exitCode, 0, first.lines.join('\n'));
+    assert.deepEqual(statuses(first.results), { alpha: 'fetched', beta: 'fetched', node: 'fetched', delta: 'fetched', gamma: 'fetched' });
+    assert.deepEqual(first.results.map((r) => r.name), ['alpha', 'beta', 'node', 'delta', 'gamma'], 'the zips first (Node among them), then pip, then the installer');
+    const again = await runFetch(manifest, { from: downloads(), only: ['node'] });
+    assert.deepEqual(statuses(again.results), { node: 'skipped' });
+    assert.match(again.lines[0], /already in place/);
+  });
+
+  it('refuses a Node whose bytes do not match the hash, before it unpacks anything, and a node folder that holds something else', async () => {
+    const bad = await runFetch(withNode(), { from: downloads({ 'node-v1.0-win-x64.zip': Buffer.concat([NODE.subarray(0, NODE.length - 1), Buffer.from('Z')]) }), only: ['node'] });
+    assert.equal(bad.exitCode, 1);
+    assert.match(bad.lines[0], /SHA-256 mismatch/);
+    assert.equal(existsSync(path.join(platformDir(), 'node')), false);
+    mkdirSync(path.join(platformDir(), 'node'), { recursive: true });
+    writeFileSync(path.join(platformDir(), 'node', 'node.exe'), 'somebody else');
+    const other = await runFetch(withNode(), { from: downloads(), only: ['node'] });
+    assert.deepEqual(statuses(other.results), { node: 'refused' });
+    assert.equal(readFileSync(path.join(platformDir(), 'node', 'node.exe'), 'utf8'), 'somebody else', 'left alone');
+  });
+
+  it('refuses a manifest whose Node names another host, before it touches the disk or the network', async () => {
+    const manifest = withNode(serveGood(), (node, m) => {
+      node.url = server.url('/node.zip');
+      m.allowedHosts.push('127.0.0.1');
+    });
+    const { exitCode, lines } = await runFetch(manifest, { from: downloads(), only: ['node'] });
+    assert.equal(exitCode, 1);
+    assert.match(lines.join('\n'), /manifest: .*node\.url: Node is fetched from nodejs\.org only, not 127\.0\.0\.1/);
+    assert.equal(existsSync(platformDir()), false);
+    assert.deepEqual(server.requests, []);
+  });
+
+  it('--to puts the folder of fetched tools where it says (the folder AIM_BUNDLED_TOOLS_DIR names), and nothing under the checkout', async () => {
+    const to = path.join(root, 'elsewhere', 'win32-x64');
+    const { exitCode, lines } = await runFetch(withNode(), { from: downloads(), only: ['node'], to });
+    assert.equal(exitCode, 0, lines.join('\n'));
+    assert.equal(readFileSync(path.join(to, 'node', 'node.exe'), 'utf8'), 'NODE-EXE');
+    assert.ok(lines.at(-1).endsWith(`Tools folder: ${to}`), lines.at(-1));
+    assert.equal(existsSync(path.join(root, 'vendor')), false);
+    const plan = await runFetch(withNode(), { dryRun: true, only: ['node'], to });
+    assert.match(plan.lines.join('\n'), /node 1\.0: https:\/\/nodejs\.org\/dist\/v1\.0\/node-v1\.0-win-x64\.zip .*already in place: would skip/);
+  });
+
+  it('--dry-run plans it with its host and size, and --only names it among the real ones in a usage error', async () => {
+    const manifest = withNode();
+    const { lines } = await runFetch(manifest, { dryRun: true });
+    assert.match(lines.join('\n'), new RegExp(`node 1\\.0: https://nodejs\\.org/dist/v1\\.0/node-v1\\.0-win-x64\\.zip \\(${(NODE.length / 1e6).toFixed(1)} MB, unzip.*to fetch`));
+    const unknown = await runFetch(manifest, { only: ['nope'] });
+    assert.match(unknown.lines[0], /alpha, beta, gamma, delta, node/);
+  });
+
+  it("is found by nothing that looks for a tool: the worker's resolver offers none of the tool programs from a folder that holds only Node", async () => {
+    await runFetch(withNode(), { from: downloads(), only: ['node'] });
+    const { createToolResolver } = await import(pathToFileURL(path.join(HERE, '..', 'apps', 'worker', 'src', 'tools.ts')).href);
+    const resolver = createToolResolver({ platform: 'win32', env: { PATH: '' }, toolsDir: undefined, bundledDir: () => platformDir(), now: () => 0 });
+    for (const name of ['ffmpeg', 'rclone', 'restic', 'dnglab', 'enfuse']) assert.equal(await resolver.resolve(name), undefined, name);
+  });
+
+  it("parses --to as a path, and the real manifest's dry run lists Node among the programs it would fetch", () => {
+    assert.equal(parseArgs(['--to=somewhere/win32-x64']).options.to, path.resolve('somewhere/win32-x64'));
+    assert.ok(parseArgs(['--to']).error !== undefined);
+    const out = execFileSync(process.execPath, [path.join(HERE, 'tools-fetch.mjs'), '--dry-run', '--for=win32-x64'], { encoding: 'utf8', timeout: 60_000 });
+    assert.match(out, /node 24\.22\.3: https:\/\/nodejs\.org\/dist\/v24\.22\.3\/node-v24\.22\.3-win-x64\.zip \(37\.8 MB, unzip, SHA-256 e612af99f626/);
+  });
+});

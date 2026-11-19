@@ -5,6 +5,7 @@
 //
 //   vendor/tools/<platform>-<arch>/<tool>/...        one folder per tool; the worker's resolver reads it as a bundled place (apps/worker/src/tools.ts)
 //   vendor/tools/<platform>-<arch>/<tool>/.aim-tool.json     what was fetched (written last: its presence means the tool is complete)
+//   vendor/tools/<platform>-<arch>/node/...          AIM's own Node (design 6.1, D106): fetched the same way, but NOT a tool (see `nodeOf`)
 //   vendor/tools/<platform>-<arch>/.fetch-state.json         what the last run could not do (Hugin's MSI did not unpack)
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -41,8 +42,31 @@ export function loadManifest(file = MANIFEST_FILE, read = (f) => readFileSync(f,
 /** The tools of one platform key, `{}` when the manifest has none for it. */
 export const toolsOf = (manifest, key) => manifest.platforms?.[key]?.tools ?? {};
 
+/**
+ * The Node of one platform key (`platforms[key].node`), or undefined. It is the program the desktop app starts AIM's server with (design 6.1,
+ * D106), fetched like a tool but NOT one: it is not in `tools`, so `toolsOf`, the worker's resolver, the tools report and the `tools/` folder of a
+ * build never see it. `tools:fetch` and `build:app --with-node` ask for it by this function.
+ */
+export const nodeOf = (manifest, key) => manifest.platforms?.[key]?.node;
+
+/** The only host Node is fetched from. */
+export const NODE_HOST = 'nodejs.org';
+/** The folder name of the fetched Node under `vendor/tools/<platform>-<arch>/` (and the name `--only` takes for it). */
+export const NODE_NAME = 'node';
+
 /** The folder of the fetched tools for `key` under the repo at `root`. */
 export const vendorToolsDir = (root, key) => path.join(root, VENDOR_TOOLS, key);
+
+/**
+ * The folder where a run finds what `tools:fetch` fetched, by the worker's own rule for the bundled tools folder (`bundledDirOf`, apps/worker/src/tools.ts):
+ * `AIM_BUNDLED_TOOLS_DIR` when `env` sets it (it names the platform's folder itself, `.../vendor/tools/win32-x64`; set to nothing it names none: undefined),
+ * else the repo's own `vendor/tools/<platform>-<arch>`.
+ */
+export function fetchedToolsDir(root, key, env) {
+  const named = env.AIM_BUNDLED_TOOLS_DIR;
+  if (named === undefined) return vendorToolsDir(root, key);
+  return named === '' ? undefined : named;
+}
 
 /**
  * Whether `p` is a relative path made of plain forward-slash segments: no empty, `.` or `..` segment, no drive or stream colon, no
@@ -127,7 +151,6 @@ function descriptionProblems(label, tool) {
     if (typeof tool[field] !== 'string' || tool[field] === '') problems.push(`${label} has no ${field}`);
   }
   if (!KINDS.includes(tool.kind)) problems.push(`${label}: kind ${JSON.stringify(tool.kind)} is none of ${KINDS.join(', ')}`);
-  if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (!Array.isArray(tool.provides) || tool.provides.length === 0 || !tool.provides.every((p) => PROGRAM.test(p))) problems.push(`${label}.provides is a non-empty list of program names`);
   if (typeof tool.builtBy?.name !== 'string' || typeof tool.builtBy.thirdParty !== 'boolean') problems.push(`${label}.builtBy needs a name and thirdParty (true or false)`);
   else problems.push(...urlProblems(`${label}.builtBy.url`, tool.builtBy.url));
@@ -136,11 +159,18 @@ function descriptionProblems(label, tool) {
   return problems;
 }
 
+/** What every fetched entry says about itself: its description, its source and the pages its values were read from. */
+function entryProblems(label, entry) {
+  const problems = descriptionProblems(label, entry);
+  problems.push(...urlProblems(`${label}.sourceUrl`, entry.sourceUrl));
+  if (!Array.isArray(entry.sources) || entry.sources.length === 0) problems.push(`${label}.sources lists the pages the values were read from`);
+  else problems.push(...entry.sources.flatMap((source) => urlProblems(`${label}.sources`, source)));
+  return problems;
+}
+
 function toolProblems(label, tool, manifest) {
-  const problems = descriptionProblems(label, tool);
-  problems.push(...urlProblems(`${label}.sourceUrl`, tool.sourceUrl));
-  if (!Array.isArray(tool.sources) || tool.sources.length === 0) problems.push(`${label}.sources lists the pages the values were read from`);
-  else problems.push(...tool.sources.flatMap((source) => urlProblems(`${label}.sources`, source)));
+  const problems = entryProblems(label, tool);
+  if (typeof tool.ships !== 'boolean') problems.push(`${label}.ships is true or false`);
   if (tool.kind === 'zip' || tool.kind === 'msi-admin') problems.push(...downloadProblems(label, tool, manifest.allowedHosts));
   if (tool.kind === 'pip-venv') {
     if (!safeRelative(tool.requirements)) problems.push(`${label}.requirements ${JSON.stringify(tool.requirements)} is not a safe relative path`);
@@ -149,13 +179,51 @@ function toolProblems(label, tool, manifest) {
   return problems;
 }
 
-/** The tools of one platform key, and which program is provided by two. */
+/** The program of the Node entry of `key`, as the `to` of one of its files: the one `build:app --with-node` leaves in `<out>/node/` and the app starts. */
+export const nodeProgramOf = (key) => (key.startsWith('win32-') ? 'node.exe' : 'bin/node');
+
+/**
+ * The Node entry of a platform: a zip from nodejs.org alone (not any host of the tools' list), providing the program `node` and nothing else, keeping
+ * the program and Node's LICENSE. It is not a tool: it carries no `ships` field, and a tool of the same name, or one that provides `node`, is refused
+ * (see `platformProblems`), so the entry cannot be taken for a tool nor a tool for the entry.
+ */
+function nodeProblems(key, node, manifest) {
+  const label = `${key}/${NODE_NAME}`;
+  const problems = entryProblems(label, node);
+  if (node.kind !== 'zip') problems.push(`${label}.kind is zip (the only archive kind of Node's Windows build)`);
+  else problems.push(...downloadProblems(label, node, manifest.allowedHosts));
+  let host;
+  try {
+    host = new URL(node.url).hostname;
+  } catch {
+    host = undefined;
+  }
+  if (host !== NODE_HOST) problems.push(`${label}.url: Node is fetched from ${NODE_HOST} only, not ${String(host)}`);
+  if (node.provides?.length !== 1 || node.provides[0] !== NODE_NAME) problems.push(`${label}.provides is exactly ["${NODE_NAME}"]`);
+  if (node.ships !== undefined) problems.push(`${label} is not a tool: it has no ships field`);
+  if (Array.isArray(node.files)) {
+    for (const wanted of [nodeProgramOf(key), 'LICENSE']) {
+      if (!node.files.some((file) => file.to === wanted)) problems.push(`${label}.files keeps no ${wanted} (the program and Node's licence travel together)`);
+    }
+  }
+  return problems;
+}
+
+/** The name rules of one tool: a plain folder name, and not Node's (Node is the platform's own entry, never a tool, and no tool may provide it). */
+function toolNameProblems(key, name, tool) {
+  const problems = TOOL_NAME.test(name) ? [] : [`tool name ${JSON.stringify(name)} is not a plain folder name`];
+  if (name === NODE_NAME) problems.push(`${key}: a tool named ${NODE_NAME} is refused: Node is the platform's own ${NODE_NAME} entry, not a tool`);
+  if (Array.isArray(tool.provides) && tool.provides.includes(NODE_NAME)) problems.push(`${key}/${name} provides ${NODE_NAME}: Node is not a tool and no tool may stand in for it`);
+  return problems;
+}
+
+/** The tools of one platform key, which program is provided by two, and its Node. */
 function platformProblems(key, platform, manifest) {
   const problems = KEY.test(key) ? [] : [`platform key ${JSON.stringify(key)} is not <win32|linux|darwin>-<x64|arm64>`];
   const providedBy = new Map();
+  if (platform.node !== undefined) problems.push(...nodeProblems(key, platform.node, manifest));
   for (const [name, tool] of Object.entries(platform.tools ?? {})) {
-    if (!TOOL_NAME.test(name)) problems.push(`tool name ${JSON.stringify(name)} is not a plain folder name`);
-    problems.push(...toolProblems(`${key}/${name}`, tool, manifest));
+    problems.push(...toolNameProblems(key, name, tool), ...toolProblems(`${key}/${name}`, tool, manifest));
     for (const program of Array.isArray(tool.provides) ? tool.provides : []) {
       if (providedBy.has(program)) problems.push(`${key}: ${program} is provided by both ${providedBy.get(program)} and ${name}`);
       providedBy.set(program, name);
@@ -171,6 +239,22 @@ export function manifestProblems(manifest) {
     .filter((field) => !Array.isArray(manifest[field]) || manifest[field].length === 0 || !manifest[field].every((h) => HOST.test(h)))
     .map((field) => `${field} is a non-empty list of host names (no scheme, no path)`);
   for (const [key, platform] of Object.entries(manifest.platforms ?? {})) problems.push(...platformProblems(key, platform, manifest));
+  return problems;
+}
+
+/**
+ * Where the pinned Node's major disagrees with `.node-version` (`text` is that file): every platform that pins a Node pins the same major, which
+ * the Docker image (`node:24`) and the Jenkins agents run too.
+ */
+export function nodePinProblems(manifest, text) {
+  const wanted = String(text ?? '').trim().replace(/^v/, '').split('.')[0];
+  if (!/^\d+$/.test(wanted)) return ['.node-version holds no major version to compare Node with'];
+  const problems = [];
+  for (const [key, platform] of Object.entries(manifest.platforms ?? {})) {
+    if (platform.node === undefined) continue;
+    const major = String(platform.node.version ?? '').split('.')[0];
+    if (major !== wanted) problems.push(`${key}'s Node is ${String(platform.node.version)} but .node-version says ${wanted}`);
+  }
   return problems;
 }
 

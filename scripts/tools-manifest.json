@@ -1,10 +1,31 @@
 {
   "schema": 1,
   "note": "Data only: scripts/tools-manifest.mjs validates it and scripts/tools-fetch.mjs (corepack pnpm tools:fetch) reads it. Every value was read from the publisher's own page, release record or a winget-pkgs manifest on the date in `readOn`, never from a download made here. A bump edits this file and the Dockerfile pin together (scripts/tools-manifest.test.mjs fails on a difference).",
-  "allowedHosts": ["github.com", "sourceforge.net"],
+  "allowedHosts": ["github.com", "sourceforge.net", "nodejs.org"],
   "redirectHosts": ["github.com", "githubusercontent.com", "sourceforge.net"],
   "platforms": {
     "win32-x64": {
+      "node": {
+        "provides": ["node"],
+        "version": "24.22.3",
+        "kind": "zip",
+        "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip",
+        "file": "node-v24.22.3-win-x64.zip",
+        "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
+        "size": 37762649,
+        "maxBytes": 50331648,
+        "files": [
+          { "from": "node-v24.22.3-win-x64/node.exe", "to": "node.exe" },
+          { "from": "node-v24.22.3-win-x64/LICENSE", "to": "LICENSE" }
+        ],
+        "limits": { "maxEntries": 20000, "maxUnpackedBytes": 536870912 },
+        "licence": "MIT",
+        "sourceUrl": "https://github.com/nodejs/node/tree/v24.22.3",
+        "builtBy": { "name": "the Node.js project", "thirdParty": false, "url": "https://nodejs.org/dist/v24.22.3/" },
+        "builtByNote": "NOT a tool: the program the desktop app starts AIM's server with (design 6.1, D106), kept beside the tools only because it is fetched the same way (https, the host list, the hash before unpacking, the lock). It is not in `tools`, so the worker's resolver, the tools report and tools/<platform>-<arch>/ of a build folder never learn of it; `build:app --with-node` copies it to <out>/node/. The official build from nodejs.org (the only host this entry may name), the same major as .node-version; every 24.x has ABI 137, so better-sqlite3's prebuilds fit it. Only node.exe and LICENSE are kept: AIM runs `node start.mjs`, so npm, npx, corepack and their node_modules are left out; the LICENSE is Node's own, with the bundled dependencies' licences. The hash is the one in nodejs.org's SHASUMS256.txt (also published signed), the size the Content-Length of a HEAD request on 2026-11-18.",
+        "readOn": "2026-11-18",
+        "sources": ["https://nodejs.org/dist/v24.22.3/SHASUMS256.txt", "https://nodejs.org/dist/index.json"]
+      },
       "tools": {
         "ffmpeg": {
           "provides": ["ffmpeg", "ffprobe"],

@@ -11,8 +11,8 @@ import { listFiles } from './list-files.mjs';
 const ROOT = path.join(import.meta.dirname, '..');
 const SELF = 'scripts/windows-image-gone.test.mjs';
 
-/** What the image was called: its Dockerfile, the variable it set, a `-win` registry tag (`:<version>-win`, `1.18.1-win`, `latest-win`) and its local name `aim-ci-win`. */
-const NAMES = /Dockerfile\.windows|AIM_IN_CONTAINER|(?<=[\d>])-win\b|latest-win\b|aim-ci-win\b/;
+/** What the image was called: its Dockerfile, the variable it set, a `-win` registry tag (`:<version>-win`, `1.18.1-win`, `latest-win`) and its local name `aim-ci-win`. A `-win-x64` archive name (Node's own Windows zip, `node-v24.22.3-win-x64.zip`) is no tag of it. */
+const NAMES = /Dockerfile\.windows|AIM_IN_CONTAINER|(?<=[\d>])-win\b(?!-x64)|latest-win\b|aim-ci-win\b/;
 
 /** Where the past may still be told: docs/ (the plan, the register, the specs, the guides), the CHANGELOG, and the original spec at the root (a record of what was designed). */
 const HISTORY = (file) => file.startsWith('docs/') || file === 'CHANGELOG.md' || file.startsWith('AIM — Automatic Import Machine Spec');
@@ -22,7 +22,7 @@ describe('the Windows container image is not named any more', () => {
     for (const named of ['COPY Dockerfile.windows dist', 'AIM_IN_CONTAINER=1', ':<version>-win', 'aim:1.18.1-win', 'aim:latest-win', 'aim-ci-win:abcdef12']) {
       assert.match(named, NAMES, named);
     }
-    for (const kept of ['fake-win-helper.mjs', 'scripts/build-win-helper.mjs', 'dnglab-win-x64_v0.8.0.zip', 'volume-lister-win.ts', 'aim-win-helper-', ':<version>-arm64', 'win32-x64']) {
+    for (const kept of ['fake-win-helper.mjs', 'scripts/build-win-helper.mjs', 'dnglab-win-x64_v0.8.0.zip', 'node-v24.22.3-win-x64.zip','volume-lister-win.ts', 'aim-win-helper-', ':<version>-arm64', 'win32-x64']) {
       assert.doesNotMatch(kept, NAMES, kept);
     }
   });

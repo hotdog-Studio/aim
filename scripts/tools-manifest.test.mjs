@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { URL } from 'node:url';
 import { git } from './git.mjs';
 import { ascmhlVersion, dockerfilePin } from './lane-tools.mjs';
-import { loadManifest, manifestProblems, pinProblems, platformKey, safeRelative, toolsOf } from './tools-manifest.mjs';
+import { loadManifest, manifestProblems, nodeOf, nodePinProblems, pinProblems, platformKey, safeRelative, toolsOf } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 const manifest = loadManifest();
@@ -23,6 +23,68 @@ describe('the tools manifest', () => {
     assert.deepEqual(Object.keys(manifest.platforms), ['win32-x64']);
     assert.deepEqual(Object.keys(toolsOf(manifest, 'win32-x64')), ['ffmpeg', 'rclone', 'restic', 'dnglab', 'hugin', 'ascmhl']);
     assert.equal(platformKey('win32', 'x64'), 'win32-x64');
+  });
+
+  describe('Node (design 6.1, D106): pinned beside the tools, and not one of them', () => {
+    const pinned = () => nodeOf(manifest, 'win32-x64');
+    const mutateNode = (change) => {
+      const m = win();
+      change(nodeOf(m, 'win32-x64'), m);
+      return manifestProblems(m).join('\n');
+    };
+
+    it('is the official zip of the .node-version major, from nodejs.org, with its hash, and keeps node.exe and the licence', () => {
+      const node = pinned();
+      const nodeVersion = readFileSync(path.join(ROOT, '.node-version'), 'utf8');
+      const wanted = nodeVersion.trim().replace(/^v/, '').split('.')[0];
+      assert.equal(node.version.split('.')[0], wanted, `the pinned Node ${node.version} and .node-version ${wanted} are one major`);
+      assert.deepEqual(nodePinProblems(manifest, nodeVersion), []);
+      assert.equal(node.version, '24.22.3');
+      assert.equal(node.url, 'https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip');
+      assert.match(node.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(node.kind, 'zip');
+      assert.deepEqual(node.provides, ['node']);
+      assert.deepEqual(node.files.map((f) => f.to), ['node.exe', 'LICENSE']);
+      assert.ok(node.url.includes(node.version) && node.file.includes(node.version));
+      assert.ok(node.size <= node.maxBytes);
+    });
+
+    it("is not a tool: toolsOf and the tools the worker offers for fetching never list it", async () => {
+      assert.ok(!Object.hasOwn(toolsOf(manifest, 'win32-x64'), 'node'));
+      assert.ok(!Object.values(toolsOf(manifest, 'win32-x64')).some((t) => t.provides.includes('node')));
+      const needs = await import(new URL('../apps/worker/src/tool-needs.ts', import.meta.url).href);
+      assert.ok(!needs.toolNames().includes('node'), 'the worker asks for no program named node');
+      assert.ok(!needs.FETCHED_ON_WINDOWS.has('node'), 'node is not offered as a fetched tool');
+    });
+
+    it("refuses a major that is not .node-version's, and a .node-version that has no major", () => {
+      assert.match(nodePinProblems(manifest, '22\n').join('\n'), /win32-x64's Node is 24\.22\.3 but \.node-version says 22/);
+      assert.deepEqual(nodePinProblems(manifest, 'v24.0.0\n'), []);
+      assert.match(nodePinProblems(manifest, 'lts').join('\n'), /no major version/);
+      assert.deepEqual(nodePinProblems({ platforms: { 'win32-x64': { tools: {} } } }, '24'), [], 'a platform with no Node pins none');
+    });
+
+    it("refuses a Node from any host but nodejs.org (a host on the tools' list included), and a hash, https or archive that is wrong", () => {
+      assert.match(mutateNode((n) => (n.url = 'https://github.com/nodejs/node/releases/download/v24.22.3/node.zip')), /Node is fetched from nodejs\.org only, not github\.com/);
+      assert.match(mutateNode((n) => (n.url = 'https://nodejs.org.evil.example/node.zip')), /host nodejs\.org\.evil\.example is not on the allow-list/);
+      assert.match(mutateNode((n) => (n.url = 'https://example.org/node.zip')), /host example\.org/);
+      assert.match(mutateNode((n) => (n.url = n.url.replace('https:', 'http:'))), /is not https/);
+      assert.match(mutateNode((n) => delete n.sha256), /sha256/);
+      assert.match(mutateNode((n) => (n.sha256 = 'ABC')), /sha256/);
+      assert.match(mutateNode((n) => (n.kind = 'msi-admin')), /kind is zip/);
+      assert.match(mutateNode((n) => delete n.version), /no version/);
+      assert.match(mutateNode((n) => delete n.licence), /no licence/);
+      assert.match(mutateNode((_, m) => (m.allowedHosts = ['github.com'])), /node\.url: host nodejs\.org is not on the allow-list/);
+    });
+
+    it('refuses the mark put the wrong way: a tool named node, a tool that provides node, a Node that provides more or is marked as a tool, a Node that keeps no program or no licence', () => {
+      assert.match(mutateNode((_, m) => (toolsOf(m, 'win32-x64').node = structuredClone(toolsOf(m, 'win32-x64').rclone))), /a tool named node is refused/);
+      assert.match(mutateNode((_, m) => (toolsOf(m, 'win32-x64').rclone.provides = ['rclone', 'node'])), /rclone provides node/);
+      assert.match(mutateNode((n) => (n.provides = ['node', 'npm'])), /provides is exactly \["node"\]/);
+      assert.match(mutateNode((n) => (n.ships = true)), /is not a tool: it has no ships field/);
+      assert.match(mutateNode((n) => (n.files = n.files.filter((f) => f.to !== 'node.exe'))), /keeps no node\.exe/);
+      assert.match(mutateNode((n) => (n.files = n.files.filter((f) => f.to !== 'LICENSE'))), /keeps no LICENSE/);
+    });
   });
 
   it('gives every entry every field the fetch and the notices need', () => {
@@ -70,7 +132,7 @@ describe('the tools manifest', () => {
   it('has no http URL anywhere, and every download host is on the short allow-list', () => {
     const text = readFileSync(path.join(import.meta.dirname, 'tools-manifest.json'), 'utf8');
     assert.doesNotMatch(text, /http:\/\//);
-    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net']);
+    assert.deepEqual(manifest.allowedHosts, ['github.com', 'sourceforge.net', 'nodejs.org']);
     for (const tool of Object.values(toolsOf(manifest, 'win32-x64'))) {
       if (tool.url === undefined) continue;
       const { protocol, hostname } = new URL(tool.url);

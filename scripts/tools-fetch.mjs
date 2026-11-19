@@ -6,9 +6,15 @@
 //   corepack pnpm tools:fetch                         everything the manifest lists for this machine: the zip tools, then ascmhl, then Hugin LAST
 //   corepack pnpm tools:fetch --only=ffmpeg,rclone    only those
 //   corepack pnpm tools:fetch --skip=hugin            all but those (Hugin is the one tool that is not merely unpacked: see below)
+//   corepack pnpm tools:fetch --only=node             only AIM's own Node (the program the desktop app starts the server with; see below)
 //   corepack pnpm tools:fetch --from=<folder>         use archives already downloaded to <folder> (same hash check; for a machine behind a proxy)
+//   corepack pnpm tools:fetch --to=<folder>           put the platform's tools in <folder> (what AIM_BUNDLED_TOOLS_DIR names: the `win32-x64` folder) instead of vendor/tools/<platform>-<arch>
 //   corepack pnpm tools:fetch --dry-run               say what it would fetch, from where and how large; touch nothing
 //   corepack pnpm tools:fetch --python=<python.exe>   the Python for ascmhl, when PATH has none
+//
+// Node (design 6.1, D106) is fetched by this command too, with the same checks, into `<platform folder>/node/` (a program, the licence, the marker). It is
+// NOT a tool: the manifest keeps it beside `tools`, the worker's resolver and the tools report never learn of it, and `build:app --with-node` is what copies it
+// into a build folder (`<out>/node/`).
 //
 // Where: `vendor/tools/<platform>-<arch>/<tool>/...` in the checkout (git ignores it; apps/worker/src/tools.ts reads it as the bundled place and
 // scripts/build-app.mjs copies it into a build folder). What it will not do: edit PATH or the registry itself, ask for administrator rights, start a
@@ -37,7 +43,7 @@ import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { downloadFile, hashFile, loadVerified } from './tools-download.mjs';
-import { loadManifest, manifestProblems, MARKER, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { loadManifest, manifestProblems, MARKER, NODE_NAME, nodeOf, platformKey, readFetchState, STATE_FILE, stateOf, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 import { createdAt, readWindows } from './test-processes.mjs';
 import { endProcessTree, runInstaller, runProgram, systemDirectory } from './tools-run.mjs';
 import { unzipFiles } from './tools-zip.mjs';
@@ -562,6 +568,12 @@ async function dryRun({ names, all, platformDir, platform, root, key }, deps) {
 /** zip tools first, then ascmhl (pip), then the installer tool (Hugin) LAST: the one that is not merely unpacked comes after everything else is in place. */
 const KIND_ORDER = ['zip', 'pip-venv', 'msi-admin'];
 
+/** What the command fetches for `key`: its tools, then its Node (which is not a tool: it is the manifest's own `node` entry, offered here as one fetchable thing under the name `node`). */
+function fetchable(manifest, key) {
+  const node = nodeOf(manifest, key);
+  return node === undefined ? toolsOf(manifest, key) : { ...toolsOf(manifest, key), [NODE_NAME]: node };
+}
+
 /** The names of `list` that are no tool of `all` (an own-property test: `constructor` and `__proto__` are no tools). */
 const unknownNames = (list, all) => (list ?? []).filter((n) => !Object.hasOwn(all, n));
 
@@ -572,7 +584,7 @@ function chooseTools(options, deps, key) {
     for (const p of problems) deps.log(`manifest: ${p}`);
     return { end: { exitCode: 1, results: [] } };
   }
-  const all = toolsOf(deps.manifest, key);
+  const all = fetchable(deps.manifest, key);
   if (Object.keys(all).length === 0) {
     deps.log(`tools:fetch: the manifest lists no tools for ${key} (it lists ${Object.keys(deps.manifest.platforms).join(', ')}); nothing was fetched`);
     return { end: { exitCode: 1, results: [] } };
@@ -661,7 +673,7 @@ async function fetchAll({ names, all, platformDir, platform, root, options }, de
 }
 
 /**
- * The command. `options`: `{ root, platform, arch, only, skip, from, dryRun, python }`. `deps`: `manifest`, `download`, `run(file, args, { timeout })`
+ * The command. `options`: `{ root, platform, arch, only, skip, from, to, dryRun, python }` (`to`: the platform's folder of fetched tools, in place of `vendor/tools/<platform>-<arch>`). `deps`: `manifest`, `download`, `run(file, args, { timeout })`
  * (async, `{ status, stdout, stderr, error }`: the system Python, whose timeout ends the whole process tree), `runInstaller(file, args, { timeout })` (async: Windows' installer, whose timeout ends its process
  * tree), `systemDirectory()` (where Windows keeps msiexec, from the process loader), `identityOf(pid)` (for the lock), `now()` (ms), `sleep(ms)`,
  * `env`, `log(line)` (the lines of the result, stdout), `progress(line)` (stderr), and the test seams `request`, `timers`, `hooks`, `findPython`.
@@ -672,7 +684,7 @@ export async function fetchTools(options, deps) {
   const key = platformKey(platform, arch);
   const { all, names, end } = chooseTools(options, deps, key);
   if (end !== undefined) return end;
-  const platformDir = vendorToolsDir(root, key);
+  const platformDir = options.to ?? vendorToolsDir(root, key);
   if (options.dryRun === true) return dryRun({ names, all, platformDir, platform, root, key }, deps);
   if (deps.env?.NODE_TLS_REJECT_UNAUTHORIZED === '0') {
     deps.log('tools:fetch: NODE_TLS_REJECT_UNAUTHORIZED=0 turns certificate checking off for everything this command downloads; unset it and run again. Nothing was fetched.');
@@ -703,7 +715,7 @@ export async function fetchTools(options, deps) {
 
 // ── the command line ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--only=<tool>[,<tool>...]] [--skip=<tool>[,<tool>...]] [--from=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
+const USAGE = 'usage: tools-fetch.mjs [--dry-run] [--only=<tool>[,<tool>...]] [--skip=<tool>[,<tool>...]] [--from=<folder>] [--to=<folder>] [--python=<python.exe>] [--for=<platform>-<arch> (with --dry-run)]';
 
 /** A comma list as names, or undefined when it holds none (`--only=` and `--only=,` name nothing, which is an error and not "everything"). */
 const namesOf = (value) => {
@@ -715,6 +727,7 @@ const VALUED = {
   '--only': (value) => (namesOf(value) === undefined ? undefined : { only: namesOf(value) }),
   '--skip': (value) => (namesOf(value) === undefined ? undefined : { skip: namesOf(value) }),
   '--from': (value) => ({ from: path.resolve(value) }),
+  '--to': (value) => ({ to: path.resolve(value) }),
   '--python': (value) => ({ python: path.resolve(value) }),
   '--for': (value) => (/^[a-z0-9]+-[a-z0-9]+$/.test(value) ? { for: value } : undefined),
 };
