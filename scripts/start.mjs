@@ -56,6 +56,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 /** Set to 1 in a child's environment when its standard input is a pipe the supervisor holds: the child ends when it ends (`parentWatchOf`). */
 export const PARENT_WATCH_ENV = 'AIM_PARENT_WATCH';
 
+/** The desktop shell's secret for its own window (design 6.4): the web reads it; no other process of AIM may hold it (`childEnv`). */
+export const DESKTOP_SECRET_ENV = 'AIM_DESKTOP_SECRET';
+
 /** The file the supervisor and its children write their output to, when it is set (`openLogFile`). */
 export const LOG_FILE_ENV = 'AIM_LOG_FILE';
 
@@ -360,7 +363,8 @@ export function workerUrlOf(env) {
  * The environment of a child. The web server listens on `HOSTNAME` and `PORT`: when none is set (an empty one is left as it is) it gets
  * 127.0.0.1 and 8000, so a native run is reachable from this machine only (D73) and at the image's own address (Next's default would be
  * 3000). The image sets 0.0.0.0 and 8000 itself and keeps them. `helperPath`, when the supervisor found the helper
- * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `watch` sets
+ * beside itself, goes to both children as `AIM_HELPER_PATH`, so the worker does not guess it from its own folder. `AIM_DESKTOP_SECRET` (the desktop window's sign-in, design 6.4) stays in the web's
+ * environment only: the worker starts user scripts, plugins and every tool with its environment, and any of them could otherwise act as the signed-in window. `watch` sets
  * `AIM_PARENT_WATCH=1` (the child ends when its standard input does); without it the variable is removed, so a child whose stdin is not the
  * supervisor's pipe (Windows: the console or nothing) never takes its end as a stop.
  */
@@ -369,6 +373,7 @@ export function childEnv({ role, env, helperPath, watch = false }) {
   if (role === 'web' && out.HOSTNAME === undefined) out.HOSTNAME = '127.0.0.1';
   if (role === 'web' && out.PORT === undefined) out.PORT = '8000';
   if (helperPath !== undefined) out.AIM_HELPER_PATH = helperPath;
+  if (role !== 'web') delete out[DESKTOP_SECRET_ENV];
   if (watch) out[PARENT_WATCH_ENV] = '1';
   else delete out[PARENT_WATCH_ENV];
   return out;

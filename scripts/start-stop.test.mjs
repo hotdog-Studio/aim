@@ -119,6 +119,16 @@ describe('childEnv', () => {
     }
   });
 
+  it("the window's secret reaches the web only: the worker starts user scripts and tools, and any of them could act as the signed-in window (design 6.4)", () => {
+    const env = { AIM_DESKTOP_SECRET: 'ab'.repeat(32), PATH: 'x' };
+    assert.equal(childEnv({ role: 'web', env, helperPath: undefined }).AIM_DESKTOP_SECRET, 'ab'.repeat(32));
+    const worker = childEnv({ role: 'worker', env, helperPath: undefined });
+    assert.equal('AIM_DESKTOP_SECRET' in worker, false);
+    assert.equal(worker.PATH, 'x');
+    assert.equal(env.AIM_DESKTOP_SECRET, 'ab'.repeat(32), "the supervisor's own environment is not changed");
+    assert.equal('AIM_DESKTOP_SECRET' in childEnv({ role: 'worker', env: {}, helperPath: undefined }), false);
+  });
+
   it('copies the rest of the environment and does not change the one it was given', () => {
     const env = { PATH: 'x', AIM_AUTH: 'off' };
     const out = childEnv({ role: 'web', env, helperPath: undefined });
