@@ -1,0 +1,100 @@
+// The web mirrors the bridge's types (apps/web/src/lib/desktop.ts), because it cannot import the shell's package. This test pins the two
+// declarations together: it compiles a small file that imports `AimDesktop` and its parts from both sides and asks the compiler whether each
+// pair is the same type. A change to one side only makes the compiler report it, and this test fails with that report. A second compile, of a
+// deliberately different mirror, proves that the check can fail (a pass that could not fail would mean nothing).
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { describe, expect, it } from 'vitest';
+import { FILE_KIND_EXTENSIONS, fileKindOf } from '../../web/src/lib/desktop.ts';
+import { FILE_KINDS } from './pickers.ts';
+
+const SRC = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DESKTOP = path.resolve(SRC, '../../web/src/lib/desktop.ts');
+
+/** The types that must be the same on both sides: each is declared in one module of the shell, and under the same name in the web's file. */
+const PAIRS = [
+  ['AimDesktop', 'bridge'],
+  ['AimDesktopInfo', 'bridge'],
+  ['PageSettingsPatch', 'bridge'],
+  ['PickFolderOptions', 'bridge'],
+  ['PickFileOptions', 'bridge'],
+  ['DesktopSettings', 'settings'],
+  ['DesktopPlatform', 'paths'],
+  ['FileKind', 'pickers'],
+] as const;
+
+/** A source that fails to compile when a pair differs: `const x: Same<A, B> = true` is an error when `Same` is false. */
+function checkSource(web: string): string {
+  const lines = ['type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;'];
+  PAIRS.forEach(([name, shellModule], index) => {
+    const shellFile = `${SRC}/${shellModule}.ts`;
+    lines.push(`import type { ${name} as Shell${index} } from ${JSON.stringify(shellFile)};`);
+    lines.push(`import type { ${name} as Web${index} } from ${JSON.stringify(web)};`);
+    lines.push(`export const same${index}: Same<Shell${index}, Web${index}> = true;`);
+  });
+  return lines.join('\n');
+}
+
+/** The compiler's complaints about `source`, which sits beside the shell's files so its relative imports resolve. */
+function diagnosticsOf(source: string, overrides: Record<string, string> = {}): string[] {
+  const virtual = path.join(SRC, '__web-mirror-check__.ts');
+  const options: ts.CompilerOptions = {
+    strict: true,
+    noEmit: true,
+    target: ts.ScriptTarget.ES2023,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+    allowImportingTsExtensions: true,
+    skipLibCheck: true,
+    types: ['node'],
+    lib: ['lib.es2023.d.ts'],
+  };
+  const host = ts.createCompilerHost(options);
+  const original = host.getSourceFile.bind(host);
+  const files: Record<string, string> = { [virtual]: source, ...overrides };
+  host.getSourceFile = (fileName, languageVersion, ...rest) => {
+    const text = files[path.normalize(fileName)];
+    return text === undefined ? original(fileName, languageVersion, ...rest) : ts.createSourceFile(fileName, text, languageVersion, true);
+  };
+  const exists = host.fileExists.bind(host);
+  host.fileExists = (fileName) => path.normalize(fileName) in files || exists(fileName);
+  const read = host.readFile.bind(host);
+  host.readFile = (fileName) => files[path.normalize(fileName)] ?? read(fileName);
+  const program = ts.createProgram([virtual], options, host);
+  const checked = program.getSourceFile(virtual);
+  if (checked === undefined) throw new Error('the check file was not compiled');
+  return ts.getPreEmitDiagnostics(program, checked).map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+}
+
+describe('the web\'s mirror of the bridge', () => {
+  it('declares the same types as the shell, for every part of the bridge', () => {
+    expect(diagnosticsOf(checkSource(WEB_DESKTOP))).toEqual([]);
+  }, 60_000);
+
+  it('can fail: a mirror that drops a call, adds a field or widens a kind is reported', () => {
+    const real = ts.sys.readFile(WEB_DESKTOP) ?? '';
+    const copy = path.join(path.dirname(WEB_DESKTOP), '__mirror-copy__.ts');
+    const variants: Record<string, string> = {
+      'a dropped call': real.replace("  pickFile: (options: PickFileOptions) => Promise<string | null>;\n", ''),
+      'an added field': real.replace('  workerPort: number;\n', '  workerPort: number;\n  extra: boolean;\n'),
+      'a widened kind': real.replace("export type FileKind = 'lut';", "export type FileKind = 'lut' | 'photo';"),
+      'a call that may answer undefined': real.replace('pickFolder: (options: PickFolderOptions) => Promise<string | null>', 'pickFolder: (options: PickFolderOptions) => Promise<string | null | undefined>'),
+    };
+    // Control: an unchanged copy compiles clean, so a variant's complaint is about its change and not about the copy.
+    expect(diagnosticsOf(checkSource(copy), { [copy]: real })).toEqual([]);
+    for (const [name, changed] of Object.entries(variants)) {
+      expect(changed, `${name} was not applied`).not.toBe(real);
+      expect(diagnosticsOf(checkSource(copy), { [copy]: changed }).length, name).toBeGreaterThan(0);
+    }
+  }, 120_000);
+
+  it('filters each kind to the same extension in the web\'s table as in the shell\'s list', () => {
+    expect(Object.keys(FILE_KIND_EXTENSIONS).sort()).toEqual(Object.keys(FILE_KINDS).sort());
+    for (const [kind, { extensions }] of Object.entries(FILE_KINDS)) {
+      expect(extensions).toHaveLength(1);
+      expect(FILE_KIND_EXTENSIONS[kind as keyof typeof FILE_KINDS]).toBe(`.${extensions[0]}`);
+      expect(fileKindOf(`.${extensions[0]}`)).toBe(kind);
+    }
+  });
+});

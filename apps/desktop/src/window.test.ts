@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, INFO_ARGUMENT, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
+import type { PickerDialog } from './pickers.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
 import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
@@ -469,6 +470,7 @@ function fakeWindow() {
 
 function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const fake = fakeWindow();
+  const showOpenDialog = vi.fn<PickerDialog['showOpenDialog']>(async () => ({ canceled: false, filePaths: [String.raw`D:\Photos`] }));
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
@@ -479,9 +481,10 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
     openExternal,
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
     settings: { read: async () => ({ ...stored }), write: async (next) => void (stored = next) },
+    dialog: { showOpenDialog },
     handlers: full,
   });
-  return { ...fake, shell, registered, openExternal };
+  return { ...fake, shell, registered, openExternal, showOpenDialog };
 }
 
 describe('createShellWindow', () => {
@@ -511,7 +514,18 @@ describe('createShellWindow', () => {
     expect(w.nav.fire('will-navigate', 'https://example.com/')).toBe(true);
     expect(w.openExternal).toHaveBeenCalledWith('https://example.com/');
     expect(w.session.request('media')).toBe(false);
-    expect([...w.registered.keys()].sort()).toEqual([CHANNELS.getSettings, CHANNELS.setSettings]);
+    expect([...w.registered.keys()].sort()).toEqual([CHANNELS.pickFile, CHANNELS.pickFolder, CHANNELS.getSettings, CHANNELS.setSettings]);
+  });
+
+  it('answers the pickers\' calls through the window\'s own dialog, and only for the window\'s own top frame', async () => {
+    const w = shellWindow();
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/settings`, parent: null } };
+    await expect(w.registered.get(CHANNELS.pickFolder)?.(own, { defaultPath: String.raw`C:\Users` })).resolves.toBe(String.raw`D:\Photos`);
+    expect(w.showOpenDialog).toHaveBeenCalledWith({ properties: ['openDirectory', 'createDirectory'], defaultPath: String.raw`C:\Users` });
+    await expect(w.registered.get(CHANNELS.pickFile)?.({ ...own, sender: { id: 8 } }, { kind: 'lut' })).rejects.toThrow();
+    await expect(w.registered.get(CHANNELS.pickFile)?.({ ...own, senderFrame: { url: 'https://example.com/', parent: null } }, { kind: 'lut' })).rejects.toThrow();
+    expect(w.showOpenDialog).toHaveBeenCalledTimes(1);
   });
 
   it('answers the bridge\'s calls only for the window\'s own contents, by id, from its top frame on the origin', async () => {

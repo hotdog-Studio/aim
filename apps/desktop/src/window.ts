@@ -10,6 +10,7 @@ import { infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
+import type { PickerDialog } from './pickers.ts';
 import type { ShellWindow, WindowHandlers } from './shell.ts';
 
 /** The request header the window's secret travels in; the web reads it (`apps/web/src/server/desktop.ts`). */
@@ -91,7 +92,7 @@ export function attachSecret(session: Pick<SessionLike, 'webRequest'>, origin: s
   session.webRequest.onHeadersReceived((details, callback) => callback(redirectsOutside(details, origin) ? { cancel: true } : {}));
 }
 
-/** The permissions the web needs: copying text with the clipboard. Anything else it asks for is refused (the pickers are native, Task 220). */
+/** The permissions the web needs: copying text with the clipboard. Anything else it asks for is refused (the pickers are native: `pickers.ts`). */
 export const ALLOWED_PERMISSIONS: readonly string[] = ['clipboard-sanitized-write'];
 
 /** Refuses every permission request and check, and every device, except the ones in `ALLOWED_PERMISSIONS`. */
@@ -282,7 +283,9 @@ export interface ShellWindowDeps {
   /** Electron's `ipcMain`. */
   ipc: IpcMainLike;
   settings: SettingsAccess;
-  /** Where the real error of a failed settings call goes (the main process's log); the page is told a fixed sentence. */
+  /** The system's open dialog on this window (Electron's `dialog.showOpenDialog` with the window bound): what the pickers open (design 6.5). */
+  dialog: PickerDialog;
+  /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
   handlers: WindowHandlers;
   now?: () => number;
@@ -321,7 +324,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.log));
+      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.log));
     },
     loadApp: (origin) => load(`${origin}/`),
     reveal: () => {

@@ -35,16 +35,20 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     requestLock: () => app.requestSingleInstanceLock(),
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
-    createWindow: (handlers) =>
-      createShellWindow({
-        win: new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools })),
+    createWindow: (handlers) => {
+      const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools }));
+      return createShellWindow({
+        win,
         staticDir: plan.staticDir,
         openExternal: (url) => void electronShell.openExternal(url),
         ipc: ipcMain,
         settings,
-        log: (error) => console.error('aim: the settings file failed:', error),
+        // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.
+        dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
+        log: (error) => console.error('aim: a settings or dialog call failed:', error),
         handlers,
-      }),
+      });
+    },
     readSettings: settings.read,
     writeSettings: settings.write,
     isPortFree: (port) => isPortFree(port),

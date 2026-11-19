@@ -1,0 +1,68 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FILE_KIND_EXTENSIONS, aimDesktop, fileKindOf } from './desktop.ts';
+import type { AimDesktop } from './desktop.ts';
+
+const holder = globalThis as { aimDesktop?: unknown };
+
+function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown {
+  return {
+    version: '1.19.0',
+    platform: 'win32',
+    importFolderNote: null,
+    getSettings: vi.fn(),
+    setSettings: vi.fn(),
+    pickFolder: vi.fn(),
+    pickFile: vi.fn(),
+    ...extra,
+  };
+}
+
+describe('aimDesktop', () => {
+  afterEach(() => {
+    delete holder.aimDesktop;
+  });
+
+  it('is undefined where there is no bridge: a browser, and the server, which has no window at all', () => {
+    expect(aimDesktop()).toBeUndefined();
+  });
+
+  it('is the bridge the shell exposed', () => {
+    const found = bridge({ importFolderNote: 'Kept out of OneDrive' });
+    holder.aimDesktop = found;
+    expect(aimDesktop()).toBe(found);
+  });
+
+  it('is the same object every time, so a component that reads it twice sees no change', () => {
+    holder.aimDesktop = bridge();
+    expect(aimDesktop()).toBe(aimDesktop());
+  });
+
+  it.each([
+    ['null', null],
+    ['text', 'aimDesktop'],
+    ['an element that has the id aimDesktop (the browser names an element on window)', { nodeType: 1, id: 'aimDesktop' }],
+    ['a bridge with no version', bridge({ version: undefined })],
+    ['a bridge on a platform the app is not built for', bridge({ platform: 'darwin' })],
+    ['a bridge whose note is a number', bridge({ importFolderNote: 7 })],
+    ['a bridge with no folder picker', bridge({ pickFolder: undefined })],
+    ['a bridge whose file picker is not a function', bridge({ pickFile: 'yes' })],
+    ['a bridge with no settings call', bridge({ getSettings: undefined })],
+  ])('is undefined for %s', (_name, found) => {
+    holder.aimDesktop = found;
+    expect(aimDesktop()).toBeUndefined();
+  });
+});
+
+describe('fileKindOf', () => {
+  it('names the shell\'s kind for the extension a field declares, with or without its dot, in any case', () => {
+    for (const extension of ['.cube', 'cube', '.CUBE', 'Cube']) expect(fileKindOf(extension), extension).toBe('lut');
+  });
+
+  it('has no kind for an extension the shell has no dialog for, or for what is not text', () => {
+    for (const extension of ['.jpg', '*', '', '.', '.cube.exe', 'cu be', undefined, null, 3, ['.cube']]) expect(fileKindOf(extension), String(extension)).toBeUndefined();
+  });
+
+  it('has one kind, and its extension is in the table', () => {
+    expect(FILE_KIND_EXTENSIONS).toEqual({ lut: '.cube' });
+  });
+});

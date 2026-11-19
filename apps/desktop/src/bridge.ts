@@ -1,11 +1,12 @@
 // The page's bridge to the shell (design 6.2, 6.5): `window.aimDesktop`, as the preload exposes it. The shape is defined once, here, as types
-// that a test and the preload both import; the web mirrors it in `apps/web/src/lib/desktop.ts` (Task 220). Plain logic: the IPC call and the
+// that a test and the preload both import; the web mirrors it in `apps/web/src/lib/desktop.ts`, and `web-mirror.test.ts` fails when the two differ. Plain logic: the IPC call and the
 // preload's `exposeInMainWorld` come in as parameters, and nothing here loads Electron.
 //
 // What the page gets is only what it could not do for itself and what it may know: the app's version, the platform, a sentence about the
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
 // page did not already have (design 6.4); the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
 import type { DesktopPlatform } from './paths.ts';
+import type { FileKind } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
 
 /** What the page is told at once, without a call: the window is started with it (`infoArgument`). */
@@ -24,16 +25,37 @@ export type PageSetting = (typeof PAGE_SETTINGS)[number];
 /** What `setSettings` takes. */
 export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
 
-/** `window.aimDesktop` in this wave: the information and the settings calls. The pickers come with Task 220 and the rest in wave 3. */
+/**
+ * What `pickFolder` takes: a folder for the dialog to start in, which need not exist. Nothing else: the dialog is the user's, not the
+ * page's (`pickers.ts`).
+ */
+export interface PickFolderOptions {
+  defaultPath?: string;
+}
+
+/** What `pickFile` takes: the kind of file from the shell's fixed list (`FILE_KINDS`), and a folder to start in. Never a filter of the page's own. */
+export interface PickFileOptions {
+  kind: FileKind;
+  defaultPath?: string;
+}
+
+/**
+ * `window.aimDesktop` in this wave: the information, the settings calls and the system's folder and file dialogs (design 6.5). A picker
+ * answers with the path the user chose, or `null` when they cancelled. The rest comes in wave 3.
+ */
 export interface AimDesktop extends AimDesktopInfo {
   getSettings: () => Promise<DesktopSettings>;
   setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
+  pickFolder: (options: PickFolderOptions) => Promise<string | null>;
+  pickFile: (options: PickFileOptions) => Promise<string | null>;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
 export const CHANNELS = {
   getSettings: 'aim:settings:get',
   setSettings: 'aim:settings:set',
+  pickFolder: 'aim:pick:folder',
+  pickFile: 'aim:pick:file',
 } as const;
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
@@ -66,7 +88,7 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
 
-/** The bridge: the information, and the settings calls over `invoke`. Each call carries the patch the page gave and nothing else. */
+/** The bridge: the information, and the calls over `invoke`. Each call carries what the page gave and nothing else; the main process checks it (`ipc.ts`). */
 export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
   return {
     version: info.version,
@@ -74,6 +96,8 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     importFolderNote: info.importFolderNote,
     getSettings: async () => (await invoke(CHANNELS.getSettings)) as DesktopSettings,
     setSettings: async (patch) => (await invoke(CHANNELS.setSettings, patch)) as DesktopSettings,
+    pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
+    pickFile: async (options) => (await invoke(CHANNELS.pickFile, options)) as string | null,
   };
 }
 

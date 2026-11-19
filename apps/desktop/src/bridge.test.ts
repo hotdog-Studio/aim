@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BRIDGE_NAME, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
+import { FILE_KINDS } from './pickers.ts';
 
 const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.' };
 
@@ -23,9 +24,9 @@ describe('the information the window starts with', () => {
 });
 
 describe('the bridge', () => {
-  it('has the information and the two settings calls, and nothing else', () => {
+  it('has the information, the two settings calls and the two pickers, and nothing else', () => {
     const bridge = createBridge(INFO, vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['getSettings', 'importFolderNote', 'platform', 'setSettings', 'version']);
+    expect(Object.keys(bridge).sort()).toEqual(['getSettings', 'importFolderNote', 'pickFile', 'pickFolder', 'platform', 'setSettings', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
@@ -50,6 +51,29 @@ describe('the bridge', () => {
     await expect(bridge.getSettings()).resolves.toEqual({ channel: CHANNELS.getSettings });
     await expect(bridge.setSettings({ network: true })).resolves.toEqual({ channel: CHANNELS.setSettings });
     expect(invoke.mock.calls).toEqual([[CHANNELS.getSettings], [CHANNELS.setSettings, { network: true }]]);
+  });
+
+  it('sends each picker over its own channel with the options the page gave and no more, and answers with what came back', async () => {
+    const invoke = vi.fn(async (channel: string) => (channel === CHANNELS.pickFolder ? String.raw`D:\Photos` : null));
+    const bridge = createBridge(INFO, invoke);
+    await expect(bridge.pickFolder({ defaultPath: String.raw`C:\Users` })).resolves.toBe(String.raw`D:\Photos`);
+    await expect(bridge.pickFile({ kind: 'lut', defaultPath: '/luts' })).resolves.toBeNull();
+    expect(invoke.mock.calls).toEqual([
+      [CHANNELS.pickFolder, { defaultPath: String.raw`C:\Users` }],
+      [CHANNELS.pickFile, { kind: 'lut', defaultPath: '/luts' }],
+    ]);
+    expect(CHANNELS.pickFolder).not.toBe(CHANNELS.pickFile);
+  });
+
+  it('offers the page no filter, title or properties: the type refuses them, as the main process does', () => {
+    const bridge = createBridge(INFO, vi.fn());
+    // @ts-expect-error a file is asked for by kind, never by an extension list of the page's
+    void bridge.pickFile({ kind: 'lut', extensions: ['*'] });
+    // @ts-expect-error a kind outside the shell's fixed list
+    void bridge.pickFile({ kind: 'photo' });
+    // @ts-expect-error a folder dialog takes a starting folder and nothing else
+    void bridge.pickFolder({ title: 'x' });
+    expect(Object.keys(FILE_KINDS)).toEqual(['lut']);
   });
 });
 

@@ -1,7 +1,9 @@
-// The main process's side of the bridge (design 6.4): every handler checks who is calling before it does anything, and what it was sent.
+// The main process's side of the bridge (design 6.4, 6.5): every handler checks who is calling before it does anything, and what it was sent.
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
+import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
+import type { PickerDialog } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
@@ -68,16 +70,39 @@ export interface SettingsAccess {
 
 export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unknown>;
 
+/** What the page is told when a dialog fails to open: no path, no system message (the real error is logged in the main process). */
+export const PICKER_FAILED = 'AIM could not open the dialog';
+
 /**
  * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is read,
- * merged and written one at a time, so two calls do not each start from the file the other has not written yet.
+ * merged and written one at a time, so two calls do not each start from the file the other has not written yet. A picker opens the
+ * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
+ * is refused, so a page cannot stack dialogs. The pickers do not go through the settings.
  */
-export function createHandlers(rule: CallerRule, settings: SettingsAccess, log: (error: unknown) => void = () => undefined): Record<ChannelName, Handler> {
+export function createHandlers(
+  rule: CallerRule,
+  settings: SettingsAccess,
+  dialog: PickerDialog,
+  log: (error: unknown) => void = () => undefined,
+): Record<ChannelName, Handler> {
   let changing: Promise<unknown> = Promise.resolve();
+  let dialogOpen = false;
   /** A failure of the file system: the real error goes to `log` in the main process, the page gets a fixed sentence (no path, no system message). */
   const failed = (error: unknown, sentence: string): Error => {
     log(error);
     return new Error(sentence);
+  };
+  /** Runs one dialog, if none is open. The flag is set before the first `await`, so two calls in one turn cannot both pass. */
+  const exclusively = async (open: () => Promise<string | null>): Promise<string | null> => {
+    if (dialogOpen) throw new Error(REFUSED);
+    dialogOpen = true;
+    try {
+      return await open();
+    } catch (error) {
+      throw failed(error, PICKER_FAILED);
+    } finally {
+      dialogOpen = false;
+    }
   };
   return {
     [CHANNELS.getSettings]: async (event) => {
@@ -102,6 +127,18 @@ export function createHandlers(rule: CallerRule, settings: SettingsAccess, log: 
       } catch (error) {
         throw failed(error, SETTINGS_NOT_SAVED);
       }
+    },
+    [CHANNELS.pickFolder]: async (event, payload) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      const request = parseFolderRequest(payload);
+      if (request === undefined) throw new Error(REFUSED);
+      return await exclusively(() => pickFolder(dialog, request));
+    },
+    [CHANNELS.pickFile]: async (event, payload) => {
+      if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
+      const request = parseFileRequest(payload);
+      if (request === undefined) throw new Error(REFUSED);
+      return await exclusively(() => pickFile(dialog, request));
     },
   };
 }
