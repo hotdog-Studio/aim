@@ -44,6 +44,8 @@ export type BootPlan =
       staticDir: string;
       /** The folder of the icon files (the tray's): `resources/icons` of a packaged app, `apps/desktop/build/icons` (what `build:desktop` renders) in an unpackaged run. */
       iconsDir: string;
+      /** Electron's `app.isPackaged`: an installed app or a zip. Only a packaged app writes a start entry, because the entry names the program, which in an unpackaged run is Electron's own (design 6.6). */
+      packaged: boolean;
       /** The developer tools are allowed only in an unpackaged run. */
       devTools: boolean;
       /** The server folder: `start.mjs`, `node/` and `tools/` are in it. */
@@ -78,6 +80,7 @@ export function planBoot(input: BootInput): BootPlan {
     preloadFile: p.join(input.moduleDir, 'preload.cjs'),
     staticDir: p.join(input.moduleDir, '..', 'static'),
     iconsDir: input.packaged ? p.join(input.resourcesPath, 'icons') : p.join(input.appPath, 'build', 'icons'),
+    packaged: input.packaged,
     devTools: !input.packaged,
     aimDir: input.packaged ? p.join(input.resourcesPath, 'aim') : p.join(input.appPath, '..', '..', 'dist', 'aim'),
     importFolderNote: isUnderOneDrive(platform, input.env, pictures) ? IMPORT_FOLDER_NOTE : null,

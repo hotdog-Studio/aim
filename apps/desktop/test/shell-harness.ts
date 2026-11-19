@@ -1,6 +1,7 @@
 // What the shell's tests are built on (shell.test.ts, shell-tray.test.ts): a shell over fakes, with a server, a window, a settings file and a
 // tray whose every step the test decides. It holds no test of its own, and nothing here loads Electron.
 import { vi } from 'vitest';
+import type { AutostartControl } from '../src/autostart.ts';
 import { desktopPaths } from '../src/paths.ts';
 import type { DesktopPlatform } from '../src/paths.ts';
 import { expectedProof } from '../src/proof.ts';
@@ -67,6 +68,13 @@ export interface Options {
   /** `Shell.openPath` answers this (an error text); empty when it worked. */
   openPathResult?: string;
   hideThrows?: boolean;
+  /** The launch was the sign-in entry's (`--hidden`): the window is made and not shown. */
+  startHidden?: boolean;
+  /**
+   * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
+   * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
+   */
+  autostart?: { entry?: boolean | null; syncFails?: Error; applyFails?: Error };
 }
 
 export function harness(options: Options = {}) {
@@ -139,9 +147,25 @@ export function harness(options: Options = {}) {
     control = given;
     return trayHandle;
   });
+  /** The system's start entry: `apply` changes what `sync` reads, as the real one does. */
+  const entry = { is: options.autostart?.entry ?? null, syncFails: options.autostart?.syncFails, applyFails: options.autostart?.applyFails };
+  const autostart = {
+    sync: vi.fn(() => {
+      events.push('autostart:sync');
+      if (entry.syncFails !== undefined) return Promise.reject(entry.syncFails);
+      return Promise.resolve(entry.is ?? undefined);
+    }),
+    apply: vi.fn((on: boolean) => {
+      events.push(`autostart:apply:${on}`);
+      if (entry.applyFails !== undefined) return Promise.reject(entry.applyFails);
+      entry.is = on;
+      return Promise.resolve();
+    }),
+  } satisfies AutostartControl;
   const log = vi.fn();
   const notify = vi.fn();
   const settingsSaved = vi.fn();
+  const windowOptions: Array<{ hidden: boolean }> = [];
   const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
   const deps: ShellDeps = {
     platform,
@@ -154,7 +178,8 @@ export function harness(options: Options = {}) {
       events.push('quit');
       if (options.quitThrows === true) throw new Error('cannot quit');
     }),
-    createWindow: vi.fn((given: WindowHandlers, settings: SettingsAccess) => {
+    createWindow: vi.fn((given: WindowHandlers, settings: SettingsAccess, made: { hidden: boolean }) => {
+      windowOptions.push(made);
       if (options.createWindowThrows === true) throw new Error('no display');
       handlers = given;
       pageSettings = settings;
@@ -180,6 +205,8 @@ export function harness(options: Options = {}) {
     log,
     openPath,
     settingsSaved,
+    ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
+    ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
   };
   const shell = createShell(deps);
@@ -201,6 +228,11 @@ export function harness(options: Options = {}) {
     notify,
     openPath,
     settingsSaved,
+    autostart,
+    /** What the system's start entry holds now, and the means to change it behind the shell's back. */
+    entry,
+    /** What the shell told `createWindow` for each window it made. */
+    windowOptions,
     createTray,
     trayHandle,
     /** What the menu shows now, and what its items do. */

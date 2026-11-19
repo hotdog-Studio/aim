@@ -402,6 +402,14 @@ describe('windowOptions', () => {
     expect(options.title).toBe('AIM');
   });
 
+  it('is made without being shown for a hidden start (design 6.6), and that changes no other option', () => {
+    const { preload } = options.webPreferences;
+    const hidden = windowOptions({ preload, info, devTools: false, show: false });
+    expect(hidden.show).toBe(false);
+    expect({ ...hidden, show: true }).toEqual(options);
+    expect(windowOptions({ preload, info, devTools: false, show: true })).toEqual(options);
+  });
+
   it('hands the preload the information in its command line, and nothing secret', () => {
     const argument = options.webPreferences.additionalArguments?.[0] ?? '';
     expect(argument.startsWith(INFO_ARGUMENT)).toBe(true);

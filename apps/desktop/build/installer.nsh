@@ -33,3 +33,24 @@
     Pop $R0
   ${endIf}
 !macroend
+
+# The start entry of "Start when I sign in" goes with the program (design 6.6, Task 226).
+#
+# AIM writes one per-user start entry for itself through Electron: a value named AIM_START_ENTRY under HKCU\...\Run, and its approval under
+# HKCU\...\Explorer\StartupApproved\Run (the one Task Manager's "Startup apps" shows). Removing the program removes that entry, so nothing is left
+# starting a program that is not there. The name is the constant ENTRY_NAME of src/autostart.ts (a test compares the two).
+#
+# Only a real uninstall removes it. An install over an existing version runs the old version's uninstaller first, with the packager's --updated
+# argument, and the person's choice (on, off, or switched off in Task Manager) must survive that: ${isUpdated} is true then, and the guard below skips
+# the removal, as the packager's own templates do for what must outlast an update. The Linux file lives in a user's home, which a package's removal
+# does not touch: its TryExec line makes the leftover harmless.
+!ifndef AIM_START_ENTRY
+  !define AIM_START_ENTRY "AIM"
+!endif
+
+!macro customUnInstall
+  ${ifNot} ${isUpdated}
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${AIM_START_ENTRY}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${AIM_START_ENTRY}"
+  ${endIf}
+!macroend

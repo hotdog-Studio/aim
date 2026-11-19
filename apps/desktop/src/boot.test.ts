@@ -92,6 +92,13 @@ describe('planBoot', () => {
     expect(dev.ok && dev.staticDir).toBe('/repo/apps/desktop/static');
   });
 
+  it('says whether the app is packaged: the start entry is written only by a packaged app (design 6.6)', () => {
+    const win = planBoot(WIN);
+    const dev = planBoot({ ...LINUX, packaged: false, appPath: '/repo/apps/desktop' });
+    expect(win.ok && win.packaged).toBe(true);
+    expect(dev.ok && dev.packaged).toBe(false);
+  });
+
   it('an unpackaged run uses the build folder of the repository, dist/aim, found from apps/desktop', () => {
     const win = planBoot({ ...WIN, packaged: false, appPath: String.raw`C:\Repo\A.I.M\apps\desktop` });
     const linux = planBoot({ ...LINUX, packaged: false, appPath: '/repo/apps/desktop' });

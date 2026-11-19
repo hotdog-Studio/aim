@@ -311,6 +311,53 @@ describe('the installer script', () => {
     assert.ok(stock.slice(0, stock.indexOf('!macro CHECK_APP_RUNNING')).includes('!ifmacrondef customCheckAppRunning'), 'the stock step\'s helpers are not even included');
   });
 
+  describe('the start entry (Task 226, design 6.6)', () => {
+    const entryName = /export const ENTRY_NAME = '([^']+)'/.exec(read('apps', 'desktop', 'src', 'autostart.ts'))?.[1];
+    const macro = /^!macro customUnInstall$([\s\S]*?)^!macroend$/m.exec(script)?.[1] ?? '';
+
+    it('names the entry as src/autostart.ts does: one constant, compared here', () => {
+      assert.ok(entryName, 'ENTRY_NAME of autostart.ts was not found');
+      assert.match(script, new RegExp(`^\\s+!define AIM_START_ENTRY "${entryName}"$`, 'm'));
+      assert.equal(script.match(/!define AIM_START_ENTRY/g)?.length, 1);
+    });
+
+    it('defines the packager\'s customUnInstall macro once', () => {
+      assert.equal(script.match(/^!macro customUnInstall$/gm)?.length, 1);
+      assert.notEqual(macro, '');
+    });
+
+    it('deletes this user\'s entry, and its approval under StartupApproved, by that name, and nothing else', () => {
+      const deletes = macro.split('\n').filter((line) => /DeleteReg|RMDir|Delete\b/.test(line)).map((line) => line.trim());
+      assert.deepEqual(deletes, [
+        String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${'$'}{AIM_START_ENTRY}"`,
+        String.raw`DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${'$'}{AIM_START_ENTRY}"`,
+      ]);
+    });
+
+    it('does it only on a real uninstall: both deletions are inside the guard of an install over an existing version', () => {
+      const lines = macro.split('\n').map((line) => line.trim()).filter((line) => line !== '');
+      assert.equal(lines.length, 4);
+      assert.equal(lines[0], '${ifNot} ${isUpdated}');
+      assert.ok(lines[1].startsWith('DeleteRegValue HKCU ') && lines[2].startsWith('DeleteRegValue HKCU '));
+      assert.equal(lines[3], '${endIf}');
+    });
+
+    it('is inserted by the packager inside the uninstall section, and the packager runs the old version\'s uninstaller with --updated for an install over it', () => {
+      const templates = path.join(libDir, 'templates', 'nsis');
+      const uninstaller = readFileSync(path.join(templates, 'uninstaller.nsh'), 'utf8');
+      const section = uninstaller.slice(uninstaller.indexOf('Section "un.${UNINSTALL_SECTION_NAME}"'), uninstaller.indexOf('SectionEnd'));
+      assert.match(section, /!ifmacrodef customUnInstall\s+!insertmacro customUnInstall\s+!endif/);
+      assert.match(section, /\$\{if\} \$\{isUpdated\}/, 'the packager\'s own uninstall step reads the same condition');
+      const util = readFileSync(path.join(templates, 'include', 'installUtil.nsh'), 'utf8');
+      assert.match(util, /StrCpy \$0 "\$0 --updated"/);
+      assert.match(util, /ExecWait '"\$uninstallerFileNameTemp" \/S \/KEEP_APP_DATA \$0 _\?=\$installationDir'/);
+    });
+
+    it('leaves the Linux file and the data folder alone: nothing in the script names them', () => {
+      assert.doesNotMatch(code, /autostart|aim\.desktop|desktop\.json|\$APPDATA|\$LOCALAPPDATA/);
+    });
+  });
+
   it('is included before the packager\'s own script reads it (the packager puts the custom include in the common header)', () => {
     const source = readFileSync(path.join(libDir, 'out', 'targets', 'nsis', 'NsisTarget.js'), 'utf8');
     const at = source.indexOf('async computeCommonInstallerScriptHeader');

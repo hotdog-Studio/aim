@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
+import { autostartControl, isHiddenStart, nodeFs, unpackagedControl } from './autostart.ts';
 import { planBoot } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
@@ -84,8 +85,9 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     requestLock: () => app.requestSingleInstanceLock(),
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
-    createWindow: (handlers, pageSettings) => {
-      const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools }));
+    createWindow: (handlers, pageSettings, options) => {
+      // A start the sign-in entry made makes the window and does not show it (design 6.6).
+      const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools, show: !options.hidden }));
       smoke?.watch(win.webContents, win);
       return createShellWindow({
         win,
@@ -128,6 +130,17 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         ...control,
       }),
     notify: (notice, tray) => notifier.notify(notice, tray),
+    startHidden: isHiddenStart(process.argv),
+    // Start at sign-in (design 6.6). An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
+    autostart: plan.packaged
+      ? autostartControl(plan.platform, {
+          login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
+          fs: nodeFs,
+          env: process.env,
+          home: app.getPath('home'),
+          program: process.execPath,
+        })
+      : unpackagedControl((line) => console.info(`aim: ${line}`)),
   });
 
   Menu.setApplicationMenu(null);

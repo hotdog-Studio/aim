@@ -9,10 +9,14 @@
 //   - a start that does not come up shows why and the log's last lines, and a server nobody owns is stopped;
 //   - the web must prove it holds the secret before the secret is attached to any request or its page is loaded (design 6.4);
 //   - no path ends with a process the user cannot reach: a hidden window always has a tray whose menu quits, and a second launch still
-//     shows the window (design 6.6).
+//     shows the window (design 6.6);
+//   - a start the system's sign-in entry made (`--hidden`) makes the window and does not show it; the tray is the way in, and with no tray the
+//     window is shown (design 6.6).
 //
 // The tray (design 6.6, D103): with one, closing the window while AIM starts or runs HIDES it and AIM goes on; the tray's menu opens the window
 // and quits. Without one (the system gave none) every close behaves as it did before the tray: it stops AIM.
+import { isHiddenStart } from './autostart.ts';
+import type { AutostartControl } from './autostart.ts';
 import type { SettingsAccess } from './ipc.ts';
 import type { Notice } from './notify.ts';
 import { choosePorts } from './ports.ts';
@@ -122,8 +126,11 @@ export interface ShellDeps {
   quit: () => void;
   /** A native message box, for a failure with no window to show it in (Electron's `dialog.showErrorBox`). */
   showError: (message: string) => void;
-  /** `settings` is the settings file as the window's page reads and changes it: the shell sees every change, so the tray's check marks follow. */
-  createWindow: (handlers: WindowHandlers, settings: SettingsAccess) => ShellWindow;
+  /**
+   * `settings` is the settings file as the window's page reads and changes it: the shell sees every change, so the tray's check marks follow.
+   * `options.hidden`: the window is made and not shown (a start with `--hidden`; the shell shows it when there is no tray).
+   */
+  createWindow: (handlers: WindowHandlers, settings: SettingsAccess, options: { hidden: boolean }) => ShellWindow;
   readSettings: () => Promise<DesktopSettings>;
   writeSettings: (settings: DesktopSettings) => Promise<void>;
   /** Whether a port is free on every address the check looks at (`free-port.ts`). */
@@ -147,6 +154,10 @@ export interface ShellDeps {
   createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
   /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes. */
   notify?: (notice: Notice, tray?: TrayHandle) => void;
+  /** This launch is the start entry's (`--hidden`, `isHiddenStart`): the window is made and not shown. Absent: it is shown. */
+  startHidden?: boolean;
+  /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
+  autostart?: AutostartControl;
   /**
    * Called after every write of the settings that worked (the tray's menu, the page, the hint, the ports a start chooses), with the document
    * written and the one remembered before it (none before the first read). It may return a promise. A throw or a rejection is logged
@@ -158,7 +169,10 @@ export interface ShellDeps {
 export interface Shell {
   /** The whole start: the lock, the window, the ports, the server, the proof, the app. Resolves when the start has ended in `running` or `failed`, or the stop was asked for. Never rejects. */
   start: () => Promise<void>;
-  /** Another launch found the lock taken (`argv` is its command line): with `--quit` this instance quits the orderly way, else its window is shown. */
+  /**
+   * Another launch found the lock taken (`argv` is its command line): with `--quit` this instance quits the orderly way; with `--hidden` (the sign-in
+   * entry firing for an AIM that is already up) nothing is shown and nothing changes; any other shows the window.
+   */
   secondInstance: (argv?: readonly string[]) => void;
   /** Asks AIM to stop in order and quits the app when the supervisor has exited. Asking again, or after the end, does nothing more. Before the start it quits at once. */
   requestStop: () => void;
@@ -196,6 +210,10 @@ export function createShell(deps: ShellDeps): Shell {
   let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
+  /** What the start entry was last made, or found, to be: a change of the switch acts only when it differs from this. */
+  let entryIs: boolean | undefined;
+  /** The end of the steps asked of the start entry so far (never rejects): the system's entry is changed one step at a time. */
+  let entrySteps: Promise<unknown> = Promise.resolve();
   /** The tray, when the system gave one. */
   let tray: TrayHandle | undefined;
   /** The window was hidden by a close and has not been shown since. */
@@ -222,9 +240,72 @@ export function createShell(deps: ShellDeps): Shell {
     adopted: (next, previous) => {
       if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) refreshTray();
     },
-    saved: deps.settingsSaved,
+    saved: (next, previous) => {
+      followSwitch(next, previous);
+      return deps.settingsSaved?.(next, previous);
+    },
     log: deps.log,
   });
+
+  /** Runs `step` after every step asked of the start entry before it; whatever it does wrong is logged. */
+  function inEntryOrder(step: () => Promise<void>): Promise<void> {
+    const run = entrySteps.then(step).catch((error: unknown) => deps.log(error));
+    entrySteps = run;
+    return run;
+  }
+
+  /**
+   * The start's read of the system's start entry (design 6.6): the real state wins, so the setting is made to say what the entry is (an entry
+   * removed by hand reads as off). A state that cannot be read changes nothing and is logged.
+   */
+  function reconcileAutostart(read: DesktopSettings): Promise<void> {
+    const control = deps.autostart;
+    if (control === undefined) return Promise.resolve();
+    return inEntryOrder(async () => {
+      let real: boolean | undefined;
+      try {
+        real = await control.sync();
+      } catch (error) {
+        deps.log(error);
+        return;
+      }
+      if (real === undefined) return;
+      entryIs = real;
+      // A switch changed since the file was read is the user's later word: the change below follows it, and is not undone here.
+      if (real !== read.startAtSignIn && (store.current()?.startAtSignIn ?? read.startAtSignIn) === read.startAtSignIn) {
+        await store.update({ startAtSignIn: real });
+      }
+    });
+  }
+
+  /**
+   * A write of the settings worked: when `startAtSignIn` changed, the system's start entry follows. When it cannot (the system refuses), the
+   * failure is logged and the setting is stored back as what is real, so neither the menu nor the page shows a switch that is not true; that
+   * write finds the entry already as it says and asks nothing more of it, so it cannot loop.
+   */
+  function followSwitch(next: DesktopSettings, previous: DesktopSettings | undefined): void {
+    const control = deps.autostart;
+    if (control === undefined || previous?.startAtSignIn === next.startAtSignIn) return;
+    const wanted = next.startAtSignIn;
+    void inEntryOrder(async () => {
+      if (wanted === entryIs) return;
+      try {
+        await control.apply(wanted);
+        entryIs = wanted;
+        return;
+      } catch (error) {
+        deps.log(error);
+      }
+      let real: boolean;
+      try {
+        real = (await control.sync()) ?? entryIs ?? !wanted;
+      } catch {
+        real = entryIs ?? !wanted;
+      }
+      entryIs = real;
+      if (real !== wanted) await store.update({ startAtSignIn: real });
+    });
+  }
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
@@ -347,6 +428,7 @@ export function createShell(deps: ShellDeps): Shell {
 
   async function launch(shown: ShellWindow): Promise<void> {
     const saved = await store.read();
+    await reconcileAutostart(saved);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
@@ -436,8 +518,14 @@ export function createShell(deps: ShellDeps): Shell {
     }
     setState('starting');
     try {
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, { read: store.read, update: store.update });
+      const startHidden = deps.startHidden === true;
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, { read: store.read, update: store.update }, { hidden: startHidden });
       tray = makeTray();
+      // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
+      if (startHidden) {
+        if (tray === undefined) reveal();
+        else hidden = true;
+      }
       window.showStatus(STARTING_HEADING, STARTING_DETAIL);
       await launch(window);
     } catch (error) {
@@ -575,7 +663,7 @@ export function createShell(deps: ShellDeps): Shell {
     start,
     secondInstance: (argv = []) => {
       if (isQuitRequest(argv)) requestStop();
-      else reveal();
+      else if (!isHiddenStart(argv)) reveal();
     },
     requestStop,
     mayQuit: () => {

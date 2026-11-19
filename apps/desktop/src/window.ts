@@ -210,13 +210,13 @@ export interface WindowOptions {
  * The window's options (design 6.4): context isolation and the sandbox on, no Node anywhere in the page, no webview, web security as
  * the browser has it. The preload is told `info`, which is not secret. `devTools` is true only in an unpackaged run.
  */
-export function windowOptions(input: { preload: string; info: AimDesktopInfo; devTools: boolean }): WindowOptions {
+export function windowOptions(input: { preload: string; info: AimDesktopInfo; devTools: boolean; show?: boolean }): WindowOptions {
   return {
     width: 1280,
     height: 800,
     minWidth: 480,
     minHeight: 480,
-    show: true,
+    show: input.show ?? true,
     title: 'AIM',
     autoHideMenuBar: true,
     webPreferences: {
