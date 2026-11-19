@@ -199,6 +199,23 @@ installer (`msiexec /a`, its copy-the-files mode, into a folder inside the check
 what the mode writes outside that folder is not known. What releasing a build folder that carries these programs obliges
 is for the packaging release to settle with the licences of each; this file states the facts and nothing about that.
 
+## The desktop app (Windows x64)
+
+The desktop app (`corepack pnpm build:desktop`) is Electron's program, a small shell of AIM's own (`resources/app.asar`) and AIM's server folder (`resources/aim/`: the packages listed above with their
+Windows builds, AIM's own Node, the Windows helper and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The helper (`aim-helper.exe`) is AIM's own code, under AIM's licence.
+The installer is made with NSIS (zlib/libpng licence), a build tool whose small installer program is part of the setup file; the packager (electron-builder, MIT) is a build tool and is not in the app.
+Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.
+
+| Program | Version | Licence | Licence text in the app | Binary built by | Source code |
+| --- | --- | --- | --- | --- | --- |
+| Electron, with Chromium | 45.3.4 | MIT; Chromium and its dependencies carry others | `LICENSE.electron.txt` and `LICENSES.chromium.html`, beside `AIM.exe` | the Electron project | https://github.com/electron/electron/tree/v45.3.4 |
+| Node.js (AIM's own, the program that runs the server) | 24.22.3 | MIT; its file also holds the licences of the dependencies Node bundles | `resources/aim/node/LICENSE` | the Node.js project | https://github.com/nodejs/node/tree/v24.22.3 |
+| ffmpeg (ffmpeg, ffprobe) | 9.0.2 | GPL-3.0 | not carried in the app (the source has it) | gyan.dev (a third party) | https://github.com/FFmpeg/FFmpeg/commit/946fcce07b |
+| rclone (rclone) | 1.75.2 | MIT | not carried in the app (the source has it) | the rclone project | https://github.com/rclone/rclone/tree/v1.75.2 |
+| restic (restic) | 0.19.1 | BSD-2-Clause | not carried in the app (the source has it) | the restic project | https://github.com/restic/restic/tree/v0.19.1 |
+| dnglab (dnglab) | 0.8.0 | LGPL-2.1 | not carried in the app (the source has it) | the dnglab project | https://github.com/dnglab/dnglab/tree/v0.8.0 |
+| hugin (align_image_stack, enfuse, enblend, pto_gen, cpfind, cpclean, autooptimiser, pano_modify, hugin_executor) | 2025.0.1 | GPL-2.0 | not carried in the app (the source has it) | the Hugin project | https://sourceforge.net/projects/hugin/files/hugin/hugin-2025.0/hugin-2025.0.1.tar.bz2/download |
+
 ## Not in the list
 
 - Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.

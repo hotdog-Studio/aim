@@ -1,0 +1,126 @@
+// The packager's configuration for the desktop app (design 6.10, Task 221): electron-builder 26.18.1, pinned. `corepack pnpm build:desktop` (scripts/build-desktop.mjs)
+// passes this file to it as `--config`; scripts/desktop-config.test.mjs pins every value below and checks the whole object against the packager's own schema.
+//
+// What it makes (Windows x64; the Linux package is wave 4's): the unpacked app, a per-user installer and a zip of the same folder, in `dist/desktop/`:
+//   dist/desktop/win-unpacked/           AIM.exe, resources/app.asar (the shell: dist/main.cjs, dist/preload.cjs, static/) and resources/aim/ (the server folder)
+//   dist/desktop/AIM-<version>-win-x64-setup.exe, dist/desktop/AIM-<version>-win-x64.zip
+//
+// Everything that needs a program from the internet is named in the report of Task 221; the settings that decide it are `toolsets` and the .ico icons below.
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+
+const APP = import.meta.dirname;
+const ROOT = path.join(APP, '..', '..');
+
+/** The application id: the GitHub organisation's own name (hyphenated), the project and the product. Windows keys the install, the uninstall entry and the shortcuts on it. */
+export const APP_ID = 'io.github.hotdog-studio.aim';
+/** The product's name: the program is `AIM.exe`, the install folder `AIM`, the Start menu entry `AIM`; on Linux it names Electron's own data folder. */
+export const PRODUCT_NAME = 'AIM';
+/** The publisher: a person (the exe's company name and the uninstall entry's publisher come from the app's package.json `author`), no company. */
+export const PUBLISHER = 'Thomas Southcott';
+/** Electron's version, pinned: the installed package's own (a test compares them). The packager would otherwise read it from node_modules. */
+export const ELECTRON_VERSION = '45.3.4';
+/** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks (design 6.1). */
+export const SERVER_FOLDER = 'aim';
+/** Where the build puts the server folder before the packager copies it into the app (scripts/build-desktop.mjs makes it with `build:app --with-node`). */
+export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
+/** Where the packager writes: the unpacked app, the installer and the zip. */
+export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
+
+/**
+ * Electron's fuses (design 6.10; the shell's security review): a packaged AIM cannot be turned into a general-purpose runtime.
+ * - `runAsNode: false`: `ELECTRON_RUN_AS_NODE` is not honoured, so `AIM.exe` never runs as a plain Node that runs anyone's script.
+ * - `enableNodeOptionsEnvironmentVariable: false`: `NODE_OPTIONS` (and `NODE_EXTRA_CA_CERTS`) are ignored.
+ * - `enableNodeCliInspectArguments: false`: `--inspect` and its kin are ignored, and SIGUSR1 starts no inspector.
+ * - `onlyLoadAppFromAsar: true`: the app code is `resources/app.asar` and nothing else (no loose `resources/app` folder takes its place).
+ * - `enableEmbeddedAsarIntegrityValidation: true`: the archive's header hash, which the packager writes into the exe, is checked when the archive loads (Windows, Electron 30 and later).
+ * The server folder is outside the archive and is not covered: it is plain files, started by `node.exe` as a child process, never by Electron.
+ */
+export const FUSES = {
+  runAsNode: false,
+  enableNodeOptionsEnvironmentVariable: false,
+  enableNodeCliInspectArguments: false,
+  onlyLoadAppFromAsar: true,
+  enableEmbeddedAsarIntegrityValidation: true,
+};
+
+/** The version in the root package.json: the release's, which the stamp (`stampVersion` in scripts/ci-images.mjs) writes there before a Jenkins build. */
+export function releaseVersion(root = ROOT) {
+  const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${path.join(root, 'package.json')} has no MAJOR.MINOR.PATCH version`);
+  return version;
+}
+
+/**
+ * The configuration for `version`. `serverDir` is the server folder to copy into `resources/aim/`, `outputDir` where the packager writes. Both default to the
+ * build's own folders; a test hands others.
+ */
+export function createConfig({ version = releaseVersion(), serverDir = SERVER_BUILD_DIR, outputDir = OUTPUT_DIR } = {}) {
+  return {
+    appId: APP_ID,
+    productName: PRODUCT_NAME,
+    copyright: `Copyright © 2026 ${PUBLISHER}`,
+    electronVersion: ELECTRON_VERSION,
+    // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
+    extraMetadata: { version },
+    directories: { output: outputDir, buildResources: 'build' },
+    // The shell's two bundles and its two static pages, and package.json (the packager adds it). The shell has no runtime dependency (design 6.1): nothing of node_modules goes in.
+    files: ['dist/**/*', 'static/**/*'],
+    asar: true,
+    // The packager rebuilds native modules for Electron's ABI unless told not to. AIM's own (better-sqlite3, sharp, argon2) run under AIM's own Node in the server folder, and the shell
+    // has none. `npmRebuild: false` alone would still make the packager list the app's dependencies through `pnpm list` (and fail where pnpm is not on PATH, as with `corepack pnpm`
+    // here); a `beforeBuild` that answers false is the packager's own way to say "node_modules are handled outside": no rebuild, no collection, no pnpm.
+    beforeBuild: () => false,
+    // The server folder, the notice and the licence beside the archive. A program cannot be started from inside an archive, so `aim/` (Node, the helper, the tools) is plain files.
+    extraResources: [
+      { from: serverDir, to: SERVER_FOLDER },
+      { from: path.join(ROOT, 'THIRD-PARTY-NOTICES.md'), to: 'THIRD-PARTY-NOTICES.md' },
+      { from: path.join(ROOT, 'LICENSE'), to: 'LICENSE.txt' },
+      { from: path.join(APP, 'build', 'icons', 'icon.png'), to: 'icons/icon.png' },
+      { from: path.join(APP, 'build', 'icons', 'icon-unread.png'), to: 'icons/icon-unread.png' },
+      { from: path.join(APP, 'build', 'icons', 'icon-unread.ico'), to: 'icons/icon-unread.ico' },
+    ],
+    electronFuses: { ...FUSES },
+    // No update server: the packager writes no `app-update.yml` into the app (it would otherwise guess one from the repository) and nothing is published.
+    publish: null,
+    // The programs the packager fetches on its first build (design 6.10, the finding's section 8.2). Its default `winCodeSign` toolset is a 7z archive that holds symbolic links,
+    // which a standard Windows user (no administrator, no developer mode) cannot unpack: the build would fail there. 1.1.0 is the toolset that downloads only `rcedit-windows-2_0_0.zip`
+    // (the program that puts the icon and the version into AIM.exe), a plain zip. NSIS stays the default one (0.0.0: nsis-3.0.4.1 and its resources), years in use, with no link in it.
+    toolsets: { winCodeSign: '1.1.0' },
+    win: {
+      target: [
+        { target: 'nsis', arch: ['x64'] },
+        { target: 'zip', arch: ['x64'] },
+      ],
+      // A 256 pixel .ico, rendered by scripts/app-icons.mjs: given as an .ico the packager converts nothing, so it fetches no icon tool.
+      icon: 'icons/icon.ico',
+      // The program asks for no elevation (the manifest says asInvoker).
+      requestedExecutionLevel: 'asInvoker',
+      // Unsigned (D111, D120): nothing is signed and no certificate is configured. Say so, so that the packager does not look at every program of the server folder (node.exe, ffmpeg.exe, ...)
+      // to sign it, and never changes one of them. The icon and the version are still put into AIM.exe.
+      signExecutable: false,
+      artifactName: 'AIM-${version}-win-${arch}.${ext}',
+    },
+    nsis: {
+      artifactName: 'AIM-${version}-win-${arch}-setup.${ext}',
+      // One click, for the signed-in user only: no administrator rights asked or needed, no choice of folder, Start menu and uninstall entries.
+      oneClick: true,
+      perMachine: false,
+      allowElevation: false,
+      createStartMenuShortcut: true,
+      createDesktopShortcut: false,
+      runAfterFinish: true,
+      // Uninstalling removes the app and leaves the user's data (the settings, the database, the log): nothing here is deleted unless the user passes --delete-app-data.
+      deleteAppDataOnUninstall: false,
+      // No auto-update in this release: no blockmap, no differential package, and no elevation helper beside the program (it exists for per-machine installs).
+      differentialPackage: false,
+      packElevateHelper: false,
+      // The orderly stop in place of the packager's forced one (design 6.10); `build/installer.nsh`, found in the build resources folder.
+      include: 'installer.nsh',
+      // The install script is not one a machine of this repository has compiled before the first build: a compiler warning must show in that build's output, not stop it.
+      warningsAsErrors: false,
+    },
+  };
+}
+
+export default createConfig();

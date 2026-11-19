@@ -1,0 +1,356 @@
+// Tests for scripts/build-desktop.mjs (Task 221, design 6.10): the argument parsing (what is refused, and what is accepted but not built yet), the file names of a stamped
+// version, the layout check of an unpacked app against folder trees built here (the first run on a real app is the owner's first build), the packager's command line, and
+// the order of the build with fake steps. The packager itself never runs here: it downloads programs, and no test does.
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { stampVersion } from './ci-images.mjs';
+import {
+  BUILT,
+  CONFIG_FILE,
+  REQUIRED_FILES,
+  REQUIRED_IN_ARCHIVE,
+  UsageError,
+  artifactNames,
+  asarEntries,
+  buildDesktop,
+  checkLayout,
+  checkOutputs,
+  clearOutput,
+  hostProblem,
+  packagerArgs,
+  packagerCli,
+  parseArgs,
+} from './build-desktop.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const VERSION = '1.19.3';
+
+let dir;
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), 'aim-desktop-'));
+});
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+/** Writes `text` to `file`, making its folders. */
+function put(file, text = 'x') {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+}
+
+/** The bytes of an asar archive of `names` (each an empty file), written the way the packager's archive tool writes its header: a pickled JSON string after two sizes. */
+function makeAsar(names, extra = {}) {
+  const tree = { files: {} };
+  for (const name of names) {
+    const parts = name.split('/');
+    let node = tree;
+    for (const part of parts.slice(0, -1)) node = node.files[part] ??= { files: {} };
+    node.files[parts.at(-1)] = { size: 0, offset: '0' };
+  }
+  Object.assign(tree.files, extra);
+  const json = Buffer.from(JSON.stringify(tree), 'utf8');
+  const padded = Math.ceil(json.length / 4) * 4;
+  const head = Buffer.alloc(16);
+  head.writeUInt32LE(4, 0);
+  head.writeUInt32LE(8 + padded, 4);
+  head.writeUInt32LE(4 + padded, 8);
+  head.writeUInt32LE(json.length, 12);
+  return Buffer.concat([head, json, Buffer.alloc(padded - json.length)]);
+}
+
+/** An unpacked app that is right: every required file, the archive with the shell's files, a VERSION, a tool. */
+function makeApp(appDir, { version = VERSION, archive = REQUIRED_IN_ARCHIVE } = {}) {
+  for (const file of REQUIRED_FILES) put(path.join(appDir, ...file.split('/')));
+  writeFileSync(path.join(appDir, 'resources', 'app.asar'), makeAsar(archive));
+  writeFileSync(path.join(appDir, 'resources', 'aim', 'VERSION'), `${version}\n`);
+  put(path.join(appDir, 'resources', 'aim', 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));
+}
+
+describe('the arguments', () => {
+  it('build the Windows x64 app by default, and --dir stops after the unpacked app', () => {
+    assert.deepEqual(parseArgs([]), { dirOnly: false, target: 'win', arch: 'x64' });
+    assert.deepEqual(parseArgs(['--dir']), { dirOnly: true, target: 'win', arch: 'x64' });
+    assert.deepEqual(parseArgs(['--target=win', '--arch=x64', '--dir']), { dirOnly: true, target: 'win', arch: 'x64' });
+    assert.deepEqual(parseArgs(['--', '--dir']), { dirOnly: true, target: 'win', arch: 'x64' }, 'a separator handed on is ignored');
+    assert.deepEqual(BUILT, { target: 'win', arch: 'x64' });
+  });
+
+  it('refuse an unknown argument, target and arch, naming it and the usage', () => {
+    assert.throws(() => parseArgs(['--fast']), /unknown argument '--fast'.*usage: corepack pnpm build:desktop/);
+    assert.throws(() => parseArgs(['--target=mac']), /unknown target 'mac'.*win and linux.*no Mac app/);
+    assert.throws(() => parseArgs(['--arch=ia32']), /unknown arch 'ia32'.*x64 and arm64/);
+    assert.throws(() => parseArgs(['--target=']), /unknown target ''/);
+  });
+
+  it('accept --target=linux and say plainly that the Linux package is not built yet (wave 4)', () => {
+    for (const argv of [['--target=linux'], ['--target=linux', '--arch=x64'], ['--target=linux', '--arch=arm64']]) {
+      assert.throws(() => parseArgs(argv), (error) => error instanceof UsageError && /--target=linux is not built yet.*\.deb.*wave 4.*--target=win --arch=x64/.test(error.message), argv.join(' '));
+    }
+  });
+
+  it('accept --arch=arm64 and say there is no Windows on Arm app and the arm64 package is not built yet', () => {
+    assert.throws(() => parseArgs(['--arch=arm64']), (error) => error instanceof UsageError && /--arch=arm64 is not built.*no Windows on Arm.*Linux package.*not built yet.*wave 4/.test(error.message));
+  });
+});
+
+describe('which machine builds', () => {
+  it('is a Windows x64 one for the Windows app', () => {
+    const win = { target: 'win', arch: 'x64' };
+    assert.equal(hostProblem(win, 'win32', 'x64'), undefined);
+    assert.match(hostProblem(win, 'linux', 'x64'), /built on Windows.*C# compiler.*linux/);
+    assert.match(hostProblem(win, 'darwin', 'arm64'), /built on Windows.*darwin/);
+    assert.match(hostProblem(win, 'win32', 'arm64'), /x64 machine.*arm64/);
+  });
+});
+
+describe('the file names of a stamped version', () => {
+  const stamped = JSON.parse(stampVersion(readFileSync(path.join(ROOT, 'package.json'), 'utf8'), VERSION)).version;
+
+  it('are AIM-<version>-win-x64-setup.exe and AIM-<version>-win-x64.zip, in the unpacked folder win-unpacked', () => {
+    assert.equal(stamped, VERSION);
+    assert.deepEqual(artifactNames(stamped), { unpacked: 'win-unpacked', installer: 'AIM-1.19.3-win-x64-setup.exe', zip: 'AIM-1.19.3-win-x64.zip' });
+  });
+
+  it('are what the packager\'s name patterns make of them', async () => {
+    const { createConfig } = await import(pathToFileURL(CONFIG_FILE).href);
+    const config = createConfig({ version: stamped });
+    const expand = (pattern, ext) => pattern.replace('${version}', config.extraMetadata.version).replace('${arch}', 'x64').replace('${ext}', ext);
+    assert.equal(expand(config.nsis.artifactName, 'exe'), artifactNames(stamped).installer);
+    assert.equal(expand(config.win.artifactName, 'zip'), artifactNames(stamped).zip);
+  });
+});
+
+describe('the layout check of an unpacked app', () => {
+  it('finds nothing wrong with an app that has everything', () => {
+    const appDir = path.join(dir, 'win-unpacked');
+    makeApp(appDir);
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), []);
+  });
+
+  it('needs the server folder: start.mjs, VERSION, node/node.exe, the helper', () => {
+    for (const file of ['resources/aim/start.mjs', 'resources/aim/VERSION', 'resources/aim/node/node.exe', 'resources/aim/helper/aim-helper.exe', 'resources/aim/node/LICENSE']) {
+      const appDir = path.join(dir, file.replaceAll('/', '_'));
+      makeApp(appDir);
+      rmSync(path.join(appDir, ...file.split('/')));
+      assert.ok(checkLayout(appDir, { version: VERSION }).includes(`${file} is missing`), file);
+    }
+  });
+
+  it('needs the program, its licences, the notice file and the icons', () => {
+    for (const file of ['AIM.exe', 'LICENSE.electron.txt', 'LICENSES.chromium.html', 'resources/THIRD-PARTY-NOTICES.md', 'resources/LICENSE.txt', 'resources/icons/icon-unread.png']) {
+      const appDir = path.join(dir, file.replaceAll('/', '_'));
+      makeApp(appDir);
+      rmSync(path.join(appDir, ...file.split('/')));
+      assert.deepEqual(checkLayout(appDir, { version: VERSION }), [`${file} is missing`]);
+    }
+  });
+
+  it('needs a tools folder for this platform with a tool in it', () => {
+    const missing = path.join(dir, 'no-tools');
+    makeApp(missing);
+    rmSync(path.join(missing, 'resources', 'aim', 'tools'), { recursive: true });
+    assert.match(checkLayout(missing, { version: VERSION }).join('\n'), /no tools folder \(resources\/aim\/tools\/win32-x64\).*tools:fetch/);
+    const empty = path.join(dir, 'empty-tools');
+    makeApp(empty);
+    rmSync(path.join(empty, 'resources', 'aim', 'tools', 'win32-x64', 'ffmpeg'), { recursive: true });
+    assert.match(checkLayout(empty, { version: VERSION }).join('\n'), /win32-x64 is empty/);
+  });
+
+  it('needs the server folder\'s VERSION to be the release\'s', () => {
+    const appDir = path.join(dir, 'old');
+    makeApp(appDir, { version: '1.18.6' });
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), ['resources/aim/VERSION says 1.18.6, not 1.19.3']);
+  });
+
+  it('needs the shell inside the archive: both bundles and both static pages', () => {
+    for (const name of ['dist/main.cjs', 'dist/preload.cjs', 'static/starting.html', 'static/failed.html', 'package.json']) {
+      const appDir = path.join(dir, name.replaceAll('/', '_'));
+      makeApp(appDir, { archive: REQUIRED_IN_ARCHIVE.filter((n) => n !== name) });
+      assert.deepEqual(checkLayout(appDir, { version: VERSION }), [`resources/app.asar: the shell's archive holds no ${name}`]);
+    }
+  });
+
+  it('refuses a link inside the archive and an archive it cannot read', () => {
+    const linked = path.join(dir, 'linked');
+    makeApp(linked);
+    writeFileSync(path.join(linked, 'resources', 'app.asar'), makeAsar(REQUIRED_IN_ARCHIVE, { 'evil.js': { link: '../x' } }));
+    assert.match(checkLayout(linked, { version: VERSION }).join('\n'), /holds 1 link\(s\), for example evil\.js/);
+    const broken = path.join(dir, 'broken');
+    makeApp(broken);
+    writeFileSync(path.join(broken, 'resources', 'app.asar'), 'not an archive at all, not even close');
+    assert.match(checkLayout(broken, { version: VERSION }).join('\n'), /is not an archive the check can read/);
+  });
+
+  it('refuses a loose resources/app folder (the packager\'s fuse loads the archive only)', () => {
+    const appDir = path.join(dir, 'loose');
+    makeApp(appDir);
+    put(path.join(appDir, 'resources', 'app', 'main.js'));
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), ['resources/app exists beside the archive: the app is the archive only']);
+  });
+
+  it('refuses a symbolic link or junction anywhere in the app', () => {
+    const appDir = path.join(dir, 'linky');
+    makeApp(appDir);
+    mkdirSync(path.join(appDir, 'resources', 'aim', 'real'), { recursive: true });
+    symlinkSync(path.join(appDir, 'resources', 'aim', 'real'), path.join(appDir, 'resources', 'aim', 'web', 'link'), 'junction');
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), [`resources${path.sep}aim${path.sep}web${path.sep}link is a symbolic link or junction: the app holds copies only`]);
+  });
+
+  it('says so when the packager made no unpacked app, and when a required file is a folder', () => {
+    assert.match(checkLayout(path.join(dir, 'nothing'), { version: VERSION })[0], /does not exist: the packager made no unpacked app/);
+    const appDir = path.join(dir, 'folder');
+    makeApp(appDir);
+    rmSync(path.join(appDir, 'AIM.exe'));
+    mkdirSync(path.join(appDir, 'AIM.exe'));
+    assert.deepEqual(checkLayout(appDir, { version: VERSION }), ['AIM.exe is not a plain file']);
+  });
+});
+
+describe('the archive reader', () => {
+  it('reads an archive the packager\'s own archive tool wrote, to the file, with its folders', async () => {
+    const fromDesktop = createRequire(path.join(ROOT, 'apps', 'desktop', 'package.json'));
+    const fromBuilder = createRequire(fromDesktop.resolve('electron-builder/package.json'));
+    const fromLib = createRequire(fromBuilder.resolve('app-builder-lib/package.json'));
+    const asar = fromLib('@electron/asar');
+    const src = path.join(dir, 'src');
+    for (const name of REQUIRED_IN_ARCHIVE) put(path.join(src, ...name.split('/')), name);
+    const archive = path.join(dir, 'real.asar');
+    await asar.createPackage(src, archive);
+    const { files, links } = asarEntries(readFileSync(archive));
+    assert.deepEqual(files.toSorted(), [...REQUIRED_IN_ARCHIVE].toSorted());
+    assert.deepEqual(links, []);
+  });
+});
+
+describe('the outputs of a full build', () => {
+  it('are the installer and the zip, each a non-empty file', () => {
+    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64-setup.exe was not made', 'AIM-1.19.3-win-x64.zip was not made']);
+    put(path.join(dir, 'AIM-1.19.3-win-x64-setup.exe'), 'exe');
+    writeFileSync(path.join(dir, 'AIM-1.19.3-win-x64.zip'), '');
+    assert.deepEqual(checkOutputs(dir, VERSION), ['AIM-1.19.3-win-x64.zip is empty or not a file']);
+    writeFileSync(path.join(dir, 'AIM-1.19.3-win-x64.zip'), 'zip');
+    assert.deepEqual(checkOutputs(dir, VERSION), []);
+  });
+});
+
+describe('the packager\'s command', () => {
+  it('runs the packager\'s own program with Node (an absolute path), the configuration, Windows x64 only and nothing published', () => {
+    const args = packagerArgs({ cli: '/x/cli.js', dirOnly: false });
+    assert.equal(args[0], process.execPath);
+    assert.ok(path.isAbsolute(args[0]));
+    assert.deepEqual(args.slice(1), ['/x/cli.js', '--config', CONFIG_FILE, '--win', '--x64', '--publish', 'never']);
+    assert.deepEqual(packagerArgs({ cli: '/x/cli.js', dirOnly: true }).slice(-1), ['--dir']);
+  });
+
+  it('finds the installed packager\'s command file from the desktop app\'s folder', () => {
+    const cli = packagerCli();
+    assert.ok(path.isAbsolute(cli) && cli.endsWith('cli.js') && existsSync(cli), cli);
+  });
+});
+
+describe('the output folder', () => {
+  it('is emptied inside this repository\'s dist, and nowhere else', () => {
+    const root = path.join(dir, 'repo');
+    put(path.join(root, 'dist', 'desktop', 'old.txt'));
+    clearOutput(path.join(root, 'dist', 'desktop'), root);
+    assert.equal(existsSync(path.join(root, 'dist', 'desktop')), false);
+    for (const outside of [root, path.join(root, 'dist'), path.join(root, 'apps'), dir, path.parse(dir).root]) {
+      assert.throws(() => clearOutput(outside, root), /not a folder inside this repository's dist/, outside);
+    }
+  });
+});
+
+describe('the build', () => {
+  /** A stand-in repo with a package.json and a fake packager that makes an unpacked app (and the two outputs) when its command line is run. */
+  function world({ makeFails = false, break: breakIt, outputs = true } = {}) {
+    const root = path.join(dir, 'repo');
+    put(path.join(root, 'package.json'), JSON.stringify({ name: 'aim', version: VERSION }));
+    put(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt'));
+    const calls = [];
+    const run = async (argv, { cwd, env }) => {
+      calls.push({ argv, cwd, env });
+      if (argv[0] === process.execPath) {
+        if (makeFails) return 1;
+        const appDir = path.join(root, 'dist', 'desktop', 'win-unpacked');
+        makeApp(appDir);
+        breakIt?.(appDir);
+        if (outputs) {
+          put(path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64-setup.exe`), 'installer');
+          put(path.join(root, 'dist', 'desktop', `AIM-${VERSION}-win-x64.zip`), 'zip');
+        }
+      }
+      return 0;
+    };
+    const lines = [];
+    const steps = [];
+    const input = {
+      root,
+      app: path.join(root, 'apps', 'desktop'),
+      cli: path.join(root, 'cli.js'),
+      outDir: path.join(root, 'dist', 'desktop'),
+      serverDir: path.join(root, 'dist', 'desktop-aim'),
+      run,
+      makeIcons: async () => steps.push('icons'),
+      makeServer: async ({ out }) => steps.push(`server:${path.basename(out)}`),
+      log: (line) => lines.push(line),
+    };
+    return { input, calls, lines, steps, root };
+  }
+
+  it('makes the icons, the shell, the server folder with Node, then runs the packager from the desktop app\'s folder, and checks the layout', async () => {
+    const { input, calls, steps, root, lines } = world();
+    const made = await buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } });
+    assert.deepEqual(steps, ['icons', 'server:desktop-aim']);
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 5)), [
+      ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'],
+      [process.execPath, path.join(root, 'cli.js'), '--config', CONFIG_FILE, '--win'],
+    ]);
+    assert.equal(calls[0].cwd, root);
+    assert.equal(calls[1].cwd, path.join(root, 'apps', 'desktop'));
+    assert.deepEqual(calls[1].argv.slice(5), ['--x64', '--publish', 'never']);
+    assert.equal(existsSync(path.join(root, 'dist', 'desktop', 'stale-from-an-older-build.txt')), false, 'an older build\'s files are cleared first');
+    assert.equal(made.version, VERSION);
+    assert.equal(made.installer, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64-setup.exe'));
+    assert.equal(made.zip, path.join(root, 'dist', 'desktop', 'AIM-1.19.3-win-x64.zip'));
+    assert.ok(lines.some((l) => /the layout is right/.test(l)));
+  });
+
+  it('with --dir stops at the unpacked app: the packager is asked for the directory only, and no installer or zip is needed', async () => {
+    const { input, calls } = world({ outputs: false });
+    const made = await buildDesktop({ ...input, options: { dirOnly: true, target: 'win', arch: 'x64' } });
+    assert.equal(calls[1].argv.at(-1), '--dir');
+    assert.equal(made.installer, undefined);
+    assert.equal(made.zip, undefined);
+    assert.equal(path.basename(made.unpacked), 'win-unpacked');
+  });
+
+  it('fails the build when the layout is wrong, saying each problem', async () => {
+    const { input } = world({ break: (appDir) => rmSync(path.join(appDir, 'resources', 'aim', 'node', 'node.exe')) });
+    await assert.rejects(buildDesktop({ ...input, options: { dirOnly: true, target: 'win', arch: 'x64' } }), /the build is wrong \(1 problem\(s\)\):\n {2}resources\/aim\/node\/node\.exe is missing/);
+  });
+
+  it('fails the build when the installer or the zip was not made', async () => {
+    const { input } = world({ outputs: false });
+    await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), (error) => error.message.includes('AIM-1.19.3-win-x64-setup.exe was not made'));
+  });
+
+  it('fails the build when the packager exits non-zero', async () => {
+    const { input } = world({ makeFails: true });
+    await assert.rejects(buildDesktop({ ...input, options: { dirOnly: false, target: 'win', arch: 'x64' } }), /electron-builder .* exited with 1/);
+  });
+});
+
+describe('the root package.json', () => {
+  it('has the build:desktop script that runs this file', () => {
+    const { scripts } = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    assert.equal(scripts['build:desktop'], 'node scripts/build-desktop.mjs');
+  });
+});

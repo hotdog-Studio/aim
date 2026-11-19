@@ -1,4 +1,5 @@
-// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the lockfile: what the image ships (Task 176, D23, D39).
+// third-party.mjs — THIRD-PARTY-NOTICES.md, generated from the lockfile: what the image ships (Task 176, D23, D39), the programs `tools:fetch` downloads (D75) and,
+// from the manifest and apps/desktop/package.json, what the Windows desktop app carries besides them: Electron, Node and the shipped programs (design 6.10, Task 221).
 //
 //   node scripts/third-party.mjs            # rewrite THIRD-PARTY-NOTICES.md from pnpm-lock.yaml and scripts/third-party-licenses.json
 //   node scripts/third-party.mjs --check    # exit 1 when the file on disk is not what they give
@@ -247,8 +248,44 @@ export function fetchedToolsSection(manifest, key = FETCHED_KEY) {
   ];
 }
 
-/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`) before "Not in the list" when given. Ends with one newline. */
-export function render(rows, fetched = []) {
+/** Electron's own licence, as its package.json declares it (scripts/third-party.test.mjs compares it with the installed package's). Chromium and its dependencies carry more, in the file the app keeps. */
+export const ELECTRON_LICENCE = 'MIT';
+
+/** The version of Electron the desktop app is built with: the exact pin of apps/desktop/package.json. */
+export const electronVersionOf = (desktopPackage) => desktopPackage.devDependencies.electron;
+
+/**
+ * The notices section for the desktop app (design 6.10, Task 221), as lines: what the Windows app carries besides the packages above. Electron (with Chromium), Node (AIM's own,
+ * beside the server) and every program a build folder ships (the manifest's `ships: true`), each with its version, licence, who built the binary, where its licence text lies in
+ * the app (a program whose licence file the build folder does not carry says so) and where the source is. Facts only, no legal conclusion; what releasing the app obliges is the releases sprint's.
+ */
+export function desktopAppSection(manifest, electronVersion, key = FETCHED_KEY) {
+  const platform = manifest.platforms?.[key] ?? {};
+  const built = ({ builtBy }) => (builtBy.thirdParty ? `${builtBy.name} (a third party)` : builtBy.name);
+  const node = platform.node;
+  const shipped = Object.entries(platform.tools ?? {}).filter(([, tool]) => tool.ships);
+  const rows = [
+    `| Electron, with Chromium | ${electronVersion} | ${ELECTRON_LICENCE}; Chromium and its dependencies carry others | \`LICENSE.electron.txt\` and \`LICENSES.chromium.html\`, beside \`AIM.exe\` | the Electron project | https://github.com/electron/electron/tree/v${electronVersion} |`,
+    `| Node.js (AIM's own, the program that runs the server) | ${node.version} | ${node.licence}; its file also holds the licences of the dependencies Node bundles | \`resources/aim/node/LICENSE\` | ${built(node)} | ${node.sourceUrl} |`,
+    ...shipped.map(([name, tool]) => `| ${name} (${tool.provides.join(', ')}) | ${tool.version} | ${tool.licence} | not carried in the app (the source has it) | ${built(tool)} | ${tool.sourceUrl} |`),
+  ];
+  return [
+    '## The desktop app (Windows x64)',
+    '',
+    "The desktop app (`corepack pnpm build:desktop`) is Electron's program, a small shell of AIM's own (`resources/app.asar`) and AIM's server folder (`resources/aim/`: the packages listed above with their",
+    "Windows builds, AIM's own Node, the Windows helper and the programs below). This file is inside the app, as `resources/THIRD-PARTY-NOTICES.md`. The helper (`aim-helper.exe`) is AIM's own code, under AIM's licence.",
+    "The installer is made with NSIS (zlib/libpng licence), a build tool whose small installer program is part of the setup file; the packager (electron-builder, MIT) is a build tool and is not in the app.",
+    'Each program keeps its own licence; the table says where the text of each lies in the app and where its source is.',
+    '',
+    '| Program | Version | Licence | Licence text in the app | Binary built by | Source code |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...rows,
+    '',
+  ];
+}
+
+/** The text of THIRD-PARTY-NOTICES.md for `rows`, with `fetched` (the lines of `fetchedToolsSection`) and `app` (those of `desktopAppSection`) before "Not in the list" when given. Ends with one newline. */
+export function render(rows, fetched = [], app = []) {
   const copyleft = rows.filter((r) => COPYLEFT.test(r.license));
   const lines = [
     '# Third-party notices',
@@ -277,6 +314,7 @@ export function render(rows, fetched = []) {
     ...rows.map((entry) => row(entry)),
     '',
     ...fetched,
+    ...app,
     '## Not in the list',
     '',
     '- Builds for other platforms than Linux on x64 and arm64 (Windows, macOS, musl, 32-bit), which the image cannot load; they are the same packages under the same licences. A native Windows build folder carries the same JavaScript packages with the Windows builds of the native ones.',
@@ -305,7 +343,11 @@ export const shippedFrom = (root) =>
   [...new Set([...shippedIds(parseLockfile(readFileSync(path.join(root, LOCKFILE), 'utf8'))), ...imageInstalls(readFileSync(path.join(root, DOCKERFILE), 'utf8'))])].toSorted(byText);
 
 /** The notices for the checkout at `root`, as its lockfile and licence map stand. */
-export const generate = (root) => render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(JSON.parse(readFileSync(path.join(root, TOOLS_MANIFEST), 'utf8'))));
+export function generate(root) {
+  const manifest = JSON.parse(readFileSync(path.join(root, TOOLS_MANIFEST), 'utf8'));
+  const electron = electronVersionOf(JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8')));
+  return render(rowsOf(shippedFrom(root), readMap(root)), fetchedToolsSection(manifest), desktopAppSection(manifest, electron));
+}
 
 /** The notices file on disk at `root`, with line endings as git stores them. */
 export const current = (root) => readFileSync(path.join(root, NOTICES), 'utf8').replaceAll('\r\n', '\n');

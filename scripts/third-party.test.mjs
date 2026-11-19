@@ -6,8 +6,11 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  ELECTRON_LICENCE,
   baseId,
   current,
+  desktopAppSection,
+  electronVersionOf,
   fetchedToolsSection,
   generate,
   homepageOf,
@@ -285,7 +288,7 @@ describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say wh
   const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
   const tools = Object.entries(manifest.platforms['win32-x64'].tools);
   const notices = current(root);
-  const section = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## Not in the list'));
+  const section = notices.slice(notices.indexOf('## Programs that'), notices.indexOf('## The desktop app (Windows x64)'));
 
   it('has a section with one row per fetched program: name, version, licence, who built the binary, where the source is, whether a build folder carries it', () => {
     assert.ok(section.length > 200, 'THIRD-PARTY-NOTICES.md has no section for the fetched programs');
@@ -327,5 +330,68 @@ describe('the programs tools:fetch downloads (W3-fetch, D75): the notices say wh
 
   it('is left out of render() when there are no tools (the section is generate()\u2019s, from the manifest)', () => {
     assert.doesNotMatch(render([]), /Programs that/);
+  });
+});
+
+describe('the desktop app\'s section (design 6.10, Task 221): Electron, Node and every bundled program', () => {
+  const manifest = JSON.parse(readFileSync(path.join(root, 'scripts', 'tools-manifest.json'), 'utf8'));
+  const desktop = JSON.parse(readFileSync(path.join(root, 'apps', 'desktop', 'package.json'), 'utf8'));
+  const notices = current(root);
+  const section = notices.slice(notices.indexOf('## The desktop app (Windows x64)'), notices.indexOf('## Not in the list'));
+  const rowOf = (name) => section.split('\n').find((l) => l.startsWith(`| ${name}`));
+  const cellsOf = (row) => row.split(' | ').map((c) => c.replace(/^\| /, '').replace(/ \|$/, ''));
+
+  it('is in THIRD-PARTY-NOTICES.md, before "Not in the list", and says the file is inside the app', () => {
+    assert.ok(section.length > 300, 'THIRD-PARTY-NOTICES.md has no section for the desktop app');
+    assert.match(section, /resources\/THIRD-PARTY-NOTICES\.md/);
+  });
+
+  it('lists Electron at the version the desktop package pins, with Chromium\'s licence file and its own as the app keeps them', () => {
+    const cells = cellsOf(rowOf('Electron'));
+    assert.equal(cells[1], electronVersionOf(desktop));
+    assert.equal(cells[1], '45.3.4');
+    assert.ok(cells[2].startsWith(`${ELECTRON_LICENCE};`) && cells[2].includes('Chromium'), cells[2]);
+    assert.ok(cells[3].includes('LICENSE.electron.txt') && cells[3].includes('LICENSES.chromium.html'), cells[3]);
+    assert.equal(cells[5], `https://github.com/electron/electron/tree/v${cells[1]}`);
+  });
+
+  it('keeps the licence it names for Electron the one of the installed package', () => {
+    const installed = installedPackage(root, 'electron', electronVersionOf(desktop));
+    if (installed !== undefined) assert.equal(ELECTRON_LICENCE, licenseOf(installed));
+  });
+
+  it('lists Node at the manifest\'s version, with its LICENSE in resources/aim/node/', () => {
+    const node = manifest.platforms['win32-x64'].node;
+    const cells = cellsOf(rowOf('Node.js'));
+    assert.equal(cells[1], node.version);
+    assert.ok(cells[2].startsWith(node.licence), cells[2]);
+    assert.ok(cells[3].includes('resources/aim/node/LICENSE'), cells[3]);
+    assert.equal(cells[5], node.sourceUrl);
+  });
+
+  it('lists every program the build folder ships, by name, version, licence and source, and none that it does not', () => {
+    const tools = Object.entries(manifest.platforms['win32-x64'].tools);
+    const shipped = tools.filter(([, tool]) => tool.ships);
+    assert.ok(shipped.length >= 5, 'the manifest ships the programs this test expects');
+    for (const [name, tool] of shipped) {
+      const cells = cellsOf(rowOf(`${name} (`));
+      assert.equal(cells[1], tool.version, name);
+      assert.equal(cells[2], tool.licence, name);
+      assert.equal(cells[5], tool.sourceUrl, name);
+      for (const provided of tool.provides) assert.ok(cells[0].includes(provided), `${name} provides ${provided}`);
+    }
+    for (const [name] of tools.filter(([, tool]) => !tool.ships)) assert.equal(rowOf(`${name} (`), undefined, `${name} is not shipped and is not listed`);
+  });
+
+  it('says plainly where a shipped program\'s licence text is not carried, draws no legal conclusion, and holds no machine path', () => {
+    assert.match(section, /not carried in the app \(the source has it\)/);
+    assert.doesNotMatch(section, /\b(?:complies|compliant|permitted|is allowed|may be distributed|no obligation)\b/i);
+    assert.doesNotMatch(section, /[A-Za-z]:\|\/Users\/|\/home\//);
+  });
+
+  it('is generated from the manifest and the desktop package, and left out of render() when none is given', () => {
+    assert.equal(desktopAppSection(manifest, electronVersionOf(desktop)).join('\n').trim(), section.trim());
+    assert.doesNotMatch(render([]), /The desktop app/);
+    assert.match(render([], [], ['## The desktop app (Windows x64)']), /## The desktop app \(Windows x64\)\n## Not in the list/);
   });
 });

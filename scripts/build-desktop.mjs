@@ -1,0 +1,290 @@
+#!/usr/bin/env node
+// scripts/build-desktop.mjs — the desktop app, built (design 6.10, Task 221):
+//
+//   corepack pnpm build:desktop [--dir] [--target=win|linux] [--arch=x64|arm64]
+//
+//   dist/desktop/win-unpacked/                     the unpacked app: AIM.exe, resources/app.asar (the shell), resources/aim/ (the server folder)
+//   dist/desktop/AIM-<version>-win-x64-setup.exe   the per-user installer
+//   dist/desktop/AIM-<version>-win-x64.zip         the same folder as a zip
+//
+// `--dir` stops after the unpacked app. Only the Windows x64 app is built now (the defaults); the Linux package (a .deb for x64 and arm64) is wave 4's, and both
+// arguments are accepted so that the command will not change, and say so. The steps, in order: the app's icons (scripts/app-icons.mjs), the shell's two bundles
+// (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into dist/desktop-aim: the packager copies it to resources/aim), then
+// electron-builder with apps/desktop/electron-builder.config.mjs. Then the unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
+//
+// The first build downloads programs of the packager's (Electron's own, NSIS, 7-Zip and a resource editor: Task 221's report lists each, with its hash). Nothing
+// here fetches them; the packager does, once, into its cache. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
+import { lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { loadSharp, renderIcons } from './app-icons.mjs';
+import { buildApp, findLinks, realRun, versionOf } from './build-app.mjs';
+import { platformKey } from './tools-manifest.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const APP = path.join(ROOT, 'apps', 'desktop');
+
+/** The packager's configuration, the folder it writes to and the server folder it copies in (apps/desktop/electron-builder.config.mjs holds the same paths). */
+export const CONFIG_FILE = path.join(APP, 'electron-builder.config.mjs');
+export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
+export const SERVER_BUILD_DIR = path.join(ROOT, 'dist', 'desktop-aim');
+export const ICON_DIR = path.join(APP, 'build', 'icons');
+
+/** What is built now: the Windows app for x64. */
+export const BUILT = { target: 'win', arch: 'x64' };
+
+const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--target=win|linux] [--arch=x64|arm64]';
+
+/** A command line the script refuses: the message says what and why, and is all that is printed. */
+export class UsageError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'UsageError';
+  }
+}
+
+/**
+ * The options of a command line, `{ dirOnly, target, arch }`: the target is `win` and the arch `x64` unless named. Refuses, with a message, an unknown argument, target or
+ * arch, and what is accepted but not built yet: `--target=linux` (the .deb is wave 4's) and `--arch=arm64` (no Windows on Arm; arm64 is the Linux package's).
+ */
+export function parseArgs(argv) {
+  const options = { dirOnly: false, target: BUILT.target, arch: BUILT.arch };
+  for (const arg of argv) {
+    if (arg === '--dir') options.dirOnly = true;
+    else if (arg === '--') continue; // `corepack pnpm build:desktop -- --dir`: some package-manager versions hand the separator on
+    else if (arg.startsWith('--target=')) options.target = arg.slice('--target='.length);
+    else if (arg.startsWith('--arch=')) options.arch = arg.slice('--arch='.length);
+    else throw new UsageError(`unknown argument '${arg}'; ${USAGE}`);
+  }
+  if (!['win', 'linux'].includes(options.target)) {
+    throw new UsageError(`unknown target '${options.target}': the targets are win and linux (there is no Mac app, D101); ${USAGE}`);
+  }
+  if (!['x64', 'arm64'].includes(options.arch)) {
+    throw new UsageError(`unknown arch '${options.arch}': the architectures are x64 and arm64; ${USAGE}`);
+  }
+  if (options.target === 'linux') {
+    throw new UsageError(`--target=linux is not built yet: the Linux package (a .deb for x64 and for arm64) comes in wave 4 of Sprint 19 (design 6.10, D118). Only the Windows app is built now: --target=win --arch=x64`);
+  }
+  if (options.arch === 'arm64') {
+    throw new UsageError(`--arch=arm64 is not built: there is no Windows on Arm app (design 6.10); arm64 belongs to the Linux package, which is not built yet (wave 4). Only --target=win --arch=x64 is built now`);
+  }
+  return options;
+}
+
+/** Why this machine cannot build `options`, as a sentence; undefined when it can. The helper is compiled with Windows' own C# compiler and the tools fetched are x64 ones. */
+export function hostProblem({ target, arch }, platform = process.platform, hostArch = process.arch) {
+  if (target !== 'win') return undefined;
+  if (platform !== 'win32') return `the Windows app is built on Windows (AIM's helper is compiled with Windows' own C# compiler); this is ${platform}`;
+  if (hostArch !== arch) return `the Windows ${arch} app is built on an x64 machine (the fetched programs and Node are x64 ones); this is ${hostArch}`;
+  return undefined;
+}
+
+/** The file names of a build of `version`: what the packager's `artifactName` patterns expand to (a test compares them). */
+export function artifactNames(version, arch = BUILT.arch) {
+  return {
+    unpacked: 'win-unpacked',
+    installer: `AIM-${version}-win-${arch}-setup.exe`,
+    zip: `AIM-${version}-win-${arch}.zip`,
+  };
+}
+
+// ── The check of the unpacked app ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The files the unpacked Windows app must hold, relative to its folder: the program, the licences, the server folder (what `start.mjs` starts and what it needs). */
+export const REQUIRED_FILES = [
+  'AIM.exe',
+  'LICENSE.electron.txt',
+  'LICENSES.chromium.html',
+  'resources/app.asar',
+  'resources/THIRD-PARTY-NOTICES.md',
+  'resources/LICENSE.txt',
+  'resources/icons/icon.png',
+  'resources/icons/icon-unread.png',
+  'resources/icons/icon-unread.ico',
+  'resources/aim/start.mjs',
+  'resources/aim/web-entry.mjs',
+  'resources/aim/VERSION',
+  'resources/aim/node/node.exe',
+  'resources/aim/node/LICENSE',
+  'resources/aim/helper/aim-helper.exe',
+  'resources/aim/worker/dist/main.mjs',
+  'resources/aim/web/apps/web/server.js',
+];
+
+/** The files the shell's archive (`resources/app.asar`) must hold: its two bundles, its two static pages and its package.json. */
+export const REQUIRED_IN_ARCHIVE = ['package.json', 'dist/main.cjs', 'dist/preload.cjs', 'static/starting.html', 'static/failed.html'];
+
+/**
+ * What an asar archive holds: `{ files, links }`, the paths of its files and of its links, from its header (4 bytes: 4, 4 bytes: the header's size, then a pickled
+ * string: its length at byte 12 and the JSON from byte 16). Only the header is read.
+ */
+export function asarEntries(bytes) {
+  const header = JSON.parse(bytes.subarray(16, 16 + bytes.readUInt32LE(12)).toString('utf8'));
+  const files = [];
+  const links = [];
+  const walk = (node, prefix) => {
+    for (const [name, child] of Object.entries(node.files ?? {})) {
+      const at = prefix === '' ? name : `${prefix}/${name}`;
+      if (child.files !== undefined) walk(child, at);
+      else if (child.link === undefined) files.push(at);
+      else links.push(at);
+    }
+  };
+  walk(header, '');
+  return { files, links };
+}
+
+/** The lstat of `file`, or undefined when there is nothing there. */
+function statOf(file) {
+  try {
+    return lstatSync(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/** The problems of the shell's archive, as sentences: it must be readable, hold REQUIRED_IN_ARCHIVE and no link. `tag` names it in each. */
+function archiveProblems(archive, tag) {
+  let entries;
+  try {
+    entries = asarEntries(readFileSync(archive));
+  } catch (error) {
+    return [`${tag}: ${archive} is not an archive the check can read (${error instanceof Error ? error.message : String(error)})`];
+  }
+  const problems = REQUIRED_IN_ARCHIVE.filter((name) => !entries.files.includes(name)).map((name) => `${tag}: the shell's archive holds no ${name}`);
+  if (entries.links.length > 0) problems.push(`${tag}: the shell's archive holds ${entries.links.length} link(s), for example ${entries.links[0]}`);
+  return problems;
+}
+
+/** The problems of the tools folder: `resources/aim/tools/<platform>-<arch>` must exist and hold at least one tool (no tool is silently absent on a target). */
+function toolsProblems(appDir, key) {
+  const tools = path.join(appDir, 'resources', 'aim', 'tools', key);
+  const stats = statOf(tools);
+  if (stats === undefined || !stats.isDirectory()) return [`the server folder has no tools folder (resources/aim/tools/${key}): run corepack pnpm tools:fetch, then build again`];
+  if (readdirSync(tools).length === 0) return [`resources/aim/tools/${key} is empty: run corepack pnpm tools:fetch, then build again`];
+  return [];
+}
+
+/** The problems of the server folder's VERSION: it must say `version`. */
+function versionProblems(appDir, version) {
+  const file = path.join(appDir, 'resources', 'aim', 'VERSION');
+  if (statOf(file) === undefined) return [];
+  const said = readFileSync(file, 'utf8').trim();
+  return said === version ? [] : [`resources/aim/VERSION says ${said}, not ${version}`];
+}
+
+/**
+ * The problems of an unpacked app, as sentences (an empty list when it is right): every file of REQUIRED_FILES is a plain file; the shell's archive holds its bundles and
+ * pages; the server folder's VERSION is `version`; its tools folder holds a tool; no folder `resources/app` stands beside the archive (the packager's fuse loads only the
+ * archive); and no symbolic link or junction is anywhere in the folder (a link would not survive the installer or a zip).
+ */
+export function checkLayout(appDir, { version, key = platformKey('win32', 'x64') } = {}) {
+  if (statOf(appDir) === undefined) return [`${appDir} does not exist: the packager made no unpacked app`];
+  const problems = [];
+  for (const file of REQUIRED_FILES) {
+    const stats = statOf(path.join(appDir, ...file.split('/')));
+    if (stats === undefined) problems.push(`${file} is missing`);
+    else if (!stats.isFile()) problems.push(`${file} is not a plain file`);
+  }
+  if (statOf(path.join(appDir, 'resources', 'app')) !== undefined) problems.push('resources/app exists beside the archive: the app is the archive only');
+  if (statOf(path.join(appDir, 'resources', 'app.asar')) !== undefined) problems.push(...archiveProblems(path.join(appDir, 'resources', 'app.asar'), 'resources/app.asar'));
+  problems.push(...toolsProblems(appDir, key));
+  if (version !== undefined) problems.push(...versionProblems(appDir, version));
+  for (const link of findLinks(appDir)) problems.push(`${path.relative(appDir, link)} is a symbolic link or junction: the app holds copies only`);
+  return problems;
+}
+
+/** The problems of the packager's output folder after a full build: the installer and the zip, by name, each a non-empty file. */
+export function checkOutputs(outDir, version) {
+  const names = artifactNames(version);
+  return [names.installer, names.zip].flatMap((name) => {
+    const stats = statOf(path.join(outDir, name));
+    if (stats === undefined) return [`${name} was not made`];
+    return stats.isFile() && stats.size > 0 ? [] : [`${name} is empty or not a file`];
+  });
+}
+
+// ── The build ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** The packager's command line: its program run by Node (no shell, no bare name), the configuration, Windows x64 only, nothing published; `--dir` stops at the unpacked app. */
+export function packagerArgs({ cli, configFile = CONFIG_FILE, dirOnly }) {
+  return [process.execPath, cli, '--config', configFile, '--win', '--x64', '--publish', 'never', ...(dirOnly ? ['--dir'] : [])];
+}
+
+/** The packager's own command file, found from the desktop app's folder (the root package.json does not depend on it). */
+export function packagerCli(app = APP) {
+  const packageFile = createRequire(path.join(app, 'package.json')).resolve('electron-builder/package.json');
+  return path.join(path.dirname(packageFile), 'cli.js');
+}
+
+/** The output folder emptied before a build, so that an older version's files never stand beside the new ones. Only dist/desktop of this repository. */
+export function clearOutput(outDir, root = ROOT) {
+  const relative = path.relative(path.join(root, 'dist'), outDir);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error(`${outDir} is not a folder inside this repository's dist/: it is not cleared`);
+  rmSync(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+}
+
+/** A size as megabytes for the summary. */
+const megabytes = (bytes) => `${(bytes / 1_048_576).toFixed(1)} MB`;
+
+/**
+ * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` builds the server folder with Node. The
+ * packager is the one command that downloads programs, and it runs only here. Returns `{ version, unpacked, installer, zip }` (the last two undefined with `--dir`).
+ */
+export async function buildDesktop({
+  options,
+  root = ROOT,
+  app = APP,
+  run = realRun,
+  makeIcons = () => renderIcons({ root, outDir: ICON_DIR, sharp: loadSharp(root) }),
+  makeServer = ({ out }) => buildApp({ root, out, withNode: true, platform: 'win32', arch: 'x64' }),
+  cli = packagerCli(app),
+  outDir = path.join(root, 'dist', 'desktop'),
+  serverDir = path.join(root, 'dist', 'desktop-aim'),
+  log = (line) => process.stdout.write(`${line}\n`),
+} = {}) {
+  const version = versionOf(root);
+  const names = artifactNames(version, options.arch);
+  log(`build-desktop: AIM ${version}, ${options.target} ${options.arch}${options.dirOnly ? ' (unpacked app only)' : ''}`);
+  const step = async (label, argv, cwd) => {
+    log(`build-desktop: ${label}`);
+    const code = await run(argv, { cwd, env: {} });
+    if (code !== 0) throw new Error(`${label} exited with ${code}`);
+  };
+  log(`build-desktop: icons -> ${ICON_DIR}`);
+  await makeIcons();
+  await step('the shell (@aim/desktop build)', ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], root);
+  log(`build-desktop: the server folder with Node -> ${serverDir}`);
+  await makeServer({ out: serverDir });
+  clearOutput(outDir, root);
+  await step('electron-builder (its first run downloads programs: Electron, NSIS, 7-Zip, a resource editor)', packagerArgs({ cli, dirOnly: options.dirOnly }), app);
+  const unpacked = path.join(outDir, names.unpacked);
+  const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
+  if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
+  log(`build-desktop: the layout is right (${REQUIRED_FILES.length} files, the shell's archive, the tools, no link)`);
+  const made = { version, unpacked };
+  log(`build-desktop: ${unpacked}`);
+  if (!options.dirOnly) {
+    for (const name of [names.installer, names.zip]) log(`build-desktop: ${path.join(outDir, name)} (${megabytes(statSync(path.join(outDir, name)).size)})`);
+    made.installer = path.join(outDir, names.installer);
+    made.zip = path.join(outDir, names.zip);
+  }
+  return made;
+}
+
+/** Whether the file is the one a user ran (so importing this module for a test starts nothing). */
+const isMain = import.meta.url === pathToFileURL(process.argv[1] ?? '').href;
+
+if (isMain) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    const problem = hostProblem(options);
+    if (problem !== undefined) throw new UsageError(problem);
+    await buildDesktop({ options });
+  } catch (error) {
+    process.stderr.write(`build-desktop: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = error instanceof UsageError ? 2 : 1;
+  }
+}
