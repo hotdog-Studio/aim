@@ -147,8 +147,12 @@ export interface ShellDeps {
   createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
   /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes. */
   notify?: (notice: Notice, tray?: TrayHandle) => void;
-  /** Called after every write of the settings that worked, from the tray's menu or from the page, with the document written and the one known before. Task 226 acts on `startAtSignIn` here. */
-  settingsSaved?: (next: DesktopSettings, previous: DesktopSettings | undefined) => void;
+  /**
+   * Called after every write of the settings that worked (the tray's menu, the page, the hint, the ports a start chooses), with the document
+   * written and the one remembered before it (none before the first read). It may return a promise. A throw or a rejection is logged
+   * (`log`) and the write stands; a change it makes itself (`store.update`) queues behind the one that called it.
+   */
+  settingsSaved?: (next: DesktopSettings, previous: DesktopSettings | undefined) => void | Promise<void>;
 }
 
 export interface Shell {

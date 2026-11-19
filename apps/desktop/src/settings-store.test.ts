@@ -55,6 +55,58 @@ describe('reading', () => {
   });
 });
 
+describe('a read is one step of the same chain', () => {
+  it('a read that was opened before a write but ends after it does not put an older document over the write', async () => {
+    const f = fileOf();
+    const held = Promise.withResolvers<void>();
+    let first = true;
+    // The first read finds the old document and is slow to come back; every later one is quick.
+    const read = vi.fn(async () => {
+      const found = { ...f.file() };
+      if (first) {
+        first = false;
+        await held.promise;
+      }
+      return found;
+    });
+    const saved = vi.fn<(next: DesktopSettings, previous: DesktopSettings | undefined) => void | Promise<void>>();
+    const store = createSettingsStore({ read, write: f.write, saved, log: vi.fn() });
+    const reading = store.read();
+    const writing = store.update({ startAtSignIn: true });
+    await flush();
+    held.resolve();
+    await Promise.all([reading, writing]);
+    expect(f.file().startAtSignIn).toBe(true);
+    expect(store.current()?.startAtSignIn).toBe(true);
+    // The hook of the write was told the document the read had remembered, never an older one.
+    expect(saved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ startAtSignIn: true }), expect.objectContaining({ startAtSignIn: false }));
+  });
+
+  it('a read waits for the change before it and answers with what that change wrote', async () => {
+    const s = storeOver();
+    s.state.gateWrites = true;
+    const writing = s.store.update({ network: true });
+    await flush();
+    const reading = s.store.read();
+    await flush();
+    expect(s.read).toHaveBeenCalledTimes(1);
+    s.release();
+    await writing;
+    await expect(reading).resolves.toMatchObject({ network: true });
+    expect(s.store.current()?.network).toBe(true);
+  });
+
+  it('a failed read does not stop the change after it', async () => {
+    const s = storeOver();
+    s.state.readError = new Error('held by a scanner');
+    const reading = s.store.read().catch((error: unknown) => error);
+    await flush();
+    s.state.readError = undefined;
+    await expect(s.store.update({ network: true })).resolves.toMatchObject({ network: true });
+    expect(await reading).toBeInstanceOf(Error);
+  });
+});
+
 describe('update: read, merge, write, as one step', () => {
   it('merges the patch into the file as it is NOW, writes the whole document, remembers it and answers with it', async () => {
     const s = storeOver({ ...DEFAULT_SETTINGS, network: true, webPort: 8100, workerPort: 8101 });
@@ -140,6 +192,19 @@ describe('the hook', () => {
     });
     await expect(s.store.update({ network: true })).resolves.toMatchObject({ network: true });
     expect(s.log).toHaveBeenCalledWith(failure);
+  });
+
+  it('a change made from inside the hook queues behind the one that called it: it cannot wait for itself', async () => {
+    const s = storeOver();
+    // The hook of a switch that could not be made real writes the switch back.
+    s.saved.mockImplementation(async (next) => {
+      if (next.startAtSignIn) await s.store.update({ startAtSignIn: false });
+    });
+    await expect(s.store.update({ startAtSignIn: true })).resolves.toMatchObject({ startAtSignIn: true });
+    await flush();
+    expect(s.file().startAtSignIn).toBe(false);
+    expect(s.saved).toHaveBeenCalledTimes(2);
+    expect(s.saved).toHaveBeenLastCalledWith(expect.objectContaining({ startAtSignIn: false }), expect.objectContaining({ startAtSignIn: true }));
   });
 
   it('works with no hook and no listener', async () => {

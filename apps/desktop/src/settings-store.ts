@@ -22,7 +22,7 @@ export interface SettingsStoreDeps {
 }
 
 export interface SettingsStore {
-  /** The file's document now; remembered. Throws when it cannot be read, and remembers nothing then. */
+  /** The file's document after every change asked before this read; remembered. Throws when it cannot be read, and remembers nothing then. */
   read: () => Promise<DesktopSettings>;
   /** Reads the file, puts `patch` over it, writes it back, one change after another; answers with the document written. A failure is thrown to this caller only. */
   update: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>;
@@ -51,22 +51,30 @@ export function createSettingsStore(deps: SettingsStoreDeps): SettingsStore {
     return previous;
   }
 
-  async function read(): Promise<DesktopSettings> {
-    const settings = await deps.read();
-    adopt(settings);
-    return settings;
+  /** Puts `step` at the end of the chain: it starts when every step asked before it has ended, whether those worked or not. */
+  function inOrder<T>(step: () => Promise<T>): Promise<T> {
+    const change = chain.then(step);
+    chain = change.catch(() => undefined);
+    return change;
+  }
+
+  /** A read is a step of the chain like a change: one that was opened before a write cannot end after it and put the older document over it. */
+  function read(): Promise<DesktopSettings> {
+    return inOrder(async () => {
+      const settings = await deps.read();
+      adopt(settings);
+      return settings;
+    });
   }
 
   function update(patch: Partial<DesktopSettings>): Promise<DesktopSettings> {
-    const change = chain.then(async () => {
+    return inOrder(async () => {
       const next: DesktopSettings = { ...(await deps.read()), ...patch };
       await deps.write(next);
       const previous = adopt(next);
       guarded(() => deps.saved?.(next, previous));
       return next;
     });
-    chain = change.catch(() => undefined);
-    return change;
   }
 
   return { read, update, current: () => last };
