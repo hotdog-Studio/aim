@@ -1700,13 +1700,20 @@ describe('Rcd credentials: a password made for each child (w3rcd)', () => {
   });
 });
 
-/** What the system reports as the command line of process `pid`; undefined where this machine has no way to ask. */
-async function commandLineOf(pid: number): Promise<string | undefined> {
-  if (currentPlatform() === 'linux') return (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ');
-  if (currentPlatform() !== 'win32') return undefined;
-  const powershell = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { windowsHide: true });
-  return stdout.trim();
+/**
+ * What the system reports as the command line of process `pid`: the one reader the repository has (`commandLineOf` of scripts/preflight-native.mjs: PowerShell's
+ * CIM process on win32, /proc/<pid>/cmdline elsewhere), given this machine's platform as a value, so this test has no branch of its own on it (that helper's two
+ * ways are tested with an injected platform in scripts/preflight-native.test.mjs). Empty when the process cannot be read.
+ */
+async function commandLineOf(pid: number): Promise<string> {
+  const script = (await import(new URL('../../../../scripts/preflight-native.mjs', import.meta.url).href)) as {
+    commandLineOf(platform: string, env: NodeJS.ProcessEnv, io: { run(file: string, args: string[]): Promise<string>; readFile(file: string): Promise<string> }, pid: number): Promise<string>;
+  };
+  const io = {
+    run: async (file: string, args: string[]): Promise<string> => (await promisify(execFile)(file, args, { windowsHide: true })).stdout,
+    readFile: (file: string): Promise<string> => fs.readFile(file, 'utf8'),
+  };
+  return script.commandLineOf(currentPlatform(), process.env, io, pid);
 }
 
 /** POSTs `core/pid` to `addr` with the given Authorization header (none when undefined); the status. */
@@ -1774,7 +1781,6 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd credentials against a rea
       expect((await refused.text()).trim()).toBe('401 Unauthorized');
       // The system's own report of the child's command line: the address and the config, no credential, no --rc-no-auth.
       const line = await commandLineOf(pid);
-      expect(line).toBeDefined();
       expect(line).toContain('--rc-addr');
       expect(line).not.toContain(user);
       expect(line).not.toContain(pass);
