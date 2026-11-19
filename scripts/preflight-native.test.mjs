@@ -1014,6 +1014,7 @@ describe("the smoke checks that AIM runs on the build folder's own Node (design 
       assert.match(problems(platform, { 11: other })[0], /^the worker \(pid 11\) does not run/);
       assert.match(problems(platform, { 12: other })[0], /^the web \(pid 12\) does not run/);
       assert.match(problems(platform, { 12: '' })[0], /^the web \(pid 12\) does not run .*: its (command line|executable) is \(unreadable\)$/);
+      assert.match(problems(platform, { 12: undefined })[0], /^the web \(pid 12\) does not run .*: its (command line|executable) is \(unreadable\)$/, 'a process nothing was read for');
       assert.match(problems(platform, { 12: null })[0], /^the web \(pid 12\) ended before what it runs could be read$/);
       assert.equal(problems(platform, { 10: other, 12: other }).length, 2, 'each one that is wrong is named');
     }

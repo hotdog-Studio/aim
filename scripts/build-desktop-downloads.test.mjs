@@ -72,6 +72,18 @@ describe('the check of the packager\'s caches', () => {
     }
   });
 
+  it('counts a folder where Electron\'s zip should be as not there, for either build (only a plain file is the file)', async () => {
+    const caches = fillCaches();
+    rmSync(caches.electron.file);
+    mkdirSync(caches.electron.file);
+    for (const full of [false, true]) {
+      const missing = await missingDownloads({ ...caches, full, env: {} });
+      assert.equal(missing.length, 1);
+      assert.equal(missing[0].file, caches.electron.file);
+      assert.match(missing[0].why, /is not there/);
+    }
+  });
+
   it('names one archive missing only for the full build', async () => {
     const caches = fillCaches();
     const nsis = archives.find((a) => a.release === 'nsis-3.0.4.1');

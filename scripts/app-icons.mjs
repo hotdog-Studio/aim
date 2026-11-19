@@ -89,7 +89,7 @@ export async function renderIcons({ root, outDir, sharp, read = (file) => readFi
   mkdirSync(outDir, { recursive: true });
   for (const { name, svg } of ICON_SOURCES) {
     const source = Buffer.from(read(path.join(root, svg)));
-    const images = await Promise.all(ICON_SIZES.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) })));
+    const images = await Promise.all(ICON_SIZES.map(async (size) => ({ size, png: await pictureOf(sharp, source, size) }))); // NOSONAR S9382: one icon after the other keeps the files and their order; they are few and small
     writeFileSync(path.join(outDir, `${name}.ico`), encodeIco(images));
     writeFileSync(path.join(outDir, `${name}.png`), images.find((image) => image.size === PNG_SIZE).png);
   }

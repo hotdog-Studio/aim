@@ -53,6 +53,8 @@ describe('isTrustedCall', () => {
     ['another window\'s contents', { sender: { id: 'other' }, senderFrame: good.senderFrame }],
     ['a frame that is gone', { sender: OWN, senderFrame: null }],
     ['a frame inside a page', { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: {} } }],
+    ['a frame object with no parent member (not a top frame: only a parent of null is)', { sender: OWN, senderFrame: { url: `${ORIGIN}/` } }],
+    ['a frame whose parent is undefined', { sender: OWN, senderFrame: { url: `${ORIGIN}/`, parent: undefined } }],
     ['another origin', { sender: OWN, senderFrame: { url: 'https://example.com/', parent: null } }],
     ['localhost instead of the loopback address', { sender: OWN, senderFrame: { url: 'http://localhost:8000/', parent: null } }],
     ['another port', { sender: OWN, senderFrame: { url: 'http://127.0.0.1:8001/', parent: null } }],

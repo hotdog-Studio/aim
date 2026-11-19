@@ -171,7 +171,7 @@ function archiveProblems(archive, tag) {
 export function toolsProblems(serverDir, key, where = 'the server folder') {
   const tools = path.join(serverDir, 'tools', key);
   const stats = statOf(tools);
-  if (stats === undefined || !stats.isDirectory()) return [`${where} has no tools folder (tools/${key}): run corepack pnpm tools:fetch, then build again`];
+  if (!stats?.isDirectory()) return [`${where} has no tools folder (tools/${key}): run corepack pnpm tools:fetch, then build again`];
   if (readdirSync(tools).length === 0) return [`${where}: tools/${key} is empty: run corepack pnpm tools:fetch, then build again`];
   return [];
 }
@@ -256,7 +256,7 @@ function sha256Of(file) {
 /** What is wrong with the file the packager would look for, `[{ label, file, why }]`; an empty list when it is there and is the one expected. */
 async function fileProblems(label, file, sha256) {
   const stats = statOf(file);
-  if (stats === undefined || !stats.isFile()) return [{ label, file, why: 'is not there' }];
+  if (!stats?.isFile()) return [{ label, file, why: 'is not there' }];
   const actual = await sha256Of(file).catch(() => undefined);
   return actual === sha256 ? [] : [{ label, file, why: 'is not the file expected (its SHA-256 differs)' }];
 }

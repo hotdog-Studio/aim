@@ -28,6 +28,7 @@ import {
   packagerArgs,
   packagerCli,
   parseArgs,
+  toolsProblems,
 } from './build-desktop.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
@@ -163,6 +164,20 @@ describe('the layout check of an unpacked app', () => {
     makeApp(empty);
     rmSync(path.join(empty, 'resources', 'aim', 'tools', 'win32-x64', 'ffmpeg'), { recursive: true });
     assert.match(checkLayout(empty, { version: VERSION }).join('\n'), /resources\/aim: tools\/win32-x64 is empty/);
+  });
+
+  it('toolsProblems: nothing there, a file where the folder is wanted and an empty folder each fail with their own words; a folder with a tool passes', () => {
+    const key = 'win32-x64';
+    const server = path.join(dir, 'server');
+    mkdirSync(path.join(server, 'tools'), { recursive: true });
+    assert.deepEqual(toolsProblems(server, key), ['the server folder has no tools folder (tools/win32-x64): run corepack pnpm tools:fetch, then build again'], 'nothing there');
+    writeFileSync(path.join(server, 'tools', key), 'a file, not a folder');
+    assert.deepEqual(toolsProblems(server, key, 'dist/desktop-aim'), ['dist/desktop-aim has no tools folder (tools/win32-x64): run corepack pnpm tools:fetch, then build again'], 'a file where a folder is wanted');
+    rmSync(path.join(server, 'tools', key));
+    mkdirSync(path.join(server, 'tools', key));
+    assert.deepEqual(toolsProblems(server, key), [`the server folder: tools/${key} is empty: run corepack pnpm tools:fetch, then build again`], 'a folder with nothing in it');
+    writeFileSync(path.join(server, 'tools', key, 'ffmpeg.exe'), 'x');
+    assert.deepEqual(toolsProblems(server, key), [], 'a folder with a tool');
   });
 
   it('needs the server folder\'s VERSION to be the release\'s', () => {

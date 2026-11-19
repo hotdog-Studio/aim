@@ -90,7 +90,9 @@ enter({
       moduleDir: __dirname,
       argv: process.argv,
     }),
-  makeFolder: (folder) => void mkdirSync(folder, { recursive: true }),
+  makeFolder: (folder) => {
+    mkdirSync(folder, { recursive: true });
+  },
   setPath: (name, folder) => app.setPath(name as 'userData', folder),
   showError: (message) => dialog.showErrorBox('AIM', message),
   exit: (code) => app.exit(code),

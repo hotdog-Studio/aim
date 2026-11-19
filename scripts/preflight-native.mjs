@@ -262,7 +262,7 @@ export function nodeRunProblems({ tree, supervisorPid, lockPid, seen, node, plat
   for (const { role, pid } of roles) {
     const text = seen.get(pid);
     if (text === null) problems.push(`${role} (pid ${pid}) ended before what it runs could be read`);
-    else if (!runs(text ?? '')) problems.push(`${role} (pid ${pid}) does not run the build folder's own Node ${node}: its ${what} is ${text ? text : '(unreadable)'}`);
+    else if (!runs(text ?? '')) problems.push(`${role} (pid ${pid}) does not run the build folder's own Node ${node}: its ${what} is ${text || '(unreadable)'}`);
   }
   for (const [role, pid] of [['supervisor', supervisorPid], ['worker', lockPid]]) {
     if (!roles.some((r) => r.pid === pid)) problems.push(`the ${role} (pid ${pid}) is not in ${describeAll(tree)}`);

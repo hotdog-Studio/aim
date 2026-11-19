@@ -38,7 +38,8 @@ export const REFUSED = 'AIM refused this call';
 export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean {
   if (!rule.isOwnContents(event.sender)) return false;
   const frame = event.senderFrame;
-  if (frame === null || frame.parent !== null) return false;
+  // Only a parent of exactly `null` is a top frame: a gone frame (`null`) and a frame with a parent, or with none said, are refused.
+  if (frame?.parent !== null) return false;
   try {
     return new URL(frame.url).origin === rule.origin;
   } catch {
