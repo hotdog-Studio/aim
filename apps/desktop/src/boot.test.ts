@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vitest';
+import { planBoot } from './boot.ts';
+import type { BootInput } from './boot.ts';
+import { IMPORT_FOLDER_NOTE } from './texts.ts';
+
+const WIN: BootInput = {
+  platform: 'win32',
+  env: { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local`, USERPROFILE: String.raw`C:\Users\José Müller` },
+  known: { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` },
+  packaged: true,
+  resourcesPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources`,
+  appPath: String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\app.asar`,
+};
+const LINUX: BootInput = {
+  platform: 'linux',
+  env: { HOME: '/home/anna' },
+  known: { pictures: '/home/anna/Pictures', home: '/home/anna' },
+  packaged: true,
+  resourcesPath: '/opt/AIM/resources',
+  appPath: '/opt/AIM/resources/app.asar',
+};
+
+describe('planBoot', () => {
+  it('Windows: the window\'s own storage is a folder beside config, the settings file and the logs, in local app data (design 6.3)', () => {
+    const plan = planBoot(WIN);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.paths.dataDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM`);
+    expect(plan.userDataDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM\window`);
+    expect(plan.paths.configDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\AIM\config`);
+    expect(plan.aimDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim`);
+    expect(plan.importFolderNote).toBeNull();
+  });
+
+  it('Linux: Electron\'s own folder stays (no user data folder is set)', () => {
+    const plan = planBoot(LINUX);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.userDataDir).toBeUndefined();
+    expect(plan.paths.dataDir).toBe('/home/anna/.local/share/aim');
+    expect(plan.aimDir).toBe('/opt/AIM/resources/aim');
+    expect(plan.importFolderNote).toBeNull();
+  });
+
+  it('an unpackaged run uses the build folder of the repository, dist/aim, found from apps/desktop', () => {
+    const win = planBoot({ ...WIN, packaged: false, appPath: String.raw`C:\Repo\A.I.M\apps\desktop` });
+    const linux = planBoot({ ...LINUX, packaged: false, appPath: '/repo/apps/desktop' });
+    expect(win.ok && win.aimDir).toBe(String.raw`C:\Repo\A.I.M\dist\aim`);
+    expect(linux.ok && linux.aimDir).toBe('/repo/dist/aim');
+  });
+
+  it('carries the sentence about the import folder when Pictures is inside OneDrive (D119), on Windows only', () => {
+    const inOneDrive = planBoot({
+      ...WIN,
+      env: { ...WIN.env, OneDrive: String.raw`C:\Users\José Müller\OneDrive` },
+      known: { pictures: String.raw`C:\Users\José Müller\OneDrive\Pictures`, home: String.raw`C:\Users\José Müller` },
+    });
+    expect(inOneDrive.ok && inOneDrive.importFolderNote).toBe(IMPORT_FOLDER_NOTE);
+    expect(inOneDrive.ok && inOneDrive.paths.importRoot).toBe(String.raw`C:\Users\José Müller\AIM`);
+    const linux = planBoot({ ...LINUX, env: { ...LINUX.env, OneDrive: '/home/anna' } });
+    expect(linux.ok && linux.importFolderNote).toBeNull();
+  });
+
+  it('falls back to Pictures in the home folder when the system names none', () => {
+    const plan = planBoot({ ...LINUX, known: { pictures: '', home: '/home/anna' } });
+    expect(plan.ok && plan.paths.importRoot).toBe('/home/anna/Pictures/AIM');
+  });
+
+  it('says so, in a sentence, on a system that has no desktop app (there is no Mac app, D101)', () => {
+    for (const platform of ['darwin', 'freebsd']) {
+      const plan = planBoot({ ...LINUX, platform });
+      expect(plan.ok).toBe(false);
+      expect(!plan.ok && plan.message).toBe(`AIM's desktop app runs on Windows and Linux, not on ${platform}.`);
+    }
+  });
+
+  it('says what is wrong, in a sentence, when there is no home folder to build the data folder from', () => {
+    const plan = planBoot({ ...LINUX, env: {}, known: { pictures: '', home: '' } });
+    expect(plan.ok).toBe(false);
+    expect(!plan.ok && plan.message).toContain('home folder');
+  });
+});

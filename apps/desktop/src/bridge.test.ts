@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from 'vitest';
+import { BRIDGE_NAME, CHANNELS, INFO_ARGUMENT, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
+
+const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.' };
+
+describe('the information the window starts with', () => {
+  it('goes through the command line and comes back whole, with text that is not plain ASCII', () => {
+    const info: AimDesktopInfo = { ...INFO, importFolderNote: 'Mappe: José Müller, "OneDrive" & 100 %' };
+    expect(parseInfo(['aim.exe', infoArgument(info), '--other'])).toEqual(info);
+    expect(parseInfo([infoArgument({ ...INFO, importFolderNote: null })])).toEqual({ ...INFO, importFolderNote: null });
+  });
+
+  it('is nothing when the argument is missing, cut, not JSON, not an object or the wrong shape', () => {
+    expect(parseInfo([])).toBeNull();
+    expect(parseInfo(['--other'])).toBeNull();
+    expect(parseInfo([`${INFO_ARGUMENT}%E0%A4%A`])).toBeNull();
+    expect(parseInfo([`${INFO_ARGUMENT}not-json`])).toBeNull();
+    for (const bad of [null, 5, [], 'x', { version: 1, platform: 'win32', importFolderNote: null }, { version: '1', platform: 'darwin', importFolderNote: null }, { version: '1', platform: 'linux', importFolderNote: 7 }, { version: '1', platform: 'linux' }]) {
+      expect(parseInfo([`${INFO_ARGUMENT}${encodeURIComponent(JSON.stringify(bad))}`]), JSON.stringify(bad)).toBeNull();
+    }
+  });
+});
+
+describe('the bridge', () => {
+  it('has the information and the two settings calls, and nothing else', () => {
+    const bridge = createBridge(INFO, vi.fn());
+    expect(Object.keys(bridge).sort()).toEqual(['getSettings', 'importFolderNote', 'platform', 'setSettings', 'version']);
+    expect(bridge.version).toBe('1.19.0');
+    expect(bridge.platform).toBe('win32');
+    expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
+  });
+
+  it('exposes no call that returns the secret, the environment or a path (design 6.4)', () => {
+    const names = Object.keys(createBridge(INFO, vi.fn())).join(' ').toLowerCase();
+    for (const word of ['secret', 'env', 'path', 'token', 'header']) expect(names).not.toContain(word);
+    expect(Object.values(CHANNELS).join(' ').toLowerCase()).not.toMatch(/secret|env|path|token/);
+  });
+
+  it('sends each call over its own channel with the patch the page gave and no more', async () => {
+    const invoke = vi.fn(async (channel: string) => ({ channel }));
+    const bridge: AimDesktop = createBridge(INFO, invoke);
+    await expect(bridge.getSettings()).resolves.toEqual({ channel: CHANNELS.getSettings });
+    await expect(bridge.setSettings({ network: true })).resolves.toEqual({ channel: CHANNELS.setSettings });
+    expect(invoke.mock.calls).toEqual([[CHANNELS.getSettings], [CHANNELS.setSettings, { network: true }]]);
+  });
+});
+
+describe('installBridge (what the preload does)', () => {
+  it('exposes the bridge as window.aimDesktop when the command line has the information', () => {
+    const expose = vi.fn();
+    expect(installBridge([infoArgument(INFO)], vi.fn(), expose)).toBe(true);
+    expect(expose).toHaveBeenCalledTimes(1);
+    expect(expose.mock.calls[0]?.[0]).toBe(BRIDGE_NAME);
+    expect(BRIDGE_NAME).toBe('aimDesktop');
+    expect(expose.mock.calls[0]?.[1]).toMatchObject({ version: '1.19.0', platform: 'win32' });
+  });
+
+  it('exposes nothing without it', () => {
+    const expose = vi.fn();
+    expect(installBridge(['aim.exe'], vi.fn(), expose)).toBe(false);
+    expect(expose).not.toHaveBeenCalled();
+  });
+});

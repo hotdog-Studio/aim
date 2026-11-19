@@ -6,7 +6,8 @@
   "type": "module",
   "main": "dist/main.cjs",
   "files": [
-    "dist"
+    "dist",
+    "static"
   ],
   "scripts": {
     "build": "tsup",
