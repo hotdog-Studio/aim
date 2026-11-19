@@ -9,6 +9,7 @@ import {
   HIDDEN_ARGUMENT,
   UNPACKAGED_NOTE,
   autostartControl,
+  autostartFor,
   desktopFilePath,
   desktopFileText,
   execValue,
@@ -20,6 +21,7 @@ import {
   unpackagedControl,
 } from './autostart.ts';
 import type { AutostartDeps, AutostartFs, LaunchItem, LoginItemChange } from './autostart.ts';
+import { APP_USER_MODEL_ID } from './notify.ts';
 import type { DesktopPlatform } from './paths.ts';
 
 const WIN_PROGRAM = String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\AIM.exe`;
@@ -27,16 +29,30 @@ const LINUX_PROGRAM = '/opt/AIM/aim';
 const programOf = (platform: DesktopPlatform): string => (platform === 'win32' ? WIN_PROGRAM : LINUX_PROGRAM);
 const DESKTOP_FILE = '/home/anna/.config/autostart/aim.desktop';
 
-/** Electron's two login-item calls over a list of registry entries: setting one replaces the entry of that name, as the registry does. */
-function fakeLogin(entries: LaunchItem[] = []) {
+/**
+ * How the real `getLoginItemSettings({ path, args }).launchItems` lists the Run key is not stated by Electron's type file, so the fake has both readings:
+ * `all` (reading A): every start entry of the user, whatever its path; `matching` (reading B): only the entries whose program is the queried `path`.
+ */
+type Reading = 'all' | 'matching';
+
+/** The program of a registry entry as Windows compares it: no quotes, one kind of separator, no case. */
+const programKey = (file: string): string => file.replaceAll('"', '').replaceAll('/', '\\').toLowerCase();
+const sameProgram = (a: string, b: string): boolean => programKey(a) === programKey(b);
+
+/** Electron's two login-item calls over a list of registry entries: setting one replaces the entry of that name, as the registry does. `silent` makes `set` do nothing, as a locked key may. */
+function fakeLogin(entries: LaunchItem[] = [], reading: Reading = 'all') {
   const items = [...entries];
+  const state = { silent: false };
   const set = vi.fn((change: LoginItemChange) => {
+    if (state.silent) return;
     const at = items.findIndex((item) => item.name === change.name && item.scope === 'user');
     if (at !== -1) items.splice(at, 1);
     if (change.openAtLogin) items.push({ name: change.name, path: change.path, args: change.args, scope: 'user', enabled: change.enabled ?? true });
   });
-  const get = vi.fn(() => ({ launchItems: items.map((item) => ({ ...item })) }));
-  return { set, get, items };
+  const get = vi.fn((options: { path: string; args: string[] }) => ({
+    launchItems: items.filter((item) => reading === 'all' || sameProgram(item.path, options.path)).map((item) => ({ ...item })),
+  }));
+  return { set, get, items, state };
 }
 
 /** A file system in memory; one call can be made to fail. */
@@ -65,8 +81,8 @@ function memoryFs(files: Record<string, string> = {}) {
   return { fs, held, folders, fails };
 }
 
-function depsOf(platform: DesktopPlatform, options: { entries?: LaunchItem[]; files?: Record<string, string>; env?: NodeJS.ProcessEnv } = {}) {
-  const login = fakeLogin(options.entries);
+function depsOf(platform: DesktopPlatform, options: { entries?: LaunchItem[]; files?: Record<string, string>; env?: NodeJS.ProcessEnv; reading?: Reading } = {}) {
+  const login = fakeLogin(options.entries, options.reading);
   const files = memoryFs(options.files);
   const deps: AutostartDeps = {
     login: { set: login.set, get: login.get },
@@ -164,14 +180,14 @@ describe('Windows: the per-user start entry through Electron', () => {
   it('on: one call with the program\'s own path, --hidden, the constant name and the entry enabled', async () => {
     const { deps, login } = depsOf('win32');
     await setAutostart(true, 'win32', deps);
-    expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: 'AIM', enabled: true });
-    expect(ENTRY_NAME).toBe('AIM');
+    expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: true, path: WIN_PROGRAM, args: ['--hidden'], name: 'io.github.hotdog-studio.aim', enabled: true });
+    expect(ENTRY_NAME).toBe('io.github.hotdog-studio.aim');
   });
 
   it('off: one call that removes the entry of that name', async () => {
     const { deps, login } = depsOf('win32', { entries: [winEntry()] });
     await setAutostart(false, 'win32', deps);
-    expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: false, path: WIN_PROGRAM, args: ['--hidden'], name: 'AIM' });
+    expect(login.set).toHaveBeenCalledExactlyOnceWith({ openAtLogin: false, path: WIN_PROGRAM, args: ['--hidden'], name: 'io.github.hotdog-studio.aim' });
     expect(login.items).toEqual([]);
   });
 
@@ -201,6 +217,147 @@ describe('Windows: the per-user start entry through Electron', () => {
     await expect(setAutostart(true, 'win32', deps)).rejects.toThrow('the registry refused');
     expect(files.fs.writeFile).not.toHaveBeenCalled();
     expect(files.fs.mkdir).not.toHaveBeenCalled();
+  });
+});
+
+describe('the entry\'s name', () => {
+  it('is the application id, the name Electron itself uses when none is given: one string with notify.ts\'s', () => {
+    expect(ENTRY_NAME).toBe(APP_USER_MODEL_ID);
+    expect(ENTRY_NAME).toBe('io.github.hotdog-studio.aim');
+  });
+});
+
+describe.each<Reading>(['all', 'matching'])('Windows: the state is read back after a change (reading %s of the registry)', (reading) => {
+  const ours = (): LaunchItem[] => [winEntry()];
+
+  it('on that the system silently does not write is a refusal, and nothing is claimed', async () => {
+    const { deps, login } = depsOf('win32', { reading });
+    login.state.silent = true;
+    await expect(setAutostart(true, 'win32', deps)).rejects.toThrow(/did not keep the start entry/);
+    expect(login.set).toHaveBeenCalledTimes(1);
+    expect(login.items).toEqual([]);
+  });
+
+  it('off that the system silently does not remove is a refusal', async () => {
+    const { deps, login } = depsOf('win32', { reading, entries: ours() });
+    login.state.silent = true;
+    await expect(setAutostart(false, 'win32', deps)).rejects.toThrow(/did not keep the start entry/);
+    expect(login.items).toEqual(ours());
+  });
+
+  it('on over a switched-off entry that stays switched off is a refusal', async () => {
+    const { deps, login } = depsOf('win32', { reading, entries: [winEntry({ enabled: false })] });
+    login.state.silent = true;
+    await expect(setAutostart(true, 'win32', deps)).rejects.toThrow(/did not keep the start entry/);
+  });
+
+  it('the control\'s apply refuses the same way', async () => {
+    const { deps, login } = depsOf('win32', { reading });
+    login.state.silent = true;
+    await expect(autostartControl('win32', deps).apply(true)).rejects.toThrow(/did not keep/);
+  });
+
+  it('a change that worked reads back as it was asked, on and off', async () => {
+    const { deps } = depsOf('win32', { reading });
+    await expect(setAutostart(true, 'win32', deps)).resolves.toBeUndefined();
+    await expect(readAutostart('win32', deps)).resolves.toBe('current');
+    await expect(setAutostart(false, 'win32', deps)).resolves.toBeUndefined();
+    await expect(readAutostart('win32', deps)).resolves.toBe('absent');
+  });
+
+  it.each([
+    ['an entry for this program with --hidden', () => [winEntry()], 'current', true],
+    ['an entry for this program without --hidden', () => [winEntry({ args: [] })], 'stale', true],
+    ['an entry switched off in Task Manager', () => [winEntry({ enabled: false })], 'disabled', false],
+    ['no entry', () => [], 'absent', false],
+  ] as const)('the rows both readings agree on: %s', async (_name, entries, state, real) => {
+    const { deps, login } = depsOf('win32', { reading, entries: entries() });
+    await expect(readAutostart('win32', deps)).resolves.toBe(state);
+    await expect(autostartControl('win32', deps).read()).resolves.toBe(real);
+    expect(login.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('Windows: the two readings of the registry, and the rows where they differ', () => {
+  const OLD = String.raw`C:\Old\AIM\AIM.exe`;
+
+  it('reading A (every start entry is listed): an entry of ours for another program is seen, and replaced at a start', async () => {
+    const { deps, login } = depsOf('win32', { reading: 'all', entries: [winEntry({ path: OLD })] });
+    await expect(readAutostart('win32', deps)).resolves.toBe('stale');
+    await expect(syncAutostart('win32', deps)).resolves.toBe(true);
+    expect(login.items).toEqual([winEntry()]);
+  });
+
+  it('reading A: one switched off for another program is read as off, and left alone', async () => {
+    const entry = winEntry({ path: OLD, enabled: false });
+    const { deps, login } = depsOf('win32', { reading: 'all', entries: [entry] });
+    await expect(syncAutostart('win32', deps)).resolves.toBe(false);
+    expect(login.set).not.toHaveBeenCalled();
+    expect(login.items).toEqual([entry]);
+  });
+
+  it.each([
+    ['one for another program', winEntry({ path: OLD })],
+    ['one for another program that the user switched off', winEntry({ path: OLD, enabled: false })],
+  ])('reading B (only entries for the queried program are listed): %s cannot be seen, so the switch reads off and NOTHING is written or deleted at a start', async (_name, entry) => {
+    const { deps, login } = depsOf('win32', { reading: 'matching', entries: [entry] });
+    await expect(readAutostart('win32', deps)).resolves.toBe('absent');
+    await expect(syncAutostart('win32', deps)).resolves.toBe(false);
+    await expect(autostartControl('win32', deps).sync()).resolves.toBe(false);
+    expect(login.set).not.toHaveBeenCalled();
+    expect(login.items).toEqual([entry]);
+  });
+
+  it('reading B: turning the switch on writes the entry by name, which replaces the unseen one, and the read-back sees it', async () => {
+    const { deps, login } = depsOf('win32', { reading: 'matching', entries: [winEntry({ path: OLD })] });
+    await setAutostart(true, 'win32', deps);
+    expect(login.items).toEqual([winEntry()]);
+    await expect(readAutostart('win32', deps)).resolves.toBe('current');
+  });
+
+  it('reading B: turning it off removes the entry by name whether or not it was seen', async () => {
+    const { deps, login } = depsOf('win32', { reading: 'matching', entries: [winEntry({ path: OLD })] });
+    await expect(setAutostart(false, 'win32', deps)).resolves.toBeUndefined();
+    expect(login.items).toEqual([]);
+  });
+});
+
+describe('what the switch really is, read without changing anything', () => {
+  it.each<DesktopPlatform>(['win32', 'linux'])('is on for an entry that is there, current or for another program, and off for none or one switched off (%s)', async (platform) => {
+    const other = platform === 'win32' ? [winEntry({ path: String.raw`C:\Old\AIM\AIM.exe` })] : [];
+    const files: Record<string, string> = platform === 'linux' ? { [DESKTOP_FILE]: desktopFileText('/opt/old/aim') } : {};
+    const stale = depsOf(platform, { entries: other, files });
+    await expect(autostartControl(platform, stale.deps).read()).resolves.toBe(true);
+    expect(stale.login.set).not.toHaveBeenCalled();
+    expect(stale.files.fs.writeFile).not.toHaveBeenCalled();
+    const none = depsOf(platform);
+    await expect(autostartControl(platform, none.deps).read()).resolves.toBe(false);
+    const off = platform === 'win32' ? depsOf(platform, { entries: [winEntry({ enabled: false })] }) : depsOf(platform, { files: { [DESKTOP_FILE]: `${desktopFileText(LINUX_PROGRAM)}Hidden=true\n` } });
+    await expect(autostartControl(platform, off.deps).read()).resolves.toBe(false);
+  });
+});
+
+describe('the choice between the real entry and an unpackaged run', () => {
+  it('a packaged app gets the real control over its entry', async () => {
+    const say = vi.fn();
+    const { deps, login } = depsOf('win32');
+    const control = autostartFor({ packaged: true, platform: 'win32', deps, say });
+    await control.apply(true);
+    expect(login.items).toEqual([winEntry()]);
+    await expect(control.sync()).resolves.toBe(true);
+    expect(say).not.toHaveBeenCalled();
+  });
+
+  it('an unpackaged run gets the one that writes nothing and says why', async () => {
+    const say = vi.fn();
+    const { deps, login, files } = depsOf('linux');
+    const control = autostartFor({ packaged: false, platform: 'linux', deps, say });
+    await control.apply(true);
+    await expect(control.sync()).resolves.toBeUndefined();
+    await expect(control.read()).resolves.toBeUndefined();
+    expect(say).toHaveBeenCalledExactlyOnceWith(UNPACKAGED_NOTE);
+    expect(login.set).not.toHaveBeenCalled();
+    expect(files.fs.writeFile).not.toHaveBeenCalled();
   });
 });
 

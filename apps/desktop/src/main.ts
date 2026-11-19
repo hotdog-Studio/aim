@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
-import { autostartControl, isHiddenStart, nodeFs, unpackagedControl } from './autostart.ts';
+import { autostartFor, isHiddenStart, nodeFs } from './autostart.ts';
 import { planBoot } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
@@ -132,15 +132,18 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     notify: (notice, tray) => notifier.notify(notice, tray),
     startHidden: isHiddenStart(process.argv),
     // Start at sign-in (design 6.6). An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
-    autostart: plan.packaged
-      ? autostartControl(plan.platform, {
-          login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
-          fs: nodeFs,
-          env: process.env,
-          home: app.getPath('home'),
-          program: process.execPath,
-        })
-      : unpackagedControl((line) => console.info(`aim: ${line}`)),
+    autostart: autostartFor({
+      packaged: plan.packaged,
+      platform: plan.platform,
+      deps: {
+        login: { set: (change) => app.setLoginItemSettings(change), get: (options) => app.getLoginItemSettings(options) },
+        fs: nodeFs,
+        env: process.env,
+        home: app.getPath('home'),
+        program: process.execPath,
+      },
+      say: (line) => console.info(`aim: ${line}`),
+    }),
   });
 
   Menu.setApplicationMenu(null);

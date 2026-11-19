@@ -74,7 +74,7 @@ export interface Options {
    * The shell is given the start entry's control (default: none). `entry` is what the system holds at the start (true, false, or null for "nothing
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
-  autostart?: { entry?: boolean | null; syncFails?: Error; applyFails?: Error };
+  autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error };
 }
 
 export function harness(options: Options = {}) {
@@ -148,11 +148,16 @@ export function harness(options: Options = {}) {
     return trayHandle;
   });
   /** The system's start entry: `apply` changes what `sync` reads, as the real one does. */
-  const entry = { is: options.autostart?.entry ?? null, syncFails: options.autostart?.syncFails, applyFails: options.autostart?.applyFails };
+  const entry = { is: options.autostart?.entry ?? null, syncFails: options.autostart?.syncFails, readFails: options.autostart?.readFails, applyFails: options.autostart?.applyFails };
   const autostart = {
     sync: vi.fn(() => {
       events.push('autostart:sync');
       if (entry.syncFails !== undefined) return Promise.reject(entry.syncFails);
+      return Promise.resolve(entry.is ?? undefined);
+    }),
+    read: vi.fn(() => {
+      events.push('autostart:read');
+      if (entry.readFails !== undefined) return Promise.reject(entry.readFails);
       return Promise.resolve(entry.is ?? undefined);
     }),
     apply: vi.fn((on: boolean) => {

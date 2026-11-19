@@ -36,7 +36,7 @@
 
 # The start entry of "Start when I sign in" goes with the program (design 6.6, Task 226).
 #
-# AIM writes one per-user start entry for itself through Electron: a value named AIM_START_ENTRY under HKCU\...\Run, and its approval under
+# AIM writes one per-user start entry for itself through Electron: a value named AIM_START_ENTRY (the application id, the name Electron uses when none is given) under HKCU\...\Run, and its approval under
 # HKCU\...\Explorer\StartupApproved\Run (the one Task Manager's "Startup apps" shows). Removing the program removes that entry, so nothing is left
 # starting a program that is not there. The name is the constant ENTRY_NAME of src/autostart.ts (a test compares the two).
 #
@@ -45,7 +45,7 @@
 # the removal, as the packager's own templates do for what must outlast an update. The Linux file lives in a user's home, which a package's removal
 # does not touch: its TryExec line makes the leftover harmless.
 !ifndef AIM_START_ENTRY
-  !define AIM_START_ENTRY "AIM"
+  !define AIM_START_ENTRY "io.github.hotdog-studio.aim"
 !endif
 
 !macro customUnInstall

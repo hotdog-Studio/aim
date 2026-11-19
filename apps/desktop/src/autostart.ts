@@ -15,8 +15,12 @@ import { pathOf } from './paths.ts';
 import type { DesktopPlatform } from './paths.ts';
 import { isQuitRequest } from './quit-request.ts';
 
-/** The entry's name on Windows: the value's name under the Run key. The installer's uninstaller deletes the entry by this same name (`build/installer.nsh`; a test compares the two). */
-export const ENTRY_NAME = 'AIM';
+/**
+ * The entry's name on Windows: the value's name under the Run key. It is the application id (the packager's `appId`, `APP_USER_MODEL_ID` in `notify.ts`; a test
+ * compares them), which is the name Electron itself uses when none is given (`name` of `Settings`: "value name to write into registry. Defaults to the app's
+ * AppUserModelId()"), and no other program's value can have it. The installer's uninstaller deletes the entry by this same name (`build/installer.nsh`; a test compares the two).
+ */
+export const ENTRY_NAME = 'io.github.hotdog-studio.aim';
 
 /** The argument the start entry gives the program: the window is made and not shown. */
 export const HIDDEN_ARGUMENT = '--hidden';
@@ -197,10 +201,17 @@ export async function readAutostart(platform: DesktopPlatform, deps: AutostartDe
   return linuxState(await deps.fs.readFile(desktopFilePath(deps.env, deps.home)), deps.program);
 }
 
-/** Makes the start entry exist (on) with `--hidden`, for this program, enabled, or not exist (off). Throws when the system refuses. */
+/**
+ * Makes the start entry exist (on) with `--hidden`, for this program, enabled, or not exist (off). Throws when the system refuses. On Windows a call that
+ * does nothing without throwing is a refusal too: `setLoginItemSettings` answers nothing, so the state is read back and must be `current` (on) or
+ * `absent` (off). That judgement is the same whether the registry's list holds every entry or only those for this program (an entry for another
+ * program is not asked about: off removes by name, on writes by name).
+ */
 export async function setAutostart(on: boolean, platform: DesktopPlatform, deps: AutostartDeps): Promise<void> {
   if (platform === 'win32') {
     deps.login.set({ openAtLogin: on, path: deps.program, args: [HIDDEN_ARGUMENT], name: ENTRY_NAME, ...(on ? { enabled: true } : {}) });
+    const state = windowsState(deps.login, deps.program);
+    if (state !== (on ? 'current' : 'absent')) throw new Error(`the system did not keep the start entry: it reads ${state} after switching it ${on ? 'on' : 'off'}`);
     return;
   }
   const file = desktopFilePath(deps.env, deps.home);
@@ -228,13 +239,27 @@ export async function syncAutostart(platform: DesktopPlatform, deps: AutostartDe
 export interface AutostartControl {
   /** The start's read (`syncAutostart`): what the switch really is, or `undefined` when nothing was read and nothing is known. */
   sync: () => Promise<boolean | undefined>;
-  /** A change of the switch: makes the entry follow. Rejects when the system refuses. */
+  /** A change of the switch: makes the entry follow. Rejects when the system refuses, and when it says nothing and keeps nothing (read back). */
   apply: (on: boolean) => Promise<void>;
+  /** What the switch really is, read and changing nothing (an entry that is there, current or for another program, is on); `undefined` when nothing is read. */
+  read: () => Promise<boolean | undefined>;
 }
 
 /** The control over the real entry for `platform`. */
 export function autostartControl(platform: DesktopPlatform, deps: AutostartDeps): AutostartControl {
-  return { sync: () => syncAutostart(platform, deps), apply: (on) => setAutostart(on, platform, deps) };
+  return {
+    sync: () => syncAutostart(platform, deps),
+    apply: (on) => setAutostart(on, platform, deps),
+    read: async () => {
+      const state = await readAutostart(platform, deps);
+      return state === 'current' || state === 'stale';
+    },
+  };
+}
+
+/** The control a launch uses (`main.ts` only calls this): the real one for a packaged app, the one that writes nothing and says why for an unpackaged run. */
+export function autostartFor(input: { packaged: boolean; platform: DesktopPlatform; deps: AutostartDeps; say: (line: string) => void }): AutostartControl {
+  return input.packaged ? autostartControl(input.platform, input.deps) : unpackagedControl(input.say);
 }
 
 /** The reason an unpackaged run writes no entry, said once. */
@@ -256,5 +281,6 @@ export function unpackagedControl(say: (line: string) => void): AutostartControl
       return Promise.resolve(undefined);
     },
     apply: () => Promise.resolve(),
+    read: () => Promise.resolve(undefined),
   };
 }

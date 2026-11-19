@@ -321,6 +321,10 @@ describe('the installer script', () => {
       assert.equal(script.match(/!define AIM_START_ENTRY/g)?.length, 1);
     });
 
+    it('is the packager\'s application id: the name no other program\'s start entry can have', () => {
+      assert.equal(entryName, sample.appId);
+    });
+
     it('defines the packager\'s customUnInstall macro once', () => {
       assert.equal(script.match(/^!macro customUnInstall$/gm)?.length, 1);
       assert.notEqual(macro, '');

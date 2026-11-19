@@ -294,8 +294,9 @@ describe('a change the system refuses', () => {
     await flush();
     await flush();
     expect(h.autostart.apply).toHaveBeenCalledTimes(1);
-    // The start's read and the one that finds out what is real.
-    expect(h.autostart.sync).toHaveBeenCalledTimes(2);
+    // The start's replacing read; what is real after the refusal is found out by the read that changes nothing.
+    expect(h.autostart.sync).toHaveBeenCalledTimes(1);
+    expect(h.autostart.read).toHaveBeenCalledTimes(1);
     expect(h.file().startAtSignIn).toBe(false);
   });
 
@@ -311,7 +312,7 @@ describe('a change the system refuses', () => {
 
   it('when what is real cannot be read either, the switch goes back to what it was', async () => {
     const h = await running({ tray: true, autostart: { entry: false, applyFails: refusal } });
-    h.autostart.sync.mockRejectedValueOnce(new Error('cannot read it either'));
+    h.autostart.read.mockRejectedValueOnce(new Error('cannot read it either'));
     await h.trayActions().setSwitch('startAtSignIn', true);
     await flush();
     expect(h.file().startAtSignIn).toBe(false);
@@ -326,6 +327,48 @@ describe('a change the system refuses', () => {
     await flush();
     expect(h.log).toHaveBeenCalledWith(expect.objectContaining({ message: 'disk full' }));
     expect(h.autostart.apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('finds out what is real by a read that changes nothing: it never writes a new entry that would bring a refused off back as on', async () => {
+    const h = await running({ tray: true, autostart: { entry: true, applyFails: refusal } });
+    await h.trayActions().setSwitch('startAtSignIn', false);
+    await flush();
+    expect(h.autostart.read).toHaveBeenCalledTimes(1);
+    // Only the start's read may replace an entry; the one after the refusal did not.
+    expect(h.autostart.sync).toHaveBeenCalledTimes(1);
+    expect(h.file().startAtSignIn).toBe(true);
+  });
+
+  it('does not undo the later word of the user: on, off, on with the first refused ends on, in the file and in the system', async () => {
+    const h = await running({ tray: true, autostart: { entry: false } });
+    const first = Promise.withResolvers<void>();
+    h.autostart.apply.mockImplementationOnce((on: boolean) => {
+      h.events.push(`autostart:apply:${on}`);
+      return first.promise;
+    });
+    await h.trayActions().setSwitch('startAtSignIn', true);
+    await h.trayActions().setSwitch('startAtSignIn', false);
+    await h.trayActions().setSwitch('startAtSignIn', true);
+    first.reject(refusal);
+    await flush();
+    await flush();
+    expect(h.log).toHaveBeenCalledWith(refusal);
+    expect(h.file().startAtSignIn).toBe(true);
+    expect(h.entry.is).toBe(true);
+    expect(h.trayView().startAtSignIn).toBe(true);
+    // The refused one, then the retry of the last click; the click in between asked for what the system already had.
+    expect(h.autostart.apply.mock.calls.map(([on]) => on)).toEqual([true, true]);
+  });
+
+  it('a refusal that is the last word is still stored back, whatever came before it', async () => {
+    const h = await running({ tray: true, autostart: { entry: false, applyFails: refusal } });
+    await h.trayActions().setSwitch('startAtSignIn', true);
+    await h.trayActions().setSwitch('startAtSignIn', false);
+    await h.trayActions().setSwitch('startAtSignIn', true);
+    await flush();
+    await flush();
+    expect(h.file().startAtSignIn).toBe(false);
+    expect(h.entry.is).toBe(false);
   });
 
   it('the next change after a refusal is tried again', async () => {

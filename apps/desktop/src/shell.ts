@@ -212,6 +212,8 @@ export function createShell(deps: ShellDeps): Shell {
   let stopAsked = false;
   /** What the start entry was last made, or found, to be: a change of the switch acts only when it differs from this. */
   let entryIs: boolean | undefined;
+  /** How many changes of the switch have been saved: a refused change is stored back only when no later one has been asked, which has its own step. */
+  let switchChanges = 0;
   /** The end of the steps asked of the start entry so far (never rejects): the system's entry is changed one step at a time. */
   let entrySteps: Promise<unknown> = Promise.resolve();
   /** The tray, when the system gave one. */
@@ -287,6 +289,7 @@ export function createShell(deps: ShellDeps): Shell {
     const control = deps.autostart;
     if (control === undefined || previous?.startAtSignIn === next.startAtSignIn) return;
     const wanted = next.startAtSignIn;
+    const mine = ++switchChanges;
     void inEntryOrder(async () => {
       if (wanted === entryIs) return;
       try {
@@ -298,12 +301,14 @@ export function createShell(deps: ShellDeps): Shell {
       }
       let real: boolean;
       try {
-        real = (await control.sync()) ?? entryIs ?? !wanted;
+        // What is there, read and changing nothing: the replacing read of a start could write a new entry for a refused off.
+        real = (await control.read()) ?? entryIs ?? !wanted;
       } catch {
         real = entryIs ?? !wanted;
       }
       entryIs = real;
-      if (real !== wanted) await store.update({ startAtSignIn: real });
+      // A later change of the switch is the user's later word and is followed by its own step; this one stores back only when it is the last.
+      if (real !== wanted && mine === switchChanges && store.current()?.startAtSignIn === wanted) await store.update({ startAtSignIn: real });
     });
   }
 
