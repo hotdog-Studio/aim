@@ -21,6 +21,8 @@ class FakeChild extends EventEmitter {
   constructor(pid: number) {
     super();
     this.pid = pid;
+    // What rclone says once it listens: the Rcd sends no password before it has.
+    this.stderr.write('NOTICE: Serving remote control on http://127.0.0.1:5999/\n');
   }
 
   kill(): boolean {

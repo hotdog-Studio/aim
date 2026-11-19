@@ -1,12 +1,16 @@
+import { execFile, spawn as startProcess } from 'node:child_process';
 import type { spawn, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
+import { freeAddr } from '../../test/helpers/net.ts';
 import { startRcd } from '../../test/helpers/rclone.ts';
 import { currentPlatform } from '@aim/core/platform';
 import { SLOW_CALL_TIMEOUT_MS } from '@aim/core/util';
@@ -20,6 +24,13 @@ const ADDR = '127.0.0.1:5999';
 const RCLONE_AT = '/usr/bin/rclone';
 const CONFIG = '/config/rclone/rclone.conf';
 const MiB = 1024 * 1024;
+/** The Authorization header value of a user and a password. */
+function basicOf(user: string | undefined, pass: string | undefined): string {
+  const token = Buffer.from(`${user}:${pass}`).toString('base64');
+  return `Basic ${token}`;
+}
+/** What rclone writes to stderr once its rc server listens. */
+const SERVING_NOTICE = '2026/11/19 04:07:21 NOTICE: Serving remote control on http://127.0.0.1:5999/\n';
 /** The pid of the last FakeChild; each one gets the next. */
 let lastPid = 4242;
 
@@ -37,11 +48,12 @@ class FakeChild extends EventEmitter {
   exitCode: number | null = null;
   signalCode: string | null = null;
 
-  /** `spawned` false: a child whose spawn failed, so it has no pid. */
-  constructor(spawned = true) {
+  /** `spawned` false: a child whose spawn failed, so it has no pid; `serving` false: one that never binds its port (no word of it on stderr). */
+  constructor(spawned = true, serving = true) {
     super();
     lastPid += 1;
     this.pid = spawned ? lastPid : undefined;
+    if (serving) this.stderr.write(SERVING_NOTICE);
   }
 
   kill(signal = 'SIGTERM'): boolean {
@@ -113,7 +125,7 @@ function harness(
   };
   const rcd = new Rcd({
     configPath: CONFIG,
-    addr: opts.addr ?? ADDR,
+    addr: 'addr' in opts ? opts.addr : ADDR,
     endTree,
     extraFlags: opts.extraFlags,
     env: opts.env,
@@ -137,6 +149,14 @@ function harness(
       return i === -1 ? undefined : JSON.parse(String(fetchMock.mock.calls[i][1]?.body));
     },
   };
+}
+
+/** A harness whose rcd is up already: `core/pid` answers with the child's pid, every other path from `route`. Calls need an rcd that has started. */
+async function started(opts: Parameters<typeof harness>[0] = {}): Promise<Harness> {
+  const route = opts.route ?? ownPid;
+  const h = harness({ ...opts, route: (p, child, signal) => (p === 'core/pid' ? ownPid(p, child, signal) : route(p, child, signal)) });
+  await h.rcd.ensure();
+  return h;
 }
 
 /** A route that answers each path from `answers`. */
@@ -166,31 +186,39 @@ afterEach(() => {
 
 describe('Rcd.call', () => {
   it('posts JSON to http://<addr>/<path> and returns the parsed answer', async () => {
-    const h = harness({ route: () => Response.json({ list: [] }) });
+    const h = await started({ route: () => Response.json({ list: [] }) });
     expect(await h.rcd.call('operations/list', { fs: '/a', remote: '' })).toEqual({ list: [] });
-    expect(h.fetchMock).toHaveBeenCalledWith(`http://${ADDR}/operations/list`, {
+    expect(h.fetchMock).toHaveBeenLastCalledWith(`http://${ADDR}/operations/list`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: expect.stringMatching(/^Basic [A-Za-z0-9+/=]+$/) },
       body: JSON.stringify({ fs: '/a', remote: '' }),
       signal: expect.any(AbortSignal),
     });
+    expect(h.spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start rcd, and sends nothing, before one has started', async () => {
+    const h = harness();
+    expect(await outcome(h.rcd.call('rc/noop'))).toMatchObject({ name: 'RcloneError', status: 0, message: 'rclone rcd unreachable: it is not running, so it has no address yet' });
+    expect(h.fetchMock).not.toHaveBeenCalled();
     expect(h.spawnMock).not.toHaveBeenCalled();
   });
 
   it('posts an empty object when called without a body', async () => {
-    const h = harness();
+    const h = await started();
     await h.rcd.call('rc/noop');
-    expect(h.fetchMock.mock.calls[0][1]?.body).toBe('{}');
+    expect(h.fetchMock.mock.calls.at(-1)![1]?.body).toBe('{}');
   });
 
   it('defaults to 127.0.0.1:5572', async () => {
-    const fetchMock = vi.fn<typeof fetch>(async () => Response.json({}));
-    await new Rcd({ configPath: CONFIG, fetch: fetchMock }).call('rc/noop');
-    expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:5572/rc/noop');
+    const h = await started({ addr: undefined });
+    await h.rcd.call('rc/noop');
+    expect(h.fetchMock.mock.calls.at(-1)![0]).toBe('http://127.0.0.1:5572/rc/noop');
+    expect(h.spawnMock.mock.calls[0]![1]).toEqual(['rcd', '--rc-addr', '127.0.0.1:5572', '--config', CONFIG]);
   });
 
   it('maps a non-2xx answer to RcloneError with the status and the body error', async () => {
-    const h = harness({
+    const h = await started({
       route: () =>
         Response.json(
           { error: 'object not found', input: {}, path: 'operations/stat', status: 404 },
@@ -203,20 +231,20 @@ describe('Rcd.call', () => {
   });
 
   it('uses the body text when an error answer is not JSON', async () => {
-    const h = harness({ route: () => new Response('upstream broke\n', { status: 502 }) });
+    const h = await started({ route: () => new Response('upstream broke\n', { status: 502 }) });
     const err = await outcome(h.rcd.call('core/stats'));
     expect(err).toMatchObject({ status: 502, message: 'upstream broke' });
   });
 
   it('falls back to the HTTP status when an error answer is empty', async () => {
-    const h = harness({ route: () => new Response(null, { status: 500 }) });
+    const h = await started({ route: () => new Response(null, { status: 500 }) });
     const err = await outcome(h.rcd.call('core/stats'));
     expect(err).toMatchObject({ status: 500, message: 'HTTP 500' });
   });
 
   it('gives up on a call rcd does not answer within 120 s, with an RcloneError of status 0', async () => {
+    const h = await started({ route: (_p, _child, signal) => hang(signal) });
     vi.useFakeTimers();
-    const h = harness({ route: (_p, _child, signal) => hang(signal) });
     let settled = false;
     const result = outcome(
       h.rcd.call('operations/stat', { fs: '/a', remote: 'x' }).finally(() => {
@@ -233,11 +261,11 @@ describe('Rcd.call', () => {
 
   it('wraps a request or an answer that breaks off as an RcloneError saying rcd is unreachable', async () => {
     const cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5999'), { code: 'ECONNREFUSED' });
-    const down = harness({ route: () => Promise.reject(new TypeError('fetch failed', { cause })) });
+    const down = await started({ route: () => Promise.reject(new TypeError('fetch failed', { cause })) });
     const err = await outcome(down.rcd.call('core/stats'));
     expect(err).toBeInstanceOf(RcloneError);
     expect(err).toMatchObject({ status: 0, message: 'rclone rcd unreachable: fetch failed (ECONNREFUSED)' });
-    const cut = harness({
+    const cut = await started({
       route: () =>
         new Response(
           new ReadableStream({
@@ -266,7 +294,7 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
     expect(resolveTool).toHaveBeenCalledWith('rclone');
     expect(h.spawnMock).toHaveBeenCalledWith(
       '/opt/aim/tools/rclone',
-      ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG],
+      ['rcd', '--rc-addr', ADDR, '--config', CONFIG],
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
     );
   });
@@ -292,7 +320,7 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
 
   it.each([
     ['an address function', () => ADDR],
-    ['a fixed address', undefined],
+    ['a fixed address', ADDR],
   ])('a stop() during the lookup of %s leaves nothing running: the start is given up and nothing is spawned', async (_name, addr) => {
     let stopped: Promise<void> | undefined;
     const holder: { rcd?: Rcd } = {};
@@ -322,7 +350,7 @@ describe('Rcd.ensure finds rclone through the tool resolver (Task 186)', () => {
       await h.rcd.ensure();
       expect(h.spawnMock).toHaveBeenCalledWith(
         onPath,
-        ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG],
+        ['rcd', '--rc-addr', ADDR, '--config', CONFIG],
         { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
       );
     } finally {
@@ -339,7 +367,7 @@ describe('Rcd.ensure', () => {
     expect(h.spawnMock).toHaveBeenCalledTimes(1);
     expect(h.spawnMock).toHaveBeenCalledWith(
       RCLONE_AT,
-      ['rcd', '--rc-addr', ADDR, '--rc-no-auth', '--config', CONFIG, '--bwlimit', '10M'],
+      ['rcd', '--rc-addr', ADDR, '--config', CONFIG, '--bwlimit', '10M'],
       { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: expect.any(Object) },
     );
     expect(h.paths()).toEqual(['core/pid']);
@@ -368,7 +396,13 @@ describe('Rcd.ensure', () => {
     vi.stubEnv('AIM_ONLY_IN_THIS_PROCESS', 'x');
     const h = harness({ env: { PATH: '/opt/bin', TZ: 'Europe/London', RCLONE_DRY_RUN: 'true', RCLONE_CONFIG_PASS: 'secret' } });
     await h.rcd.ensure();
-    expect(h.spawnMock.mock.calls[0][2].env).toEqual({ PATH: '/opt/bin', TZ: 'Europe/London', RCLONE_CONFIG_PASS: 'secret' });
+    expect(h.spawnMock.mock.calls[0][2].env).toEqual({
+      PATH: '/opt/bin',
+      TZ: 'Europe/London',
+      RCLONE_CONFIG_PASS: 'secret',
+      RCLONE_RC_USER: expect.any(String),
+      RCLONE_RC_PASS: expect.any(String),
+    });
   });
 
   it('counts the children it spawned in starts, a failed start included (R109)', async () => {
@@ -475,7 +509,9 @@ describe('Rcd.ensure', () => {
     expect(lines).toHaveLength(1);
   });
 
-  it('keeps polling while another rcd answers on the port, then fails naming the holder', async () => {
+  // The child said it listens, yet another program's pid answers (a port taken with a reuse flag, say): its password has gone to nobody who matters
+  // only if the pid is checked, as it is.
+  it('keeps polling while another rcd answers with its own pid, then fails naming the holder', async () => {
     vi.useFakeTimers();
     const h = harness({
       route: () => Response.json({ pid: 999 }),
@@ -499,7 +535,7 @@ describe('Rcd.ensure', () => {
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
       'rclone rcd did not answer on 127.0.0.1:5999 within 20 s; the port is held by another ' +
-        'process (pid 999): ERROR: bind: address already in use',
+        `process (pid 999): ${SERVING_NOTICE}ERROR: bind: address already in use`,
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
   });
@@ -530,7 +566,7 @@ describe('Rcd.ensure', () => {
     expect(err).toMatchObject({ code: 1 });
     expect((err as Error).message).toBe(
       'rclone rcd exited with code 1 before answering; the port is held by another process ' +
-        '(pid 999): Failed to start remote control: bind: address already in use',
+        `(pid 999): ${SERVING_NOTICE}Failed to start remote control: bind: address already in use`,
     );
   });
 
@@ -556,7 +592,7 @@ describe('Rcd.ensure', () => {
     const err = await result;
     expect(err).toBeInstanceOf(SysError);
     expect((err as Error).message).toBe(
-      'rclone rcd did not answer on 127.0.0.1:5999 within 20 s: NOTICE: starting\n' +
+      `rclone rcd did not answer on 127.0.0.1:5999 within 20 s: ${SERVING_NOTICE}NOTICE: starting\n` +
         'ERROR: bind: address already in use',
     );
     expect(h.children[0].signals).toEqual(['SIGTERM']);
@@ -955,30 +991,30 @@ describe('Rcd.stop', () => {
 
 describe('Rcd rc methods', () => {
   it('listRemotes() returns config/listremotes remotes, or [] when missing', async () => {
-    const some = harness({ route: answering({ 'config/listremotes': { remotes: ['b2', 'local'] } }) });
+    const some = await started({ route: answering({ 'config/listremotes': { remotes: ['b2', 'local'] } }) });
     expect(await some.rcd.listRemotes()).toEqual(['b2', 'local']);
-    const none = harness({ route: answering({ 'config/listremotes': {} }) });
+    const none = await started({ route: answering({ 'config/listremotes': {} }) });
     expect(await none.rcd.listRemotes()).toEqual([]);
   });
 
   it('fsInfo() posts { fs } to operations/fsinfo', async () => {
     const info = { Hashes: ['md5', 'sha1'], Name: 'local', Root: '/x' };
-    const h = harness({ route: answering({ 'operations/fsinfo': info }) });
+    const h = await started({ route: answering({ 'operations/fsinfo': info }) });
     expect(await h.rcd.fsInfo('local:/x')).toEqual(info);
     expect(h.lastBody('operations/fsinfo')).toEqual({ fs: 'local:/x' });
   });
 
   it('stat() posts { fs, remote } and maps { item: null } to null', async () => {
     const item = { Path: 'a.jpg', Size: 3, ModTime: '2026-10-29T10:00:00Z', IsDir: false };
-    const found = harness({ route: answering({ 'operations/stat': { item } }) });
+    const found = await started({ route: answering({ 'operations/stat': { item } }) });
     expect(await found.rcd.stat('b2:photos', 'a.jpg')).toEqual(item);
     expect(found.lastBody('operations/stat')).toEqual({ fs: 'b2:photos', remote: 'a.jpg' });
-    const missing = harness({ route: answering({ 'operations/stat': { item: null } }) });
+    const missing = await started({ route: answering({ 'operations/stat': { item: null } }) });
     expect(await missing.rcd.stat('b2:photos', 'b.jpg')).toBeNull();
   });
 
   it('copyFile() starts an async operations/copyfile with _config and returns the jobid', async () => {
-    const h = harness({ route: answering({ 'operations/copyfile': { jobid: 7 } }) });
+    const h = await started({ route: answering({ 'operations/copyfile': { jobid: 7 } }) });
     const id = await h.rcd.copyFile('/card/DCIM', 'a.jpg', 'b2:photos/2026', 'a.jpg', {
       CheckSum: true,
     });
@@ -996,26 +1032,26 @@ describe('Rcd rc methods', () => {
   });
 
   it('copyFile() puts the job in the stats group it is given (_group, 239)', async () => {
-    const h = harness({ route: answering({ 'operations/copyfile': { jobid: 7 } }) });
+    const h = await started({ route: answering({ 'operations/copyfile': { jobid: 7 } }) });
     await h.rcd.copyFile('/card', 'a.jpg', 'b2:photos', 'a.jpg', undefined, 'aim/4');
     expect(h.lastBody('operations/copyfile')).toMatchObject({ _async: true, _group: 'aim/4' });
   });
 
   it('deleteStats() posts { group } to core/stats-delete', async () => {
-    const h = harness({ route: answering({ 'core/stats-delete': {} }) });
+    const h = await started({ route: answering({ 'core/stats-delete': {} }) });
     expect(await h.rcd.deleteStats('aim/4')).toBeUndefined();
     expect(h.lastBody('core/stats-delete')).toEqual({ group: 'aim/4' });
   });
 
   it('stopGroup() posts { group } to job/stopgroup', async () => {
-    const h = harness({ route: answering({ 'job/stopgroup': {} }) });
+    const h = await started({ route: answering({ 'job/stopgroup': {} }) });
     expect(await h.rcd.stopGroup('aim/4')).toBeUndefined();
     expect(h.lastBody('job/stopgroup')).toEqual({ group: 'aim/4' });
   });
 
   it('jobStatus() and stopJob() post { jobid }', async () => {
     const status = { finished: true, success: false, error: 'context canceled', id: 7 };
-    const h = harness({ route: answering({ 'job/status': status, 'job/stop': {} }) });
+    const h = await started({ route: answering({ 'job/status': status, 'job/stop': {} }) });
     expect(await h.rcd.jobStatus(7)).toEqual(status);
     expect(h.lastBody('job/status')).toEqual({ jobid: 7 });
     expect(await h.rcd.stopJob(7)).toBeUndefined();
@@ -1024,7 +1060,7 @@ describe('Rcd rc methods', () => {
 
   it('stats() posts the group when given', async () => {
     const stats = { bytes: 10, transferring: [{ name: 'a.jpg', bytes: 10, size: 20 }] };
-    const h = harness({ route: answering({ 'core/stats': stats }) });
+    const h = await started({ route: answering({ 'core/stats': stats }) });
     expect(await h.rcd.stats('job/7')).toEqual(stats);
     expect(h.lastBody('core/stats')).toEqual({ group: 'job/7' });
     await h.rcd.stats();
@@ -1033,7 +1069,7 @@ describe('Rcd rc methods', () => {
 
   it('list() sends opt.maxDepth (1 by default) and returns the list, or [] when missing', async () => {
     const list = [{ Path: 'a.jpg', IsDir: false, Size: 3 }];
-    const h = harness({ route: answering({ 'operations/list': { list } }) });
+    const h = await started({ route: answering({ 'operations/list': { list } }) });
     expect(await h.rcd.list('b2:photos', '')).toEqual(list);
     expect(h.lastBody('operations/list')).toEqual({
       fs: 'b2:photos',
@@ -1046,18 +1082,18 @@ describe('Rcd rc methods', () => {
       remote: '2026',
       opt: { maxDepth: 3 },
     });
-    const empty = harness({ route: answering({ 'operations/list': {} }) });
+    const empty = await started({ route: answering({ 'operations/list': {} }) });
     expect(await empty.rcd.list('b2:', '')).toEqual([]);
   });
 
   it("list() returns each entry's ModTime as rclone sends it", async () => {
     const list = [{ Path: 'a.jpg', IsDir: false, Size: 3, ModTime: '2026-10-23T14:30:12.000000000Z' }];
-    const h = harness({ route: answering({ 'operations/list': { list } }) });
+    const h = await started({ route: answering({ 'operations/list': { list } }) });
     expect((await h.rcd.list('b2:photos', ''))[0]?.ModTime).toBe('2026-10-23T14:30:12.000000000Z');
   });
 
   it('list() sends the recurse and filesOnly options it is given, and only those', async () => {
-    const h = harness({ route: answering({ 'operations/list': { list: [] } }) });
+    const h = await started({ route: answering({ 'operations/list': { list: [] } }) });
     await h.rcd.list('b2:photos', '', 1, { recurse: true, filesOnly: true });
     expect(h.lastBody('operations/list')).toEqual({
       fs: 'b2:photos',
@@ -1138,16 +1174,13 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
   );
 
   it(
-    'ensure() refuses a port another rcd holds, naming it, with the bind error from rclone',
+    'ensure() refuses a port another rcd holds, with the bind error from rclone, and never sends it a password',
     async () => {
-      const { pid } = await rcd.call<{ pid: number }>('core/pid');
       const intruder = new Rcd({ configPath, addr });
       try {
         const err = await outcome(intruder.ensure());
         expect(err).toBeInstanceOf(SysError);
-        expect((err as Error).message).toContain(
-          `; the port is held by another process (pid ${pid}): `,
-        );
+        expect((err as Error).message).toMatch(/^rclone rcd exited with code 1 before answering: /);
         // rclone passes the operating system's own words for a bind that fails: Linux's errno text, Windows' WSAEADDRINUSE text.
         expect((err as Error).message).toContain(process.platform === 'win32' ? 'Only one usage of each socket address' : 'address already in use');
       } finally {
@@ -1244,6 +1277,407 @@ describe.skipIf(!(await commandExists('rclone')))('Rcd against a real rclone rcd
       expect(alive(pid)).toBe(true);
       await rcd.stop();
       expect(alive(pid)).toBe(false);
+    },
+    TIMEOUT,
+  );
+});
+
+describe('Rcd credentials: a password made for each child (w3rcd)', () => {
+  const rcEnvOf = (h: Harness, call: number): NodeJS.ProcessEnv => h.spawnMock.mock.calls[call]![2].env ?? {};
+  const userOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_USER ?? '';
+  const passOf = (h: Harness, call: number): string => rcEnvOf(h, call).RCLONE_RC_PASS ?? '';
+  const basic = (user: string, pass: string): string => basicOf(user, pass);
+  const headerOf = (h: Harness, call: number): string | null => new Headers(h.fetchMock.mock.calls[call]![1]?.headers).get('authorization');
+  const urlOf = (h: Harness, call: number): string => String(h.fetchMock.mock.calls[call]![0]);
+  /** A child that dies at once with rclone's bind error and never says it listens. */
+  const bindFailure = (): FakeChild => {
+    const c = new FakeChild(true, false);
+    c.stderr.write('CRITICAL: Failed to start remote control: failed to init server: listen tcp 127.0.0.1:5572: bind: address already in use\n');
+    c.exit(1);
+    return c;
+  };
+  /** Everything a person, a log or the web could be shown of these: the lines, and each error's name, message and own fields. */
+  const shownOf = (lines: string[], errors: unknown[]): string =>
+    [...lines, ...errors.map((e) => `${(e as Error).message} ${JSON.stringify(e)}`)].join('\n');
+
+  it('keeps every credential out of the argv, and drops --rc-no-auth', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    const args = h.spawnMock.mock.calls[0]![1];
+    expect(args).toEqual(['rcd', '--rc-addr', ADDR, '--config', CONFIG]);
+    expect(args.join(' ')).not.toContain(userOf(h, 0));
+    expect(args.join(' ')).not.toContain(passOf(h, 0));
+    expect(args).not.toContain('--rc-no-auth');
+  });
+
+  it('hands the child a user name and a password of at least 128 bits each, in characters safe in a header and in an environment', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    for (const secret of [userOf(h, 0), passOf(h, 0)]) {
+      expect(secret).toMatch(/^[A-Za-z0-9_-]+$/);
+      expect(Buffer.from(secret, 'base64url').length).toBeGreaterThanOrEqual(16);
+    }
+    expect(userOf(h, 0)).not.toBe(passOf(h, 0));
+  });
+
+  it('puts the two variables in the child’s environment and none of the parent’s RCLONE_RC_* settings, however they are spelled', async () => {
+    const parent = {
+      PATH: '/opt/bin',
+      RCLONE_RC_USER: 'evil-user',
+      RCLONE_RC_PASS: 'evil-pass',
+      RCLONE_RC_NO_AUTH: 'true',
+      RCLONE_RC_HTPASSWD: '/etc/open.htpasswd',
+      RCLONE_RC_ADDR: ':5572',
+      rclone_rc_serve: 'true',
+      RCLONE_CONFIG_PASS: 'secret',
+    };
+    const h = harness({ env: parent });
+    await h.rcd.ensure();
+    const env = rcEnvOf(h, 0);
+    const rclone = Object.keys(env).filter((k) => k.toUpperCase().startsWith('RCLONE_')).toSorted((a, b) => a.localeCompare(b));
+    expect(rclone).toEqual(['RCLONE_CONFIG_PASS', 'RCLONE_RC_PASS', 'RCLONE_RC_USER']);
+    expect(env.RCLONE_RC_USER).not.toBe('evil-user');
+    expect(env.RCLONE_RC_PASS).not.toBe('evil-pass');
+    expect(env.PATH).toBe('/opt/bin');
+  });
+
+  it('sends the child’s credentials with the readiness probe, every call and core/quit, and with nothing else', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    await h.rcd.listRemotes();
+    await h.rcd.stop();
+    expect(h.paths()).toEqual(['core/pid', 'config/listremotes', 'core/quit']);
+    for (let i = 0; i < h.fetchMock.mock.calls.length; i += 1) expect(headerOf(h, i)).toBe(basic(userOf(h, 0), passOf(h, 0)));
+  });
+
+  it('gives each child its own credentials: a restart after the child died does not reuse them', async () => {
+    const h = harness();
+    await h.rcd.ensure();
+    h.children[0].exit(1);
+    await once(h.children[0], 'close');
+    await h.rcd.ensure();
+    await h.rcd.listRemotes();
+    expect(userOf(h, 1)).not.toBe(userOf(h, 0));
+    expect(passOf(h, 1)).not.toBe(passOf(h, 0));
+    expect(headerOf(h, h.fetchMock.mock.calls.length - 1)).toBe(basic(userOf(h, 1), passOf(h, 1)));
+  });
+
+  it('sends no credential before the child has said it listens: whatever holds the port meanwhile learns nothing', async () => {
+    vi.useFakeTimers();
+    const h = harness({ route: refused, child: () => new FakeChild(true, false) });
+    const result = outcome(h.rcd.ensure());
+    await vi.advanceTimersByTimeAsync(20_500);
+    const err = (await result) as SysError;
+    expect(err).toBeInstanceOf(SysError);
+    expect(err.message).toBe('rclone rcd did not answer on 127.0.0.1:5999 within 20 s');
+    expect(h.fetchMock).not.toHaveBeenCalled();
+    expect(h.children[0].signals).toEqual(['SIGTERM']);
+  });
+
+  it('sends none either when the child dies before it listens, though another program answers on the port', async () => {
+    const h = harness({ route: () => Response.json({ pid: 999 }), child: bindFailure });
+    const err = await outcome(h.rcd.ensure());
+    expect(err).toBeInstanceOf(SysError);
+    expect((err as Error).message).toContain('address already in use');
+    expect(h.fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('never asks a child that has exited for anything: the probe waits for its close', async () => {
+    vi.useFakeTimers();
+    const h = harness({ route: refused });
+    const result = outcome(h.rcd.ensure());
+    await vi.advanceTimersByTimeAsync(0);
+    h.children[0].exitCode = 1;
+    const before = h.fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(h.fetchMock.mock.calls).toHaveLength(before);
+    h.children[0].exit(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await result).toBeInstanceOf(SysError);
+  });
+
+  describe('a port that is held', () => {
+    /** The default source: 5572 first, a free loopback port on the one retry. */
+    const defaulted = (route?: Route, first: () => FakeChild = bindFailure): Harness => {
+      let n = 0;
+      return harness({ addr: undefined, route, child: () => (n++ === 0 ? first() : new FakeChild()) });
+    };
+
+    it('asks for 127.0.0.1:5572 first, then starts once on another free port with fresh credentials', async () => {
+      const lines: string[] = [];
+      const h = harness({ addr: undefined, log: (l) => lines.push(l), child: (() => { let n = 0; return () => (n++ === 0 ? bindFailure() : new FakeChild()); })() });
+      await h.rcd.ensure();
+      await h.rcd.listRemotes();
+      const addrOf = (call: number): string => h.spawnMock.mock.calls[call]![1][2]!;
+      expect(addrOf(0)).toBe('127.0.0.1:5572');
+      expect(addrOf(1)).toMatch(/^127\.0\.0\.1:\d+$/);
+      expect(addrOf(1)).not.toBe('127.0.0.1:5572');
+      expect(userOf(h, 1)).not.toBe(userOf(h, 0));
+      expect(passOf(h, 1)).not.toBe(passOf(h, 0));
+      expect(urlOf(h, h.fetchMock.mock.calls.length - 1)).toBe(`http://${addrOf(1)}/config/listremotes`);
+      // Nothing was sent to 5572, and nothing with the first child's credentials anywhere.
+      const sent = h.fetchMock.mock.calls.map((c) => new Headers(c[1]?.headers).get('authorization'));
+      expect(sent.length).toBeGreaterThan(0);
+      expect(sent.every((s) => s === basic(userOf(h, 1), passOf(h, 1)))).toBe(true);
+      expect(h.fetchMock.mock.calls.every((c) => !String(c[0]).includes(':5572/'))).toBe(true);
+      // The log names the real port, and says why it is not 5572.
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toBe(`rclone rcd could not use 127.0.0.1:5572 (its port is held by another program); starting it on ${addrOf(1)}`);
+      expect(lines[1]).toMatch(/^rclone rcd answered on 127\.0\.0\.1:\d+ after \d+ ms \(pid \d+\)$/);
+      expect(lines[1]).toContain(addrOf(1));
+    });
+
+    it('asks for 5572 again at every later start, not for the port the last one fell back to', async () => {
+      const h = defaulted();
+      await h.rcd.ensure();
+      h.children[1].exit(1);
+      await once(h.children[1], 'close');
+      await h.rcd.ensure();
+      const addrs = h.spawnMock.mock.calls.map((c) => c[1][2]);
+      expect(addrs[0]).toBe('127.0.0.1:5572');
+      expect(addrs[2]).toBe('127.0.0.1:5572');
+      expect(h.spawnMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('stays on 5572 when it is free', async () => {
+      const h = harness({ addr: undefined });
+      await h.rcd.ensure();
+      expect(h.spawnMock.mock.calls[0]![1][2]).toBe('127.0.0.1:5572');
+      expect(urlOf(h, 0)).toBe('http://127.0.0.1:5572/core/pid');
+    });
+
+    it('tries only once more: a second failure is the error it was', async () => {
+      const h = harness({ addr: undefined, route: refused, child: bindFailure });
+      const err = await outcome(h.rcd.ensure());
+      expect(err).toBeInstanceOf(SysError);
+      expect((err as Error).message).toContain('address already in use');
+      expect(h.spawnMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['refuses the probe', refused],
+      ['answers the probe with another pid', () => Response.json({ pid: 999 })],
+      ['never answers the probe', (_p: string, _c: FakeChild | undefined, signal: AbortSignal | undefined) => hang(signal)],
+      ['answers 401', () => new Response('401 Unauthorized', { status: 401 })],
+    ] as Array<[string, Route]>)('moves on when the program on 5572 %s: the credentials went to nobody', async (_name, route) => {
+      const h = defaulted((p, child, signal) => (child === h.children[0] ? route(p, child, signal) : ownPid(p, child, signal)));
+      await h.rcd.ensure();
+      expect(h.spawnMock).toHaveBeenCalledTimes(2);
+      expect(h.fetchMock.mock.calls.every((c) => !String(c[0]).includes(':5572/'))).toBe(true);
+      await h.rcd.stop();
+    });
+  });
+
+  describe('an answer that refuses the password', () => {
+    it.each([
+      [401, '401 Unauthorized'],
+      [403, JSON.stringify({ error: 'authentication must be set up on the rc server to use "config/listremotes" or the --rc-no-auth flag must be in use', status: 403 })],
+    ])('a %i is AIM’s own error, without the password, and the child is replaced at the next ensure()', async (status, body) => {
+      const lines: string[] = [];
+      let imposter = false;
+      const h = harness({
+        log: (l) => lines.push(l),
+        route: (p, child, signal) => (imposter && p === 'config/listremotes' ? new Response(body, { status }) : ownPid(p, child, signal)),
+      });
+      await h.rcd.ensure();
+      imposter = true;
+      const err = (await outcome(h.rcd.listRemotes())) as RcloneError;
+      expect(err).toBeInstanceOf(RcloneError);
+      expect(err.status).toBe(status);
+      expect(err.message).toBe(`something other than AIM's own rclone answered on ${ADDR} and refused the password made for it; AIM will start rclone again`);
+      expect(shownOf(lines, [err])).not.toContain(passOf(h, 0));
+      expect(shownOf(lines, [err])).not.toContain(userOf(h, 0));
+      // The next call finds no rcd until ensure() starts a new one with new credentials; the old child is ended without being told its password.
+      expect(await outcome(h.rcd.listRemotes())).toBeInstanceOf(RcloneError);
+      imposter = false;
+      await h.rcd.ensure();
+      expect(h.spawnMock).toHaveBeenCalledTimes(2);
+      expect(passOf(h, 1)).not.toBe(passOf(h, 0));
+      expect(h.children[0].signals).toEqual(['SIGTERM']);
+      expect(h.paths()).not.toContain('core/quit');
+      expect(await h.rcd.listRemotes()).toEqual([]);
+    });
+
+    it('is not mistaken for a 403 an operation of rclone’s own may answer', async () => {
+      const h = harness({ route: (p, child, signal) => (p === 'operations/list' ? Response.json({ error: 'forbidden by the remote' }, { status: 403 }) : ownPid(p, child, signal)) });
+      await h.rcd.ensure();
+      expect(await outcome(h.rcd.list('b2:x', ''))).toMatchObject({ status: 403, message: 'forbidden by the remote' });
+      await h.rcd.ensure();
+      expect(h.spawnMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('a probe that is refused is named in the error as a holder, and costs nothing else', async () => {
+      vi.useFakeTimers();
+      const h = harness({ route: () => new Response('401 Unauthorized', { status: 401 }) });
+      const result = outcome(h.rcd.ensure());
+      await vi.advanceTimersByTimeAsync(20_500);
+      expect(((await result) as Error).message).toBe(`rclone rcd did not answer on ${ADDR} within 20 s; the port is held by another process (it refused the password): ${SERVING_NOTICE.trim()}`);
+    });
+  });
+
+  it('puts the password in no log line, error message or stderr tail of any path, even when rclone echoes it', async () => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A child whose stderr repeats its own credentials (a debug flag would make rclone do so) and that ignores core/quit.
+    const echoing = (spawned: Harness['spawnMock']): FakeChild => {
+      const c = new FakeChild();
+      const env = spawned.mock.calls.at(-1)![2].env ?? {};
+      c.stderr.write(`DEBUG: Authorization: ${basicOf(env.RCLONE_RC_USER, env.RCLONE_RC_PASS)} user ${env.RCLONE_RC_USER} pass ${env.RCLONE_RC_PASS}\n`);
+      return c;
+    };
+    const holder: { h?: Harness } = {};
+    const running = harness({ log: (l) => lines.push(l), route: ignoresQuit, child: () => echoing(holder.h!.spawnMock) });
+    holder.h = running;
+    await running.rcd.ensure();
+    const errors: unknown[] = [await outcome(running.rcd.fsInfo('x'))];
+    running.children[0].diesOn = ['SIGKILL'];
+    vi.useFakeTimers();
+    const stopping = running.rcd.stop();
+    await vi.advanceTimersByTimeAsync(3_100);
+    await stopping;
+    vi.useRealTimers();
+    // A start that fails with that stderr in its message.
+    const failing = harness({ log: (l) => lines.push(l), route: refused, child: () => { const c = echoing(failing.spawnMock); c.exit(1); return c; } });
+    errors.push(await outcome(failing.rcd.ensure()));
+    const text = [lines.join('\n'), errors.map((e) => `${(e as Error).message} ${JSON.stringify(e)}`).join('\n'), spy.mock.calls.flat().join('\n')].join('\n');
+    spy.mockRestore();
+    for (const h of [running, failing]) {
+      expect(text).not.toContain(passOf(h, 0));
+      expect(text).not.toContain(userOf(h, 0));
+      expect(text).not.toContain(Buffer.from(`${userOf(h, 0)}:${passOf(h, 0)}`).toString('base64'));
+    }
+    expect((errors[1] as Error).message).toContain('DEBUG: Authorization: Basic');
+  });
+});
+
+/** What the system reports as the command line of process `pid`; undefined where this machine has no way to ask. */
+async function commandLineOf(pid: number): Promise<string | undefined> {
+  if (currentPlatform() === 'linux') return (await fs.readFile(`/proc/${pid}/cmdline`, 'utf8')).replaceAll('\0', ' ');
+  if (currentPlatform() !== 'win32') return undefined;
+  const powershell = path.join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const { stdout } = await promisify(execFile)(powershell, ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`], { windowsHide: true });
+  return stdout.trim();
+}
+
+/** POSTs `core/pid` to `addr` with the given Authorization header (none when undefined); the status. */
+async function pidStatus(addr: string, authorization?: string): Promise<number> {
+  const res = await fetch(`http://${addr}/core/pid`, { method: 'POST', headers: authorization === undefined ? {} : { authorization }, body: '{}' });
+  await res.text();
+  return res.status;
+}
+
+
+describe.skipIf(!(await commandExists('rclone')))('Rcd credentials against a real rclone rcd (w3rcd)', () => {
+  const TIMEOUT = 30_000;
+  let dir: string;
+  let configPath: string;
+  const stoppers: Array<() => Promise<void>> = [];
+
+  beforeAll(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'aim-rcd-auth-'));
+    configPath = path.join(dir, 'rclone.conf');
+    await fs.writeFile(configPath, '[local]\ntype = local\n');
+  });
+
+  afterAll(async () => {
+    await Promise.all(stoppers.map((stop) => stop()));
+    if (dir) await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  /** An Rcd whose real spawn is watched: the environment and the arguments each child was given. */
+  function watched(addr: RcdOptions['addr'], log: (line: string) => void = () => undefined): { rcd: Rcd; envs: NodeJS.ProcessEnv[]; argvs: string[][] } {
+    const envs: NodeJS.ProcessEnv[] = [];
+    const argvs: string[][] = [];
+    const rcd = new Rcd({
+      configPath,
+      addr,
+      log,
+      spawn: ((cmd: string, args: string[], opts: SpawnOptions) => {
+        envs.push(opts.env ?? {});
+        argvs.push(args);
+        return startProcess(cmd, args, opts);
+      }) as unknown as typeof spawn,
+    });
+    stoppers.push(() => rcd.stop());
+    return { rcd, envs, argvs };
+  }
+
+  it(
+    'answers a call that needs authorisation to its own credentials only, and its command line holds none',
+    async () => {
+      const addr = await freeAddr();
+      const w = watched(addr);
+      await w.rcd.ensure();
+      // Authorised: what AIM does with every call.
+      expect(await w.rcd.listRemotes()).toEqual(['local']);
+      const { pid } = await w.rcd.call<{ pid: number }>('core/pid');
+      const { RCLONE_RC_USER: user, RCLONE_RC_PASS: pass } = w.envs[0]!;
+      expect(user).toBeTruthy();
+      expect(pass).toBeTruthy();
+      // The same call with the credentials, and then without them, with a wrong password and with a wrong user: only the first is answered.
+      expect(await pidStatus(addr, basicOf(user, pass))).toBe(200);
+      expect(await pidStatus(addr)).toBe(401);
+      expect(await pidStatus(addr, basicOf(user, `${pass}x`))).toBe(401);
+      expect(await pidStatus(addr, basicOf(`${user}x`, pass))).toBe(401);
+      // The refusal is rclone's own `401 Unauthorized` with a Basic challenge.
+      const refused = await fetch(`http://${addr}/rc/noop`, { method: 'POST', body: '{}' });
+      expect(refused.headers.get('www-authenticate')).toMatch(/^Basic/);
+      expect((await refused.text()).trim()).toBe('401 Unauthorized');
+      // The system's own report of the child's command line: the address and the config, no credential, no --rc-no-auth.
+      const line = await commandLineOf(pid);
+      expect(line).toBeDefined();
+      expect(line).toContain('--rc-addr');
+      expect(line).not.toContain(user);
+      expect(line).not.toContain(pass);
+      expect(line).not.toMatch(/--rc-(no-auth|user|pass)/);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'gives a second child other credentials: the first child’s no longer open its port',
+    async () => {
+      const addr = await freeAddr();
+      const w = watched(addr);
+      await w.rcd.ensure();
+      await w.rcd.stop();
+      await w.rcd.ensure();
+      const [first, second] = w.envs;
+      expect(second!.RCLONE_RC_PASS).not.toBe(first!.RCLONE_RC_PASS);
+      expect(await pidStatus(addr, basicOf(first!.RCLONE_RC_USER, first!.RCLONE_RC_PASS))).toBe(401);
+      expect(await pidStatus(addr, basicOf(second!.RCLONE_RC_USER, second!.RCLONE_RC_PASS))).toBe(200);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    'with another program holding 5572 the service comes up on another port and works, and that program is sent nothing',
+    async () => {
+      const received: Buffer[] = [];
+      const holder = net.createServer((socket) => {
+        socket.on('data', (chunk: Buffer) => received.push(chunk));
+        socket.on('error', () => undefined);
+      });
+      // Held by us, or already by another program of this PC: either way 5572 is taken, which is what the case needs.
+      const held = await new Promise<boolean>((resolve) => {
+        holder.once('error', () => resolve(false));
+        holder.listen(5572, '127.0.0.1', () => resolve(true));
+      });
+      try {
+        const lines: string[] = [];
+        const w = watched(undefined, (line) => lines.push(line));
+        await w.rcd.ensure();
+        expect(await w.rcd.listRemotes()).toEqual(['local']);
+        const [first, second] = w.argvs.map((a) => a[a.indexOf('--rc-addr') + 1]);
+        expect(first).toBe('127.0.0.1:5572');
+        expect(second).toMatch(/^127\.0\.0\.1:\d+$/);
+        expect(second).not.toBe('127.0.0.1:5572');
+        expect(lines.at(-1)).toContain(`answered on ${second} after`);
+        expect(w.envs[1]!.RCLONE_RC_PASS).not.toBe(w.envs[0]!.RCLONE_RC_PASS);
+        if (held) expect(Buffer.concat(received).toString()).toBe('');
+      } finally {
+        if (held) await new Promise<void>((resolve) => holder.close(() => resolve()));
+      }
     },
     TIMEOUT,
   );

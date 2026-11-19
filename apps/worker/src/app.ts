@@ -100,8 +100,9 @@ export interface WorkerOptions {
   /** The drop walker's clock, for its settle and rescan times; default `performance.now()` (monotonic, R348). Tests run it ahead. */
   dropNow?: () => number;
   /**
-   * The rclone rc API's loopback `host:port`; default 127.0.0.1:5572. A function is asked each time the rcd starts, and once
-   * more when that start finds the port taken (R735): the test harness passes one over a free-port pick.
+   * The rclone rc API's loopback `host:port`. Default (production): 127.0.0.1:5572 at every start, and when that port is taken one
+   * free loopback port, once (the worker's log line `rclone rcd answered on <addr>` says which). A function is asked each time the rcd
+   * starts, and once more when that start finds the port taken (R735): the test harness passes one over a free-port pick.
    */
   rcloneAddr?: string | (() => string | Promise<string>);
   /** The drizzle migrations; default: the bundle's copy beside the entry file, else core's own. */
