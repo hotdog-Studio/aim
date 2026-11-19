@@ -15,32 +15,33 @@
 //
 // The tray (design 6.6, D103): with one, closing the window while AIM starts or runs HIDES it and AIM goes on; the tray's menu opens the window
 // and quits. Without one (the system gave none) every close behaves as it did before the tray: it stops AIM.
-import { isHiddenStart } from './autostart.ts';
+//
+// This file keeps the life cycle only: the state, the lock, the start (the proof, a failed start), the stop (asking the supervisor, its exit) and
+// `finish`. Each other concern is a part of its own that takes what it needs as parameters and gives back what the others call:
+//   - `window-visibility.ts`  hidden or shown, what the close does by state, the first-hide hint, the put-back after a question;
+//   - `tray-side.ts`          the tray, its menu's view, the activity text and the unread picture;
+//   - `quit-flow.ts`          Quit from the tray and the question for other devices, both asked on the shown window;
+//   - `autostart-follow.ts`   the system's start entry following the setting, and the setting following the entry;
+//   - `page-side.ts`          the page's four calls;
+//   - `web-trust.ts`          the distrust of the web, the supervisor's status lines and the switch for other devices.
+// The order of effects is part of what is kept (the distrust before any page is loaded and before the stop line is written, the tray removed before the
+// app quits, the door asked for only after the proof); the parts never reach into one another's variables.
 import { attempt } from './attempt.ts';
+import { isHiddenStart } from './autostart.ts';
 import { createAutostartFollow } from './autostart-follow.ts';
 import { createPageSide } from './page-side.ts';
 import { choosePorts } from './ports.ts';
 import { ProofError, proofMatches } from './proof.ts';
+import { createQuitFlow } from './quit-flow.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
 import { createSettingsStore } from './settings-store.ts';
-import {
-  ClearStateError,
-  FAILED_HEADING,
-  STARTING_DETAIL,
-  STARTING_HEADING,
-  STOPPING_DETAIL,
-  STOPPING_HEADING,
-  UNEXPECTED_EXIT_HEADING,
-  failureText,
-  unexpectedExitText,
-} from './texts.ts';
-import { createQuitFlow } from './quit-flow.ts';
+import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
+import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
 import { createTraySide } from './tray-side.ts';
 import { createWebTrust } from './web-trust.ts';
 import { createWindowVisibility } from './window-visibility.ts';
-import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
 
 export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from './shell-types.ts';
 export { OPEN_ON_CARD_GAP_MS } from './page-side.ts';
