@@ -107,6 +107,13 @@ const DEFAULT_ADDR = '127.0.0.1:5572';
  * never adds more than that second. A wedged taskkill (TASKKILL_TIMEOUT_MS 10 s in sys.ts) can pass the web's 30 s: only that reaches it. Were the web's timer to fire
  * first the page would say the import service is restarting, which is not what happened. The worker answers 500 "Internal error" for the failure
  * either way; rclone's own words (`did not answer on <addr> within 20 s`, its stderr) reach the worker log and a failed job, not that page.
+ *
+ * With no address given (production) a start whose port is held is tried once more on a free port (see `start()`), which is a second start inside the same call:
+ * the figures above hold for each start, not for the pair. A held port is told by the first child's exit (128 ms measured with the real rclone on Windows), so the
+ * usual cost is one more start (0.15 s on an idle PC, 2 to 9 s under load), well inside the 30 s. Only a PC loaded enough that the first child takes seconds to fail its
+ * bind, followed by a slow second child, passes it. The hard worst case is arithmetic, not a measurement: (20 + 5) + (20 + 5) = about 50 s, about 56 s with the heaviest taskkill
+ * (2 x 28). It is not a realistic path, because the first attempt retries only when it ended with the bind text, which a child that is merely slow never shows. A caller of the
+ * web's remotes route or the exporter's Test button then sees the web's 30 s timer fire first: the page says the import service is restarting while the start goes on, and then succeeds.
  */
 export const READY_TIMEOUT_MS = 20_000;
 /** How long ending rcd on Windows waits for the process list: rcd has no children to speak of, so a slow list costs nothing but the handle-only end (see READY_TIMEOUT_MS). */
@@ -128,8 +135,8 @@ const TAIL_CHARS = 4096;
 const JSON_HEADERS = { 'content-type': 'application/json' };
 /** Random bytes in each of the user name and the password made for a child (192 bits; the brief asks for 128). */
 const CREDENTIAL_BYTES = 24;
-/** What rclone writes to stderr, once, after its rc server listens (NOTICE level, which is the default). A child that has not said it is the only one a probe may carry its password to. */
-const SERVING_NOTICE = /Serving remote control on /;
+/** The date and time rclone's default log format puts before each line (`2026/11/19 04:07:21 NOTICE: ...`). */
+const LOG_TIME = /^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} /;
 /** What a no-auth rcd answers (403) to a call that needs authentication, in rclone's words. */
 const AUTH_NOT_SET = /authentication must be set up on the rc server/;
 /** The RCLONE_* settings rcd keeps from the parent: an encrypted rclone.conf needs them. */
@@ -165,6 +172,18 @@ class Endpoint {
 
   constructor(addr: string) {
     this.addr = addr;
+  }
+
+  /**
+   * Whether `stderr` holds rclone's own complete line (date, time, `NOTICE: Serving remote control on http://<addr>/`, which it writes at its default
+   * level once its listen has succeeded) for THIS child's address. The whole line and no other: rclone echoes a bad flag's value before it exits, so
+   * the phrase alone, or another address, proves nothing; the last piece has no line end yet and is not counted.
+   */
+  announcedIn(stderr: string): boolean {
+    const lines = stderr.split(/\r?\n/);
+    lines.pop();
+    const said = `NOTICE: Serving remote control on http://${this.addr}/`;
+    return lines.some((line) => line.replace(LOG_TIME, '') === said);
   }
 
   /** The two variables rclone reads its rc credentials from. */
@@ -284,7 +303,7 @@ class RcdChild {
     child.stderr.on('data', (chunk: string) => {
       const seen = this.tail + chunk;
       this.tail = seen.slice(-TAIL_CHARS);
-      if (SERVING_NOTICE.test(seen)) listening.resolve();
+      if (endpoint.announcedIn(seen)) listening.resolve();
     });
     // `close` rather than `exit`: by then the stderr that explains the exit has been read.
     child.once('close', (code, signal) => {
@@ -369,7 +388,8 @@ export class Rcd {
 
   /** Starts rcd unless one is up; concurrent callers share one start, and a dead child is replaced. */
   async ensure(): Promise<void> {
-    if (this.proc?.ready && !this.proc.ended && !this.proc.distrusted) return;
+    // A child that has exited is replaced even before its `close` (which waits for its pipes, and can lag): see start().
+    if (this.proc?.ready && !this.proc.ended && !this.proc.exited && !this.proc.distrusted) return;
     this.starting ??= this.start().finally(() => {
       this.starting = null;
     });
@@ -390,7 +410,9 @@ export class Rcd {
 
   /** How calls reach the child that is up; RcloneError (status 0) while none is, so nothing is sent to an address no child is known to hold. */
   private reachable(): Endpoint {
-    if (this.live === undefined) throw new RcloneError(0, 'rclone rcd unreachable: it is not running, so it has no address yet');
+    const proc = this.proc;
+    // The child that went live and is still this one, and has not exited: after its exit (before its `close`, which can lag behind) its address may be another program's.
+    if (this.live === undefined || proc === null || proc.endpoint !== this.live || proc.exited) throw new RcloneError(0, 'rclone rcd unreachable: it is not running, so it has no address yet');
     return this.live;
   }
 
@@ -512,7 +534,7 @@ export class Rcd {
    */
   private async terminate(proc: RcdChild): Promise<void> {
     if (proc.ended) return;
-    if (proc.ready && !proc.distrusted && (await this.quit(proc.endpoint)) && (await settlesWithin(proc.closed, STOP_GRACE_MS))) return;
+    if (proc.ready && !proc.distrusted && !proc.exited && (await this.quit(proc.endpoint)) && (await settlesWithin(proc.closed, STOP_GRACE_MS))) return;
     // The daemon may have exited while it was asked to (or while the asking failed): its pid is then no one's to signal.
     const pid = proc.child.pid;
     if (pid !== undefined && !proc.ended && !proc.exited) {
@@ -546,14 +568,23 @@ export class Rcd {
    * Starts a child on the address the source gives. With a source, once more on a fresh address when the port was taken (R735),
    * and every start asks for the same first address again (5572 in production). That second start adds at most one more
    * READY_TIMEOUT_MS plus the end of its child to the worst case of a start; a taken port is normally told by the first child's exit
-   * within a fraction of a second (128 ms measured), so the usual cost is one more start.
+   * within a fraction of a second (128 ms measured), so the usual cost is one more start (the arithmetic is above READY_TIMEOUT_MS).
+   *
+   * The child it replaces is ended first when it is distrusted, and is given STOP_GRACE_MS to close when it has exited but not closed (a grandchild
+   * holding its pipes can keep `close` back for ever; the process is gone and so is its port, so the new child starts then, and the stale one is only
+   * a handle that nothing is sent to). A stop() that comes during either wait has already counted itself and found no child to end, so the start gives itself up.
    */
   private async start(): Promise<void> {
+    const stops = this.stops;
     const old = this.proc;
+    this.live = undefined;
     if (old?.distrusted) {
       this.proc = null;
       await this.terminate(old);
+    } else if (old?.exited && !old.ended) {
+      await settlesWithin(old.closed, STOP_GRACE_MS);
     }
+    if (this.stops !== stops) throw new Error('rclone rcd was stopped before it started');
     const source = this.source;
     if (typeof source === 'string') return this.spawnChild(source);
     try {
@@ -618,6 +649,12 @@ export class Rcd {
    * Waits until the child says it listens. Nothing is sent before: a request now could reach a program that holds the port (the child
    * then fails to bind and ends), and a password that reached it must never be one a child can still be reached with. Fails once the
    * child ends, once stop() has taken it, or at `deadline`.
+   *
+   * What protects the password is this gate (the line comes from rclone's own stderr, which no other account can write to, after its listen
+   * succeeded) and the operating system refusing a second bind of the address. The pid check of the probe proves NOTHING about who answers:
+   * pids are public, and Basic auth proves the client to the server, never the server to the client. A holder that binds the same address
+   * beside the child is not retried on a free port either: tried on Windows, a same-account SO_REUSEADDR bind of rclone's address was refused
+   * (WSAEACCES) and Linux refuses it too, so the case cannot arise; were it to, a retry would only hide it, and the start fails naming the holder.
    */
   private async waitServing(proc: RcdChild, deadline: number, args: string[]): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
@@ -649,7 +686,8 @@ export class Rcd {
     }
     // A child that has exited is asked nothing: its password is dead, and its port may be someone else's by now. Its close comes next.
     const answer = proc.exited ? undefined : await this.probe(proc, Math.min(left, PROBE_TIMEOUT_MS));
-    if (answer?.pid !== undefined && answer.pid === proc.child.pid && this.proc === proc) return;
+    // Not for a child that has exited since it was asked: its pid is no one's to vouch for, and its address may be another program's.
+    if (answer?.pid !== undefined && answer.pid === proc.child.pid && this.proc === proc && !proc.exited) return;
     await sleep(Math.min(POLL_MS, left));
     const other = answer?.pid === undefined ? undefined : `pid ${answer.pid}`;
     return this.waitReady(proc, deadline, args, other ?? (answer?.refused ? 'it refused the password' : foreign));
