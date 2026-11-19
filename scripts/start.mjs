@@ -81,13 +81,20 @@ export function envMs(env, name, fallback, warn = () => undefined) {
   return value;
 }
 
+/** The environment of a program the supervisor starts for itself (the job helper, `taskkill`, PowerShell): this process's own, without the desktop window's secret, which only the web may hold (`childEnv`). */
+export function ownToolEnv(env = process.env) {
+  const out = { ...env };
+  delete out[DESKTOP_SECRET_ENV];
+  return out;
+}
+
 /** What `taskkill` exits with when the pid is not there (any more): the tree has ended by itself. */
 const TASKKILL_NOT_FOUND = 128;
 
 /** Runs `taskkill.exe` from its fixed path with execFile (never a shell, never a PATH lookup); an exit code is an answer, not an error. Exported for the tests, which run it on a stand-in program. */
 export function runTaskkill(file, args) {
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, timeout: 10_000 }, (error, _stdout, stderr) => {
+    execFile(file, args, { windowsHide: true, timeout: 10_000, env: ownToolEnv() }, (error, _stdout, stderr) => {
       if (!error) resolve({ code: 0, stderr });
       else resolve({ code: typeof error.code === 'number' ? error.code : null, stderr: stderr || error.message });
     });
@@ -125,7 +132,7 @@ export function listWindowsProcesses(env) {
   const file = systemTool(env, 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const args = ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LISTING];
   return new Promise((resolve, reject) => {
-    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+    execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024, env: ownToolEnv() }, (error, stdout) => {
       if (error) reject(error instanceof Error ? error : new Error('PowerShell could not list the processes'));
       else resolve(parseWindowsListing(stdout));
     });
@@ -405,7 +412,7 @@ export const HELPER_SPAWN_OPTIONS = { stdio: ['pipe', 'pipe', 'pipe'], windowsHi
  * death would release the Windows job and end the worker in the middle of its stop, outlives a closed output.
  */
 export function spawnHelper(file, args = [], writeErr = (chunk) => process.stderr.write(chunk), onWriteError = () => undefined) {
-  const child = spawn(file, args, HELPER_SPAWN_OPTIONS);
+  const child = spawn(file, args, { ...HELPER_SPAWN_OPTIONS, env: ownToolEnv() });
   let told = false;
   child.stderr.on('data', (chunk) => {
     try {

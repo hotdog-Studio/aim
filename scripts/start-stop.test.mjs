@@ -353,6 +353,18 @@ describe('the helper process (the task review, Important 1)', () => {
     assert.equal(HELPER_SPAWN_OPTIONS.windowsHide, true);
   });
 
+  it("does not hand the desktop window's secret to the helper (design 6.4: no other process may hold it)", async () => {
+    process.env.AIM_DESKTOP_SECRET = 'ab'.repeat(32);
+    try {
+      const seen = [];
+      const child = spawnHelper(process.execPath, ['-e', 'process.stderr.write("secret=" + (process.env.AIM_DESKTOP_SECRET ?? "none") + " path=" + (process.env.PATH ? "kept" : "lost"))'], (chunk) => seen.push(String(chunk)));
+      await new Promise((resolve) => child.on('close', resolve));
+      assert.equal(seen.join(''), 'secret=none path=kept');
+    } finally {
+      delete process.env.AIM_DESKTOP_SECRET;
+    }
+  });
+
   it('has its stderr forwarded to where the supervisor writes its own', async () => {
     const seen = [];
     const child = spawnHelper(process.execPath, ['-e', "process.stderr.write('aim-helper: boo')"], (chunk) => seen.push(String(chunk)));

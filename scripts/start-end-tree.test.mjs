@@ -255,6 +255,17 @@ describe('endTree off Windows', () => {
 });
 
 describe('runTaskkill', () => {
+  it("does not hand the desktop window's secret to the program it starts (design 6.4: no other process may hold it)", async () => {
+    process.env.AIM_DESKTOP_SECRET = 'ab'.repeat(32);
+    try {
+      const seen = await runTaskkill(process.execPath, ['-e', 'console.error("secret=" + (process.env.AIM_DESKTOP_SECRET ?? "none")); console.error("path=" + (process.env.PATH ? "kept" : "lost"))']);
+      assert.ok(seen.stderr.includes('secret=none'), seen.stderr);
+      assert.ok(seen.stderr.includes('path=kept'), seen.stderr);
+    } finally {
+      delete process.env.AIM_DESKTOP_SECRET;
+    }
+  });
+
   it('hands back the exit code and stderr of the program it ran, a failure to start as no code', async () => {
     assert.deepEqual(await runTaskkill(process.execPath, ['-e', '0']), { code: 0, stderr: '' });
     const gone = await runTaskkill(process.execPath, ['-e', 'console.error("gone"); process.exit(128)']);
