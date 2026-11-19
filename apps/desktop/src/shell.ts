@@ -8,16 +8,59 @@
 //   - the app never exits while its server lives, and never ends the server any other way than the supervisor's own stop;
 //   - a start that does not come up shows why and the log's last lines, and a server nobody owns is stopped;
 //   - the web must prove it holds the secret before the secret is attached to any request or its page is loaded (design 6.4);
-//   - no path ends with a process that has no window, holds the lock and cannot quit.
+//   - no path ends with a process the user cannot reach: a hidden window always has a tray whose menu quits, and a second launch still
+//     shows the window (design 6.6).
+//
+// The tray (design 6.6, D103): with one, closing the window while AIM starts or runs HIDES it and AIM goes on; the tray's menu opens the window
+// and quits. Without one (the system gave none) every close behaves as it did before the tray: it stops AIM.
+import type { SettingsAccess } from './ipc.ts';
+import type { Notice } from './notify.ts';
 import { choosePorts } from './ports.ts';
+import { pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import type { ProofAnswer } from './proof.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, serverEnv } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
+import { DEFAULT_SETTINGS } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
-import { ClearStateError, FAILED_HEADING, STARTING_DETAIL, STARTING_HEADING, STOPPING_DETAIL, STOPPING_HEADING, UNEXPECTED_EXIT_HEADING, failureText, unexpectedExitText } from './texts.ts';
+import {
+  ClearStateError,
+  FAILED_HEADING,
+  STARTING_DETAIL,
+  STARTING_HEADING,
+  STOPPING_DETAIL,
+  STOPPING_HEADING,
+  TRAY_HINT_BODY,
+  TRAY_HINT_TITLE,
+  TRAY_STATUS_IDLE,
+  TRAY_STATUS_STARTING,
+  TRAY_STATUS_STOPPING,
+  UNEXPECTED_EXIT_HEADING,
+  failureText,
+  unexpectedExitText,
+} from './texts.ts';
+import type { TrayActions, TrayHandle, TraySwitch, TrayView } from './tray.ts';
+
+/** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
+export const OTHER_DEVICES_PATH = '/settings#other-devices';
+
+/** The most characters of the activity text the menu shows; more is cut and ends in an ellipsis. */
+export const MAX_ACTIVITY_CHARS = 80;
+
+/**
+ * The text the page gave as what AIM is doing, made fit for one menu line: only a string counts, every run of white space and control
+ * characters (a line break among them) becomes one space, the ends are trimmed, and a text over `MAX_ACTIVITY_CHARS` characters is cut and
+ * ends in an ellipsis. It stays text: nothing in it is read as markup. An empty result means idle.
+ */
+export function activityText(text: unknown): string {
+  if (typeof text !== 'string') return '';
+  // Only the start of a very long text is looked at.
+  const line = text.slice(0, 4 * MAX_ACTIVITY_CHARS).replaceAll(/[\p{Cc}\s]+/gu, ' ').trim();
+  const characters = [...line];
+  return characters.length > MAX_ACTIVITY_CHARS ? `${characters.slice(0, MAX_ACTIVITY_CHARS - 1).join('').trimEnd()}…` : line;
+}
 
 /**
  * Where the shell is. `idle`: not started. `starting`: the window shows the starting page and the server is coming up. `running`: the
@@ -53,9 +96,14 @@ export interface ShellWindow {
   prepare: () => Promise<void>;
   /** Makes the window ready for the app at `origin`: the secret on its requests, its navigation, its permissions and the bridge. After the proof, before `loadApp`. */
   secure: (origin: string, secret: string) => void;
-  loadApp: (origin: string) => void;
+  /** Loads the app at `origin`, at `path` (of that origin only) when one is given, else at its root. */
+  loadApp: (origin: string, path?: string) => void;
   /** Brings the window to the front: restores it when minimised, shows it, focuses it. */
   reveal: () => void;
+  /** Hides the window; the page in it keeps running. */
+  hide: () => void;
+  /** The native question Quit asks while an import runs, on this window: true when the user chose Quit AIM. A dialog that fails rejects. */
+  askToQuit: () => Promise<boolean>;
 }
 
 export interface ShellDeps {
@@ -73,7 +121,8 @@ export interface ShellDeps {
   quit: () => void;
   /** A native message box, for a failure with no window to show it in (Electron's `dialog.showErrorBox`). */
   showError: (message: string) => void;
-  createWindow: (handlers: WindowHandlers) => ShellWindow;
+  /** `settings` is the settings file as the window's page reads and changes it: the shell sees every change, so the tray's check marks follow. */
+  createWindow: (handlers: WindowHandlers, settings: SettingsAccess) => ShellWindow;
   readSettings: () => Promise<DesktopSettings>;
   writeSettings: (settings: DesktopSettings) => Promise<void>;
   /** Whether a port is free on every address the check looks at (`free-port.ts`). */
@@ -89,6 +138,16 @@ export interface ShellDeps {
   spawn: ServerDeps['spawn'];
   fetch: ServerDeps['fetch'];
   clock: ServerDeps['clock'];
+  /** Where something that failed without stopping the shell is reported (the main process's log). */
+  log: (error: unknown) => void;
+  /** Electron's `shell.openPath`: opens a folder in the file manager; resolves with an error text, empty when it worked. */
+  openPath: (folder: string) => Promise<string>;
+  /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
+  createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
+  /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes. */
+  notify?: (notice: Notice, tray?: TrayHandle) => void;
+  /** Called after every write of the settings that worked, from the tray's menu or from the page, with the document written and the one known before. Task 226 acts on `startAtSignIn` here. */
+  settingsSaved?: (next: DesktopSettings, previous: DesktopSettings | undefined) => void;
 }
 
 export interface Shell {
@@ -103,6 +162,14 @@ export interface Shell {
   /** Electron's `window-all-closed`: the app quits when no server lives, else the stop is asked for. */
   windowsClosed: () => void;
   state: () => ShellState;
+  /** Shows the window again (the tray's Open AIM, a second launch): restored, shown, focused. */
+  reveal: () => void;
+  /** Shows the window and, when the app is loaded, opens it at `path` of the app's own origin; in any other state it only shows the window. */
+  openApp: (path: string) => void;
+  /** Whether the window was hidden by a close and not shown since. */
+  windowHidden: () => boolean;
+  /** What the page says AIM is doing (the page's `setActivity`): the tray's second line. Empty means idle; only a running AIM takes it. */
+  setActivity: (text: string) => void;
 }
 
 /** Does `action`, and says nothing when it fails: a window that is already gone has nothing to show. */
@@ -124,15 +191,83 @@ export function createShell(deps: ShellDeps): Shell {
   let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
+  /** The tray, when the system gave one. */
+  let tray: TrayHandle | undefined;
+  /** The window was hidden by a close and has not been shown since. */
+  let hidden = false;
+  /** How many times the window has been shown: a question that was asked on a hidden window puts it back only if nothing showed it meanwhile. */
+  let revealCount = 0;
+  /** What the page last said AIM is doing; kept only while the state is `running`. */
+  let activity = '';
+  /** The heading the failed page has, which is also the tray's status line in `failed`. */
+  let failedHeading = FAILED_HEADING;
+  /** The app's origin, once the window may load it. */
+  let appOrigin: string | undefined;
+  /** The settings as last read or written, for the menu's check marks. */
+  let lastSettings: DesktopSettings | undefined;
+  /** The quit question is open: a second Quit asks nothing more. */
+  let asking = false;
+  /** The first-hide hint has been decided for this run (shown, or the file says it was shown before), or is being decided. */
+  let hintDecided = false;
+  /** The changes the menu makes to the settings file, one after another. */
+  let changing: Promise<void> = Promise.resolve();
 
   /** AIM is mid-way: a server lives, or the start is still on its way to making one and a stop must reach it. */
   const busy = (): boolean => alive || (handle === undefined && (state === 'starting' || state === 'stopping'));
 
-  /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. */
+  /** Moves to `next`: what the activity text said is forgotten once the app is no longer running, and the tray shows the new state. */
+  function setState(next: ShellState): void {
+    state = next;
+    if (next !== 'running') activity = '';
+    if (next !== 'ended') refreshTray();
+  }
+
+  /** The state as it is now: a check made before an await may no longer hold after it. */
+  const stateNow = (): ShellState => state;
+
+  const refreshTray = (): void => attempt(() => tray?.refresh());
+
+  /** The tray's second line, by the state: the activity text (or idle) while running, else what the window says. */
+  function statusLine(): string {
+    switch (state) {
+      case 'running':
+        return activity === '' ? TRAY_STATUS_IDLE : activity;
+      case 'stopping':
+        return TRAY_STATUS_STOPPING;
+      case 'failed':
+        return failedHeading;
+      default:
+        return TRAY_STATUS_STARTING;
+    }
+  }
+
+  const view = (): TrayView => {
+    const switches = lastSettings ?? DEFAULT_SETTINGS;
+    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard };
+  };
+
+  /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
   function finish(): void {
     if (state === 'ended') return;
-    state = 'ended';
+    setState('ended');
+    const gone = tray;
+    tray = undefined;
+    attempt(() => gone?.remove());
     attempt(() => deps.quit());
+  }
+
+  /** Shows the window (restored, in front), whether it was hidden or not. */
+  function reveal(): void {
+    hidden = false;
+    revealCount++;
+    attempt(() => window?.reveal());
+  }
+
+  /** Shows the window and opens the app at `path` when it is loaded; otherwise the window is only shown. */
+  function openApp(path: string): void {
+    reveal();
+    const origin = appOrigin;
+    if (state === 'running' && origin !== undefined) attempt(() => window?.loadApp(origin, path));
   }
 
   /** Asks the supervisor to stop AIM in order, once. Nothing here ends it any other way. */
@@ -149,7 +284,7 @@ export function createShell(deps: ShellDeps): Shell {
       return;
     }
     if (state !== 'stopping') {
-      state = 'stopping';
+      setState('stopping');
       attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_DETAIL));
     }
     // The supervisor's exit is what quits the app (`onExited`).
@@ -163,7 +298,8 @@ export function createShell(deps: ShellDeps): Shell {
     if (state === 'stopping') {
       finish();
     } else if (state === 'running') {
-      state = 'failed';
+      failedHeading = UNEXPECTED_EXIT_HEADING;
+      setState('failed');
       void present(UNEXPECTED_EXIT_HEADING, unexpectedExitText(code));
     }
   }
@@ -187,6 +323,8 @@ export function createShell(deps: ShellDeps): Shell {
     try {
       if (window === undefined) throw new Error('there is no window');
       window.showFailure({ heading, reason, log });
+      // A window that was hidden is shown: a server that ended by itself while nobody looked is something the user must see (design 6.6).
+      if (hidden) reveal();
     } catch {
       attempt(() => deps.showError(reason));
       if (!busy()) finish();
@@ -195,10 +333,11 @@ export function createShell(deps: ShellDeps): Shell {
 
   async function launch(shown: ShellWindow): Promise<void> {
     const saved = await deps.readSettings();
+    adopt(saved);
     const ports = state === 'stopping' ? undefined : await choosePorts(saved, deps.isPortFree);
     if (ports?.changed === true) {
       // The pair is remembered (the web's address is the page's origin). A file that cannot be written does not stop the start.
-      await deps.writeSettings({ ...saved, webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
+      await save({ ...saved, webPort: ports.webPort, workerPort: ports.workerPort }).catch(() => undefined);
     }
     // A stop asked for before the server exists: there is nothing to wait for, so the app quits.
     if (ports === undefined || state === 'stopping') {
@@ -236,7 +375,8 @@ export function createShell(deps: ShellDeps): Shell {
     if (state !== 'starting') return;
     if (!alive) throw supervisorEnded();
     shown.secure(origin, secret);
-    state = 'running';
+    appOrigin = origin;
+    setState('running');
     shown.loadApp(origin);
   }
 
@@ -265,7 +405,8 @@ export function createShell(deps: ShellDeps): Shell {
   async function failStart(error: unknown): Promise<void> {
     if (state === 'stopping' && handle === undefined) finish();
     if (state !== 'starting') return;
-    state = 'failed';
+    failedHeading = FAILED_HEADING;
+    setState('failed');
     // Every start that fails with the supervisor's end has no server left; a timeout and a proof that failed leave one running, which
     // nobody owns: it is stopped in order, never left running and never ended by force.
     if (error instanceof ServerStartError && error.reason !== 'timeout') alive = false;
@@ -280,9 +421,10 @@ export function createShell(deps: ShellDeps): Shell {
       finish();
       return;
     }
-    state = 'starting';
+    setState('starting');
     try {
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop });
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, settingsAccess);
+      tray = makeTray();
       window.showStatus(STARTING_HEADING, STARTING_DETAIL);
       await launch(window);
     } catch (error) {
@@ -290,10 +432,47 @@ export function createShell(deps: ShellDeps): Shell {
     }
   }
 
+  /**
+   * The window's close. With a tray, while AIM starts or runs, the window is hidden and AIM goes on; while it stops the close is refused
+   * and a failed start or run ends the app once no server lives, as without a tray (design 6.6, 6.2).
+   */
   function mayClose(): boolean {
+    if (tray !== undefined && (state === 'starting' || state === 'running')) {
+      hideWindow();
+      return false;
+    }
     if (!busy()) return true;
     requestStop();
     return false;
+  }
+
+  function hideWindow(): void {
+    hidden = true;
+    attempt(() => window?.hide());
+    void showHint();
+  }
+
+  /**
+   * The first time a close hides the window, a notice says AIM is still running in the tray, and the settings remember it was said. A file
+   * that cannot be read gives no notice (it is not known whether it was shown); one that cannot be written has shown it, and it may show
+   * again another day. Neither stops the hide.
+   */
+  async function showHint(): Promise<void> {
+    if (hintDecided) return;
+    hintDecided = true;
+    let saved: DesktopSettings;
+    try {
+      saved = await deps.readSettings();
+    } catch (error) {
+      deps.log(error);
+      // Not known whether it was shown: the next close asks again.
+      hintDecided = false;
+      return;
+    }
+    if (saved.trayHintShown) return;
+    attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, tray));
+    // The notice has been shown whether or not this is saved: a file that cannot be written shows it again another day.
+    await save({ ...saved, trayHintShown: true }).catch((error: unknown) => deps.log(error));
   }
 
   function holdSessionEnd(reasons: readonly string[]): boolean {
@@ -302,11 +481,110 @@ export function createShell(deps: ShellDeps): Shell {
     return !reasons.includes('critical');
   }
 
+  /** The settings file as the window's page uses it, seen by the shell: what the page reads is what the menu wrote, and what the page writes shows in the menu. */
+  const settingsAccess: SettingsAccess = {
+    read: async () => {
+      const settings = await deps.readSettings();
+      adopt(settings);
+      return settings;
+    },
+    write: (settings) => save(settings),
+  };
+
+  /** Remembers `next` as the settings in the file, and rebuilds the menu when one of its two switches changed. */
+  function adopt(next: DesktopSettings): void {
+    const before = lastSettings;
+    lastSettings = next;
+    if (before?.startAtSignIn !== next.startAtSignIn || before.openOnCard !== next.openOnCard) refreshTray();
+  }
+
+  /** Writes the settings; once they are written the menu follows and `settingsSaved` is told. A write that fails throws and changes nothing. */
+  async function save(next: DesktopSettings): Promise<void> {
+    const previous = lastSettings;
+    await deps.writeSettings(next);
+    adopt(next);
+    attempt(() => deps.settingsSaved?.(next, previous));
+  }
+
+  /** A check item was clicked: read the file, change the one key, write it back, one change after another. A failure is logged and leaves the item as it was. */
+  function setSwitch(key: TraySwitch, value: boolean): Promise<void> {
+    const change = changing.then(async () => {
+      const current = await deps.readSettings();
+      await save({ ...current, [key]: value });
+    });
+    changing = change.catch(() => undefined);
+    return change.catch((error: unknown) => deps.log(error));
+  }
+
+  async function openLogFolder(): Promise<void> {
+    const failed = await deps.openPath(pathOf(deps.platform).dirname(deps.paths.logFile));
+    if (failed !== '') deps.log(new Error(failed));
+  }
+
+  /** Quit AIM: asks first while an import runs; then the stop is asked as everywhere else. */
+  async function quitFromTray(): Promise<void> {
+    if (state === 'ended' || asking) return;
+    if (state === 'running' && activity !== '' && window !== undefined) {
+      if (!(await confirmQuit(window))) return;
+    }
+    // The app may have ended while the question was open.
+    if (stateNow() === 'ended') return;
+    // The window shows the stopping page, until the supervisor has exited and the app quits.
+    if (busy()) reveal();
+    requestStop();
+  }
+
+  /** The question, on the window (shown for it). True when the user chose Quit AIM. Cancel, and a dialog that fails, change nothing. */
+  async function confirmQuit(question: ShellWindow): Promise<boolean> {
+    asking = true;
+    const wasHidden = hidden;
+    reveal();
+    const revealedAt = revealCount;
+    try {
+      const confirmed = await question.askToQuit();
+      if (!confirmed) putBack(wasHidden, revealedAt);
+      return confirmed;
+    } catch (error) {
+      deps.log(error);
+      putBack(wasHidden, revealedAt);
+      return false;
+    } finally {
+      asking = false;
+    }
+  }
+
+  /** After a question that changed nothing: the window the question showed is hidden again, unless something else showed it meanwhile. */
+  function putBack(wasHidden: boolean, revealedAt: number): void {
+    if (wasHidden && revealCount === revealedAt && tray !== undefined && (state === 'starting' || state === 'running')) {
+      hidden = true;
+      attempt(() => window?.hide());
+    }
+  }
+
+  function setActivity(text: string): void {
+    if (state !== 'running') return;
+    const next = activityText(text);
+    if (next === activity) return;
+    activity = next;
+    refreshTray();
+  }
+
+  /** Makes the tray, or goes on without one (design 6.6): a system that refuses, or an icon that is missing, is logged. */
+  function makeTray(): TrayHandle | undefined {
+    if (deps.createTray === undefined) return undefined;
+    try {
+      return deps.createTray({ view, actions: { open: reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), openLogFolder, quit: quitFromTray, setSwitch } });
+    } catch (error) {
+      deps.log(error);
+      return undefined;
+    }
+  }
+
   return {
     start,
     secondInstance: (argv = []) => {
       if (isQuitRequest(argv)) requestStop();
-      else attempt(() => window?.reveal());
+      else reveal();
     },
     requestStop,
     mayQuit: () => {
@@ -318,5 +596,9 @@ export function createShell(deps: ShellDeps): Shell {
       if (state !== 'idle') requestStop();
     },
     state: () => state,
+    reveal,
+    openApp,
+    windowHidden: () => hidden,
+    setActivity,
   };
 }

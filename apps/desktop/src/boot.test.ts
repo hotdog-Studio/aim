@@ -42,6 +42,20 @@ describe('planBoot: the mode of the launch', () => {
   });
 });
 
+describe('planBoot: the icons (the tray, design 6.6)', () => {
+  it('packaged: the icons are in resources/icons beside the server folder', () => {
+    const win = planBoot(WIN);
+    const linux = planBoot(LINUX);
+    expect(win.ok && win.iconsDir).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons`);
+    expect(linux.ok && linux.iconsDir).toBe('/opt/AIM/resources/icons');
+  });
+
+  it('unpackaged: the icons the build wrote into apps/desktop/build/icons', () => {
+    const plan = planBoot({ ...LINUX, packaged: false, appPath: '/work/aim/apps/desktop' });
+    expect(plan.ok && plan.iconsDir).toBe('/work/aim/apps/desktop/build/icons');
+  });
+});
+
 describe('planBoot', () => {
   it('Windows: the window\'s own storage is a folder beside config, the settings file and the logs, in local app data (design 6.3)', () => {
     const plan = planBoot(WIN);

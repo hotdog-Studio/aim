@@ -67,3 +67,35 @@ export function failureText(error: unknown): string {
 export function unexpectedExitText(exitCode: number): string {
   return exitCode < 0 ? 'AIM stopped unexpectedly.' : `AIM stopped unexpectedly (exit code ${exitCode}).`;
 }
+
+// ── The tray (design 6.6) ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+export const TRAY_TOOLTIP = 'AIM';
+export const TRAY_OPEN = 'Open AIM';
+export const TRAY_START_AT_SIGN_IN = 'Start when I sign in';
+export const TRAY_OPEN_ON_CARD = 'Open when a card is plugged in';
+export const TRAY_OTHER_DEVICES = 'Other devices…';
+export const TRAY_LOG_FOLDER = 'Open the log folder';
+export const TRAY_QUIT = 'Quit AIM';
+
+/** The menu's second line (design 6.6): by the shell's state, and in `running` the activity text the page gave, or `TRAY_STATUS_IDLE` when there is none. */
+export const TRAY_STATUS_STARTING = 'Starting…';
+export const TRAY_STATUS_STOPPING = 'Stopping…';
+export const TRAY_STATUS_IDLE = 'Idle';
+
+/** The notice shown the first time the window's close hides it (design 6.6). */
+export const TRAY_HINT_TITLE = 'AIM is still running';
+export const TRAY_HINT_BODY = "AIM stays in the tray so imports keep going. To stop it, choose Quit AIM from the tray icon's menu.";
+
+/**
+ * The question Quit asks while an import runs (design 6.6). What the detail says is what the worker does: a stop gives a running import
+ * until its next file boundary, up to 30 seconds (`shutdown` in apps/worker/src/lifecycle.ts), and a job still running is then marked
+ * failed with the message `interrupted` (`failUnfinished`, lifecycle.ts); at the next start a card or camera still plugged in imports
+ * again with `auto_import` on, and the files the interrupted job finished are skipped (docs/operations.md, "Start-up"; the card gate, apps/worker/src/devices-gate.ts).
+ */
+export const QUIT_QUESTION_TITLE = 'AIM';
+export const QUIT_QUESTION_MESSAGE = 'An import is running';
+export const QUIT_QUESTION_DETAIL =
+  'Quitting ends the import after the file AIM is copying now, which can take up to half a minute, and the import is recorded as failed (interrupted). The files already copied stay copied. The next time AIM starts, a card or camera that is still plugged in imports again if automatic import is on, and skips the files already imported; otherwise start the import yourself.';
+export const QUIT_QUESTION_QUIT = 'Quit AIM';
+export const QUIT_QUESTION_CANCEL = 'Cancel';

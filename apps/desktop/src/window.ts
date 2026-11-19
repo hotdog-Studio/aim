@@ -12,6 +12,8 @@ import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
 import type { DesktopPlatform } from './paths.ts';
 import type { PickerDialog } from './pickers.ts';
+import { askToQuit } from './quit-question.ts';
+import type { QuestionDialog } from './quit-question.ts';
 import type { ShellWindow, WindowHandlers } from './shell.ts';
 
 /** The request header the window's secret travels in; the web reads it (`apps/web/src/server/desktop.ts`). */
@@ -274,6 +276,7 @@ export interface WindowLike {
   isMinimized: () => boolean;
   restore: () => void;
   show: () => void;
+  hide: () => void;
   focus: () => void;
 }
 
@@ -288,6 +291,8 @@ export interface ShellWindowDeps {
   settings: SettingsAccess;
   /** The system's open dialog on this window (Electron's `dialog.showOpenDialog` with the window bound): what the pickers open (design 6.5). */
   dialog: PickerDialog;
+  /** The system's message box on this window (Electron's `dialog.showMessageBox` with the window bound): the question Quit asks while an import runs (design 6.6). */
+  questionDialog: QuestionDialog;
   /** The system the shell runs on: a starting folder for a dialog is a path of it (`pickers.ts`). */
   platform: DesktopPlatform;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
@@ -331,7 +336,15 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
       registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.platform, deps.log));
     },
-    loadApp: (origin) => load(`${origin}/`),
+    loadApp: (origin, appPath = '/') => {
+      // A path of the app's own origin only: whatever the path says, the window never leaves it.
+      const target = new URL(appPath, origin);
+      if (target.origin === origin) load(target.href);
+    },
+    hide: () => {
+      if (!win.isDestroyed()) win.hide();
+    },
+    askToQuit: () => askToQuit(deps.questionDialog),
     reveal: () => {
       if (win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();

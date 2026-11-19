@@ -42,6 +42,8 @@ export type BootPlan =
       preloadFile: string;
       /** The folder of `starting.html` and `failed.html`. */
       staticDir: string;
+      /** The folder of the icon files (the tray's): `resources/icons` of a packaged app, `apps/desktop/build/icons` (what `build:desktop` renders) in an unpackaged run. */
+      iconsDir: string;
       /** The developer tools are allowed only in an unpackaged run. */
       devTools: boolean;
       /** The server folder: `start.mjs`, `node/` and `tools/` are in it. */
@@ -75,6 +77,7 @@ export function planBoot(input: BootInput): BootPlan {
     electronPaths: platform === 'win32' ? { userData: p.join(paths.dataDir, WINDOW_STORAGE_FOLDER) } : {},
     preloadFile: p.join(input.moduleDir, 'preload.cjs'),
     staticDir: p.join(input.moduleDir, '..', 'static'),
+    iconsDir: input.packaged ? p.join(input.resourcesPath, 'icons') : p.join(input.appPath, 'build', 'icons'),
     devTools: !input.packaged,
     aimDir: input.packaged ? p.join(input.resourcesPath, 'aim') : p.join(input.appPath, '..', '..', 'dist', 'aim'),
     importFolderNote: isUnderOneDrive(platform, input.env, pictures) ? IMPORT_FOLDER_NOTE : null,

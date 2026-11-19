@@ -1,0 +1,231 @@
+// What the shell's tests are built on (shell.test.ts, shell-tray.test.ts): a shell over fakes, with a server, a window, a settings file and a
+// tray whose every step the test decides. It holds no test of its own, and nothing here loads Electron.
+import { vi } from 'vitest';
+import { desktopPaths } from './paths.ts';
+import type { DesktopPlatform } from './paths.ts';
+import { expectedProof } from './proof.ts';
+import type { ProofAnswer } from './proof.ts';
+import { DEFAULT_SETTINGS } from './settings.ts';
+import type { DesktopSettings } from './settings.ts';
+import type { ServerStartError } from './server.ts';
+import type { ServerDeps, ServerHandle } from './server.ts';
+import { createShell } from './shell.ts';
+import type { ShellDeps, ShellWindow, WindowHandlers } from './shell.ts';
+import type { SettingsAccess } from './ipc.ts';
+import type { TrayActions, TrayHandle, TrayView } from './tray.ts';
+
+export const SECRET = 'cd'.repeat(32);
+const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
+const LINUX_PATHS = desktopPaths('linux', { HOME: '/home/anna' }, { pictures: '/home/anna/Pictures', home: '/home/anna' });
+
+/** Lets every promise that is ready run, and the ones they make. */
+export const flush = async (): Promise<void> => {
+  for (let round = 0; round < 5; round++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+/** A server whose start and end the test decides. `stop` records the asking and, like the real one, waits for the exit. */
+export function fakeServer() {
+  const ready = Promise.withResolvers<void>();
+  const exited = Promise.withResolvers<number>();
+  ready.promise.catch(() => undefined);
+  const stop = vi.fn(() => exited.promise);
+  const handle: ServerHandle = { ready: ready.promise, stop, exited: exited.promise };
+  return {
+    handle,
+    stop,
+    up: () => ready.resolve(),
+    // As the real one: a start that fails ends with the supervisor gone, except a timeout, which leaves it running.
+    fail: (error: ServerStartError) => {
+      ready.reject(error);
+      if (error.reason !== 'timeout') exited.resolve(error.exitCode ?? -1);
+    },
+    exit: (code: number) => exited.resolve(code),
+  };
+}
+
+export interface Options {
+  lock?: boolean;
+  platform?: DesktopPlatform;
+  saved?: DesktopSettings;
+  busy?: number[];
+  log?: string[];
+  writeFails?: boolean;
+  /** The settings file cannot be read: what `readSettings` throws. */
+  readFails?: Error;
+  settingsGate?: Promise<void>;
+  /** What answers on the web's port: the web that holds the secret (default), a program that does not, or none. */
+  proof?: 'genuine' | 'impostor' | 'silent';
+  createWindowThrows?: boolean;
+  prepareFails?: boolean;
+  showErrorThrows?: boolean;
+  quitThrows?: boolean;
+  logRejects?: boolean;
+  /** The shell is given a tray (default: none, as a shell whose system gave none). */
+  tray?: boolean;
+  /** Making the tray throws. */
+  trayThrows?: boolean;
+  /** `Shell.openPath` answers this (an error text); empty when it worked. */
+  openPathResult?: string;
+  hideThrows?: boolean;
+}
+
+export function harness(options: Options = {}) {
+  const platform = options.platform ?? 'win32';
+  const server = fakeServer();
+  const events: string[] = [];
+  const showError = vi.fn((message: string) => {
+    events.push(`error:${message}`);
+    if (options.showErrorThrows === true) throw new Error('no message box');
+  });
+  /** The quit question, as the window's dialog: each one waits until the test answers it. */
+  const questions: Array<PromiseWithResolvers<boolean>> = [];
+  const window = {
+    showStatus: vi.fn((heading: string) => events.push(`status:${heading}`)),
+    showFailure: vi.fn(() => events.push('failure')),
+    prepare: vi.fn(() => {
+      events.push('prepare');
+      return options.prepareFails === true ? Promise.reject(new Error('could not clear the storage')) : Promise.resolve();
+    }),
+    secure: vi.fn(() => events.push('secure')),
+    loadApp: vi.fn<ShellWindow['loadApp']>(() => events.push('loadApp')),
+    reveal: vi.fn(() => events.push('reveal')),
+    hide: vi.fn(() => {
+      events.push('hide');
+      if (options.hideThrows === true) throw new Error('the window is gone');
+    }),
+    askToQuit: vi.fn(() => {
+      events.push('ask');
+      const question = Promise.withResolvers<boolean>();
+      questions.push(question);
+      return question.promise;
+    }),
+  } satisfies ShellWindow;
+  let handlers: WindowHandlers | undefined;
+  let pageSettings: SettingsAccess | undefined;
+  const startServer = vi.fn<(deps: ServerDeps) => ServerHandle>(() => {
+    events.push('startServer');
+    return server.handle;
+  });
+  /** The settings file: what `writeSettings` last wrote is what `readSettings` next reads. */
+  let store: DesktopSettings = options.saved ?? { ...DEFAULT_SETTINGS };
+  let readError: Error | undefined = options.readFails;
+  let writeFails = options.writeFails === true;
+  const writeSettings = vi.fn<(settings: DesktopSettings) => Promise<void>>((settings) => {
+    if (writeFails) return Promise.reject(new Error('disk full'));
+    store = { ...settings };
+    return Promise.resolve();
+  });
+  const readSettings = vi.fn(async () => {
+    await options.settingsGate;
+    if (readError !== undefined) throw readError;
+    return { ...store };
+  });
+  const trayHandle = {
+    refresh: vi.fn(() => events.push('trayRefresh')),
+    balloon: vi.fn(),
+    remove: vi.fn(() => events.push('trayRemove')),
+  } satisfies TrayHandle;
+  let control: { view: () => TrayView; actions: TrayActions } | undefined;
+  const createTray = vi.fn((given: { view: () => TrayView; actions: TrayActions }) => {
+    if (options.trayThrows === true) throw new Error('the system gives no tray');
+    events.push('createTray');
+    control = given;
+    return trayHandle;
+  });
+  const log = vi.fn();
+  const notify = vi.fn();
+  const settingsSaved = vi.fn();
+  const openPath = vi.fn<ShellDeps['openPath']>(() => Promise.resolve(options.openPathResult ?? ''));
+  const deps: ShellDeps = {
+    platform,
+    arch: 'x64',
+    aimDir: platform === 'win32' ? String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\aim` : '/opt/AIM/resources/aim',
+    paths: platform === 'win32' ? WIN_PATHS : LINUX_PATHS,
+    env: { PATH: 'x' },
+    requestLock: vi.fn(() => options.lock ?? true),
+    quit: vi.fn(() => {
+      events.push('quit');
+      if (options.quitThrows === true) throw new Error('cannot quit');
+    }),
+    createWindow: vi.fn((given: WindowHandlers, settings: SettingsAccess) => {
+      if (options.createWindowThrows === true) throw new Error('no display');
+      handlers = given;
+      pageSettings = settings;
+      events.push('createWindow');
+      return window;
+    }),
+    readSettings,
+    writeSettings,
+    isPortFree: vi.fn((port: number) => Promise.resolve(!(options.busy ?? []).includes(port))),
+    newSecret: vi.fn(() => SECRET),
+    readLog: vi.fn(() => (options.logRejects === true ? Promise.reject(new Error('the log is locked')) : Promise.resolve(options.log ?? ['the last line']))),
+    showError,
+    newNonce: vi.fn(() => 'ee'.repeat(32)),
+    askProof: vi.fn((_port: number, nonce: string): Promise<ProofAnswer> => {
+      events.push('askProof');
+      if (options.proof === 'silent') return Promise.resolve({ answered: false });
+      return Promise.resolve({ answered: true, proof: options.proof === 'impostor' ? 'f'.repeat(64) : expectedProof(SECRET, nonce) });
+    }),
+    startServer,
+    spawn: vi.fn(),
+    fetch: vi.fn(),
+    clock: { sleep: vi.fn() },
+    log,
+    openPath,
+    settingsSaved,
+    ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
+  };
+  const shell = createShell(deps);
+  const required = <T>(value: T | undefined, what: string): T => {
+    if (value === undefined) throw new Error(`no ${what} yet`);
+    return value;
+  };
+  return {
+    shell,
+    deps,
+    window,
+    server,
+    showError,
+    events,
+    startServer,
+    writeSettings,
+    readSettings,
+    log,
+    notify,
+    openPath,
+    settingsSaved,
+    createTray,
+    trayHandle,
+    /** What the menu shows now, and what its items do. */
+    trayView: () => required(control, 'tray').view(),
+    trayActions: () => required(control, 'tray').actions,
+    /** The settings file as the window's page reads and writes it. */
+    pageSettings: () => required(pageSettings, 'window'),
+    /** The file as it is now, and the means to break it. */
+    file: () => ({ ...store }),
+    breakReads: (error: Error | undefined) => {
+      readError = error;
+    },
+    breakWrites: (broken: boolean) => {
+      writeFails = broken;
+    },
+    /** The quit question that is open, and its answer. */
+    openQuestions: () => questions.length,
+    answer: (confirmed: boolean) => required(questions.shift(), 'question').resolve(confirmed),
+    failQuestion: (error: Error) => required(questions.shift(), 'question').reject(error),
+    handlers: () => required(handlers, 'window'),
+    quits: () => events.filter((event) => event === 'quit').length,
+    serverDeps: () => startServer.mock.calls[0]?.[0] as ServerDeps,
+  };
+}
+
+/** A shell that has started and whose server is up. */
+export async function running(options: Options = {}) {
+  const h = harness(options);
+  const started = h.shell.start();
+  await flush();
+  h.server.up();
+  await started;
+  await flush();
+  return h;
+}

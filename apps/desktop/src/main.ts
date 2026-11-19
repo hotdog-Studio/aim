@@ -4,14 +4,15 @@
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { BrowserWindow, Menu, app, dialog, ipcMain, shell as electronShell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell as electronShell } from 'electron';
 import { planBoot } from './boot.ts';
 import type { BootPlan } from './boot.ts';
 import { enter } from './entry.ts';
 import { isPortFree } from './free-port.ts';
 import { readLogTail } from './log-tail.ts';
+import { applyAppUserModelId, createNotifier, hasStartMenuEntry } from './notify.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { renameRetry } from './rename-retry.ts';
@@ -21,6 +22,7 @@ import { atomicWrite, chooseOpener, startSmoke } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
+import { createTray } from './tray.ts';
 import { createShellWindow, declineClientCertificate, windowOptions } from './window.ts';
 
 // The app smoke's recorder (design 6.13, smoke.ts): `undefined` unless AIM_DESKTOP_SMOKE names a file, and then the shell only observes and writes that file.
@@ -62,6 +64,16 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const settings = { read: () => readSettings(settingsFile), write: (next: Parameters<typeof writeSettings>[1]) => writeSettings(settingsFile, next) };
   const info = { version: app.getVersion(), platform: plan.platform, importFolderNote: plan.importFolderNote };
   smoke?.recordApp(smokeAppFacts());
+  const log = (error: unknown): void => console.error('aim: something failed and AIM went on:', error);
+  const notifier = createNotifier({
+    platform: plan.platform,
+    isSupported: () => Notification.isSupported(),
+    show: (notice) => new Notification(notice).show(),
+    startMenuEntry: () => hasStartMenuEntry(process.env, existsSync),
+    log,
+  });
+  // Windows finds the app's notifications and Start menu entry by this id: it is set before anything is shown.
+  applyAppUserModelId(plan.platform, (id) => app.setAppUserModelId(id));
 
   const aim = createShell({
     platform: plan.platform,
@@ -72,7 +84,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     requestLock: () => app.requestSingleInstanceLock(),
     quit: () => app.quit(),
     showError: (message) => dialog.showErrorBox('AIM', message),
-    createWindow: (handlers) => {
+    createWindow: (handlers, pageSettings) => {
       const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools }));
       smoke?.watch(win.webContents, win);
       return createShellWindow({
@@ -82,9 +94,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
           void electronShell.openExternal(url);
         }),
         ipc: ipcMain,
-        settings,
+        settings: pageSettings,
         // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.
         dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
+        // The question Quit asks while an import runs (design 6.6), on the same window.
+        questionDialog: { showMessageBox: (options) => dialog.showMessageBox(win, options) },
         platform: plan.platform,
         log: (error) => console.error('aim: a settings or dialog call failed:', error),
         handlers,
@@ -101,6 +115,19 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     spawn: (file, args, options) => spawn(file, args, options),
     fetch: (url, init) => fetch(url, init),
     clock: { sleep: (ms, signal) => sleep(ms, undefined, { signal }) },
+    log,
+    openPath: (folder) => electronShell.openPath(folder),
+    createTray: (control) =>
+      createTray({
+        platform: plan.platform,
+        iconsDir: plan.iconsDir,
+        loadIcon: (file) => nativeImage.createFromPath(file),
+        makeTray: (image) => new Tray(image),
+        buildMenu: (template) => Menu.buildFromTemplate(template),
+        log,
+        ...control,
+      }),
+    notify: (notice, tray) => notifier.notify(notice, tray),
   });
 
   Menu.setApplicationMenu(null);

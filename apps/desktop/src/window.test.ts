@@ -3,6 +3,7 @@ import { CHANNELS, INFO_ARGUMENT, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
 import type { PickerDialog } from './pickers.ts';
+import type { QuestionDialog } from './quit-question.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { WindowHandlers } from './shell.ts';
 import { ALLOWED_PERMISSIONS, CLEARED_STORAGES, EXTERNAL_OPEN_LIMIT, EXTERNAL_OPEN_WINDOW_MS, SECRET_HEADER, attachSecret, createShellWindow, declineClientCertificate, guardNavigation, pageUrl, refusePermissions, windowOptions } from './window.ts';
@@ -472,6 +473,7 @@ function fakeWindow() {
     isMinimized: () => state.minimized,
     restore: () => state.calls.push('restore'),
     show: () => state.calls.push('show'),
+    hide: () => state.calls.push('hide'),
     focus: () => state.calls.push('focus'),
   };
   return {
@@ -495,6 +497,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const fake = fakeWindow();
   const showOpenDialog = vi.fn<PickerDialog['showOpenDialog']>(async () => ({ canceled: false, filePaths: [String.raw`D:\Photos`] }));
   const registered = new Map<string, (event: InvokeEventLike, ...args: unknown[]) => unknown>();
+  const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
   const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, ...handlers };
@@ -505,10 +508,11 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
     settings: { read: async () => ({ ...stored }), write: async (next) => void (stored = next) },
     dialog: { showOpenDialog },
+    questionDialog: { showMessageBox },
     platform: 'win32',
     handlers: full,
   });
-  return { ...fake, shell, registered, openExternal, showOpenDialog };
+  return { ...fake, shell, registered, openExternal, showOpenDialog, showMessageBox };
 }
 
 describe('createShellWindow', () => {
@@ -568,6 +572,37 @@ describe('createShellWindow', () => {
     w.shell.secure(ORIGIN, SECRET);
     w.shell.loadApp(ORIGIN);
     expect(w.loaded).toEqual([`${ORIGIN}/`]);
+  });
+
+  it('loads the app at a path of its own origin, with a fragment (Other devices opens Settings at its switch)', () => {
+    const w = shellWindow();
+    w.shell.secure(ORIGIN, SECRET);
+    w.shell.loadApp(ORIGIN, '/settings#other-devices');
+    expect(w.loaded).toEqual([`${ORIGIN}/settings#other-devices`]);
+  });
+
+  it('loads nothing for a path that would leave the origin (another host, another scheme)', () => {
+    const w = shellWindow();
+    w.shell.secure(ORIGIN, SECRET);
+    for (const path of ['https://example.com/', '//example.com/x', 'file:///C:/x', 'javascript:alert(1)']) w.shell.loadApp(ORIGIN, path);
+    expect(w.loaded).toEqual([]);
+  });
+
+  it('hides the window, and does nothing to one that is gone', () => {
+    const w = shellWindow();
+    w.shell.hide();
+    expect(w.state.calls).toEqual(['hide']);
+    w.state.destroyed = true;
+    w.shell.hide();
+    expect(w.state.calls).toEqual(['hide']);
+  });
+
+  it('asks the quit question on its own dialog and gives its answer', async () => {
+    const w = shellWindow();
+    await expect(w.shell.askToQuit()).resolves.toBe(true);
+    w.showMessageBox.mockResolvedValueOnce({ response: 1 });
+    await expect(w.shell.askToQuit()).resolves.toBe(false);
+    expect(w.showMessageBox).toHaveBeenCalledTimes(2);
   });
 
   it('prevents a close that the shell does not allow, and lets one it allows go', () => {
