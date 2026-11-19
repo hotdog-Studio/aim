@@ -174,6 +174,12 @@ describe('upstreamHeaders: the headers of the request that goes to the web', () 
     assert.deepEqual(Object.keys(out).toSorted(), ['host', 'x-aim-door', 'x-forwarded-for', 'x-forwarded-proto', 'x-kept']);
   });
 
+  it('never removes Host, however the Connection names it', () => {
+    const out = upstreamHeaders({ host: 'aim.local', connection: 'Host, close, x_other', 'x-other': '1' }, '10.0.0.7');
+    assert.equal(out.host, 'aim.local');
+    assert.equal(out['x-other'], undefined);
+  });
+
   it('keeps a name that only looks like a removed one, and never lets the client set what the door sets', () => {
     const out = upstreamHeaders({ host: 'a', 'x-aim-desktopx': 'a', 'xx-forwarded-for': 'b', 'x-aim-door': '0' }, '10.0.0.7');
     assert.equal(out['x-aim-desktopx'], 'a');

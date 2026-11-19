@@ -329,6 +329,8 @@ export function peerOf(remoteAddress) {
  */
 export function upstreamHeaders(headers, peer) {
   const named = new Set(tokensOf(headers.connection ?? '').map((token) => normalName(token)));
+  // `Host` is never removed because a Connection names it: Node would invent one (127.0.0.1 and the web's port) in its place.
+  named.delete('host');
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     const key = normalName(name);
@@ -486,6 +488,19 @@ export function createForwarder({ webPort, limits = LIMITS, counters = { bump: n
     socket.end(`HTTP/1.1 ${status} ${STATUS_TEXT[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 
+  /**
+   * What can be decided from a request's head: `{ status, extra }` to refuse it (a refusal of the head, or the 503 of the limits of requests in flight), `{ destroy: true }` when
+   * there is no peer to answer, undefined to let it through.
+   */
+  function preflight(req) {
+    const peer = peerOf(req.socket.remoteAddress);
+    if (peer === undefined) return { destroy: true };
+    const refusal = refusalOf(req, limits);
+    if (refusal !== undefined) return { status: refusal.status };
+    if (flightTotal >= limits.maxInFlight || (flights.get(peer) ?? 0) >= limits.perPeerInFlight) return { status: 503, extra: { 'retry-after': '5' } };
+    return undefined;
+  }
+
   function onRequest(req, res) {
     req.on('error', noop);
     res.on('error', noop);
@@ -497,23 +512,36 @@ export function createForwarder({ webPort, limits = LIMITS, counters = { bump: n
     }
   }
 
+  /**
+   * A request that says `Expect: 100-continue`: Node would invite the body before the door looked at the head. The head is judged first: a refusal (413 for a body that is too
+   * large, a bad Host, a framing the door does not know, the limits of requests in flight) is sent with no `100 Continue` before it, and only a request that will be forwarded
+   * is invited to send its body.
+   */
+  function onCheckContinue(req, res) {
+    req.on('error', noop);
+    res.on('error', noop);
+    try {
+      const decision = preflight(req);
+      if (decision === undefined) {
+        res.writeContinue();
+        handle(req, res);
+      } else if (decision.destroy) res.destroy();
+      else refuse(res, decision.status, decision.extra);
+    } catch {
+      counters.bump('handler errors');
+      refuse(res, 400);
+    }
+  }
+
   function handle(req, res) {
-    const socket = req.socket;
-    const peer = peerOf(socket.remoteAddress);
-    if (peer === undefined) {
-      res.destroy();
+    const peer = peerOf(req.socket.remoteAddress);
+    const decision = preflight(req);
+    if (decision !== undefined) {
+      if (decision.destroy) res.destroy();
+      else refuse(res, decision.status, decision.extra);
       return;
     }
     counters.bump('requests');
-    const refusal = refusalOf(req, limits);
-    if (refusal !== undefined) {
-      refuse(res, refusal.status);
-      return;
-    }
-    if (flightTotal >= limits.maxInFlight || (flights.get(peer) ?? 0) >= limits.perPeerInFlight) {
-      refuse(res, 503, { 'retry-after': '5' });
-      return;
-    }
     const framing = framingOf(req.rawHeaders);
     // `connection: keep-alive` is said on purpose although the connection is used once and thrown away (`agent: false`): a web told `close` shuts its socket on a body it has not
     // read (an early 401 to a large upload), which resets the connection and loses the answer; told `keep-alive` it reads the rest and drops it, as it does for a browser.
@@ -630,7 +658,7 @@ export function createForwarder({ webPort, limits = LIMITS, counters = { bump: n
     req.pipe(upstream);
   }
 
-  return { onConnection, onRequest, onClientError, onTimeout };
+  return { onConnection, onRequest, onCheckContinue, onClientError, onTimeout };
 }
 
 /** One http server on the forwarder, not yet listening: the limits of design 6.7, and no listener for 'upgrade' (an Upgrade request is a 400 by `refusalOf`) and one for 'connect' that cuts. */
@@ -651,6 +679,7 @@ export function createDoorServer(forwarder, limits = LIMITS) {
   server.on('connection', forwarder.onConnection);
   server.on('clientError', forwarder.onClientError);
   server.on('timeout', forwarder.onTimeout);
+  server.on('checkContinue', forwarder.onCheckContinue);
   server.on('connect', (_req, socket) => socket.destroy());
   return server;
 }
@@ -678,8 +707,22 @@ export function createDoor({ listenPort, webPort = listenPort, chooseAddresses, 
   const failed = new Map();
   let timer;
   let running = false;
+  let closing = false;
   let refreshing;
   let last;
+
+  /** Closes every held listener and the connections on it; resolves when they are closed. */
+  function closeAll() {
+    return Promise.all(
+      [...held.values()].map(
+        ({ server }) =>
+          new Promise((resolve) => {
+            server.close(resolve);
+            server.closeAllConnections();
+          }),
+      ),
+    );
+  }
 
   function bind(entry) {
     return new Promise((resolve) => {
@@ -693,6 +736,8 @@ export function createDoor({ listenPort, webPort = listenPort, chooseAddresses, 
         server.on('error', () => counters.bump('listener errors'));
         held.set(entry.address, { entry, server });
         failed.delete(entry.address);
+        // A stop that came while this bind was in flight: it is closed with the rest (`stop`).
+        if (closing) server.close();
         resolve();
       });
     });
@@ -766,20 +811,15 @@ export function createDoor({ listenPort, webPort = listenPort, chooseAddresses, 
     refresh,
     /** The addresses held and failed now, as a report would give them. */
     state: () => JSON.parse(last ?? '{"held":[],"failed":[]}'),
+    /** Closes every listener FIRST, before it waits for a read of the interfaces that is in progress (a door that is being ended must forward nothing more), then closes what that read bound. */
     async stop() {
       running = false;
+      closing = true;
       clearTimer(timer);
+      const closed = closeAll();
       await refreshing;
+      await Promise.all([closed, closeAll()]);
       counters.stop?.();
-      await Promise.all(
-        [...held.values()].map(
-          ({ server }) =>
-            new Promise((resolve) => {
-              server.close(resolve);
-              server.closeAllConnections();
-            }),
-        ),
-      );
       held.clear();
     },
   };

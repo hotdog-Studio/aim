@@ -91,6 +91,18 @@ describe('hostile input 1 to 5: what names a request as the window or as another
     );
   });
 
+  it('3c: a Connection that names Host does not remove it: the web receives the client\'s own single Host, never one the door\'s Node invents', async () => {
+    const result = await raw(door.port, head('GET / HTTP/1.1', 'Host: aim.local:8000', 'Connection: host, X-Private-Hop', 'X-Private-Hop: yes'));
+    assert.equal(result.final[0].status, 200);
+    assert.deepEqual(web.values(reached()[0], 'host'), ['aim.local:8000']);
+    assert.equal(web.names(reached()[0]).includes('x-private-hop'), false, 'the other name is still removed');
+    for (const spelling of ['HOST', 'Host', ' host ']) {
+      web.reset();
+      await raw(door.port, head('GET / HTTP/1.1', 'Host: b.example', `Connection: ${spelling}`));
+      assert.deepEqual(web.values(reached()[0], 'host'), ['b.example'], spelling);
+    }
+  });
+
   it('3b: a header the Connection names is removed whatever it is: it never arrives', async () => {
     await raw(door.port, head('GET / HTTP/1.1', 'Host: a', 'Connection: keep-alive, X-Private-Hop', 'X-Private-Hop: yes', 'X-Other: stays'));
     assert.equal(web.names(reached()[0]).includes('x-private-hop'), false);
@@ -106,14 +118,17 @@ describe('hostile input 1 to 5: what names a request as the window or as another
     assertClean(reached()[0]);
   });
 
+  // The peer is a second loopback address, which Linux and Windows (the machines this runs on) both have: the case cannot be passed by a door that writes 127.0.0.1.
   it('5: a request with no X-Forwarded-For at all reaches the web with the peer in it, never nothing and never 127.0.0.1 for another peer', async () => {
-    let result;
-    try {
-      result = await raw(door.port, head('GET / HTTP/1.1', 'Host: a'), { from: '127.0.0.2' });
-    } catch {
-      return; // this machine has no 127.0.0.2: the loopback case below is the proof
-    }
-    if (result.final.length === 0) return;
+    const result = await raw(door.port, head('GET / HTTP/1.1', 'Host: a'), { from: '127.0.0.2' });
+    assert.equal(result.final[0].status, 200);
+    assert.equal(reached().length, 1);
+    assertClean(reached()[0], '127.0.0.2');
+  });
+
+  it('5c: a client that sends its own X-Forwarded-For from another address is the address it connected from, not what it says', async () => {
+    const result = await raw(door.port, head('GET / HTTP/1.1', 'Host: a', 'X-Forwarded-For: 127.0.0.1'), { from: '127.0.0.2' });
+    assert.equal(result.final[0].status, 200);
     assertClean(reached()[0], '127.0.0.2');
   });
 
@@ -254,6 +269,42 @@ describe('hostile input 14 and 15: Expect and sizes', () => {
     assertClean(reached()[0]);
   });
 
+  it('14b: a request that is refused from its head is refused BEFORE any 100 Continue: no invitation to send the body', async () => {
+    const refused = [
+      ['an oversize Content-Length', head('POST /upload HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Content-Length: 18000000'), 413],
+      ['two Host lines', head('POST /x HTTP/1.1', 'Host: a', 'Host: b', 'Expect: 100-continue', 'Content-Length: 4'), 400],
+      ['an absolute-form target', head('POST http://evil.example/x HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Content-Length: 4'), 400],
+      ['an unknown framing', head('POST /x HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Transfer-Encoding: gzip, chunked'), 400],
+    ];
+    for (const [name, bytes, status] of refused) {
+      web.reset();
+      const result = await raw(door.port, bytes);
+      assert.deepEqual(result.responses.map((r) => r.status), [status], `${name}: the only answer is the refusal, no 100 first`);
+      assert.deepEqual(reached(), [], name);
+      assert.equal(web.connections(), 0, `${name}: the door did not even connect to the web`);
+    }
+  });
+
+  it('14c: a request over its limits of requests in flight gets the 503 before any 100 Continue', async () => {
+    const full = await startDoor(web, { limits: { perPeerInFlight: 0 } });
+    try {
+      const result = await raw(full.port, head('POST /x HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Content-Length: 4'));
+      assert.deepEqual(result.responses.map((r) => r.status), [503]);
+      assert.deepEqual(result.responses[0].headers['retry-after'], ['5']);
+    } finally {
+      await full.stop();
+    }
+  });
+
+  it('14d: a request that is accepted still gets its 100 Continue, and then the web gets its body once, framed by the door', async () => {
+    const result = await raw(door.port, head('POST /expect HTTP/1.1', 'Host: a', 'Expect: 100-continue', 'Content-Length: 4'), { after: (socket) => socket.write('abcd') });
+    assert.deepEqual(result.responses.map((r) => r.status), [100, 200]);
+    assert.equal(reached().length, 1);
+    assert.equal(reached()[0].body.toString(), 'abcd');
+    assert.deepEqual(web.values(reached()[0], 'content-length'), ['4']);
+    assertClean(reached()[0]);
+  });
+
   it('15: a header of 17000 bytes and 101 headers are refused with 431 and never reach the web', async () => {
     await assertRefused(head('GET / HTTP/1.1', 'Host: a', `X-Big: ${'x'.repeat(17_000)}`), [431, 400]);
     const many = Array.from({ length: 101 }, (_, i) => `X-H${i}: v`);
@@ -282,9 +333,10 @@ describe('hostile input 14 and 15: Expect and sizes', () => {
       const result = await raw(small.port, `POST /upload HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n${chunk.repeat(8)}`, { ms: 10_000 });
       assert.ok(result.final.length === 0 || result.final[0].status === 413, result.text);
       const record = await until(() => reached().find((r) => r.url === '/upload'), 'the web to see the upload');
-      await until(() => record.closed || record.ended === false, 'the web to see it end early');
-      assert.equal(record.body?.length ?? 0 <= 64 * 1024, true);
-      assert.ok(!record.ended || record.closed, 'the request did not end as a whole one');
+      await until(() => record.closed, 'the web to see the request close');
+      assert.equal(record.closed, true);
+      assert.equal(record.ended, false, 'it never ended as a whole request');
+      assert.ok(Buffer.concat(record.chunks).length <= 64 * 1024, `the web received ${Buffer.concat(record.chunks).length} bytes, more than the limit`);
     } finally {
       await small.stop();
     }
@@ -302,8 +354,11 @@ describe('hostile input 14 and 15: Expect and sizes', () => {
       },
     });
     assert.ok(result.final.length === 0 || result.final[0].status === 413, result.text.slice(0, 200));
-    const record = reached().find((r) => r.url === '/upload');
-    assert.ok(record === undefined || !record.ended || record.closed);
+    const record = await until(() => reached().find((r) => r.url === '/upload'), 'the web to see the upload');
+    await until(() => record.closed, 'the web to see the request close');
+    assert.equal(record.closed, true);
+    assert.equal(record.ended, false, 'it never ended as a whole request');
+    assert.ok(Buffer.concat(record.chunks).length <= 17 * 1024 * 1024, 'the web received no more than the limit');
   });
 });
 

@@ -7,13 +7,16 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import net from 'node:net';
 import { join } from 'node:path';
+import process from 'node:process';
 import { PassThrough } from 'node:stream';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DOOR_PORT_ENV, MAX_ADDRESSES, REREAD_MS, main } from './lan-door.mjs';
+import { childEnv } from './start.mjs';
 import { barrier, freePort, head, raw, startDoor, startWeb, until } from './test-door.mjs';
 
 let web;
@@ -460,6 +463,23 @@ describe('the address manager', () => {
     await new Promise((resolve) => probe.close(resolve));
   });
 
+  it('stop closes a listener that was still being bound when it was called: nothing is left listening on any address', async () => {
+    const m = await managed([lo('127.0.0.1')]);
+    m.state.list = [lo('127.0.0.1'), lo('127.0.0.2')];
+    const reading = m.door.refresh();
+    await m.stop();
+    await reading;
+    for (const host of ['127.0.0.1', '127.0.0.2']) {
+      const probe = net.createServer();
+      await new Promise((resolve, reject) => {
+        probe.on('error', reject);
+        probe.listen(m.port, host, resolve);
+      });
+      assert.equal(probe.listening, true, `${host} is free`);
+      await new Promise((resolve) => probe.close(resolve));
+    }
+  });
+
   it('logs the addresses when they change, as counts, and the log holds no header', async () => {
     const m = await managed([lo('127.0.0.1')]);
     try {
@@ -547,6 +567,49 @@ describe('main: the process around the door', () => {
       assert.equal(wrong.inputAsked(), 0);
     } finally {
       await wrong.started.stop();
+    }
+  });
+});
+
+describe('the door as a process of its own', () => {
+  it('ends itself when its standard input ends, on every platform, with the environment the supervisor gives it', { timeout: 30_000 }, async () => {
+    const port = await freePort();
+    // `watch: false` is what the supervisor has on Windows for the worker and the web; the door gets the watch whatever it is.
+    const env = childEnv({ role: 'door', env: process.env, watch: false, doorPort: port });
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'test-door-main.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      out += chunk;
+    });
+    const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+    try {
+      await until(() => out.includes('\n'), 'the first report');
+      assert.deepEqual(JSON.parse(out), { held: [], failed: [], port });
+      assert.equal(child.exitCode, null, 'it runs while its input is open');
+      child.stdin.end();
+      assert.deepEqual(await exited, { code: 0, signal: null });
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
+
+  it('without the watch variable it does not end when its input does', { timeout: 30_000 }, async () => {
+    const port = await freePort();
+    const env = { ...childEnv({ role: 'door', env: process.env, doorPort: port }), AIM_PARENT_WATCH: '0' };
+    const child = spawn(process.execPath, [join(import.meta.dirname, 'test-door-main.mjs')], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
+      out += chunk;
+    });
+    const exited = new Promise((resolve) => child.once('exit', resolve));
+    try {
+      await until(() => out.includes('\n'), 'the first report');
+      child.stdin.end();
+      await sleep(300); // NOSONAR S9382: a negative case: nothing ends it, and the bound is only how long this waits to see
+      assert.equal(child.exitCode, null);
+    } finally {
+      child.kill('SIGKILL');
+      await exited;
     }
   });
 });
