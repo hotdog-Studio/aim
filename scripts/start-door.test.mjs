@@ -497,7 +497,94 @@ describe('the web that ends under the parent link: the shell is told first', () 
   });
 });
 
+describe('a stop the parent did not ask for says so first: {"type":"stopping"}', () => {
+  /** A world that records, at the moment of each status line, what had been done to the children and whether the worker had been asked. */
+  function recording({ platform, link = true, door = false } = {}) {
+    const seen = [];
+    const w = world({
+      platform,
+      link,
+      onStatus: (object) => seen.push({ ...object, signals: w.children.flatMap((c) => c.signals), asked: w.asked.length, exits: w.exits.length }),
+    });
+    if (door) w.supervisor.lan(true);
+    seen.length = 0;
+    return { w, seen };
+  }
+  const stoppingLines = (w) => w.statuses.filter((s) => s.type === 'stopping');
+
+  for (const platform of PLATFORMS) {
+    for (const signal of ['SIGTERM', 'SIGINT']) {
+      it(`${platform}: a forwarded ${signal} writes the line as its first act, once, before any child is signalled and before the worker is asked`, () => {
+        const { w, seen } = recording({ platform });
+        w.supervisor.forward(signal, signal === 'SIGTERM' ? 143 : 130);
+        assert.deepEqual(seen, [{ type: 'stopping', signals: [], asked: 0, exits: 0 }]);
+        w.supervisor.forward(signal, 130);
+        assert.equal(stoppingLines(w).length, 1, 'a second signal says nothing more');
+      });
+    }
+
+    it(`${platform}: with the door on, the line comes before the door is ended too`, () => {
+      const { w, seen } = recording({ platform, door: true });
+      w.supervisor.forward('SIGTERM', 143);
+      assert.deepEqual(seen, [{ type: 'stopping', signals: [], asked: 0, exits: 0 }]);
+      assert.deepEqual(w.doors()[0].signals, ['SIGKILL']);
+    });
+
+    it(`${platform}: the worker ending by itself writes it, before the web is signalled`, () => {
+      const { w, seen } = recording({ platform });
+      w.worker().emit('exit', 1, null);
+      assert.deepEqual(seen, [{ type: 'stopping', signals: [], asked: 0, exits: 0 }]);
+      assert.deepEqual(w.web().signals, ['SIGTERM'], 'and then the web is told');
+    });
+
+    it(`${platform}: the worker ending by itself with the door on: the line, then the door, then the web`, () => {
+      const { w, seen } = recording({ platform, door: true });
+      w.worker().emit('exit', 1, null);
+      assert.deepEqual(seen, [{ type: 'stopping', signals: [], asked: 0, exits: 0 }]);
+    });
+
+    it(`${platform}: the parent's own stop (the line "stop", or the end of its pipe: the same signal) writes nothing, and no later signal does either`, async () => {
+      const { w } = recording({ platform });
+      w.supervisor.forward(PARENT_STOP, 143);
+      w.supervisor.forward('SIGTERM', 143);
+      await Promise.resolve();
+      assert.deepEqual(w.statuses, []);
+    });
+
+    it(`${platform}: a signal first and then the parent's stop: the line once`, () => {
+      const { w } = recording({ platform });
+      w.supervisor.forward('SIGTERM', 143);
+      w.supervisor.forward(PARENT_STOP, 143);
+      assert.equal(stoppingLines(w).length, 1);
+    });
+
+    it(`${platform}: the web ending has its own line and does not also write "stopping"; a signal after it adds nothing`, () => {
+      const { w } = recording({ platform });
+      w.web().emit('exit', 1, null);
+      w.supervisor.forward('SIGTERM', 143);
+      w.worker().emit('exit', 0, null);
+      assert.deepEqual(w.statuses, [{ type: 'web', state: 'ended' }]);
+    });
+
+    it(`${platform}: WITHOUT the link nothing is written, whatever stops it`, () => {
+      const a = world({ platform, link: false });
+      a.supervisor.forward('SIGTERM', 143);
+      assert.deepEqual(a.statuses, []);
+      const b = world({ platform, link: false });
+      b.worker().emit('exit', 1, null);
+      assert.deepEqual(b.statuses, []);
+    });
+  }
+});
+
 describe('exit code 70 means only that the web ended', () => {
+  it('and only under the parent link: without it a child\'s own 70 is passed on as it always was', () => {
+    const w = world({ link: false });
+    w.worker().emit('exit', WEB_ENDED_EXIT, null);
+    w.web().emit('exit', 143, null);
+    assert.deepEqual(w.exits, [WEB_ENDED_EXIT]);
+  });
+
   for (const platform of PLATFORMS) {
     it(`${platform}: a child that exits with 70 by itself is passed on as 1`, () => {
       const w = world({ platform });

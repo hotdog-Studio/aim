@@ -58,7 +58,11 @@ console.log('the stand-in worker says hello on its standard output');
 writeFileSync(join(cfg, 'aim.lock'), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
 writeFileSync(join(cfg, 'worker.token'), token);
 server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => writeFileSync(marker + '.ready', String(process.pid)));
-setInterval(() => existsSync(cfg) || process.exit(0), 50);
+setInterval(() => {
+  if (!existsSync(cfg)) process.exit(0);
+  // A test makes the worker end by itself (a crash) by making this file.
+  if (existsSync(marker + '.die')) process.exit(1);
+}, 50);
 `;
 
 // The web stand-in: counts its starts, records its environment, exits 143 on SIGTERM, exits 1 once \`<marker>.die\` exists, and ends when its folder is gone.
@@ -429,6 +433,45 @@ describe('the real supervisor and its door, over a fake tree (both machines)', (
     assert.doesNotMatch(sup.stderr(), /SyntaxError|JSON/);
     sup.child.kill('SIGKILL');
     await sup.exited;
+  });
+
+  it('a stop the parent did not ask for (a SIGTERM; on Windows the worker ending by itself) writes {"type":"stopping"} first, once, while the worker is still in its stop', { timeout: 30_000 }, async () => {
+    const sup = await ready(startSupervisor());
+    await writeFile(join(dir, 'w.hold'), '1');
+    // Windows has no signal to send to a child (it would end the supervisor outright): there the worker ends by itself, the other stop the parent did not ask for.
+    const trigger = process.platform === 'win32' ? () => writeFile(join(dir, 'w.die'), '1') : () => sup.child.kill('SIGTERM');
+    await trigger();
+    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'), 'the stopping line');
+    assert.deepEqual(sup.statuses(), [{ type: 'stopping' }], 'one line, and not the web-ended one');
+    await rm(join(dir, 'w.hold'));
+    const result = await sup.exited;
+    assert.deepEqual(result.stdout.split('\n').filter((l) => l !== ''), ['@aim {"type":"stopping"}'], 'nothing else, and said once');
+    assert.notEqual(result.code, 70, 'it is not the web-ended code');
+  });
+
+  it('the worker ending by itself writes {"type":"stopping"} first on every platform, once, and the supervisor ends with the worker\'s code', { timeout: 30_000 }, async () => {
+    const sup = await ready(startSupervisor());
+    await writeFile(join(dir, 'w.hold'), '1');
+    await writeFile(join(dir, 'w.die'), '1');
+    await until(() => sup.stdout().includes('@aim {"type":"stopping"}\n'), 'the stopping line');
+    const result = await sup.exited;
+    assert.deepEqual(result.stdout.split('\n').filter((l) => l !== ''), ['@aim {"type":"stopping"}']);
+    assert.equal(result.code, 1);
+  });
+
+  it('a stop the parent asks for, by the line or by closing the pipe, writes no stopping line', { timeout: 30_000 }, async () => {
+    const byLine = await ready(startSupervisor());
+    byLine.child.stdin.write('stop\n');
+    const first = await byLine.exited;
+    assert.equal(first.code, 0);
+    assert.equal(first.stdout.includes('"stopping"'), false);
+    await rm(join(dir, 'w.ready'));
+    await rm(join(dir, 'web.ready'));
+    const byPipe = await ready(startSupervisor());
+    byPipe.child.stdin.end();
+    const second = await byPipe.exited;
+    assert.equal(second.code, 0);
+    assert.equal(second.stdout.includes('"stopping"'), false);
   });
 
   it('closing the input ends everything with the door: the supervisor and the door both go', { timeout: 30_000 }, async () => {

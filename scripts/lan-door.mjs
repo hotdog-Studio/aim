@@ -757,6 +757,8 @@ export function createDoor({ listenPort, webPort = listenPort, chooseAddresses, 
   }
 
   async function read() {
+    // A read that starts when the door is closing binds nothing and says nothing.
+    if (closing) return;
     let choice;
     try {
       choice = chooseAddresses();

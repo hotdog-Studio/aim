@@ -480,6 +480,22 @@ describe('the address manager', () => {
     }
   });
 
+  it('a read that starts when the door is closing returns before it binds anything, and reports nothing', async () => {
+    const m = await managed([]);
+    m.state.list = [lo('127.0.0.1')];
+    const stopping = m.stop();
+    await m.door.refresh();
+    await stopping;
+    assert.equal(m.reports.length, 1, 'only the report of the start');
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => {
+      probe.on('error', reject);
+      probe.listen(m.port, '127.0.0.1', resolve);
+    });
+    assert.equal(probe.listening, true, 'nothing was bound after the stop');
+    await new Promise((resolve) => probe.close(resolve));
+  });
+
   it('logs the addresses when they change, as counts, and the log holds no header', async () => {
     const m = await managed([lo('127.0.0.1')]);
     try {

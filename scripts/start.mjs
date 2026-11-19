@@ -1044,6 +1044,8 @@ export function createSupervisor({
   let stopBegan;
   /** The web ended under the parent link: the stop that follows exits with `WEB_ENDED_EXIT`. */
   let webEnded = false;
+  /** The parent knows a stop is coming (it asked for it, or it has been told): no more than one such line. */
+  let stopAnnounced = false;
 
   /** `lan on` holds: the door is wanted. */
   let doorWanted = false;
@@ -1066,9 +1068,20 @@ export function createSupervisor({
 
   const stoppedCleanly = (code) => code === 0 || forwardedCodes.has(code);
   /** 70 means only that the web ended (`WEB_ENDED_EXIT`): a child's own exit code 70 is passed on as 1. */
-  const ownCode = (code) => (code === WEB_ENDED_EXIT ? 1 : code);
+  const ownCode = (code) => (link && code === WEB_ENDED_EXIT ? 1 : code);
   const sinceStop = () => Math.round(now() - stopBegan);
   const doorsAlive = () => door !== undefined || endingDoors.size > 0;
+
+  /**
+   * Under the parent link, a stop that the parent's own `stop` line (or the end of its pipe) did not begin starts with the status line `{ type: 'stopping' }`, once, before anything
+   * is done to a child: on Linux a stop ends the web at once while the worker takes its grace, and from then the web's port is free for another program, so the parent must stop
+   * trusting it. A stop the parent asked for says nothing (it knows, or is gone).
+   */
+  function announceStop(byParent) {
+    if (stopAnnounced) return;
+    stopAnnounced = true;
+    if (link && !byParent) status({ type: 'stopping' });
+  }
   /** A stop has begun or is waiting for the door. */
   const stopped = () => stopping || stopRequested;
 
@@ -1321,6 +1334,7 @@ export function createSupervisor({
         finish();
         return;
       }
+      announceStop(false);
       log(`start: ${argv.join(' ')} ${how}; stopping the rest`);
       beginStop(() => stopAll('SIGTERM'));
     }, 'worker');
@@ -1335,6 +1349,7 @@ export function createSupervisor({
       if (link) {
         // The first act: the parent must stop trusting the web's port at once, not when the stop has run its course (the worker's grace is 30 s): the port may be taken in the gap.
         status({ type: 'web', state: 'ended' });
+        stopAnnounced = true;
         webEnded = true;
         log(`start: ${argv.join(' ')} ${how}; under the parent link a web that ends ends AIM: stopping everything`);
         beginStop(() => (windows ? stopWindows('SIGTERM') : stopAll('SIGTERM')));
@@ -1357,6 +1372,7 @@ export function createSupervisor({
     },
     /** A SIGTERM or SIGINT came in; `code` is 128 + its number. */
     forward(signal, code) {
+      announceStop(signal === PARENT_STOP);
       forwardedCodes.add(code);
       if (pendingStop !== undefined) return;
       beginStop(() => (windows ? stopWindows(signal) : stopAll(signal)));
