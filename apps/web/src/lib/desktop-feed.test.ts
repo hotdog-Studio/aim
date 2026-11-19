@@ -209,6 +209,23 @@ describe('a new notification', () => {
   });
 });
 
+describe('a notification with control characters in it', () => {
+  it('has them taken out first, so the shell (which refuses them) never loses the notice: a title\'s become spaces, a body keeps its line feeds', () => {
+    const { hub, bridge } = started();
+    hub.frame({
+      type: 'notification',
+      notification: entry(20, { title: 'Card\u0000 \t7\nimported\u0007', body: 'line one\r\nline two\tcolumn\u0000end' }),
+      unread: 1,
+      update: false,
+    });
+    expect(bridge.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 20, title: 'Card 7 imported', body: 'line one\nline two column end' }));
+  });
+
+  it('gets the fallback title when the title was only control characters', () => {
+    expect(noticeOf(entry(21, { title: '\u0000\u0007' })).title).toBe('AIM');
+  });
+});
+
 describe('noticeOf and appPath', () => {
   it('keep a link of the app and the text the entry has', () => {
     expect(noticeOf(entry(1, { href: '/cards' }))).toEqual({ id: 1, title: 'Card 1 imported', body: '340 files (6.4 GB) in 4 min 12 s.', href: '/cards' });
@@ -218,85 +235,125 @@ describe('noticeOf and appPath', () => {
 });
 
 describe('a device being attached', () => {
+  // The worker's real frames for a plug-in (apps/worker/src/devices-gate.ts): a new card is emitted `detected` FIRST (`admit`, line 183), and only
+  // after it is opened and its camera folders are checked does it become `not_camera` (line 219), `ignored` (`setIgnored`), `error` (`fail`), or
+  // `waiting` / `importing` (`startOrWait`, then `done` when the job ends). So `detected` says nothing about whether AIM will take the card.
   const cards = (...ids: string[]): StateSnapshot => state({ devices: ids.map((id) => device(id, 'done')) });
+  const frames = (hub: ReturnType<typeof fakeHub>, id: string, ...states: DeviceState[]): void => {
+    for (const next of states) hub.frame({ type: 'device', device: device(id, next) });
+  };
+  const open = () => {
+    const h = started();
+    h.hub.frame({ type: 'state', state: state() });
+    return h;
+  };
 
-  it('is not one when the device was in the state the page first received (the stream\'s first state frame)', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: cards('a', 'b') });
-    hub.frame({ type: 'device', device: device('a', 'importing') });
-    hub.frame({ type: 'device', device: device('b', 'done') });
+  it.each([
+    ['not a camera card', ['detected', 'not_camera']],
+    ['ignored', ['detected', 'ignored']],
+    ['unreadable (error)', ['detected', 'error']],
+    ['ignored, announced again after a change of its rules', ['detected', 'ignored', 'ignored']],
+  ] as const)('is not one for a stick the worker refuses: detected, then %s', (_name, sequence) => {
+    const { hub, bridge } = open();
+    frames(hub, 'stick', ...sequence);
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
-  it('is not one when the device was in the state the page already had when it started', () => {
+  it('is not one at the `detected` frame: the card is not accepted yet', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected');
+    expect(bridge.deviceAttached).not.toHaveBeenCalled();
+  });
+
+  it('is one, once, when the card reaches waiting', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected', 'waiting');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one, once, for detected, importing, done (an auto-import)', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected', 'importing', 'done');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one, once, when the first frame the page sees of a card is already done', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'done');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is told once per plug-in, however the card moves on after (waiting, importing, done, waiting)', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'a', 'detected', 'waiting', 'importing', 'done', 'waiting');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a card that was refused and is let in later by a settings change: it waits (the plug-in has not counted yet, so it counts when the worker accepts it)', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'a', 'detected', 'not_camera');
+    expect(bridge.deviceAttached).not.toHaveBeenCalled();
+    frames(hub, 'a', 'waiting');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['the stream\'s first state frame', (hub: ReturnType<typeof fakeHub>) => hub.frame({ type: 'state', state: cards('a') })],
+    ['the first answer of /api/state', (hub: ReturnType<typeof fakeHub>) => hub.answer(cards('a'))],
+  ])('is not one for a device in %s, whatever it reaches afterwards (AIM started with the card already in)', (_name, first) => {
+    const { hub, bridge } = started();
+    first(hub);
+    frames(hub, 'a', 'detected', 'waiting', 'importing', 'done');
+    expect(bridge.deviceAttached).not.toHaveBeenCalled();
+  });
+
+  it('is not one for a device in the state the hub already held when the feed started', () => {
     const { hub, bridge } = started(0, cards('a'));
-    hub.frame({ type: 'device', device: device('a', 'detected') });
+    frames(hub, 'a', 'detected', 'waiting');
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
-  it('is not one when it was in the first answer of /api/state', () => {
+  it('is not counted before the page knows what was there: a device frame ahead of the first state is not a plug-in', () => {
     const { hub, bridge } = started();
-    hub.answer(cards('a'));
-    hub.frame({ type: 'device', device: device('a', 'waiting') });
-    expect(bridge.deviceAttached).not.toHaveBeenCalled();
-  });
-
-  it('is not counted before the page knows what was there: a device frame ahead of the first state is not an attachment', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'device', device: device('a') });
+    frames(hub, 'a', 'detected', 'waiting');
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['detected', true],
+    ['detected', false],
     ['waiting', true],
     ['importing', true],
     ['done', true],
-    ['error', true],
+    ['error', false],
     ['not_camera', false],
     ['ignored', false],
     ['ejected', false],
-  ] as const)('a new device that is %s counts: %s', (deviceState, counts) => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: state() });
-    hub.frame({ type: 'device', device: device('new', deviceState) });
+  ] as const)('a new device whose first frame is %s counts: %s', (deviceState, counts) => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', deviceState);
     expect(bridge.deviceAttached).toHaveBeenCalledTimes(counts ? 1 : 0);
   });
 
-  it('is told once for a device, however its state changes after (waiting, importing, done)', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: state() });
-    for (const s of ['detected', 'waiting', 'importing', 'done'] as const) hub.frame({ type: 'device', device: device('a', s) });
-    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
-  });
-
-  it('is not told for a device that was first seen as not a camera card, and then goes on being so', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: state() });
-    hub.frame({ type: 'device', device: device('stick', 'not_camera') });
-    hub.frame({ type: 'device', device: device('stick', 'not_camera') });
-    expect(bridge.deviceAttached).not.toHaveBeenCalled();
-  });
-
   it('is not told for a source that has nothing to plug in: a drop folder, an upload, a network source', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: state() });
+    const { hub, bridge } = open();
     for (const [id, kind] of [['drop', 'drop'], ['up', 'upload'], ['nas', 'rclone']] as const) {
       hub.frame({ type: 'device', device: { ...device(id, 'detected', NOTHING), sourceKind: kind } });
+      hub.frame({ type: 'device', device: { ...device(id, 'waiting', NOTHING), sourceKind: kind } });
+      hub.frame({ type: 'device', device: { ...device(id, 'done', NOTHING), sourceKind: kind } });
     }
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
-  it('is told for what the source\'s capabilities declare, never by its kind: a card reader, a camera and a Windows volume', () => {
-    const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: state() });
-    hub.frame({ type: 'device', device: { ...device('reader'), sourceKind: 'block' } });
-    hub.frame({ type: 'device', device: { ...device('camera', 'detected', { mounts: false, camera: true, cameraFolders: true, removable: true }), sourceKind: 'ptp' } });
-    hub.frame({ type: 'device', device: { ...device('volume', 'detected', { mounts: false, camera: false, cameraFolders: true, removable: true }), sourceKind: 'volumes' } });
-    expect(bridge.deviceAttached).toHaveBeenCalledTimes(3);
+  it('is told for what the source\'s capabilities declare, never by its kind: a card reader, a camera (a network camera too) and a Windows volume', () => {
+    const { hub, bridge } = open();
+    hub.frame({ type: 'device', device: { ...device('reader', 'waiting'), sourceKind: 'block' } });
+    hub.frame({ type: 'device', device: { ...device('camera', 'waiting', { mounts: false, camera: true, cameraFolders: true, removable: true }), sourceKind: 'ptp' } });
+    hub.frame({ type: 'device', device: { ...device('network-camera', 'waiting', { mounts: false, camera: true, cameraFolders: true, removable: true }), sourceKind: 'ptpip' } });
+    hub.frame({ type: 'device', device: { ...device('volume', 'waiting', { mounts: false, camera: false, cameraFolders: true, removable: true }), sourceKind: 'volumes' } });
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(4);
     // The same kind with other capabilities is another thing.
-    hub.frame({ type: 'device', device: { ...device('imposter', 'detected', NOTHING), sourceKind: 'block' } });
-    expect(bridge.deviceAttached).toHaveBeenCalledTimes(3);
+    hub.frame({ type: 'device', device: { ...device('imposter', 'waiting', NOTHING), sourceKind: 'block' } });
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(4);
   });
 
   it('is not one after the stream reconnects: a device that is there again, or one that came while it was down', () => {
@@ -304,8 +361,8 @@ describe('a device being attached', () => {
     hub.frame({ type: 'state', state: cards('a') });
     hub.reconnect();
     hub.frame({ type: 'state', state: cards('a', 'plugged-while-down') });
-    hub.frame({ type: 'device', device: device('a', 'importing') });
-    hub.frame({ type: 'device', device: device('plugged-while-down', 'importing') });
+    frames(hub, 'a', 'importing');
+    frames(hub, 'plugged-while-down', 'importing', 'done');
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
@@ -314,7 +371,7 @@ describe('a device being attached', () => {
     hub.frame({ type: 'state', state: cards('a') });
     hub.reconnect();
     hub.answer(cards('a', 'b'));
-    hub.frame({ type: 'device', device: device('b', 'detected') });
+    frames(hub, 'b', 'waiting');
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
@@ -322,44 +379,73 @@ describe('a device being attached', () => {
     const { hub, bridge } = started();
     hub.frame({ type: 'state', state: cards('a') });
     hub.answer(cards('a', 'b'), false);
-    hub.frame({ type: 'device', device: device('b', 'detected') });
+    frames(hub, 'b', 'detected', 'waiting');
     expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
   });
 
-  it('is one when a device that was removed comes back', () => {
+  it('is still one when a second state frame comes in the middle of a plug-in (the worker sends one on a health or pause change)', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected');
+    hub.frame({ type: 'state', state: state({ devices: [device('new', 'detected')] }) });
+    expect(bridge.deviceAttached).not.toHaveBeenCalled();
+    frames(hub, 'new', 'waiting');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one when a state frame in the middle of a plug-in already shows the card accepted', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected');
+    hub.frame({ type: 'state', state: state({ devices: [device('new', 'waiting')] }) });
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not made a plug-in again by a later state frame for a card that was counted', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'new', 'detected', 'waiting');
+    hub.frame({ type: 'state', state: state({ devices: [device('new', 'waiting')] }) });
+    hub.frame({ type: 'state', state: state({ devices: [device('new', 'importing')] }) });
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
+  it('is one when a device that was removed comes back, counted again at its own first accepted frame', () => {
     const { hub, bridge } = started();
     hub.frame({ type: 'state', state: cards('a') });
     hub.frame({ type: 'device_removed', id: 'a' });
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
-    hub.frame({ type: 'device', device: device('a', 'detected') });
+    frames(hub, 'a', 'detected', 'waiting');
     expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
     hub.frame({ type: 'device_removed', id: 'a' });
-    hub.frame({ type: 'device', device: device('a', 'detected') });
+    frames(hub, 'a', 'detected', 'importing');
     expect(bridge.deviceAttached).toHaveBeenCalledTimes(2);
   });
 
-  it('is one when a card whose row stayed as ejected is plugged in again (its row is listed again)', () => {
+  it('is one for an ejected card that is plugged in again, by the worker\'s real frames: the ejected row goes with device_removed (devices.ts, forget) and a new card is detected', () => {
     const { hub, bridge } = started();
     hub.frame({ type: 'state', state: state({ devices: [device('a', 'ejected')] }) });
-    hub.frame({ type: 'device', device: device('a', 'detected') });
-    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
-    hub.frame({ type: 'device', device: device('a', 'waiting') });
+    hub.frame({ type: 'device_removed', id: 'a' });
+    frames(hub, 'a', 'detected', 'waiting');
     expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
   });
 
-  it('is not one when a card is ejected after its import (importing, done, ejected)', () => {
+  it('is not one by itself when an ejected row only changes: ejected, then detected with no removal in between is not a plug-in', () => {
     const { hub, bridge } = started();
-    hub.frame({ type: 'state', state: cards('a') });
-    hub.frame({ type: 'device', device: device('a', 'ejected') });
+    hub.frame({ type: 'state', state: state({ devices: [device('a', 'ejected')] }) });
+    frames(hub, 'a', 'detected');
     expect(bridge.deviceAttached).not.toHaveBeenCalled();
   });
 
+  it('is not one when a card is ejected after its import (importing, done, ejected)', () => {
+    const { hub, bridge } = open();
+    frames(hub, 'a', 'detected', 'importing', 'done');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+    frames(hub, 'a', 'ejected');
+    expect(bridge.deviceAttached).toHaveBeenCalledTimes(1);
+  });
+
   it('names the states that count, and the ones that never do', () => {
-    expect(attachable(device('x', 'detected'))).toBe(true);
-    expect(attachable(device('x', 'not_camera'))).toBe(false);
-    expect(attachable(device('x', 'ejected'))).toBe(false);
-    expect(attachable(device('x', 'ignored'))).toBe(false);
-    expect(attachable(device('x', 'detected', NOTHING))).toBe(false);
+    for (const counted of ['waiting', 'importing', 'done'] as const) expect(attachable(device('x', counted)), counted).toBe(true);
+    for (const never of ['detected', 'error', 'not_camera', 'ejected', 'ignored'] as const) expect(attachable(device('x', never)), never).toBe(false);
+    expect(attachable(device('x', 'waiting', NOTHING))).toBe(false);
   });
 });
 
@@ -451,7 +537,7 @@ describe('the feed as a whole', () => {
     expect(() => {
       hub.frame({ type: 'state', state: state() });
       hub.frame({ type: 'notification', notification: entry(1), unread: 1, update: false });
-      hub.frame({ type: 'device', device: device('a') });
+      hub.frame({ type: 'device', device: device('a', 'waiting') });
       hub.frame({ type: 'job', job: job(1, { files_done: 1, files_total: 2 }) });
     }).not.toThrow();
     expect(bridge.notify).toHaveBeenCalledTimes(1);

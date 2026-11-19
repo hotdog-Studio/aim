@@ -44,6 +44,11 @@ describe('the notice the page gives (design 6.6)', () => {
     expect(parseNotice({ ...NOTICE, body: '' })).toEqual({ ...NOTICE, body: '' });
   });
 
+  it('takes a line feed in a body (a message of several lines), and other characters that are not controls (accents, emoji, a no-break space)', () => {
+    expect(parseNotice({ ...NOTICE, body: 'line one\nline two' })).toBeDefined();
+    expect(parseNotice({ ...NOTICE, title: 'José Müller 📷', body: 'Mappe: "x" & <y>' })).toBeDefined();
+  });
+
   it('takes a title and a body of exactly the limit, counted in characters (an emoji is one)', () => {
     expect(parseNotice({ ...NOTICE, title: 'a'.repeat(MAX_TITLE_CHARS), body: 'b'.repeat(MAX_BODY_CHARS) })).toBeDefined();
     expect(parseNotice({ ...NOTICE, title: '📷'.repeat(MAX_TITLE_CHARS), body: '📷'.repeat(MAX_BODY_CHARS) })).toBeDefined();
@@ -68,6 +73,15 @@ describe('the notice the page gives (design 6.6)', () => {
     ['a title of spaces', { ...NOTICE, title: '   ' }],
     ['a title over the limit', { ...NOTICE, title: 'a'.repeat(MAX_TITLE_CHARS + 1) }],
     ['a title of emoji over the limit', { ...NOTICE, title: '📷'.repeat(MAX_TITLE_CHARS + 1) }],
+    ['a title with a NUL (Linux would cut it there)', { ...NOTICE, title: 'Card\u0000 imported' }],
+    ['a title with a line feed', { ...NOTICE, title: 'Card\nimported' }],
+    ['a title with a tab', { ...NOTICE, title: 'Card\timported' }],
+    ['a title with DEL', { ...NOTICE, title: 'Card\u007f' }],
+    ['a title with a control character of the second block', { ...NOTICE, title: 'Card\u0085' }],
+    ['a body with a NUL', { ...NOTICE, body: '340 files\u0000' }],
+    ['a body with a carriage return', { ...NOTICE, body: '340 files\r\nin 4 min' }],
+    ['a body with a tab', { ...NOTICE, body: '340\tfiles' }],
+    ['a body with a bell', { ...NOTICE, body: 'files\u0007' }],
     ['a body that is not text', { ...NOTICE, body: null }],
     ['a body over the limit', { ...NOTICE, body: 'a'.repeat(MAX_BODY_CHARS + 1) }],
     ['no href', { id: 7, title: 'a', body: 'b' }],

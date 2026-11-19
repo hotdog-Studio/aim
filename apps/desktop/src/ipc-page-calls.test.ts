@@ -77,6 +77,8 @@ describe('the four calls that tell the shell what is going on', () => {
     ['a notice with an id that is text', { ...NOTICE, id: '7' }],
     ['a notice with no title', { ...NOTICE, title: '' }],
     ['a notice with a title over the limit', { ...NOTICE, title: 'a'.repeat(MAX_TITLE_CHARS + 1) }],
+    ['a notice with a NUL in its title', { ...NOTICE, title: 'Card\u0000' }],
+    ['a notice with a tab in its body', { ...NOTICE, body: '340\tfiles' }],
     ['a notice with a body over the limit', { ...NOTICE, body: 'a'.repeat(MAX_BODY_CHARS + 1) }],
     ['a notice that leads to another host', { ...NOTICE, href: '//host/x' }],
     ['a notice that leads to a backslash host', { ...NOTICE, href: String.raw`/\host` }],

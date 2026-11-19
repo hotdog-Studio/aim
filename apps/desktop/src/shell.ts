@@ -53,6 +53,9 @@ import type { TrayActions, TrayHandle, TraySwitch, TrayView } from './tray.ts';
 /** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
 export const OTHER_DEVICES_PATH = '/settings#other-devices';
 
+/** The window opens for a card at most once in this long (design 6.6): a card, or a page that says so in a loop, cannot hold it in front. */
+export const OPEN_ON_CARD_GAP_MS = 5000;
+
 /** The most characters of the activity text the menu shows; more is cut and ends in an ellipsis. */
 export const MAX_ACTIVITY_CHARS = 80;
 
@@ -691,9 +694,19 @@ export function createShell(deps: ShellDeps): Shell {
     log: deps.log,
   });
 
-  /** The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written (design 6.6). It never navigates. */
+  /** When `deviceAttached` last showed the window. */
+  let openedOnCardAt: number | undefined;
+
+  /**
+   * The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written (design 6.6),
+   * at most once in `OPEN_ON_CARD_GAP_MS`, so a page that calls in a loop cannot keep the window in front. It never navigates.
+   */
   function deviceAttached(): void {
-    if (state === 'running' && store.current()?.openOnCard === true) reveal();
+    if (state !== 'running' || store.current()?.openOnCard !== true) return;
+    const time = (deps.now ?? Date.now)();
+    if (openedOnCardAt !== undefined && time - openedOnCardAt < OPEN_ON_CARD_GAP_MS) return;
+    openedOnCardAt = time;
+    reveal();
   }
 
   /** The four calls the window's page makes (design 6.6): each waits for a running AIM, and the window's handlers have checked who is calling and what. */

@@ -49,17 +49,22 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
+/** A control character (NUL, tab, line break, bell, DEL, the C1 block): a system notification would cut a text at a NUL, and shows the others as it pleases. */
+const HAS_CONTROL = /\p{Cc}/u;
+/** The same, but a line feed is allowed: a body may have several lines. */
+const HAS_CONTROL_BUT_LINE_FEED = /[^\P{Cc}\n]/u;
+
 const NOTICE_KEYS = ['id', 'title', 'body', 'href'];
 
-/** The notice the page gave, checked and copied: exactly the four keys, a positive whole id, a title that is not empty, and an `href` of the app. Anything else is `undefined`. */
+/** The notice the page gave, checked and copied: exactly the four keys, a positive whole id, a title that is not empty and has no control character, a body with none but line feeds, and an `href` of the app. Anything else is `undefined`. */
 export function parseNotice(payload: unknown): PageNotice | undefined {
   if (!isPlainRecord(payload)) return undefined;
   const keys = Object.keys(payload);
   if (keys.length !== NOTICE_KEYS.length || !NOTICE_KEYS.every((key) => keys.includes(key))) return undefined;
   const { id, title, body, href } = payload;
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return undefined;
-  if (typeof title !== 'string' || title.trim() === '' || !within(title, MAX_TITLE_CHARS)) return undefined;
-  if (typeof body !== 'string' || !within(body, MAX_BODY_CHARS)) return undefined;
+  if (typeof title !== 'string' || title.trim() === '' || !within(title, MAX_TITLE_CHARS) || HAS_CONTROL.test(title)) return undefined;
+  if (typeof body !== 'string' || !within(body, MAX_BODY_CHARS) || HAS_CONTROL_BUT_LINE_FEED.test(body)) return undefined;
   if (!isAppPath(href)) return undefined;
   return { id, title, body, href };
 }

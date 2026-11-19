@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
-import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS } from './page-calls.ts';
+import { appPath } from '../../web/src/lib/desktop-feed.ts';
+import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS, isAppPath } from './page-calls.ts';
 import { FILE_KINDS } from './pickers.ts';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
@@ -101,6 +102,38 @@ describe('the web\'s mirror of the bridge', () => {
 
   it('limits a notice to the same sizes in the web\'s table as in the shell\'s checks', () => {
     expect(NOTICE_LIMITS).toEqual({ title: MAX_TITLE_CHARS, body: MAX_BODY_CHARS, href: MAX_HREF_CHARS });
+  });
+
+  // One table, run against the page's `appPath` (which falls back to the notifications page) and the shell's `isAppPath`: the two must agree on every path.
+  const PATHS: Array<[string, string, boolean]> = [
+    ['the root', '/', true],
+    ['a job', '/jobs/12', true],
+    ['a fragment and a query', '/settings?x=1#other-devices', true],
+    ['a space and an accent', '/jobs/José Müller', true],
+    ['an encoded double slash (a path, not a host)', '/%2F%2Fhost', true],
+    ['a dot-dot path with a double slash inside', '/..//host', true],
+    ['exactly 500 characters', `/${'a'.repeat(499)}`, true],
+    ['501 characters', `/${'a'.repeat(500)}`, false],
+    ['the empty string', '', false],
+    ['no leading slash', 'jobs/12', false],
+    ['another host without a scheme', '//host/x', false],
+    ['a backslash after the slash', String.raw`/\host`, false],
+    ['two backslashes after the slash', String.raw`/\host`, false],
+    ['a backslash inside', String.raw`/jobs\12`, false],
+    ['an address', 'https://host/', false],
+    ['a script', 'javascript:alert(1)', false],
+    ['a line feed', '/a\nb', false],
+    ['a tab', '/a\tb', false],
+    ['a NUL', '/a\u0000', false],
+    ['DEL', '/a\u007f', false],
+    ['a control character of the second block', '/a\u0085', false],
+  ];
+
+  it.each(PATHS)('the page and the shell agree on a path of the app: %s', (_name, href, valid) => {
+    expect(isAppPath(href), 'the shell').toBe(valid);
+    expect(appPath(href) === href, 'the page').toBe(valid);
+    // What the page does with one that is not: the notifications page, which both accept.
+    if (!valid) expect(isAppPath(appPath(href))).toBe(true);
   });
 
   it('filters each kind to the same extension in the web\'s table as in the shell\'s list', () => {

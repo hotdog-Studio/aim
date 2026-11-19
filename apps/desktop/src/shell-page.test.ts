@@ -3,6 +3,7 @@
 // the fakes of shell-harness.ts.
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_SHOWN, SHOWN_WINDOW_MS } from './page-notices.ts';
+import { OPEN_ON_CARD_GAP_MS } from './shell.ts';
 import type { PageNotice } from './page-calls.ts';
 import { flush, harness, running } from '../test/shell-harness.ts';
 import type { Options } from '../test/shell-harness.ts';
@@ -235,6 +236,29 @@ describe('opening the window when a card is plugged in (design 6.6)', () => {
     h.handlers().page.deviceAttached();
     expect(h.window.reveal).toHaveBeenCalledTimes(1);
     expect(h.shell.windowHidden()).toBe(false);
+  });
+
+  it('shows the window at most once in five seconds: a page that calls in a loop cannot hold the foreground, and the first call after the gap shows it again', async () => {
+    const h = await started();
+    h.window.reveal.mockClear();
+    h.handlers().page.deviceAttached();
+    h.advance(OPEN_ON_CARD_GAP_MS - 1);
+    h.handlers().page.deviceAttached();
+    h.handlers().page.deviceAttached();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
+    h.advance(1);
+    h.handlers().page.deviceAttached();
+    expect(h.window.reveal).toHaveBeenCalledTimes(2);
+    expect(OPEN_ON_CARD_GAP_MS).toBe(5000);
+  });
+
+  it('does not count a call the switch refused: turning it on and plugging a card in at once still shows the window', async () => {
+    const h = await started({ saved: { webPort: 8000, workerPort: 8001, startAtSignIn: false, openOnCard: false, network: false, trayHintShown: false } });
+    h.window.reveal.mockClear();
+    h.handlers().page.deviceAttached();
+    await h.trayActions().setSwitch('openOnCard', true);
+    h.handlers().page.deviceAttached();
+    expect(h.window.reveal).toHaveBeenCalledTimes(1);
   });
 
   it('never navigates: the page the user was on stays', async () => {

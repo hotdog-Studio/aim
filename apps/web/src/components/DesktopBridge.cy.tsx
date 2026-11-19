@@ -105,9 +105,23 @@ describe('<DesktopBridge> in the desktop app', () => {
     emit({ type: 'state', state: state({ devices: [card('already-there', 'done')] }) });
     emit({ type: 'device', device: card('already-there', 'detected') });
     cy.get('@deviceAttached').should('not.have.been.called');
+    // The worker's frames for a card: detected first, and only then what AIM decides.
     emit({ type: 'device', device: card('new-card') });
+    cy.get('@deviceAttached').should('not.have.been.called');
+    emit({ type: 'device', device: card('new-card', 'waiting') });
     cy.get('@deviceAttached').should('have.been.calledOnce');
     emit({ type: 'device', device: card('new-card', 'importing') });
+    cy.get('@deviceAttached').should('have.been.calledOnce');
+  });
+
+  it('does not pass a stick that is not a camera card: detected, then not_camera', () => {
+    mountOpen();
+    emit({ type: 'device', device: card('stick') });
+    emit({ type: 'device', device: card('stick', 'not_camera') });
+    emit({ type: 'device', device: card('other-stick') });
+    emit({ type: 'device', device: card('other-stick', 'error') });
+    // A card that is let in after them proves the spec would have seen a call.
+    emit({ type: 'device', device: card('real-card', 'waiting') });
     cy.get('@deviceAttached').should('have.been.calledOnce');
   });
 
