@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -23,6 +23,7 @@ import {
   LONG_CLIP_SECONDS,
   RCLONE_CONF,
   STOP_GONE_LIMIT_MS,
+  chooseNode,
   commandLineOf,
   describeAll,
   descendants,
@@ -38,6 +39,7 @@ import {
   parseProcStat,
   parseWindowsListing,
   proveHeifChild,
+  proveOwnNode,
   runNative,
   survivors,
   systemTool,
@@ -840,3 +842,89 @@ describe('runNative', () => {
     }
   });
 });
+
+describe("the Node the smoke starts AIM with (design 6.1, D106): the build folder's own when it is fetched, the machine's when it is not, said in one line", () => {
+  const out = path.join('C:', 'work', 'dist', 'aim');
+  const pinned = { ok: true, key: 'win32-x64', node: { version: '24.22.3' }, folder: 'C:\\vendor\\tools\\win32-x64\\node' };
+  const missing = { ok: false, key: 'win32-x64', node: { version: '24.22.3' }, reason: 'Node 24.22.3 is not fetched (there is no C:\\vendor\\tools\\win32-x64\\node)', command: 'corepack pnpm tools:fetch --only=node' };
+
+  it("chooses the folder's own Node, as the app starts it, when the fetched Node is there: the build gets --with-node and start.mjs runs under <out>/node/node.exe", () => {
+    const choice = chooseNode({ found: pinned, out, machineNode: 'C:\\Program Files\\nodejs\\node.exe' });
+    assert.equal(choice.withNode, true);
+    assert.equal(choice.node, path.join(out, 'node', 'node.exe'));
+    assert.equal(choice.version, '24.22.3');
+    assert.ok(!choice.line.includes('\n'), 'one line');
+    assert.match(choice.line, /^preflight:native: Node: the build folder's own 24\.22\.3 \(.*node\.exe\); AIM starts as the app starts it: node\/node start\.mjs$/);
+    const linux = chooseNode({ found: { ...pinned, key: 'linux-x64' }, out, machineNode: '/usr/bin/node' });
+    assert.equal(linux.node, path.join(out, 'node', 'bin', 'node'), "Linux's program is bin/node");
+  });
+
+  it("chooses this machine's Node when it is not there, builds without --with-node, and says so in one plain line with the reason and the command that fetches it", () => {
+    const choice = chooseNode({ found: missing, out, machineNode: 'C:\\Program Files\\nodejs\\node.exe' });
+    assert.equal(choice.withNode, false);
+    assert.equal(choice.node, 'C:\\Program Files\\nodejs\\node.exe');
+    assert.equal(choice.version, undefined);
+    assert.ok(!choice.line.includes('\n'), 'one line');
+    assert.match(choice.line, /^preflight:native: Node: no fetched Node \(Node 24\.22\.3 is not fetched .*\): AIM starts with this machine's Node \(C:\\Program Files\\nodejs\\node\.exe\), not the build folder's own; fetch it with: corepack pnpm tools:fetch --only=node$/);
+    const noPin = chooseNode({ found: { ok: false, key: 'linux-x64', reason: 'the manifest pins no Node for linux-x64' }, out, machineNode: '/usr/bin/node' });
+    assert.equal(noPin.withNode, false);
+    assert.doesNotMatch(noPin.line, /fetch it with/, 'no command is offered for what cannot be fetched');
+  });
+
+  it('prints that line before it builds, and prints none when it is given none', async () => {
+    const world = makeWorld('win32');
+    world.deps.nodeLine = 'preflight:native: Node: a fake line';
+    world.deps.build = () => {
+      world.calls.push('build');
+      world.log.push('(build)');
+      return Promise.resolve();
+    };
+    assert.equal(await runNative(world.deps), 0, world.log.join('\n'));
+    assert.ok(world.log.indexOf('preflight:native: Node: a fake line') >= 0 && world.log.indexOf('preflight:native: Node: a fake line') < world.log.indexOf('(build)'), world.log.join('\n'));
+    const plain = await run('win32');
+    assert.doesNotMatch(plain.text, /preflight:native: Node:/);
+  });
+});
+
+describe("proveOwnNode: the build folder's own Node loads better-sqlite3 (design 6.1, D106)", () => {
+  const ROOT = path.join(import.meta.dirname, '..');
+  const exec = promisify(execFile);
+  const answer = (over = {}) => JSON.stringify({ node: 'v24.22.3', abi: '137', one: 1, ...over });
+
+  it("starts the folder's Node on a script that opens an in-memory database through better-sqlite3 resolved from the worker, and reports the version and ABI", async () => {
+    const calls = [];
+    const said = await proveOwnNode({ run: async (file, args) => (calls.push([file, args]), answer()), node: 'C:\\aim\\node\\node.exe', workerMain: 'C:\\aim\\worker\\dist\\main.mjs', version: '24.22.3' });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], 'C:\\aim\\node\\node.exe');
+    assert.deepEqual([calls[0][1][0], calls[0][1][2]], ['-e', 'C:\\aim\\worker\\dist\\main.mjs']);
+    assert.match(calls[0][1][1], /better-sqlite3/);
+    assert.match(calls[0][1][1], /:memory:/);
+    assert.match(said, /Node v24\.22\.3 \(ABI 137\) opened an in-memory SQLite database through better-sqlite3/);
+  });
+
+  it('fails with the Node\'s own words when better-sqlite3 does not load, and when the Node is not the one the manifest pins or the database answers wrongly', async () => {
+    const dead = Object.assign(new Error('Command failed'), { stderr: 'Error: The module was compiled against NODE_MODULE_VERSION 137. This version of Node.js requires 127.\n    at x' });
+    await assert.rejects(proveOwnNode({ run: async () => { throw dead; }, node: 'n.exe', workerMain: 'm.mjs', version: '24.22.3' }), /the build folder's own Node n\.exe could not load better-sqlite3 from m\.mjs: Error: The module was compiled against NODE_MODULE_VERSION 137/);
+    await assert.rejects(proveOwnNode({ run: async () => answer({ node: 'v24.20.0' }), node: 'n.exe', workerMain: 'm.mjs', version: '24.22.3' }), /is Node v24\.20\.0, not the 24\.22\.3 the manifest pins/);
+    await assert.rejects(proveOwnNode({ run: async () => answer({ one: 2 }), node: 'n.exe', workerMain: 'm.mjs', version: '24.22.3' }), /answered 2 to SELECT 1/);
+    await assert.rejects(proveOwnNode({ run: async () => 'not json', node: 'n.exe', workerMain: 'm.mjs', version: '24.22.3' }), /printed something that is not its answer/);
+  });
+
+  it('really loads the repository\u2019s better-sqlite3 with a Node program of its own (a copy of this machine\u2019s), as the folder\u2019s Node does', { timeout: 60_000 }, async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'aim-own-node-'));
+    try {
+      const own = path.join(dir, process.platform === 'win32' ? 'node.exe' : 'node');
+      copyFileSync(process.execPath, own);
+      const said = await proveOwnNode({
+        run: (file, args) => exec(file, args, { encoding: 'utf8', timeout: 50_000 }).then((r) => r.stdout),
+        node: own,
+        workerMain: path.join(ROOT, 'apps', 'worker', 'dist', 'main.mjs'),
+        version: process.versions.node,
+      });
+      assert.match(said, new RegExp(`Node v${process.versions.node.replaceAll('.', '\\.')} \\(ABI ${process.versions.modules}\\) opened an in-memory SQLite database`));
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+});
+

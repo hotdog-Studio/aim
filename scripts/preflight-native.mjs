@@ -22,6 +22,11 @@
 // the build folder carries none (build:app says so) and the programs come from another checkout by that variable: "the way a user would" is then true
 // of everything but the folder's own tools/, whose real placement and lookup only Jenkins' Windows image stage proves.
 //
+// Which Node starts AIM (Task 216, design 6.1, D106): when the fetched Node is there (`corepack pnpm tools:fetch --only=node`, found where the other fetched
+// tools are, AIM_BUNDLED_TOOLS_DIR included) the build is made with `--with-node`, the run proves the folder's own Node loads better-sqlite3 (`proveOwnNode`) and
+// AIM is started as the desktop app starts it, `<out>/node/node <out>/start.mjs`: the supervisor and its children then run under that Node. When it is not there the
+// run is what it was, with this machine's Node, and one line at the start says so with the command that fetches it (`chooseNode`).
+//
 // It leaves nothing behind: every start is followed by the stop command or an end of its tree, and the temp folder is removed, also when a
 // step fails (the `finally`). It takes two free ports (port 0) so it runs beside the dev stack and the e2e stack. It runs in `preflight` on
 // Windows (after `test:ci`) and inside `preflight:linux`.
@@ -41,9 +46,10 @@ import process from 'node:process';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL, URL } from 'node:url';
 import { promisify } from 'node:util';
-import { buildApp } from './build-app.mjs';
+import { buildApp, findFetchedNode } from './build-app.mjs';
 import { runner } from './run.mjs';
 import { missingToolsMessage, NATIVE_TOOLS } from './smoke-options.mjs';
+import { loadManifest, nodeProgramOf } from './tools-manifest.mjs';
 import { descendants, endTree, lockPidOf, parseWindowsListing, systemTool, WINDOWS_LISTING } from './start.mjs';
 
 // The listing, the parent test and the tree are start.mjs's (that file is copied alone and cannot import them); the harness and its tests use them from here.
@@ -232,6 +238,50 @@ export async function proveHeifChild({ run, node, childFile, src, out, read }) {
   return bytes.length;
 }
 
+/**
+ * Which Node starts AIM in the smoke. When the fetched Node is there (`found`, from `findFetchedNode`) the build is made with `--with-node` and AIM is started as
+ * the desktop app starts it, `<out>/node/node start.mjs` (design 6.1, D106): the supervisor, and with it the worker and the web, run under the folder's own Node.
+ * When it is not there the smoke runs as it always did, with this machine's Node, and the line says so with the reason and the command that fetches it: the two
+ * runs never differ silently. Resolves `{ withNode, node, version, line }`; `line` is one line of output.
+ */
+export function chooseNode({ found, out, machineNode }) {
+  if (found.ok) {
+    const node = path.join(out, 'node', ...nodeProgramOf(found.key).split('/'));
+    return { withNode: true, node, version: found.node.version, line: `preflight:native: Node: the build folder's own ${found.node.version} (${node}); AIM starts as the app starts it: node/node start.mjs` };
+  }
+  const fetchWith = found.command === undefined ? '' : '; fetch it with: ' + found.command;
+  return { withNode: false, node: machineNode, version: undefined, line: `preflight:native: Node: no fetched Node (${found.reason}): AIM starts with this machine's Node (${machineNode}), not the build folder's own${fetchWith}` };
+}
+
+/** What the build folder's own Node runs to prove it loads better-sqlite3: resolved from the worker's bundle (`process.argv[1]`), as the worker resolves it, and opens a database. */
+const OWN_NODE_SCRIPT =
+  "const { createRequire } = require('node:module'); const Database = createRequire(process.argv[1])('better-sqlite3'); const db = new Database(':memory:'); " +
+  "const one = db.prepare('SELECT 1 AS one').get().one; db.close(); console.log(JSON.stringify({ node: process.version, abi: process.versions.modules, one }));";
+
+/**
+ * The build folder's own Node is run, not only found: it must be the Node the manifest pins and it must load the folder's better-sqlite3 (a native module bound to
+ * one Node ABI) from the deployed worker and open a database. `run(file, args)` resolves with stdout and rejects with the Node's words (`stderr`) on a non-zero exit;
+ * `workerMain` is `<out>/worker/dist/main.mjs`, the file the worker's own requires resolve from; `version` is the pinned one (`24.22.3`). Resolves with a sentence.
+ */
+export async function proveOwnNode({ run, node, workerMain, version }) {
+  let text;
+  try {
+    text = await run(node, ['-e', OWN_NODE_SCRIPT, workerMain]);
+  } catch (e) {
+    const said = String(e?.stderr ?? '').trim() || (e instanceof Error ? e.message : String(e));
+    throw new Error(`the build folder's own Node ${node} could not load better-sqlite3 from ${workerMain}: ${said.split(/\r?\n/)[0]}`);
+  }
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    throw new Error(`the build folder's own Node ${node} printed something that is not its answer: ${String(text).trim().slice(0, 120)}`);
+  }
+  if (answer.node !== `v${version}`) throw new Error(`the build folder's own Node ${node} is Node ${answer.node}, not the ${version} the manifest pins`);
+  if (answer.one !== 1) throw new Error(`the build folder's own Node ${node} loaded better-sqlite3, which answered ${answer.one} to SELECT 1`);
+  return `the build folder's own Node ${answer.node} (ABI ${answer.abi}) opened an in-memory SQLite database through better-sqlite3 from ${workerMain}`;
+}
+
 /** The rclone config of the run: one remote named `local` of the local file system, which needs no network and no profile. */
 export const RCLONE_CONF = '[local]\ntype = local\n';
 
@@ -242,7 +292,7 @@ export const describeAll = (list) => list.map((p) => `${p.name}(${p.pid})`).join
 
 /**
  * The whole run; resolves with the exit code. `deps`:
- *   platform, log(line), now() ms, sleep(ms), requireTools() (throws the plain message when a program the smoke needs is missing),
+ *   platform, log(line), now() ms, sleep(ms), nodeLine (optional: the one line that says which Node starts AIM, printed before the build), requireTools() (throws the plain message when a program the smoke needs is missing),
  *   build(), prepare() (makes the temp folders and the drop-in), makeLongClip(), plugLongCard() (the card of the long clip appears as a
  *   card is plugged), removeLongCard(), commandLine(pid) -> string, cleanupFolders(),
  *   start() -> { pid, result }  (result is undefined until the process has ended, then { code, signal }),
@@ -437,6 +487,7 @@ export async function runNative(deps) {
   let failure;
   try {
     await d.requireTools();
+    if (d.nodeLine !== undefined) d.log(d.nodeLine);
     d.log('preflight:native: building the folder');
     await d.build();
     d.prepare();
@@ -552,6 +603,8 @@ export async function main() {
   const [port, workerPort] = await freePorts(2);
   const url = `http://127.0.0.1:${port}`;
   const appDir = path.join(ROOT, 'dist', 'aim');
+  // The folder's own Node when the fetched one is there, else this machine's, said in one line (chooseNode).
+  const choice = chooseNode({ found: findFetchedNode({ root: ROOT, platform, arch: process.arch, manifest: loadManifest(), env: process.env }), out: appDir, machineNode: process.execPath });
   const { run, exitCode } = runner(ROOT, process.env);
   let work;
   let logFd;
@@ -583,6 +636,7 @@ export async function main() {
     platform,
     interrupted: () => interrupted,
     ownPid: process.pid,
+    nodeLine: choice.line,
     log: (line) => console.log(line),
     now: () => Date.now(),
     sleep: (ms) => sleepMs(ms),
@@ -599,10 +653,11 @@ export async function main() {
     async build() {
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
-      await buildApp({ root: ROOT, out: appDir, platform });
+      await buildApp({ root: ROOT, out: appDir, platform, withNode: choice.withNode });
+      if (choice.withNode) console.log(`preflight:native: ${await proveOwnNode({ run: execText, node: choice.node, workerMain: path.join(appDir, 'worker', 'dist', 'main.mjs'), version: choice.version })}`);
       const jpeg = await proveHeifChild({
         run: execText,
-        node: process.execPath,
+        node: choice.node,
         childFile: path.join(appDir, 'worker', 'dist', 'heif-wasm-child.mjs'),
         src: path.join(ROOT, HEIC_FIXTURE),
         out: path.join(workDir(), 'heic-proof.jpg'),
@@ -636,7 +691,7 @@ export async function main() {
     },
     commandLine: (pid) => commandLineOf(platform, process.env, ioOf, pid),
     start() {
-      const child = spawn(process.execPath, [path.join(appDir, 'start.mjs')], { cwd: appDir, env: env(), stdio: ['ignore', logFd, logFd], windowsHide: true });
+      const child = spawn(choice.node, [path.join(appDir, 'start.mjs')], { cwd: appDir, env: env(), stdio: ['ignore', logFd, logFd], windowsHide: true });
       const proc = { pid: child.pid, result: undefined };
       child.on('exit', (code, signal) => {
         proc.result = { code, signal };
