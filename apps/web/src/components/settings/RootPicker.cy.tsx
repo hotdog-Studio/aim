@@ -163,6 +163,63 @@ describe('<RootPicker> in a browser', () => {
     cy.get('@change').its('lastCall.args.0').should('deep.equal', { root: '/import/photos' });
   });
 
+  describe('restic\'s repository, a folder field that also takes a URL', () => {
+    const form = { type: 'object', properties: { repository: { type: 'string', widget: 'dir', title: 'Repository' } } };
+    const URLS = ['s3:s3.amazonaws.com/bucket/restic', 'b2:bucket:path/in/it', 'rest:https://host:8000/repo', 'rclone:remote:path/in/it'];
+    const roots = { path: '', dirs: [{ name: '/import', path: '/import' }, { name: '/backup', path: '/backup' }], free_bytes: 0, is_mountpoint: false, roots: ['/import', '/backup'] };
+    const mountRepository = (initial: Config = {}): void => {
+      cy.mount(<Harness initial={initial} form={form} onChange={cy.stub().as('change')} />);
+    };
+
+    it('is the web\'s folder picker, and a typed URL of each shape is saved as typed', () => {
+      mountRepository();
+      for (const url of URLS) {
+        input('Repository').clear().type(url);
+        cy.get('@change').its('lastCall.args.0').should('deep.equal', { repository: url });
+      }
+      cy.contains('label', 'Repository').parent().contains('button', 'Browse').should('be.visible');
+      cy.contains('button', 'Choose…').should('not.exist');
+    });
+
+    it('opens the allowed roots for Browse on a URL, without asking the server about it and without an error, and leaves the URL alone', () => {
+      cy.intercept(DIRS, (req) => {
+        expect(req.query, 'a URL is never asked about').not.to.have.property('path');
+        req.reply({ body: roots });
+      }).as('dirs');
+      for (const url of URLS) {
+        mountRepository({ repository: url });
+        cy.contains('label', 'Repository').parent().contains('button', 'Browse').click();
+        cy.wait('@dirs');
+        cy.contains('[data-dirs] button', '/import').should('be.visible');
+        cy.get('[role=alert]').should('not.exist');
+        input('Repository').should('have.value', url);
+        cy.get('@change').should('not.have.been.called');
+      }
+    });
+
+    it('is replaced by the folder the user clicks in the list', () => {
+      cy.intercept(DIRS, (req) => {
+        if (req.query.path === undefined) req.reply({ body: roots });
+        else req.reply({ body: { path: '/backup', dirs: [], free_bytes: 1, is_mountpoint: true, roots: ['/import', '/backup'], platform: 'linux' } });
+      }).as('dirs');
+      mountRepository({ repository: 'rest:https://host:8000/repo' });
+      cy.contains('label', 'Repository').parent().contains('button', 'Browse').click();
+      cy.contains('[data-dirs] button', '/backup').click();
+      cy.get('@change').its('lastCall.args.0').should('deep.equal', { repository: '/backup' });
+      input('Repository').should('have.value', '/backup');
+    });
+
+    it('still asks about a typed folder', () => {
+      cy.intercept(DIRS, (req) => {
+        expect(req.query.path).to.equal('/mnt/backup repo');
+        req.reply({ body: { path: '/mnt/backup repo', dirs: [], free_bytes: 1, is_mountpoint: true, roots: ['/mnt'], platform: 'linux' } });
+      }).as('dirs');
+      mountRepository({ repository: '/mnt/backup repo' });
+      cy.contains('label', 'Repository').parent().contains('button', 'Browse').click();
+      cy.wait('@dirs');
+    });
+  });
+
   it('is not made a desktop picker by something on window that is not the bridge', () => {
     cy.window().then((win) => {
       (win as unknown as { aimDesktop: unknown }).aimDesktop = { pickFolder: 'yes' };

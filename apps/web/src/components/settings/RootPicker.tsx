@@ -4,7 +4,7 @@ import { useDesktop } from '../../hooks/useDesktop.ts';
 import { useDraftText } from '../../hooks/useDraftText.ts';
 import { api, errorMessages } from '../../lib/api.ts';
 import { formatBytes } from '../../lib/format.ts';
-import { dirsUrl, notesMountpoint, parentOf } from '../../lib/root-picker.ts';
+import { browseStart, dirsUrl, notesMountpoint, parentOf } from '../../lib/root-picker.ts';
 import type { DirListing } from '../../lib/root-picker.ts';
 import { FIELD_ERROR, HINT, LINK_BUTTON, MUTED } from '../ui/text.ts';
 import { ChooseField } from './ChooseField.tsx';
@@ -95,7 +95,7 @@ function WebRootPicker({ value, onChange, error, schema, label }: Readonly<Widge
 
   function toggle(): void {
     if (browsed === undefined) {
-      browse(text);
+      browse(browseStart(text));
       return;
     }
     latest.current++; // an answer still on its way is for a browser that is gone

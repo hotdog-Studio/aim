@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { Platform } from '@aim/core/platform';
-import { dirsUrl, notesMountpoint, parentOf } from './root-picker.ts';
+import { browseStart, dirsUrl, hasScheme, notesMountpoint, parentOf } from './root-picker.ts';
 import type { DirListing } from './root-picker.ts';
 
 describe('dirsUrl', () => {
@@ -8,6 +8,19 @@ describe('dirsUrl', () => {
     expect(dirsUrl('')).toBe('/api/fs/dirs');
     expect(dirsUrl('/import')).toBe('/api/fs/dirs?path=%2Fimport');
     expect(dirsUrl('/import/Card A & B?')).toBe('/api/fs/dirs?path=%2Fimport%2FCard%20A%20%26%20B%3F');
+  });
+});
+
+describe('hasScheme and browseStart', () => {
+  it('see a scheme in what a restic repository takes, and in nothing a folder is written as', () => {
+    for (const url of ['rest:https://host:8000/repo', 's3:s3.amazonaws.com/bucket', 'b2:bucket:path', 'rclone:remote:path', 'REST:x', 'https://host/']) {
+      expect(hasScheme(url), url).toBe(true);
+      expect(browseStart(url), url).toBe('');
+    }
+    for (const folder of ['', '/import', '/mnt/backup repo', String.raw`C:\Photos`, 'C:/Photos', String.raw`\\host\share`, 'photos', 'C:']) {
+      expect(hasScheme(folder), folder).toBe(false);
+      expect(browseStart(folder), folder).toBe(folder);
+    }
   });
 });
 

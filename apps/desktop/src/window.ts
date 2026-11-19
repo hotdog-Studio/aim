@@ -10,6 +10,7 @@ import { infoArgument } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import { createHandlers, registerHandlers } from './ipc.ts';
 import type { IpcMainLike, SettingsAccess } from './ipc.ts';
+import type { DesktopPlatform } from './paths.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { ShellWindow, WindowHandlers } from './shell.ts';
 
@@ -285,6 +286,8 @@ export interface ShellWindowDeps {
   settings: SettingsAccess;
   /** The system's open dialog on this window (Electron's `dialog.showOpenDialog` with the window bound): what the pickers open (design 6.5). */
   dialog: PickerDialog;
+  /** The system the shell runs on: a starting folder for a dialog is a path of it (`pickers.ts`). */
+  platform: DesktopPlatform;
   /** Where the real error of a failed settings call or dialog goes (the main process's log); the page is told a fixed sentence. */
   log?: (error: unknown) => void;
   handlers: WindowHandlers;
@@ -324,7 +327,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.log));
+      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.platform, deps.log));
     },
     loadApp: (origin) => load(`${origin}/`),
     reveal: () => {

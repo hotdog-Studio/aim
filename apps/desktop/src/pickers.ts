@@ -4,7 +4,10 @@
 // The dialog is the user's hands, not the page's. The page supplies only a starting folder (a hint: it need not exist, and a dialog
 // that cannot open there opens at the system's own place) and, for a file, a kind from the fixed list below. It never supplies a
 // filter, a title or the dialog's properties, so a page cannot make a dialog that offers every file, or one that picks many. What a
-// call returns is what the user chose in the dialog, or null when they cancelled.
+// call returns is what the user chose in the dialog, or null when they cancelled. The starting folder is passed on only when it is a plain
+// local absolute path (`isLocalAbsolutePath`): a hint may not point the system at a network host.
+
+import type { DesktopPlatform } from './paths.ts';
 
 /** The kinds of file the page may ask for. The page names one of these, never an extension of its own. */
 export type FileKind = 'lut';
@@ -20,7 +23,7 @@ export const FILE_KINDS: Readonly<Record<FileKind, FileKindFilter>> = Object.fre
   lut: Object.freeze({ name: 'LUT files', extensions: Object.freeze(['cube']) }),
 });
 
-/** The longest starting folder a page may name. A Windows path is at most about 32,000 characters; AIM's own are far shorter. */
+/** The longest starting folder a page may name (longer is a malformed call). A Windows path is at most about 32,000 characters; AIM's own are far shorter. */
 export const MAX_START_LENGTH = 4096;
 
 /** The options of Electron's `showOpenDialog` that the shell uses. */
@@ -51,34 +54,45 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
 };
 
 /**
- * The starting folder of a payload: `undefined` for none (absent, undefined or empty), the text for a string of at most
- * `MAX_START_LENGTH` characters with no NUL, and `false` for anything else.
+ * Whether `value` is a plain local absolute path of `platform`: on Windows a drive letter and a separator (`C:\Photos`, `C:/Photos`),
+ * on Linux a path that starts with exactly one `/`. A UNC path (`\\host\share`, `//host/share`), a device path (`\\?\`, `\\.\`), a URL
+ * or anything with a scheme (`rest:https://host/`), and a relative path are not: the dialog is never started at a place that may be on
+ * another computer, which would make the system contact that host because the page said so.
  */
-function startOf(value: unknown): string | undefined | false {
+export function isLocalAbsolutePath(platform: DesktopPlatform, value: string): boolean {
+  return platform === 'win32' ? /^[A-Za-z]:[\\/]/.test(value) : /^\/(?!\/)/.test(value);
+}
+
+/**
+ * The starting folder of a payload: `undefined` for none (absent, undefined or empty) and for one that is not a plain local absolute
+ * path of `platform` (dropped, not refused: the call still opens the dialog, at the system's own place), the text for one that is, and
+ * `false` for a value that is not text, is too long or has a NUL (a malformed call).
+ */
+function startOf(platform: DesktopPlatform, value: unknown): string | undefined | false {
   if (value === undefined || value === '') return undefined;
   if (typeof value !== 'string' || value.length > MAX_START_LENGTH || value.includes('\0')) return false;
-  return value;
+  return isLocalAbsolutePath(platform, value) ? value : undefined;
 }
 
 /** `payload`'s own keys are all in `allowed`, and its starting folder is the one `startOf` accepts. */
-function parseStart(payload: Record<string, unknown>, allowed: readonly string[]): { defaultPath?: string } | undefined {
+function parseStart(platform: DesktopPlatform, payload: Record<string, unknown>, allowed: readonly string[]): { defaultPath?: string } | undefined {
   if (!Object.keys(payload).every((key) => allowed.includes(key))) return undefined;
-  const start = startOf(payload['defaultPath']);
+  const start = startOf(platform, payload['defaultPath']);
   if (start === false) return undefined;
   return start === undefined ? {} : { defaultPath: start };
 }
 
 /** What the page asked of the folder dialog, checked: an object with at most a starting folder. Anything else is `undefined`. */
-export function parseFolderRequest(payload: unknown): FolderRequest | undefined {
-  return isPlainRecord(payload) ? parseStart(payload, ['defaultPath']) : undefined;
+export function parseFolderRequest(payload: unknown, platform: DesktopPlatform): FolderRequest | undefined {
+  return isPlainRecord(payload) ? parseStart(platform, payload, ['defaultPath']) : undefined;
 }
 
 /** What the page asked of the file dialog, checked: a kind from `FILE_KINDS`, and at most a starting folder. Anything else is `undefined`. */
-export function parseFileRequest(payload: unknown): FileRequest | undefined {
+export function parseFileRequest(payload: unknown, platform: DesktopPlatform): FileRequest | undefined {
   if (!isPlainRecord(payload)) return undefined;
   const kind = payload['kind'];
   if (typeof kind !== 'string' || !Object.hasOwn(FILE_KINDS, kind)) return undefined;
-  const start = parseStart(payload, ['kind', 'defaultPath']);
+  const start = parseStart(platform, payload, ['kind', 'defaultPath']);
   return start === undefined ? undefined : { kind: kind as FileKind, ...start };
 }
 

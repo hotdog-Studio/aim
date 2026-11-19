@@ -16,6 +16,16 @@ export interface DirListing {
 /** Whether the picker says "not a mountpoint" for a folder: only for a Linux worker, where the note means something (design 5.3). */
 export const notesMountpoint = (listing: Pick<DirListing, 'platform'>): boolean => listing.platform === 'linux';
 
+/**
+ * Whether `value` starts with a scheme (`rest:https://…`, `s3:bucket`, `b2:bucket:path`, `rclone:remote:path`): it names a place that is
+ * not a folder of this computer. A drive letter (`C:\`) is one letter and is not a scheme. A field that also takes a URL (restic's
+ * repository) can hold one; the folder list is never asked about it.
+ */
+export const hasScheme = (value: string): boolean => /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value);
+
+/** What the picker lists first for a field's text: the text's folder, or the allowed roots when it is empty or is not a folder (a URL). */
+export const browseStart = (text: string): string => (hasScheme(text) ? '' : text);
+
 /** The URL listing the folders under `path`; the allowed roots for ''. */
 export function dirsUrl(path: string): string {
   return path === '' ? '/api/fs/dirs' : `/api/fs/dirs?path=${encodeURIComponent(path)}`;

@@ -45,6 +45,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         settings,
         // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.
         dialog: { showOpenDialog: (options) => dialog.showOpenDialog(win, options) },
+        platform: plan.platform,
         log: (error) => console.error('aim: a settings or dialog call failed:', error),
         handlers,
       });

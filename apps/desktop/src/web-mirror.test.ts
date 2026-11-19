@@ -24,9 +24,9 @@ const PAIRS = [
   ['FileKind', 'pickers'],
 ] as const;
 
-/** A source that fails to compile when a pair differs: `const x: Same<A, B> = true` is an error when `Same` is false. */
+/** A source that fails to compile when a pair differs: `const x: Same<A, B> = true` is an error when `Same` is false. `Same` is identity (the compiler's own test for two types being one), not mutual assignability, which lets an optional member on one side only, or a readonly flip, through. */
 function checkSource(web: string): string {
-  const lines = ['type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;'];
+  const lines = ['type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;'];
   PAIRS.forEach(([name, shellModule], index) => {
     const shellFile = `${SRC}/${shellModule}.ts`;
     lines.push(`import type { ${name} as Shell${index} } from ${JSON.stringify(shellFile)};`);
@@ -79,6 +79,11 @@ describe('the web\'s mirror of the bridge', () => {
       'a dropped call': real.replace("  pickFile: (options: PickFileOptions) => Promise<string | null>;\n", ''),
       'an added field': real.replace('  workerPort: number;\n', '  workerPort: number;\n  extra: boolean;\n'),
       'a widened kind': real.replace("export type FileKind = 'lut';", "export type FileKind = 'lut' | 'photo';"),
+      // The drift mutual assignability cannot see: an optional member on one side only, and a readonly flip.
+      'an optional member added to the folder options': real.replace('export interface PickFolderOptions {\n  defaultPath?: string;', 'export interface PickFolderOptions {\n  defaultPath?: string;\n  title?: string;'),
+      'an optional member added to the file options': real.replace('  kind: FileKind;\n  defaultPath?: string;', '  kind: FileKind;\n  defaultPath?: string;\n  filters?: string[];'),
+      'an optional member added to the settings': real.replace('  trayHintShown: boolean;\n}', '  trayHintShown: boolean;\n  extra?: boolean;\n}'),
+      'a readonly flip': real.replace('export interface AimDesktopInfo {\n  version: string;', 'export interface AimDesktopInfo {\n  readonly version: string;'),
       'a call that may answer undefined': real.replace('pickFolder: (options: PickFolderOptions) => Promise<string | null>', 'pickFolder: (options: PickFolderOptions) => Promise<string | null | undefined>'),
     };
     // Control: an unchanged copy compiles clean, so a variant's complaint is about its change and not about the copy.

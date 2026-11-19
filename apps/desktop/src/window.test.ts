@@ -482,6 +482,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
     ipc: { handle: (channel, listener) => registered.set(channel, listener), removeHandler: (channel) => registered.delete(channel) },
     settings: { read: async () => ({ ...stored }), write: async (next) => void (stored = next) },
     dialog: { showOpenDialog },
+    platform: 'win32',
     handlers: full,
   });
   return { ...fake, shell, registered, openExternal, showOpenDialog };
