@@ -24,12 +24,13 @@ const cleaned = (line: string): string => {
 
 /**
  * The last `count` lines of `text`, each cleaned and cut. `partial` says `text` is the end of a longer file: its first line may be the
- * tail of a line and is left out.
+ * tail of a line and is left out (unless it is the only line).
  */
 export function tailOf(text: string, count: number, partial: boolean): string[] {
   const lines = text.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
-  if (partial) lines.shift();
+  // A cut read begins part-way through a line, which is left out, unless it is all there is: the end of one very long line is a log too.
+  if (partial && lines.length > 1) lines.shift();
   return lines.slice(-count).map((line) => cleaned(line));
 }
 

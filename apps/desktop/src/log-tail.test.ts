@@ -15,6 +15,12 @@ describe('tailOf', () => {
     expect(tailOf('rt of a line\nb\nc\n', 5, true)).toEqual(['b', 'c']);
   });
 
+  it('keeps a cut read that is one line, cut to the longest line: a log that ends in one long line is not empty', () => {
+    expect(tailOf('x'.repeat(5000), 3, true)).toEqual([`${'x'.repeat(MAX_LINE_CHARS)}…`]);
+    expect(tailOf('part of a line', 3, true)).toEqual(['part of a line']);
+    expect(tailOf('part of a line\n', 3, true)).toEqual(['part of a line']);
+  });
+
   it('cuts a long line and removes control characters, so a line is text and nothing else', () => {
     const [line] = tailOf(`${'x'.repeat(MAX_LINE_CHARS + 50)}\n`, 1, false);
     expect(line).toHaveLength(MAX_LINE_CHARS + 1);
@@ -60,6 +66,17 @@ describe('readLogTail', () => {
     await writeFile(file, `${body}\n`, 'utf8');
     const tail = await readLogTail(file, 3);
     expect(tail).toEqual(['entry number 4997', 'entry number 4998', 'entry number 4999']);
+  });
+
+  it('shows the end of a file whose last line is longer than what is read, and of one with no line break at all', async () => {
+    const file = path.join(dir, 'long.log');
+    await writeFile(file, `first\n${'y'.repeat(200_000)}`, 'utf8');
+    const tail = await readLogTail(file);
+    expect(tail).toHaveLength(1);
+    expect(tail[0]).toBe(`${'y'.repeat(MAX_LINE_CHARS)}…`);
+    const bare = path.join(dir, 'bare.log');
+    await writeFile(bare, 'z'.repeat(300_000), 'utf8');
+    expect(await readLogTail(bare)).toHaveLength(1);
   });
 
   it('is nothing for a file that is not there, and for one that is a folder', async () => {

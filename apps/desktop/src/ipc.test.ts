@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { CHANNELS } from './bridge.ts';
-import { PAGE_SETTINGS, REFUSED, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
+import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
+import { REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
@@ -124,8 +124,31 @@ describe('the handlers', () => {
     const handlers = createHandlers(rule, settings);
     const failed = handlers[CHANNELS.setSettings](good, { network: true });
     const next = handlers[CHANNELS.setSettings](good, { openOnCard: false });
-    await expect(failed).rejects.toThrow('disk full');
+    await expect(failed).rejects.toThrow(SETTINGS_NOT_SAVED);
     await expect(next).resolves.toEqual({ ...DEFAULT_SETTINGS, openOnCard: false });
+  });
+});
+
+describe('a failure inside a handler', () => {
+  const PATH_MESSAGE = String.raw`EPERM: operation not permitted, open 'C:\Users\José Müller\AppData\Local\AIM\desktop.json.4242.0.tmp'`;
+
+  it('tells the page a fixed sentence and keeps the real error (with its path) in the main process', async () => {
+    const settings = fakeSettings();
+    const log = vi.fn();
+    const handlers = createHandlers(rule, settings, log);
+    const failure = new Error(PATH_MESSAGE);
+    settings.read.mockRejectedValueOnce(failure);
+    const read = handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    expect((await read).message).toBe(SETTINGS_NOT_READ);
+    expect(log).toHaveBeenCalledWith(failure);
+    settings.write.mockRejectedValueOnce(failure);
+    const write = handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    expect((await write).message).toBe(SETTINGS_NOT_SAVED);
+    settings.read.mockRejectedValueOnce(failure);
+    const readBeforeWrite = handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    expect((await readBeforeWrite).message).toBe(SETTINGS_NOT_SAVED);
+    expect(log).toHaveBeenCalledTimes(3);
+    for (const sentence of [SETTINGS_NOT_READ, SETTINGS_NOT_SAVED]) expect(sentence).not.toMatch(/[\\/:]|EPERM|desktop\.json/);
   });
 });
 

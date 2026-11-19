@@ -4,4 +4,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { installBridge } from './bridge.ts';
 
-installBridge(process.argv, (channel, ...args) => ipcRenderer.invoke(channel, ...args), (name, api) => contextBridge.exposeInMainWorld(name, api));
+// The preload runs in the page's own window, which has `location` (the shell's types have no DOM library). Its protocol says which page this is.
+declare const location: { protocol: string };
+
+installBridge(process.argv, location.protocol, (channel, ...args) => ipcRenderer.invoke(channel, ...args), (name, api) => contextBridge.exposeInMainWorld(name, api));

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BRIDGE_NAME, CHANNELS, INFO_ARGUMENT, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
+import { BRIDGE_NAME, CHANNELS, INFO_ARGUMENT, PAGE_SETTINGS, createBridge, infoArgument, installBridge, parseInfo } from './bridge.ts';
 import type { AimDesktop, AimDesktopInfo } from './bridge.ts';
 
 const INFO: AimDesktopInfo = { version: '1.19.0', platform: 'win32', importFolderNote: 'Kept out of OneDrive: it would upload your raw files.' };
@@ -37,6 +37,13 @@ describe('the bridge', () => {
     expect(Object.values(CHANNELS).join(' ').toLowerCase()).not.toMatch(/secret|env|path|token/);
   });
 
+  it('does not offer the ports to the page: the type refuses them, as the main process does', () => {
+    const bridge = createBridge(INFO, vi.fn());
+    // @ts-expect-error the ports are the shell's to choose
+    void bridge.setSettings({ webPort: 9000 });
+    expect(PAGE_SETTINGS).toEqual(['startAtSignIn', 'openOnCard', 'network', 'trayHintShown']);
+  });
+
   it('sends each call over its own channel with the patch the page gave and no more', async () => {
     const invoke = vi.fn(async (channel: string) => ({ channel }));
     const bridge: AimDesktop = createBridge(INFO, invoke);
@@ -47,9 +54,9 @@ describe('the bridge', () => {
 });
 
 describe('installBridge (what the preload does)', () => {
-  it('exposes the bridge as window.aimDesktop when the command line has the information', () => {
+  it('exposes the bridge as window.aimDesktop when the command line has the information, on the app\'s own http page', () => {
     const expose = vi.fn();
-    expect(installBridge([infoArgument(INFO)], vi.fn(), expose)).toBe(true);
+    expect(installBridge([infoArgument(INFO)], 'http:', vi.fn(), expose)).toBe(true);
     expect(expose).toHaveBeenCalledTimes(1);
     expect(expose.mock.calls[0]?.[0]).toBe(BRIDGE_NAME);
     expect(BRIDGE_NAME).toBe('aimDesktop');
@@ -58,7 +65,15 @@ describe('installBridge (what the preload does)', () => {
 
   it('exposes nothing without it', () => {
     const expose = vi.fn();
-    expect(installBridge(['aim.exe'], vi.fn(), expose)).toBe(false);
+    expect(installBridge(['aim.exe'], 'http:', vi.fn(), expose)).toBe(false);
     expect(expose).not.toHaveBeenCalled();
+  });
+
+  it('exposes nothing on the shell\'s own pages (file:) or any other kind of page, with the information there (design 6.2: they get no bridge)', () => {
+    for (const protocol of ['file:', 'https:', 'about:', 'data:', 'aim:', '']) {
+      const expose = vi.fn();
+      expect(installBridge([infoArgument(INFO)], protocol, vi.fn(), expose), protocol).toBe(false);
+      expect(expose, protocol).not.toHaveBeenCalled();
+    }
   });
 });

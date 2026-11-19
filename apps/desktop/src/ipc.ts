@@ -1,7 +1,7 @@
 // The main process's side of the bridge (design 6.4): every handler checks who is calling before it does anything, and what it was sent.
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
-import { CHANNELS } from './bridge.ts';
-import type { ChannelName } from './bridge.ts';
+import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
+import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
 import type { DesktopSettings } from './settings.ts';
 
 /** The frame a call came from: the part of Electron's `WebFrameMain` that the check reads. */
@@ -43,17 +43,16 @@ export function isTrustedCall(event: InvokeEventLike, rule: CallerRule): boolean
   }
 }
 
-/** The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), so a patch that names one is refused. */
-export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'network', 'trayHintShown'] as const;
-
-type PageSetting = (typeof PAGE_SETTINGS)[number];
+/** What the page is told when the settings file fails: no path, no system message (those are logged in the main process). */
+export const SETTINGS_NOT_READ = 'AIM could not read its settings';
+export const SETTINGS_NOT_SAVED = 'AIM could not save its settings';
 
 /** The patch the page sent, checked: an object of switches that the page may change, each a true or false. Anything else throws `REFUSED`. */
-export function validatePatch(payload: unknown): Partial<Pick<DesktopSettings, PageSetting>> {
+export function validatePatch(payload: unknown): PageSettingsPatch {
   if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) throw new Error(REFUSED);
   const prototype: unknown = Object.getPrototypeOf(payload);
   if (prototype !== Object.prototype && prototype !== null) throw new Error(REFUSED);
-  const patch: Partial<Pick<DesktopSettings, PageSetting>> = {};
+  const patch: PageSettingsPatch = {};
   for (const [key, value] of Object.entries(payload)) {
     if (!(PAGE_SETTINGS as readonly string[]).includes(key) || typeof value !== 'boolean') throw new Error(REFUSED);
     patch[key as PageSetting] = value;
@@ -73,12 +72,21 @@ export type Handler = (event: InvokeEventLike, payload?: unknown) => Promise<unk
  * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is read,
  * merged and written one at a time, so two calls do not each start from the file the other has not written yet.
  */
-export function createHandlers(rule: CallerRule, settings: SettingsAccess): Record<ChannelName, Handler> {
+export function createHandlers(rule: CallerRule, settings: SettingsAccess, log: (error: unknown) => void = () => undefined): Record<ChannelName, Handler> {
   let changing: Promise<unknown> = Promise.resolve();
+  /** A failure of the file system: the real error goes to `log` in the main process, the page gets a fixed sentence (no path, no system message). */
+  const failed = (error: unknown, sentence: string): Error => {
+    log(error);
+    return new Error(sentence);
+  };
   return {
     [CHANNELS.getSettings]: async (event) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
-      return await settings.read();
+      try {
+        return await settings.read();
+      } catch (error) {
+        throw failed(error, SETTINGS_NOT_READ);
+      }
     },
     [CHANNELS.setSettings]: async (event, payload) => {
       if (!isTrustedCall(event, rule)) throw new Error(REFUSED);
@@ -89,7 +97,11 @@ export function createHandlers(rule: CallerRule, settings: SettingsAccess): Reco
         return next;
       });
       changing = change.catch(() => undefined);
-      return await change;
+      try {
+        return await change;
+      } catch (error) {
+        throw failed(error, SETTINGS_NOT_SAVED);
+      }
     },
   };
 }

@@ -16,10 +16,18 @@ export interface AimDesktopInfo {
   importFolderNote: string | null;
 }
 
+/** The settings the page may change: the shell's switches. The ports are the shell's to choose (design 6.2), so the type and the main process both refuse them. */
+export const PAGE_SETTINGS = ['startAtSignIn', 'openOnCard', 'network', 'trayHintShown'] as const;
+
+export type PageSetting = (typeof PAGE_SETTINGS)[number];
+
+/** What `setSettings` takes. */
+export type PageSettingsPatch = Partial<Pick<DesktopSettings, PageSetting>>;
+
 /** `window.aimDesktop` in this wave: the information and the settings calls. The pickers come with Task 220 and the rest in wave 3. */
 export interface AimDesktop extends AimDesktopInfo {
   getSettings: () => Promise<DesktopSettings>;
-  setSettings: (patch: Partial<DesktopSettings>) => Promise<DesktopSettings>;
+  setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -72,11 +80,16 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
 /** The name the bridge has on the page's `window`. */
 export const BRIDGE_NAME = 'aimDesktop';
 
+/** The kind of page that gets the bridge: the app's own, served over http on the loopback address. The shell's own pages (`file:`) get none (design 6.2). */
+export const BRIDGE_PROTOCOL = 'http:';
+
 /**
- * What the preload does: when the command line carries the information, exposes the bridge as `window.aimDesktop` (`expose` is
- * `contextBridge.exposeInMainWorld`) and says true; else exposes nothing and says false.
+ * What the preload does: when the page is the app's own (`protocol` is the page's `location.protocol`) and the command line carries the
+ * information, exposes the bridge as `window.aimDesktop` (`expose` is `contextBridge.exposeInMainWorld`) and says true; else exposes
+ * nothing and says false.
  */
-export function installBridge(argv: readonly string[], invoke: Invoke, expose: (name: string, api: AimDesktop) => void): boolean {
+export function installBridge(argv: readonly string[], protocol: string, invoke: Invoke, expose: (name: string, api: AimDesktop) => void): boolean {
+  if (protocol !== BRIDGE_PROTOCOL) return false;
   const info = parseInfo(argv);
   if (info === null) return false;
   expose(BRIDGE_NAME, createBridge(info, invoke));

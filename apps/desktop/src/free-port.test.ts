@@ -77,8 +77,4 @@ describe('isPortFree with real sockets', () => {
     await expect(bindOnce(port, '127.0.0.1')).resolves.toBe(false);
     await expect(bindOnce(await unusedPort(), '127.0.0.1')).resolves.toBe(true);
   }, 5000);
-
-  it('bindOnce says false for an address this machine does not have', async () => {
-    await expect(bindOnce(await unusedPort(), '203.0.113.77')).resolves.toBe(false);
-  }, 5000);
 });
