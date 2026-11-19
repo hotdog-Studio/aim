@@ -5,10 +5,11 @@
 //   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer and the zip out of dist/desktop into aim-desktop/ and write the record aim-desktop-record.json
 //   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those two files for VERSION, neither empty, and agrees with the record
 //   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact, sorted, LF
+//   node scripts/ci-desktop.mjs baseline  (agent, right after the checkout) record the crash dialogs already open, so the clean-up does not charge one to this lane
 //   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid
 //
 // Inputs: VERSION (what scripts/ci-version.sh printed, as the Jenkinsfile's Version stage decided it) for every command but clean. Exit codes: 0 done; 1 a check
-// failed, or `clean` found something left running; 2 a bad command line, or `clean` on a machine that is not Windows.
+// failed, or `clean` found something left running; 2 a bad command line, or `baseline` or `clean` on a machine that is not Windows; 3 `baseline` or `clean` could not read the process list.
 //
 // The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe` and `AIM-<version>-win-x64.zip` in dist/desktop). The lane's folder is
 // a copy of exactly those two, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact.
@@ -164,25 +165,29 @@ function ownLine(processes, ownPid) {
 }
 
 /** Why a process counts as left over, or null. A process is left over when its program lies inside the workspace (the built app and the programs it brought), or it is a crash dialog. */
-function whyLeft(candidate, prefix) {
+function whyLeft(candidate, prefix, baseline) {
   if (typeof candidate.path === 'string' && winKey(candidate.path).startsWith(prefix)) return 'its program is inside this workspace';
-  if (candidate.name?.toLowerCase() === 'werfault.exe') return 'a crash dialog (WerFault.exe) is open: a modal dialog left behind';
+  // A crash dialog is ours only if it was not already open when the lane began (`baseline`: the pids the lane found then); without a baseline nothing can be told, so none is counted.
+  if (candidate.name?.toLowerCase() === 'werfault.exe' && Array.isArray(baseline) && !baseline.includes(candidate.pid)) return 'a crash dialog (WerFault.exe) is open: a modal dialog left behind';
   return null;
 }
+
+/** The pids of the crash dialogs (WerFault.exe) in a process list: what the lane records when it begins, so one that was already open is not charged to it. */
+export const crashDialogsOf = (processes) => processes.filter((p) => p.name?.toLowerCase() === 'werfault.exe').map((p) => p.pid);
 
 /**
  * The processes of `processes` (`{ pid, ppid, name, path }`, `path` null when Windows will not say) that a finished lane must not leave on the shared desktop, as
  * `{ pid, name, path, why }`. The program's path is what counts, never a command line: the build step's own wrapper (cmd.exe from System32) names the workspace in its
  * command line. The process running the clean-up and its ancestors are never included.
  */
-export function leftoversOf(processes, { workspace, ownPid }) {
+export function leftoversOf(processes, { workspace, ownPid, baseline }) {
   const base = winKey(workspace);
   const prefix = base.endsWith('\\') ? base : `${base}\\`;
   const own = ownLine(processes, ownPid);
   const found = [];
   for (const p of processes) {
     if (own.has(p.pid)) continue;
-    const why = whyLeft(p, prefix);
+    const why = whyLeft(p, prefix, baseline);
     if (why !== null) found.push({ pid: p.pid, name: p.name, path: p.path ?? '', why });
   }
   return found;
@@ -278,22 +283,60 @@ async function stamp({ root, version, log }) {
 
 const POWERSHELL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const TASKKILL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'taskkill.exe');
+// PowerShell 5.1 writes to a pipe in the console's OEM code page (an `é` in a path comes back as U+FFFD, and the smoke's folder has one by design): it is told to write UTF-8
+// without a byte order mark, and Node decodes UTF-8.
 const LIST_SCRIPT =
-  '$all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; path = $_.ExecutablePath } }); ConvertTo-Json -InputObject $all -Compress';
+  '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; path = $_.ExecutablePath } }); ConvertTo-Json -InputObject $all -Compress';
 
-/** The real process list: `{ pid, ppid, name, path }` of every process this user can see (PowerShell by its own full path, no shell). */
-async function listWindowsProcesses() {
-  const { stdout } = await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LIST_SCRIPT], { windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
-  const data = JSON.parse(stdout);
+/** The real process list: `{ pid, ppid, name, path }` of every process this user can see (PowerShell by its own full path, no shell). `run` is the seam. */
+export async function listWindowsProcesses(run = exec) {
+  const { stdout } = await run(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LIST_SCRIPT], { windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' });
+  const data = JSON.parse(stdout.replace(/^\uFEFF/, ''));
   return (Array.isArray(data) ? data : [data]).map((p) => ({ pid: p.pid, ppid: p.ppid, name: p.name, path: p.path ?? null }));
 }
 
-/** The real process killer: taskkill of that one pid, forced. */
-async function endWindowsProcess(pid) {
-  await exec(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true, timeout: 60_000 });
+/** The real process killer: taskkill of that one pid, forced. `run` is the seam. */
+export async function endWindowsProcess(pid, run = exec) {
+  await run(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true, timeout: 60_000 });
 }
 
-/** `clean`: reports and ends what is left of this workspace's run. Returns the exit code: 0 clean, 1 something was left (ended or not), 2 not the Windows agent. */
+/** Where `baseline` writes what the lane found open when it began, and `clean` reads it. */
+export const BASELINE_FILE = '.aim-ci-baseline.json';
+
+/** `baseline` (agent, right after the checkout): the crash dialogs already open, so `clean` does not charge one to the lane. Returns an exit code: 0, 2 not Windows, 3 the process list could not be read. */
+async function baseline({ root, deps, log }) {
+  if ((deps.platform ?? process.platform) !== 'win32') {
+    log('ci-desktop: baseline is the Windows build agent\'s hygiene and runs only there (this machine is not Windows)');
+    return 2;
+  }
+  let processes;
+  try {
+    processes = await (deps.list ?? listWindowsProcesses)();
+  } catch (error) {
+    log(`ci-desktop: baseline could not read the process list: ${error.message}`);
+    return 3;
+  }
+  const dialogs = crashDialogsOf(processes);
+  await writeFile(path.join(root, BASELINE_FILE), `${JSON.stringify({ crashDialogs: dialogs })}\n`);
+  const which = dialogs.length > 0 ? ` (pid ${dialogs.join(', ')}), not charged to this lane` : '';
+  log(`baseline: ${dialogs.length} crash dialog(s) already open${which}`);
+  return 0;
+}
+
+/** The baseline's crash-dialog pids, or undefined when there is none (the file is missing or unreadable: then no crash dialog is counted). */
+async function readBaseline(root) {
+  try {
+    const { crashDialogs } = JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8'));
+    return Array.isArray(crashDialogs) ? crashDialogs : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `clean`: reports and ends what is left of this workspace's run. Returns the exit code: 0 clean, 1 something was left (ended or not), 2 not the Windows agent,
+ * 3 the process list could not be read (the desktop is NOT known to be clean: the lane says so and fails, and does not call it a leftover).
+ */
 async function clean({ root, deps, log }) {
   if ((deps.platform ?? process.platform) !== 'win32') {
     log('ci-desktop: clean is the Windows build agent\'s hygiene and runs only there (this machine is not Windows)');
@@ -301,15 +344,23 @@ async function clean({ root, deps, log }) {
   }
   const list = deps.list ?? listWindowsProcesses;
   const end = deps.end ?? endWindowsProcess;
-  const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid };
-  const left = leftoversOf(await list(), where);
+  const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid, baseline: deps.baseline ?? (await readBaseline(root)) };
+  let before;
+  try {
+    before = await list();
+  } catch (error) {
+    log(`ci-desktop: clean could not read the process list (${String(error.message).split(/\r?\n/)[0]}): it is not known whether the desktop is clean`);
+    return 3;
+  }
+  const left = leftoversOf(before, where);
   if (left.length === 0) {
     log(`the desktop is clean: nothing of ${where.workspace} is running`);
     return 0;
   }
   for (const item of left) log(`LEFTOVER ${item.name} pid ${item.pid} (${item.why}): ${item.path || 'no program path'}`);
   const results = await Promise.allSettled(left.map((item) => end(item.pid)));
-  const stillThere = new Set(leftoversOf(await list(), where).map((item) => item.pid));
+  const after = await list().catch(() => before);
+  const stillThere = new Set(leftoversOf(after, where).map((item) => item.pid));
   left.forEach((item, index) => {
     const outcome = results[index];
     const reason = outcome.status === 'rejected' ? String(outcome.reason?.message ?? outcome.reason) : 'it is still running';
@@ -320,18 +371,20 @@ async function clean({ root, deps, log }) {
 }
 
 const COMMANDS = { collect, verify, sums, stamp };
+/** The two commands of the agent's hygiene: they need no VERSION and answer with their own exit code. */
+const HYGIENE = { baseline, clean };
 
-/** Runs one command with the real environment and returns the exit code. `deps`: `root`, `log` and, for `clean`, `platform`, `workspace`, `ownPid`, `list` and `end`. */
+/** Runs one command with the real environment and returns the exit code. `deps`: `root`, `log` and, for `baseline` and `clean`, `platform`, `workspace`, `ownPid`, `baseline`, `list` and `end`. */
 export async function runCommand(argv, env, deps = {}) {
   const log = deps.log ?? ((line) => console.log(line));
   const [command] = argv;
-  if (command !== 'clean' && !Object.hasOwn(COMMANDS, command ?? '')) {
-    log('usage: ci-desktop.mjs collect|verify|sums|stamp|clean (all but clean need VERSION)');
+  if (!Object.hasOwn(COMMANDS, command ?? '') && !Object.hasOwn(HYGIENE, command ?? '')) {
+    log('usage: ci-desktop.mjs collect|verify|sums|stamp|baseline|clean (baseline and clean need no VERSION)');
     return 2;
   }
   const root = deps.root ?? ROOT;
   try {
-    if (command === 'clean') return await clean({ root, deps, log });
+    if (Object.hasOwn(HYGIENE, command)) return await HYGIENE[command]({ root, deps, log });
     if (!env.VERSION) {
       log(`ci-desktop: ${command} needs VERSION`);
       return 2;

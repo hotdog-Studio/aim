@@ -13,8 +13,9 @@
 //   AIM_GIT_CREDENTIALS_ID fallback for the checkout credential when scm.userRemoteConfigs
 //                          is not script-approved (the Version/Release stages push tags with it)
 //   AIM_PLATFORM_IMAGES    unset or 'on': a build that makes the platform image (main, or a branch build that asked for it: BUILD_PLATFORMS below) needs the arm64
-//                          image (the default); 'off': this build is linux/amd64 only, the platform stages are skipped with one loud line and the build
-//                          description says so; any other value fails the build at the start. A kill switch for an agent that is down for days, not a setting to leave on.
+//                          image and the Windows app (the default); 'off': this build is linux/amd64 only, with NO ARM64 IMAGE AND NO WINDOWS APP: the platform stages and the Windows
+//                          app lane are skipped with one loud line and the build description says so; any other value fails the build at the start. A kill switch for an agent that is
+//                          down for days, not a setting to leave on.
 //   AIM_AGENT_REGISTRY     where the build agent pushes the arm64 image (default registry.example.com,
 //                          the tailnet name; it cannot reach the controller's loopback registry)
 //   AIM_ALLOW_LOOP         '1' runs 'Run Loop Tests' (needs a Docker host that allows --privileged
@@ -60,7 +61,7 @@
 // image (+ report) → SonarQube analysis → quality gate) and, beside them, the platform build (the arm64 image on `linux-arm64`, and its start check) and the Windows app lane (on
 // `windows-desktop`) → Platform agents ready (a last look at the agent right before the tag) → Windows app ready (the lane's files checked against its record) → Release (main and the current
 // sprint's branch only) → Archive Windows app (the two files and SHA256SUMS, on the build page) → Push platform images (a failed push says in the console and the build
-// description that the release is incomplete, and how to repair it) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
+// description that the release is incomplete, and how to repair it) → Release verdict (what the archive and the push did not deliver, told once, with the repair; the build fails if either failed) → Cleanup. A build with no platform image runs the controller's stages alone, in the order above, and the stages
 // after the join do nothing for the platform.
 // Every stage's inputs are in the repo, so none is skipped for a missing file: the only conditions left are Checkout's recovery from an aborted
 // E2E stage, the AIM_ALLOW_LOOP switch (UNSTABLE when it skips a releasing build), the platform stages' (above) and Release's. Local mirrors and the nightly job (Jenkinsfile.nightly): docs/testing.md.
@@ -226,8 +227,10 @@ properties([
     disableConcurrentBuilds(),
     parameters([booleanParam(name: 'BUILD_PLATFORMS', defaultValue: false,
         description: 'Build the linux/arm64 image and the Windows app (installer and zip) beside the tests, as main does (main always does). On a branch that does not release nothing of them is pushed or archived; a branch never moves a latest tag.')]),
-    // D112: the installers are kept on the build page, and a build's artifacts are big: only the five newest builds keep theirs. Nothing else is set here: the build records stay as the job has them.
-    buildDiscarder(logRotator(artifactNumToKeepStr: '5')),
+    // D112: the installers are kept on the build page, and a build's artifacts are big. This sets the job's WHOLE build discarder (it replaces any the job had): the artifacts of the five newest builds are
+    // kept, and every build record is kept (no count and no age limit: design §6.11 says the job has none today). The build that archives the Windows app is marked to be kept (keepLog, in the
+    // Archive Windows app stage), which exempts it from this, so a release keeps its installers.
+    buildDiscarder(logRotator(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1')),
 ])
 
 node {
@@ -244,6 +247,9 @@ node {
   def desktopStashed = false         // the Windows app lane made, collected and stashed the installer and the zip, and left its desktop clean
   def desktopDone = false            // the controller unstashed them and checked them against the lane's record, before the tag: what the Release gate reads
   def desktopFailure = null          // the error that ended the Windows app lane, thrown after the join, like platformFailure
+  def archiveFailure = null          // the error of the Windows app's archive after the tag: kept so the arm64 push still runs, thrown by the Release verdict stage
+  def pushFailure = null             // the error of the arm64 image's push after the tag, kept the same way
+  def pushNotPushed = []             // the platforms (arm64) the push did not push when it failed
   try {
     def app
     def scmVars   // what `checkout scm` reports (GIT_COMMIT) — labels + tags below
@@ -281,7 +287,7 @@ node {
         // The kill switch first, so a wrong value fails the build before anything is built (scripts/ci-images.mjs mode exits 1 for it).
         platformImages = sh(returnStdout: true, script: 'node scripts/ci-images.mjs mode').trim()
         if (platformImages == 'off') {
-            currentBuild.description = 'linux/amd64 only (AIM_PLATFORM_IMAGES=off)'
+            currentBuild.description = 'linux/amd64 only, no arm64 image and no Windows app (AIM_PLATFORM_IMAGES=off)'
             echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE AND NO WINDOWS APP. The release, if any, is linux/amd64 only.'
         }
         // The checkout does not promise tags, so fetch v* with the job's own credential first.
@@ -323,9 +329,9 @@ node {
 
     // The Windows app lane (design §6.11, D112), run BESIDE the controller's stages and the arm64 image when this build makes platform work (platformsNow) and by no other. ONE node block
     // on `windows-desktop` (the smoke needs the real desktop; one executor, 2 cores, 8 GB, so nothing else runs beside it there): the workspace and what `tools:fetch` put in it serve every step. It is
-    // asked for through onAgentSoon, D95's ten minutes to START there, then 240 for the work: the steps' own bounds add up to 237 (an install, the tools' downloads, the Windows tests, the app's
+    // asked for through onAgentSoon, D95's ten minutes to START there, then 255 for the work (the wait for the node and the gaps between the stages count against it): the steps' own bounds add up to 237 (an install, the tools' downloads, the Windows tests, the app's
     // smoke and the packager's build are each given what 2 cores need and no more), so a hung step is the one that is reported. Every step is its own stage and a step that fails
-    // stops the lane: the stages after it are not run, and show as not run. The version is stamped AFTER the tests, because scripts/workspace-packages.test.mjs requires every manifest to carry the
+    // stops the lane: the stages after it never start, so the stage view does not show them at all. The version is stamped AFTER the tests, because scripts/workspace-packages.test.mjs requires every manifest to carry the
     // root's 1.N.0, and before the smoke and the build, which then make the release's number.
     //
     // The lane ends normally with its failure kept in `desktopFailure` (thrown after the join, as the arm64 lane's is: a controller stage that fails stops it through failFast, and its own
@@ -334,10 +340,12 @@ node {
     def desktopStages = {
         try {
             def commit = scmVars.GIT_COMMIT
-            onAgentSoon('windows-desktop', 10, 240) {
+            onAgentSoon('windows-desktop', 10, 255) {
                 def leftover = null
+                // what the agent's pnpm needs to run unattended; VERSION and the rest of imageEnv are given only to the steps that make the artifacts, never to the tests
+                def laneEnv = ['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0']
                 try {
-                    withEnv(imageEnv) {
+                    withEnv(laneEnv) {
                         stage('Windows app: checkout') {
                             timeout(time: 10, unit: 'MINUTES') {
                                 deleteDir()
@@ -345,6 +353,8 @@ node {
                                 if (got.GIT_COMMIT != commit) {
                                     error "windows-desktop checked out ${got.GIT_COMMIT}, not the built commit ${commit}"
                                 }
+                                // the crash dialogs already open on this shared desktop, so the clean-up does not charge an old one to this lane
+                                bat 'node scripts/ci-desktop.mjs baseline'
                             }
                         }
                         stage('Windows app: install') {
@@ -378,28 +388,30 @@ node {
                                 bat 'corepack pnpm preflight:lane:native'
                             }
                         }
-                        stage('Windows app: version') {
-                            // VERSION is in imageEnv: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
-                            timeout(time: 2, unit: 'MINUTES') {
-                                bat 'node scripts/ci-desktop.mjs stamp'
+                        withEnv(["VERSION=${version}"]) {
+                            stage('Windows app: version') {
+                                // VERSION is set around this step: the number the Version stage decided, put into every manifest so the web bundle, the app and the artifacts' names carry it
+                                timeout(time: 2, unit: 'MINUTES') {
+                                    bat 'node scripts/ci-desktop.mjs stamp'
+                                }
                             }
-                        }
-                        stage('Windows app: preflight:app') {
-                            // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs
-                            timeout(time: 25, unit: 'MINUTES') {
-                                bat 'corepack pnpm preflight:app --fetch'
+                            stage('Windows app: preflight:app') {
+                                // the app's smoke, on the real desktop: it builds the unpacked app itself and may fetch what the packager needs
+                                timeout(time: 25, unit: 'MINUTES') {
+                                    bat 'corepack pnpm preflight:app --fetch'
+                                }
                             }
-                        }
-                        stage('Windows app: build:desktop') {
-                            timeout(time: 30, unit: 'MINUTES') {
-                                bat 'corepack pnpm build:desktop --fetch'
+                            stage('Windows app: build:desktop') {
+                                timeout(time: 30, unit: 'MINUTES') {
+                                    bat 'corepack pnpm build:desktop --fetch'
+                                }
                             }
-                        }
-                        stage('Windows app: hand over') {
-                            // the installer and the zip, alone, with a record of their size and hash: what the controller unstashes, checks before the tag and archives after it
-                            timeout(time: 15, unit: 'MINUTES') {
-                                bat 'node scripts/ci-desktop.mjs collect'
-                                stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
+                            stage('Windows app: hand over') {
+                                // the installer and the zip, alone, with a record of their size and hash: what the controller unstashes, checks before the tag and archives after it
+                                timeout(time: 15, unit: 'MINUTES') {
+                                    bat 'node scripts/ci-desktop.mjs collect'
+                                    stash name: 'aim-desktop', includes: 'aim-desktop/*,aim-desktop-record.json'
+                                }
                             }
                         }
                     }
@@ -408,8 +420,11 @@ node {
                         timeout(time: 5, unit: 'MINUTES') {
                             if (fileExists('scripts/ci-desktop.mjs')) {
                                 def status = bat(returnStatus: true, script: 'node scripts/ci-desktop.mjs clean')
-                                if (status != 0) {
-                                    leftover = "the Windows app left the shared desktop dirty (clean-up exit ${status}): a process of the built app was still running, or could not be ended; the console names it. That is a failure of the smoke"
+                                if (status == 1) {
+                                    leftover = "the Windows app left the shared desktop dirty: a process of the built app was still running (ended by the clean-up, or it could not be ended); the console names it by name and pid. That is a failure of the smoke"
+                                    currentBuild.description = leftover
+                                } else if (status != 0) {
+                                    leftover = "the Windows agent's clean-up could not tell whether the shared desktop is clean (exit ${status}: it could not run or could not read the process list); see the console. This is not a finding about the smoke"
                                     currentBuild.description = leftover
                                 }
                             } else {
@@ -786,21 +801,25 @@ node {
 
     stage('Archive Windows app') {
         // After the quality gate and the git tag, on the controller (D112: the installers are kept on the Jenkins build page until GitHub releases exist): the two files the lane delivered, with a
-        // SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. Before the platform
-        // image's push: this is local and cheap, and the push is the stage that can wait on a network. An archive that fails after the tag is up leaves a release without its installers, which the
-        // console and the build description say (RELEASE vN IS INCOMPLETE) with the repair; the build stops here, so the arm64 image is not pushed either, and the same repair makes both.
+        // SHA256SUMS file made from the bytes that are here, are archived under aim-desktop/ ("Build Artifacts" of the build). Nothing is archived for a build that did not release. The build that
+        // archived them is marked to be kept (the job's discarder keeps the artifacts of its five newest builds, and a release must not lose its installers to five later plain builds; an owner un-keeps it with
+        // "Keep this build forever" on its page); a build that archived nothing is never marked.
+        // The two deliveries after the tag, this archive and the arm64 image's push, are independent: a failure here is kept (`archiveFailure`) and the push still runs; the stage after the push
+        // tells what is missing in ONE line (RELEASE vN IS INCOMPLETE) with the repair, and fails the build.
         if (released && platformsNow) {
             try {
                 withEnv(["VERSION=${version}"]) {
                     sh 'node scripts/ci-desktop.mjs sums'
                 }
                 archiveArtifacts artifacts: 'aim-desktop/*', allowEmptyArchive: false
+                try {
+                    currentBuild.keepLog = true
+                } catch (keepError) {
+                    echo "the archive is there, but this build could not be marked to be kept (${keepError}): mark it by hand with Keep this build forever, or five later builds will drop its installers"
+                }
             } catch (e) {
-                def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves (a plain Build Now would make no platform work)'
-                def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, makes the Windows app again, archives it and pushes the arm64 image"
-                echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the Windows installer, the zip and SHA256SUMS were NOT archived (${e}), and the build stopped here, so the arm64 image was NOT pushed either. To repair: ${repair}."
-                currentBuild.description = "v${version} tagged, the Windows app NOT archived and the arm64 image NOT pushed: ${repair}"
-                throw e
+                archiveFailure = e
+                echo "the Windows installer, the zip and SHA256SUMS were NOT archived (${e}); the arm64 image is still pushed, and the stage Release verdict says what is missing"
             }
         } else {
             echo 'no Windows app to archive (this build made none, or it did not release: no tag, so nothing is archived)'
@@ -812,7 +831,7 @@ node {
         // :<version>-<suffix> (main also :latest-<suffix>), the tags scripts/ci-images.mjs names (no sha tag). It checks the
         // image's own platform first and removes what this build made afterwards. A rebuild of a tagged commit re-pushes both images.
         // The tag and the amd64 image exist by now, so a push that fails here (the agent went away, the registry refused or stalled, a bound ran out, the user aborted)
-        // leaves a release with fewer than two images: `platformsPushed` says which, and the catch below says so in the console and the build description, with the repair.
+        // leaves a release with fewer than two images: `platformsPushed` says which, and the catch below keeps the failure: the stage Release verdict says so in the console and the build description, with the repair, together with the Windows app's archive if that failed too.
         if (released && platformsNow) {
             try {
                 onAgent('linux-arm64', 30) {
@@ -839,24 +858,52 @@ node {
                 for (def key : ['arm64']) {
                     if (!platformsPushed.contains(key)) { notPushed << key }
                 }
-                def missing = notPushed.join(' and ')
-                // main builds both images by itself; a branch build got the platform image only because BUILD_PLATFORMS was ticked, and a plain Build Now would run with the default (false) and push the amd64 image only
-                def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves (a plain Build Now would make no platform images)'
-                def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, builds both images again and pushes both"
-                if (notPushed.isEmpty()) {
-                    // The push finished and something after it failed (the agent lost in its finally): no image is missing, and the text must not say one is.
-                    echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and the platform image was pushed; the build failed after it (${e}). Check the registry for :${version}-arm64: if it is there, nothing needs repair."
-                    currentBuild.description = "v${version} tagged, the platform image pushed, the build failed after it"
-                } else {
-                    echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; the ${missing} image was NOT pushed (${e}). To repair: ${repair}."
-                    currentBuild.description = "v${version} tagged, ${missing} image NOT pushed: ${repair}"
-                }
-                throw e
+                // kept, not thrown: the stage Release verdict tells what is missing, with the Windows app's archive if that failed too, in one text
+                pushFailure = e
+                pushNotPushed = notPushed
+                echo "the platform image push did not finish (${e}); the stage Release verdict says what is missing and the repair"
             }
         } else {
             echo 'no platform images to push (this build made none, or it did not release: no tag, so nothing of them is pushed)'
             // built for a build that then did not release (a branch build that asked, an UNSTABLE build): nothing is pushed, so remove them now (a no-op when none were built)
             cleanPlatformImages(platformsBuilt, imageEnv)
+        }
+    }
+
+    stage('Release verdict') {
+        // After the tag, the release has two deliveries that do not depend on each other: the Windows app's archive and the arm64 image's push. Each was attempted whatever happened to the other;
+        // what did not arrive is said HERE, once, with the repair, in the console and in the build description, and the build then fails. A push that finished and failed after it (the agent lost
+        // in its finally) misses no image, and the text must not say one is missing. The stash is gone when the build ends, so the repair is a new run of this commit, which finds the tag and
+        // treats it as a rebuild.
+        def lacking = []
+        def repairs = []
+        def missing = []
+        if (archiveFailure != null) {
+            lacking << 'the Windows app (installer, zip, SHA256SUMS) NOT archived'
+            missing << "the Windows installer, the zip and SHA256SUMS were NOT archived (${archiveFailure})"
+            repairs << 'makes the Windows app again and archives it'
+        }
+        if (pushFailure != null && !pushNotPushed.isEmpty()) {
+            lacking << "the ${pushNotPushed.join(' and ')} image NOT pushed"
+            missing << "the ${pushNotPushed.join(' and ')} image was NOT pushed (${pushFailure})"
+            repairs << 'builds the platform image again and pushes it'
+        }
+        if (!missing.isEmpty()) {
+            // main makes the platform work by itself; a branch build got it only because BUILD_PLATFORMS was ticked, and a plain Build Now would run with the default (false) and make none
+            def again = env.BRANCH_NAME == 'main' ? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves (a plain Build Now would make no platform work)'
+            def repair = "run this build again on the SAME commit (${again}): it finds v${version} on HEAD, treats it as a rebuild, ${repairs.join(' and ')}"
+            echo "RELEASE v${version} IS INCOMPLETE: the git tag and the linux/amd64 image exist; ${missing.join('; and ')}. To repair: ${repair}."
+            currentBuild.description = "v${version} tagged, ${lacking.join(' and ')}: ${repair}"
+        } else if (pushFailure != null) {
+            // The push finished and something after it failed: no image is missing, and the text must not say one is.
+            echo "RELEASE v${version}: the git tag and the linux/amd64 image exist, and the platform image was pushed; the build failed after it (${pushFailure}). Check the registry for :${version}-arm64: if it is there, nothing needs repair."
+            currentBuild.description = "v${version} tagged, the platform image pushed, the build failed after it"
+        }
+        if (archiveFailure != null) {
+            throw archiveFailure
+        }
+        if (pushFailure != null) {
+            throw pushFailure
         }
     }
 

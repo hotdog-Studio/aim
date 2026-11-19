@@ -3,18 +3,25 @@
 // the process list and the process killer are fakes; nothing here needs Windows or Jenkins. `corepack pnpm test:scripts` runs it.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { once } from 'node:events';
 
 import {
   artifactNames,
+  BASELINE_FILE,
   BUILD_FOLDER,
+  crashDialogsOf,
   DESKTOP_FOLDER,
   deliveryProblems,
+  endWindowsProcess,
   folderProblems,
   leftoversOf,
+  listWindowsProcesses,
   parseRecord,
   RECORD_FILE,
   recordText,
@@ -94,7 +101,7 @@ describe('the sums file', () => {
   it('names every artifact once, and nothing else', () => {
     assert.deepEqual(sumsProblems(sumsText(entries), NAMES.all), []);
     assert.equal(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all).length, 1);
-    assert.match(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all)[0], /does not name AIM-1\.19\.3-win-x64\.zip/);
+    assert.match(sumsProblems(`${HASH_A}  ${NAMES.installer}\n`, NAMES.all)[0], /does not name AIM-.*\.zip/);
     assert.match(sumsProblems(`${sumsText(entries)}${HASH_A}  extra.bin\n`, NAMES.all).join('\n'), /extra\.bin/);
   });
 
@@ -105,6 +112,15 @@ describe('the sums file', () => {
     assert.notDeepEqual(sumsProblems(`abc  ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`, NAMES.all), []);
     assert.notDeepEqual(sumsProblems(`${HASH_A} ${NAMES.installer}\n${HASH_B}  ${NAMES.zip}\n`, NAMES.all), []);
     assert.notDeepEqual(sumsProblems(sumsText(entries).trimEnd(), NAMES.all), [], 'no final LF');
+  });
+
+  it('handles a name with a space in it (the form is `<sha256>  <name>`, the name is the rest of the line)', () => {
+    const spaced = [{ name: 'AIM x.exe', sha256: HASH_A }, { name: NAMES.zip, sha256: HASH_B }];
+    const text = sumsText(spaced);
+    assert.ok(text.includes(`${HASH_A}  AIM x.exe
+`));
+    assert.deepEqual(sumsProblems(text, ['AIM x.exe', NAMES.zip]), []);
+    assert.notDeepEqual(sumsProblems(text, ['AIM', NAMES.zip]), [], 'the whole name counts, not its first word');
   });
 
   it('will not write a hash that is not 64 lower-case hex characters', () => {
@@ -194,12 +210,104 @@ describe('the leftovers of a build on the shared desktop', () => {
     assert.deepEqual(left(loop, { ownPid: 1 }), []);
   });
 
-  it('include a crash dialog (WerFault.exe) wherever it runs: a modal dialog left open is the same failure', () => {
+  it('include a crash dialog (WerFault.exe) that was not open when the lane began, wherever it runs: a modal dialog left open is the same failure', () => {
     const dialog = [{ pid: 55, ppid: 4, name: 'WerFault.exe', path: String.raw`C:\Windows\System32\WerFault.exe` }];
-    const [found] = left(dialog);
+    const [found] = left(dialog, { baseline: [] });
     assert.equal(found.pid, 55);
     assert.match(found.why, /crash dialog/);
-    assert.equal(left([{ ...dialog[0], name: 'werfault.exe' }]).length, 1);
+    assert.equal(left([{ ...dialog[0], name: 'werfault.exe' }], { baseline: [] }).length, 1);
+  });
+
+  it('do not charge a crash dialog that was already open at the start (the baseline), nor count any when there is no baseline', () => {
+    const dialogs = [
+      { pid: 55, ppid: 4, name: 'WerFault.exe', path: String.raw`C:\Windows\System32\WerFault.exe` },
+      { pid: 56, ppid: 4, name: 'WerFault.exe', path: String.raw`C:\Windows\System32\WerFault.exe` },
+    ];
+    assert.deepEqual(left(dialogs, { baseline: [55] }).map((l) => l.pid), [56]);
+    assert.deepEqual(left(dialogs), [], 'nothing was recorded at the start, so nothing can be told from an old dialog');
+    assert.deepEqual(crashDialogsOf([...dialogs, ...processes]), [55, 56]);
+  });
+
+  it('find the smoke\'s own leftover: a program in a folder under the workspace whose name has a space and a non-ASCII letter (dist/desktop-smoke)', () => {
+    const folder = String.raw`C:\jenkins\workspace\aim_s19-desktop\dist\desktop-smoke\José Müller app`;
+    const smoke = [
+      { pid: 80, ppid: 4, name: 'AIM.exe', path: `${folder}\\AIM.exe` },
+      { pid: 81, ppid: 80, name: 'node.exe', path: `${folder}\\resources\\node\\node.exe` },
+    ];
+    assert.deepEqual(left(smoke).map((l) => l.pid), [80, 81]);
+    assert.ok(left(smoke).every((l) => l.path.includes('José Müller app')), 'the name comes through whole');
+    const sibling = [{ pid: 82, ppid: 4, name: 'AIM.exe', path: String.raw`C:\jenkins\workspace\aim_s19-desktop2\dist\desktop-smoke\José Müller app\AIM.exe` }];
+    assert.deepEqual(left(sibling), [], 'another workspace is not this one');
+    // a workspace that itself has a space and a non-ASCII letter
+    const odd = String.raw`C:\jenkins\workspace\aïm s19`;
+    assert.equal(leftoversOf([{ pid: 9, ppid: 4, name: 'AIM.exe', path: `${odd}\\dist\\AIM.exe` }], { workspace: odd, ownPid: 999 }).length, 1);
+    assert.equal(leftoversOf([{ pid: 9, ppid: 4, name: 'AIM.exe', path: `${odd}2\\dist\\AIM.exe` }], { workspace: odd, ownPid: 999 }).length, 0);
+  });
+});
+
+describe('the process list as PowerShell prints it (through a fake of the command)', () => {
+  const printed = (text) => async () => ({ stdout: text });
+  const ONE = String.raw`C:\José Müller\a.exe`;
+
+  it('asks PowerShell for UTF-8 without a byte order mark, and reads one process or many, with or without a BOM', async () => {
+    let asked;
+    const run = async (file, args) => {
+      asked = { file, args };
+      return { stdout: `\uFEFF${JSON.stringify([{ pid: 1, ppid: 0, name: 'a.exe', path: ONE }, { pid: 2, ppid: 1, name: 'b.exe', path: null }])}` };
+    };
+    const list = await listWindowsProcesses(run);
+    assert.match(asked.args.join(' '), /\[Console\]::OutputEncoding = \[Text\.UTF8Encoding\]::new\(\$false\)/);
+    assert.match(asked.file, /powershell\.exe$/i);
+    assert.deepEqual(list, [
+      { pid: 1, ppid: 0, name: 'a.exe', path: ONE },
+      { pid: 2, ppid: 1, name: 'b.exe', path: null },
+    ]);
+    const single = await listWindowsProcesses(printed(JSON.stringify({ pid: 3, ppid: 0, name: 'c.exe', path: ONE })));
+    assert.deepEqual(single, [{ pid: 3, ppid: 0, name: 'c.exe', path: ONE }]);
+  });
+});
+
+describe('the real process list and the real end of a process (Windows only)', { skip: process.platform !== 'win32' && 'Windows only: PowerShell\'s process list and taskkill' }, () => {
+  /** A copy of this machine's node.exe under a folder whose name has a space and a non-ASCII letter, running for a minute unless it is ended. */
+  async function startChild(folder) {
+    const home = path.join(folder, 'José Müller app');
+    await mkdir(home, { recursive: true });
+    const program = path.join(home, 'node.exe');
+    await copyFile(process.execPath, program);
+    const child = spawn(program, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
+    await once(child, 'spawn');
+    return { child, program };
+  }
+
+  it('lists a real child started from such a folder, its path whole (no U+FFFD), and the decision finds it by the folder', { timeout: 30_000 }, async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
+    const { child, program } = await startChild(folder);
+    try {
+      const list = await listWindowsProcesses();
+      const mine = list.find((p) => p.pid === child.pid);
+      assert.ok(mine, 'the child is in the list');
+      assert.ok(!String(mine.path).includes('\uFFFD'), `the path came back garbled: ${mine.path}`);
+      assert.equal(mine.path.toLowerCase(), program.toLowerCase());
+      assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }).map((l) => l.pid), [child.pid]);
+    } finally {
+      child.kill();
+      await once(child, 'exit');
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
+
+  it('ends a real child of its own, and the next list no longer has it', { timeout: 30_000 }, async () => {
+    const folder = await mkdtemp(path.join(tmpdir(), 'aim ci ünï '));
+    const { child } = await startChild(folder);
+    try {
+      const exited = once(child, 'exit');
+      await endWindowsProcess(child.pid);
+      await exited;
+      const list = await listWindowsProcesses();
+      assert.deepEqual(leftoversOf(list, { workspace: folder, ownPid: process.pid }), [], 'nothing of the folder is running any more');
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
   });
 });
 
@@ -267,7 +375,7 @@ describe('collect: the two files go to the lane\'s folder with a record', () => 
     await fakeBuild({ installer: '' });
     const empty = await run(['collect']);
     assert.equal(empty.code, 1);
-    assert.match(empty.text, /AIM-1\.19\.3-win-x64-setup\.exe is empty/);
+    assert.match(empty.text, /AIM-.*-setup\.exe is empty/);
     await rm(path.join(root, BUILD_FOLDER), { recursive: true });
     await fakeBuild({ version: '1.19.2' });
     assert.equal((await run(['collect'])).code, 1, 'the artifacts must carry the version the Version stage decided');
@@ -432,13 +540,62 @@ describe('clean: the lane leaves the desktop as the next build expects it', () =
     assert.equal(code, 2);
     assert.match(text, /Windows/);
   });
+
+  it('exits 3, not 1, when the process list cannot be read: it is not known whether the desktop is clean, and nothing is called a leftover', async () => {
+    const list = async () => {
+      throw new Error('powershell.exe is not here');
+    };
+    const { code, text } = await run(['clean'], {}, { ...asWindows, list, end: async () => undefined });
+    assert.equal(code, 3);
+    assert.match(text, /could not read the process list \(powershell\.exe is not here\).*not known whether the desktop is clean/);
+    assert.ok(!/LEFTOVER/.test(text));
+  });
+
+  it('finds the smoke\'s leftover in a folder with a space and a non-ASCII letter under the workspace, and ends it', async () => {
+    const fake = machine([{ pid: 41, ppid: 4, name: 'AIM.exe', path: String.raw`C:\agent\ws\dist\desktop-smoke\José Müller app\AIM.exe` }]);
+    const { code, text } = await run(['clean'], {}, { ...asWindows, ...fake });
+    assert.equal(code, 1);
+    assert.match(text, /LEFTOVER AIM\.exe pid 41 .*José Müller app/);
+    assert.deepEqual(fake.ended, [41]);
+  });
+
+  it('charges a crash dialog only when it is not in the baseline the lane recorded; with no baseline file it counts none', async () => {
+    const dialogs = [{ pid: 51, ppid: 4, name: 'WerFault.exe', path: String.raw`C:\Windows\System32\WerFault.exe` }, { pid: 52, ppid: 4, name: 'WerFault.exe', path: String.raw`C:\Windows\System32\WerFault.exe` }];
+    await writeFile(path.join(root, BASELINE_FILE), JSON.stringify({ crashDialogs: [51] }));
+    const fake = machine(dialogs);
+    const { code, text } = await run(['clean'], {}, { ...asWindows, workspace: root, ...fake });
+    assert.equal(code, 1);
+    assert.deepEqual(fake.ended, [52]);
+    assert.match(text, /crash dialog/);
+    await rm(path.join(root, BASELINE_FILE));
+    const none = machine(dialogs);
+    assert.equal((await run(['clean'], {}, { ...asWindows, workspace: root, ...none })).code, 0);
+    assert.deepEqual(none.ended, []);
+  });
+});
+
+describe('baseline: the crash dialogs already open when the lane begins', () => {
+  it('writes the pids of the WerFault.exe processes it finds and says so', async () => {
+    const list = async () => [{ pid: 7, ppid: 4, name: 'WerFault.exe', path: null }, { pid: 8, ppid: 4, name: 'node.exe', path: null }];
+    const { code, text } = await run(['baseline'], { VERSION: '' }, { platform: 'win32', list });
+    assert.equal(code, 0, text);
+    assert.deepEqual(JSON.parse(await readFile(path.join(root, BASELINE_FILE), 'utf8')), { crashDialogs: [7] });
+    assert.match(text, /1 crash dialog\(s\) already open \(pid 7\)/);
+  });
+
+  it('needs no VERSION, refuses off Windows (2) and exits 3 when the list cannot be read, writing nothing then', async () => {
+    assert.equal((await run(['baseline'], {}, { platform: 'linux', list: async () => [] })).code, 2);
+    const failing = await run(['baseline'], {}, { platform: 'win32', list: async () => { throw new Error('no'); } });
+    assert.equal(failing.code, 3);
+    assert.deepEqual(await readdir(root), []);
+  });
 });
 
 describe('the command line', () => {
   it('exits 2 for an unknown command and for a command that needs VERSION without one', async () => {
     const unknown = await run(['frobnicate']);
     assert.equal(unknown.code, 2);
-    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|stamp\|clean/);
+    assert.match(unknown.text, /usage: ci-desktop\.mjs collect\|verify\|sums\|stamp\|baseline\|clean/);
     for (const command of ['collect', 'verify', 'sums', 'stamp']) {
       const missing = await run([command], { VERSION: '' });
       assert.equal(missing.code, 2, command);

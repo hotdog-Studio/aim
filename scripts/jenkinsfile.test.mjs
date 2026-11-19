@@ -171,7 +171,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['windows-desktop', 10, 240], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 255], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -294,19 +294,14 @@ describe('a tag never goes up with a platform image that cannot be pushed, and a
     assert.ok(!/ci-images\.mjs (push|clean|build|check)/.test(ready), 'it only looks');
   });
 
-  it('the push stage names what was pushed, and a failed push says in the console and the build description that the release is incomplete, which image is missing, and the repair', () => {
+  it('the push stage records what was pushed and keeps a failed push instead of throwing it: the Release verdict stage tells what is missing (the two deliveries after the tag are independent)', () => {
     const push = stageText('Push platform images');
     assert.equal(code.split("platformsPushed << ").length - 1, 1, 'recorded after the push returned');
     assert.match(push, /sh 'node scripts\/ci-images\.mjs push arm64'\s+\}\s+platformsPushed << 'arm64'/);
-    assert.match(push, /\} catch \(e\) \{[\s\S]*RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the \$\{missing\} image was NOT pushed[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
-    assert.match(push, /run this build again on the SAME commit/);
-    // M1: main rebuilds with Build Now; a branch build that asked must ask again, a plain Build Now would make no platform images
-    assert.match(push, /def again = env\.BRANCH_NAME == 'main' \? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves \(a plain Build Now would make no platform images\)'/);
-    assert.match(push, /def repair = "run this build again on the SAME commit \(\$\{again\}\)/);
-    // m2: when the push finished and something after it failed, no image is missing, and the text says so instead of naming an empty one
-    assert.match(push, /if \(notPushed\.isEmpty\(\)\) \{[\s\S]*the platform image was pushed; the build failed after it[\s\S]*\} else \{\s+echo "RELEASE v\$\{version\} IS INCOMPLETE/);
-    assert.ok(push.indexOf('notPushed.isEmpty()') < push.indexOf('the ${missing} image was NOT pushed'), 'the missing-image text lives only in the branch that has a missing image');
-    assert.ok(push.indexOf("onAgent('linux-arm64', 30)") < push.indexOf('RELEASE v'), 'said after the push ended');
+    assert.match(push, /\} catch \(e\) \{[\s\S]*if \(!platformsPushed\.contains\(key\)\) \{ notPushed << key \}[\s\S]*pushFailure = e\s+pushNotPushed = notPushed/);
+    assert.ok(!/throw/.test(push), 'a failed push is kept, and thrown by the Release verdict stage, after the archive was attempted too');
+    assert.ok(!/IS INCOMPLETE/.test(push), 'one text, in one place: the Release verdict stage');
+    assert.ok(push.indexOf("onAgent('linux-arm64', 30)") < push.indexOf('pushFailure = e'), 'kept after the push ended');
   });
 
   it('prints what the arm64 engine holds after the clean, for the owner\'s decision on its build cache (M12), without pruning anything', () => {
@@ -350,10 +345,11 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
     const version = stageText('Version');
     assert.ok(version.indexOf("platformImages = sh(returnStdout: true, script: 'node scripts/ci-images.mjs mode').trim()") >= 0);
     assert.ok(version.indexOf('ci-images.mjs mode') < version.indexOf('gitCred'), 'before anything else of the stage');
-    assert.match(version, /if \(platformImages == 'off'\) \{\s+currentBuild\.description = 'linux\/amd64 only \(AIM_PLATFORM_IMAGES=off\)'\s+echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE/);
+    assert.match(version, /if \(platformImages == 'off'\) \{\s+currentBuild\.description = 'linux\/amd64 only, no arm64 image and no Windows app \(AIM_PLATFORM_IMAGES=off\)'\s+echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE/);
     assert.ok(version.indexOf("platformImages == 'off'") < version.indexOf('platformsWanted('), 'the switch is read before the decision');
     assert.match(code, /def platformImages = 'on'/, 'the default is on: the arm64 image is required of a build that makes platform images');
     assert.match(raw, /AIM_PLATFORM_IMAGES {4}unset or 'on'/);
+    assert.match(raw, /AIM_PLATFORM_IMAGES {4}unset or 'on'[^\n]*\n[^\n]*image and the Windows app \(the default\); 'off': this build is linux\/amd64 only, with NO ARM64 IMAGE AND NO WINDOWS APP/, 'the header says the switch takes the Windows app away too');
   });
 
   it('a failed or aborted platform build is cleaned at once from the controller (container by name first), not only at the pipeline end', () => {
@@ -399,15 +395,16 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
 
   it('stamps the release\'s version AFTER the tests that need a root version of the form 1.N.0 (scripts/workspace-packages.test.mjs) and before the smoke and the build', () => {
     inOrder(desktopText, ["bat 'corepack pnpm test:scripts'", "bat 'corepack pnpm test:ci'", "bat 'corepack pnpm preflight:native'", "bat 'corepack pnpm preflight:lane:native'", "bat 'node scripts/ci-desktop.mjs stamp'", "bat 'corepack pnpm preflight:app --fetch'", "bat 'corepack pnpm build:desktop --fetch'"]);
-    assert.match(desktopText, /withEnv\(imageEnv\) \{\s+stage\('Windows app: checkout'\)/, 'the Version stage\'s one definition of the agent\'s environment, VERSION among it');
+    assert.match(desktopText, /withEnv\(laneEnv\) \{\s+stage\('Windows app: checkout'\)/);
+    assert.match(desktopText, /def laneEnv = \['COREPACK_ENABLE_DOWNLOAD_PROMPT=0', 'CI=true', 'CYPRESS_INSTALL_BINARY=0'\]/);
   });
 
-  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 240 for the work, and the sum of the steps\' own bounds fits in it', () => {
-    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 240)").length - 1, 1);
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 255 for the work (the wait for the node and the gaps between stages count against it), and the sum of the steps\' own bounds leaves room in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 255)").length - 1, 1);
     assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
     const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
     assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
-    assert.ok(sumOf(bounds) <= 240, 'the steps fit in the lane\'s bound, so a hung step is reported as that step');
+    assert.ok(sumOf(bounds) + 10 + 5 <= 255, 'the steps, the ten minutes the node may take to come and some time between stages fit in the lane\'s bound, so a hung step is reported as that step');
     for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
   });
 
@@ -418,7 +415,29 @@ describe('the Windows app lane (design 6.11, D112: on main or on request, beside
     assert.match(desktopText, /if \(got\.GIT_COMMIT != commit\) \{\s+error "windows-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"/);
   });
 
-  it('stops at the step that fails: no catchError around a step (the stages after it are not run), and the one in the lane is the red marker\'s', () => {
+  it('starts no Windows container image: nothing in the lane talks to docker', () => {
+    assert.ok(!/docker/i.test(desktopText), 'the Windows container image is gone (design 6.11); the lane builds an app, not an image');
+  });
+
+  it('gives the tests only what pnpm needs, and VERSION only to the steps that make the artifacts (stamp, smoke, build, hand over): the tests do not see BRANCH_NAME, VERSION, SHA or TARGET', () => {
+    assert.ok(!/imageEnv/.test(desktopText), 'the arm64 lane\'s environment is not the Windows lane\'s');
+    const versioned = desktopText.slice(desktopText.indexOf('withEnv(["VERSION=${version}"]) {'));
+    assert.match(desktopText, /withEnv\(\["VERSION=\$\{version\}"\]\) \{\s+stage\('Windows app: version'\)/);
+    for (const name of ['version', 'preflight:app', 'build:desktop', 'hand over']) assert.ok(versioned.includes(`stage('Windows app: ${name}')`), `${name} runs with VERSION`);
+    for (const name of ['install', 'tools:fetch', 'test:scripts', 'test:ci', 'preflight:native', 'preflight:lane:native']) assert.ok(!versioned.includes(`stage('Windows app: ${name}')`), `${name} runs without it`);
+    assert.equal(desktopText.split('VERSION=').length - 1, 1);
+  });
+
+  it('records the crash dialogs already open right after the checkout, so the clean-up does not charge an old one to the lane', () => {
+    assert.match(stageText('Windows app: checkout'), /def got = checkout scm[\s\S]*bat 'node scripts\/ci-desktop\.mjs baseline'/);
+  });
+
+  it('tells a leftover (clean exit 1: a failure of the smoke) from a clean-up that could not tell (any other exit: not a finding about the smoke)', () => {
+    const clean = stageText(CLEAN_STAGE);
+    assert.match(clean, /if \(status == 1\) \{\s+leftover = "[^"]*a failure of the smoke"\s+currentBuild\.description = leftover\s+\} else if \(status != 0\) \{\s+leftover = "[^"]*could not tell whether the shared desktop is clean \(exit \$\{status\}[^"]*not a finding about the smoke"\s+currentBuild\.description = leftover\s+\}/);
+  });
+
+  it('stops at the step that fails: no catchError around a step (the stages after it never start, so the stage view does not show them), and the one in the lane is the red marker\'s', () => {
     assert.equal(desktopText.split('catchError(').length - 1, 1);
     assert.match(desktopText, /stage\('Windows app failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}/);
   });
@@ -497,12 +516,34 @@ describe('the Windows app is handed over, checked before the tag, archived after
     assert.match(archive, /withEnv\(\["VERSION=\$\{version\}"\]\)/);
   });
 
-  it('says RELEASE vN IS INCOMPLETE in the console and the build description when the tag is up and the archive failed, with what is missing and the repair', () => {
+  it('the archive and the arm64 push are independent: a failed archive is kept and the push still runs, a failed push is kept and the verdict still says the archive too', () => {
     const archive = stageText('Archive Windows app');
-    assert.match(archive, /\} catch \(e\) \{[\s\S]*echo "RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{e\}\)[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
-    assert.match(archive, /def repair = "run this build again on the SAME commit \(\$\{again\}\)/);
-    assert.match(archive, /def again = env\.BRANCH_NAME == 'main' \? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves \(a plain Build Now would make no platform work\)'/);
-    assert.ok(archive.indexOf('} catch (e) {') > archive.indexOf('archiveArtifacts'), 'said after the archive step ended');
+    assert.match(archive, /\} catch \(e\) \{\s+archiveFailure = e\s+echo "the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{e\}\)/);
+    assert.ok(!/throw|error /.test(archive), 'the archive stage ends normally: the push is attempted whatever happened');
+    assert.ok(at("stage('Archive Windows app') {") < at("stage('Push platform images') {") && at("stage('Push platform images') {") < at("stage('Release verdict') {") && at("stage('Release verdict') {") < at("stage('Cleanup') {"));
+  });
+
+  it('says ONE RELEASE vN IS INCOMPLETE text in the console and the build description, listing everything missing with the repair, and throws at the end: the archive alone, the push alone, both', () => {
+    const verdict = stageText('Release verdict');
+    assert.equal(code.split('IS INCOMPLETE').length - 1, 1, 'one text, in one place');
+    assert.match(verdict, /if \(archiveFailure != null\) \{\s+lacking << [^\n]+\n\s+missing << "the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{archiveFailure\}\)"\s+repairs << 'makes the Windows app again and archives it'/);
+    assert.match(verdict, /if \(pushFailure != null && !pushNotPushed\.isEmpty\(\)\) \{\s+lacking << [^\n]+\n\s+missing << "the \$\{pushNotPushed\.join\(' and '\)\} image was NOT pushed \(\$\{pushFailure\}\)"\s+repairs << 'builds the platform image again and pushes it'/);
+    assert.match(verdict, /echo "RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; \$\{missing\.join\('; and '\)\}\. To repair: \$\{repair\}\."\s+currentBuild\.description = "v\$\{version\} tagged, \$\{lacking\.join\(' and '\)\}: \$\{repair\}"/);
+    assert.match(verdict, /def repair = "run this build again on the SAME commit \(\$\{again\}\): it finds v\$\{version\} on HEAD, treats it as a rebuild, \$\{repairs\.join\(' and '\)\}"/);
+    assert.match(verdict, /def again = env\.BRANCH_NAME == 'main' \? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves \(a plain Build Now would make no platform work\)'/);
+    // a push that finished and failed after it misses no image: the text must not say one is missing
+    assert.match(verdict, /\} else if \(pushFailure != null\) \{[\s\S]*the platform image was pushed; the build failed after it/);
+    // the build fails at the end, with the first failure, whichever of the two it was
+    assert.match(verdict, /if \(archiveFailure != null\) \{\s+throw archiveFailure\s+\}\s+if \(pushFailure != null\) \{\s+throw pushFailure\s+\}\s+\}$/);
+    assert.ok(verdict.indexOf('IS INCOMPLETE') < verdict.indexOf('throw archiveFailure'), 'said before it throws');
+  });
+
+  it('marks the build that archived the Windows app to be kept, after the archive succeeded and only there: a plain build is never marked', () => {
+    const archive = stageText('Archive Windows app');
+    assert.equal(code.split('keepLog').length - 1, 1, 'one place');
+    assert.ok(archive.indexOf("archiveArtifacts artifacts: 'aim-desktop/*'") < archive.indexOf('currentBuild.keepLog = true'), 'after the archive');
+    assert.ok(archive.indexOf('if (released && platformsNow) {') < archive.indexOf('currentBuild.keepLog = true'), 'only for a build that released with the platform work');
+    assert.match(archive, /try \{\s+currentBuild\.keepLog = true\s+\} catch \(keepError\) \{\s+echo "the archive is there, but this build could not be marked to be kept/, 'a refusal to mark does not turn a good archive into a failed one');
   });
 
   it('stashes and unstashes the folder and the record by the names scripts/ci-desktop.mjs makes them under', () => {
@@ -512,9 +553,10 @@ describe('the Windows app is handed over, checked before the tag, archived after
     assert.ok(!/AIM-|win-x64/.test(code), 'the artifact names live in scripts/ci-desktop.mjs alone');
   });
 
-  it('the job keeps the artifacts of its five newest builds, and sets nothing about its build records', () => {
-    assert.match(code, /properties\(\[[\s\S]*buildDiscarder\(logRotator\(artifactNumToKeepStr: '5'\)\)[\s\S]*\]\)/);
-    assert.ok(!/numToKeepStr|daysToKeepStr|artifactDaysToKeepStr/.test(code.replace("artifactNumToKeepStr: '5'", '')), 'the build records are kept as they are today');
+  it('the job keeps the artifacts of its five newest builds and says in the open that every build record is kept (no count, no age): the property replaces the job\'s whole discarder', () => {
+    assert.match(code, /properties\(\[[\s\S]*buildDiscarder\(logRotator\(numToKeepStr: '-1', daysToKeepStr: '-1', artifactNumToKeepStr: '5', artifactDaysToKeepStr: '-1'\)\)[\s\S]*\]\)/);
+    assert.match(raw, /sets the job's WHOLE build discarder/, 'the comment says what the step does');
+    assert.ok(!/the build records stay as the job has them/.test(raw));
   });
 
   it('says in the Version stage that a build with platform work makes the Windows app too, and that the kill switch takes it away with the arm64 image', () => {

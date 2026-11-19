@@ -435,6 +435,12 @@
       "cases": 2
     },
     {
+      "file": "scripts/ci-desktop.test.mjs",
+      "title": "the real process list and the real end of a process (Windows only)",
+      "group": "windows-real-os",
+      "cases": 2
+    },
+    {
       "file": "scripts/dev.test.mjs",
       "title": "stops both on Ctrl-C (SIGINT) and exits 0",
       "group": "posix-signals",
