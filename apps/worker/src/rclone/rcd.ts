@@ -410,10 +410,13 @@ export class Rcd {
 
   /** How calls reach the child that is up; RcloneError (status 0) while none is, so nothing is sent to an address no child is known to hold. */
   private reachable(): Endpoint {
-    const proc = this.proc;
-    // The child that went live and is still this one, and has not exited: after its exit (before its `close`, which can lag behind) its address may be another program's.
-    if (this.live === undefined || proc === null || proc.endpoint !== this.live || proc.exited) throw new RcloneError(0, 'rclone rcd unreachable: it is not running, so it has no address yet');
-    return this.live;
+    const { live, proc } = this;
+    const notRunning = (): RcloneError => new RcloneError(0, 'rclone rcd unreachable: it is not running, so it has no address yet');
+    // A child must have gone live and still be the current one (each alone, so a missing `proc` refuses whatever `live` is)...
+    if (live === undefined || proc === null) throw notRunning();
+    // ...and be the very child that went live and not have exited: after its exit (before its `close`, which can lag behind) its address may be another program's.
+    if (proc.endpoint !== live || proc.exited) throw notRunning();
+    return live;
   }
 
   /**

@@ -1591,6 +1591,50 @@ describe('Rcd credentials: a password made for each child (w3rcd)', () => {
     });
   });
 
+  // A call is sent only to the child that went live, that is still the current one and that has not exited. Four of the five ways to fail that are not
+  // reachable through the public methods (they clear what they change in order), so the private state is set directly to put the check to each one.
+  describe('a call is sent only to the child that went live, is still current and has not exited', () => {
+    type Inner = { live: unknown; proc: unknown };
+    const innerOf = (h: Harness): Inner => h.rcd as unknown as Inner;
+    const refusedCall = async (h: Harness): Promise<void> => {
+      const before = h.fetchMock.mock.calls.length;
+      expect(await outcome(h.rcd.listRemotes())).toMatchObject({ name: 'RcloneError', status: 0, message: 'rclone rcd unreachable: it is not running, so it has no address yet' });
+      expect(h.fetchMock.mock.calls).toHaveLength(before);
+    };
+
+    it('sends the call to the good case: live, current, not exited', async () => {
+      const h = await started({ route: () => Response.json({ remotes: ['local'] }) });
+      expect(await h.rcd.listRemotes()).toEqual(['local']);
+    });
+
+    it('refuses when no child went live', async () => {
+      const h = await started();
+      innerOf(h).live = undefined;
+      await refusedCall(h);
+    });
+
+    it('refuses when there is no current child, whatever went live', async () => {
+      const h = await started();
+      innerOf(h).proc = null;
+      await refusedCall(h);
+      innerOf(h).live = undefined;
+      await refusedCall(h);
+    });
+
+    it('refuses when the current child is another one than the one that went live', async () => {
+      const h = await started();
+      const other = await started();
+      innerOf(h).live = innerOf(other).live;
+      await refusedCall(h);
+    });
+
+    it('refuses when the child that went live has exited', async () => {
+      const h = await started();
+      h.children[0].exitCode = 2;
+      await refusedCall(h);
+    });
+  });
+
   describe('a child that has exited but not closed (a grandchild holds its pipes) is not asked anything', () => {
     /** The exit of the process, with `close` still waiting for its pipes. */
     const exitWithoutClose = (h: Harness): void => {
