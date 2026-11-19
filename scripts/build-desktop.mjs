@@ -112,6 +112,7 @@ export const REQUIRED_FILES = [
   'resources/icons/icon-unread.ico',
   'resources/aim/start.mjs',
   'resources/aim/web-entry.mjs',
+  'resources/aim/lan-door.mjs',
   'resources/aim/VERSION',
   'resources/aim/node/node.exe',
   'resources/aim/node/LICENSE',

@@ -137,8 +137,8 @@ describe('the layout check of an unpacked app', () => {
     assert.deepEqual(checkLayout(appDir, { version: VERSION }), []);
   });
 
-  it('needs the server folder: start.mjs, VERSION, node/node.exe, the helper', () => {
-    for (const file of ['resources/aim/start.mjs', 'resources/aim/VERSION', 'resources/aim/node/node.exe', 'resources/aim/helper/aim-helper.exe', 'resources/aim/node/LICENSE']) {
+  it('needs the server folder: start.mjs, web-entry.mjs, lan-door.mjs, VERSION, node/node.exe, the helper', () => {
+    for (const file of ['resources/aim/start.mjs', 'resources/aim/web-entry.mjs', 'resources/aim/lan-door.mjs', 'resources/aim/VERSION', 'resources/aim/node/node.exe', 'resources/aim/helper/aim-helper.exe', 'resources/aim/node/LICENSE']) {
       const appDir = path.join(dir, file.replaceAll('/', '_'));
       makeApp(appDir);
       rmSync(path.join(appDir, ...file.split('/')));

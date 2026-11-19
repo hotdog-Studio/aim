@@ -7,6 +7,7 @@
 //     web/                  Next's standalone output (the server is web/apps/web/server.js) with .next/static and public beside it
 //     start.mjs             the supervisor (scripts/start.mjs)
 //     web-entry.mjs         what the supervisor starts for the web: it loads web/apps/web/server.js, and ends with the supervisor (scripts/web-entry.mjs)
+//     lan-door.mjs          the door the supervisor starts when the desktop app lets other devices in (design 6.7): it imports nothing but Node's own modules (scripts/lan-door.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
 //     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
 //     node/                 AIM's own Node (design 6.1, D106): only with --with-node; the program and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
@@ -638,6 +639,7 @@ export async function buildApp({
   writeFileSync(path.join(out, 'VERSION'), `${version}\n`);
   cpSync(path.join(root, 'scripts', 'start.mjs'), path.join(out, 'start.mjs'));
   cpSync(path.join(root, 'scripts', 'web-entry.mjs'), path.join(out, 'web-entry.mjs'));
+  cpSync(path.join(root, 'scripts', 'lan-door.mjs'), path.join(out, 'lan-door.mjs'));
   log(`build-app: ${deploy.argv.slice(1).join(' ')}`);
   await runStep(run, deploy, root);
   pruneSqliteBuild(workerOut);
