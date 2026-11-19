@@ -129,6 +129,25 @@ describe('<OtherDevices> in the app window (design 6.7)', () => {
     cy.get('ul[aria-label="Addresses"]').should('not.exist');
   });
 
+  it('asks again every 3 seconds while a problem is shown under an off switch, so a sentence that has become wrong goes', () => {
+    cy.clock();
+    const sentence = 'Other devices are off now, but AIM could not save that: it will open to them again at its next start. Turn it off again then.';
+    const shell = installBridge({ otherDevices: { state: { ...OFF, problem: sentence } } });
+    mount();
+    cy.contains('p', sentence).should('be.visible');
+    cy.get('@getOtherDevices').its('callCount').should('equal', 1);
+    cy.tick(3000);
+    cy.get('@getOtherDevices').its('callCount').should('equal', 2);
+    // The shell saved the off meanwhile.
+    cy.then(() => shell.say(OFF));
+    cy.tick(3000);
+    cy.contains(sentence).should('not.exist');
+    // Nothing more to say: the asking stops.
+    cy.get('@getOtherDevices').its('callCount').should('equal', 3);
+    cy.tick(9000);
+    cy.get('@getOtherDevices').its('callCount').should('equal', 3);
+  });
+
   it('shows no problem line under a switch that is off and has nothing to say', () => {
     installBridge();
     mount();

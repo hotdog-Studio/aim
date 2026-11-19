@@ -245,6 +245,8 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
   let keptOffCount = 0;
   /** A turning-on is under way, from the question until it is decided. */
   let turningOn = false;
+  /** Counts the offs: a turning-on that was begun before the latest off ends without opening anything, so the last word wins in the file, in the door and in each answer. */
+  let generation = 0;
   /** The user turned the switch off and the file could not be written: kept for this run, written again at every change that works and when a stop is asked. */
   let pendingOff = false;
   let retrying: Promise<void> | undefined;
@@ -344,8 +346,11 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
     if (!deps.shown()) throw new OtherDevicesError(OTHER_DEVICES_HIDDEN);
     if (turningOn) throw new OtherDevicesError(asking ? OTHER_DEVICES_ASKING : OTHER_DEVICES_BUSY);
     turningOn = true;
+    const mine = generation;
     try {
       if (!(await allowed())) return state();
+      // An off came while the question was open: it is the last word, and the Allow opens nothing.
+      if (generation !== mine) return state();
       // The question was open for as long as the user took: AIM may have ended meanwhile.
       if (!deps.running()) throw notRunning();
       try {
@@ -354,6 +359,8 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
         deps.log(error);
         throw new OtherDevicesError(OTHER_DEVICES_FAILED);
       }
+      // An off came while the switch was being stored: its write follows this one, and the door stays shut.
+      if (generation !== mine) return state();
       if (!deps.running()) throw notRunning();
       decided = true;
       // An off that was not saved is dropped: the user has said on, and the file now says it too.
@@ -368,7 +375,8 @@ export function createOtherDevices(deps: OtherDevicesDeps): OtherDevices {
   }
 
   async function turnOff(): Promise<OtherDevicesState> {
-    // The door is closed first: a settings file that cannot be written must not keep it open.
+    // The door is closed first: a settings file that cannot be written must not keep it open. A turning-on that is under way is cancelled.
+    generation++;
     deps.lan('off');
     decided = false;
     door = { kind: 'off' };

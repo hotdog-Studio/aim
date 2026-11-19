@@ -146,6 +146,55 @@ describe('turning it on', () => {
     await call;
   });
 
+  it('does not ask for five seconds after a reveal that a page call caused, and a reveal by the user does not start that wait', async () => {
+    const h = await running({ tray: true });
+    h.handlers().mayClose();
+    await flush();
+    expect(h.shell.windowHidden()).toBe(true);
+    // A card is plugged in: the page asks the shell to show the window, which is on by default.
+    h.handlers().page.deviceAttached();
+    expect(h.shell.windowHidden()).toBe(false);
+    await expect(devices(h).set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+    expect(h.openDeviceQuestions()).toBe(0);
+    h.advanceMonotonic(4_999);
+    await expect(devices(h).set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+    h.advanceMonotonic(1);
+    const call = devices(h).set(true);
+    await flush();
+    expect(h.openDeviceQuestions()).toBe(1);
+    h.answerDevices(false);
+    await call;
+
+    // The tray's Open AIM is the user's own hand: the question is asked at once.
+    const own = await running({ tray: true });
+    own.handlers().mayClose();
+    await flush();
+    own.trayActions().open();
+    const asked = devices(own).set(true);
+    await flush();
+    expect(own.openDeviceQuestions()).toBe(1);
+    own.answerDevices(false);
+    await asked;
+  });
+
+  it('counts a window that is already in front as no page-caused reveal, and measures the five seconds on the clock that cannot go backwards', async () => {
+    const front = await running({ tray: true, front: true });
+    front.handlers().page.deviceAttached();
+    const call = devices(front).set(true);
+    await flush();
+    expect(front.openDeviceQuestions()).toBe(1);
+    front.answerDevices(false);
+    await call;
+
+    const behind = await running({ tray: true });
+    behind.handlers().mayClose();
+    await flush();
+    behind.handlers().page.deviceAttached();
+    // The wall clock moves, the clock that cannot go backwards does not.
+    behind.advance(60 * 60_000);
+    await expect(devices(behind).set(true)).rejects.toThrow(OTHER_DEVICES_HIDDEN);
+  });
+
   it('counts a question that cannot be shown as Keep off, logs it, and does not start the minute', async () => {
     const h = await running();
     const call = devices(h).set(true);
@@ -276,6 +325,78 @@ describe('turning it off', () => {
       await flush();
       expect(fails.file().otherDevices).toBe(true);
       expect(fails.server.stop).toHaveBeenCalledOnce();
+    });
+
+    it('does not hold back the stop when the write never returns: the stop line is sent after two seconds, the distrust first', async () => {
+      const h = await pending();
+      h.breakWrites(false);
+      h.holdWrites(true);
+      h.events.length = 0;
+      h.shell.requestStop();
+      expect(h.events[0]).toBe('distrust');
+      await flush();
+      expect(h.server.stop).not.toHaveBeenCalled();
+      const wait = h.sleeps.find((timer) => timer.ms === 2_000);
+      expect(wait).toBeDefined();
+      wait?.end();
+      await flush();
+      expect(h.server.stop).toHaveBeenCalledOnce();
+    });
+
+    it('sends the stop as soon as the write settles, and cancels the two seconds', async () => {
+      const h = await pending();
+      h.breakWrites(false);
+      h.holdWrites(true);
+      h.shell.requestStop();
+      await flush();
+      expect(h.server.stop).not.toHaveBeenCalled();
+      h.releaseWrite();
+      await flush();
+      expect(h.server.stop).toHaveBeenCalledOnce();
+      expect(h.file().otherDevices).toBe(false);
+    });
+
+    it('does not quit at the exit while the retry is in flight, and quits when it settles or after two more seconds', async () => {
+      const settles = await pending();
+      settles.breakWrites(false);
+      settles.holdWrites(true);
+      settles.shell.requestStop();
+      await flush();
+      settles.sleeps.find((timer) => timer.ms === 2_000)?.end();
+      await flush();
+      expect(settles.server.stop).toHaveBeenCalledOnce();
+      settles.server.exit(0);
+      await flush();
+      expect(settles.quits()).toBe(0);
+      settles.releaseWrite();
+      await flush();
+      expect(settles.quits()).toBe(1);
+      expect(settles.file().otherDevices).toBe(false);
+
+      const hung = await pending();
+      hung.breakWrites(false);
+      hung.holdWrites(true);
+      hung.shell.requestStop();
+      await flush();
+      hung.sleeps.find((timer) => timer.ms === 2_000)?.end();
+      await flush();
+      hung.server.exit(0);
+      await flush();
+      expect(hung.quits()).toBe(0);
+      const second = hung.sleeps.filter((timer) => timer.ms === 2_000)[1];
+      expect(second).toBeDefined();
+      second?.end();
+      await flush();
+      expect(hung.quits()).toBe(1);
+    });
+
+    it('quits at the exit at once when nothing is pending: the exit changes nothing else', async () => {
+      const h = await running();
+      h.shell.requestStop();
+      h.server.exit(0);
+      await flush();
+      expect(h.quits()).toBe(1);
+      expect(h.sleeps.filter((timer) => timer.ms === 2_000)).toEqual([]);
     });
 
     it('is tried when the supervisor ends, too', async () => {

@@ -56,11 +56,13 @@ function OtherDevicesSection({ desktop, authDisabled }: Readonly<{ desktop: AimD
   useEffect(() => {
     void ask();
   }, [ask]);
+  // A sentence under an off switch (an off that could not be saved) goes when the shell has saved it, so the asking goes on while one is shown.
+  const polling = on || state?.problem != null;
   useEffect(() => {
-    if (!on) return undefined;
+    if (!polling) return undefined;
     const timer = setInterval(() => void ask(), POLL_MS);
     return () => clearInterval(timer);
-  }, [on, ask]);
+  }, [polling, ask]);
 
   // The tray's "Other devices…" opens the app at this section; it exists only after the bridge is known, so the browser's own scroll to a fragment missed it.
   useEffect(() => {

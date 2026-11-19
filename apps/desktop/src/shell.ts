@@ -58,6 +58,12 @@ import type { TrayActions, TrayHandle, TraySwitch, TrayView } from './tray.ts';
 /** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
 export const OTHER_DEVICES_PATH = '/settings#other-devices';
 
+/** A stop, and the app's quit, wait this long for an off that is being written again, no longer (design 6.7): a disk that never answers must not keep AIM from stopping. */
+export const OFF_WRITE_WAIT_MS = 2000;
+
+/** The question for other devices is refused for this long after a reveal that a page call caused (design 6.7), so a page cannot show the window and ask at once. */
+export const PAGE_REVEAL_REFUSAL_MS = 5000;
+
 /** The window opens for a card at most once in this long (design 6.6): a card, or a page that says so in a loop, cannot hold it in front. */
 export const OPEN_ON_CARD_GAP_MS = 5000;
 
@@ -255,6 +261,8 @@ export function createShell(deps: ShellDeps): Shell {
   let activity = '';
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
+  /** When a page call last made the window come forward, on the clock that cannot go backwards (design 6.7): the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
+  let pageRevealedAt: number | undefined;
   /** The app's origin, once the window may load it; none again once the web is no longer trusted. */
   let appOrigin: string | undefined;
   /** The web's port and the environment the supervisor was given, once the start has chosen them: what the switch for other devices checks the login against (design 6.7). */
@@ -297,7 +305,7 @@ export function createShell(deps: ShellDeps): Shell {
     },
     lan: (command) => handle?.lan(command),
     ask: askOnWindow,
-    shown: () => !hidden,
+    shown: () => !hidden && !pageRevealRecent(),
     now: deps.monotonic,
     sleep: (ms, signal) => deps.clock.sleep(ms, signal),
     log: deps.log,
@@ -437,10 +445,20 @@ export function createShell(deps: ShellDeps): Shell {
     // On Linux a stop ends the web at once while the worker takes its grace: the window trusts the port no more from here (design 6.7).
     distrustWeb();
     const server = handle;
-    // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits only as long as the store's own bound.
-    if (devices.offPending()) void devices.retryOff().then(() => void server.stop());
+    // An off that could not be saved is written once more first, so the next start does not open the door again; the stop waits for it for `OFF_WRITE_WAIT_MS` at most.
+    if (devices.offPending()) void settledWithin(devices.retryOff()).then(() => void server.stop());
     else void server.stop();
   }
+
+  /** Waits for `work` to settle (it never rejects), or `OFF_WRITE_WAIT_MS` on the injected clock, whichever is first; the timer does not outlive the wait. */
+  async function settledWithin(work: Promise<void>): Promise<void> {
+    const timer = new AbortController();
+    await Promise.race([work, deps.clock.sleep(OFF_WRITE_WAIT_MS, timer.signal).catch(() => undefined)]);
+    timer.abort();
+  }
+
+  /** A page call brought the window forward less than `PAGE_REVEAL_REFUSAL_MS` ago. */
+  const pageRevealRecent = (): boolean => pageRevealedAt !== undefined && deps.monotonic() - pageRevealedAt < PAGE_REVEAL_REFUSAL_MS;
 
   /**
    * The web is no longer trusted (design 6.7): the window attaches the secret to nothing, cancels every request to the app's origin, never loads the app again and refuses
@@ -527,9 +545,11 @@ export function createShell(deps: ShellDeps): Shell {
     exitCode = code;
     // No server is left: whatever answers on its port now is not AIM's.
     distrustWeb();
-    void devices.retryOff();
+    const retry = devices.retryOff();
     if (state === 'stopping') {
-      finish();
+      // An off that is still being written when the supervisor ends is waited for, for `OFF_WRITE_WAIT_MS` at most, before the app quits.
+      if (devices.offPending()) void settledWithin(retry).then(finish);
+      else finish();
     } else if (state === 'running' && code === WEB_ENDED_EXIT) {
       // The web's end, and the line that says so was not read first.
       onWebEnded();
@@ -836,6 +856,8 @@ export function createShell(deps: ShellDeps): Shell {
     const time = (deps.now ?? Date.now)();
     if (openedOnCardAt !== undefined && time - openedOnCardAt < OPEN_ON_CARD_GAP_MS) return;
     openedOnCardAt = time;
+    // A window that comes forward because the page said so is not one the user chose to look at: the question for other devices waits (design 6.7).
+    if (window?.inFront() !== true) pageRevealedAt = deps.monotonic();
     reveal();
   }
 

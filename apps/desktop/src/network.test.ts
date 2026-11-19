@@ -643,6 +643,76 @@ describe('turning it on', () => {
   });
 });
 
+describe('the last word wins when an on and an off meet (design 6.7)', () => {
+  it('an off that arrives while the Allow\'s write is held: the door ends off, the file says off, and both calls answer off', async () => {
+    const h = harness();
+    h.holdWrites();
+    const turningOn = h.devices.set(true);
+    await flush();
+    h.answer(true);
+    await flush();
+    // Allowed, the switch being stored: the off comes now.
+    const turningOff = h.devices.set(false);
+    h.releaseWrites();
+    await flush();
+    h.door({ type: 'door', state: 'off' });
+    const [onAnswer, offAnswer] = await Promise.all([turningOn, turningOff]);
+    expect(h.sent).toEqual(['off']);
+    expect(h.file()).toBe(false);
+    expect(onAnswer.on).toBe(false);
+    expect(offAnswer.on).toBe(false);
+    expect(h.devices.state().on).toBe(false);
+  });
+
+  it('an off that arrives while the question is still open: the Allow that follows changes nothing', async () => {
+    const h = harness();
+    const turningOn = h.devices.set(true);
+    await flush();
+    const off = await h.devices.set(false);
+    h.answer(true);
+    const onAnswer = await turningOn;
+    expect(off.on).toBe(false);
+    expect(onAnswer.on).toBe(false);
+    expect(h.written).toEqual([false]);
+    expect(h.sent).toEqual(['off']);
+  });
+
+  it('the mirror: an Allow that arrives while an off\'s write is held ends on, in the file, in the door and in its answer', async () => {
+    const h = harness({ remembered: true });
+    h.holdWrites();
+    const turningOff = h.devices.set(false);
+    const turningOn = h.devices.set(true);
+    await flush();
+    h.answer(true);
+    await flush();
+    h.releaseWrites();
+    await flush();
+    h.door(h.on(member('10.0.0.2')));
+    const [offAnswer, onAnswer] = await Promise.all([turningOff, turningOn]);
+    expect(h.sent).toEqual(['off', 'on']);
+    expect(h.file()).toBe(true);
+    expect(onAnswer).toMatchObject({ on: true, addresses: [{ url: 'http://10.0.0.2:8000', interface: 'Ethernet' }] });
+    expect(offAnswer).toBeDefined();
+    expect(h.devices.state().on).toBe(true);
+  });
+
+  it('an off, an on and an off again: the last off wins', async () => {
+    const h = harness();
+    h.holdWrites();
+    const first = h.devices.set(true);
+    await flush();
+    h.answer(true);
+    await flush();
+    const off = h.devices.set(false);
+    h.releaseWrites();
+    await flush();
+    await Promise.all([first, off]);
+    expect(h.devices.state().on).toBe(false);
+    expect(h.sent).toEqual(['off']);
+    expect(h.file()).toBe(false);
+  });
+});
+
 describe('turning it off', () => {
   it('asks nothing: sends `lan off`, stores the switch, and the state is off at once', async () => {
     const h = harness({ remembered: true });
