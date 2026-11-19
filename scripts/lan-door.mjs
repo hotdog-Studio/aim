@@ -141,6 +141,9 @@ function bytesOf(address, family) {
   return undefined;
 }
 
+/** The names of the private ranges, as `addressRange` returns them (labels the shell and the tests compare with, not addresses of any host). */
+const RANGE_NAMES = Object.freeze({ ula: 'fd00::/8', ten: '10.0.0.0/8', private172: '172.16.0.0/12', private192: '192.168.0.0/16', cgnat: '100.64.0.0/10' }); // NOSONAR S1313: the names of private ranges, not a host's address
+
 /**
  * The name of the range the door may listen in that `address` lies in, or undefined (design 6.7): IPv4 `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`
  * (what a router and Tailscale hand out), IPv6 `fd00::/8` (unique local addresses). Never link-local, loopback, public or global, never an IPv4-mapped form.
@@ -148,12 +151,12 @@ function bytesOf(address, family) {
 export function addressRange(address, family) {
   const bytes = bytesOf(address, family);
   if (bytes === undefined) return undefined;
-  if (bytes.length === 16) return bytes[0] === 0xfd ? 'fd00::/8' : undefined;
+  if (bytes.length === 16) return bytes[0] === 0xfd ? RANGE_NAMES.ula : undefined;
   const [a, b] = bytes;
-  if (a === 10) return '10.0.0.0/8';
-  if (a === 172 && b >= 16 && b <= 31) return '172.16.0.0/12';
-  if (a === 192 && b === 168) return '192.168.0.0/16';
-  if (a === 100 && b >= 64 && b <= 127) return '100.64.0.0/10';
+  if (a === 10) return RANGE_NAMES.ten;
+  if (a === 172 && b >= 16 && b <= 31) return RANGE_NAMES.private172;
+  if (a === 192 && b === 168) return RANGE_NAMES.private192;
+  if (a === 100 && b >= 64 && b <= 127) return RANGE_NAMES.cgnat;
   return undefined;
 }
 

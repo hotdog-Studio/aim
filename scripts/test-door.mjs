@@ -31,6 +31,79 @@ export async function until(check, what, ms = 8000) {
   }
 }
 
+/** What the web stand-in answers to each path (see `startWeb`); it holds no state of its own: `record` is the request's entry in `seen`. */
+function answer(req, res, record) {
+  switch (req.url.split('?')[0]) {
+    case '/sse':
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+      res.flushHeaders();
+      record.writeEvent = (text) => res.write(`data: ${text}\n\n`);
+      record.writeEvent('hello');
+      return;
+    case '/hold':
+      return;
+    case '/die':
+      req.socket.destroy();
+      return;
+    case '/flood': {
+      res.writeHead(200, { 'content-type': 'application/octet-stream' });
+      const chunk = Buffer.alloc(256 * 1024, 7);
+      const pump = () => {
+        while (!res.destroyed && res.write(chunk)) record.flooded = (record.flooded ?? 0) + chunk.length;
+        if (!res.destroyed) res.once('drain', pump);
+      };
+      pump();
+      return;
+    }
+    case '/cookies':
+      res.writeHead(200, [
+        'Set-Cookie', 'a=1; Path=/; HttpOnly',
+        'Set-Cookie', 'b=2; Path=/',
+        'Content-Type', 'text/plain',
+        'Content-Length', '2',
+        'Connection', 'keep-alive, X-Secret-Hop',
+        'Keep-Alive', 'timeout=5',
+        'X-Secret-Hop', 'yes',
+        'Proxy-Authenticate', 'Basic',
+        'X-Kept', 'kept',
+      ]);
+      res.end('ok');
+      return;
+    case '/redirect':
+      res.writeHead(307, { location: '/login', 'content-length': '0' });
+      res.end();
+      return;
+    case '/early':
+      res.writeHead(401, { 'content-length': '2' });
+      res.end('no');
+      return;
+    case '/big':
+      res.writeHead(200, { 'content-length': String(3 * 1024 * 1024) });
+      res.end(Buffer.alloc(3 * 1024 * 1024, 1));
+      return;
+    case '/upload': {
+      const hash = createHash('sha256');
+      let length = 0;
+      req.on('data', (chunk) => {
+        hash.update(chunk);
+        length += chunk.length;
+      });
+      req.on('end', () => {
+        const text = JSON.stringify({ length, sha256: hash.digest('hex') });
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
+        res.end(text);
+      });
+      return;
+    }
+    default:
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '2' });
+        res.end('ok');
+      });
+      req.resume();
+  }
+}
+
 /**
  * A web stand-in on 127.0.0.1 (a free port). Every request is recorded in `seen`: `{ method, url, httpVersion, rawHeaders, headers, body (a Buffer, when it has ended),
  * ended, closed (set when the request's connection closed before the answer was complete) }`; `raw` holds the bytes of each connection. Routes by path:
@@ -41,7 +114,6 @@ export async function startWeb() {
   const seen = [];
   const raw = [];
   const sockets = new Set();
-  const open = new Set();
   const server = http.createServer((req, res) => {
     const record = { method: req.method, url: req.url, httpVersion: req.httpVersion, rawHeaders: req.rawHeaders, headers: req.headers, chunks: [], ended: false, closed: false, res };
     seen.push(record);
@@ -52,85 +124,12 @@ export async function startWeb() {
     });
     res.on('close', () => {
       if (!res.writableFinished) record.closed = true;
-      open.delete(record);
     });
     req.on('error', () => {
       record.closed = true;
     });
-    open.add(record);
     answer(req, res, record);
   });
-  function answer(req, res, record) {
-    switch (req.url.split('?')[0]) {
-      case '/sse':
-        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-        res.flushHeaders();
-        record.writeEvent = (text) => res.write(`data: ${text}\n\n`);
-        record.writeEvent('hello');
-        return;
-      case '/hold':
-        return;
-      case '/die':
-        req.socket.destroy();
-        return;
-      case '/flood': {
-        res.writeHead(200, { 'content-type': 'application/octet-stream' });
-        const chunk = Buffer.alloc(256 * 1024, 7);
-        const pump = () => {
-          while (!res.destroyed && res.write(chunk)) record.flooded = (record.flooded ?? 0) + chunk.length;
-          if (!res.destroyed) res.once('drain', pump);
-        };
-        pump();
-        return;
-      }
-      case '/cookies':
-        res.writeHead(200, [
-          'Set-Cookie', 'a=1; Path=/; HttpOnly',
-          'Set-Cookie', 'b=2; Path=/',
-          'Content-Type', 'text/plain',
-          'Content-Length', '2',
-          'Connection', 'keep-alive, X-Secret-Hop',
-          'Keep-Alive', 'timeout=5',
-          'X-Secret-Hop', 'yes',
-          'Proxy-Authenticate', 'Basic',
-          'X-Kept', 'kept',
-        ]);
-        res.end('ok');
-        return;
-      case '/redirect':
-        res.writeHead(307, { location: '/login', 'content-length': '0' });
-        res.end();
-        return;
-      case '/early':
-        res.writeHead(401, { 'content-length': '2' });
-        res.end('no');
-        return;
-      case '/big':
-        res.writeHead(200, { 'content-length': String(3 * 1024 * 1024) });
-        res.end(Buffer.alloc(3 * 1024 * 1024, 1));
-        return;
-      case '/upload': {
-        const hash = createHash('sha256');
-        let length = 0;
-        req.on('data', (chunk) => {
-          hash.update(chunk);
-          length += chunk.length;
-        });
-        req.on('end', () => {
-          const text = JSON.stringify({ length, sha256: hash.digest('hex') });
-          res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) });
-          res.end(text);
-        });
-        return;
-      }
-      default:
-        req.on('end', () => {
-          res.writeHead(200, { 'content-type': 'text/plain', 'content-length': '2' });
-          res.end('ok');
-        });
-        req.resume();
-    }
-  }
   server.on('connection', (socket) => {
     const bytes = [];
     raw.push(bytes);
@@ -196,7 +195,11 @@ function parseHead(block) {
   const headers = {};
   for (const line of lines.slice(1)) {
     const colon = line.indexOf(':');
-    if (colon > 0) (headers[line.slice(0, colon).toLowerCase()] ??= []).push(line.slice(colon + 1).trim());
+    if (colon > 0) {
+      const name = line.slice(0, colon).toLowerCase();
+      headers[name] ??= [];
+      headers[name].push(line.slice(colon + 1).trim());
+    }
   }
   return { status, headers };
 }

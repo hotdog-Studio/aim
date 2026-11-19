@@ -672,10 +672,16 @@ export function watchParentLines(input, { onStop, onLine = () => undefined, onDr
     done = true;
     onStop(reason);
   };
+  const tellDropped = () => {
+    onDropped();
+    return !done;
+  };
   input.setEncoding('utf8');
   input.on('data', (chunk) => {
     const { lines, dropped } = splitter.feed(chunk);
-    for (let n = 0; n < dropped && !done; n += 1) onDropped();
+    // Each dropped line is told to the parent's handler, which may be a stop: the loop goes on only while `more` says no stop has come (`more` is set where the loop can see it).
+    let more = !done;
+    for (let n = 0; n < dropped && more; n += 1) more = tellDropped();
     for (const line of lines) {
       const text = line.trim();
       if (text === 'stop') fire('the line "stop" on stdin');
