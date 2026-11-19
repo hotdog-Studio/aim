@@ -20,6 +20,9 @@ export const PRODUCT_NAME = 'AIM';
 export const PUBLISHER = 'Thomas Southcott';
 /** Electron's version, pinned: the installed package's own (a test compares them). The packager would otherwise read it from node_modules. */
 export const ELECTRON_VERSION = '45.3.4';
+/** Electron's zip for Windows x64, as the packager names it, and its SHA-256 (the release's own, equal to `checksums.json` of the installed electron package; a test compares them). */
+export const ELECTRON_ZIP = `electron-v${ELECTRON_VERSION}-win32-x64.zip`;
+export const ELECTRON_CHECKSUMS = { [ELECTRON_ZIP]: 'b177908b5c48dad990612d7861fc8f03f8c06be0ca3351383a83cc11dd8e9144' };
 /** The server folder's place inside `resources/`: `<resources>/aim` is where the shell looks (design 6.1). */
 export const SERVER_FOLDER = 'aim';
 /** Where the build puts the server folder before the packager copies it into the app (scripts/build-desktop.mjs makes it with `build:app --with-node`). */
@@ -61,6 +64,9 @@ export function createConfig({ version = releaseVersion(), serverDir = SERVER_BU
     productName: PRODUCT_NAME,
     copyright: `Copyright © 2026 ${PUBLISHER}`,
     electronVersion: ELECTRON_VERSION,
+    // The zip's hash, given to the packager's downloader: it then checks a cached or downloaded zip against it and never fetches the release's SHASUMS256.txt, which it otherwise fetches
+    // on every build, cached zip or not. So a build with Electron's zip in the cache touches no network.
+    electronDownload: { checksums: { ...ELECTRON_CHECKSUMS } },
     // The app's own version is the release's: the file names, `app.getVersion()` and the exe's version info all take it from here (package.json keeps the sprint's 1.N.0).
     // The name is the packaged package.json's only: a one-click per-user installer takes its install folder from the package's NAME, not the product name (`getWindowsInstallationDirName`
     // in the packager's targets/targetUtil.js, used for NSIS's APP_FILENAME), and the workspace's `@aim/desktop` would make `%LOCALAPPDATA%\Programs\@aimdesktop`. The workspace package keeps its name.

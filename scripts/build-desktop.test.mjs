@@ -76,10 +76,10 @@ function makeApp(appDir, { version = VERSION, archive = REQUIRED_IN_ARCHIVE } = 
 
 describe('the arguments', () => {
   it('build the Windows x64 app by default, and --dir stops after the unpacked app', () => {
-    assert.deepEqual(parseArgs([]), { dirOnly: false, target: 'win', arch: 'x64' });
-    assert.deepEqual(parseArgs(['--dir']), { dirOnly: true, target: 'win', arch: 'x64' });
-    assert.deepEqual(parseArgs(['--target=win', '--arch=x64', '--dir']), { dirOnly: true, target: 'win', arch: 'x64' });
-    assert.deepEqual(parseArgs(['--', '--dir']), { dirOnly: true, target: 'win', arch: 'x64' }, 'a separator handed on is ignored');
+    assert.deepEqual(parseArgs([]), { dirOnly: false, target: 'win', arch: 'x64', fetch: false });
+    assert.deepEqual(parseArgs(['--dir']), { dirOnly: true, target: 'win', arch: 'x64', fetch: false });
+    assert.deepEqual(parseArgs(['--target=win', '--arch=x64', '--dir']), { dirOnly: true, target: 'win', arch: 'x64', fetch: false });
+    assert.deepEqual(parseArgs(['--', '--dir']), { dirOnly: true, target: 'win', arch: 'x64', fetch: false }, 'a separator handed on is ignored');
     assert.deepEqual(BUILT, { target: 'win', arch: 'x64' });
   });
 
@@ -299,6 +299,7 @@ describe('the build', () => {
       serverDir: path.join(root, 'dist', 'desktop-aim'),
       run,
       makeIcons: async () => steps.push('icons'),
+      checkDownloads: async () => [],
       makeServer: async ({ out }) => {
         steps.push(`server:${path.basename(out)}`);
         if (tools) put(path.join(out, 'tools', 'win32-x64', 'ffmpeg', 'bin', 'ffmpeg.exe'));

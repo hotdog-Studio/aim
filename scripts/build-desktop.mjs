@@ -12,14 +12,17 @@
 // (`@aim/desktop build`), the server folder with AIM's own Node (`build:app --with-node` into dist/desktop-aim: the packager copies it to resources/aim), then
 // electron-builder with apps/desktop/electron-builder.config.mjs. Then the unpacked app is checked (`checkLayout`) and the build fails when something is wrong.
 //
-// The first build downloads programs of the packager's (Electron's own, and for a full build 7-Zip and NSIS: Task 221's report lists each, with its hash). Nothing
-// here fetches them; the packager does, once, into its cache. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
-import { lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+// The packager downloads programs (Electron's own, and for a full build 7-Zip and NSIS: Task 221's report lists each, with its hash) into its caches. A build never does
+// that by surprise: without `--fetch` the script first checks that every file the packager would look for is in its cache and stops, before any slow step, naming what
+// is missing and the command that fetches it; with `--fetch` the packager may download, once. Run this on Windows x64, after `corepack pnpm tools:fetch` (the programs and Node).
+import { createHash } from 'node:crypto';
+import { createReadStream, existsSync, lstatSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { loadSharp, renderIcons } from './app-icons.mjs';
+import { ELECTRON_CHECKSUMS, ELECTRON_VERSION, ELECTRON_ZIP } from '../apps/desktop/electron-builder.config.mjs';
 import { buildApp, findLinks, realRun, versionOf } from './build-app.mjs';
 import { platformKey } from './tools-manifest.mjs';
 
@@ -35,7 +38,7 @@ export const ICON_DIR = path.join(APP, 'build', 'icons');
 /** What is built now: the Windows app for x64. */
 export const BUILT = { target: 'win', arch: 'x64' };
 
-const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--target=win|linux] [--arch=x64|arm64]';
+const USAGE = 'usage: corepack pnpm build:desktop [--dir] [--fetch] [--target=win|linux] [--arch=x64|arm64]';
 
 /** A command line the script refuses: the message says what and why, and is all that is printed. */
 export class UsageError extends Error {
@@ -46,13 +49,14 @@ export class UsageError extends Error {
 }
 
 /**
- * The options of a command line, `{ dirOnly, target, arch }`: the target is `win` and the arch `x64` unless named. Refuses, with a message, an unknown argument, target or
+ * The options of a command line, `{ dirOnly, target, arch, fetch }`: the target is `win` and the arch `x64` unless named; `fetch` (default false) lets the packager download. Refuses, with a message, an unknown argument, target or
  * arch, and what is accepted but not built yet: `--target=linux` (the .deb is wave 4's) and `--arch=arm64` (no Windows on Arm; arm64 is the Linux package's).
  */
 export function parseArgs(argv) {
-  const options = { dirOnly: false, target: BUILT.target, arch: BUILT.arch };
+  const options = { dirOnly: false, target: BUILT.target, arch: BUILT.arch, fetch: false };
   for (const arg of argv) {
     if (arg === '--dir') options.dirOnly = true;
+    else if (arg === '--fetch') options.fetch = true;
     else if (arg === '--') continue; // `corepack pnpm build:desktop -- --dir`: some package-manager versions hand the separator on
     else if (arg.startsWith('--target=')) options.target = arg.slice('--target='.length);
     else if (arg.startsWith('--arch=')) options.arch = arg.slice('--arch='.length);
@@ -209,6 +213,99 @@ export function checkOutputs(outDir, version) {
   });
 }
 
+// ── What the packager would download ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * The archives the packager fetches for the full build (the 7-Zip it makes the zip and the installer's archive with, and the two NSIS archives of its default toolset), each with
+ * the SHA-256 the packager holds for it (a test compares them with its source) and the variable that names a local copy instead. The packager keeps each, after a download, at
+ * `<cache>/<release>/<file>` (its `downloadAndExtract`: it looks there first and checks the hash before it touches the network). `--dir` needs none of them.
+ */
+export const BUILDER_ARCHIVES = [
+  { label: '7-Zip', release: '7zip@1.0.0', file: '7zip-win-x64.tar.gz', sha256: 'be071f15bd6da2f78fe81c6ddef2009b0c4d8a51f36b780cb806c7e6df95e1b3', env: 'ELECTRON_BUILDER_7ZIP_PATH' },
+  { label: 'NSIS', release: 'nsis-3.0.4.1', file: 'nsis-3.0.4.1.7z', sha256: '9877df902530f96357d13a7a31ae2b9df67f48b11ffc9a1700a7c961574ec5fa', env: 'ELECTRON_BUILDER_NSIS_DIR' },
+  { label: 'NSIS resources', release: 'nsis-resources-3.4.1', file: 'nsis-resources-3.4.1.7z', sha256: '593a9a92ef958321293ac6a2ee61e64bf1bd543142a5bd6b3d310709cc924103', env: 'ELECTRON_BUILDER_NSIS_RESOURCES_DIR' },
+];
+
+/** The variables that send the packager's builder programs to another release folder or URL, where this check cannot know the cache's place. */
+const REDIRECTING_VARIABLES = [
+  'ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
+  'NPM_CONFIG_ELECTRON_BUILDER_BINARIES_CUSTOM_DIR',
+  'npm_config_electron_builder_binaries_custom_dir',
+  'npm_package_config_electron_builder_binaries_custom_dir',
+  'ELECTRON_BUILDER_BINARIES_DOWNLOAD_OVERRIDE_URL',
+];
+
+/** The SHA-256 of a file, read as a stream. */
+function sha256Of(file) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(file)
+      .on('error', reject)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/** What is wrong with the file the packager would look for, `[{ label, file, why }]`; an empty list when it is there and is the one expected. */
+async function fileProblems(label, file, sha256) {
+  const stats = statOf(file);
+  if (stats === undefined || !stats.isFile()) return [{ label, file, why: 'is not there' }];
+  const actual = await sha256Of(file).catch(() => undefined);
+  return actual === sha256 ? [] : [{ label, file, why: 'is not the file expected (its SHA-256 differs)' }];
+}
+
+/**
+ * What the packager would have to download for this build, as `[{ label, file, why }]` (empty when its caches hold everything): Electron's zip, and for a `full` build the
+ * builder archives. `electron` is `{ label, file, sha256 }`, `file` being where @electron/get looks; `builderCacheDir` is the packager's own cache folder. An archive whose
+ * own variable names an existing local copy is not looked for. Nothing is downloaded or changed.
+ */
+export async function missingDownloads({ electron, builderCacheDir, archives = BUILDER_ARCHIVES, full, env = process.env }) {
+  const missing = await fileProblems(electron.label, electron.file, electron.sha256);
+  if (!full) return missing;
+  const redirected = REDIRECTING_VARIABLES.filter((name) => (env[name] ?? '') !== '');
+  if (redirected.length > 0) {
+    const why = `${redirected.join(', ')} is set: the packager then keeps its programs in another place, so this check cannot check them; unset it, or use --fetch`;
+    return [...missing, { label: "the packager's environment", why }];
+  }
+  const wanted = archives.filter((a) => !((env[a.env] ?? '') !== '' && existsSync(env[a.env])));
+  const checks = await Promise.all(wanted.map((a) => fileProblems(a.label, path.join(builderCacheDir, a.release, a.file), a.sha256)));
+  return [...missing, ...checks.flat()];
+}
+
+/** The text of a build that stops for want of downloads: each missing file and where the packager looks, the command that fetches them, and that later builds need none. */
+export function fetchAdvice(missing, { dirOnly }) {
+  const lines = missing.map((m) => (m.file === undefined ? `  - ${m.label}: ${m.why}` : `  - ${m.label}: ${m.file} ${m.why}`));
+  const command = `corepack pnpm build:desktop${dirOnly ? ' --dir' : ''} --fetch`;
+  return [
+    'the packager would have to download programs, and this build was not told it may (no --fetch). Not in its caches:',
+    ...lines,
+    `Fetch them once, with: ${command}`,
+    'Later builds need no --fetch: they run from the caches and download nothing.',
+  ].join('\n');
+}
+
+/**
+ * Where the packager looks, from the packager's own code (its @electron/get and its builder cache), so that no cache layout is guessed: `{ electron: { label, file, sha256 },
+ * builderCacheDir, archives }`. Electron's zip is in @electron/get's cache under the folder its `Cache` makes of the download URL; the builder cache is `getCacheDirectory` of the packager.
+ */
+export async function packagerCaches({ app = APP } = {}) {
+  const fromBuilder = createRequire(createRequire(path.join(app, 'package.json')).resolve('electron-builder/package.json'));
+  const libDir = path.dirname(fromBuilder.resolve('app-builder-lib/package.json'));
+  const fromLib = createRequire(path.join(libDir, 'package.json'));
+  const getDir = path.dirname(fromLib.resolve('@electron/get'));
+  const { Cache } = fromLib(path.join(getDir, 'Cache.js'));
+  const { getArtifactFileName, getArtifactRemoteURL, getArtifactVersion } = fromLib(path.join(getDir, 'artifact-utils.js'));
+  const { getCacheDirectory } = fromLib(path.join(libDir, 'out', 'util', 'electronGet.js'));
+  const details = { version: ELECTRON_VERSION, platform: 'win32', arch: 'x64', artifactName: 'electron', mirrorOptions: {} };
+  details.version = getArtifactVersion(details);
+  const url = await getArtifactRemoteURL(details);
+  return {
+    electron: { label: `Electron ${ELECTRON_VERSION} for Windows x64`, file: new Cache().getCachePath(url, getArtifactFileName(details)), sha256: ELECTRON_CHECKSUMS[ELECTRON_ZIP] },
+    builderCacheDir: getCacheDirectory({ allowEnvVarOverride: true }),
+    archives: BUILDER_ARCHIVES,
+  };
+}
+
 // ── The build ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The packager's command line: its program run by Node (no shell, no bare name), the configuration, Windows x64 only, nothing published; `--dir` stops at the unpacked app. */
@@ -234,7 +331,7 @@ const megabytes = (bytes) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 /**
  * The whole build. `run(argv, { cwd, env })` resolves with an exit code, `makeIcons()` writes the icons, `makeServer({ out })` builds the server folder with Node. The
- * packager is the one command that downloads programs, and it runs only here. Returns `{ version, unpacked, installer, zip }` (the last two undefined with `--dir`).
+ * packager is the one command that downloads programs, it runs only here, and without `options.fetch` only when `checkDownloads({ full })` finds nothing missing. Returns `{ version, unpacked, installer, zip }` (the last two undefined with `--dir`).
  */
 export async function buildDesktop({
   options,
@@ -246,6 +343,7 @@ export async function buildDesktop({
   cli = packagerCli(app),
   outDir = path.join(root, 'dist', 'desktop'),
   serverDir = path.join(root, 'dist', 'desktop-aim'),
+  checkDownloads = async ({ full }) => missingDownloads({ ...(await packagerCaches({ app })), full }),
   log = (line) => process.stdout.write(`${line}\n`),
 } = {}) {
   const version = versionOf(root);
@@ -256,6 +354,11 @@ export async function buildDesktop({
     const code = await run(argv, { cwd, env: {} });
     if (code !== 0) throw new Error(`${label} exited with ${code}`);
   };
+  if (!options.fetch) {
+    // Nothing is downloaded by surprise: the packager's caches are checked before any slow step, and a missing file ends the build here with the command that fetches it.
+    const missing = await checkDownloads({ full: !options.dirOnly });
+    if (missing.length > 0) throw new Error(fetchAdvice(missing, options));
+  }
   log(`build-desktop: icons -> ${ICON_DIR}`);
   await makeIcons();
   await step('the shell (@aim/desktop build)', ['corepack', 'pnpm', '--filter', '@aim/desktop', 'build'], root);
@@ -265,7 +368,7 @@ export async function buildDesktop({
   const missing = toolsProblems(serverDir, platformKey('win32', options.arch), serverDir);
   if (missing.length > 0) throw new Error(`the server folder is wrong, so the packager is not run: ${missing.join('; ')}`);
   clearOutput(outDir, root);
-  await step('electron-builder (its first run downloads programs: Electron, and for a full build 7-Zip and NSIS)', packagerArgs({ cli, dirOnly: options.dirOnly }), app);
+  await step(`electron-builder (${options.fetch ? 'may download programs: --fetch' : 'downloads nothing: its caches were checked'})`, packagerArgs({ cli, dirOnly: options.dirOnly }), app);
   const unpacked = path.join(outDir, names.unpacked);
   const problems = [...checkLayout(unpacked, { version }), ...(options.dirOnly ? [] : checkOutputs(outDir, version))];
   if (problems.length > 0) throw new Error(`the build is wrong (${problems.length} problem(s)):\n  ${problems.join('\n  ')}`);
