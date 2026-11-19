@@ -23,12 +23,10 @@ import type { OtherDevicesAccess } from './network.ts';
 import type { PageCalls } from './page-calls.ts';
 import { createPageNotices } from './page-notices.ts';
 import { choosePorts } from './ports.ts';
-import { pathOf } from './paths.ts';
 import { ProofError, proofMatches } from './proof.ts';
 import { isQuitRequest } from './quit-request.ts';
 import { ALREADY_RUNNING_EXIT, ServerStartError, WEB_ENDED_EXIT, serverEnv } from './server.ts';
 import type { ServerHandle } from './server.ts';
-import { DEFAULT_SETTINGS } from './settings.ts';
 import { createSettingsStore } from './settings-store.ts';
 import type { StatusLine } from './status-lines.ts';
 import {
@@ -40,20 +38,17 @@ import {
   STOPPING_HEADING,
   TRAY_HINT_BODY,
   TRAY_HINT_TITLE,
-  TRAY_STATUS_IDLE,
-  TRAY_STATUS_STARTING,
-  TRAY_STATUS_STOPPING,
   STOPPING_UNASKED_DETAIL,
   UNEXPECTED_EXIT_HEADING,
   WEB_ENDED_TEXT,
   failureText,
   unexpectedExitText,
 } from './texts.ts';
-import type { TraySwitch, TrayView } from './tray.ts';
-import type { TrayHandle } from './tray.ts';
+import { createTraySide } from './tray-side.ts';
 import type { Shell, ShellDeps, ShellState, ShellWindow } from './shell-types.ts';
 
 export type { Shell, ShellDeps, ShellState, ShellWindow, WindowHandlers } from './shell-types.ts';
+export { MAX_ACTIVITY_CHARS, activityText } from './tray-side.ts';
 
 /** Where Settings shows the switch for other devices (Task 228 gives that section this id): the tray's "Other devices…" opens the app here. */
 export const OTHER_DEVICES_PATH = '/settings#other-devices';
@@ -67,22 +62,6 @@ export const PAGE_REVEAL_REFUSAL_MS = 5000;
 /** The window opens for a card at most once in this long (design 6.6): a card, or a page that says so in a loop, cannot hold it in front. */
 export const OPEN_ON_CARD_GAP_MS = 5000;
 
-/** The most characters of the activity text the menu shows; more is cut and ends in an ellipsis. */
-export const MAX_ACTIVITY_CHARS = 80;
-
-/**
- * The text the page gave as what AIM is doing, made fit for one menu line: only a string counts, every run of white space and control
- * characters (a line break among them) becomes one space, the ends are trimmed, and a text over `MAX_ACTIVITY_CHARS` characters is cut and
- * ends in an ellipsis. It stays text: nothing in it is read as markup. An empty result means idle.
- */
-export function activityText(text: unknown): string {
-  if (typeof text !== 'string') return '';
-  // Only the start of a very long text is looked at.
-  const line = text.slice(0, 4 * MAX_ACTIVITY_CHARS).replaceAll(/[\p{Cc}\s]+/gu, ' ').trim();
-  const characters = [...line];
-  return characters.length > MAX_ACTIVITY_CHARS ? `${characters.slice(0, MAX_ACTIVITY_CHARS - 1).join('').trimEnd()}…` : line;
-}
-
 
 export function createShell(deps: ShellDeps): Shell {
   let state: ShellState = 'idle';
@@ -94,14 +73,10 @@ export function createShell(deps: ShellDeps): Shell {
   let exitCode = -1;
   /** The supervisor has been asked to stop (`handle.stop()` is called once). */
   let stopAsked = false;
-  /** The tray, when the system gave one. */
-  let tray: TrayHandle | undefined;
   /** The window was hidden by a close and has not been shown since. */
   let hidden = false;
   /** How many times the window has been shown: a question that was asked on a hidden window puts it back only if nothing showed it meanwhile. */
   let revealCount = 0;
-  /** What the page last said AIM is doing; kept only while the state is `running`. */
-  let activity = '';
   /** The heading the failed page has, which is also the tray's status line in `failed`. */
   let failedHeading = FAILED_HEADING;
   /** When a page call last made the window come forward, on the clock that cannot go backwards (design 6.7): the question for other devices waits `PAGE_REVEAL_REFUSAL_MS` after it. */
@@ -125,7 +100,7 @@ export function createShell(deps: ShellDeps): Shell {
     read: deps.readSettings,
     write: deps.writeSettings,
     adopted: (next, previous) => {
-      if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) refreshTray();
+      if (previous?.startAtSignIn !== next.startAtSignIn || previous.openOnCard !== next.openOnCard) traySide.refresh();
     },
     saved: (next, previous) => {
       autostart.follow(next, previous);
@@ -133,6 +108,19 @@ export function createShell(deps: ShellDeps): Shell {
       devices.saved(next.otherDevices);
       return deps.settingsSaved?.(next, previous);
     },
+    log: deps.log,
+  });
+
+  /** The tray's side: the tray itself, its menu's view, the activity text and the unread picture (`tray-side.ts`). */
+  const traySide = createTraySide({
+    platform: deps.platform,
+    paths: deps.paths,
+    state: () => state,
+    failedHeading: () => failedHeading,
+    distrusted: () => distrusted,
+    store,
+    createTray: deps.createTray,
+    openPath: deps.openPath,
     log: deps.log,
   });
 
@@ -165,44 +153,19 @@ export function createShell(deps: ShellDeps): Shell {
   /** Moves to `next`: what the activity text said is forgotten once the app is no longer running, and the tray shows the new state. */
   function setState(next: ShellState): void {
     state = next;
-    if (next !== 'running') activity = '';
+    if (next !== 'running') traySide.forgetActivity();
     if (next !== 'running') devices.forget();
-    if (next !== 'ended') refreshTray();
+    if (next !== 'ended') traySide.refresh();
   }
 
   /** The state as it is now: a check made before an await may no longer hold after it. */
   const stateNow = (): ShellState => state;
 
-  const refreshTray = (): void => attempt(() => tray?.refresh());
-
-  /** The tray's second line, by the state: the activity text (or idle) while running, else what the window says. */
-  function statusLine(): string {
-    switch (state) {
-      case 'running':
-        // A stop nobody asked for has begun (design 6.7): the page is already the stopping page.
-        if (distrusted) return TRAY_STATUS_STOPPING;
-        return activity === '' ? TRAY_STATUS_IDLE : activity;
-      case 'stopping':
-        return TRAY_STATUS_STOPPING;
-      case 'failed':
-        return failedHeading;
-      default:
-        return TRAY_STATUS_STARTING;
-    }
-  }
-
-  const view = (): TrayView => {
-    const switches = store.current() ?? DEFAULT_SETTINGS;
-    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown() };
-  };
-
   /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
   function finish(): void {
     if (state === 'ended') return;
     setState('ended');
-    const gone = tray;
-    tray = undefined;
-    attempt(() => gone?.remove());
+    traySide.remove();
     attempt(() => deps.quit());
   }
 
@@ -272,7 +235,7 @@ export function createShell(deps: ShellDeps): Shell {
   function onStoppingUnasked(): void {
     distrustWeb();
     if (state === 'running') attempt(() => window?.showStatus(STOPPING_HEADING, STOPPING_UNASKED_DETAIL));
-    refreshTray();
+    traySide.refresh();
   }
 
   /** What the supervisor says on its standard output (`status-lines.ts`), already checked. */
@@ -468,7 +431,7 @@ export function createShell(deps: ShellDeps): Shell {
     try {
       const startHidden = deps.startHidden === true;
       window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop, page: pageCalls, otherDevices }, { read: store.read, update: store.update }, { hidden: startHidden });
-      tray = makeTray();
+      const tray = traySide.make({ open: reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), quit: quitFromTray });
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
         if (tray === undefined) reveal();
@@ -486,7 +449,7 @@ export function createShell(deps: ShellDeps): Shell {
    * and a failed start or run ends the app once no server lives, as without a tray (design 6.6, 6.2).
    */
   function mayClose(): boolean {
-    if (tray !== undefined && (state === 'starting' || state === 'running')) {
+    if (traySide.handle() !== undefined && (state === 'starting' || state === 'running')) {
       hideWindow();
       return false;
     }
@@ -519,11 +482,11 @@ export function createShell(deps: ShellDeps): Shell {
       shownBefore = (await store.read()).trayHintShown;
     } catch (error) {
       deps.log(error);
-      attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, tray));
+      attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, traySide.handle()));
       return;
     }
     if (shownBefore) return;
-    attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, tray));
+    attempt(() => deps.notify?.({ title: TRAY_HINT_TITLE, body: TRAY_HINT_BODY }, traySide.handle()));
     await store.update({ trayHintShown: true }).catch((error: unknown) => deps.log(error));
   }
 
@@ -533,23 +496,10 @@ export function createShell(deps: ShellDeps): Shell {
     return !reasons.includes('critical');
   }
 
-  /** A check item was clicked: one change of the file on the one chain. A failure is logged and leaves the item as it was. */
-  function setSwitch(key: TraySwitch, value: boolean): Promise<void> {
-    return store.update({ [key]: value }).then(
-      () => undefined,
-      (error: unknown) => deps.log(error),
-    );
-  }
-
-  async function openLogFolder(): Promise<void> {
-    const failed = await deps.openPath(pathOf(deps.platform).dirname(deps.paths.logFile));
-    if (failed !== '') deps.log(new Error(failed));
-  }
-
   /** Quit AIM: asks first while an import runs; then the stop is asked as everywhere else. */
   async function quitFromTray(): Promise<void> {
     if (state === 'ended' || asking) return;
-    if (state === 'running' && activity !== '' && window !== undefined) {
+    if (state === 'running' && traySide.activityShown() && window !== undefined) {
       if (quitUnasked) quitUnasked = false;
       else if (!(await confirmQuit(window))) return;
     }
@@ -583,30 +533,9 @@ export function createShell(deps: ShellDeps): Shell {
 
   /** After a question that changed nothing: the window the question showed is hidden again, unless something else showed it meanwhile. */
   function putBack(wasHidden: boolean, revealedAt: number): void {
-    if (wasHidden && revealCount === revealedAt && tray !== undefined && (state === 'starting' || state === 'running')) {
+    if (wasHidden && revealCount === revealedAt && traySide.handle() !== undefined && (state === 'starting' || state === 'running')) {
       hide();
     }
-  }
-
-  function setActivity(text: string): void {
-    if (state !== 'running') return;
-    const next = activityText(text);
-    if (next === activity) return;
-    activity = next;
-    refreshTray();
-  }
-
-  /** How many notifications the page last said are unread. */
-  let unread = 0;
-  /** The tray's icon is the unread picture: something is unread and AIM is running (design 6.6). */
-  const unreadShown = (): boolean => unread > 0 && state === 'running';
-
-  /** The page's `setUnread`: the tray's picture follows, and the menu is built again only when the picture changes. */
-  function setUnread(count: number): void {
-    if (state !== 'running') return;
-    const before = unreadShown();
-    unread = count;
-    if (unreadShown() !== before) refreshTray();
   }
 
   /** Whether and how a notification the page passed is shown (`page-notices.ts`); a click shows the window at its page, in any state but the end. */
@@ -614,7 +543,7 @@ export function createShell(deps: ShellDeps): Shell {
     seen: () => window?.inFront() === true,
     show: (notice, onClick) => {
       try {
-        deps.notify?.(notice, tray, onClick);
+        deps.notify?.(notice, traySide.handle(), onClick);
       } catch (error) {
         deps.log(error);
       }
@@ -648,21 +577,10 @@ export function createShell(deps: ShellDeps): Shell {
     notify: (notice) => {
       if (state === 'running') notices.accept(notice);
     },
-    setUnread,
+    setUnread: traySide.setUnread,
     deviceAttached,
-    setActivity: (text) => setActivity(text),
+    setActivity: (text) => traySide.setActivity(text),
   };
-
-  /** Makes the tray, or goes on without one (design 6.6): a system that refuses, or an icon that is missing, is logged. */
-  function makeTray(): TrayHandle | undefined {
-    if (deps.createTray === undefined) return undefined;
-    try {
-      return deps.createTray({ view, actions: { open: reveal, otherDevices: () => openApp(OTHER_DEVICES_PATH), openLogFolder, quit: quitFromTray, setSwitch } });
-    } catch (error) {
-      deps.log(error);
-      return undefined;
-    }
-  }
 
   return {
     start,
@@ -683,6 +601,6 @@ export function createShell(deps: ShellDeps): Shell {
     reveal,
     openApp,
     windowHidden: () => hidden,
-    setActivity,
+    setActivity: traySide.setActivity,
   };
 }
