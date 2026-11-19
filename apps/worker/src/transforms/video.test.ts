@@ -7,7 +7,8 @@ import { setStreamRunner, SysError } from '../sys.ts';
 import type { StreamOptions, StreamResult } from '../sys.ts';
 import { makeTestContext } from '../../test/helpers/context.ts';
 import type { TestExportContext } from '../../test/helpers/context.ts';
-import { createVideoTransformer, videoTransformer, VideoConfigSchema } from './video.ts';
+import { z } from 'zod';
+import { createVideoTransformer, LUT_EXTENSION, videoTransformer, VideoConfigSchema } from './video.ts';
 import { canCopyVideo, ffmpegArgs, filterPathOf, HDR_CHAIN, HDR_FALLBACK_CHAIN, isRawVideo, parseProbe, QUALITIES, RENDER_NODE } from './video-args.ts';
 import type { ArgsInput, VideoInfo } from './video-args.ts';
 import { derivedPath } from './paths.ts';
@@ -230,6 +231,16 @@ describe('filterPathOf', () => {
 describe('the config schema', () => {
   it('defaults to the balanced 1080p proxy that uses the camera proxy, in software', () => {
     expect(VideoConfigSchema.parse({})).toEqual({ preset: 'proxy', max_height: 1080, quality: 'balanced', use_camera_proxy: true, hardware: 'off' });
+  });
+
+  it('describes the LUT as a file field with its extension, for the desktop app\'s file dialog (design 6.5)', () => {
+    const schema = z.toJSONSchema(VideoConfigSchema, { io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
+    expect(schema.properties.lut).toMatchObject({ type: 'string', widget: 'file', extension: LUT_EXTENSION, title: 'LUT (.cube)' });
+    expect(LUT_EXTENSION).toBe('.cube');
+    // Only the LUT is a file field, and the descriptor changes nothing about what is accepted: a path is a string, as before.
+    expect(Object.entries(schema.properties).filter(([, prop]) => prop.widget === 'file').map(([key]) => key)).toEqual(['lut']);
+    expect(VideoConfigSchema.parse({ lut: '/luts/film.cube' }).lut).toBe('/luts/film.cube');
+    expect(VideoConfigSchema.parse({ lut: String.raw`D:\Luts\film.cube` }).lut).toBe(String.raw`D:\Luts\film.cube`);
   });
 });
 

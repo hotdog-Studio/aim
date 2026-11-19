@@ -169,6 +169,48 @@ describe('restic config', () => {
     expect(calls).toHaveLength(0);
   });
 
+  describe('the repository field\'s `dir` widget (design 6.5)', () => {
+    /** One repository of each shape the exporter documents, besides a folder: the four backends. */
+    const URLS = ['s3:s3.amazonaws.com/bucket/restic', 's3:https://minio.example:9000/bucket', 'b2:bucket:path/in/it', 'rest:https://host:8000/repo', 'rest:http://127.0.0.1:8000/', 'rclone:remote:path/in/it'];
+
+    it('is a hint for the page: the descriptor says dir, and nothing else about the field changes', () => {
+      const schema = ResticConfigSchema.toJSONSchema({ io: 'input' }) as { properties: Record<string, Record<string, unknown>> };
+      expect(schema.properties.repository).toMatchObject({ type: 'string', widget: 'dir', title: 'Repository' });
+      expect(schema.properties.repository?.secret).toBeUndefined();
+      expect(Object.entries(schema.properties).filter(([, prop]) => prop.widget === 'dir').map(([key]) => key)).toEqual(['repository']);
+    });
+
+    it('saves a typed URL of each documented shape unchanged: the schema keeps it, no folder check judges it, the save-time hook adds no problem', async () => {
+      for (const repository of URLS) {
+        const parsed = ResticConfigSchema.parse({ repository, password: 'x' });
+        expect(parsed.repository, repository).toBe(repository);
+        expect(locationProblem(repository), repository).toBeUndefined();
+        expect(await resticExporter.validate!(parsed, AppSettingsSchema.parse({})), repository).toEqual([]);
+      }
+    });
+
+    it('is not outside the allowed roots when it is a URL, whatever the roots are', () => {
+      vi.stubEnv('AIM_ALLOWED_ROOTS', path.join(dir, 'only-here'));
+      for (const repository of URLS) expect(locationProblem(repository), repository).toBeUndefined();
+    });
+
+    it('still judges a typed folder as before: inside the allowed roots it is fine, outside it is refused with the same words', async () => {
+      const inside = path.join(dir, 'repo');
+      const outside = path.join(path.dirname(dir), 'not-allowed-repo');
+      expect(locationProblem(inside)).toBeUndefined();
+      expect(locationProblem(outside)).toBe('A local repository must be under AIM_ALLOWED_ROOTS');
+      expect(await resticExporter.validate!(ResticConfigSchema.parse({ repository: outside, password: 'x' }), AppSettingsSchema.parse({}))).toEqual([
+        { path: 'repository', message: 'A local repository must be under AIM_ALLOWED_ROOTS' },
+      ]);
+    });
+
+    it('still refuses what it refused: sftp:, credentials in the URL and a connection string', () => {
+      expect(locationProblem('sftp:host:/srv/restic')).toBe(SFTP_REFUSED);
+      expect(locationProblem('rest:https://u:p@host/r')).toBe(USERINFO_REFUSED);
+      expect(locationProblem('rclone:nas,host=evil.example:repo')).toBe(RCLONE_REMOTE_REFUSED);
+    });
+  });
+
   it('takes an optional REST user and a secret REST password', () => {
     const parsed = ResticConfigSchema.parse({ repository: 'rest:https://host/r', password: 'x', rest_user: 'bob', rest_password: 'pw' });
     expect([parsed.rest_user, parsed.rest_password]).toEqual(['bob', 'pw']);

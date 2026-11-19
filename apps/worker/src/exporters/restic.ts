@@ -92,6 +92,9 @@ export const ResticConfigSchema = z.object({
     })
     .meta({
       title: 'Repository',
+      // A hint for the page only: the desktop app offers its folder dialog for a local repository. The value still takes a URL, which is
+      // typed and saved as typed; `locationProblem` judges it exactly as before, and no folder check of the page's applies (design 6.5).
+      widget: 'dir',
       description: 'A folder (under AIM_ALLOWED_ROOTS), or s3:, b2:, rest: or rclone:<remote>:<path>. The credentials of s3: and b2: come from the worker\'s environment, those of rest: go in the REST fields',
     }),
   password: z.string().min(1).meta({ secret: true, title: 'Password', description: 'The repository password; restic cannot open the data without it' }),

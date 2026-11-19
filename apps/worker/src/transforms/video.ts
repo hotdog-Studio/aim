@@ -23,6 +23,9 @@ import { derivedPath } from './paths.ts';
 
 export const VIDEO_TYPE = 'video';
 
+/** The one extension a LUT file may have: the check below and the file field's dialog (design 6.5) say the same thing. */
+export const LUT_EXTENSION = '.cube';
+
 export const VideoConfigSchema = z.object({
   preset: z
     .enum(['proxy', 'compatible'])
@@ -46,6 +49,9 @@ export const VideoConfigSchema = z.object({
     .optional()
     .meta({
       title: 'LUT (.cube)',
+      // A file field: the desktop app opens its file dialog filtered to this extension; a browser shows a text input (design 6.5).
+      widget: 'file',
+      extension: LUT_EXTENSION,
       description:
         'A .cube file under AIM_ALLOWED_ROOTS, applied before scaling (for log footage). With a LUT, HDR sources are not tone-mapped: the LUT is the conversion.',
     }),
@@ -105,7 +111,7 @@ function configProblems(given: VideoConfig): SourceConfigProblem[] {
 
 /** Why `lut` cannot be used by its name and place alone (no disk), or undefined. */
 function lutShapeProblem(lut: string): string | undefined {
-  if (path.extname(lut).toLowerCase() !== '.cube') return 'Must be a .cube file';
+  if (path.extname(lut).toLowerCase() !== LUT_EXTENSION) return 'Must be a .cube file';
   if (!path.isAbsolute(lut)) return 'Must be an absolute path';
   if (!underAllowedFolders(lut, process.env)) return 'Must be under AIM_ALLOWED_ROOTS';
   return undefined;
