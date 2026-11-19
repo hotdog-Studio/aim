@@ -3,14 +3,15 @@
 // helper only where the platform has one, and the pruning of better-sqlite3's build leftovers. The commands themselves are a fake runner:
 // the real build runs in scripts/preflight-native.mjs. Run with `corepack pnpm test:scripts`.
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { createRequire } from 'node:module';
 import { URL } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { assertBundledCli, assertBundledHeif, assertSafeOut, buildApp, buildCommands, checkLockedVersions, copyTools, findFetchedNode, findLinks, LINK_MIN_BYTES, flattenStore, pruneSqliteBuild, realRun, removeBinFolders, versionOf } from './build-app.mjs';
+import { loadManifest } from './tools-manifest.mjs';
 
 let dir;
 let root;
@@ -571,5 +572,113 @@ describe('the fetched tools in the build folder (W3-fetch, D75)', () => {
     link(path.join(root, 'apps'), path.join(vendor(), 'rclone', 'junction'));
     assert.throws(() => copyTools({ root, out: path.join(dir, 'd'), platform: 'win32', arch: 'x64', manifest, log: () => undefined }), /is a link/);
     assert.deepEqual(copyTools({ root, out: path.join(dir, 'e'), platform: 'linux', arch: 'x64', manifest, log: () => undefined }).placed, []);
+  });
+});
+
+describe("AIM's own Node in the build folder (design 6.1, D106)", () => {
+  const KEY = 'win32-x64';
+  const SHA = 'ab'.repeat(32);
+  const FETCH = 'corepack pnpm tools:fetch --only=node';
+  const node = () => ({ provides: ['node'], version: '24.9.9', kind: 'zip', sha256: SHA, files: [{ from: 'node-v24.9.9-win-x64/node.exe', to: 'node.exe' }, { from: 'node-v24.9.9-win-x64/LICENSE', to: 'LICENSE' }] });
+  const rclone = { provides: ['rclone'], version: '1', kind: 'zip', ships: true };
+  const manifest = { platforms: { [KEY]: { node: node(), tools: { rclone } } } };
+  const vendor = () => path.join(root, 'vendor', 'tools', KEY);
+
+  /** Node as `tools:fetch --only=node` leaves it: the program, the licence and the marker that says it is complete (and a file the manifest does not keep, which it never leaves). */
+  function fetchedNode(base = vendor(), over = {}) {
+    put(path.join(base, 'node', 'node.exe'), 'NODE-EXE');
+    put(path.join(base, 'node', 'LICENSE'), 'Node.js is licensed for use as follows');
+    put(path.join(base, 'node', '.aim-tool.json'), JSON.stringify({ tool: 'node', version: '24.9.9', sha256: SHA, ...over }));
+  }
+  const build = (options = {}) => buildApp({ root, out, platform: 'win32', arch: 'x64', manifest, run: fakeRun([]), buildHelper: fakeHelper, log: () => undefined, env: {}, ...options });
+  /** Every file of the folder with its size, by relative path. */
+  const listing = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${path.relative(folder, path.join(e.parentPath, e.name))}:${statSync(path.join(e.parentPath, e.name)).size}`).toSorted((a, b) => a.localeCompare(b));
+
+  it('--with-node puts the program and the licence in <out>/node/, and nothing else of the fetch folder, and leaves tools/ without it', async () => {
+    fetchedNode();
+    put(path.join(vendor(), 'node', 'npm.cmd'), 'not kept by the fetch, and not copied if it were there');
+    put(path.join(vendor(), 'rclone', 'rclone.exe'), 'RCLONE');
+    put(path.join(vendor(), 'rclone', '.aim-tool.json'), '{}');
+    const lines = [];
+    await build({ withNode: true, log: (l) => lines.push(l) });
+    assert.deepEqual(readdirSync(path.join(out, 'node')).toSorted((a, b) => a.localeCompare(b)), ['LICENSE', 'node.exe']);
+    assert.equal(readFileSync(path.join(out, 'node', 'node.exe'), 'utf8'), 'NODE-EXE');
+    assert.match(readFileSync(path.join(out, 'node', 'LICENSE'), 'utf8'), /licensed for use/);
+    assert.deepEqual(readdirSync(path.join(out, 'tools', KEY)), ['rclone'], 'Node is not a tool: tools/ never holds it');
+    assert.ok(lines.some((l) => /node: 24\.9\.9 \(2 files, \d+ bytes\) -> .*node/.test(l)), lines.join('\n'));
+    assert.equal(statSync(path.join(vendor(), 'node', 'node.exe')).nlink, 1, 'a copy, not a link to the fetched file');
+  });
+
+  it('without the flag the folder is what it was before: no node/, and the same files as the build with the flag, bar node/', async () => {
+    fetchedNode();
+    await build();
+    const plain = listing(out);
+    assert.equal(existsSync(path.join(out, 'node')), false);
+    await build({ withNode: true });
+    assert.deepEqual(listing(out).filter((l) => !l.startsWith(`node${path.sep}`)), plain);
+    assert.deepEqual(listing(out).filter((l) => l.startsWith(`node${path.sep}`)).map((l) => l.split(':')[0]), [`node${path.sep}LICENSE`, `node${path.sep}node.exe`]);
+  });
+
+  it('with the flag and no fetched Node it fails before it builds anything, and the message holds the command that fetches it', async () => {
+    const calls = [];
+    await assert.rejects(build({ withNode: true, run: fakeRun(calls) }), (e) => {
+      assert.ok(e.message.includes(FETCH), e.message);
+      assert.match(e.message, /Node 24\.9\.9 is not fetched/);
+      assert.doesNotMatch(e.message, /--to=/, 'no variable set: the default folder, no --to');
+      return true;
+    });
+    assert.deepEqual(calls, [], 'no build step ran');
+    assert.equal(existsSync(out), false, 'the build folder was not touched');
+  });
+
+  it('finds the fetched Node where the bundled tools are found: AIM_BUNDLED_TOOLS_DIR names the platform folder, and the failure says --to for it', async () => {
+    const elsewhere = path.join(dir, 'other-checkout', 'vendor', 'tools', KEY);
+    await assert.rejects(build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere } }), (e) => {
+      assert.ok(e.message.includes(`${FETCH} --to=${elsewhere}`), e.message);
+      return true;
+    });
+    fetchedNode(elsewhere);
+    await build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: elsewhere } });
+    assert.equal(readFileSync(path.join(out, 'node', 'node.exe'), 'utf8'), 'NODE-EXE');
+    fetchedNode(vendor());
+    await assert.rejects(build({ withNode: true, env: { AIM_BUNDLED_TOOLS_DIR: '' } }), /AIM_BUNDLED_TOOLS_DIR is set to nothing/);
+  });
+
+  it('refuses a fetched Node that is not the one the manifest pins, one that lacks a file, one that is not marked complete and one with a link in it, naming what is wrong', async () => {
+    fetchedNode(vendor(), { version: '24.0.1' });
+    await assert.rejects(build({ withNode: true }), (e) => /holds Node 24\.0\.1, not 24\.9\.9/.test(e.message) && e.message.includes(FETCH));
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    fetchedNode(vendor(), { sha256: 'cd'.repeat(32) });
+    await assert.rejects(build({ withNode: true }), /another archive than the manifest pins/);
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    fetchedNode();
+    rmSync(path.join(vendor(), 'node', 'LICENSE'));
+    await assert.rejects(build({ withNode: true }), /lacks LICENSE/);
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    put(path.join(vendor(), 'node', 'node.exe'), 'half');
+    await assert.rejects(build({ withNode: true }), /not complete \(no \.aim-tool\.json\)/);
+    rmSync(path.join(vendor(), 'node'), { recursive: true });
+    fetchedNode();
+    rmSync(path.join(vendor(), 'node', 'node.exe'));
+    link(path.join(root, 'apps'), path.join(vendor(), 'node', 'node.exe'));
+    await assert.rejects(build({ withNode: true }), /node\.exe is a link/);
+  });
+
+  it('says it plainly when the manifest pins no Node for the platform (no fetch command is offered for what cannot be fetched)', async () => {
+    await assert.rejects(build({ withNode: true, platform: 'linux', arch: 'x64' }), (e) => /pins no Node for linux-x64/.test(e.message) && !e.message.includes('tools:fetch'));
+  });
+
+  it('is asked for by --with-node on the command line, and by nothing else', () => {
+    const script = readFileSync(path.join(import.meta.dirname, 'build-app.mjs'), 'utf8');
+    assert.match(script, /process\.argv\.slice\(2\)\.includes\('--with-node'\)/);
+    assert.equal(JSON.parse(readFileSync(path.join(import.meta.dirname, '..', 'package.json'), 'utf8')).scripts['build:app'], 'node scripts/build-app.mjs', 'the Docker image and the plain native folder keep the plain command');
+  });
+
+  it('finds the real manifest’s pin, and asks for the fetch when the checkout holds none', () => {
+    const real = loadManifest();
+    const found = findFetchedNode({ root, platform: 'win32', arch: 'x64', manifest: real, env: {} });
+    assert.equal(found.ok, false);
+    assert.equal(found.command, FETCH);
+    assert.match(found.reason, /Node 24\.22\.3 is not fetched/);
   });
 });

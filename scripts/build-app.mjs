@@ -9,9 +9,10 @@
 //     web-entry.mjs         what the supervisor starts for the web: it loads web/apps/web/server.js, and ends with the supervisor (scripts/web-entry.mjs)
 //     helper/aim-helper.exe the Windows helper (Windows only; scripts/build-win-helper.mjs compiles it)
 //     tools/<platform>-<arch>/<tool>/   the programs `corepack pnpm tools:fetch` fetched that a build ships (big files hard-linked, the rest copied)
+//     node/                 AIM's own Node (design 6.1, D106): only with --with-node; the program and Node's LICENSE, copied from what `tools:fetch --only=node` fetched
 //     VERSION               the version of the root package.json
 //
-//   corepack pnpm build:app [--out=<folder>]       default dist/aim
+//   corepack pnpm build:app [--out=<folder>] [--with-node]       default dist/aim; --with-node adds node/ (the desktop app starts `node/node start.mjs`)
 //   node dist/aim/start.mjs                        start it; `node dist/aim/start.mjs stop` stops it
 //
 // It copies and never links, bar one thing: the big executables of the fetched tools are hard links, real files to everything but a count (see `copyTools`).
@@ -21,7 +22,7 @@
 // newer versions than the ones tested), where the shared-lockfile deploy (`inject-workspace-packages`) installs the locked set, the same
 // one the Dockerfile's deploy installs. Next's standalone output holds absolute junctions too; they are copied as the folders they point
 // to. Whatever link is left anywhere under the folder fails the build. The Dockerfile does not use this script.
-import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
@@ -30,7 +31,7 @@ import { parse as parseYaml } from 'yaml';
 import { build as buildWinHelper } from './build-win-helper.mjs';
 import { runner } from './run.mjs';
 import { resolveCommand } from './sdd/lib.mjs';
-import { loadManifest, MARKER, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
+import { fetchedToolsDir, loadManifest, MARKER, NODE_NAME, nodeOf, platformKey, toolsOf, vendorToolsDir } from './tools-manifest.mjs';
 
 const ROOT = path.join(import.meta.dirname, '..');
 export const DEFAULT_OUT = path.join(ROOT, 'dist', 'aim');
@@ -381,6 +382,84 @@ export function copyTools({ root, out, platform, arch, manifest, link = linkSync
   return { key, placed };
 }
 
+/** The command that fetches only Node (`tools:fetch` also fetches it with the other tools). */
+export const NODE_FETCH_COMMAND = `corepack pnpm tools:fetch --only=${NODE_NAME}`;
+
+/** The lstat of `file`, or undefined when there is nothing there. */
+function lstatOrUndefined(file) {
+  try {
+    return lstatSync(file);
+  } catch {
+    return undefined;
+  }
+}
+
+/** What is wrong with a fetched file of Node in `folder`: it is missing, a link or not a file; undefined when it is a plain file. */
+function nodeFileProblem(folder, file) {
+  const target = path.join(folder, ...file.to.split('/'));
+  const stats = lstatOrUndefined(target);
+  if (stats === undefined) return `${folder} lacks ${file.to}; delete that folder, then fetch`;
+  if (stats.isSymbolicLink()) return `${target} is a link: a build folder holds copies only`;
+  return stats.isFile() ? undefined : `${target} is not a file`;
+}
+
+/** What is wrong with the fetched Node in `folder` as a sentence (it is not the one `node` pins, or not complete, or holds a link), or undefined. */
+function nodeFolderProblem(folder, node) {
+  if (lstatOrUndefined(folder) === undefined) return `Node ${node.version} is not fetched (there is no ${folder})`;
+  let marker;
+  try {
+    marker = JSON.parse(readFileSync(path.join(folder, MARKER), 'utf8'));
+  } catch {
+    return `Node ${node.version} is not fetched: ${folder} is not complete (no ${MARKER}); delete that folder, then fetch`;
+  }
+  const holds = `${marker?.tool === NODE_NAME ? 'Node' : String(marker?.tool ?? '?')} ${String(marker?.version ?? '?')}`;
+  if (marker?.tool !== NODE_NAME || marker.version !== node.version) return `${folder} holds ${holds}, not ${node.version}; delete that folder, then fetch`;
+  if (marker.sha256 !== node.sha256) return `${folder} holds another archive than the manifest pins for Node ${node.version}; delete that folder, then fetch`;
+  return node.files.map((file) => nodeFileProblem(folder, file)).find((problem) => problem !== undefined);
+}
+
+/**
+ * The fetched Node a build can copy, found where the other fetched tools are found (`fetchedToolsDir`: `AIM_BUNDLED_TOOLS_DIR`, else the checkout's
+ * `vendor/tools/<platform>-<arch>`) and checked against the manifest's pin: `{ ok: true, key, node, folder }`, or `{ ok: false, key, node?, reason, command? }` where
+ * `command` is the command that fetches it (with `--to=` when `AIM_BUNDLED_TOOLS_DIR` names the folder to look in). Nothing is started or changed.
+ */
+export function findFetchedNode({ root, platform, arch, manifest, env }) {
+  const key = platformKey(platform, arch);
+  const node = nodeOf(manifest, key);
+  if (node === undefined) return { ok: false, key, reason: `the manifest pins no Node for ${key}` };
+  const base = fetchedToolsDir(root, key, env);
+  if (base === undefined) return { ok: false, key, node, reason: 'AIM_BUNDLED_TOOLS_DIR is set to nothing (no fetched tools here), so no fetched Node is looked for: unset it, or name the folder that holds Node' };
+  const folder = path.join(base, NODE_NAME);
+  const problem = nodeFolderProblem(folder, node);
+  if (problem === undefined) return { ok: true, key, node, folder };
+  const to = env.AIM_BUNDLED_TOOLS_DIR ? ' --to=' + base : '';
+  return { ok: false, key, node, reason: problem, command: NODE_FETCH_COMMAND + to };
+}
+
+/** The fetched Node of `--with-node`, or the failure that says what is missing and the command that fetches it. */
+function requireFetchedNode(options) {
+  const found = findFetchedNode(options);
+  if (found.ok) return found;
+  const fetchWith = found.command === undefined ? '' : '; fetch it with: ' + found.command;
+  throw new Error(`--with-node: ${found.reason}${fetchWith}`);
+}
+
+/**
+ * Copies what running AIM needs of the fetched Node into `<out>/node/`: the files the manifest keeps (the program and Node's LICENSE), copied and not linked
+ * (the program is about 90 MB: a copy takes a tenth of a second, and a running AIM then never holds the fetched file open). npm, corepack and the rest of
+ * Node's archive are not in the fetched folder (the manifest does not keep them) and are not here: AIM runs `node start.mjs` and starts nothing else of Node's.
+ */
+export function copyNode({ out, found, copy = copyFileSync, log = () => undefined }) {
+  let bytes = 0;
+  for (const file of found.node.files) {
+    const target = path.join(out, NODE_NAME, ...file.to.split('/'));
+    mkdirSync(path.dirname(target), { recursive: true });
+    copy(path.join(found.folder, ...file.to.split('/')), target);
+    bytes += statSync(target).size;
+  }
+  log(`build-app: node: ${found.node.version} (${found.node.files.length} files, ${bytes} bytes) -> ${path.join(out, NODE_NAME)}`);
+}
+
 /** The web output assembled into `webOut`: the standalone server, its static files and its public folder. */
 function assembleWeb(root, webOut, log) {
   const web = path.join(root, 'apps', 'web');
@@ -396,7 +475,9 @@ function assembleWeb(root, webOut, log) {
 /**
  * Builds the folder `out` from the repo at `root`. `platform` decides about the helper (win32 compiles it into `helper/`) and, with `arch`, which
  * fetched tools are placed (`manifest`, `toolsIo`: `{ link, copy }` for the tests); `run(argv,
- * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. Returns `{ out, version }`.
+ * { cwd, env })` resolves with an exit code, `buildHelper({ platform, out })` compiles the helper. `withNode` adds `node/` (the fetched Node, found through
+ * `env`'s AIM_BUNDLED_TOOLS_DIR as the tools are) and fails BEFORE anything is built when it is not fetched; without it the folder has no `node/`.
+ * Returns `{ out, version }`.
  */
 export async function buildApp({
   root = ROOT,
@@ -409,9 +490,12 @@ export async function buildApp({
   buildHelper = buildWinHelper,
   readLock = (file) => readFileSync(file, 'utf8'),
   log = (line) => process.stdout.write(`${line}\n`),
+  withNode = false,
+  env = process.env,
 } = {}) {
   const version = versionOf(root);
   assertSafeOut(root, out);
+  const fetchedNode = withNode ? requireFetchedNode({ root, platform, arch, manifest, env }) : undefined;
   const workerOut = path.join(out, 'worker');
   const deployTarget = path.relative(root, workerOut);
   if (platform === 'win32' && /[\s&|<>^"%!]/.test(deployTarget)) {
@@ -444,6 +528,7 @@ export async function buildApp({
   assembleWeb(root, path.join(out, 'web'), log);
   await buildHelper({ platform, out: path.join(out, 'helper', 'aim-helper.exe') });
   copyTools({ root, out, platform, arch, manifest, log, ...toolsIo });
+  if (fetchedNode !== undefined) copyNode({ out, found: fetchedNode, log });
 
   const links = findLinks(out);
   if (links.length > 0) throw new Error(`the build folder holds ${links.length} link(s), for example ${links[0]}: it must hold copies only`);
@@ -459,8 +544,9 @@ async function runStep(run, { argv, env }, cwd) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const outArg = process.argv.slice(2).find((arg) => arg.startsWith('--out='));
+  const withNode = process.argv.slice(2).includes('--with-node');
   try {
-    await buildApp(outArg ? { out: path.resolve(outArg.slice('--out='.length)) } : {});
+    await buildApp({ ...(outArg ? { out: path.resolve(outArg.slice('--out='.length)) } : {}), withNode });
   } catch (e) {
     process.stderr.write(`build-app: ${e instanceof Error ? e.message : String(e)}\n`);
     process.exitCode = 1;
