@@ -1,4 +1,5 @@
-// Pins the shape of the Jenkinsfile's two-images release (the arm64 image, built on the build agent; D100: only on main or on request,
+// Pins the shape of the Jenkinsfile's platform work: the Windows app lane (design §6.11, D112: the installer and the zip made on the windows-desktop agent, checked before the tag,
+// archived after it) and the two-images release (the arm64 image, built on the build agent; D100: only on main or on request,
 // beside the controller's tests, pushed after the quality gate and the tag; design §6.11: the Windows container image is gone): the stage order, what runs only for a build that makes it,
 // the timeouts, the engine check, cleanup by name, and that nothing about the controller's own amd64 build and push changed. Jenkins is not run here, so this reads the file's text; it also checks that every bracket, brace and quote of the Groovy
 // closes (no Groovy is installed on the developer machines or the Jenkins controller's test lanes). A comment or a string cannot satisfy a
@@ -8,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { DESKTOP_FOLDER, RECORD_FILE } from './ci-desktop.mjs';
 import { PLATFORMS, imageTags } from './ci-images.mjs';
 import { groovyProblems, withoutComments } from './groovy-check.mjs';
 
@@ -72,6 +74,8 @@ describe('the controller\'s own amd64 release is untouched', () => {
 const platformText = code.slice(at('def platformStages = {'), at('def lanes = '));
 /** The controller's own stages: the closure run alone for a build with no platform images, and beside the platforms' build for the others. */
 const controllerText = code.slice(at('def controllerStages = {'), at('def platformStages = {'));
+/** The Windows app lane (design §6.11, D112): the closure the top-level parallel runs as its third lane, up to the controller's own stages. */
+const desktopText = code.slice(at('def desktopStages = {'), at('def controllerStages = {'));
 /** The arm64 agent's work inside the platforms' build (its one node block, up to the catch that keeps its failure). */
 const armText = platformText.slice(platformText.indexOf("onAgentSoon('linux-arm64'"), platformText.indexOf('} catch (e) {'));
 
@@ -127,7 +131,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
   });
 
   it('are built IN PARALLEL with the controller\'s stages, from right after Version, one top-level parallel with failFast', () => {
-    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \['controller': controllerStages, 'platforms': platformStages\]\s+lanes\.failFast = true\s+try \{\s+parallel lanes\s+\} catch \(e\) \{/);
+    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \['controller': controllerStages, 'platforms': platformStages, 'desktop': desktopStages\]\s+lanes\.failFast = true\s+try \{\s+parallel lanes\s+\} catch \(e\) \{/);
     assert.ok(at("stage('Version') {") < at('def controllerStages = {'));
     assert.ok(!/stage\('(Windows base|Build platform images)'\)/.test(code), 'no platform stage waits for the quality gate any more');
   });
@@ -167,7 +171,7 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
     const plain = [...code.matchAll(/onAgent\('([\w-]+)', (\d+)\)/g)].map((m) => [m[1], Number(m[2])]);
     assert.deepEqual(plain, [['linux-arm64', 30]], 'only the push uses the plain onAgent (the clean helper passes a variable label)');
     const soon = [...code.matchAll(/onAgentSoon\('([\w-]+)', (\d+), (\d+)\)/g)].map((m) => [m[1], Number(m[2]), Number(m[3])]);
-    assert.deepEqual(soon, [['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the build, then the ready look: every agent stage has D95\'s ten minutes to start');
+    assert.deepEqual(soon, [['windows-desktop', 10, 240], ['linux-arm64', 10, 120], ['linux-arm64', 10, 30]], 'the Windows app lane, the arm64 build, then the ready look: every agent stage has D95\'s ten minutes to start');
     assert.match(code, /echo "agent '\$\{label\}'/, 'the failure line names the agent');
     assert.ok(!/agentBuilds|parallel/.test(platformText), 'one agent: nothing to run beside it');
     assert.ok(!/onAgent\(/.test(platformText), 'no plain onAgent in the build: its wait for the node counts against the long bound');
@@ -227,8 +231,10 @@ describe('the platform image (D100: on main or on request, beside the tests, pus
 });
 
 describe('the Windows container image is gone from the pipeline (design §6.11)', () => {
-  it('names no Windows agent, no `bat` step, no Windows base, no WIN_BASE and no Windows tag or stage', () => {
-    assert.ok(!/windows-x64|windows-desktop|\bbat\b|WIN_BASE|windowsBase|Windows base|Dockerfile\.windows|ci-images\.mjs (base|chosen)|-win\b/.test(code), 'nothing of the Windows image is left in the code');
+  it('names no `windows-x64` agent, no Windows base, no WIN_BASE and no Windows tag or stage; the one Windows agent left is the Windows app lane\'s `windows-desktop`, and `bat` is that lane\'s steps only', () => {
+    const outsideTheLane = code.replace(desktopText, '');
+    assert.ok(!/windows-x64|windows-desktop|\bbat\b|WIN_BASE|windowsBase|Windows base|Dockerfile\.windows|ci-images\.mjs (base|chosen)|-win\b/.test(outsideTheLane), 'nothing of the Windows image is left in the code, and the Windows agent is named in the lane alone');
+    assert.ok(!/windows-x64|WIN_BASE|windowsBase|Windows base|Dockerfile\.windows|ci-images\.mjs (base|chosen)|-win\b/.test(code), 'not even in the lane');
     assert.ok(!/ci-images\.mjs [a-z]+ win\b/.test(code));
     assert.ok(!/stage\('(Windows base|Image|Ready|Push): windows-x64'\)/.test(code));
   });
@@ -360,5 +366,160 @@ describe('the release decision, the kill switch and the cleanup of a killed stag
     assert.equal(platformText.split('ci-images.mjs sweep').length - 1, 1);
     const [engine, sweep, build] = ["engine arm64'", "sweep arm64'", "build arm64'"].map((word) => armText.indexOf(word));
     assert.ok(engine < sweep && sweep < build);
+  });
+});
+
+/** The lane's stages, in the order they run (design §6.11); each is one step, so the build page shows where the lane stopped. */
+const LANE = [
+  ['Windows app: checkout', null, 10],
+  ['Windows app: install', "bat 'corepack pnpm install --frozen-lockfile'", 20],
+  ['Windows app: tools:fetch', "bat 'corepack pnpm tools:fetch'", 20],
+  ['Windows app: test:scripts', "bat 'corepack pnpm test:scripts'", 20],
+  ['Windows app: test:ci', "bat 'corepack pnpm test:ci'", 40],
+  ['Windows app: preflight:native', "bat 'corepack pnpm preflight:native'", 20],
+  ['Windows app: preflight:lane:native', "bat 'corepack pnpm preflight:lane:native'", 30],
+  ['Windows app: version', "bat 'node scripts/ci-desktop.mjs stamp'", 2],
+  ['Windows app: preflight:app', "bat 'corepack pnpm preflight:app --fetch'", 25],
+  ['Windows app: build:desktop', "bat 'corepack pnpm build:desktop --fetch'", 30],
+  ['Windows app: hand over', "bat 'node scripts/ci-desktop.mjs collect'", 15],
+];
+const CLEAN_STAGE = 'Windows app: leave the desktop clean';
+const CLEAN_MINUTES = 5;
+const sumOf = (numbers) => numbers.reduce((sum, n) => sum + n, 0);
+
+describe('the Windows app lane (design 6.11, D112: on main or on request, beside the tests, in one node block of the windows-desktop agent)', () => {
+  it('runs these stages in this order, each its own stage with its own command: install, tools:fetch, the tests, the smoke, the build, the hand-over', () => {
+    inOrder(desktopText, LANE.map(([name]) => `stage('${name}') {`));
+    for (const [name, command] of LANE) {
+      if (command !== null) assert.ok(stageText(name).includes(command), `${name} runs ${command}`);
+    }
+    // the stash is the last step of the hand-over: what the controller unstashes is what the record names
+    assert.match(stageText('Windows app: hand over'), /bat 'node scripts\/ci-desktop\.mjs collect'\s+stash name: 'aim-desktop', includes: '[^']+'/);
+  });
+
+  it('stamps the release\'s version AFTER the tests that need a root version of the form 1.N.0 (scripts/workspace-packages.test.mjs) and before the smoke and the build', () => {
+    inOrder(desktopText, ["bat 'corepack pnpm test:scripts'", "bat 'corepack pnpm test:ci'", "bat 'corepack pnpm preflight:native'", "bat 'corepack pnpm preflight:lane:native'", "bat 'node scripts/ci-desktop.mjs stamp'", "bat 'corepack pnpm preflight:app --fetch'", "bat 'corepack pnpm build:desktop --fetch'"]);
+    assert.match(desktopText, /withEnv\(imageEnv\) \{\s+stage\('Windows app: checkout'\)/, 'the Version stage\'s one definition of the agent\'s environment, VERSION among it');
+  });
+
+  it('asks for the windows-desktop agent through onAgentSoon: ten minutes to START (D95), 240 for the work, and the sum of the steps\' own bounds fits in it', () => {
+    assert.equal(desktopText.split("onAgentSoon('windows-desktop', 10, 240)").length - 1, 1);
+    assert.equal(desktopText.split('onAgentSoon(').length - 1, 1);
+    const bounds = [...desktopText.matchAll(/timeout\(time: (\d+), unit: 'MINUTES'\)/g)].map((m) => Number(m[1]));
+    assert.equal(sumOf(bounds), sumOf(LANE.map(([, , minutes]) => minutes)) + CLEAN_MINUTES, 'the lane\'s steps and the clean-up');
+    assert.ok(sumOf(bounds) <= 240, 'the steps fit in the lane\'s bound, so a hung step is reported as that step');
+    for (const [name, , minutes] of LANE) assert.match(stageText(name), new RegExp(`timeout\\(time: ${minutes}, unit: 'MINUTES'\\)`), `${name} has its own bound`);
+  });
+
+  it('is ONE node block with a bat step each: one workspace serves every step, nothing runs beside it, and no sh step is asked of a Windows agent', () => {
+    assert.ok(!/\bnode\(|onAgent\(|parallel/.test(desktopText), 'no second node block and nothing in parallel: one executor, one window at a time');
+    assert.ok(!/\bsh\b/.test(desktopText), 'bat only');
+    assert.equal(desktopText.split('checkout scm').length - 1, 1, 'one checkout, at the controller\'s commit');
+    assert.match(desktopText, /if \(got\.GIT_COMMIT != commit\) \{\s+error "windows-desktop checked out \$\{got\.GIT_COMMIT\}, not the built commit \$\{commit\}"/);
+  });
+
+  it('stops at the step that fails: no catchError around a step (the stages after it are not run), and the one in the lane is the red marker\'s', () => {
+    assert.equal(desktopText.split('catchError(').length - 1, 1);
+    assert.match(desktopText, /stage\('Windows app failed'\) \{\s+catchError\(buildResult: 'SUCCESS', stageResult: 'FAILURE'\) \{\s+error "[^"]*"\s+\}\s+\}/);
+  });
+
+  it('leaves the desktop clean in a finally whatever happened, and a leftover fails the lane (a failure of the smoke, said in the description)', () => {
+    assert.match(desktopText, new RegExp(String.raw`\} finally \{\s+stage\('${CLEAN_STAGE}'\) \{`));
+    const clean = stageText(CLEAN_STAGE);
+    assert.match(clean, new RegExp(`timeout\\(time: ${CLEAN_MINUTES}, unit: 'MINUTES'\\)`));
+    assert.match(clean, /if \(fileExists\('scripts\/ci-desktop\.mjs'\)\) \{\s+def status = bat\(returnStatus: true, script: 'node scripts\/ci-desktop\.mjs clean'\)/);
+    assert.match(clean, /if \(status != 0\) \{\s+leftover = "[^"]*"\s+currentBuild\.description = leftover/);
+    assert.match(desktopText, /\} finally \{[\s\S]*\}\s+if \(leftover != null\) \{\s+error leftover\s+\}\s+desktopStashed = true/, 'delivered only when the desktop is clean too');
+    assert.ok(desktopText.indexOf(CLEAN_STAGE) > desktopText.indexOf("stage('Windows app: hand over')"), 'the clean-up is the last thing the lane does');
+  });
+
+  it('ends normally with its failure kept, like the platform lane: a failed controller stage stops it (failFast), its own failure is thrown after the join, before the tag', () => {
+    assert.match(desktopText, /\} catch \(e\) \{\s+echo "the Windows app: the build ended early: \$\{e\}"\s+desktopFailure = e\s+stage\('Windows app failed'\)/);
+    assert.ok(!/throw/.test(desktopText), 'the lane never throws: only the join does');
+    assert.match(code, /if \(platformFailure != null\) \{[^}]*\}\s+if \(desktopFailure != null\) \{\s+echo '[^']*'\s+throw desktopFailure\s+\}/);
+    assert.ok(at('throw desktopFailure') < at("stage('Platform agents ready') {"));
+    assert.equal(code.split('desktopFailure = ').length - 1, 2, 'declared, then kept by the lane');
+  });
+
+  it('records the lane as delivered only after the stash and the clean-up: the flag the controller\'s stage reads', () => {
+    assert.equal(code.split('desktopStashed = true').length - 1, 1);
+    assert.match(code, /def desktopStashed = false/);
+  });
+});
+
+describe('a build with no platform work has no trace of the Windows app (a plain branch build runs the controller\'s stages alone)', () => {
+  it('the lane is a third lane of the one parallel that exists only when platformsNow, and nothing else names the closure', () => {
+    assert.equal(code.split('desktopStages').length - 1, 2, 'its definition and the lanes map');
+    assert.match(code, /if \(platformsNow\) \{[\s\S]*def lanes = \[[^\]]*'desktop': desktopStages\]/);
+    assert.match(code, /\} else \{\s+controllerStages\(\)\s+\}/);
+  });
+
+  it('nothing of it is in the controller\'s stages, the Version stage\'s stashes or the Cleanup stage', () => {
+    assert.ok(!/desktop/i.test(controllerText), 'the controller\'s closure knows nothing of the Windows app');
+    assert.ok(!/aim-desktop/.test(stageText('Version')) && !/aim-desktop/.test(stageText('Cleanup')));
+    assert.equal(code.split("stash name: 'aim-desktop'").length - 1, 1, 'one stash, made by the lane');
+    assert.equal(code.split("unstash 'aim-desktop'").length - 1, 1, 'one unstash, on the controller');
+  });
+
+  it('its stages after the join and the gate\'s switch are all on platformsNow: they do nothing for a build without it', () => {
+    assert.match(stageText('Windows app ready'), /if \(platformsNow && desktopStashed && /);
+    assert.match(stageText('Archive Windows app'), /if \(released && platformsNow\) \{/);
+    assert.match(stageText('Release'), /"DESKTOP_APP=\$\{platformsNow \? 'on' : 'off'\}"/);
+  });
+});
+
+describe('the Windows app is handed over, checked before the tag, archived after it with its sums (D112)', () => {
+  it('the stages run in this order: Platform agents ready, Windows app ready, Release, Archive Windows app, Push platform images, Cleanup', () => {
+    const order = [at("stage('Platform agents ready') {"), at("stage('Windows app ready') {"), at("stage('Release') {"), at("stage('Archive Windows app') {"), at("stage('Push platform images') {"), at("stage('Cleanup') {")];
+    assert.deepEqual([...order].sort((a, b) => a - b), order);
+  });
+
+  it('before the tag the controller unstashes the lane\'s files and `verify` checks them against the lane\'s record: the version, the two names, neither empty, every size and hash', () => {
+    const ready = stageText('Windows app ready');
+    assert.match(ready, /unstash 'aim-desktop'\s+withEnv\(\["VERSION=\$\{version\}"\]\) \{\s+sh 'node scripts\/ci-desktop\.mjs verify'\s+\}\s+desktopDone = true/);
+    assert.equal(code.split('desktopDone = true').length - 1, 1, 'set only by the stage that verified');
+    assert.match(ready, /releasingBranch\(version\)/, 'a build that does not release does not unstash the files');
+  });
+
+  it('the Release stage\'s gate refuses a release whose lane did not deliver: DESKTOP_APP on for a build with platform work, DESKTOP_APP_DONE only from the verified record, both read by scripts/ci-images.mjs gate', () => {
+    const release = stageText('Release');
+    assert.match(release, /withEnv\(\["DESKTOP_APP=\$\{platformsNow \? 'on' : 'off'\}", "DESKTOP_APP_DONE=\$\{desktopDone \? 'yes' : ''\}"\]\) \{\s+def gateMode = platformsNow \? 'on' : 'off'/);
+    assert.ok(release.indexOf('DESKTOP_APP_DONE') < release.indexOf("sh 'node scripts/ci-images.mjs gate'"));
+    assert.ok(release.indexOf("sh 'node scripts/ci-images.mjs gate'") < release.indexOf("sh 'node scripts/ci-release.mjs'\n"), 'and the gate runs before the tag');
+    const images = readFileSync(path.join(ROOT, 'scripts', 'ci-images.mjs'), 'utf8');
+    assert.ok(/process\.env\.DESKTOP_APP\b/.test(images) && /process\.env\.DESKTOP_APP_DONE\b/.test(images), 'the names the Jenkinsfile sets are the names the gate reads');
+  });
+
+  it('archives the two files and SHA256SUMS on the build page after the tag: `sums` first, then archiveArtifacts of the lane\'s folder, and an empty archive is a failure', () => {
+    const archive = stageText('Archive Windows app');
+    assert.match(archive, /sh 'node scripts\/ci-desktop\.mjs sums'\s+\}\s+archiveArtifacts artifacts: 'aim-desktop\/\*', allowEmptyArchive: false/);
+    assert.ok(at("stage('Archive Windows app') {") > at("sh 'node scripts/ci-release.mjs'"), 'after the tag is up');
+    assert.match(archive, /withEnv\(\["VERSION=\$\{version\}"\]\)/);
+  });
+
+  it('says RELEASE vN IS INCOMPLETE in the console and the build description when the tag is up and the archive failed, with what is missing and the repair', () => {
+    const archive = stageText('Archive Windows app');
+    assert.match(archive, /\} catch \(e\) \{[\s\S]*echo "RELEASE v\$\{version\} IS INCOMPLETE: the git tag and the linux\/amd64 image exist; the Windows installer, the zip and SHA256SUMS were NOT archived \(\$\{e\}\)[\s\S]*To repair: \$\{repair\}[\s\S]*currentBuild\.description = [\s\S]*throw e/);
+    assert.match(archive, /def repair = "run this build again on the SAME commit \(\$\{again\}\)/);
+    assert.match(archive, /def again = env\.BRANCH_NAME == 'main' \? 'Replay it, or Build Now before the branch moves' : 'Replay it, or Build with Parameters with BUILD_PLATFORMS ticked before the branch moves \(a plain Build Now would make no platform work\)'/);
+    assert.ok(archive.indexOf('} catch (e) {') > archive.indexOf('archiveArtifacts'), 'said after the archive step ended');
+  });
+
+  it('stashes and unstashes the folder and the record by the names scripts/ci-desktop.mjs makes them under', () => {
+    const recordFile = RECORD_FILE.replaceAll('.', String.raw`\.`);
+    assert.match(code, new RegExp(`stash name: 'aim-desktop', includes: '${DESKTOP_FOLDER}/\\*,${recordFile}'`));
+    assert.match(stageText('Archive Windows app'), new RegExp(`artifacts: '${DESKTOP_FOLDER}/\\*'`));
+    assert.ok(!/AIM-|win-x64/.test(code), 'the artifact names live in scripts/ci-desktop.mjs alone');
+  });
+
+  it('the job keeps the artifacts of its five newest builds, and sets nothing about its build records', () => {
+    assert.match(code, /properties\(\[[\s\S]*buildDiscarder\(logRotator\(artifactNumToKeepStr: '5'\)\)[\s\S]*\]\)/);
+    assert.ok(!/numToKeepStr|daysToKeepStr|artifactDaysToKeepStr/.test(code.replace("artifactNumToKeepStr: '5'", '')), 'the build records are kept as they are today');
+  });
+
+  it('says in the Version stage that a build with platform work makes the Windows app too, and that the kill switch takes it away with the arm64 image', () => {
+    const version = stageText('Version');
+    assert.match(version, /echo "the Windows app: \$\{why\}; [^"]*"/);
+    assert.match(version, /echo 'AIM_PLATFORM_IMAGES=off: THIS BUILD HAS NO ARM64 IMAGE AND NO WINDOWS APP\./);
   });
 });

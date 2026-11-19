@@ -9,7 +9,8 @@
 //   node scripts/ci-images.mjs tags <arm64>     print the tags the push would make
 //   node scripts/ci-images.mjs clean <arm64>    remove this build's check container (by name, with its volumes), then its images, by name (never a prune)
 //   node scripts/ci-images.mjs sweep <arm64>    remove check containers an earlier aborted build left (names aim-ci-<suffix>-<sha8> only)
-//   node scripts/ci-images.mjs gate             the Release stage's rule: exit 1, naming the missing image, when the platform image is on and not built
+//   node scripts/ci-images.mjs gate             the Release stage's rule: exit 1, naming what is missing, when the platform image is on and not built, or the Windows app
+//                                               (DESKTOP_APP=on, design §6.11) was not delivered by its lane (DESKTOP_APP_DONE=yes)
 //   node scripts/ci-images.mjs mode             print on or off from AIM_PLATFORM_IMAGES (unset = on), or fail for any other value
 //
 // Inputs, from the environment the Jenkinsfile sets: BRANCH_NAME, VERSION (what scripts/ci-version.sh printed), SHA (the first 8 characters of
@@ -490,16 +491,26 @@ export function cleanImages({ branch, version, sha, target, platform, run, log }
 /** The platform image a release needs, by the key the stages use, and what it is called in a message. */
 const IMAGE_LABELS = { arm64: 'linux/arm64 (:<version>-arm64)' };
 
+/** The Windows app the lane on the windows-desktop agent delivers, as a release's gate names it. */
+const DESKTOP_LABEL = 'the Windows app (the installer and the zip, from the windows-desktop lane)';
+
 /**
  * The Release stage's rule, as a decision: with the platform image on, no tag is made for a release unless the image was built and started (`done`
- * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. Returns `{ ok: true }` or
- * `{ ok: false, message }` naming each missing image.
+ * lists the platforms whose start check passed), so a platform that cannot build consumes no version. Off: never refuses. The same rule for the Windows app
+ * (design §6.11, D112): with `desktop.mode` on, no tag unless `desktop.done` (the lane made the installer and the zip, and the controller checked them against the lane's
+ * record); it is asked for only by a caller that passes `desktop`, so the platform image's rule above is the same without it. Returns `{ ok: true }` or
+ * `{ ok: false, message }` naming each thing that is missing.
  */
-export function releaseGate({ mode, done }) {
-  if (mode === 'off') return { ok: true };
-  const missing = Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
-  if (missing.length === 0) return { ok: true };
-  return { ok: false, message: `the ${missing.map((key) => IMAGE_LABELS[key]).join(' and ')} image was not built and started for this release (AIM_PLATFORM_IMAGES is on): not tagging, no version is consumed` };
+export function releaseGate({ mode, done, desktop = { mode: 'off', done: false } }) {
+  const refusals = [];
+  const missing = mode === 'off' ? [] : Object.keys(IMAGE_LABELS).filter((key) => !done.includes(key));
+  if (missing.length > 0) {
+    refusals.push(`the ${missing.map((key) => IMAGE_LABELS[key]).join(' and ')} image was not built and started for this release (AIM_PLATFORM_IMAGES is on): not tagging, no version is consumed`);
+  }
+  if (desktop.mode === 'on' && !desktop.done) {
+    refusals.push(`${DESKTOP_LABEL} was not delivered for this release (DESKTOP_APP is on): not tagging, no version is consumed`);
+  }
+  return refusals.length === 0 ? { ok: true } : { ok: false, message: refusals.join('; ') };
 }
 
 /** The Jenkins global `AIM_PLATFORM_IMAGES`: unset, empty or `on` = the platform image is required; `off` = the build is linux/amd64 only. Anything else is refused. */
@@ -507,6 +518,13 @@ export function platformImagesMode(value) {
   if (value === undefined || value === '' || value === 'on') return 'on';
   if (value === 'off') return 'off';
   throw new Error(`AIM_PLATFORM_IMAGES is '${value}': it must be unset, 'on' (the platform image required) or 'off' (linux/amd64 only)`);
+}
+
+/** The build's `DESKTOP_APP`: unset or empty = off (no Windows app is asked for), `on` = the release needs it; anything else is refused. */
+export function desktopAppMode(value) {
+  if (value === undefined || value === '' || value === 'off') return 'off';
+  if (value === 'on') return 'on';
+  throw new Error(`DESKTOP_APP is '${value}': it must be unset, 'on' (the Windows app required) or 'off'`);
 }
 
 const VARS = {
@@ -610,9 +628,12 @@ async function dispatch(command, input, deps) {
     case 'gate': {
       // PLATFORM_IMAGES (on/off, the Version stage's answer) and PLATFORM_IMAGES_DONE (the platforms whose check passed, comma separated, may be empty)
       const done = (deps.doneValue ?? process.env.PLATFORM_IMAGES_DONE ?? '').split(',').filter(Boolean);
-      const verdict = releaseGate({ mode: platformImagesMode(deps.gateMode ?? process.env.PLATFORM_IMAGES), done });
+      // DESKTOP_APP (on/off, the Version stage's answer for the Windows app) and DESKTOP_APP_DONE (`yes` once the controller checked what the lane delivered)
+      const desktop = { mode: desktopAppMode(deps.desktopMode ?? process.env.DESKTOP_APP), done: (deps.desktopDone ?? process.env.DESKTOP_APP_DONE ?? '') === 'yes' };
+      const verdict = releaseGate({ mode: platformImagesMode(deps.gateMode ?? process.env.PLATFORM_IMAGES), done, desktop });
       if (!verdict.ok) throw new Error(verdict.message);
       log('platform images: nothing stops the tag');
+      if (desktop.mode === 'on') log('the Windows app: delivered and checked, nothing stops the tag');
       break;
     }
     case 'mode':

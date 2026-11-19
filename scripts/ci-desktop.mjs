@@ -1,0 +1,353 @@
+// scripts/ci-desktop.mjs — the Windows lane's side of a release (design §6.11, D112): the lane on the `windows-desktop` build agent makes the installer and the zip,
+// and the controller archives them on the build page with a SHA256SUMS file. Everything of that which is not Groovy plumbing is here, so the Jenkinsfile only calls it.
+//
+//   node scripts/ci-desktop.mjs stamp     put VERSION into the root package.json and every package.json of packages/* and apps/* (the Version stage's number)
+//   node scripts/ci-desktop.mjs collect   (agent, after build:desktop) copy the installer and the zip out of dist/desktop into aim-desktop/ and write the record aim-desktop-record.json
+//   node scripts/ci-desktop.mjs verify    (controller, before the tag) the unstashed aim-desktop/ holds exactly those two files for VERSION, neither empty, and agrees with the record
+//   node scripts/ci-desktop.mjs sums      (controller, after the tag) write aim-desktop/SHA256SUMS: `<sha256>  <name>` for every artifact, sorted, LF
+//   node scripts/ci-desktop.mjs clean     (agent, last, whatever happened) end every process still running from this workspace and report it by name and pid
+//
+// Inputs: VERSION (what scripts/ci-version.sh printed, as the Jenkinsfile's Version stage decided it) for every command but clean. Exit codes: 0 done; 1 a check
+// failed, or `clean` found something left running; 2 a bad command line, or `clean` on a machine that is not Windows.
+//
+// The names are the ones `corepack pnpm build:desktop` makes (`AIM-<version>-win-x64-setup.exe` and `AIM-<version>-win-x64.zip` in dist/desktop). The lane's folder is
+// a copy of exactly those two, because the packager leaves other output beside them (the unpacked app, block maps, its debug file) that is not a release artifact.
+// `clean` is the build agent's hygiene (the agent's README, rule 3: the Windows desktop is shared with the next build) and the only place a leftover AIM may be ended by
+// force: it runs only on that agent, at the end of the lane. Everything that touches the system (the process list, the process killer, the log) is injected, so
+// scripts/ci-desktop.test.mjs drives it with fakes; `main` wires the real ones.
+import { execFile } from 'node:child_process';
+import console from 'node:console';
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { stampVersion } from './ci-images.mjs';
+import { hashFile } from './tools-download.mjs';
+
+const ROOT = path.join(import.meta.dirname, '..');
+const exec = promisify(execFile);
+
+/** Where `build:desktop` leaves its output, and the folder and files this lane makes from it (the Jenkinsfile's stash and archive name the same ones). */
+export const BUILD_FOLDER = path.join('dist', 'desktop');
+export const DESKTOP_FOLDER = 'aim-desktop';
+export const RECORD_FILE = 'aim-desktop-record.json';
+export const SUMS_FILE = 'SHA256SUMS';
+
+const VERSION_FORM = /^\d+\.\d+\.\d+$/;
+const SHA256_FORM = /^[0-9a-f]{64}$/;
+const SUMS_LINE = /^([0-9a-f]{64}) {2}(.+)$/;
+
+/** Orders names by their UTF-16 code units, never by the machine's locale: the sums file must read the same wherever it is made. */
+function byName(a, b) {
+  if (a.name === b.name) return 0;
+  return a.name < b.name ? -1 : 1;
+}
+
+/** The two artifacts of a version: `{ installer, zip, all }`, or a thrown message when the version is not MAJOR.MINOR.PATCH. */
+export function artifactNames(version) {
+  if (typeof version !== 'string' || !VERSION_FORM.test(version)) throw new Error(`'${version}' is not MAJOR.MINOR.PATCH`);
+  const installer = `AIM-${version}-win-x64-setup.exe`;
+  const zip = `AIM-${version}-win-x64.zip`;
+  return { installer, zip, all: [installer, zip] };
+}
+
+/** Does the file hold at least one byte? A size that is missing, not a number or negative is no size. */
+const hasBytes = (file) => Number.isFinite(file.bytes) && file.bytes > 0;
+
+/** What is wrong with a folder's `files` (`{ name, bytes }` each) for this version: a file missing, one that is empty, one that is not an artifact. Empty list: it is right. */
+export function folderProblems({ version, files }) {
+  const expected = artifactNames(version).all;
+  const problems = [];
+  for (const name of expected) {
+    const file = files.find((f) => f.name === name);
+    if (file === undefined) {
+      problems.push(`${name} is missing`);
+    } else if (!hasBytes(file)) {
+      problems.push(`${name} is empty`);
+    }
+  }
+  for (const file of files) {
+    if (!expected.includes(file.name)) problems.push(`${file.name} is not one of the two files of this release`);
+  }
+  return problems;
+}
+
+/** The sums file's text for `entries` (`{ name, sha256 }`): `<sha256>  <name>` per line, sorted by name, LF, one LF at the end (what `sha256sum -c` reads). */
+export function sumsText(entries) {
+  for (const { name, sha256 } of entries) {
+    if (!SHA256_FORM.test(sha256)) throw new Error(`the hash of ${name} is not a SHA-256 (64 lower-case hex characters)`);
+  }
+  return entries
+    .toSorted(byName)
+    .map(({ name, sha256 }) => `${sha256}  ${name}\n`)
+    .join('');
+}
+
+/** What is wrong with a sums file's text: it must name each of `names` once, with a well-formed hash, sorted, LF only, and name nothing else. */
+export function sumsProblems(text, names) {
+  const problems = [];
+  if (text.includes('\r')) problems.push('the sums file has a carriage return: it must be LF only');
+  if (!text.endsWith('\n')) problems.push('the sums file does not end in a line feed');
+  const listed = [];
+  for (const line of text.split('\n').filter((l) => l !== '')) {
+    const match = SUMS_LINE.exec(line.replace(/\r$/, ''));
+    if (match === null) problems.push(`the sums file has a line that is not '<sha256>  <name>': ${line.slice(0, 120)}`);
+    else listed.push(match[2]);
+  }
+  const sorted = listed.map((name) => ({ name })).toSorted(byName).map((entry) => entry.name);
+  if (listed.join('\n') !== sorted.join('\n')) problems.push('the sums file is not sorted by name');
+  for (const name of names) {
+    const count = listed.filter((l) => l === name).length;
+    if (count === 0) problems.push(`the sums file does not name ${name}`);
+    else if (count > 1) problems.push(`the sums file names ${name} ${count} times`);
+  }
+  for (const name of listed) {
+    if (!names.includes(name)) problems.push(`the sums file names ${name}, which is not an artifact of this release`);
+  }
+  return problems;
+}
+
+/** The record the lane writes for the controller: the version and, per file, its name, size and SHA-256, in name order, as JSON. */
+export function recordText({ version, files }) {
+  const sorted = files.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 })).toSorted(byName);
+  return `${JSON.stringify({ version, files: sorted }, null, 2)}\n`;
+}
+
+const isByteCount = (n) => Number.isInteger(n) && n >= 0;
+
+/** The record from its text, checked for shape; a thrown message says what is wrong with it. */
+export function parseRecord(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`the record is not valid JSON (${error.message})`);
+  }
+  if (typeof data?.version !== 'string') throw new Error('the record has no version');
+  if (!Array.isArray(data.files)) throw new Error('the record has no files list');
+  const files = data.files.map((file, index) => {
+    if (typeof file?.name !== 'string') throw new Error(`file ${index} of the record has no name`);
+    if (!isByteCount(file.bytes)) throw new Error(`${file.name} in the record has no whole number of bytes`);
+    if (!SHA256_FORM.test(file.sha256)) throw new Error(`${file.name} in the record has no sha256`);
+    return { name: file.name, bytes: file.bytes, sha256: file.sha256 };
+  });
+  return { version: data.version, files };
+}
+
+/** What is wrong with the files found (`{ name, bytes, sha256 }`) against the record: the folder's own problems, the version, and every size and hash. */
+export function deliveryProblems({ version, found, record }) {
+  const problems = folderProblems({ version, files: found });
+  if (record.version !== version) problems.push(`the record is for ${record.version}, not ${version}`);
+  for (const name of artifactNames(version).all) {
+    const file = found.find((f) => f.name === name);
+    const recorded = record.files.find((f) => f.name === name);
+    if (recorded === undefined) {
+      problems.push(`${name} is not in the record`);
+    } else if (file !== undefined) {
+      if (recorded.bytes !== file.bytes) problems.push(`${name}: the record says ${recorded.bytes} bytes, the file has ${file.bytes}`);
+      if (recorded.sha256 !== file.sha256) problems.push(`${name}: the record says sha256 ${recorded.sha256}, the file has ${file.sha256}`);
+    }
+  }
+  return problems;
+}
+
+/** A path as Windows compares it: separators as backslashes, dots resolved, lower case. */
+const winKey = (file) => path.win32.normalize(file).toLowerCase();
+
+/** The pids of the process running the clean-up and of every ancestor of it (a loop of reused pids ends the walk). */
+function ownLine(processes, ownPid) {
+  const parent = new Map(processes.map((p) => [p.pid, p.ppid]));
+  const line = new Set();
+  for (let pid = ownPid; pid !== undefined && !line.has(pid); pid = parent.get(pid)) line.add(pid);
+  return line;
+}
+
+/** Why a process counts as left over, or null. A process is left over when its program lies inside the workspace (the built app and the programs it brought), or it is a crash dialog. */
+function whyLeft(candidate, prefix) {
+  if (typeof candidate.path === 'string' && winKey(candidate.path).startsWith(prefix)) return 'its program is inside this workspace';
+  if (candidate.name?.toLowerCase() === 'werfault.exe') return 'a crash dialog (WerFault.exe) is open: a modal dialog left behind';
+  return null;
+}
+
+/**
+ * The processes of `processes` (`{ pid, ppid, name, path }`, `path` null when Windows will not say) that a finished lane must not leave on the shared desktop, as
+ * `{ pid, name, path, why }`. The program's path is what counts, never a command line: the build step's own wrapper (cmd.exe from System32) names the workspace in its
+ * command line. The process running the clean-up and its ancestors are never included.
+ */
+export function leftoversOf(processes, { workspace, ownPid }) {
+  const base = winKey(workspace);
+  const prefix = base.endsWith('\\') ? base : `${base}\\`;
+  const own = ownLine(processes, ownPid);
+  const found = [];
+  for (const p of processes) {
+    if (own.has(p.pid)) continue;
+    const why = whyLeft(p, prefix);
+    if (why !== null) found.push({ pid: p.pid, name: p.name, path: p.path ?? '', why });
+  }
+  return found;
+}
+
+/** The entries of a folder as `{ name, bytes }` (`bytes` 0 for a folder: it is not an artifact); `ignore` names entries that are not looked at. */
+async function listFolder(dir, ignore = []) {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const listed = entries.filter((entry) => !ignore.includes(entry.name));
+  return Promise.all(listed.map(async (entry) => ({ name: entry.name, bytes: entry.isFile() ? (await stat(path.join(dir, entry.name))).size : 0 })));
+}
+
+/** The folder's files with their SHA-256 added. */
+const withHashes = (dir, files) => Promise.all(files.map(async (file) => ({ ...file, sha256: file.bytes > 0 ? await hashFile(path.join(dir, file.name)) : '' })));
+
+const describeFile = ({ name, bytes, sha256 }) => `${name}  ${bytes} bytes  sha256 ${sha256}`;
+
+/** `collect`: the lane's folder gets exactly the installer and the zip, and the record is written next to it. */
+async function collect({ root, version, log }) {
+  const names = artifactNames(version);
+  const source = path.join(root, BUILD_FOLDER);
+  const target = path.join(root, DESKTOP_FOLDER);
+  await rm(target, { recursive: true, force: true });
+  await mkdir(target, { recursive: true });
+  const copies = await Promise.allSettled(names.all.map((name) => copyFile(path.join(source, name), path.join(target, name))));
+  const notMade = names.all.filter((_, index) => copies[index].status === 'rejected').map((name) => `${name} was not made by build:desktop`);
+  if (notMade.length > 0) {
+    const held = await readdir(source).catch(() => []);
+    const holds = held.length > 0 ? held.join(', ') : 'nothing';
+    throw new Error(`${notMade.join('; ')} (${BUILD_FOLDER} holds: ${holds})`);
+  }
+  const files = await withHashes(target, await listFolder(target));
+  const problems = folderProblems({ version, files });
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  await writeFile(path.join(root, RECORD_FILE), recordText({ version, files }));
+  for (const file of files) log(`collected ${describeFile(file)}`);
+}
+
+/** `verify`: what the controller unstashed is what the lane recorded, for this version. */
+async function verify({ root, version, log }) {
+  const target = path.join(root, DESKTOP_FOLDER);
+  let text;
+  try {
+    text = await readFile(path.join(root, RECORD_FILE), 'utf8');
+  } catch {
+    throw new Error(`the lane's record ${RECORD_FILE} is not here: the lane did not deliver`);
+  }
+  const record = parseRecord(text);
+  const found = await withHashes(target, await listFolder(target));
+  const problems = deliveryProblems({ version, found, record });
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  for (const file of found) log(`delivered ${describeFile(file)}`);
+}
+
+/** `sums`: SHA256SUMS in the lane's folder, from the bytes that are there now, then read back and checked. */
+async function sums({ root, version, log }) {
+  const target = path.join(root, DESKTOP_FOLDER);
+  const files = await withHashes(target, await listFolder(target, [SUMS_FILE]));
+  const problems = folderProblems({ version, files });
+  if (problems.length > 0) throw new Error(problems.join('; '));
+  const file = path.join(target, SUMS_FILE);
+  await writeFile(file, sumsText(files));
+  const written = await readFile(file, 'utf8');
+  const wrong = sumsProblems(written, artifactNames(version).all);
+  if (wrong.length > 0) throw new Error(wrong.join('; '));
+  log(`wrote ${SUMS_FILE}:\n${written.trimEnd()}`);
+}
+
+/** The package.json of the root and of each folder of packages/* and apps/* that has one. */
+async function manifestFiles(root) {
+  const groups = await Promise.all(
+    ['packages', 'apps'].map(async (group) => {
+      const entries = await readdir(path.join(root, group), { withFileTypes: true }).catch(() => []);
+      return entries.filter((e) => e.isDirectory()).toSorted(byName).map((entry) => path.join(root, group, entry.name, 'package.json'));
+    }),
+  );
+  const candidates = [path.join(root, 'package.json'), ...groups.flat()];
+  const exists = await Promise.all(candidates.map((file) => stat(file).then(() => true, () => false)));
+  return candidates.filter((_, index) => exists[index]);
+}
+
+/** `stamp`: every manifest of the checkout carries the release's number, so the artifacts do. */
+async function stamp({ root, version, log }) {
+  const files = await manifestFiles(root);
+  if (!files.includes(path.join(root, 'package.json'))) throw new Error('the checkout has no root package.json');
+  await Promise.all(
+    files.map(async (file) => {
+      await writeFile(file, stampVersion(await readFile(file, 'utf8'), version));
+    }),
+  );
+  log(`stamped ${version} into ${files.length} manifest(s): ${files.map((file) => path.relative(root, file).replaceAll('\\', '/')).join(', ')}`);
+}
+
+const POWERSHELL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const TASKKILL = path.win32.join(process.env.SystemRoot ?? String.raw`C:\Windows`, 'System32', 'taskkill.exe');
+const LIST_SCRIPT =
+  '$all = @(Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId; name = $_.Name; path = $_.ExecutablePath } }); ConvertTo-Json -InputObject $all -Compress';
+
+/** The real process list: `{ pid, ppid, name, path }` of every process this user can see (PowerShell by its own full path, no shell). */
+async function listWindowsProcesses() {
+  const { stdout } = await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', LIST_SCRIPT], { windowsHide: true, timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
+  const data = JSON.parse(stdout);
+  return (Array.isArray(data) ? data : [data]).map((p) => ({ pid: p.pid, ppid: p.ppid, name: p.name, path: p.path ?? null }));
+}
+
+/** The real process killer: taskkill of that one pid, forced. */
+async function endWindowsProcess(pid) {
+  await exec(TASKKILL, ['/F', '/PID', String(pid)], { windowsHide: true, timeout: 60_000 });
+}
+
+/** `clean`: reports and ends what is left of this workspace's run. Returns the exit code: 0 clean, 1 something was left (ended or not), 2 not the Windows agent. */
+async function clean({ root, deps, log }) {
+  if ((deps.platform ?? process.platform) !== 'win32') {
+    log('ci-desktop: clean is the Windows build agent\'s hygiene and runs only there (this machine is not Windows)');
+    return 2;
+  }
+  const list = deps.list ?? listWindowsProcesses;
+  const end = deps.end ?? endWindowsProcess;
+  const where = { workspace: deps.workspace ?? root, ownPid: deps.ownPid ?? process.pid };
+  const left = leftoversOf(await list(), where);
+  if (left.length === 0) {
+    log(`the desktop is clean: nothing of ${where.workspace} is running`);
+    return 0;
+  }
+  for (const item of left) log(`LEFTOVER ${item.name} pid ${item.pid} (${item.why}): ${item.path || 'no program path'}`);
+  const results = await Promise.allSettled(left.map((item) => end(item.pid)));
+  const stillThere = new Set(leftoversOf(await list(), where).map((item) => item.pid));
+  left.forEach((item, index) => {
+    const outcome = results[index];
+    const reason = outcome.status === 'rejected' ? String(outcome.reason?.message ?? outcome.reason) : 'it is still running';
+    log(stillThere.has(item.pid) ? `${item.name} pid ${item.pid} could not be ended: ${reason}` : `ended ${item.name} pid ${item.pid}`);
+  });
+  log('the lane left processes running on the shared desktop: that is a failure of the smoke (they were ended so the next build does not inherit them)');
+  return 1;
+}
+
+const COMMANDS = { collect, verify, sums, stamp };
+
+/** Runs one command with the real environment and returns the exit code. `deps`: `root`, `log` and, for `clean`, `platform`, `workspace`, `ownPid`, `list` and `end`. */
+export async function runCommand(argv, env, deps = {}) {
+  const log = deps.log ?? ((line) => console.log(line));
+  const [command] = argv;
+  if (command !== 'clean' && !Object.hasOwn(COMMANDS, command ?? '')) {
+    log('usage: ci-desktop.mjs collect|verify|sums|stamp|clean (all but clean need VERSION)');
+    return 2;
+  }
+  const root = deps.root ?? ROOT;
+  try {
+    if (command === 'clean') return await clean({ root, deps, log });
+    if (!env.VERSION) {
+      log(`ci-desktop: ${command} needs VERSION`);
+      return 2;
+    }
+    if (!VERSION_FORM.test(env.VERSION)) {
+      log(`ci-desktop: VERSION '${env.VERSION}' is not MAJOR.MINOR.PATCH`);
+      return 2;
+    }
+    await COMMANDS[command]({ root, version: env.VERSION, log });
+    return 0;
+  } catch (error) {
+    log(`ci-desktop: ${command} failed: ${error.message}`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await runCommand(process.argv.slice(2), process.env);
+}

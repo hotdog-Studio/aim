@@ -14,6 +14,7 @@ import {
   containerPattern,
   checkImagePlatform,
   cleanImages,
+  desktopAppMode,
   healthCommand,
   imageRefs,
   imageTags,
@@ -927,5 +928,53 @@ describe('a failed push is tried once more before the release is called incomple
     const code = await runCommand(['push', 'arm64'], env, { log: () => undefined, run: d.run, sleep: async () => undefined });
     assert.equal(code, 0);
     assert.equal(pushes, 2);
+  });
+});
+
+describe('the Release stage\'s gate for the Windows app (design 6.11, D112: no tag unless the lane delivered the installer and the zip)', () => {
+  const on = { mode: 'on', done: false };
+
+  it('refuses when the app is asked for and was not delivered, and the message names it and says no version is consumed', () => {
+    const verdict = releaseGate({ mode: 'on', done: ['arm64'], desktop: on });
+    assert.equal(verdict.ok, false);
+    assert.match(verdict.message, /the Windows app \(the installer and the zip, from the windows-desktop lane\) was not delivered for this release.*not tagging, no version is consumed/);
+    assert.ok(!/arm64/.test(verdict.message), 'the image was built: only the app is named');
+  });
+
+  it('lets the tag through once the lane delivered, and when no app is asked for (a build with no platform work)', () => {
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'], desktop: { mode: 'on', done: true } }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'off', done: [], desktop: { mode: 'off', done: false } }), { ok: true });
+    assert.deepEqual(releaseGate({ mode: 'on', done: ['arm64'] }), { ok: true }, 'a caller that does not pass the app asks nothing of it');
+  });
+
+  it('names both when both are missing, and each alone when only it is', () => {
+    const both = releaseGate({ mode: 'on', done: [], desktop: on });
+    assert.match(both.message, /linux\/arm64 .* image was not built.*Windows app .* was not delivered/);
+    assert.doesNotMatch(releaseGate({ mode: 'on', done: [], desktop: { mode: 'on', done: true } }).message, /Windows app/);
+  });
+
+  it('is asked for by DESKTOP_APP, unset or off meaning no, and anything else refused', () => {
+    assert.equal(desktopAppMode(undefined), 'off');
+    assert.equal(desktopAppMode(''), 'off');
+    assert.equal(desktopAppMode('off'), 'off');
+    assert.equal(desktopAppMode('on'), 'on');
+    for (const v of ['ON', 'yes', '1', ' on']) assert.throws(() => desktopAppMode(v), /DESKTOP_APP is '.*': it must be unset, 'on'/);
+  });
+
+  it('the gate command exits 1 when the app is on and not done, 0 when done, 0 when off, 1 for an invalid switch; the image rule is as it was', async () => {
+    const said = [];
+    const log = (l) => said.push(l);
+    const run = fakeDocker().run;
+    const gate = (extra) => runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: 'arm64', ...extra });
+    assert.equal(await gate({ desktopMode: 'on', desktopDone: '' }), 1);
+    assert.match(said.at(-1), /ci-images: gate failed: the Windows app/);
+    assert.equal(await gate({ desktopMode: 'on', desktopDone: 'no' }), 1, 'only yes counts');
+    assert.equal(await gate({ desktopMode: 'on', desktopDone: 'yes' }), 0);
+    assert.match(said.at(-1), /the Windows app: delivered and checked, nothing stops the tag/);
+    assert.equal(await gate({ desktopMode: 'off', desktopDone: '' }), 0);
+    assert.equal(await gate({ desktopMode: undefined, desktopDone: undefined }), 0, 'unset: no app is asked for');
+    assert.equal(await gate({ desktopMode: 'maybe' }), 1);
+    assert.match(said.at(-1), /DESKTOP_APP is 'maybe'/);
+    assert.equal(await runCommand(['gate'], {}, { log, run, gateMode: 'on', doneValue: '', desktopMode: 'on', desktopDone: 'yes' }), 1, 'the app does not stand in for the image');
   });
 });
