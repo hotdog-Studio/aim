@@ -82,18 +82,36 @@ function settingsOf(parsed: Record<string, unknown>): DesktopSettings {
 const isAbsent = (error: unknown): boolean => isRecord(error) && error.code === 'ENOENT';
 
 /**
- * The settings in `file`. A file that is not there gives the defaults and is left so. A file that cannot be read, is not JSON, or is JSON
- * but not an object gives the defaults and is moved beside itself as `<file>.bad` (an earlier `.bad` is replaced), so the user's hand
- * edit is not lost under the next write. A move that fails is not an error: the defaults are used either way.
+ * The settings file could not be READ (not: it was read and was not usable). A scanner may hold the file for a moment, or it may be a
+ * folder or refused to this user. Nothing was moved and nothing was changed; the shell must not go on with defaults, because the next
+ * save would put them over the user's real settings (the remembered ports are the page's origin). `cause` is the system's error, which
+ * is logged and never shown to the page.
+ */
+export class SettingsReadError extends Error {
+  readonly file: string;
+
+  constructor(file: string, cause: unknown) {
+    super(`The settings file could not be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.name = 'SettingsReadError';
+    this.file = file;
+  }
+}
+
+/**
+ * The settings in `file`, by three cases. A file that is not there gives the defaults and is left so. A file that is read but is not
+ * usable (not JSON, or JSON that is not an object) gives the defaults and is moved beside itself as `<file>.bad` (an earlier `.bad` is
+ * replaced), so the user's hand edit is not lost under the next write; a move that fails is not an error. A file that could NOT be read
+ * is asked again on the rename's schedule (EPERM, EBUSY and EACCES, six retries over about a second), and when it still cannot be read,
+ * or fails for another reason (a folder in its place), this throws a `SettingsReadError`: the file is never moved aside and the defaults
+ * are never returned for it.
  */
 export async function readSettings(file: string, io: SettingsIo = realIo): Promise<DesktopSettings> {
   let text: string;
   try {
-    text = await io.readFile(file);
+    text = await retryRefused(() => io.readFile(file), io.wait ?? waitFor);
   } catch (error) {
     if (isAbsent(error)) return { ...DEFAULT_SETTINGS };
-    await keepAsBad(file, io);
-    return { ...DEFAULT_SETTINGS };
+    throw new SettingsReadError(file, error);
   }
   let parsed: unknown;
   try {

@@ -2,6 +2,7 @@
 // Plain logic. Everything here is shown as TEXT (the pages set `textContent`), never as markup.
 import { ProofError } from './proof.ts';
 import { READY_TIMEOUT_MS, ServerStartError } from './server.ts';
+import { SettingsReadError } from './settings.ts';
 
 export const STARTING_HEADING = 'Starting AIM…';
 export const STARTING_DETAIL = 'The first start takes a little longer: AIM is preparing its database.';
@@ -28,6 +29,10 @@ export const PROOF_NO_ANSWER_TEXT =
 export const CLEAR_FAILED_TEXT =
   'AIM could not clear what an earlier visit left in its window, so it did not open its page. Start AIM again. If this keeps happening, close AIM and delete the window folder in its data folder.';
 
+/** What the failed page says when the settings file could not be read: no path and no system message (those are in the log). */
+export const SETTINGS_UNREADABLE_TEXT =
+  'AIM could not read its settings file, so it did not start. Nothing was changed. Another program, such as a virus scanner, may be holding the file for a moment: start AIM again.';
+
 /** Thrown by the shell's start when the window's session could not be cleared. */
 export class ClearStateError extends Error {
   constructor() {
@@ -40,6 +45,7 @@ export class ClearStateError extends Error {
 export function failureText(error: unknown): string {
   if (error instanceof ProofError) return error.kind === 'wrong' ? PROOF_FAILED_TEXT : PROOF_NO_ANSWER_TEXT;
   if (error instanceof ClearStateError) return CLEAR_FAILED_TEXT;
+  if (error instanceof SettingsReadError) return SETTINGS_UNREADABLE_TEXT;
   if (error instanceof ServerStartError) {
     switch (error.reason) {
       case 'already-running':

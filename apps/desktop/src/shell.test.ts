@@ -3,13 +3,13 @@ import { desktopPaths } from './paths.ts';
 import type { DesktopPlatform } from './paths.ts';
 import { PROOF_PREFIX, expectedProof } from './proof.ts';
 import type { ProofAnswer } from './proof.ts';
-import { DEFAULT_SETTINGS } from './settings.ts';
+import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 import { ServerStartError } from './server.ts';
 import type { ServerDeps, ServerHandle } from './server.ts';
 import { createShell } from './shell.ts';
 import type { ShellDeps, ShellWindow, WindowHandlers } from './shell.ts';
-import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
+import { CLEAR_FAILED_TEXT, PROOF_FAILED_TEXT, SETTINGS_UNREADABLE_TEXT, PROOF_NO_ANSWER_TEXT, STARTING_HEADING, STOPPING_HEADING, failureText } from './texts.ts';
 
 const SECRET = 'cd'.repeat(32);
 const WIN_PATHS = desktopPaths('win32', { LOCALAPPDATA: String.raw`C:\Users\José Müller\AppData\Local` }, { pictures: String.raw`C:\Users\José Müller\Pictures`, home: String.raw`C:\Users\José Müller` });
@@ -47,6 +47,8 @@ interface Options {
   busy?: number[];
   log?: string[];
   writeFails?: boolean;
+  /** The settings file cannot be read: what `readSettings` throws. */
+  readFails?: Error;
   settingsGate?: Promise<void>;
   /** What answers on the web's port: the web that holds the secret (default), a program that does not, or none. */
   proof?: 'genuine' | 'impostor' | 'silent';
@@ -86,6 +88,7 @@ function harness(options: Options = {}) {
   });
   const readSettings = vi.fn(async () => {
     await options.settingsGate;
+    if (options.readFails !== undefined) throw options.readFails;
     return options.saved ?? { ...DEFAULT_SETTINGS };
   });
   const deps: ShellDeps = {
@@ -877,5 +880,28 @@ describe('a second launch with --quit (the installer: quit the running AIM)', ()
     expect(h.window.reveal).toHaveBeenCalledTimes(2);
     expect(h.server.stop).not.toHaveBeenCalled();
     expect(h.shell.state()).toBe('running');
+  });
+});
+
+describe('a settings file that cannot be read (a scanner holds it)', () => {
+  const unreadable = (): SettingsReadError => new SettingsReadError(String.raw`C:\data\desktop.json`,new Error('EBUSY: resource busy or locked'));
+
+  it('ends the start as a failed start with a plain reason: no server, no write, the failed page, and the app can quit', async () => {
+    const h = harness({ readFails: unreadable(), log: ['an old line'] });
+    await h.shell.start();
+    expect(h.startServer).not.toHaveBeenCalled();
+    expect(h.writeSettings).not.toHaveBeenCalled();
+    expect(h.deps.newSecret).not.toHaveBeenCalled();
+    expect(h.window.showFailure).toHaveBeenCalledWith({ heading: 'AIM could not start', reason: SETTINGS_UNREADABLE_TEXT, log: ['an old line'] });
+    expect(h.shell.state()).toBe('failed');
+    expect(h.shell.mayQuit()).toBe(true);
+  });
+
+  it('says in plain words that the file could not be read and that nothing was changed, without a path or a system message', () => {
+    const text = failureText(unreadable());
+    expect(text).toBe(SETTINGS_UNREADABLE_TEXT);
+    expect(text).toMatch(/could not read its settings file/);
+    expect(text).toMatch(/nothing was changed/i);
+    expect(text).not.toMatch(/[\\/]|EBUSY|desktop\.json/);
   });
 });

@@ -91,17 +91,6 @@ describe('readSettings', () => {
     await written({ startAtSignIn: 'yes', openOnCard: 0, network: true } as unknown as Partial<DesktopSettings>);
     expect(await readSettings(file)).toEqual({ ...DEFAULT_SETTINGS, network: true });
   });
-
-  it('a file that cannot be read for another reason than being absent gives the defaults and says so by not throwing', async () => {
-    const io: SettingsIo = {
-      readFile: () => Promise.reject(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })),
-      writeFile: () => Promise.resolve(),
-      move: () => Promise.reject(new Error('EACCES')),
-      mkdir: () => Promise.resolve(),
-      rm: () => Promise.resolve(),
-    };
-    expect(await readSettings(file, io)).toEqual(DEFAULT_SETTINGS);
-  });
 });
 
 describe('writeSettings', () => {

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import { REFUSED, SETTINGS_NOT_READ, SETTINGS_NOT_SAVED, createHandlers, isTrustedCall, registerHandlers, validatePatch } from './ipc.ts';
 import type { CallerRule, Handler, InvokeEventLike } from './ipc.ts';
-import { DEFAULT_SETTINGS } from './settings.ts';
+import { DEFAULT_SETTINGS, SettingsReadError } from './settings.ts';
 import type { DesktopSettings } from './settings.ts';
 
 const ORIGIN = 'http://127.0.0.1:8000';
@@ -131,6 +131,20 @@ describe('the handlers', () => {
 
 describe('a failure inside a handler', () => {
   const PATH_MESSAGE = String.raw`EPERM: operation not permitted, open 'C:\Users\José Müller\AppData\Local\AIM\desktop.json.4242.0.tmp'`;
+
+  it('tells the page the fixed sentence for a settings file that could not be read, and writes nothing after it', async () => {
+    const settings = fakeSettings();
+    const log = vi.fn();
+    const handlers = createHandlers(rule, settings, log);
+    const failure = new SettingsReadError(String.raw`C:\Users\José Müller\AppData\Local\AIM\desktop.json`, new Error('EBUSY'));
+    settings.read.mockRejectedValue(failure);
+    const read = await handlers[CHANNELS.getSettings](good).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    expect(read.message).toBe(SETTINGS_NOT_READ);
+    const save = await handlers[CHANNELS.setSettings](good, { network: true }).then(() => new Error('it did not fail'), (error: unknown) => error as Error);
+    expect(save.message).toBe(SETTINGS_NOT_SAVED);
+    expect(settings.write).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith(failure);
+  });
 
   it('tells the page a fixed sentence and keeps the real error (with its path) in the main process', async () => {
     const settings = fakeSettings();
