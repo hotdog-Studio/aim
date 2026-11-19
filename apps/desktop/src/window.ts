@@ -203,6 +203,8 @@ export interface WindowOptions {
     experimentalFeatures: boolean;
     safeDialogs: boolean;
     devTools: boolean;
+    /** Whether Chromium slows the page's timers and animations while the window is hidden or behind others. */
+    backgroundThrottling: boolean;
   };
 }
 
@@ -234,6 +236,11 @@ export function windowOptions(input: { preload: string; info: AimDesktopInfo; de
       experimentalFeatures: false,
       safeDialogs: true,
       devTools: input.devTools,
+      // A hidden window's page is what receives AIM's events and passes the notifications, the unread count and a device being plugged in to the
+      // shell (design 6.6), for hours, with the window closed to the tray. Electron's default (true) slows the timers of a page it does not show
+      // (to about one a second, then one a minute), and the page's stream reconnect and its silence watchdog are timers: a stream that dropped
+      // would stay down while nobody looks. So the page is kept awake. The cost is that a hidden page keeps running its few animations.
+      backgroundThrottling: false,
     },
   };
 }
@@ -274,6 +281,8 @@ export interface WindowLike {
   on(event: 'session-end', listener: (event: { preventDefault: () => void; reasons?: readonly string[] }) => void): unknown;
   isDestroyed: () => boolean;
   isMinimized: () => boolean;
+  isVisible: () => boolean;
+  isFocused: () => boolean;
   restore: () => void;
   show: () => void;
   hide: () => void;
@@ -334,7 +343,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       refusePermissions(session);
       guardNavigation(win.webContents, origin, deps.openExternal, deps.now);
       const isOwnContents = (sender: unknown): boolean => typeof sender === 'object' && sender !== null && (sender as { id?: unknown }).id === win.webContents.id;
-      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.platform, deps.log));
+      registerHandlers(deps.ipc, createHandlers({ origin, isOwnContents }, deps.settings, deps.dialog, deps.platform, deps.log, deps.handlers.page));
     },
     loadApp: (origin, appPath = '/') => {
       // A path of the app's own origin only: whatever the path says, the window never leaves it.
@@ -345,6 +354,7 @@ export function createShellWindow(deps: ShellWindowDeps): ShellWindow {
       if (!win.isDestroyed()) win.hide();
     },
     askToQuit: () => askToQuit(deps.questionDialog),
+    inFront: () => !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused(),
     reveal: () => {
       if (win.isDestroyed()) return;
       if (win.isMinimized()) win.restore();

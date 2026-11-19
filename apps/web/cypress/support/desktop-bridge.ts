@@ -1,6 +1,7 @@
 // A stand-in for the desktop app's bridge, `window.aimDesktop` (design 6.5), for the component specs: the page is mounted in an ordinary
 // browser, so the shell's preload is not there and a spec sets the object itself. Each picker is a stub that answers with what the spec
-// says the "user" chose in the system's dialog, so what the page asks of the dialog can be read back.
+// says the "user" chose in the system's dialog, so what the page asks of the dialog can be read back. The four calls that tell the shell what is
+// going on (design 6.6) are stubs too: `@notify`, `@setUnread`, `@deviceAttached` and `@setActivity` record what the page passed.
 
 import type { AimDesktop } from '../../src/lib/desktop.ts';
 
@@ -37,10 +38,21 @@ export function installBridge(options: StandInOptions = {}): void {
     setSettings: cy.stub().rejects(new Error('not used here')) as AimDesktop['setSettings'],
     pickFolder: pickFolder as unknown as AimDesktop['pickFolder'],
     pickFile: pickFile as unknown as AimDesktop['pickFile'],
+    ...tellStubs(),
   };
   cy.window().then((win) => {
     holder(win).aimDesktop = bridge;
   });
+}
+
+/** The four calls that tell the shell what is going on, as stubs the spec reads back by their aliases. */
+function tellStubs(): Pick<AimDesktop, 'notify' | 'setUnread' | 'deviceAttached' | 'setActivity'> {
+  return {
+    notify: cy.stub().as('notify') as unknown as AimDesktop['notify'],
+    setUnread: cy.stub().as('setUnread') as unknown as AimDesktop['setUnread'],
+    deviceAttached: cy.stub().as('deviceAttached') as unknown as AimDesktop['deviceAttached'],
+    setActivity: cy.stub().as('setActivity') as unknown as AimDesktop['setActivity'],
+  };
 }
 
 /** A bridge whose folder dialog stays open until the spec calls the returned `close` with the answer. */
@@ -60,6 +72,7 @@ export function installHeldBridge(): { close(answer: string | null): void } {
     setSettings: cy.stub().rejects(new Error('not used here')),
     pickFolder,
     pickFile: cy.stub().as('pickFile').resolves(null),
+    ...tellStubs(),
   };
   cy.window().then((win) => {
     holder(win).aimDesktop = bridge;

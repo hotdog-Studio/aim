@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { FILE_KIND_EXTENSIONS, fileKindOf } from '../../web/src/lib/desktop.ts';
+import { FILE_KIND_EXTENSIONS, NOTICE_LIMITS, fileKindOf } from '../../web/src/lib/desktop.ts';
+import { MAX_BODY_CHARS, MAX_HREF_CHARS, MAX_TITLE_CHARS } from './page-calls.ts';
 import { FILE_KINDS } from './pickers.ts';
 
 const SRC = path.dirname(fileURLToPath(import.meta.url));
@@ -19,6 +20,7 @@ const PAIRS = [
   ['PageSettingsPatch', 'bridge'],
   ['PickFolderOptions', 'bridge'],
   ['PickFileOptions', 'bridge'],
+  ['PageNotice', 'page-calls'],
   ['DesktopSettings', 'settings'],
   ['DesktopPlatform', 'paths'],
   ['FileKind', 'pickers'],
@@ -77,6 +79,9 @@ describe('the web\'s mirror of the bridge', () => {
     const copy = path.join(path.dirname(WEB_DESKTOP), '__mirror-copy__.ts');
     const variants: Record<string, string> = {
       'a dropped call': real.replace("  pickFile: (options: PickFileOptions) => Promise<string | null>;\n", ''),
+      'a dropped notification call': real.replace('  notify: (notice: PageNotice) => void;\n', ''),
+      'a notification call that takes a count': real.replace('setUnread: (count: number) => void;', 'setUnread: (count: string) => void;'),
+      'a notice with a part more': real.replace('  href: string;\n}', '  href: string;\n  silent: boolean;\n}'),
       'an added field': real.replace('  workerPort: number;\n', '  workerPort: number;\n  extra: boolean;\n'),
       'a widened kind': real.replace("export type FileKind = 'lut';", "export type FileKind = 'lut' | 'photo';"),
       // The drift mutual assignability cannot see: an optional member on one side only, and a readonly flip.
@@ -93,6 +98,10 @@ describe('the web\'s mirror of the bridge', () => {
       expect(diagnosticsOf(checkSource(copy), { [copy]: changed }).length, name).toBeGreaterThan(0);
     }
   }, 120_000);
+
+  it('limits a notice to the same sizes in the web\'s table as in the shell\'s checks', () => {
+    expect(NOTICE_LIMITS).toEqual({ title: MAX_TITLE_CHARS, body: MAX_BODY_CHARS, href: MAX_HREF_CHARS });
+  });
 
   it('filters each kind to the same extension in the web\'s table as in the shell\'s list', () => {
     expect(Object.keys(FILE_KIND_EXTENSIONS).sort()).toEqual(Object.keys(FILE_KINDS).sort());

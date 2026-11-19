@@ -75,6 +75,8 @@ export interface Options {
    * was read": an unpackaged run); `syncFails` and `applyFails` make that call reject.
    */
   autostart?: { entry?: boolean | null; syncFails?: Error; readFails?: Error; applyFails?: Error };
+  /** The user can see the page (the window is shown, in front and focused) from the start. Default: no. */
+  front?: boolean;
 }
 
 export function harness(options: Options = {}) {
@@ -85,6 +87,9 @@ export function harness(options: Options = {}) {
     events.push(`error:${message}`);
     if (options.showErrorThrows === true) throw new Error('no message box');
   });
+  /** Whether the user can see the page now, and the clock the page's notices are rate-limited by. */
+  let front = options.front === true;
+  let clockNow = 1_000_000;
   /** The quit question, as the window's dialog: each one waits until the test answers it. */
   const questions: Array<PromiseWithResolvers<boolean>> = [];
   const window = {
@@ -101,6 +106,7 @@ export function harness(options: Options = {}) {
       events.push('hide');
       if (options.hideThrows === true) throw new Error('the window is gone');
     }),
+    inFront: vi.fn(() => front),
     askToQuit: vi.fn(() => {
       events.push('ask');
       const question = Promise.withResolvers<boolean>();
@@ -210,6 +216,7 @@ export function harness(options: Options = {}) {
     log,
     openPath,
     settingsSaved,
+    now: () => clockNow,
     ...(options.startHidden === undefined ? {} : { startHidden: options.startHidden }),
     ...(options.autostart === undefined ? {} : { autostart }),
     ...(options.tray === true || options.trayThrows === true ? { createTray, notify } : {}),
@@ -236,6 +243,13 @@ export function harness(options: Options = {}) {
     autostart,
     /** What the system's start entry holds now, and the means to change it behind the shell's back. */
     entry,
+    /** Whether the user can see the page: the window's answer, and the clock the notices' rate limit reads. */
+    setFront: (value: boolean) => {
+      front = value;
+    },
+    advance: (ms: number) => {
+      clockNow += ms;
+    },
     /** What the shell told `createWindow` for each window it made. */
     windowOptions,
     createTray,

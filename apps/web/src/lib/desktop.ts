@@ -1,7 +1,7 @@
 // The page's view of the desktop app's bridge, `window.aimDesktop` (design 6.2, 6.5). In the app's own window the shell's preload puts it
 // there; in a browser, and while the server renders the page, there is none and `aimDesktop()` says so.
 //
-// The declarations below mirror the shell's (`apps/desktop/src/bridge.ts`, `settings.ts`, `pickers.ts`): the web cannot import the
+// The declarations below mirror the shell's (`apps/desktop/src/bridge.ts`, `settings.ts`, `pickers.ts`, `page-calls.ts`): the web cannot import the
 // shell's package. `apps/desktop/src/web-mirror.test.ts` compiles both and fails when they differ, so a change to one side without the
 // other is caught by the desktop tests. Only what the shell offers today is declared; each wave adds its calls on both sides.
 
@@ -38,6 +38,17 @@ export interface PickFileOptions {
   defaultPath?: string;
 }
 
+/** What the page passes for a notification AIM recorded: its id, its words and the page it leads to (a path of the app itself, `isAppPath`). */
+export interface PageNotice {
+  id: number;
+  title: string;
+  body: string;
+  href: string;
+}
+
+/** The most characters of a notice's parts that the shell takes (`MAX_TITLE_CHARS`, `MAX_BODY_CHARS`, `MAX_HREF_CHARS` in the shell's `page-calls.ts`; `web-mirror.test.ts` compares them). */
+export const NOTICE_LIMITS = { title: 200, body: 1000, href: 500 } as const;
+
 /** What the page is told at once, without a call. */
 export interface AimDesktopInfo {
   version: string;
@@ -46,12 +57,23 @@ export interface AimDesktopInfo {
   importFolderNote: string | null;
 }
 
-/** `window.aimDesktop`: the information, the settings calls and the system's folder and file dialogs. A picker answers with the path the user chose, or `null` on a cancel. */
+/**
+ * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs and the four calls that tell the shell what
+ * is going on. A picker answers with the path the user chose, or `null` on a cancel. The four calls answer nothing and never throw.
+ */
 export interface AimDesktop extends AimDesktopInfo {
   getSettings: () => Promise<DesktopSettings>;
   setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
+  /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page. */
+  notify: (notice: PageNotice) => void;
+  /** How many notifications are unread: the tray's icon shows the unread picture while it is above zero. */
+  setUnread: (count: number) => void;
+  /** A device was plugged in (a card, a camera, a phone): the window opens when the switch says so. */
+  deviceAttached: () => void;
+  /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
+  setActivity: (text: string) => void;
 }
 
 /** The extension, with its dot, that the shell's dialog filters each kind to. `web-mirror.test.ts` compares it with the shell's list. */
@@ -78,7 +100,7 @@ function isAimDesktop(value: unknown): value is AimDesktop {
     typeof bridge['version'] === 'string' &&
     (bridge['platform'] === 'win32' || bridge['platform'] === 'linux') &&
     (note === null || typeof note === 'string') &&
-    ['getSettings', 'setSettings', 'pickFolder', 'pickFile'].every((name) => isCallable(bridge[name]))
+    ['getSettings', 'setSettings', 'pickFolder', 'pickFile', 'notify', 'setUnread', 'deviceAttached', 'setActivity'].every((name) => isCallable(bridge[name]))
   );
 }
 

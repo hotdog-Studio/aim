@@ -11,6 +11,10 @@ interface Options {
   platform?: DesktopPlatform;
   view?: Partial<TrayView>;
   emptyIcon?: boolean;
+  /** The unread picture is missing (an empty image), or loading it throws. */
+  emptyUnread?: boolean;
+  unreadThrows?: boolean;
+  setImageThrows?: boolean;
   makeThrows?: boolean;
   actionThrows?: boolean;
 }
@@ -25,11 +29,12 @@ function harness(options: Options = {}) {
     on: vi.fn((event: string, listener: () => void) => {
       listeners.set(event, listener);
     }),
+    setImage: vi.fn(),
     displayBalloon: vi.fn(),
     destroy: vi.fn(),
   };
   const menus: TrayMenuItem[][] = [];
-  const view: TrayView = { status: 'Idle', startAtSignIn: false, openOnCard: true, ...options.view };
+  const view: TrayView = { status: 'Idle', startAtSignIn: false, openOnCard: true, unread: false, ...options.view };
   const failing = (): void => {
     if (options.actionThrows === true) throw new Error('the action failed');
   };
@@ -41,7 +46,16 @@ function harness(options: Options = {}) {
     setSwitch: vi.fn(async () => failing()),
   };
   const log = vi.fn();
-  const loadIcon = vi.fn((file: string) => ({ file, isEmpty: () => options.emptyIcon === true }));
+  const loadIcon = vi.fn((file: string) => {
+    const unread = file.includes('icon-unread');
+    if (unread && options.unreadThrows === true) throw new Error('the unread picture cannot be read');
+    return { file, isEmpty: () => (unread ? options.emptyUnread === true : options.emptyIcon === true) };
+  });
+  if (options.setImageThrows === true) {
+    electronTray.setImage.mockImplementation(() => {
+      throw new Error('the system refused the picture');
+    });
+  }
   const makeTray = vi.fn((image: { file: string }) => {
     if (options.makeThrows === true) throw new Error(`the system refuses a tray for ${image.file}`);
     return electronTray;
@@ -69,6 +83,14 @@ describe('the icon files (design 6.6: Windows uses .ico, Linux .png)', () => {
   it('is icon.ico in the icons folder on Windows and icon.png on Linux, each joined the system\'s own way', () => {
     expect(trayIconFile('win32', WIN_ICONS)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`);
     expect(trayIconFile('linux', LINUX_ICONS)).toBe('/opt/AIM/resources/icons/icon.png');
+  });
+});
+
+describe('the unread icon files (design 6.6: the picture the tab shows when anything is unread)', () => {
+  it('is icon-unread.ico on Windows and icon-unread.png on Linux, beside the plain ones', () => {
+    expect(trayIconFile('win32', WIN_ICONS, true)).toBe(String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`);
+    expect(trayIconFile('linux', LINUX_ICONS, true)).toBe('/opt/AIM/resources/icons/icon-unread.png');
+    expect(trayIconFile('linux', LINUX_ICONS, false)).toBe(trayIconFile('linux', LINUX_ICONS));
   });
 });
 
@@ -221,11 +243,129 @@ describe('a click on the icon itself', () => {
   });
 });
 
+describe('the unread picture (design 6.6)', () => {
+  it.each([
+    ['win32', String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon-unread.ico`, String.raw`C:\Users\José Müller\AppData\Local\Programs\AIM\resources\icons\icon.ico`],
+    ['linux', '/opt/AIM/resources/icons/icon-unread.png', '/opt/AIM/resources/icons/icon.png'],
+  ] as const)('%s: a refresh while something is unread sets the unread picture, and the plain one again when nothing is', (platform, unreadFile, plainFile) => {
+    const h = harness({ platform });
+    expect(h.electronTray.setImage).not.toHaveBeenCalled();
+    h.view.unread = true;
+    h.handle.refresh();
+    expect(h.electronTray.setImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file: unreadFile }));
+    h.view.unread = false;
+    h.handle.refresh();
+    expect(h.electronTray.setImage).toHaveBeenCalledTimes(2);
+    expect(h.electronTray.setImage).toHaveBeenLastCalledWith(expect.objectContaining({ file: plainFile }));
+  });
+
+  it('sets a picture only when it changes, loads the unread one once and keeps the plain one it made the tray with', () => {
+    const h = harness();
+    for (const unread of [false, false, true, true, true, false, true]) {
+      h.view.unread = unread;
+      h.handle.refresh();
+    }
+    expect(h.electronTray.setImage).toHaveBeenCalledTimes(3);
+    expect(h.loadIcon).toHaveBeenCalledTimes(2);
+    expect(h.loadIcon.mock.calls.map(([file]) => file).filter((file) => file.includes('icon-unread'))).toHaveLength(1);
+  });
+
+  it('builds the menu in the same refresh', () => {
+    const h = harness();
+    const before = h.menus.length;
+    h.view.unread = true;
+    h.handle.refresh();
+    expect(h.menus).toHaveLength(before + 1);
+  });
+
+  it('keeps the plain picture and logs once when the unread file is missing (an empty picture), however often it is asked', () => {
+    const h = harness({ emptyUnread: true });
+    for (const unread of [true, false, true, true]) {
+      h.view.unread = unread;
+      h.handle.refresh();
+    }
+    expect(h.electronTray.setImage).not.toHaveBeenCalled();
+    expect(h.log).toHaveBeenCalledTimes(1);
+    expect((h.log.mock.calls[0]?.[0] as Error).message).toContain('icon-unread');
+    expect(h.loadIcon.mock.calls.filter(([file]) => file.includes('icon-unread'))).toHaveLength(1);
+  });
+
+  it('keeps the plain picture and logs once when loading the unread file throws', () => {
+    const h = harness({ unreadThrows: true });
+    h.view.unread = true;
+    h.handle.refresh();
+    h.handle.refresh();
+    expect(h.electronTray.setImage).not.toHaveBeenCalled();
+    expect(h.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs a picture the system refuses and goes on: the menu is still built', () => {
+    const h = harness({ setImageThrows: true });
+    const before = h.menus.length;
+    h.view.unread = true;
+    expect(() => h.handle.refresh()).not.toThrow();
+    expect(h.log).toHaveBeenCalledTimes(1);
+    expect(h.menus).toHaveLength(before + 1);
+  });
+
+  it('sets none after the tray is removed', () => {
+    const h = harness();
+    h.handle.remove();
+    h.view.unread = true;
+    h.handle.refresh();
+    expect(h.electronTray.setImage).not.toHaveBeenCalled();
+  });
+});
+
 describe('the balloon (Windows, an app with no Start menu entry)', () => {
   it('shows a notice as the tray\'s own balloon, title and text', () => {
     const h = harness();
     h.handle.balloon({ title: 'AIM is still running', body: 'It stays in the tray.' });
     expect(h.electronTray.displayBalloon).toHaveBeenCalledExactlyOnceWith({ title: 'AIM is still running', content: 'It stays in the tray.' });
+  });
+
+  it('Windows: a click on the balloon does what the notice asked for, once', () => {
+    const h = harness();
+    const onClick = vi.fn();
+    h.handle.balloon({ title: 'a', body: 'b' }, onClick);
+    expect(onClick).not.toHaveBeenCalled();
+    h.listeners.get('balloon-click')?.();
+    expect(onClick).toHaveBeenCalledTimes(1);
+    h.listeners.get('balloon-click')?.();
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('a click answers the balloon shown last: the earlier one\'s click is gone', () => {
+    const h = harness();
+    const first = vi.fn();
+    const second = vi.fn();
+    h.handle.balloon({ title: 'a', body: 'b' }, first);
+    h.handle.balloon({ title: 'c', body: 'd' }, second);
+    h.listeners.get('balloon-click')?.();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('a click on a balloon that asked for nothing (the hint) does nothing', () => {
+    const h = harness();
+    h.handle.balloon({ title: 'a', body: 'b' });
+    expect(() => h.listeners.get('balloon-click')?.()).not.toThrow();
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
+  it('logs a click that fails and never throws it into Electron', async () => {
+    const h = harness();
+    h.handle.balloon({ title: 'a', body: 'b' }, () => {
+      throw new Error('the window is gone');
+    });
+    expect(() => h.listeners.get('balloon-click')?.()).not.toThrow();
+    await flush();
+    expect(h.log).toHaveBeenCalledTimes(1);
+  });
+
+  it('Linux has no balloon to click: no listener is registered', () => {
+    const h = harness({ platform: 'linux' });
+    expect(h.listeners.has('balloon-click')).toBe(false);
   });
 });
 

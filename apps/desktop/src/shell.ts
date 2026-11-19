@@ -18,7 +18,9 @@
 import { isHiddenStart } from './autostart.ts';
 import type { AutostartControl } from './autostart.ts';
 import type { SettingsAccess } from './ipc.ts';
+import type { PageCalls } from './page-calls.ts';
 import type { Notice } from './notify.ts';
+import { createPageNotices } from './page-notices.ts';
 import { choosePorts } from './ports.ts';
 import { pathOf } from './paths.ts';
 import type { DesktopPaths, DesktopPlatform } from './paths.ts';
@@ -86,6 +88,8 @@ export interface WindowHandlers {
   holdSessionEnd: (reasons: readonly string[]) => boolean;
   /** The session has ended (final): the stop is sent if it was not yet. */
   sessionEnded: () => void;
+  /** The four calls by which the window's page tells the shell what is going on (design 6.6); the window's handlers pass them on. */
+  page: PageCalls;
 }
 
 /** The shell's window as the state machine uses it (`window.ts` makes the real one over a `BrowserWindow`). */
@@ -109,6 +113,8 @@ export interface ShellWindow {
   hide: () => void;
   /** The native question Quit asks while an import runs, on this window: true when the user chose Quit AIM. A dialog that fails rejects. */
   askToQuit: () => Promise<boolean>;
+  /** Whether the user can see the page now: the window is shown, not minimised, and focused. */
+  inFront: () => boolean;
 }
 
 export interface ShellDeps {
@@ -152,8 +158,10 @@ export interface ShellDeps {
   openPath: (folder: string) => Promise<string>;
   /** Makes the tray (design 6.6) from what its menu shows and does; throws when the system gives none. Absent: there is no tray. */
   createTray?: (control: { view: () => TrayView; actions: TrayActions }) => TrayHandle;
-  /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes. */
-  notify?: (notice: Notice, tray?: TrayHandle) => void;
+  /** Shows a notice (`notify.ts`); `tray` is where Windows' balloon goes; `onClick` runs when the user clicks it. */
+  notify?: (notice: Notice, tray?: TrayHandle, onClick?: () => void) => void;
+  /** The clock, in milliseconds, that the page's notifications are rate-limited by. Default: `Date.now`. */
+  now?: () => number;
   /** This launch is the start entry's (`--hidden`, `isHiddenStart`): the window is made and not shown. Absent: it is shown. */
   startHidden?: boolean;
   /** The system's start entry (`autostart.ts`): read once at each start, and made to follow every change of `startAtSignIn`. Absent: the switch is only stored. */
@@ -343,7 +351,7 @@ export function createShell(deps: ShellDeps): Shell {
 
   const view = (): TrayView => {
     const switches = store.current() ?? DEFAULT_SETTINGS;
-    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard };
+    return { status: statusLine(), startAtSignIn: switches.startAtSignIn, openOnCard: switches.openOnCard, unread: unreadShown() };
   };
 
   /** Tells the app to quit, once. `app.quit()` fires the close and `before-quit` again; by then nothing is busy, so both let it go. The tray goes first (Windows leaves a dead icon otherwise). */
@@ -524,7 +532,7 @@ export function createShell(deps: ShellDeps): Shell {
     setState('starting');
     try {
       const startHidden = deps.startHidden === true;
-      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop }, { read: store.read, update: store.update }, { hidden: startHidden });
+      window = deps.createWindow({ mayClose, holdSessionEnd, sessionEnded: requestStop, page: pageCalls }, { read: store.read, update: store.update }, { hidden: startHidden });
       tray = makeTray();
       // A start the sign-in entry made stays hidden, as after a close that hid it; with no tray there would be no way in, so the window is shown.
       if (startHidden) {
@@ -652,6 +660,51 @@ export function createShell(deps: ShellDeps): Shell {
     activity = next;
     refreshTray();
   }
+
+  /** How many notifications the page last said are unread. */
+  let unread = 0;
+  /** The tray's icon is the unread picture: something is unread and AIM is running (design 6.6). */
+  const unreadShown = (): boolean => unread > 0 && state === 'running';
+
+  /** The page's `setUnread`: the tray's picture follows, and the menu is built again only when the picture changes. */
+  function setUnread(count: number): void {
+    if (state !== 'running') return;
+    const before = unreadShown();
+    unread = count;
+    if (unreadShown() !== before) refreshTray();
+  }
+
+  /** Whether and how a notification the page passed is shown (`page-notices.ts`); a click shows the window at its page, in any state but the end. */
+  const notices = createPageNotices({
+    seen: () => window?.inFront() === true,
+    show: (notice, onClick) => {
+      try {
+        deps.notify?.(notice, tray, onClick);
+      } catch (error) {
+        deps.log(error);
+      }
+    },
+    open: (href) => {
+      if (state !== 'ended') openApp(href);
+    },
+    now: deps.now ?? Date.now,
+    log: deps.log,
+  });
+
+  /** The page's `deviceAttached`: the window is shown, as Open AIM does, when `openOnCard` is on in the settings last read or written (design 6.6). It never navigates. */
+  function deviceAttached(): void {
+    if (state === 'running' && store.current()?.openOnCard === true) reveal();
+  }
+
+  /** The four calls the window's page makes (design 6.6): each waits for a running AIM, and the window's handlers have checked who is calling and what. */
+  const pageCalls: PageCalls = {
+    notify: (notice) => {
+      if (state === 'running') notices.accept(notice);
+    },
+    setUnread,
+    deviceAttached,
+    setActivity: (text) => setActivity(text),
+  };
 
   /** Makes the tray, or goes on without one (design 6.6): a system that refuses, or an icon that is missing, is logged. */
   function makeTray(): TrayHandle | undefined {

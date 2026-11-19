@@ -6,6 +6,7 @@
 // import folder, and the shell's own switches. It gets no call that returns the window's secret, an environment variable or a file path the
 // page did not already have (design 6.4); the main process refuses a call from anywhere but the window's own page (`ipc.ts`).
 import type { DesktopPlatform } from './paths.ts';
+import type { PageNotice } from './page-calls.ts';
 import type { FileKind } from './pickers.ts';
 import type { DesktopSettings } from './settings.ts';
 
@@ -40,14 +41,23 @@ export interface PickFileOptions {
 }
 
 /**
- * `window.aimDesktop` in this wave: the information, the settings calls and the system's folder and file dialogs (design 6.5). A picker
- * answers with the path the user chose, or `null` when they cancelled. The rest comes in wave 3.
+ * `window.aimDesktop`: the information, the settings calls, the system's folder and file dialogs (design 6.5), and the four calls by which
+ * the page tells the shell what is going on (design 6.6). A picker answers with the path the user chose, or `null` when they cancelled.
+ * The four calls are fire-and-forget: they answer nothing, and a refused one is dropped without a word to the page.
  */
 export interface AimDesktop extends AimDesktopInfo {
   getSettings: () => Promise<DesktopSettings>;
   setSettings: (patch: PageSettingsPatch) => Promise<DesktopSettings>;
   pickFolder: (options: PickFolderOptions) => Promise<string | null>;
   pickFile: (options: PickFileOptions) => Promise<string | null>;
+  /** A notification AIM recorded, new now: the shell shows it when the user cannot see the page (`page-notices.ts`). */
+  notify: (notice: PageNotice) => void;
+  /** How many notifications are unread: the tray's icon shows the unread picture while it is above zero. */
+  setUnread: (count: number) => void;
+  /** A device was plugged in (a card, a camera, a phone): the window opens when the switch says so. */
+  deviceAttached: () => void;
+  /** What AIM is doing: the tray menu's second line. The empty text means no job is running. */
+  setActivity: (text: string) => void;
 }
 
 /** The IPC channels, one per call of the bridge that goes to the main process. */
@@ -56,6 +66,10 @@ export const CHANNELS = {
   setSettings: 'aim:settings:set',
   pickFolder: 'aim:pick:folder',
   pickFile: 'aim:pick:file',
+  notify: 'aim:notify',
+  setUnread: 'aim:unread',
+  deviceAttached: 'aim:device-attached',
+  setActivity: 'aim:activity',
 } as const;
 
 export type ChannelName = (typeof CHANNELS)[keyof typeof CHANNELS];
@@ -88,6 +102,20 @@ export function parseInfo(argv: readonly string[]): AimDesktopInfo | null {
 /** The IPC call the preload has: Electron's `ipcRenderer.invoke`. */
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
 
+/**
+ * A call that answers nothing: whatever the main process says back (a refusal rejects the call), and whatever stops the call being made (a
+ * value that cannot be cloned), is dropped here, so the page never has to handle either.
+ */
+function send(invoke: Invoke, channel: string, ...args: unknown[]): void {
+  void (async () => {
+    try {
+      await invoke(channel, ...args);
+    } catch {
+      // Nothing to tell the page: the call was refused, or could not be made.
+    }
+  })();
+}
+
 /** The bridge: the information, and the calls over `invoke`. Each call carries what the page gave and nothing else; the main process checks it (`ipc.ts`). */
 export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
   return {
@@ -98,6 +126,10 @@ export function createBridge(info: AimDesktopInfo, invoke: Invoke): AimDesktop {
     setSettings: async (patch) => (await invoke(CHANNELS.setSettings, patch)) as DesktopSettings,
     pickFolder: async (options) => (await invoke(CHANNELS.pickFolder, options)) as string | null,
     pickFile: async (options) => (await invoke(CHANNELS.pickFile, options)) as string | null,
+    notify: (notice) => send(invoke, CHANNELS.notify, notice),
+    setUnread: (count) => send(invoke, CHANNELS.setUnread, count),
+    deviceAttached: () => send(invoke, CHANNELS.deviceAttached),
+    setActivity: (text) => send(invoke, CHANNELS.setActivity, text),
   };
 }
 

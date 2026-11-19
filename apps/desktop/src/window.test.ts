@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { CHANNELS, INFO_ARGUMENT, parseInfo } from './bridge.ts';
 import type { AimDesktopInfo } from './bridge.ts';
 import type { InvokeEventLike } from './ipc.ts';
+import { NO_PAGE_CALLS } from './page-calls.ts';
+import type { PageCalls } from './page-calls.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { QuestionDialog } from './quit-question.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
@@ -397,6 +399,14 @@ describe('windowOptions', () => {
     });
   });
 
+  it('keeps the page awake while the window is hidden: timers and the event stream are not throttled (design 6.6)', () => {
+    // A hidden window's page must still receive AIM's events and run its handlers on time, for hours: that is what the notifications, the unread
+    // icon and "open when a card is plugged in" rest on. Electron's default (true) slows a hidden page's timers; the page's reconnect and its
+    // stream watchdog are timers.
+    expect(options.webPreferences.backgroundThrottling).toBe(false);
+    expect(windowOptions({ preload: 'p', info, devTools: false, show: false }).webPreferences.backgroundThrottling).toBe(false);
+  });
+
   it('is shown at once, titled AIM, so the starting page is seen', () => {
     expect(options.show).toBe(true);
     expect(options.title).toBe('AIM');
@@ -462,7 +472,7 @@ function fakeWindow() {
   const nav = fakeContents();
   const loaded: string[] = [];
   const events = new Map<string, (event: { preventDefault: () => void; reasons?: string[] }) => void>();
-  const state = { minimized: false, destroyed: false, calls: [] as string[] };
+  const state = { minimized: false, destroyed: false, visible: true, focused: true, calls: [] as string[] };
   let loadResult: Promise<void> = Promise.resolve();
   const win: WindowLike = {
     webContents: {
@@ -479,6 +489,8 @@ function fakeWindow() {
     },
     isDestroyed: () => state.destroyed,
     isMinimized: () => state.minimized,
+    isVisible: () => state.visible,
+    isFocused: () => state.focused,
     restore: () => state.calls.push('restore'),
     show: () => state.calls.push('show'),
     hide: () => state.calls.push('hide'),
@@ -508,7 +520,7 @@ function shellWindow(handlers: Partial<WindowHandlers> = {}) {
   const showMessageBox = vi.fn<QuestionDialog['showMessageBox']>(async () => ({ response: 0 }));
   const openExternal = vi.fn();
   let stored = { ...DEFAULT_SETTINGS };
-  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, ...handlers };
+  const full: WindowHandlers = { mayClose: () => true, holdSessionEnd: () => false, sessionEnded: () => undefined, page: NO_PAGE_CALLS, ...handlers };
   const shell = createShellWindow({
     win: fake.win,
     staticDir: process.platform === 'win32' ? String.raw`C:\app\static` : '/app/static',
@@ -550,7 +562,24 @@ describe('createShellWindow', () => {
     expect(w.nav.fire('will-frame-navigate', 'https://example.com/')).toBe(true);
     expect(w.openExternal).toHaveBeenCalledWith('https://example.com/');
     expect(w.session.request('media')).toBe(false);
-    expect([...w.registered.keys()].sort()).toEqual([CHANNELS.pickFile, CHANNELS.pickFolder, CHANNELS.getSettings, CHANNELS.setSettings]);
+    expect([...w.registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+  });
+
+  it('hands the four calls that tell the shell what is going on to the handlers: the shell\'s own, only for the window\'s own page', async () => {
+    const page = { notify: vi.fn(), setUnread: vi.fn(), deviceAttached: vi.fn(), setActivity: vi.fn() } satisfies PageCalls;
+    const w = shellWindow({ page });
+    w.shell.secure(ORIGIN, SECRET);
+    const own = { sender: { id: 7 }, senderFrame: { url: `${ORIGIN}/jobs`, parent: null } };
+    await w.registered.get(CHANNELS.setUnread)?.(own, 2);
+    await w.registered.get(CHANNELS.deviceAttached)?.(own);
+    await w.registered.get(CHANNELS.setActivity)?.(own, 'Importing…');
+    await w.registered.get(CHANNELS.notify)?.(own, { id: 4, title: 'a', body: '', href: '/jobs/4' });
+    await w.registered.get(CHANNELS.setUnread)?.({ ...own, sender: { id: 8 } }, 3);
+    await w.registered.get(CHANNELS.deviceAttached)?.({ ...own, senderFrame: { url: 'https://example.com/', parent: null } });
+    expect(page.setUnread).toHaveBeenCalledExactlyOnceWith(2);
+    expect(page.deviceAttached).toHaveBeenCalledOnce();
+    expect(page.setActivity).toHaveBeenCalledExactlyOnceWith('Importing…');
+    expect(page.notify).toHaveBeenCalledExactlyOnceWith({ id: 4, title: 'a', body: '', href: '/jobs/4' });
   });
 
   it('answers the pickers\' calls through the window\'s own dialog, and only for the window\'s own top frame', async () => {
@@ -592,7 +621,7 @@ describe('createShellWindow', () => {
   it('loads nothing for a path that would leave the origin (another host, another scheme)', () => {
     const w = shellWindow();
     w.shell.secure(ORIGIN, SECRET);
-    for (const path of ['https://example.com/', '//example.com/x', 'file:///C:/x', 'javascript:alert(1)']) w.shell.loadApp(ORIGIN, path);
+    for (const path of ['https://example.com/', '//example.com/x', String.raw`/\example.com/x`, String.raw`\\example.com\x`, 'file:///C:/x', 'javascript:alert(1)']) w.shell.loadApp(ORIGIN, path);
     expect(w.loaded).toEqual([]);
   });
 
@@ -670,6 +699,18 @@ describe('createShellWindow', () => {
     w.state.minimized = true;
     w.shell.reveal();
     expect(w.state.calls).toEqual(['restore', 'show', 'focus']);
+  });
+
+  it.each([
+    ['shown, in front and focused', {}, true],
+    ['hidden', { visible: false }, false],
+    ['minimised', { minimized: true }, false],
+    ['not focused (another window is in front)', { focused: false }, false],
+    ['gone', { destroyed: true }, false],
+  ] as const)('says whether the user can see the page with the window %s', (_name, change, seen) => {
+    const w = shellWindow();
+    Object.assign(w.state, change);
+    expect(w.shell.inFront()).toBe(seen);
   });
 
   it('does not fail when a load is cut by the next one (a rejected load is not an error of the shell)', async () => {

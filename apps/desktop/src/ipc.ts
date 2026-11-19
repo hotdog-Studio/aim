@@ -2,6 +2,8 @@
 // Plain logic: Electron's `ipcMain` comes in as a parameter, and nothing here loads Electron.
 import { CHANNELS, PAGE_SETTINGS } from './bridge.ts';
 import type { ChannelName, PageSetting, PageSettingsPatch } from './bridge.ts';
+import { NO_PAGE_CALLS, parseActivity, parseNotice, parseUnread } from './page-calls.ts';
+import type { PageCalls } from './page-calls.ts';
 import { parseFileRequest, parseFolderRequest, pickFile, pickFolder } from './pickers.ts';
 import type { PickerDialog } from './pickers.ts';
 import type { DesktopPlatform } from './paths.ts';
@@ -92,6 +94,9 @@ function slotOf(dialog: PickerDialog): { open: boolean } {
  * The handlers of the bridge's calls. A call from anyone but `rule` allows is refused before its payload is read. A change is the settings' own `update`, which reads, merges and writes one change at a time. A picker opens the
  * system's dialog (`dialog`, on the app's window) for a payload `pickers.ts` accepts, one dialog at a time: a call while one is open
  * is refused, so a page cannot stack dialogs (the flag belongs to `dialog`, not to this call, so handlers made again for the same window still see it). A starting folder that is not a plain local absolute path of `platform` is dropped (`pickers.ts`). The pickers do not go through the settings.
+ *
+ * The four calls that tell the shell what is going on (`calls`, design 6.6) are checked the same way and then do not answer: a refused or malformed
+ * call is dropped (the page is told nothing, so it learns nothing either), and a shell that fails in one is logged.
  */
 export function createHandlers(
   rule: CallerRule,
@@ -99,8 +104,20 @@ export function createHandlers(
   dialog: PickerDialog,
   platform: DesktopPlatform,
   log: (error: unknown) => void = () => undefined,
+  calls: PageCalls = NO_PAGE_CALLS,
 ): Record<ChannelName, Handler> {
   const slot = slotOf(dialog);
+  /** Runs one of the four calls for a trusted caller and a payload that passed; whatever it does wrong is logged, and the page is told nothing. */
+  const tell = (event: InvokeEventLike, act: () => void): Promise<undefined> => {
+    if (isTrustedCall(event, rule)) {
+      try {
+        act();
+      } catch (error) {
+        log(error);
+      }
+    }
+    return Promise.resolve(undefined);
+  };
   /** A failure of the file system: the real error goes to `log` in the main process, the page gets a fixed sentence (no path, no system message). */
   const failed = (error: unknown, sentence: string): Error => {
     log(error);
@@ -148,6 +165,22 @@ export function createHandlers(
       if (request === undefined) throw new Error(REFUSED);
       return await exclusively(() => pickFile(dialog, request));
     },
+    [CHANNELS.notify]: (event, payload) =>
+      tell(event, () => {
+        const notice = parseNotice(payload);
+        if (notice !== undefined) calls.notify(notice);
+      }),
+    [CHANNELS.setUnread]: (event, payload) =>
+      tell(event, () => {
+        const count = parseUnread(payload);
+        if (count !== undefined) calls.setUnread(count);
+      }),
+    [CHANNELS.deviceAttached]: (event) => tell(event, () => calls.deviceAttached()),
+    [CHANNELS.setActivity]: (event, payload) =>
+      tell(event, () => {
+        const text = parseActivity(payload);
+        if (text !== undefined) calls.setActivity(text);
+      }),
   };
 }
 

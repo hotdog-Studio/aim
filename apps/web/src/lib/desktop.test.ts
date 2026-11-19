@@ -13,6 +13,10 @@ function bridge(extra: Partial<Record<keyof AimDesktop, unknown>> = {}): unknown
     setSettings: vi.fn(),
     pickFolder: vi.fn(),
     pickFile: vi.fn(),
+    notify: vi.fn(),
+    setUnread: vi.fn(),
+    deviceAttached: vi.fn(),
+    setActivity: vi.fn(),
     ...extra,
   };
 }
@@ -47,6 +51,10 @@ describe('aimDesktop', () => {
     ['a bridge with no folder picker', bridge({ pickFolder: undefined })],
     ['a bridge whose file picker is not a function', bridge({ pickFile: 'yes' })],
     ['a bridge with no settings call', bridge({ getSettings: undefined })],
+    ['a bridge with no notify call (a shell of an older build)', bridge({ notify: undefined })],
+    ['a bridge whose setUnread is not a function', bridge({ setUnread: 3 })],
+    ['a bridge with no deviceAttached call', bridge({ deviceAttached: undefined })],
+    ['a bridge with no setActivity call', bridge({ setActivity: undefined })],
   ])('is undefined for %s', (_name, found) => {
     holder.aimDesktop = found;
     expect(aimDesktop()).toBeUndefined();

@@ -24,9 +24,9 @@ describe('the information the window starts with', () => {
 });
 
 describe('the bridge', () => {
-  it('has the information, the two settings calls and the two pickers, and nothing else', () => {
+  it('has the information, the two settings calls, the two pickers and the four calls that tell the shell what is going on, and nothing else', () => {
     const bridge = createBridge(INFO, vi.fn());
-    expect(Object.keys(bridge).sort()).toEqual(['getSettings', 'importFolderNote', 'pickFile', 'pickFolder', 'platform', 'setSettings', 'version']);
+    expect(Object.keys(bridge).sort()).toEqual(['deviceAttached', 'getSettings', 'importFolderNote', 'notify', 'pickFile', 'pickFolder', 'platform', 'setActivity', 'setSettings', 'setUnread', 'version']);
     expect(bridge.version).toBe('1.19.0');
     expect(bridge.platform).toBe('win32');
     expect(bridge.importFolderNote).toBe(INFO.importFolderNote);
@@ -74,6 +74,47 @@ describe('the bridge', () => {
     // @ts-expect-error a folder dialog takes a starting folder and nothing else
     void bridge.pickFolder({ title: 'x' });
     expect(Object.keys(FILE_KINDS)).toEqual(['lut']);
+  });
+});
+
+describe('the four calls that tell the shell what is going on (design 6.6)', () => {
+  const NOTICE = { id: 7, title: 'SONY-1 imported', body: '340 files', href: '/jobs/12' };
+
+  it('send what the page gave over their own channels, and answer nothing: they are fire-and-forget', () => {
+    const invoke = vi.fn(() => Promise.resolve(undefined));
+    const bridge = createBridge(INFO, invoke);
+    expect(bridge.notify(NOTICE)).toBeUndefined();
+    expect(bridge.setUnread(3)).toBeUndefined();
+    expect(bridge.deviceAttached()).toBeUndefined();
+    expect(bridge.setActivity('Importing 41 of 120')).toBeUndefined();
+    expect(invoke.mock.calls).toEqual([
+      [CHANNELS.notify, NOTICE],
+      [CHANNELS.setUnread, 3],
+      [CHANNELS.deviceAttached],
+      [CHANNELS.setActivity, 'Importing 41 of 120'],
+    ]);
+    expect(new Set([CHANNELS.notify, CHANNELS.setUnread, CHANNELS.deviceAttached, CHANNELS.setActivity, CHANNELS.getSettings, CHANNELS.setSettings, CHANNELS.pickFolder, CHANNELS.pickFile]).size).toBe(8);
+  });
+
+  it('never throw into the page: not when the main process refuses (a rejected answer), and not when the call cannot be made at all', async () => {
+    const refusing = createBridge(INFO, vi.fn(() => Promise.reject(new Error('AIM refused this call'))));
+    expect(() => {
+      refusing.notify(NOTICE);
+      refusing.setUnread(1);
+      refusing.deviceAttached();
+      refusing.setActivity('x');
+    }).not.toThrow();
+    const broken = createBridge(INFO, () => {
+      throw new Error('an object that cannot be cloned');
+    });
+    expect(() => {
+      broken.notify(NOTICE);
+      broken.setUnread(1);
+      broken.deviceAttached();
+      broken.setActivity('x');
+    }).not.toThrow();
+    // The rejected answers were handled: nothing is left to surface as an unhandled rejection.
+    await new Promise<void>((resolve) => setImmediate(resolve));
   });
 });
 

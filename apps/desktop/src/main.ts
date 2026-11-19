@@ -69,7 +69,11 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
   const notifier = createNotifier({
     platform: plan.platform,
     isSupported: () => Notification.isSupported(),
-    show: (notice) => new Notification(notice).show(),
+    makeNotification: (notice) => {
+      const made = new Notification(notice);
+      // Electron's `on` is one overload for each event; the notifier asks for the three it uses by name.
+      return { on: (event, listener) => made.on(event as 'click', listener), show: () => made.show() };
+    },
     startMenuEntry: () => hasStartMenuEntry(process.env, existsSync),
     log,
   });
@@ -129,7 +133,7 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
         log,
         ...control,
       }),
-    notify: (notice, tray) => notifier.notify(notice, tray),
+    notify: (notice, tray, onClick) => notifier.notify(notice, tray, onClick),
     startHidden: isHiddenStart(process.argv),
     // Start at sign-in (design 6.6). An unpackaged run (`electron .`) would name Electron's own program, so it writes no entry.
     autostart: autostartFor({

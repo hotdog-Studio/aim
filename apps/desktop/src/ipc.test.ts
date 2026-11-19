@@ -360,10 +360,14 @@ describe('registerHandlers', () => {
       [CHANNELS.setSettings]: seen as Handler,
       [CHANNELS.pickFolder]: seen as Handler,
       [CHANNELS.pickFile]: seen as Handler,
+      [CHANNELS.notify]: seen as Handler,
+      [CHANNELS.setUnread]: seen as Handler,
+      [CHANNELS.deviceAttached]: seen as Handler,
+      [CHANNELS.setActivity]: seen as Handler,
     };
     const dispose = registerHandlers(ipc, handlers);
-    expect([...registered.keys()].sort()).toEqual([CHANNELS.pickFile, CHANNELS.pickFolder, CHANNELS.getSettings, CHANNELS.setSettings]);
-    expect(ipc.removeHandler).toHaveBeenCalledTimes(4);
+    expect([...registered.keys()].sort()).toEqual(Object.values(CHANNELS).sort());
+    expect(ipc.removeHandler).toHaveBeenCalledTimes(8);
     await registered.get(CHANNELS.setSettings)?.(good, { network: true }, 'ignored');
     expect(seen).toHaveBeenCalledWith(good, { network: true });
     dispose();
