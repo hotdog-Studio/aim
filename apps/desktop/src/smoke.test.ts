@@ -2,6 +2,7 @@ import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
+import { renameRetry } from './rename-retry.ts';
 import { SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
 
@@ -522,10 +523,64 @@ describe('what smoke mode does besides writing the file', () => {
     expect(NAV_ACTIONS.filter((a) => a.gesture)).toEqual([]);
   });
 
-  it('writes a file whole: a temporary file, then moved over', () => {
+  it('writes a file whole: a temporary file, then moved over', async () => {
     const calls: string[] = [];
-    atomicWrite('C:\\x\\smoke.json', 'text', { writeFile: (f, t) => calls.push(`write ${f} ${t}`), rename: (a, b) => calls.push(`rename ${a} ${b}`) });
-    expect(calls).toEqual(['write C:\\x\\smoke.json.tmp text', 'rename C:\\x\\smoke.json.tmp C:\\x\\smoke.json']);
+    await atomicWrite('C:\\x\\smoke.json', 'text', { writeFile: (f, t) => void calls.push(`write ${f} ${t}`), move: (a, b) => Promise.resolve(void calls.push(`move ${a} ${b}`)) });
+    expect(calls).toEqual(['write C:\\x\\smoke.json.tmp text', 'move C:\\x\\smoke.json.tmp C:\\x\\smoke.json']);
+  });
+
+  it('retries a rename that a scanner refuses for a moment (the shell\'s own renameRetry), and gives up on another error', async () => {
+    const attempts: string[] = [];
+    let refuse = 2;
+    const move = (a: string, b: string): Promise<void> =>
+      renameRetry(a, b, {
+        rename: (from, to) => {
+          attempts.push(`${from} -> ${to}`);
+          if (refuse-- > 0) return Promise.reject(Object.assign(new Error('refused'), { code: 'EPERM' }));
+          return Promise.resolve();
+        },
+        wait: () => Promise.resolve(),
+      });
+    await atomicWrite('C:\\x\\smoke.json', 'text', { writeFile: () => undefined, move });
+    expect(attempts).toHaveLength(3);
+    const broken = (): Promise<void> => atomicWrite('C:\\x\\smoke.json', 'text', { writeFile: () => undefined, move: () => renameRetry('a', 'b', { rename: () => Promise.reject(Object.assign(new Error('gone'), { code: 'ENOENT' })), wait: () => Promise.resolve() }) });
+    await expect(broken()).rejects.toThrow('gone');
+  });
+
+  it('writes the file one write at a time and ends with the latest text: a write that is under way is not overtaken by the next, which waits and takes the newest', async () => {
+    const h = harness();
+    const done: Array<() => void> = [];
+    const texts: string[] = [];
+    h.deps.writeFile = (_file, text) => {
+      texts.push(text);
+      return new Promise<void>((resolve) => done.push(resolve));
+    };
+    const smoke = startSmoke(h.deps);
+    expect(texts).toHaveLength(1);
+    smoke?.secondInstance();
+    smoke?.secondInstance();
+    smoke?.secondInstance();
+    expect(texts, 'one write at a time').toHaveLength(1);
+    done.shift()?.();
+    await flush();
+    expect(texts, 'the three changes are one write, of the newest text').toHaveLength(2);
+    expect(JSON.parse(texts[1] ?? '{}').secondInstances).toBe(3);
+    done.shift()?.();
+    await flush();
+    expect(texts).toHaveLength(2);
+  });
+
+  it('says in the log when a write is refused for good, and goes on with the next', async () => {
+    const h = harness();
+    let refused = true;
+    h.deps.writeFile = () => (refused ? Promise.reject(new Error('EPERM for good')) : Promise.resolve());
+    const smoke = startSmoke(h.deps);
+    await flush();
+    expect(h.log).toHaveBeenCalledWith(expect.stringContaining('could not be written: EPERM for good'));
+    refused = false;
+    smoke?.secondInstance();
+    await flush();
+    expect(h.log).toHaveBeenCalledTimes(2);
   });
 
   it('chooses the opener: the system\'s browser without the recorder, the recorder with it (and then the browser is never asked)', () => {

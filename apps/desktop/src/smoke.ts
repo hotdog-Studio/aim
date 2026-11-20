@@ -178,8 +178,8 @@ export interface SmokeDeps {
   env: NodeJS.ProcessEnv;
   pid: number;
   now: () => Date;
-  /** Writes the file whole, so a reader never sees half of it (a temporary file and a rename). */
-  writeFile: (file: string, text: string) => void;
+  /** Writes the file whole, so a reader never sees half of it (`atomicWrite`). May answer a promise: the smoke writes one at a time. */
+  writeFile: (file: string, text: string) => void | Promise<void>;
   /** Where a failure of the smoke itself is said (the main process's log). */
   log: (line: string) => void;
   /** Electron's `app.getAppMetrics()`. */
@@ -197,16 +197,19 @@ export interface SmokeWindow {
   getTitle: () => string;
 }
 
-/** The two things a file needs written whole: a file made beside it, and moved over it. */
+/**
+ * The two things a file needs written whole: a file made beside it, and moved over it. `move` is the shell's own retrying rename (`renameRetry` of rename-retry.ts, the one
+ * file of the shell that may call the file system's rename): the gate's script reads the file while it is rewritten, and a scanner that holds the new one refuses the move for a moment.
+ */
 export interface AtomicIo {
-  writeFile: (file: string, text: string) => void;
-  rename: (from: string, to: string) => void;
+  writeFile: (file: string, text: string) => void | Promise<void>;
+  move: (from: string, to: string) => Promise<void>;
 }
 
 /** Writes `text` to `file` so that a reader never sees half of it: to `<file>.tmp`, then moved over. */
-export function atomicWrite(file: string, text: string, io: AtomicIo): void {
-  io.writeFile(`${file}.tmp`, text);
-  io.rename(`${file}.tmp`, file);
+export async function atomicWrite(file: string, text: string, io: AtomicIo): Promise<void> {
+  await io.writeFile(`${file}.tmp`, text);
+  await io.move(`${file}.tmp`, file);
 }
 
 /** What opens a link of the page: the system's browser, or, in smoke mode, the recorder that opens nothing. */
@@ -293,12 +296,34 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     errors: [],
   };
   deps.log(`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${file} and opens no link of the page in the system's browser`);
-  const flush = (): void => {
+  // One write at a time (they share a temporary file): a change that comes while one is under way waits, and the writes that wait are one, of the newest text.
+  let writing = false;
+  let waiting: string | undefined;
+  const say = (error: unknown): void => deps.log(`aim smoke: the file ${file} could not be written: ${messageOf(error)}`);
+  const write = (text: string): void => {
+    let result: void | Promise<void>;
     try {
-      deps.writeFile(file, `${JSON.stringify(report, null, 2)}\n`);
+      result = deps.writeFile(file, text);
     } catch (error) {
-      deps.log(`aim smoke: the file ${file} could not be written: ${messageOf(error)}`);
+      say(error);
+      return;
     }
+    // A writer that is done when it returns (a plain function) leaves nothing under way.
+    if (!(result instanceof Promise)) return;
+    writing = true;
+    result
+      .catch(say)
+      .finally(() => {
+        writing = false;
+        const next = waiting;
+        waiting = undefined;
+        if (next !== undefined) write(next);
+      });
+  };
+  const flush = (): void => {
+    const text = `${JSON.stringify(report, null, 2)}\n`;
+    if (writing) waiting = text;
+    else write(text);
   };
   const fail = (what: string, error: unknown): void => {
     report.errors.push(`${what}: ${messageOf(error)}`);

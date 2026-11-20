@@ -4,7 +4,7 @@
 // clock. One of the two files that load Electron (src/imports.test.ts); Sonar does not count its coverage, as no unit test can load it
 // (sonar-project.properties). Task 222's smoke test is what runs it.
 import { spawn } from 'node:child_process';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BrowserWindow, Menu, app, dialog, ipcMain, shell as electronShell } from 'electron';
 import { planBoot } from './boot.ts';
@@ -14,6 +14,7 @@ import { isPortFree } from './free-port.ts';
 import { readLogTail } from './log-tail.ts';
 import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
+import { renameRetry } from './rename-retry.ts';
 import { newSecret } from './secret.ts';
 import { startServer } from './server.ts';
 import { atomicWrite, chooseOpener, startSmoke } from './smoke.ts';
@@ -27,7 +28,7 @@ const smoke = startSmoke({
   env: process.env,
   pid: process.pid,
   now: () => new Date(),
-  writeFile: (file, text) => atomicWrite(file, text, { writeFile: writeFileSync, rename: renameSync }),
+  writeFile: (file, text) => atomicWrite(file, text, { writeFile: writeFileSync, move: renameRetry }),
   applicationMenu: () => Menu.getApplicationMenu(),
   log: (line) => console.error(line),
   metrics: () => app.getAppMetrics(),
