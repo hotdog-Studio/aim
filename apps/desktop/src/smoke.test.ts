@@ -39,7 +39,7 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; reloadsOnKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; replaceOnShellScript?: string; reloadsOnKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(details: { url: string }) => void>>();
   let url = STARTING;
   const asked: string[] = [];
@@ -64,6 +64,7 @@ function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boole
       asked.push(code);
       if (answers.fails === true) return Promise.reject(new Error('the page is gone'));
       answers.onScript?.(code, emit);
+      if (code === SHELL_PAGE_SCRIPT && answers.replaceOnShellScript !== undefined) url = answers.replaceOnShellScript;
       if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
       if (code === KEY_LISTENER) return Promise.resolve(undefined);
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
@@ -191,6 +192,16 @@ describe('what the shell records', () => {
     expect(h.last().loads).toEqual([STARTING, FAILED]);
     expect(h.last().page).toBeUndefined();
     expect(page.asked).toEqual([SHELL_PAGE_SCRIPT, SHELL_PAGE_SCRIPT]);
+  });
+
+  it('a shell page that was replaced while it was asked is not recorded under the wrong address', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({ replaceOnShellScript: FAILED });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(STARTING);
+    expect(h.last().loads).toEqual([STARTING]);
+    expect(h.last().shellPages).toEqual([]);
   });
 
   it('the app page: asked once from inside, the processes taken, the probes run, the stage reached', async () => {

@@ -51,11 +51,17 @@ describe('smokeOptions', () => {
     assert.equal(options.fakeDir, String.raw`D:\tmp\fake`);
   });
 
-  it('takes the user the AIM under test already has (the desktop app run): both names, and each alone is still read', () => {
+  it('takes the user the AIM under test already has (the desktop app run): both names', () => {
     const options = smokeOptions({ SMOKE_USERNAME: 'smoke', SMOKE_PASSWORD: 'pw' }, ROOT);
     assert.equal(options.username, 'smoke');
     assert.equal(options.password, 'pw');
-    assert.equal(smokeOptions({ SMOKE_USERNAME: 'smoke' }, ROOT).password, undefined);
+  });
+
+  it('fails loudly when only one of the two is set, an empty one counting as not set', () => {
+    assert.throws(() => smokeOptions({ SMOKE_USERNAME: 'smoke' }, ROOT), /set together or not at all: only one of them is set/);
+    assert.throws(() => smokeOptions({ SMOKE_PASSWORD: 'pw' }, ROOT), /set together or not at all/);
+    assert.throws(() => smokeOptions({ SMOKE_USERNAME: 'smoke', SMOKE_PASSWORD: '' }, ROOT), /set together or not at all/);
+    assert.deepEqual([smokeOptions({ SMOKE_USERNAME: '', SMOKE_PASSWORD: '' }, ROOT).username, smokeOptions({}, ROOT).password], [undefined, undefined]);
   });
 
   it('is native only for exactly 1', () => {

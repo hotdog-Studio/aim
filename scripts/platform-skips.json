@@ -523,6 +523,12 @@
       "title": "function loopSuiteEnabled",
       "group": "skip-reason-helper",
       "cases": 0
+    },
+    {
+      "file": "scripts/app-inspect.test.mjs",
+      "title": "really reads the environment and the command line of a process through Windows: the variable is held, the secret is masked in the line that held it, and nothing prints it",
+      "group": "windows-real-os",
+      "cases": 1
     }
   ]
 }

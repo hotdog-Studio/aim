@@ -201,11 +201,21 @@ function shellFile(run, over = {}) {
     page: {
       url: `${run.origin}/`, title: 'AIM', stateStatus: 200, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
-      settingsWrite: "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings",
       permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' }, notificationPermission: 'denied', directoryPicker: 'function', tools,
     },
     processes: [{ pid: 100, type: 'Browser', sandboxed: false }, { pid: 101, type: 'Tab', sandboxed: true }],
-    probes: { finished: true, outcomes: {}, hits: [{ server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' }] },
+    probes: {
+      finished: true, foreign: [], truncated: false, steps: [], outcomes: Object.fromEntries(['fetch', 'image', 'events', 'api', 'hop', 'localhost', 'port'].map((kind) => [kind, 'ok'])),
+      hits: [
+        { server: 'origin', path: '/redirect', kind: 'fetch', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/redirect', kind: 'image', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/redirect', kind: 'events', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/hop', kind: 'hop', header: true, host: '127.0.0.1:1' }, { server: 'origin', path: '/api', kind: 'hop', header: true, host: '127.0.0.1:1' },
+        { server: 'origin', path: '/api', kind: 'localhost', header: false, host: 'localhost:1' }, { server: 'echo', path: '/api', kind: 'port', header: false, host: '127.0.0.1:2' },
+      ],
+    },
+    menuIsNull: true,
+    windowTitle: 'AIM',
+    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2 },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${run.origin}/` },
@@ -267,7 +277,7 @@ function fakeWorld(fail = {}) {
     sleep: (ms) => { clock += ms; return Promise.resolve(); },
     interrupted: () => interrupted,
     pathProblems: () => fail.path ?? [],
-    build: () => { calls.push('build'); if (fail.build) throw new Error('build:desktop --dir exited 1'); return Promise.resolve(); },
+    build: () => { calls.push('build'); if (fail.build) throw new Error('build:desktop --dir exited 1'); return Promise.resolve(fail.buildText ?? "build-desktop: the layout is right (17 files, the shell's archive, the tools, no link)"); },
     prepare: () => { calls.push('prepare'); },
     setup: (name) => { const run = runPaths({ name, appDir: APP, webPort: 8123 + runs.size * 2, workerPort: 8124 + runs.size * 2, version: '1.19.0' }); runs.set(name, run); return run; },
     start: (run) => { calls.push(`start ${run.name}`); return start(run); },
@@ -280,7 +290,7 @@ function fakeWorld(fail = {}) {
     list: () => Promise.resolve(procs.map((p) => ({ ...p }))),
     lockPid: () => Promise.resolve(live.base + 3),
     pidAlive: (pid) => procs.some((p) => p.pid === pid),
-    inspect: () => Promise.resolve(inspection()),
+    inspect: () => Promise.resolve({ ...inspection(), windows: fail.windows ?? [{ pid: live.base, className: 'Chrome_WidgetWin_1', title: 'AIM' }] }),
     commandLine: (pid) => Promise.resolve(procs.find((p) => p.pid === pid)?.line ?? ''),
     kill: (pid) => { calls.push(`kill ${pid}`); remove(fail.survivors === true ? [pid] : procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid)); live.proc.result = { code: 1, signal: null }; return Promise.resolve(); },
     launch: (run, args, limit, extraEnv) => {
@@ -304,7 +314,7 @@ function fakeWorld(fail = {}) {
     anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
     roamingEntries: () => fail.roaming ?? [],
     fuses: () => Promise.resolve(fail.fuses ?? [{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
-    readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stopped, exit 0'].join('\n')),
+    readLog: () => Promise.resolve((fail.thirdLog !== undefined && calls.filter((c) => c === 'start main').length === 3 ? fail.thirdLog : undefined) ?? (fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['Created the import folder ' + (runs.get('main')?.importDir ?? ''), 'start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stop: the worker took the stop request (5 ms)', 'start: stopped, exit 0'].join('\n')),
     jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed' }]),
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
     partFiles: () => Promise.resolve(fail.parts ?? []),
@@ -314,7 +324,7 @@ function fakeWorld(fail = {}) {
     makeReadOnly: () => { calls.push('read-only'); },
     manifest: () => Promise.resolve(new Map(fail.changed === true && calls.includes('read-only') && calls.includes('writable') ? [['x', '1:2']] : [['x', '1:1']])),
     restoreWritable: () => { calls.push('writable'); },
-    leftovers: () => Promise.resolve(fail.stray ?? []),
+    leftovers: () => Promise.resolve([...(fail.noCanary ? [] : procs.filter((p) => p.pid >= 100 && p.name === 'AIM.exe').map((p) => ({ pid: p.pid, name: p.name, path: p.name }))), ...(fail.stray ?? [])]),
     endProcess: (pid) => { calls.push(`end ${pid}`); remove([pid]); return Promise.resolve(); },
     showLog: (run) => { calls.push(`show ${run.name}`); },
     keepLogs: () => { calls.push('keep'); },
@@ -392,7 +402,7 @@ describe('runApp', () => {
   it('is red when the first instance was not told of the second launch', async () => {
     const { world, logLines } = fakeWorld({ report: { secondInstances: 0 } });
     assert.equal(await runApp(world), 1);
-    assert.match(logLines.find((l) => l.includes('FAILED at')), /second launch: expected the first instance to be told once, observed 0/);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /second launch: expected the first instance to be told once within 10 s, observed 0/);
   });
 
   it('is red when a process of the app is left after the shell was killed, naming it', async () => {
@@ -413,7 +423,7 @@ describe('runApp', () => {
     const { world, calls, logLines } = fakeWorld({ killLog: 'start: stop: stdin closed: the parent is gone' });
     assert.equal(await runApp(world), 1);
     const failed = logLines.find((l) => l.includes('FAILED at'));
-    assert.match(failed, /kill run: the stop in the log:\n {2}- the supervisor's log of this start, after the shell was killed: expected the line "start: stopped, exit" in the log/);
+    assert.match(failed, /kill run: the stop in the log:\n {2}- the supervisor's log of this start, after the shell was killed: expected the worker taking the stop request, observed the log without it\n {2}- .*expected the line "start: stopped, exit 0"/);
     assert.ok(!failed.includes('stdin closed'), 'only the line that is missing is named');
     for (const later of ['start main', 'start read-only', 'start impostor']) assert.ok(calls.includes(later), `${later} did not run after the red kill step`);
     assert.equal(calls.filter((c) => c === 'start main').length, 3, 'the third start (the recovery) ran');
@@ -453,6 +463,68 @@ describe('runApp', () => {
     assert.match(obeys.logLines.find((l) => l.includes('FAILED at')), /--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output \(both ignored\), observed exit 9 after 5 ms, and printed "node: bad option: --quit"/);
   });
 
+  it('does not lose a finding behind a later failure: both are told', async () => {
+    const { world, logLines } = fakeWorld({ killLog: 'start: stop: stdin closed: the parent is gone', jobs: [] });
+    assert.equal(await runApp(world), 1);
+    const failed = logLines.find((l) => l.includes('FAILED at'));
+    assert.match(failed, /the job of the long card: expected it in the job list/);
+    assert.match(failed, /kill run: the stop in the log:/);
+  });
+
+  it('ends the run at the first start when the folders Electron reports are not the throw-away profile\'s, before anything is imported', async () => {
+    const { world, calls, logLines } = fakeWorld();
+    const report = world.report;
+    world.report = (run) => {
+      const file = report(run);
+      return file?.app === undefined ? file : { ...file, app: { ...file.app, paths: { ...file.app.paths, userData: String.raw`C:\Users\real\AppData\Local\AIM\window` } } };
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /first start: the folders Electron reports:\n {2}- Electron's userData folder: expected inside the throw-away profile/);
+    assert.ok(!calls.includes('smoke'), 'nothing was imported');
+  });
+
+  it('also reads the folders in the impostor run (which has no page to read them from)', async () => {
+    const { world, logLines } = fakeWorld();
+    const report = world.report;
+    world.report = (run) => {
+      const file = report(run);
+      return run.name === 'impostor' && file?.app !== undefined ? { ...file, app: { ...file.app, paths: { ...file.app.paths, temp: 'C:\\Windows\\Temp' } } } : file;
+    };
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /impostor run: the folders Electron reports:\n {2}- Electron's temp folder/);
+  });
+
+  it('is red when the import folder was not made in the throw-away work folder (AIM_IMPORT_ROOT did not take effect)', async () => {
+    const { world, logLines } = fakeWorld({ log: 'Created the import folder D:\\Pictures\\AIM\nstart: stop: the line "stop" on stdin\nstart: stopped, exit 0' });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the import folder:\n {2}- the supervisor's log of the first start: expected the line "Created the import folder .*work.main.import"/);
+  });
+
+  it('is red when a window of a console belongs to a process of the tree that is not AIM.exe\'s own', async () => {
+    const { world, logLines } = fakeWorld({ windows: [{ pid: 102, className: 'PseudoConsoleWindow', title: 'C:\\app\\node.exe' }] });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /a visible window of class PseudoConsoleWindow titled .* belongs to node\.exe \(pid 102\)/);
+  });
+
+  it('is red when the list of programs under the smoke folder does not hold the running app (it cannot be trusted at the end)', async () => {
+    const { world, logLines } = fakeWorld({ noCanary: true });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /expected the list of programs under .* to hold the running AIM\.exe \(pid \d+\).*the list cannot be trusted/);
+  });
+
+  it('is red when the build output has no layout line', async () => {
+    const { world, calls, logLines } = fakeWorld({ buildText: 'build-desktop: nothing' });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /the build:\n {2}- the build's output: expected the line "build-desktop: the layout is right/);
+    assert.ok(!calls.includes('prepare'));
+  });
+
+  it('is red when the third start finds a job the recovery had to mark: the stop was not in order', async () => {
+    const { world, logLines } = fakeWorld({ thirdLog: '1 interrupted jobs marked failed' });
+    assert.equal(await runApp(world), 1);
+    assert.ok(logLines.find((l) => l.includes('FAILED at')).includes('expected no "interrupted jobs marked failed" (the orderly stop had ended the job)'));
+  });
+
   it('is red when a request without the header or a cookie is not refused', async () => {
     const { world, logLines } = fakeWorld({ anonymous: 200 });
     assert.equal(await runApp(world), 1);
@@ -475,7 +547,7 @@ describe('runApp', () => {
   it('is red when the recovered job is still running, or a copy is left half-written', async () => {
     const running = fakeWorld({ jobs: [{ id: 7, volume_id: 'fake-long', status: 'running' }] });
     assert.equal(await runApp(running.world), 1);
-    assert.match(running.logLines.find((l) => l.includes('FAILED at')), /the job 7 of the long card: expected it recovered \(finished, not running or queued\), observed running/);
+    assert.match(running.logLines.find((l) => l.includes('FAILED at')), /the job 7 of the long card: expected it ended failed by the orderly stop \(the kill landed in the middle of the import\), observed running/);
     const part = fakeWorld({ parts: ['C:\\x\\a.MP4.part'] });
     assert.equal(await runApp(part.world), 1);
     assert.match(part.logLines.find((l) => l.includes('FAILED at')), /copies in flight \(\.part\) left after the recovery/);

@@ -16,6 +16,8 @@ import path from 'node:path';
  */
 export function smokeOptions(env, root) {
   const set = (name) => (env[name] === undefined || env[name] === '' ? undefined : env[name]);
+  // One of the two would make the smoke sign in as a user it made itself, silently: both or neither.
+  if ((set('SMOKE_USERNAME') === undefined) !== (set('SMOKE_PASSWORD') === undefined)) throw new Error('SMOKE_USERNAME and SMOKE_PASSWORD are set together or not at all: only one of them is set');
   return {
     baseUrl: set('SMOKE_URL') ?? 'http://127.0.0.1:8000',
     image: set('SMOKE_IMAGE') ?? 'aim',

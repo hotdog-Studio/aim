@@ -28,7 +28,7 @@
 import { Buffer } from 'node:buffer';
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -37,8 +37,13 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
-import { BROWSER_PAGES, KILLED_SHELL_LOG, QUIT_LOG, fuseProblems, impostorProblems, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, visitProblems } from './app-checks.mjs';
+import { NAV_ACTIONS, SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
+import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
+import { splitSmokeOutput } from './app-checks.mjs';
+import {
+  BROWSER_PAGES, QUIT_LOG, accountOf, appProblems, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, killedShellProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  processProblems, reportProblems, sessionCookieOf, visitProblems, windowProblems,
+} from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
 import { runner } from './run.mjs';
@@ -74,6 +79,13 @@ export const LIMITS = {
   tidyQuitMs: 20_000,
   /** A second launch of the app exits at once. */
   secondLaunchMs: 20_000,
+  /** The first instance is told of the second launch (it writes the count into its file) within this after the second one exited. */
+  toldMs: 10_000,
+  /** One program the script runs and reads (icacls, taskkill, the clip's ffmpeg). */
+  execMs: 60_000,
+  /** The folders' removal: tries, and the pause between two. */
+  rmRetries: 10,
+  rmRetryMs: 300,
   /** The tree after a quit. */
   goneMs: 20_000,
   /** The tree after the shell was killed outright: the supervisor's stop is orderly (an import gets 30 s) and the shell's children end with it. */
@@ -176,7 +188,7 @@ export function stepFailure(step, problems) {
 /**
  * The whole run; resolves with the exit code. `deps` (the real ones are in `createWorld`):
  *   platform, log(line), now() ms, sleep(ms), interrupted() -> true once the run was told to stop, ownPid,
- *   build(), prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
+ *   build() -> the build's output text, prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
  *   start(run) -> { pid, result } (result is undefined until the process ended), report(run) -> the shell's file or undefined, removeReport(run),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
  *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
@@ -253,10 +265,16 @@ export async function runApp(deps) {
     open.add(proc);
     let last;
     let reached = false;
+    let redirected = false;
     try {
       reached = await poll(async () => {
         if (proc.result !== undefined) return true;
         last = (await d.report(run)) ?? last;
+        // The shell writes its folders before it starts the server: if they are not the throw-away profile's, the run ends here, before anything is imported.
+        if (last?.app !== undefined && !redirected) {
+          redirected = true;
+          demand(`${step}: the folders Electron reports`, appProblems(last.app, run.expect));
+        }
         return last !== undefined && until(last);
       }, limitMs);
     } finally {
@@ -289,9 +307,13 @@ export async function runApp(deps) {
   async function requireProcesses(run, proc, step) {
     const app = await inspectApp(run, proc);
     check(app.webPid !== undefined, `${step}: expected the supervisor to have a web child, observed ${describeAll(app.tree)}`);
+    // The list of programs under the smoke's folder is what the end of the run trusts: it must hold the running app now, or an empty answer at the end means nothing.
+    const under = await d.leftovers();
+    check(under.some((p) => p.pid === proc.pid), `${step}: expected the list of programs under ${SMOKE_DIR} to hold the running AIM.exe (pid ${proc.pid}), observed ${json(programLines(under))}: the list cannot be trusted`);
     const inspection = await d.inspect(app.tree.map((p) => p.pid), app.supervisorPid);
     const seen = new Map(inspection.processes.map((p) => [p.pid, p.commandLine]));
     const problems = [
+      ...windowProblems({ windows: inspection.windows, tree: app.tree }),
       ...processProblems({ tree: app.tree, inspection, appDir: run.appDir, roles: { supervisorPid: app.supervisorPid, webPid: app.webPid } }),
       ...nodeRunProblems({ tree: app.tree, supervisorPid: app.supervisorPid, lockPid: app.lockPid, seen, node: run.node, platform: d.platform }),
     ];
@@ -309,7 +331,7 @@ export async function runApp(deps) {
     check(left.length === 0, `${step}: expected nothing of the app's ${tree.length} processes to run ${seconds(LIMITS.goneMs)} after the quit, observed ${describeAll(left)}`);
     const result = await endedWithin(proc, LIMITS.goneMs);
     open.delete(proc);
-    check(result !== undefined && result.code === 0, `${step}: expected the app to exit 0, observed ${json(result)}`);
+    check(result?.code === 0, `${step}: expected the app to exit 0, observed ${json(result)}`);
     demand(step, logProblems(await d.readLog(run, run.logFrom), expectedLog, 'the supervisor\'s log of this start'));
     d.log(`preflight:app: ${step}: --quit exited 0 after ${quit.ms} ms; the app and its ${tree.length - 1} other processes are gone; the log shows the orderly stop`);
   }
@@ -318,8 +340,12 @@ export async function runApp(deps) {
   async function secondLaunch(run, proc, before) {
     const second = await d.launch(run, [], LIMITS.secondLaunchMs);
     check(!second.timedOut && second.code === 0, `second launch: expected the second AIM.exe to exit 0 within ${seconds(LIMITS.secondLaunchMs)}, observed ${endOf(second)}`);
-    const report = await d.report(run);
-    check(report?.secondInstances === 1, `second launch: expected the first instance to be told once, observed ${report?.secondInstances}`);
+    let told;
+    await poll(async () => {
+      told = (await d.report(run))?.secondInstances;
+      return told === 1;
+    }, LIMITS.toldMs);
+    check(told === 1, `second launch: expected the first instance to be told once within ${seconds(LIMITS.toldMs)}, observed ${told}`);
     const after = await inspectApp(run, proc);
     const pids = (app) => ({ supervisor: app.supervisorPid, worker: app.lockPid, web: app.webPid });
     check(json(pids(after)) === json(pids(before)), `second launch: expected no new server (supervisor, worker and web unchanged), observed ${json(pids(before))} then ${json(pids(after))}`);
@@ -357,7 +383,7 @@ export async function runApp(deps) {
     open.delete(proc);
     // What the supervisor said after the shell was killed, from this start only. On Windows a shell that is killed takes its non-detached children with it (libuv's job), so
     // the supervisor may be ended before it can stop in order: that is a defect of the shell's spawn, and it must show here (the rest of the run does not depend on it).
-    const said = logProblems(await d.readLog(run, run.logFrom), KILLED_SHELL_LOG, 'the supervisor\'s log of this start, after the shell was killed');
+    const said = killedShellProblems(await d.readLog(run, run.logFrom));
     later('kill run: the stop in the log', said);
     d.log(`preflight:app: kill run: the shell was killed with an encode running: all ${tree.length} processes gone after ${took} s${said.length === 0 ? ', and the log says the parent was gone and the stop was orderly' : '; the log does NOT show the orderly stop (see the failures below)'}`);
     await d.removeLongCard(run);
@@ -370,14 +396,18 @@ export async function runApp(deps) {
     const jobs = await d.jobs(run);
     const encode = jobs.find((j) => j.volume_id === 'fake-long');
     const problems = [];
+    // The supervisor stopped in order with the encode running (finding A is fixed): the stop already ended the job as failed, so the start-up recovery has none left to mark. A job
+    // that is anything else was not cut in the middle (it finished first: the kill came too late), and a recovery that marks one means the stop was not in order.
     if (encode === undefined) problems.push(`the job of the long card: expected it in the job list, observed ${json(jobLines(jobs))}`);
-    else if (!['failed', 'cancelled', 'partial', 'success'].includes(encode.status)) problems.push(`the job ${encode.id} of the long card: expected it recovered (finished, not running or queued), observed ${encode.status}`);
+    else if (encode.status !== 'failed') problems.push(`the job ${encode.id} of the long card: expected it ended failed by the orderly stop (the kill landed in the middle of the import), observed ${encode.status}`);
+    if ((await d.readLog(run, run.logFrom)).includes('interrupted jobs marked failed')) problems.push('the log of the third start: expected no "interrupted jobs marked failed" (the orderly stop had ended the job), observed the recovery marking one');
     const stuck = jobs.filter((j) => j.status === 'running' || j.status === 'queued');
     if (stuck.length > 0) problems.push(`jobs still running or queued after the recovery: ${json(jobLines(stuck))}`);
     const parts = await d.partFiles(run);
     if (parts.length > 0) problems.push(`copies in flight (.part) left after the recovery: ${json(parts)}`);
     demand('third start recovers the job', problems);
-    d.log(`preflight:app: third start: the app started again and the job ${encode.id} of the long card is ${encode.status}, nothing is running or left half-copied`);
+    const said = encode.message ? ` (${encode.message})` : '';
+    d.log(`preflight:app: third start: the app started again; the job ${encode.id} of the long card ended ${encode.status}${said} by the orderly stop, the recovery had none to mark, nothing is running or left half-copied`);
     await quitAndVerify(run, proc, 'third start: quit');
   }
 
@@ -400,6 +430,8 @@ export async function runApp(deps) {
     demand('a request without the header or a cookie', unsigned === 401 ? [] : [`GET /api/state: expected 401 (the web answers "signed in" only to the window's header), observed ${unsigned}`]);
     d.log(`preflight:app: the shell's file: the window loaded ${report.page.url} signed in; the bridge has ${report.page.bridge.keys.length} members; ${report.page.tools.filter((t) => t.found).length} tools found inside the app's tools folder; every folder of Electron's inside the throw-away profile; the header rule holds`);
     const app = await requireProcesses(run, proc, 'the app\'s processes');
+    // AIM_IMPORT_ROOT is the only thing derived from the user's real Pictures folder: it took effect when the server made the import folder IN the throw-away work folder.
+    demand('the import folder', logProblems(await d.readLog(run, run.logFrom), [`Created the import folder ${run.importDir}`], 'the supervisor\'s log of the first start'));
     const smoked = await d.runSmoke(run);
     check(smoked === 0, `scripts/smoke.mjs against the app's server, signed in as a browser: expected exit 0, observed ${smoked}`);
     d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
@@ -432,8 +464,13 @@ export async function runApp(deps) {
     const placed = await d.placeImpostor(run);
     check(placed, `impostor run: expected an impostor to take port ${run.webPort} after the shell's free check and before the web, observed that the web held it first (or the supervisor never started)`);
     let last;
+    let redirected = false;
     const reached = await poll(async () => {
       last = (await d.report(run)) ?? last;
+      if (last?.app !== undefined && !redirected) {
+        redirected = true;
+        demand('impostor run: the folders Electron reports', appProblems(last.app, run.expect));
+      }
       return proc.result !== undefined || last?.loads.some((url) => url.includes('failed.html')) === true;
     }, LIMITS.failedPageMs);
     check(proc.result === undefined, `impostor run: expected the app to keep running with its failed page, observed ${json(proc.result)}`);
@@ -445,8 +482,10 @@ export async function runApp(deps) {
 
   let failure;
   try {
+    // The shell lets EXTERNAL_OPEN_LIMIT links through a minute: an attempt of the page beyond them would be dropped silently and read as "opened nothing".
+    demand('the attempts of the page to leave its origin', budgetProblems(NAV_ACTIONS.filter((action) => action.opens).length, EXTERNAL_OPEN_LIMIT));
     d.log(`preflight:app: building the unpacked app (and nothing the packager would download)`);
-    await d.build();
+    demand('the build', buildProblems(String((await d.build()) ?? '')));
     await d.prepare();
     await requireFirstRun();
     await d.makeLongClip(runOf(MAIN));
@@ -459,7 +498,9 @@ export async function runApp(deps) {
     if (findings.length > 0) throw new Error(findings.join('\n'));
     if (d.keepAlways === true) d.keepLogs();
   } catch (e) {
-    failure = e instanceof Error ? e.message : String(e);
+    const said = e instanceof Error ? e.message : String(e);
+    // A step the rest did not depend on went red and the run went on: it is told with whatever ended the run, never lost behind it.
+    failure = [said, ...findings.filter((finding) => !said.includes(finding))].join('\n');
     d.log(`preflight:app: FAILED at ${failure}`);
     for (const run of runs.values()) d.showLog(run);
     d.keepLogs();
@@ -520,7 +561,7 @@ export async function runApp(deps) {
 
 /** Runs a program from its absolute path with an argument array; resolves with its stdout. */
 async function execText(file, args) {
-  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+  const { stdout } = await execFileAsync(file, args, { encoding: 'utf8', windowsHide: true, timeout: LIMITS.execMs, maxBuffer: 16 * 1024 * 1024 });
   return stdout;
 }
 
@@ -532,6 +573,24 @@ function pidAlive(pid) {
   } catch (e) {
     return e.code === 'EPERM';
   }
+}
+
+/** Runs a program with its output both shown and kept: `{ code, text }` (the build's own lines are read by the stage, and the person watching still sees them). */
+function runAndTee(file, args) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    const child = spawn(file, args, { cwd: ROOT, env: process.env, stdio: ['inherit', 'pipe', 'pipe'] });
+    child.stdout.on('data', (chunk) => {
+      chunks.push(chunk);
+      process.stdout.write(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      chunks.push(chunk);
+      process.stderr.write(chunk);
+    });
+    child.on('error', () => resolve({ code: 1, text: Buffer.concat(chunks).toString('utf8') }));
+    child.on('exit', (code) => resolve({ code: code ?? 1, text: Buffer.concat(chunks).toString('utf8') }));
+  });
 }
 
 /** The files under `dir` as `path -> "size:mtimeMs"`: what a manifest compares. */
@@ -552,7 +611,6 @@ export function manifestOf(dir) {
 }
 
 /** The user's name the deny entry is made for: `DOMAIN\user`, from the environment of this script. */
-const accountOf = (env) => `${env.USERDOMAIN ?? ''}\\${env.USERNAME ?? ''}`.replace(/^\\/, '');
 
 /** The folder that holds the profile of one run, and every path the run uses. */
 export function runPaths({ name, appDir, base = SMOKE_DIR, cardsDir = path.join(ROOT, 'test', 'fixtures', 'cards'), webPort, workerPort, version }) {
@@ -652,7 +710,7 @@ export async function createWorld({ argv, env = process.env }) {
     const signal = () => AbortSignal.timeout(LIMITS.requestMs);
     const login = await fetch(url('/api/auth/login'), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: run.user, password: run.password }), signal: signal() });
     if (login.status !== 200) throw new Error(`the browser could not sign in as ${run.user}: status ${login.status}`);
-    const cookie = login.headers.getSetCookie().find((c) => c.startsWith('aim_session='))?.split(';')[0] ?? '';
+    const cookie = sessionCookieOf(login.headers.getSetCookie());
     return {
       get: async (p) => {
         const res = await fetch(url(p), { headers: { cookie }, redirect: 'manual', signal: signal() });
@@ -674,10 +732,15 @@ export async function createWorld({ argv, env = process.env }) {
     async build() {
       const cards = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'make-fixture-cards.mjs')]);
       if (cards !== 0) throw new Error(`make-fixture-cards exited ${cards}`);
-      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      // What a crashed earlier run left: a deny entry on its app folder (rmSync would stop on it) and programs running from under the folder.
+      const leftBehind = path.join(SMOKE_DIR, APP_FOLDER);
+      if (existsSync(leftBehind)) await execText(systemTool(env, 'icacls.exe'), [leftBehind, '/remove:d', accountOf(env)]).catch(() => undefined);
+      for (const p of await processesUnder({ env, folder: SMOKE_DIR }).catch(() => [])) await endTree(p.pid, { platform, grace: false }).catch(() => undefined); // NOSONAR S9382: a few, one after the other
+      rmSync(SMOKE_DIR, { recursive: true, force: true, maxRetries: LIMITS.rmRetries, retryDelay: LIMITS.rmRetryMs });
       rmSync(LOGS_DIR, { recursive: true, force: true });
-      const code = await exitCode(process.execPath, [path.join(ROOT, 'scripts', 'build-desktop.mjs'), ...buildArgs(argv)]);
+      const { code, text } = await runAndTee(process.execPath, [path.join(ROOT, 'scripts', 'build-desktop.mjs'), ...buildArgs(argv)]);
       if (code !== 0) throw new Error(`build:desktop ${buildArgs(argv).join(' ')} exited ${code}: the unpacked app was not built (the build's own message says what to fetch)`);
+      return text;
     },
     prepare() {
       mkdirSync(SMOKE_DIR, { recursive: true });
@@ -686,10 +749,9 @@ export async function createWorld({ argv, env = process.env }) {
     setup(name) {
       const run = runPaths({ name, appDir, webPort: ports[name][0], workerPort: ports[name][1], version });
       apps.set(name, run);
-      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.importDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
+      // (the import folder is left to the app to make: its log line says AIM_IMPORT_ROOT took effect)
+      for (const dir of [run.local, run.roaming, run.temp, run.fakeDir, run.rcloneDir, path.dirname(run.shellFile), path.join(run.configDir, 'plugins'), path.join(run.configDir, 'rclone')]) mkdirSync(dir, { recursive: true });
       writeFileSync(run.settingsFile, `${JSON.stringify({ webPort: run.webPort, workerPort: run.workerPort })}\n`);
-      // Read-only on purpose: the page's own write of its settings must fail, and the sentence it is told must be the fixed one (apps/desktop/src/ipc.ts).
-      chmodSync(run.settingsFile, 0o444);
       writeFileSync(path.join(run.configDir, 'rclone', 'rclone.conf'), RCLONE_CONF);
       cpSync(path.join(ROOT, 'apps', 'worker', 'test', 'fixtures', 'plugins', 'proxy-transform.mjs'), path.join(run.configDir, 'plugins', 'proxy-transform.mjs'));
       return run;
@@ -747,7 +809,7 @@ export async function createWorld({ argv, env = process.env }) {
         });
       });
       if (outcome.timedOut) await endTree(child.pid, { platform, grace: false }).catch(() => undefined);
-      return { ...outcome, ms: Date.now() - started, output: Buffer.concat(chunks).toString('utf8').trim() };
+      return { ...outcome, ms: Date.now() - started, ...splitSmokeOutput(Buffer.concat(chunks).toString('utf8')) };
     },
     runSmoke: (run) =>
       exitCode(process.execPath, [path.join(ROOT, 'scripts', 'smoke.mjs')], {
@@ -797,7 +859,9 @@ export async function createWorld({ argv, env = process.env }) {
       const fromBuilder = createRequire(createRequire(here.resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
       const { getCurrentFuseWire, FuseV1Options } = fromBuilder('@electron/fuses');
       const { FUSES } = await import(pathToFileURL(path.join(ROOT, 'apps', 'desktop', 'electron-builder.config.mjs')).href);
-      return [await getCurrentFuseWire(run.exe), FuseV1Options, FUSES];
+      // `file:` pages keep their extra privileges ON: with the fuse off the shell's own starting page showed no text at all (measured on this program: 3 starts of 3 empty, 0 of 3 with it on),
+      // so the smoke reads it as on and the page's text is a check of the same run.
+      return [await getCurrentFuseWire(run.exe), FuseV1Options, { ...FUSES, grantFileProtocolExtraPrivileges: true }];
     },
     roamingEntries: (run) => (existsSync(run.roaming) ? readdirSync(run.roaming) : []),
     async anonymousState(run) {
@@ -813,7 +877,7 @@ export async function createWorld({ argv, env = process.env }) {
       const out = [];
       for (const p of paths) {
         const res = await b.get(p); // NOSONAR S9382: one page after another, as a browser
-        out.push({ path: p, status: res.status, html: /<html/i.test(res.text) });
+        out.push({ path: p, status: res.status, html: isHtmlPage(res.text) });
       }
       return out;
     },

@@ -362,6 +362,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     flush();
     if (isShellPage(url)) {
       const seen = (await contents.executeJavaScript(SHELL_PAGE_SCRIPT)) as { bridge: unknown; shown: unknown };
+      // The window may have moved on to another page while the question was asked: the answer is then that page's, and the next load records its own.
+      if (contents.getURL() !== url) return;
       report.shellPages.push({ url, bridge: String(seen.bridge), shown: String(seen.shown) });
       flush();
     } else if (isAppPage(url) && !checking) {

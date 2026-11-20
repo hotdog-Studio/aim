@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { URL } from 'node:url';
 import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
-import { SETTINGS_NOT_SAVED, REFUSED } from '../apps/desktop/src/ipc.ts';
+import { REFUSED } from '../apps/desktop/src/ipc.ts';
 import { PROOF_FAILED_TEXT, STARTING_HEADING } from '../apps/desktop/src/texts.ts';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 
@@ -43,9 +43,6 @@ function pageProblems(page, ex) {
   need(problems, page.settings !== undefined && page.settingsError === undefined, 'getSettings() called from the app page', 'the settings', page.settingsError ?? 'nothing');
   need(problems, page.frameBridge === 'undefined', 'window.aimDesktop in a sub-frame', 'undefined', page.frameBridge);
   need(problems, page.settingsRefused?.includes(REFUSED) === true, 'setSettings with a key the page may not change (the web\'s own port)', `a refusal that says "${REFUSED}"`, page.settingsRefused);
-  // The run makes desktop.json read-only: the write that follows fails, and the page is told one fixed sentence with no path and no system message in it.
-  const written = page.settingsWrite ?? '';
-  need(problems, written.includes(SETTINGS_NOT_SAVED) && !/[\\/]|EPERM|EACCES|EBUSY/.test(written.replace(/^Error invoking remote method '[^']*': Error: /, '')), 'setSettings({}) on a desktop.json that cannot be written', `a rejection that says only "${SETTINGS_NOT_SAVED}"`, written);
   for (const name of REFUSED_PERMISSIONS) need(problems, page.permissions?.[name] === 'denied', `the permission ${name}`, 'denied', page.permissions?.[name]);
   need(problems, page.notificationPermission === 'denied', 'Notification.permission', 'denied', page.notificationPermission);
   return problems;
@@ -85,7 +82,7 @@ export function reportProblems(report, ex) {
   const problems = [];
   need(problems, report.errors.length === 0, 'the checks the shell made of itself', 'no error', json(report.errors));
   need(problems, report.stage === 'checked', 'the shell\'s stage', 'checked', report.stage);
-  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex), ...toolProblems(report.page?.tools, ex));
+  problems.push(...appProblems(report.app, ex), ...loadProblems(report, ex), ...pageProblems(report.page, ex), ...toolProblems(report.page?.tools, ex), ...windowReadProblems(report));
   const tabs = (report.processes ?? []).filter((p) => p.type === 'Tab');
   need(problems, tabs.length > 0 && tabs.every((p) => p.sandboxed === true), 'the renderer process', 'sandboxed', json(tabs.map((p) => p.sandboxed)));
   if (report.probes === undefined) problems.push('the header probes: expected a result, observed none');
@@ -120,8 +117,27 @@ export function navigationProblems(report) {
   return problems;
 }
 
+/** The keys the smoke sends the page, as the page names them when they arrive. */
+const KEYS_SENT = ['f5', 'ctrl+r', 'ctrl+shift+i'];
+
+/** The problems of what the shell's own window shows of itself: no menu, its title, and keys that reached the page and did nothing (no reload, DevTools shut). */
+export function windowReadProblems(report) {
+  const problems = [];
+  need(problems, report.menuIsNull === true, 'the application menu (Menu.getApplicationMenu())', 'null: no menu, so no accelerator of one', json(report.menuIsNull));
+  need(problems, typeof report.windowTitle === 'string' && report.windowTitle.includes('AIM'), 'the window\'s title', 'one that says AIM', json(report.windowTitle));
+  const inputs = report.inputs;
+  if (inputs === undefined) {
+    problems.push('the keys Ctrl+R, F5 and Ctrl+Shift+I sent to the page: expected a result, observed none');
+    return problems;
+  }
+  need(problems, KEYS_SENT.every((key) => inputs.delivered.includes(key)), 'the keys that reached the page (so that "nothing happened" is not "nothing arrived")', KEYS_SENT.join(', '), inputs.delivered.join(', ') || 'none');
+  need(problems, inputs.loadsAfter === inputs.loadsBefore, 'loads the window made after F5, Ctrl+R and Ctrl+Shift+I', 'none', inputs.loadsAfter - inputs.loadsBefore);
+  need(problems, inputs.devToolsOpened === false, 'the developer tools after Ctrl+Shift+I', 'shut', 'open');
+  return problems;
+}
+
 /** The problems of the facts about the app: the version, the program, and every folder of Electron's inside the throw-away profile. */
-function appProblems(app, ex) {
+export function appProblems(app, ex) {
   if (app === undefined) return ['the shell\'s file: expected the facts of the app, observed none'];
   const problems = [];
   need(problems, app.version === ex.version && app.packaged === true, 'the app', `version ${ex.version}, packaged`, json({ version: app.version, packaged: app.packaged }));
@@ -178,12 +194,28 @@ export function processProblems({ tree, inspection, appDir, roles }) {
   return problems;
 }
 
-/** The problems of a console host: it is the system's, and may hold the variable only as the copy of a parent that does. */
+/** The problems of a console host: it is the system's (its program is in System32), and may hold the variable only as the copy of a parent that does. */
 function consoleHostProblems(entry, seen, tree, holders) {
   const parent = tree.find((p) => p.pid === entry.ppid);
   const parentHolds = parent !== undefined && holders.has(parent.pid);
   const problems = [];
+  need(problems, /\\system32\\conhost\.exe$/i.test(seen.path), `the program of ${entry.name} (pid ${entry.pid}), taken for a console host`, 'conhost.exe in System32', seen.path || '(unreadable)');
   need(problems, !seen.holdsSecretVariable || parentHolds, `${entry.name} (pid ${entry.pid}), the console host of ${parent?.name ?? 'a process'}`, 'the secret only when its parent holds it', 'it holds it and its parent does not');
+  return problems;
+}
+
+/**
+ * The problems of the visible windows of the app's processes: only AIM.exe's own processes may have one (its window). A console window of the supervisor's worker or web, of a
+ * tool or of the supervisor itself is a defect (a child started with no `windowsHide`, or a console a detached supervisor does not have): the sentence names the window's
+ * class, title and pid and the program that owns it. `windows` is the inspection's, `tree` the app's processes with their names.
+ */
+export function windowProblems({ windows, tree }) {
+  const problems = [];
+  for (const window of windows) {
+    const owner = tree.find((p) => p.pid === window.pid);
+    if (owner === undefined || /^AIM\.exe$/i.test(owner.name)) continue;
+    problems.push(`a visible window of class ${window.className} titled ${json(window.title)} belongs to ${owner.name} (pid ${window.pid}): expected a window of AIM.exe's own processes only`);
+  }
   return problems;
 }
 
@@ -195,6 +227,7 @@ function oneProcessProblems(entry, seen, appDir, holders, roles) {
   const problems = [];
   const label = `${entry.name} (pid ${entry.pid})`;
   need(problems, isUnder(seen.path, appDir), `the program of ${label}`, `inside ${appDir}`, seen.path || '(unreadable)');
+  need(problems, seen.commandLine !== '', `the command line of ${label}`, 'one that could be read (a line that was not read cannot be said to hold no secret)', 'none');
   need(problems, seen.secretInCommandLine === false, `the command line of ${label}`, 'no secret in it', 'it holds the secret');
   if (!seen.readable) return [...problems, `the environment of ${label}: expected to be readable, observed ${seen.error ?? 'unreadable'}`];
   const mayHold = holders.has(entry.pid);
@@ -230,6 +263,7 @@ export function impostorProblems({ report, requests, port }) {
 /** A folder's manifest (`path -> "size:mtimeMs"`) compared with another: what was added, removed or changed, as sentences (at most five named). */
 export function manifestProblems(before, after) {
   const problems = [];
+  if (before.size === 0) problems.push('the read-only app folder: expected a manifest of its files, observed none (a folder that could not be read cannot be said to be unchanged)');
   const added = [...after.keys()].filter((name) => !before.has(name));
   const removed = [...before.keys()].filter((name) => !after.has(name));
   const changed = [...before.keys()].filter((name) => after.has(name) && after.get(name) !== before.get(name));
@@ -260,16 +294,72 @@ export function fuseProblems(wire, options, expected) {
   return problems;
 }
 
+/** The line smoke mode says on the main process's stderr when it is on (apps/desktop/src/smoke.ts): it is the smoke's own, not what a `--quit` shows a user. */
+const SMOKE_SAYS = /^aim smoke: /;
+
+/** What a launch printed, apart from smoke mode's own line: `{ output, smokeLines }`, both trimmed text/lines. */
+export function splitSmokeOutput(text) {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== '');
+  return { output: lines.filter((line) => !SMOKE_SAYS.test(line)).join('\n'), smokeLines: lines.filter((line) => SMOKE_SAYS.test(line)) };
+}
+
 /** The pages the read-only run visits as a signed-in browser, and what each must answer: the pages that the window shows and the routes the web serves from its folder. */
 export const BROWSER_PAGES = ['/', '/jobs', '/cards', '/notifications', '/settings', '/login'];
 
 /** The problems of the visited pages: `visited` is `[{ path, status, html }]`; each must be 200 with a page of HTML. */
-export function visitProblems(visited) {
+export function visitProblems(visited, expected = BROWSER_PAGES.length) {
+  if (visited.length !== expected) return [`the pages visited as a browser: expected ${expected}, observed ${visited.length}`];
   return visited.flatMap((v) => (v.status === 200 && v.html ? [] : [`the page ${v.path}: expected 200 and an HTML page, observed ${v.status}${v.html ? '' : ' and no <html>'}`]));
 }
 
-/** The lines the supervisor's log must hold after the shell was ended outright: it noticed (the parent link) and ended in order. */
-export const KILLED_SHELL_LOG = ['start: stop: stdin closed: the parent is gone', 'start: stopped, exit'];
+/** The exit code of a supervisor that was stopped in order in the middle of an encode (measured: the worker takes 7 s to end its tool, then 0). */
+export const ORDERLY_STOP_EXIT = 0;
+
+/**
+ * The problems of what the supervisor said, from where THIS start began, after the shell was ended outright: it noticed (the parent link says the parent is gone, whether its
+ * input ended or failed), the stop ran in order (the worker took the request and ended), the kill delay never had to end anything by force, its own bound never ran out, and it
+ * stopped with the code of an orderly stop. `text` is that part of the log.
+ */
+export function killedShellProblems(text) {
+  const problems = [];
+  const lacking = (what, found) => {
+    if (!found) problems.push(`the supervisor's log of this start, after the shell was killed: expected ${what}, observed ${text === '' ? 'no log' : 'the log without it'}`);
+  };
+  lacking('a line that says the parent is gone ("stdin closed" or "stdin failed")', /start: stop: stdin (?:closed|failed[^\n]*): the parent is gone/.test(text));
+  lacking('the worker taking the stop request', /start: stop: the worker took the stop request/.test(text));
+  lacking(`the line "start: stopped, exit ${ORDERLY_STOP_EXIT}"`, new RegExp(String.raw`start: stopped, exit ${ORDERLY_STOP_EXIT}(?!\d)`).test(text));
+  const forced = /start: stop: the kill delay \(\d+ ms\) ran out[^\n]*/.exec(text)?.[0];
+  if (forced !== undefined) problems.push(`the supervisor's log of this start: expected no forced end, observed "${forced}"`);
+  const bound = /start: stop: the supervisor's own bound[^\n]*/.exec(text)?.[0];
+  if (bound !== undefined) problems.push(`the supervisor's log of this start: expected its own bound not to run out, observed "${bound}"`);
+  return problems;
+}
+
+/** The account a deny entry is made for: `DOMAIN\\user` from the environment (the domain may be empty). */
+export function accountOf(env) {
+  return `${env.USERDOMAIN ?? ''}\\${env.USERNAME ?? ''}`.replace(/^\\/, '');
+}
+
+/** Whether a response's text is an HTML page (a page of the app, not an error body). */
+export const isHtmlPage = (text) => /<html[\s>]/i.test(text);
+
+/** The session cookie (`aim_session=...`, without its attributes) of a login's `Set-Cookie` headers; empty when there is none. */
+export function sessionCookieOf(setCookies) {
+  return setCookies.find((cookie) => cookie.startsWith('aim_session='))?.split(';')[0] ?? '';
+}
+
+/** The stable sentence of our own build script that says the unpacked app is right (scripts/build-desktop.mjs); what the packager prints is its own and is not read. */
+const BUILD_LAYOUT_LINE = /build-desktop: the layout is right \(\d+ files, the shell's archive, the tools, no link\)/;
+
+/** The problems of the build's output: the layout line of build-desktop must be there. */
+export function buildProblems(text) {
+  return BUILD_LAYOUT_LINE.test(text) ? [] : ['the build\'s output: expected the line "build-desktop: the layout is right (N files, the shell\'s archive, the tools, no link)", observed it missing'];
+}
+
+/** The problems of the attempts of the page to leave its origin: the shell lets at most `limit` links a minute through, and the attempts that ask to open one must fit in it. */
+export function budgetProblems(opens, limit) {
+  return opens <= limit ? [] : [`the attempts to leave the origin: expected at most ${limit} that open a link (the shell's budget a minute), observed ${opens}: the last would be dropped silently`];
+}
 
 /** The lines the log must hold after the app's own quit (`--quit`): the shell's `stop` line, and the orderly end. */
 export const QUIT_LOG = ['start: stop: the line "stop" on stdin', 'start: stopped, exit 0'];

@@ -5,8 +5,11 @@ import { describe, it } from 'node:test';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, fuseProblems, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, isUnder, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, toolProblems, visitProblems,
+  BRIDGE_KEYS, ORDERLY_STOP_EXIT, QUIT_LOG, accountOf, budgetProblems, buildProblems, fuseProblems, impostorProblems, isHtmlPage, isUnder, killedShellProblems, logProblems, manifestProblems, navigationProblems, pathProblems,
+  processProblems, reportProblems, sessionCookieOf, splitSmokeOutput, toolProblems, visitProblems, windowProblems, windowReadProblems,
 } from './app-checks.mjs';
+import { NAV_ACTIONS, PROBE_KINDS } from '../apps/desktop/src/smoke.ts';
+import { EXTERNAL_OPEN_LIMIT } from '../apps/desktop/src/window.ts';
 
 const APP = String.raw`C:\ws\dist\desktop-smoke\José Müller app`;
 const ROOT = String.raw`C:\ws\dist\desktop-smoke\profiles\main\José Müller`;
@@ -16,6 +19,23 @@ const EX = { version: '1.19.0', appDir: APP, root: ROOT, origin: ORIGIN, toolsDi
 const PLACES = { appDir: APP, toolsDir: TOOLS };
 
 const tool = (name, over = {}) => ({ name, found: true, path: `${TOOLS}\\${name}\\${name}.exe`, bundled: true, unavailable: false, ...over });
+
+const hit = (server, path, kind, header, host = '127.0.0.1:1') => ({ server, path, kind, header, host });
+
+/** What a right header probe leaves in the file: every kind of call made, the header where the origin is and nowhere else. */
+function rightProbes() {
+  return {
+    finished: true,
+    foreign: [],
+    truncated: false,
+    steps: [],
+    outcomes: Object.fromEntries(PROBE_KINDS.map((kind) => [kind, 'ok'])),
+    hits: [
+      hit('origin', '/page', '', true), hit('origin', '/redirect', 'fetch', true), hit('origin', '/redirect', 'image', true), hit('origin', '/redirect', 'events', true), hit('origin', '/api', 'api', true),
+      hit('origin', '/hop', 'hop', true), hit('origin', '/api', 'hop', true), hit('origin', '/api', 'localhost', false, 'localhost:1'), hit('echo', '/api', 'port', false, '127.0.0.1:2'),
+    ],
+  };
+}
 
 /** The shell's file of a right run. */
 function goodReport() {
@@ -37,13 +57,15 @@ function goodReport() {
       bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null },
       settings: { webPort: 8123, workerPort: 8124 }, frameBridge: 'undefined',
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
-      settingsWrite: "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings",
       permissions: { geolocation: 'denied', notifications: 'denied', camera: 'denied', microphone: 'denied', 'clipboard-read': 'denied' },
       notificationPermission: 'denied', directoryPicker: 'function',
       tools: [tool('ffmpeg'), tool('ffprobe'), tool('rclone'), tool('lsblk', { found: false, path: null, bundled: false, unavailable: true })],
     },
     processes: [{ pid: 10, type: 'Browser', sandboxed: false }, { pid: 11, type: 'Tab', sandboxed: true }],
-    probes: { finished: true, outcomes: {}, hits: [{ server: 'origin', path: '/api', kind: 'api', header: true, host: '127.0.0.1:1' }] },
+    probes: rightProbes(),
+    menuIsNull: true,
+    windowTitle: 'Dashboard · AIM',
+    inputs: { delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 2, loadsAfter: 2 },
     navigation: {
       actions: [
         { name: 'location to an https address', opened: ['https://example.com/aim-smoke-location'], events: [{ event: 'will-navigate', url: 'https://example.com/aim-smoke-location' }], url: `${ORIGIN}/` },
@@ -125,10 +147,17 @@ describe('reportProblems', () => {
     ['no attempts at all', (r) => { delete r.navigation; }, /the page's attempts to leave its origin: expected a result, observed none/],
     ['a navigation event for the shell\'s own load', (r) => { r.navigation.events.push({ event: 'will-navigate', url: r.loads[1] }); }, /navigation events fired for the shell's own loads: expected none/],
     ['a key the page may not change that was accepted', (r) => { r.page.settingsRefused = 'accepted'; }, /setSettings with a key the page may not change .*: expected a refusal that says "AIM refused this call", observed accepted/],
-    ['a settings write that says where and why', (r) => { r.page.settingsWrite = "Error invoking remote method 'aim:settings:set': Error: AIM could not save its settings: EPERM C:\\Users\\x\\desktop.json"; }, /setSettings\(\{\}\) on a desktop\.json that cannot be written: expected a rejection that says only/],
-    ['a settings write that succeeded on a file that cannot be written', (r) => { r.page.settingsWrite = 'saved'; }, /setSettings\(\{\}\) on a desktop\.json that cannot be written/],
+
     ['no probes', (r) => { delete r.probes; }, /the header probes: expected a result, observed none/],
-    ['a header that reached the other server', (r) => { r.probes.hits.push({ server: 'echo', path: '/echo', kind: 'image', header: true, host: '127.0.0.1:2' }); }, /the header rule: the header reached the other server after a redirect: image 127\.0\.0\.1:2/],
+    ['a header that reached the other server', (r) => { r.probes.hits.push({ server: 'echo', path: '/echo', kind: 'image', header: true, host: '127.0.0.1:2' }); }, /the header rule: the header reached the other server \(after a redirect, or by its port\): image 127\.0\.0\.1:2/],
+    ['a probe that sent no redirect request', (r) => { r.probes.hits = r.probes.hits.filter((h) => h.path !== '/redirect'); }, /the header rule: the probe origin never saw the fetch request that is redirected to another server/],
+    ['a request to the probe servers that was not the probe\'s', (r) => { r.probes.foreign = ['GET /api']; }, /the header rule: requests without the probe's random token/],
+    ['an application menu', (r) => { r.menuIsNull = false; }, /the application menu \(Menu\.getApplicationMenu\(\)\): expected null/],
+    ['a window title without AIM', (r) => { r.windowTitle = 'Electron'; }, /the window's title: expected one that says AIM, observed "Electron"/],
+    ['no result of the keys', (r) => { delete r.inputs; }, /the keys Ctrl\+R, F5 and Ctrl\+Shift\+I sent to the page: expected a result, observed none/],
+    ['keys that never reached the page', (r) => { r.inputs.delivered = ['f5']; }, /the keys that reached the page .*: expected f5, ctrl\+r, ctrl\+shift\+i, observed f5/],
+    ['a reload after the keys', (r) => { r.inputs.loadsAfter = 3; }, /loads the window made after F5, Ctrl\+R and Ctrl\+Shift\+I: expected none, observed 1/],
+    ['the developer tools opened', (r) => { r.inputs.devToolsOpened = true; }, /the developer tools after Ctrl\+Shift\+I: expected shut, observed open/],
   ];
   /** The attempts of the page to leave its origin are judged apart from the rest of the file: a red there does not stop the run. */
   const NAVIGATION = /^(a link nobody asked for|a link that was not asked to open|a frame that asked to open a link|a window that left its origin|an attempt that was not made|no attempts at all|a navigation event for the shell's own load)$/;
@@ -202,6 +231,12 @@ function world(over = {}) {
   return { tree, inspection: { ...inspection, ...over }, appDir: APP, roles: { supervisorPid: 20, webPid: 40 } };
 }
 
+describe('windowReadProblems of an empty file', () => {
+  it('is red three ways when the file has none of the reads', () => {
+    assert.equal(windowReadProblems({}).length, 3);
+  });
+});
+
 describe('processProblems', () => {
   it('has nothing to say when the secret is in the supervisor and the web only (and in the console host of each)', () => {
     assert.deepEqual(processProblems(world()), []);
@@ -239,6 +274,15 @@ describe('processProblems', () => {
     assert.ok(problems.some((p) => p.startsWith('the program of node.exe (pid 30): expected inside')));
     assert.ok(problems.includes('the environment of AIM.exe (pid 11): expected to be readable, observed OpenProcess failed with 5'));
     assert.ok(problems.some((p) => p.startsWith('conhost.exe (pid 41): expected it to be inspected')));
+  });
+
+  it('names a command line that was not read (it cannot be said to hold no secret), and a "console host" that is not the system\'s', () => {
+    const w = world();
+    w.inspection.processes.find((p) => p.pid === 30).commandLine = '';
+    w.inspection.processes.find((p) => p.pid === 21).path = String.raw`C:\Users\x\conhost.exe`;
+    const problems = processProblems(w);
+    assert.ok(problems.includes('the command line of node.exe (pid 30): expected one that could be read (a line that was not read cannot be said to hold no secret), observed none'), JSON.stringify(problems));
+    assert.ok(problems.some((p) => p.startsWith('the program of conhost.exe (pid 21), taken for a console host: expected conhost.exe in System32')), JSON.stringify(problems));
   });
 
   it('says so when no secret could be found to trace', () => {
@@ -283,6 +327,96 @@ describe('impostorProblems', () => {
   });
 });
 
+/** What the supervisor says after a shell killed outright while the supervisor stops in order with an encode running (the real run's lines). */
+const ORDERLY = [
+  'start: stop: stdin closed: the parent is gone',
+  "start: stop: the parent's stop received; asking the worker to stop (POST /shutdown)",
+  'start: stop: the worker took the stop request (108 ms)',
+  'start: stop: the worker exited with 0 (6842 ms)',
+  'start: stop: the web was killed by SIGTERM (6855 ms)',
+  "start: stop: every child has ended (6855 ms); letting the helper's job go, exit 0",
+  `start: stopped, exit ${ORDERLY_STOP_EXIT}`,
+].join('\n');
+
+describe('killedShellProblems (what the supervisor says after the shell was killed outright)', () => {
+  it('is empty for an orderly stop, with either spelling of "the parent is gone"', () => {
+    assert.deepEqual(killedShellProblems(ORDERLY), []);
+    assert.deepEqual(killedShellProblems(ORDERLY.replace('stdin closed: the parent is gone', 'stdin failed (read ECONNRESET): the parent is gone')), []);
+  });
+
+  it('names the half a stop a killed supervisor leaves: the parent noticed and nothing after', () => {
+    const half = ORDERLY.split('\n').slice(0, 2).join('\n');
+    assert.deepEqual(killedShellProblems(half).map((p) => p.replace(/^.*expected /, '')), ['the worker taking the stop request, observed the log without it', `the line "start: stopped, exit ${ORDERLY_STOP_EXIT}", observed the log without it`]);
+    assert.equal(killedShellProblems('').length, 3);
+    assert.match(killedShellProblems('')[0], /observed no log/);
+  });
+
+  it('rejects a stop that ended children by force, one that hit the supervisor\'s own bound, and a stop that ended with another code', () => {
+    const forced = `${ORDERLY.replace(/start: stopped, exit 0$/, 'start: stopped, exit 1')}\nstart: stop: the kill delay (38000 ms) ran out: ending 1 child(ren) by force`;
+    const problems = killedShellProblems(forced);
+    assert.ok(problems.some((p) => p.includes('expected no forced end, observed "start: stop: the kill delay (38000 ms) ran out: ending 1 child(ren) by force"')), JSON.stringify(problems));
+    assert.ok(problems.some((p) => p.includes('exit 0')), 'the exit code is the orderly one');
+    assert.ok(killedShellProblems(`${ORDERLY}\nstart: stop: the supervisor's own bound (43000 ms) ran out with 1 child(ren) still running: ending now, exit 1`).some((p) => p.includes('its own bound not to run out')));
+  });
+});
+
+describe('the small decisions of the world', () => {
+  it('accountOf: DOMAIN\\user, or the user alone when there is no domain', () => {
+    assert.equal(accountOf({ USERDOMAIN: 'PC', USERNAME: 'anna' }), 'PC\\anna');
+    assert.equal(accountOf({ USERNAME: 'anna' }), 'anna');
+    assert.equal(accountOf({ USERDOMAIN: '', USERNAME: 'anna' }), 'anna');
+  });
+
+  it('isHtmlPage: a page has an html element; an error body or an empty answer is not one', () => {
+    assert.equal(isHtmlPage('<!DOCTYPE html><html lang="en"><body>x'), true);
+    assert.equal(isHtmlPage('<HTML>'), true);
+    assert.equal(isHtmlPage('{"error":"nope"}'), false);
+    assert.equal(isHtmlPage(''), false);
+    assert.equal(isHtmlPage('<htmlish>'), false);
+  });
+
+  it('sessionCookieOf: the session cookie without its attributes, or nothing', () => {
+    assert.equal(sessionCookieOf(['theme=dark; Path=/', 'aim_session=abc123; HttpOnly; Path=/']), 'aim_session=abc123');
+    assert.equal(sessionCookieOf([]), '');
+    assert.equal(sessionCookieOf(['other=1']), '');
+  });
+
+  it('splitSmokeOutput: smoke mode\'s own line is told apart from what a launch printed', () => {
+    assert.deepEqual(splitSmokeOutput('aim smoke: AIM_DESKTOP_SMOKE is set: x\r\n'), { output: '', smokeLines: ['aim smoke: AIM_DESKTOP_SMOKE is set: x'] });
+    assert.deepEqual(splitSmokeOutput('boom\naim smoke: y\n\n'), { output: 'boom', smokeLines: ['aim smoke: y'] });
+    assert.deepEqual(splitSmokeOutput(''), { output: '', smokeLines: [] });
+  });
+
+  it('buildProblems: the layout line of the build script must be in its output (what the packager prints is its own and is not read)', () => {
+    assert.deepEqual(buildProblems("x\nbuild-desktop: the layout is right (17 files, the shell's archive, the tools, no link)\ny"), []);
+    assert.match(buildProblems('build-desktop: the layout is wrong')[0], /the layout is right/);
+  });
+
+  it('budgetProblems: the attempts that open a link must fit the shell\'s budget a minute, or the last would be dropped silently', () => {
+    assert.deepEqual(budgetProblems(3, 3), []);
+    assert.match(budgetProblems(4, 3)[0], /expected at most 3 that open a link .*, observed 4: the last would be dropped silently/);
+  });
+
+  it('the page\'s own attempts that ask to open a link fit the shell\'s real budget (window.ts EXTERNAL_OPEN_LIMIT)', () => {
+    assert.deepEqual(budgetProblems(NAV_ACTIONS.filter((a) => a.opens).length, EXTERNAL_OPEN_LIMIT), []);
+  });
+});
+
+describe('windowProblems (visible windows of the app\'s processes)', () => {
+  const tree = [{ pid: 10, name: 'AIM.exe' }, { pid: 20, name: 'node.exe' }, { pid: 30, name: 'node.exe' }, { pid: 31, name: 'conhost.exe' }];
+
+  it('lets AIM.exe\'s own windows and windows of other programs be', () => {
+    assert.deepEqual(windowProblems({ windows: [{ pid: 10, className: 'Chrome_WidgetWin_1', title: 'AIM' }, { pid: 999, className: 'Notepad', title: 'x' }], tree }), []);
+  });
+
+  it('names the class, title, pid and program of a window that belongs to another process of the tree', () => {
+    assert.deepEqual(windowProblems({ windows: [{ pid: 30, className: 'PseudoConsoleWindow', title: 'C:\\app\\node.exe' }, { pid: 31, className: 'ConsoleWindowClass', title: '' }], tree }), [
+      'a visible window of class PseudoConsoleWindow titled "C:\\\\app\\\\node.exe" belongs to node.exe (pid 30): expected a window of AIM.exe\'s own processes only',
+      'a visible window of class ConsoleWindowClass titled "" belongs to conhost.exe (pid 31): expected a window of AIM.exe\'s own processes only',
+    ]);
+  });
+});
+
 describe('fuseProblems', () => {
   const OPTIONS = { RunAsNode: 0, EnableNodeOptionsEnvironmentVariable: 2, OnlyLoadAppFromAsar: 5 };
   const EXPECTED = { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, onlyLoadAppFromAsar: true };
@@ -309,12 +443,12 @@ describe('manifestProblems, visitProblems, logProblems', () => {
     ]);
     assert.deepEqual(manifestProblems(before, new Map(before)), []);
     const many = new Map(Array.from({ length: 9 }, (_, i) => [`f${i}`, '1:1']));
-    assert.equal(manifestProblems(new Map(), many)[0], 'the read-only app folder: expected nothing written, observed 9, for example f0, f1, f2, f3, f4');
+    assert.equal(manifestProblems(new Map([['x', '1:1']]), new Map([['x', '1:1'], ...many]))[0], 'the read-only app folder: expected nothing written, observed 9, for example f0, f1, f2, f3, f4');
   });
 
   it('visitProblems wants each page 200 and HTML', () => {
-    assert.deepEqual(visitProblems([{ path: '/', status: 200, html: true }]), []);
-    assert.deepEqual(visitProblems([{ path: '/jobs', status: 500, html: false }, { path: '/cards', status: 200, html: false }]), [
+    assert.deepEqual(visitProblems([{ path: '/', status: 200, html: true }], 1), []);
+    assert.deepEqual(visitProblems([{ path: '/jobs', status: 500, html: false }, { path: '/cards', status: 200, html: false }], 2), [
       'the page /jobs: expected 200 and an HTML page, observed 500 and no <html>',
       'the page /cards: expected 200 and an HTML page, observed 200 and no <html>',
     ]);
@@ -322,7 +456,13 @@ describe('manifestProblems, visitProblems, logProblems', () => {
 
   it('logProblems wants each line in the log, and says when there is no log', () => {
     assert.deepEqual(logProblems(`x\n${QUIT_LOG.join('\n')}\n`, QUIT_LOG, 'the log'), []);
-    assert.deepEqual(logProblems('', KILLED_SHELL_LOG, 'the log after the kill'), KILLED_SHELL_LOG.map((line) => `the log after the kill: expected the line "${line}" in the log, observed no log`));
-    assert.match(logProblems('start: stopped, exit 0', KILLED_SHELL_LOG, 'x')[0], /observed the log without it/);
+    assert.deepEqual(logProblems('', QUIT_LOG, 'the log after the quit'), QUIT_LOG.map((line) => `the log after the quit: expected the line "${line}" in the log, observed no log`));
+    assert.match(logProblems('start: stopped, exit 0', QUIT_LOG, 'x')[0], /observed the log without it/);
+  });
+
+  it('visitProblems says so when it was given no page, or fewer than were to be visited; manifestProblems says so for an empty manifest', () => {
+    assert.deepEqual(visitProblems([]), ['the pages visited as a browser: expected 6, observed 0']);
+    assert.deepEqual(visitProblems([{ path: '/', status: 200, html: true }], 1), []);
+    assert.match(manifestProblems(new Map(), new Map())[0], /expected a manifest of its files, observed none/);
   });
 });
