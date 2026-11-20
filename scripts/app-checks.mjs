@@ -4,7 +4,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { SMOKE_FORMAT, probeProblems } from '../apps/desktop/src/smoke.ts';
 import { SETTINGS_NOT_SAVED, REFUSED } from '../apps/desktop/src/ipc.ts';
-import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
+import { PROOF_FAILED_TEXT, STARTING_HEADING } from '../apps/desktop/src/texts.ts';
 import { NATIVE_TOOLS } from './smoke-options.mjs';
 
 const win = path.win32;
@@ -138,6 +138,8 @@ function loadProblems(report, ex) {
   need(problems, report.loads[0]?.startsWith('file:') === true, 'the first page the window loads', 'the shell\'s starting page (file:)', report.loads[0]);
   need(problems, appLoads.length > 0 && appLoads.every((url) => new URL(url).origin === ex.origin), 'every page the window loaded outside the shell\'s own', `on ${ex.origin} only`, json(appLoads));
   need(problems, report.shellPages.length > 0 && report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
+  // The starting page's inline script ran under its CSP and put the heading in (a page that failed to run it would be a blank window): the words are the page's own.
+  need(problems, report.shellPages[0]?.shown.includes(STARTING_HEADING) === true, 'the text of the starting page', `it shows "${STARTING_HEADING}"`, json(report.shellPages[0]?.shown));
   return problems;
 }
 
@@ -220,6 +222,8 @@ export function impostorProblems({ report, requests, port }) {
   const reason = failed === undefined ? undefined : new URL(failed).searchParams.get('reason');
   need(problems, reason === PROOF_FAILED_TEXT, 'the failed page\'s reason', json(PROOF_FAILED_TEXT), json(reason ?? 'no failed page'));
   need(problems, report.shellPages.every((p) => p.bridge === 'undefined'), 'window.aimDesktop on the shell\'s own pages, the failed page included', 'undefined on each', json(report.shellPages.map((p) => p.bridge)));
+  const shown = report.shellPages.find((p) => p.url.includes('failed.html'))?.shown;
+  need(problems, shown?.includes(PROOF_FAILED_TEXT) === true, 'the text the failed page shows', `its reason, "${PROOF_FAILED_TEXT.slice(0, 40)}…", set by the page's own script`, json(shown ?? 'no failed page'));
   return problems;
 }
 
@@ -231,6 +235,27 @@ export function manifestProblems(before, after) {
   const changed = [...before.keys()].filter((name) => after.has(name) && after.get(name) !== before.get(name));
   for (const [what, list] of [['written', added], ['removed', removed], ['changed', changed]]) {
     if (list.length > 0) problems.push(`the read-only app folder: expected nothing ${what}, observed ${list.length}, for example ${list.slice(0, 5).join(', ')}`);
+  }
+  return problems;
+}
+
+/** How the wire of fuses says a fuse is: the character code of `1` is on and of `0` is off (anything else, `r` for a removed one, is not a state this check knows). */
+const FUSE_STATES = new Map([[49, 'on'], [48, 'off']]);
+
+/** The names the fuses of Electron's `FuseV1Options` have for the keys of the packager's configuration (`FUSES` in apps/desktop/electron-builder.config.mjs): the same word, capitalised. */
+const fuseName = (key) => key.charAt(0).toUpperCase() + key.slice(1);
+
+/**
+ * The problems of the fuses burnt into the built program: `wire` is `getCurrentFuseWire`'s answer (the character code of each fuse: 49 is on, 48 is off, `r` removed), `options`
+ * Electron's `FuseV1Options` (name to index), `expected` the configuration's `FUSES` (key to true or false). Each of the configuration's fuses must be what it says.
+ */
+export function fuseProblems(wire, options, expected) {
+  const problems = [];
+  for (const [key, on] of Object.entries(expected)) {
+    const index = options[fuseName(key)];
+    const code = index === undefined ? undefined : wire[index];
+    const observed = FUSE_STATES.get(code) ?? `code ${code}`;
+    need(problems, observed === (on ? 'on' : 'off'), `the fuse ${fuseName(key)} of AIM.exe`, on ? 'on' : 'off', observed);
   }
   return problems;
 }

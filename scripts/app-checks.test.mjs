@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { SMOKE_FORMAT } from '../apps/desktop/src/smoke.ts';
 import { PROOF_FAILED_TEXT } from '../apps/desktop/src/texts.ts';
 import {
-  BRIDGE_KEYS, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, isUnder, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, toolProblems, visitProblems,
+  BRIDGE_KEYS, fuseProblems, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, isUnder, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, toolProblems, visitProblems,
 } from './app-checks.mjs';
 
 const APP = String.raw`C:\ws\dist\desktop-smoke\José Müller app`;
@@ -31,7 +31,7 @@ function goodReport() {
       paths: { userData: local, sessionData: local, logs: `${local}\\logs`, crashDumps: `${local}\\Crashpad`, temp: `${ROOT}\\Temp`, appData: `${ROOT}\\AppData\\Roaming`, home: String.raw`C:\Users\someone` },
     },
     loads: ['file:///C:/x/app.asar/static/starting.html?heading=Starting', `${ORIGIN}/`],
-    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined' }],
+    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…\nThe first start takes a little longer' }],
     page: {
       url: `${ORIGIN}/`, title: 'Dashboard', stateStatus: 200, hasRequire: false, hasProcess: false,
       bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null },
@@ -103,6 +103,7 @@ describe('reportProblems', () => {
     ['an app page before the starting page', (r) => { r.loads = [`${ORIGIN}/`]; }, /the first page the window loads: expected the shell's starting page/],
     ['a page of another origin', (r) => { r.loads.push('https://example.com/'); }, /every page the window loaded outside the shell's own: expected on http:\/\/127\.0\.0\.1:8123 only/],
     ['a bridge on a page of the shell', (r) => { r.shellPages[0].bridge = 'object'; }, /window\.aimDesktop on the shell's own pages: expected undefined on each, observed \["object"\]/],
+    ['a starting page that shows nothing', (r) => { r.shellPages[0].shown = ''; }, /the text of the starting page: expected it shows "Starting AIM…", observed ""/],
     ['no page', (r) => { delete r.page; }, /the app page was never asked/],
     ['a page of another origin than the web', (r) => { r.page.url = 'http://127.0.0.1:9/'; }, /the window's page: expected an address on http:\/\/127\.0\.0\.1:8123/],
     ['not signed in', (r) => { r.page.stateStatus = 401; }, /expected status 200: signed in, observed 401/],
@@ -247,7 +248,7 @@ describe('processProblems', () => {
 
 describe('impostorProblems', () => {
   const failedPage = `file:///C:/x/failed.html?heading=AIM+could+not+start&reason=${encodeURIComponent(PROOF_FAILED_TEXT)}&log=`;
-  const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined' }, { url: failedPage, bridge: 'undefined' }] });
+  const report = () => ({ loads: ['file:///C:/x/starting.html?heading=Starting', failedPage], shellPages: [{ url: 'x', bridge: 'undefined', shown: 'Starting AIM…' }, { url: failedPage, bridge: 'undefined', shown: `AIM could not start\n${PROOF_FAILED_TEXT}` }] });
   const asked = [{ method: 'GET', url: '/api/health', header: false }, { method: 'GET', url: '/api/desktop/proof?nonce=ab', header: false }];
 
   it('has nothing to say when the impostor got no header and no page and the window shows the failed page', () => {
@@ -270,9 +271,30 @@ describe('impostorProblems', () => {
     assert.match(impostorProblems({ report: r, requests: asked, port: 1 })[0], /window\.aimDesktop on the shell's own pages, the failed page included/);
   });
 
+  it('names a failed page that shows another text (its script did not run)', () => {
+    const r = report();
+    r.shellPages[1].shown = '';
+    assert.match(impostorProblems({ report: r, requests: asked, port: 1 })[0], /the text the failed page shows: expected its reason, "Another program is answering on AIM's po…", set by the page's own script, observed ""/);
+  });
+
   it('names a window that never showed a failed page', () => {
     const r = { loads: ['file:///C:/x/starting.html'], shellPages: [] };
-    assert.match(impostorProblems({ report: r, requests: asked, port: 1 }).at(-1), /the failed page's reason: expected .*, observed "no failed page"/);
+    assert.ok(impostorProblems({ report: r, requests: asked, port: 1 }).some((p) => /^the failed page's reason: expected .*, observed "no failed page"$/.test(p)));
+  });
+});
+
+describe('fuseProblems', () => {
+  const OPTIONS = { RunAsNode: 0, EnableNodeOptionsEnvironmentVariable: 2, OnlyLoadAppFromAsar: 5 };
+  const EXPECTED = { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, onlyLoadAppFromAsar: true };
+
+  it('wants each fuse of the configuration as it says: on (49) or off (48)', () => {
+    assert.deepEqual(fuseProblems({ 0: 48, 2: 48, 5: 49 }, OPTIONS, EXPECTED), []);
+  });
+
+  it('names a fuse that is on and should be off, one that is off and should be on, and one that was removed or is not known', () => {
+    assert.deepEqual(fuseProblems({ 0: 49, 2: 48, 5: 48 }, OPTIONS, EXPECTED), ['the fuse RunAsNode of AIM.exe: expected off, observed on', 'the fuse OnlyLoadAppFromAsar of AIM.exe: expected on, observed off']);
+    assert.deepEqual(fuseProblems({ 0: 48, 2: 114, 5: 49 }, OPTIONS, EXPECTED), ['the fuse EnableNodeOptionsEnvironmentVariable of AIM.exe: expected off, observed code 114']);
+    assert.deepEqual(fuseProblems({ 0: 48, 2: 48, 5: 49 }, OPTIONS, { ...EXPECTED, someNewFuse: true }), ['the fuse SomeNewFuse of AIM.exe: expected on, observed code undefined']);
   });
 });
 

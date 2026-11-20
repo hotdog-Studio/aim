@@ -197,7 +197,7 @@ function shellFile(run, over = {}) {
       paths: { userData: data, sessionData: data, logs: data, crashDumps: data, temp: run.temp, appData: run.roaming, home: 'C:\\Users\\real' },
     },
     loads: ['file:///C:/x/starting.html', `${run.origin}/`],
-    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined' }],
+    shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }],
     page: {
       url: `${run.origin}/`, title: 'AIM', stateStatus: 200, hasRequire: false, hasProcess: false, bridge: { keys: [...BRIDGE_KEYS], version: '1.19.0', platform: 'win32', importFolderNote: null }, settings: {}, frameBridge: 'undefined',
       settingsRefused: "Error invoking remote method 'aim:settings:set': Error: AIM refused this call",
@@ -273,7 +273,7 @@ function fakeWorld(fail = {}) {
     start: (run) => { calls.push(`start ${run.name}`); return start(run); },
     report: (run) => {
       if (fail.noReport) return undefined;
-      if (run.name === 'impostor') return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? PROOF_FAILED_TEXT)}`], shellPages: [{ url: 'a', bridge: 'undefined' }, { url: 'b', bridge: 'undefined' }], page: undefined });
+      if (run.name === 'impostor') return shellFile(run, { stage: 'starting', loads: ['file:///C:/x/starting.html', `file:///C:/x/failed.html?reason=${encodeURIComponent(fail.reason ?? PROOF_FAILED_TEXT)}`], shellPages: [{ url: 'file:///C:/x/starting.html', bridge: 'undefined', shown: 'Starting AIM…' }, { url: 'file:///C:/x/failed.html', bridge: 'undefined', shown: PROOF_FAILED_TEXT }], page: undefined });
       return shellFile(run, { secondInstances: calls.filter((c) => c === 'launch second').length, ...(fail.report ?? {}) });
     },
     removeReport: () => {},
@@ -283,9 +283,9 @@ function fakeWorld(fail = {}) {
     inspect: () => Promise.resolve(inspection()),
     commandLine: (pid) => Promise.resolve(procs.find((p) => p.pid === pid)?.line ?? ''),
     kill: (pid) => { calls.push(`kill ${pid}`); remove(fail.survivors === true ? [pid] : procs.filter((p) => p.pid >= pid && p.pid < pid + 10).map((p) => p.pid)); live.proc.result = { code: 1, signal: null }; return Promise.resolve(); },
-    launch: (run, args) => {
+    launch: (run, args, limit, extraEnv) => {
       const what = args.length === 0 ? 'second' : args[0].slice(2);
-      calls.push(`launch ${what}`);
+      calls.push(extraEnv === undefined ? `launch ${what}` : `launch ${what} hostile`);
       if (what === 'quit' && live?.proc.result === undefined && procs.some((p) => p.pid >= 100)) {
         remove(procs.filter((p) => p.pid >= 100).map((p) => p.pid));
         live.proc.result = { code: fail.exitCode ?? 0, signal: null };
@@ -302,6 +302,8 @@ function fakeWorld(fail = {}) {
     removeLongCard: () => { calls.push('unplug'); },
     logSize: () => Promise.resolve(0),
     anonymousState: () => Promise.resolve(fail.anonymous ?? 401),
+    roamingEntries: () => fail.roaming ?? [],
+    fuses: () => Promise.resolve(fail.fuses ?? [{ 0: 48, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }]),
     readLog: () => Promise.resolve((fail.killLog !== undefined && calls.some((c) => c.startsWith('kill ')) && !calls.includes('unplug') ? fail.killLog : undefined) ?? fail.log ?? ['start: stop: the line "stop" on stdin', 'start: stop: stdin closed: the parent is gone', 'start: stopped, exit 0'].join('\n')),
     jobs: () => Promise.resolve(fail.jobs ?? [{ id: 7, volume_id: 'fake-long', status: 'failed' }]),
     visit: (run, paths) => Promise.resolve(paths.map((p) => ({ path: p, status: fail.visit ?? 200, html: true }))),
@@ -329,7 +331,7 @@ describe('runApp', () => {
     assert.equal(await runApp(world), 0, logLines.join('\n'));
     assert.deepEqual(calls.filter((c) => !c.startsWith('end ')), [
       'build', 'prepare',
-      'launch quit', 'start main', 'smoke', 'launch second', 'launch quit',
+      'launch quit', 'launch quit hostile', 'start main', 'smoke', 'launch second', 'launch quit',
       'clip', 'start main', 'plug', 'kill 110', 'unplug',
       'start main', 'launch quit',
       'read-only', 'start read-only', 'launch quit', 'writable',
@@ -432,6 +434,23 @@ describe('runApp', () => {
     assert.match(failed, /the page's attempts to leave its origin:\n {2}- links asked to open by "location to an https address": expected 1 on /);
     assert.match(failed, /kill run: the stop in the log:/, 'both findings are told');
     assert.ok(calls.includes('start read-only') && calls.includes('start impostor'), 'the runs that do not depend on it went on');
+  });
+
+  it('is red when Electron created something in the Roaming folder', async () => {
+    const { world, logLines } = fakeWorld({ roaming: ['AIM'] });
+    assert.equal(await runApp(world), 1);
+    assert.match(logLines.find((l) => l.includes('FAILED at')), /Electron's Roaming folder:\n {2}- expected nothing created in .*, observed \["AIM"\]/);
+  });
+
+  it('is red when a fuse of the program is not as configured, and when AIM.exe obeys the hostile environment', async () => {
+    const fuse = fakeWorld({ fuses: [{ 0: 49, 5: 49 }, { RunAsNode: 0, OnlyLoadAppFromAsar: 5 }, { runAsNode: false, onlyLoadAppFromAsar: true }] });
+    assert.equal(await runApp(fuse.world), 1);
+    assert.match(fuse.logLines.find((l) => l.includes('FAILED at')), /the fuses of the built program:\n {2}- the fuse RunAsNode of AIM\.exe: expected off, observed on/);
+    const obeys = fakeWorld();
+    const launch = obeys.world.launch;
+    obeys.world.launch = (run, args, limit, extraEnv) => (extraEnv === undefined ? launch(run, args, limit) : Promise.resolve({ code: 9, ms: 5, output: 'node: bad option: --quit', timedOut: false }));
+    assert.equal(await runApp(obeys.world), 1);
+    assert.match(obeys.logLines.find((l) => l.includes('FAILED at')), /--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output \(both ignored\), observed exit 9 after 5 ms, and printed "node: bad option: --quit"/);
   });
 
   it('is red when a request without the header or a cookie is not refused', async () => {

@@ -108,8 +108,8 @@ export interface SmokeReport {
   app?: AppFacts;
   /** Every main-frame address the window finished loading, in order. */
   loads: string[];
-  /** What `typeof window.aimDesktop` said on each of the shell's own pages (`file:`). */
-  shellPages: Array<{ url: string; bridge: string }>;
+  /** What `typeof window.aimDesktop` said on each of the shell's own pages (`file:`), and the text the page showed (its inline script ran under its CSP, and set text from the address). */
+  shellPages: Array<{ url: string; bridge: string; shown: string }>;
   page?: PageFacts;
   processes?: ProcessFact[];
   probes?: ProbeFacts;
@@ -220,6 +220,9 @@ export const PAGE_SCRIPT = `(async () => {
   return facts;
 })()`;
 
+/** What the shell's own pages are asked: whether the bridge is there, and what they show. */
+export const SHELL_PAGE_SCRIPT = "({ bridge: typeof window.aimDesktop, shown: document.body ? document.body.innerText.slice(0, 600) : '' })";
+
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Whether `url` is a page of the shell itself (`starting.html`, `failed.html`). */
@@ -303,7 +306,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     report.loads.push(url);
     flush();
     if (isShellPage(url)) {
-      report.shellPages.push({ url, bridge: String(await contents.executeJavaScript('typeof window.aimDesktop')) });
+      const seen = (await contents.executeJavaScript(SHELL_PAGE_SCRIPT)) as { bridge: unknown; shown: unknown };
+      report.shellPages.push({ url, bridge: String(seen.bridge), shown: String(seen.shown) });
       flush();
     } else if (isAppPage(url) && !checking) {
       checking = true;

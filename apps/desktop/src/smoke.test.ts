@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
+import { NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
@@ -51,7 +51,7 @@ function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boole
       asked.push(code);
       if (answers.fails === true) return Promise.reject(new Error('the page is gone'));
       answers.onScript?.(code, emit);
-      return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? 'undefined'));
+      return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
     },
     on: (event: string, handler: (details: { url: string }) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), handler]);
@@ -170,17 +170,17 @@ describe('what the shell records', () => {
   it('a page of the shell: its address, and whether the page has the bridge', async () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
-    const page = fakeContents({ bridge: 'undefined' });
+    const page = fakeContents({ bridge: { bridge: 'undefined', shown: 'AIM could not start' } });
     smoke?.watch(page.contents);
     await page.load(STARTING);
     await page.load(FAILED);
     expect(h.last().shellPages).toEqual([
-      { url: STARTING, bridge: 'undefined' },
-      { url: FAILED, bridge: 'undefined' },
+      { url: STARTING, bridge: 'undefined', shown: 'AIM could not start' },
+      { url: FAILED, bridge: 'undefined', shown: 'AIM could not start' },
     ]);
     expect(h.last().loads).toEqual([STARTING, FAILED]);
     expect(h.last().page).toBeUndefined();
-    expect(page.asked).toEqual(['typeof window.aimDesktop', 'typeof window.aimDesktop']);
+    expect(page.asked).toEqual([SHELL_PAGE_SCRIPT, SHELL_PAGE_SCRIPT]);
   });
 
   it('the app page: asked once from inside, the processes taken, the probes run, the stage reached', async () => {

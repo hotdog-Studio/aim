@@ -30,6 +30,7 @@ import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
 import { chmodSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -37,7 +38,7 @@ import { setTimeout as sleepMs } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { SMOKE_VARIABLE } from '../apps/desktop/src/smoke.ts';
-import { BROWSER_PAGES, KILLED_SHELL_LOG, QUIT_LOG, impostorProblems, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, visitProblems } from './app-checks.mjs';
+import { BROWSER_PAGES, KILLED_SHELL_LOG, QUIT_LOG, fuseProblems, impostorProblems, logProblems, manifestProblems, navigationProblems, pathProblems, processProblems, reportProblems, visitProblems } from './app-checks.mjs';
 import { inspectProcesses, processesUnder } from './app-inspect.mjs';
 import { appRoles, commandLineOf, describeAll, freePorts, isFfmpeg, isLongEncode, listProcesses, LONG_CLIP_NAME, longClipArgs, nodeRunProblems, RCLONE_CONF, survivors } from './preflight-native.mjs';
 import { runner } from './run.mjs';
@@ -140,6 +141,9 @@ export function appEnv({ base, run, systemRoot }) {
 
 const json = (value) => JSON.stringify(value);
 
+/** What a program that is told to run as Node and to load a file of its caller's choosing would obey (the fuses of apps/desktop/electron-builder.config.mjs are what make AIM.exe ignore it). */
+export const HOSTILE_ENVIRONMENT = { ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--require=aim-smoke-this-file-does-not-exist.js --inspect=0' };
+
 /** How a launch of the app ended, for a message: `exit 0`, or `no exit` when it was cut after its bound. */
 export const endOf = (launch) => (launch.timedOut ? 'no exit' : `exit ${launch.code}`);
 
@@ -175,8 +179,8 @@ export function stepFailure(step, problems) {
  *   build(), prepare() (the copy of the app and the folders), setup(name) -> run (the paths, ports and expectations of one run),
  *   start(run) -> { pid, result } (result is undefined until the process ended), report(run) -> the shell's file or undefined, removeReport(run),
  *   list() -> processes, lockPid(run), pidAlive(pid), inspect(pids, supervisor), commandLine(pid), kill(pid),
- *   launch(run, args, limitMs) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
- *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), jobs(run), visit(run, paths), partFiles(run),
+ *   launch(run, args, limitMs, extraEnv) -> { code, ms, output, timedOut }, runSmoke(run) -> exit code,
+ *   makeLongClip(run), plugLongCard(run), removeLongCard(run), logSize(run), readLog(run, from), anonymousState(run), roamingEntries(run), fuses(run) -> [wire, options, expected], jobs(run), visit(run, paths), partFiles(run),
  *   placeImpostor(run) -> boolean, impostorRequests(), stopImpostor(), makeReadOnly(), manifest(), restoreWritable(),
  *   leftovers() -> [{ pid, name, path }] of programs running under the smoke's folder, endProcess(pid), pathProblems(),
  *   keepLogs(), showLog(run), cleanup().
@@ -383,6 +387,11 @@ export async function runApp(deps) {
     const nothing = await d.launch(run, ['--quit'], LIMITS.quitNothingMs);
     check(!nothing.timedOut && nothing.code === 0 && nothing.output === '', `--quit with no AIM running: expected exit 0 at once with no output, observed ${endOf(nothing)} after ${nothing.ms} ms${printedOf(nothing)}`);
     d.log(`preflight:app: --quit with no AIM running: exit 0 after ${nothing.ms} ms, no output`);
+    demand('the fuses of the built program', fuseProblems(...(await d.fuses(run))));
+    // The same launch with what an attacker's environment would set: a program with its fuses on ignores both (a Node that took --quit for its own flag, or `--require` of a file that is not there, would fail).
+    const hostile = await d.launch(run, ['--quit'], LIMITS.quitNothingMs, HOSTILE_ENVIRONMENT);
+    check(!hostile.timedOut && hostile.code === 0 && hostile.output === '', `--quit with ELECTRON_RUN_AS_NODE and NODE_OPTIONS set: expected exit 0 at once with no output (both ignored), observed ${endOf(hostile)} after ${hostile.ms} ms${printedOf(hostile)}`);
+    d.log(`preflight:app: the fuses are as the packager's configuration says, and AIM.exe ignores ELECTRON_RUN_AS_NODE and NODE_OPTIONS (exit 0 after ${hostile.ms} ms)`);
     const { proc, report } = await startAndWait(run, 'first start', checkedOrFailed, LIMITS.startMs);
     demand('the shell\'s file (the first start)', reportProblems(report, run.expect));
     // What the page tried to do to leave its origin is judged apart: a red there does not stop the checks that follow.
@@ -396,6 +405,8 @@ export async function runApp(deps) {
     d.log('preflight:app: scripts/smoke.mjs passed against the app, signing in as a browser with the password');
     await secondLaunch(run, proc, app);
     await quitAndVerify(run, proc, 'quit');
+    const roaming = await d.roamingEntries(run);
+    demand('Electron\'s Roaming folder', roaming.length === 0 ? [] : [`expected nothing created in ${run.roaming} (the app keeps its data in ${run.dataDir}), observed ${json(roaming)}`]);
   }
 
   async function requireReadOnly() {
@@ -718,10 +729,10 @@ export async function createWorld({ argv, env = process.env }) {
     commandLine: (pid) => commandLineOf(platform, env, ioOf, pid),
     kill: (pid) => execText(systemTool(env, 'taskkill.exe'), ['/PID', String(pid), '/F']),
     endProcess: (pid) => endTree(pid, { platform, grace: false }),
-    async launch(run, args, limitMs) {
+    async launch(run, args, limitMs, extraEnv = {}) {
       const started = Date.now();
       const chunks = [];
-      const child = spawn(run.exe, args, { cwd: SMOKE_DIR, env: runEnv(run), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+      const child = spawn(run.exe, args, { cwd: SMOKE_DIR, env: { ...runEnv(run), ...extraEnv }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
       child.stdout.on('data', (c) => chunks.push(c));
       child.stderr.on('data', (c) => chunks.push(c));
       const outcome = await new Promise((resolve) => {
@@ -781,6 +792,14 @@ export async function createWorld({ argv, env = process.env }) {
         return '';
       }
     },
+    async fuses(run) {
+      const here = createRequire(path.join(ROOT, 'apps', 'desktop', 'package.json'));
+      const fromBuilder = createRequire(createRequire(here.resolve('electron-builder/package.json')).resolve('app-builder-lib/package.json'));
+      const { getCurrentFuseWire, FuseV1Options } = fromBuilder('@electron/fuses');
+      const { FUSES } = await import(pathToFileURL(path.join(ROOT, 'apps', 'desktop', 'electron-builder.config.mjs')).href);
+      return [await getCurrentFuseWire(run.exe), FuseV1Options, FUSES];
+    },
+    roamingEntries: (run) => (existsSync(run.roaming) ? readdirSync(run.roaming) : []),
     async anonymousState(run) {
       return (await fetch(`${run.origin}/api/state`, { redirect: 'manual', signal: AbortSignal.timeout(LIMITS.requestMs) })).status;
     },
