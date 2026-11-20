@@ -208,13 +208,14 @@ describe('what the packager downloads', () => {
 });
 
 describe('a packaged AIM is no general-purpose runtime (the fuses)', () => {
-  it('turns Node mode, NODE_OPTIONS and --inspect off, and loads the app from the archive only, with its integrity checked', () => {
+  it('turns Node mode, NODE_OPTIONS and --inspect off, and loads the app from the archive only, with its integrity checked, and gives `file:` pages no extra privileges (the shell two pages use no fetch, worker or frame)', () => {
     assert.deepEqual(sample.electronFuses, {
       runAsNode: false,
       enableNodeOptionsEnvironmentVariable: false,
       enableNodeCliInspectArguments: false,
       onlyLoadAppFromAsar: true,
       enableEmbeddedAsarIntegrityValidation: true,
+      grantFileProtocolExtraPrivileges: false,
     });
   });
 

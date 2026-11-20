@@ -37,6 +37,7 @@ export const OUTPUT_DIR = path.join(ROOT, 'dist', 'desktop');
  * - `enableNodeCliInspectArguments: false`: `--inspect` and its kin are ignored, and SIGUSR1 starts no inspector.
  * - `onlyLoadAppFromAsar: true`: the app code is `resources/app.asar` and nothing else (no loose `resources/app` folder takes its place).
  * - `enableEmbeddedAsarIntegrityValidation: true`: the archive's header hash, which the packager writes into the exe, is checked when the archive loads (Windows, Electron 30 and later).
+ * - `grantFileProtocolExtraPrivileges: false`: a `file:` page (the shell's own two pages) gets no fetch of other `file:` URLs, no service workers and no universal access to `file:` frames; its pages use none.
  * The server folder is outside the archive and is not covered: it is plain files, started by `node.exe` as a child process, never by Electron.
  */
 export const FUSES = {
@@ -45,6 +46,7 @@ export const FUSES = {
   enableNodeCliInspectArguments: false,
   onlyLoadAppFromAsar: true,
   enableEmbeddedAsarIntegrityValidation: true,
+  grantFileProtocolExtraPrivileges: false,
 };
 
 /** The version in the root package.json: the release's, which the stamp (`stampVersion` in scripts/ci-images.mjs) writes there before a Jenkins build. */
