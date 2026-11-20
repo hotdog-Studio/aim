@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { ANNOUNCE_SOURCE, readyPid } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, readyPid, readyPort } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -72,7 +72,7 @@ const server = createServer((socket) => {
 });
 server.on('error', () => {});
 server.listen(0, '127.0.0.1', () => {
-  writeFileSync(marker + '.port', String(server.address().port));
+  announce(marker + '.port', String(server.address().port));
   announce(marker + '.ready', String(process.pid));
 });
 setInterval(() => {
@@ -179,7 +179,7 @@ async function pidOf(name) {
  * time (9 of 600 new processes took an ended pid in a plain run), so a stand-in that was gone read as running.
  */
 async function isUp(name) {
-  const at = name === 'w' ? port : Number(await readFile(join(dir, `${name}.port`), 'utf8'));
+  const at = name === 'w' ? port : await readyPort(join(dir, `${name}.port`));
   return new Promise((resolve) => {
     const socket = connect(at, '127.0.0.1');
     socket.on('connect', () => {

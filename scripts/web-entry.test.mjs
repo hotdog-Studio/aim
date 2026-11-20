@@ -6,14 +6,14 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { ANNOUNCE_SOURCE, readyJson } from './test-processes.mjs';
 import { SERVER_FILE, main, watchInputEnd, watchesParent } from './web-entry.mjs';
 
 describe('web-entry.mjs with fakes', () => {
@@ -88,9 +88,10 @@ describe('web-entry.mjs with fakes', () => {
 // The server stand-in is what Next's `server.js` is to web-entry.mjs: a file it loads. It records that it ran and its environment, and stays until `<ready>.quit` exists,
 // when it exits 7: a code the watch never gives, so an exit by the watch and an exit of the server can be told apart.
 const SERVER_STUB = `
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+${ANNOUNCE_SOURCE}
 const ready = process.env.STUB_READY;
-writeFileSync(ready, JSON.stringify({ pid: process.pid, cwd: process.cwd() }));
+announce(ready, JSON.stringify({ pid: process.pid, cwd: process.cwd() }));
 setInterval(() => existsSync(ready + '.quit') && process.exit(7), 20);
 `;
 
@@ -136,14 +137,8 @@ describe('the real web-entry.mjs beside a stub server (both machines)', () => {
     return { child, exited };
   }
 
-  async function loaded(ms = 20_000) {
-    const deadline = Date.now() + ms;
-    while (!existsSync(join(dir, 'ready'))) {
-      if (Date.now() > deadline) throw new Error('the stub server was not loaded');
-      await sleep(20); // NOSONAR S9382: a poll
-    }
-    return JSON.parse(await readFile(join(dir, 'ready'), 'utf8'));
-  }
+  /** What the stub server wrote once it had loaded: its pid and working folder (whole JSON, never a half-written file). */
+  const loaded = (ms = 20_000) => readyJson(join(dir, 'ready'), ms);
 
   it('with AIM_PARENT_WATCH=1 it loads the server file it is pointed at, then exits 0 when its standard input ends', { timeout: 60_000 }, async () => {
     const { child, exited } = run({ AIM_PARENT_WATCH: '1' });

@@ -133,6 +133,12 @@ export function parseReadyPid(text) {
   return isPid(pid) ? pid : undefined;
 }
 
+/** The TCP port a stand-in wrote to its `.port` file: its whole text is a whole number from 1 to 65535. `undefined` for anything else, an empty file included. */
+export function parseReadyPort(text) {
+  const port = /^\d+$/.test(text.trim()) ? Number(text) : Number.NaN;
+  return Number.isSafeInteger(port) && port <= 65_535 && port > 0 ? port : undefined;
+}
+
 /** The ready file of a stand-in that holds JSON with a `pid`: the parsed object once its text is whole JSON and its `pid` is a pid. `undefined` for anything else (a partial write included). */
 export function parseReadyJson(text) {
   try {
@@ -168,8 +174,11 @@ export async function readReady(file, accept, ms = READY_WAIT_MS, { every = READ
 /** The pid a stand-in wrote to its ready file (`readReady` with `parseReadyPid`): only a whole positive number, never the `0` of a file that is created and not yet written. */
 export const readyPid = (file, ms, seams) => readReady(file, parseReadyPid, ms, seams);
 
-/** The object a stand-in wrote as JSON to its ready file, once it is whole and has a pid (`readReady` with `parseReadyJson`). */
+/** The object a stand-in wrote as JSON to its ready file, once it is whole and has a pid (`readReady` with `parseReadyJson`); any further fields (`cwd`, `env`, `grandchild`) come with it. */
 export const readyJson = (file, ms, seams) => readReady(file, parseReadyJson, ms, seams);
+
+/** The port a stand-in wrote to its `.port` file (`readReady` with `parseReadyPort`): only a whole number from 1 to 65535, never the `0` of a file that is created and not yet written. */
+export const readyPort = (file, ms, seams) => readReady(file, parseReadyPort, ms, seams);
 
 /**
  * The writing side, for the stand-ins that are source text: put this at the top of a stand-in's module (a template literal's `${ANNOUNCE_SOURCE}`) and call

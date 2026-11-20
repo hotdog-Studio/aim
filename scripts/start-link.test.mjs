@@ -45,7 +45,7 @@ import {
   underParentLink,
   watchStopLines,
 } from './start.mjs';
-import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, readyPort, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
 
@@ -551,7 +551,7 @@ const server = createServer((socket) => {
 });
 server.on('error', () => {});
 server.listen(0, '127.0.0.1', () => {
-  writeFileSync(marker + '.port', String(server.address().port));
+  announce(marker + '.port', String(server.address().port));
   announce(marker + '.ready', String(process.pid));
 });
 setInterval(() => {
@@ -645,7 +645,7 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
 
   /** Whether something still listens on the web stand-in's port (a pid cannot say: Windows hands a dead pid to the next process). */
   async function webIsUp() {
-    const at = Number(await readFile(join(dir, 'web.port'), 'utf8'));
+    const at = await readyPort(join(dir, 'web.port'));
     return new Promise((resolve) => {
       const socket = connect(at, '127.0.0.1');
       socket.on('connect', () => {
