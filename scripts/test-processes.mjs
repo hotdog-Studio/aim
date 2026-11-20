@@ -9,6 +9,7 @@
 // not as a local `DateTime`, which in the hour the clocks repeat in autumn is one of two instants.
 import { execFile } from 'node:child_process';
 import { readFileSync, statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
@@ -39,11 +40,19 @@ export async function readWindows(pids, powershell = POWERSHELL, exec = run) {
 }
 
 /**
+ * Whether `pid` can be a process id: a whole number above 0. Pid 0 and the negative pids are not processes: `kill(0, 0)` signals the caller's own process group and
+ * succeeds, `kill(-1, 0)` a whole group of them, and `/proc/0/stat` does not exist, so a test that waited for "pid 0" to end waited for ever (the `Number('')` of an empty
+ * ready file did exactly that).
+ */
+export const isPid = (pid) => Number.isSafeInteger(pid) && pid > 0;
+
+/**
  * Whether the process `pid` is running off Windows: it exists AND is not a zombie. A process that has exited but whose parent has not reaped it (in a container whose PID 1
  * does not reap, every orphan of a killed tree) still answers `kill(pid, 0)`; its state in `/proc/<pid>/stat` is Z (or X). Without /proc (macOS) the pid alone is kept.
  * `kill` and `read` are the test seams.
  */
 export function isRunningPosix(pid, { kill = process.kill, read = (file) => readFileSync(file, 'utf8') } = {}) {
+  if (!isPid(pid)) return false; // never asked: the system answers for a process group, not a process
   try {
     kill(pid, 0);
   } catch {
@@ -75,8 +84,11 @@ export async function createdAt(pids, { platform = process.platform, read = read
   return found;
 }
 
-/** Records that these pids were the test's own processes at `atMs` (default now): the caller knows them alive at that moment. */
+/** Records that these pids were the test's own processes at `atMs` (default now): the caller knows them alive at that moment. A pid that is not a whole number above 0 is refused at once, by name. */
 export function knownAlive(pids, atMs = Date.now()) {
+  for (const pid of pids) {
+    if (!isPid(pid)) throw new TypeError(`knownAlive was given ${typeof pid === 'string' ? JSON.stringify(pid) : String(pid)}, which is not a pid (a whole number above 0): a pid that was read before its file was written is a bug in the test, not a process to wait for`);
+  }
   return new Map(pids.map((pid) => [pid, atMs]));
 }
 
@@ -110,3 +122,70 @@ export async function goneWithin(known, ms = GONE_WITHIN_MS, { every = GONE_POLL
     await wait(every); // NOSONAR S9382: a poll
   }
 }
+
+/** How long `readReady` asks, by default, for a ready file to hold what it should, and how often. */
+export const READY_WAIT_MS = 10_000;
+const READY_POLL_MS = 20;
+
+/** The pid a ready file holds: its whole text is a whole number above 0 (a trailing newline is allowed). `undefined` for anything else, an empty file included. */
+export function parseReadyPid(text) {
+  const pid = /^\d+$/.test(text.trim()) ? Number(text) : Number.NaN;
+  return isPid(pid) ? pid : undefined;
+}
+
+/** The ready file of a stand-in that holds JSON with a `pid`: the parsed object once its text is whole JSON and its `pid` is a pid. `undefined` for anything else (a partial write included). */
+export function parseReadyJson(text) {
+  try {
+    const value = JSON.parse(text);
+    return isPid(value?.pid) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Asks for `file` again, every `every` ms, until `accept(its text)` answers something other than `undefined`, and hands that back; when `ms` have passed (the last
+ * answer is taken after the deadline) it throws naming the file and what it held. A file that does not exist yet, or exists and is empty (a stand-in creates it and
+ * writes it in two steps), is the same "not yet". `read`, `wait` and `clock` are the test seams.
+ */
+export async function readReady(file, accept, ms = READY_WAIT_MS, { every = READY_POLL_MS, read = (name) => readFile(name, 'utf8'), wait = (n) => new Promise((resolve) => setTimeout(resolve, n)), clock = Date.now } = {}) {
+  const deadline = clock() + ms;
+  let held;
+  for (;;) {
+    try {
+      const text = await read(file); // NOSONAR S9382: a poll, one answer after the other
+      const value = accept(text);
+      if (value !== undefined) return value;
+      held = JSON.stringify(text);
+    } catch (readError) {
+      held = `nothing readable (${readError?.code ?? readError?.message})`;
+    }
+    if (clock() >= deadline) throw new Error(`${file} did not hold what it should ${ms} ms after it was first asked for; it held ${held}`);
+    await wait(every); // NOSONAR S9382: a poll
+  }
+}
+
+/** The pid a stand-in wrote to its ready file (`readReady` with `parseReadyPid`): only a whole positive number, never the `0` of a file that is created and not yet written. */
+export const readyPid = (file, ms, seams) => readReady(file, parseReadyPid, ms, seams);
+
+/** The object a stand-in wrote as JSON to its ready file, once it is whole and has a pid (`readReady` with `parseReadyJson`). */
+export const readyJson = (file, ms, seams) => readReady(file, parseReadyJson, ms, seams);
+
+/**
+ * The writing side, for the stand-ins that are source text: put this at the top of a stand-in's module (a template literal's `${ANNOUNCE_SOURCE}`) and call
+ * `announce(file, text)` instead of `writeFileSync(file, text)`. The text is written under `<file>.part` and moved to `file`, so the file appears with its content
+ * already in it (a reader that only asks whether it exists is then right too), as the product's own writers do. A move that is refused (a reader holding the old file on
+ * Windows) falls back to writing the file itself.
+ */
+export const ANNOUNCE_SOURCE = `
+import { renameSync as announceRename, rmSync as announceRemove, writeFileSync as announceWrite } from 'node:fs';
+const announce = (file, text) => {
+  announceWrite(file + '.part', text);
+  try {
+    announceRename(file + '.part', file);
+  } catch {
+    announceWrite(file, text);
+    announceRemove(file + '.part', { force: true });
+  }
+};
+`;

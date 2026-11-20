@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import console from 'node:console';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +16,7 @@ import process from 'node:process';
 import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyJson, stillOurs } from './test-processes.mjs';
 
 const run = promisify(execFile);
 const BUILD = join(import.meta.dirname, 'build-win-helper.mjs');
@@ -31,8 +31,9 @@ const SKIP = process.platform !== 'win32' ? 'Windows only: the kill-on-close job
 // `<marker>.ready`. With a second argument it exits 0 once that file exists: a worker that has finished its shutdown.
 const WORKER = `
 import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker, exitFile = ''] = process.argv.slice(2);
 const cmd = join(process.env.SystemRoot || 'C:\\\\Windows', 'System32', 'cmd.exe');
 const child = spawn(cmd, ['/d', '/s', '/c', '"start "" /b "' + process.execPath + '" -e "setInterval(function(){},1000);console.log(process.pid)""'], {
@@ -41,15 +42,16 @@ const child = spawn(cmd, ['/d', '/s', '/c', '"start "" /b "' + process.execPath 
   windowsHide: true,
 });
 child.stdout.once('data', (chunk) => {
-  writeFileSync(marker + '.ready', JSON.stringify({ pid: process.pid, grandchild: Number(chunk.toString().trim()) }));
+  announce(marker + '.ready', JSON.stringify({ pid: process.pid, grandchild: Number(chunk.toString().trim()) }));
 });
 setInterval(() => exitFile !== '' && existsSync(exitFile) && process.exit(0), 20);
 `;
 const WEB = `
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
-writeFileSync(marker + '.ready', JSON.stringify({ pid: process.pid }));
+announce(marker + '.ready', JSON.stringify({ pid: process.pid }));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 
@@ -124,8 +126,8 @@ describe('the supervisor in the helper job (Windows)', { skip: SKIP }, () => {
     });
     const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
     await waitUntil(() => existsSync(join(dir, `${name}-w.ready`)) && existsSync(join(dir, `${name}-web.ready`)), 'the worker and the web');
-    const w = JSON.parse(await readFile(join(dir, `${name}-w.ready`), 'utf8'));
-    const web = JSON.parse(await readFile(join(dir, `${name}-web.ready`), 'utf8'));
+    const w = await readyJson(join(dir, `${name}-w.ready`));
+    const web = await readyJson(join(dir, `${name}-web.ready`));
     // Each pid with the moment its process wrote its ready file (the grandchild's pid is in the worker's): a pid is gone unless the process
     // holding it was created by then, as Windows gives a dead pid to the next process (R1109).
     const known = new Map([

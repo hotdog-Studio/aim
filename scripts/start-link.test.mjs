@@ -45,7 +45,7 @@ import {
   underParentLink,
   watchStopLines,
 } from './start.mjs';
-import { goneWithin, knownAlive, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, goneWithin, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
 
@@ -501,6 +501,7 @@ const FAKE_WORKER = `
 import http from 'node:http';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [cfg, marker] = process.argv.slice(2);
 const token = 'fake-token';
 // The test closes the supervisor's output pipes: a stand-in that inherited one must not die of the write error.
@@ -525,7 +526,7 @@ console.log('the stand-in worker says hello');
 writeFileSync(marker + '.env', JSON.stringify({ AIM_PARENT_WATCH: process.env.AIM_PARENT_WATCH ?? null }));
 writeFileSync(join(cfg, 'aim.lock'), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
 writeFileSync(join(cfg, 'worker.token'), token);
-server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => writeFileSync(marker + '.ready', String(process.pid)));
+server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => announce(marker + '.ready', String(process.pid)));
 setInterval(() => existsSync(cfg) || process.exit(0), 50);
 `;
 
@@ -535,6 +536,7 @@ const FAKE_WEB = `
 import { appendFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 process.stdout.on('error', () => {});
 process.stderr.on('error', () => {});
@@ -550,7 +552,7 @@ const server = createServer((socket) => {
 server.on('error', () => {});
 server.listen(0, '127.0.0.1', () => {
   writeFileSync(marker + '.port', String(server.address().port));
-  writeFileSync(marker + '.ready', String(process.pid));
+  announce(marker + '.ready', String(process.pid));
 });
 setInterval(() => {
   if (!existsSync(dirname(marker))) process.exit(0);
@@ -656,8 +658,8 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
 
   /** The pids of the worker and the web stand-ins, taken while both are running (a pid alone proves nothing on Windows: scripts/test-processes.mjs). */
   async function treePids() {
-    const worker = Number(await readFile(join(dir, 'w.ready'), 'utf8'));
-    const web = Number(await readFile(join(dir, 'web.ready'), 'utf8'));
+    const worker = await readyPid(join(dir, 'w.ready'));
+    const web = await readyPid(join(dir, 'web.ready'));
     return knownAlive([worker, web]);
   }
 
@@ -764,10 +766,11 @@ describe('the real supervisor under a parent link, over a fake tree (both machin
   it('a stop line is not read by a child: the worker and the web never see the parent\'s pipe', { timeout: 20_000 }, async () => {
     const reader = `
       import { writeFileSync } from 'node:fs';
+      ${ANNOUNCE_SOURCE}
       let seen = '';
       process.stdin.setEncoding('utf8').on('data', (chunk) => { seen += chunk; writeFileSync(process.argv[2], seen); });
       process.on('SIGTERM', () => process.exit(0));
-      writeFileSync(process.argv[2] + '.up', String(process.pid));
+      announce(process.argv[2] + '.up', String(process.pid));
       setInterval(() => undefined, 1000);
     `;
     await writeFile(join(dir, 'reader.mjs'), reader);
@@ -882,8 +885,8 @@ function freePort() {
 
 // The web's server stand-in: web-entry.mjs loads the file at web/apps/web/server.js beside it, exactly as it loads Next's.
 const SERVER_STUB = `
-import { writeFileSync } from 'node:fs';
-writeFileSync(process.env.STUB_READY, String(process.pid));
+${ANNOUNCE_SOURCE}
+announce(process.env.STUB_READY, String(process.pid));
 setInterval(() => undefined, 1000);
 `;
 
@@ -953,7 +956,7 @@ describe('a supervisor killed with SIGKILL leaves no worker and no web (POSIX)',
     await waitUntil(() => fetch(`http://127.0.0.1:${port}/health`, { headers: { Authorization: `Bearer ${token}` } }).then((r) => r.ok, () => false), 'the worker to answer');
     await waitUntil(() => existsSync(join(dir, 'web.ready')), 'the web');
     const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
-    const webPid = Number(await readFile(join(dir, 'web.ready'), 'utf8'));
+    const webPid = await readyPid(join(dir, 'web.ready'));
     const alive = knownAlive([lock.pid, webPid]);
     for (const [pid, at] of alive) known.set(pid, at);
 

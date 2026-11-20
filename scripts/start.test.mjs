@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyPid, stillOurs } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
 const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no catchable SIGTERM (its stops are tested in start-stop, start-console and start-job)';
@@ -42,12 +42,13 @@ const SLOW_BACKOFF = { AIM_START_WEB_BACKOFF_MS: '60000', AIM_START_WEB_BACKOFF_
 const SLEEPER = `
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker, code = '0'] = process.argv.slice(2);
 process.on('SIGTERM', () => {
   writeFileSync(marker, 'SIGTERM');
   if (code !== 'ignore') process.exit(Number(code));
 });
-writeFileSync(marker + '.ready', String(process.pid));
+announce(marker + '.ready', String(process.pid));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 // Exits with the given code once the file `<ready>` exists, so the other process's handler is in
@@ -68,11 +69,12 @@ setInterval(() => {
 const FLAKY = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker, code, list] = process.argv.slice(2);
 const lifetimes = JSON.parse(list);
 appendFileSync(marker + '.log', process.pid + '\\n');
 const start = readFileSync(marker + '.log', 'utf8').split('\\n').length - 2;
-writeFileSync(marker + '.ready', String(process.pid));
+announce(marker + '.ready', String(process.pid));
 process.on('SIGTERM', () => process.exit(0));
 if (start < lifetimes.length) setTimeout(() => process.exit(Number(code)), lifetimes[start]);
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
@@ -162,7 +164,7 @@ describe('start.mjs', () => {
   it('stops the web and exits with the code of the worker when the worker dies', { timeout: 20_000 }, async () => {
     const { exited } = startSupervisor([exiter(DIED, 'a'), sleeper('a')]);
     await waitFor(join(dir, 'a.ready'));
-    const pid = Number(await readFile(join(dir, 'a.ready'), 'utf8'));
+    const pid = await readyPid(join(dir, 'a.ready'));
     // Windows gives a dead pid to the next process, so the pid alone cannot show the web is gone: it counts as gone unless the process
     // holding the pid now was created before the web wrote its ready file (R1109).
     const web = knownAliveWhenWritten([pid], join(dir, 'a.ready'));
@@ -227,7 +229,7 @@ describe('start.mjs', () => {
       AIM_START_KILL_AFTER_MS: String(KILL_AFTER_MS),
     });
     await waitFor(join(dir, 'a.ready'));
-    const pid = Number(await readFile(join(dir, 'a.ready'), 'utf8'));
+    const pid = await readyPid(join(dir, 'a.ready'));
 
     const result = await exited;
     assert.equal(result.code, DIED);
@@ -240,7 +242,7 @@ describe('start.mjs', () => {
   it('restarts a web that died while the worker keeps running', { timeout: 20_000 }, async () => {
     const sup = startSupervisor([sleeper('worker'), flaky('web', [0])], BACKOFF);
     await waitFor(join(dir, 'worker.ready'));
-    const workerPid = Number(await readFile(join(dir, 'worker.ready'), 'utf8'));
+    const workerPid = await readyPid(join(dir, 'worker.ready'));
 
     await waitUntil(() => starts('web') >= 2, 'the web to start a second time');
     // The first web is dead, the second is up, and nothing else was touched.

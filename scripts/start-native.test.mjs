@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ANNOUNCE_SOURCE, readyPid } from './test-processes.mjs';
 
 const START = join(import.meta.dirname, 'start.mjs');
 const WINDOWS = process.platform === 'win32';
@@ -28,6 +29,7 @@ const FAKE_WORKER = `
 import http from 'node:http';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [cfg, marker, code = '0', mode = ''] = process.argv.slice(2);
 const token = 'fake-token';
 const stop = () => {
@@ -47,7 +49,7 @@ const server = http.createServer((req, res) => {
 });
 writeFileSync(join(cfg, 'aim.lock'), JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
 writeFileSync(join(cfg, 'worker.token'), token);
-server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => writeFileSync(marker + '.ready', String(process.pid)));
+server.listen(Number(new URL(process.env.AIM_WORKER_URL).port), '127.0.0.1', () => announce(marker + '.ready', String(process.pid)));
 setInterval(() => existsSync(cfg) || process.exit(0), 50);
 `;
 
@@ -58,6 +60,7 @@ const FAKE_WEB = `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker, watch = '', code = ''] = process.argv.slice(2);
 appendFileSync(marker + '.log', process.pid + '\\n');
 writeFileSync(marker + '.env', JSON.stringify({ HOSTNAME: process.env.HOSTNAME ?? null, AIM_HELPER_PATH: process.env.AIM_HELPER_PATH ?? null }));
@@ -70,7 +73,7 @@ const server = createServer((socket) => {
 server.on('error', () => {});
 server.listen(0, '127.0.0.1', () => {
   writeFileSync(marker + '.port', String(server.address().port));
-  writeFileSync(marker + '.ready', String(process.pid));
+  announce(marker + '.ready', String(process.pid));
 });
 setInterval(() => {
   if (!existsSync(dirname(marker))) process.exit(0);
@@ -167,7 +170,7 @@ async function waitFor(file, ms = 15_000) {
 
 async function pidOf(name) {
   await waitFor(join(dir, `${name}.ready`));
-  return Number(await readFile(join(dir, `${name}.ready`), 'utf8'));
+  return readyPid(join(dir, `${name}.ready`));
 }
 
 /**

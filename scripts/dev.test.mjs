@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
 import { once } from 'node:events';
 import { devCommands, devDefaults, launch, makeDefaultDirs } from './dev.mjs';
-import { knownAliveWhenWritten, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, knownAliveWhenWritten, readyJson, stillOurs } from './test-processes.mjs';
 
 const DEV = join(import.meta.dirname, 'dev.mjs');
 const ROOT = resolve(import.meta.dirname, '..');
@@ -27,6 +27,7 @@ const POSIX_ONLY = process.platform === 'win32' && 'POSIX only: Windows has no c
 const STANDIN = `
 import { existsSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
@@ -35,7 +36,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 const keys = ['AIM_CONFIG_DIR', 'AIM_FAKE_DEVICES', 'AIM_ALLOWED_ROOTS'];
-writeFileSync(marker + '.ready', JSON.stringify({ pid: process.pid, cwd: process.cwd(), env: Object.fromEntries(keys.map((k) => [k, process.env[k]])) }));
+announce(marker + '.ready', JSON.stringify({ pid: process.pid, cwd: process.cwd(), env: Object.fromEntries(keys.map((k) => [k, process.env[k]])) }));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 
@@ -103,7 +104,7 @@ async function waitUntil(check, ms = 8000) {
   }
 }
 
-const readyOf = async (name) => JSON.parse(await readFile(join(dir, `${name}.ready`), 'utf8'));
+const readyOf = (name) => readyJson(join(dir, `${name}.ready`));
 
 describe('devCommands', () => {
   it('lists the worker first, then the web app, each with its package folder as the working directory', () => {

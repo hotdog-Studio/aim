@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import process from 'node:process';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { knownAlive, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
 
 const { AbortController, fetch } = globalThis;
 const START = join(import.meta.dirname, 'start.mjs');
@@ -26,11 +26,12 @@ const WINDOWS = process.platform === 'win32';
 
 // A web stand-in that, like the Next server, exits 0 on the interrupt it shares with the supervisor and the worker.
 const WEB = `
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 process.on('SIGINT', () => process.exit(0));
-writeFileSync(marker + '.ready', String(process.pid));
+announce(marker + '.ready', String(process.pid));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 
@@ -107,7 +108,7 @@ async function round(n, port) {
   await waitFor(() => fetch(`${url}/health`, { headers: auth }).then((r) => r.ok, () => false), 'the worker to answer');
   await waitFor(() => existsSync(join(dir, `web${n}.ready`)), 'the web');
   const lock = JSON.parse(await readFile(join(cfg, 'aim.lock'), 'utf8'));
-  const webPid = Number(await readFile(join(dir, `web${n}.ready`), 'utf8'));
+  const webPid = await readyPid(join(dir, `web${n}.ready`));
   // Both alive now: gone later means no process created by this moment holds the pid (Windows gives a dead pid to the next process, R1109).
   const known = knownAlive([lock.pid, webPid]);
 

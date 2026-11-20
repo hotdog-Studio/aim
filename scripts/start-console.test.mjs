@@ -22,7 +22,7 @@ import { after, before, describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { endTree } from './start.mjs';
-import { knownAlive, stillOurs } from './test-processes.mjs';
+import { ANNOUNCE_SOURCE, knownAlive, readyPid, stillOurs } from './test-processes.mjs';
 
 const { fetch } = globalThis;
 const run = promisify(execFile);
@@ -87,12 +87,13 @@ static class Ctl
 
 // A web stand-in: ready file, then idles until its folder is gone; exits 0 on the interrupt as the Next server does.
 const WEB = `
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
+${ANNOUNCE_SOURCE}
 const [marker] = process.argv.slice(2);
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGBREAK', () => process.exit(0));
-writeFileSync(marker + '.ready', String(process.pid));
+announce(marker + '.ready', String(process.pid));
 setInterval(() => existsSync(dirname(marker)) || process.exit(0), 50);
 `;
 
@@ -237,7 +238,7 @@ describe('a console event at the supervisor tree (Windows)', { skip: SKIP }, () 
     const pids = await helperPids(exe);
     // The supervisor's job helper, the worker's job helper, and the worker's job-less device helper (R1076, Task 193).
     assert.equal(pids.length, 3, `the supervisor's helper and the worker's two: ${pids.join(',')}`);
-    const web = Number(await readFile(join(folder, 'web.ready'), 'utf8'));
+    const web = await readyPid(join(folder, 'web.ready'));
     // All of them alive at this moment (nothing has been fired yet): a pid is gone unless the process holding it was created by now, as
     // Windows gives a dead pid to the next process (R1109).
     const known = knownAlive([sup.child.pid, supervisorPid, lock.pid, web, ...pids]);
