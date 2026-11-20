@@ -228,8 +228,16 @@ export async function runApp(deps) {
       await d.sleep(pauseMs); // NOSONAR S9382: a poll
     }
   }
-  /** A poll that hands back what it last read (`read`), whether or not `done` was ever true of it: the caller judges the value, not a variable the callback set. */
+  /**
+   * A poll that hands back what it last read (`read`), whether or not `done` was ever true of it: the caller judges the value, not a variable the callback set.
+   * @template T
+   * @param {() => T | Promise<T>} read
+   * @param {(value: T) => boolean} done
+   * @param {number} limitMs
+   * @returns {Promise<T | undefined>}
+   */
   async function pollValue(read, done, limitMs) {
+    /** @type {{ value: T | undefined }} */
     const seen = { value: undefined };
     await poll(async () => {
       seen.value = await read();
