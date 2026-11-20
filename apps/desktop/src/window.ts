@@ -151,14 +151,16 @@ export function guardNavigation(contents: ContentsLike, origin: string, openExte
     opened.push(time);
     openExternal(href);
   };
-  contents.on('will-navigate', (details) => {
+  // Electron 45 tells a navigation of the main frame to `will-frame-navigate` first, and when that is prevented `will-navigate` is not fired at all (the first real run of the
+  // app smoke showed it: a link to another site opened nothing while the open lived in `will-navigate`). So the open is made here, once, for the main frame only: a frame inside
+  // the page that goes elsewhere is refused and opens nothing. `will-navigate` stays as a guard that only prevents, for an Electron that fires it.
+  contents.on('will-frame-navigate', (details) => {
     const where = classify(details.url, origin);
     if (where.kind === 'inside') return;
     details.preventDefault();
-    if (where.kind === 'external') open(where.href);
+    if (details.isMainFrame === true && where.kind === 'external') open(where.href);
   });
-  // Any frame: a second guard for the main frame, which will-navigate also guards (and is the one that opens a link outside).
-  contents.on('will-frame-navigate', (details) => {
+  contents.on('will-navigate', (details) => {
     if (classify(details.url, origin).kind !== 'inside') details.preventDefault();
   });
   contents.on('will-redirect', (details) => {

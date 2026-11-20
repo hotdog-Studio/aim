@@ -264,16 +264,39 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
     expect(g.openExternal).not.toHaveBeenCalled();
   });
 
-  it('opens a link to another site in the system\'s browser and never inside (http and https)', () => {
+  it('opens a link to another site in the system\'s browser from will-frame-navigate of the main frame, once, and never inside (http and https)', () => {
     const g = guarded();
-    expect(g.fire('will-navigate', 'https://example.com/docs')).toBe(true);
+    expect(g.fire('will-frame-navigate', 'https://example.com/docs', { isMainFrame: true })).toBe(true);
+    expect(g.openExternal).toHaveBeenCalledTimes(1);
     expect(g.openExternal).toHaveBeenCalledWith('https://example.com/docs');
+  });
+
+  it('opens nothing for a frame inside the page that goes to another site, even a top-level one is the main frame\'s and a sub-frame\'s own is refused', () => {
+    const g = guarded();
+    expect(g.fire('will-frame-navigate', 'https://example.com/ad', { isMainFrame: false })).toBe(true);
+    expect(g.openExternal).not.toHaveBeenCalled();
+  });
+
+  it('a will-navigate that follows the same navigation prevents it and adds no second open (Electron 45 fires will-frame-navigate first, and a prevented one stops there)', () => {
+    const g = guarded();
+    g.fire('will-frame-navigate', 'https://example.com/docs', { isMainFrame: true });
+    expect(g.fire('will-navigate', 'https://example.com/docs')).toBe(true);
+    expect(g.openExternal).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares the three-a-minute budget between the main frame\'s links and window.open', () => {
+    const g = guarded();
+    g.open('https://example.com/1');
+    g.fire('will-frame-navigate', 'https://example.com/2', { isMainFrame: true });
+    g.open('https://example.com/3');
+    g.fire('will-frame-navigate', 'https://example.com/4', { isMainFrame: true });
+    expect(g.openExternal.mock.calls).toEqual([['https://example.com/1'], ['https://example.com/2'], ['https://example.com/3']]);
   });
 
   it('treats localhost, another port and https on the origin\'s host as another site', () => {
     for (const url of ['http://localhost:8000/', 'http://127.0.0.1:8001/', 'https://127.0.0.1:8000/']) {
       const g = guarded();
-      expect(g.fire('will-navigate', url), url).toBe(true);
+      expect(g.fire('will-frame-navigate', url, { isMainFrame: true }), url).toBe(true);
       expect(g.openExternal, url).toHaveBeenCalledWith(url);
     }
   });
@@ -291,6 +314,7 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
   ])('refuses %s: it is neither opened inside nor outside', (_name, url) => {
     const g = guarded();
     expect(g.fire('will-navigate', url)).toBe(true);
+    expect(g.fire('will-frame-navigate', url, { isMainFrame: true })).toBe(true);
     expect(g.openExternal).not.toHaveBeenCalled();
   });
 
@@ -308,9 +332,8 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
     expect(g.openExternal).not.toHaveBeenCalled();
   });
 
-  it('refuses a main-frame navigation out of the origin in will-frame-navigate too, opening nothing there (will-navigate opens the link)', () => {
+  it('lets a main-frame navigation inside the origin go on from will-frame-navigate, and refuses a file: one without opening it', () => {
     const g = guarded();
-    expect(g.fire('will-frame-navigate', 'https://example.com/', { isMainFrame: true })).toBe(true);
     expect(g.fire('will-frame-navigate', 'file:///C:/x', { isMainFrame: true })).toBe(true);
     expect(g.fire('will-frame-navigate', `${ORIGIN}/jobs`, { isMainFrame: true })).toBe(false);
     expect(g.openExternal).not.toHaveBeenCalled();
@@ -335,7 +358,7 @@ describe('guardNavigation (design 6.4: the window stays inside its own origin)',
       g.open(`https://example.com/${n}`);
       time += 1000;
     }
-    g.fire('will-navigate', 'https://example.com/6');
+    g.fire('will-frame-navigate', 'https://example.com/6', { isMainFrame: true });
     expect(g.openExternal.mock.calls).toEqual([['https://example.com/1'], ['https://example.com/2'], ['https://example.com/3']]);
     // The first one leaves the minute, a place is free again.
     time = 1_000_000 + EXTERNAL_OPEN_WINDOW_MS;
@@ -512,7 +535,7 @@ describe('createShellWindow', () => {
     w.shell.secure(ORIGIN, SECRET);
     expect(w.session.send(`${ORIGIN}/`)[SECRET_HEADER]).toBe(SECRET);
     expect(w.session.send('https://example.com/')[SECRET_HEADER]).toBeUndefined();
-    expect(w.nav.fire('will-navigate', 'https://example.com/')).toBe(true);
+    expect(w.nav.fire('will-frame-navigate', 'https://example.com/')).toBe(true);
     expect(w.openExternal).toHaveBeenCalledWith('https://example.com/');
     expect(w.session.request('media')).toBe(false);
     expect([...w.registered.keys()].sort()).toEqual([CHANNELS.pickFile, CHANNELS.pickFolder, CHANNELS.getSettings, CHANNELS.setSettings]);
