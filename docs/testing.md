@@ -679,7 +679,7 @@ Every line of this section is one of four kinds, and says which. **Tested with s
 - Electron 45 fires `will-frame-navigate`, and no `will-navigate`, for a navigation of the main frame that is prevented, so a link to another site opened nothing. The open is made there now.
 - The immich CLI and `aim-helper.exe` are found at the worker's bundled paths and not in the tools folder; the console hosts of the supervisor and the web server carry a copy of the secret their parent had; the page sees Electron's wrapper around a refused call.
 - Turning the `GrantFileProtocolExtraPrivileges` fuse off (the first reading of the shell's security) left the starting page empty. It stays on, and the page's text is a check.
-- A stop that reaches the supervisor before the worker has written its token waits for the whole kill delay (38 s) and ends the worker by force. Seen once, in the impostor run, where `AIM.exe --quit` took 37 seconds; **not fixed in this release**.
+- A stop that reaches the supervisor before the worker has written its token waits for the whole kill delay (38 s) and ends the worker by force. Seen at every run of the impostor run, where `AIM.exe --quit` took about 37 seconds; **not fixed in this release**.
 
 **Unit-tested only** (the app's smoke does not do it, and nobody has seen it for real):
 
