@@ -211,7 +211,7 @@ delete something ask first, inline, on the same line.
 ### One rcd for every instance
 
 - The worker runs one `rclone rcd` for all rclone exporters. It starts on first use, listens on
-  `127.0.0.1:5572` inside the container, and stops at shutdown. The port is fixed: nothing in AIM moves it, so a second AIM on the same computer (for example the desktop app of a second Windows account) cannot start its daemon while the first one's holds the port, and its rclone destinations and the rclone remote source fail with `rclone rcd did not answer on 127.0.0.1:5572 ...` (see [rcd errors](#rcd-errors)).
+  `127.0.0.1:5572` inside the container, and stops at shutdown. The port is fixed: nothing in AIM moves it, so a second AIM on the same computer (for example the desktop app of a second Windows account) cannot start its daemon while the first one's holds the port, and its rclone destinations and the rclone remote source fail with rclone's start error, which ends `the port is held by another process (pid N)` when the other daemon answers on the port; which of the two start messages of [rcd errors](#rcd-errors) a second account meets (`exited with code N before answering` or `did not answer ... within 20 s`) has not been shown, because nobody has run two accounts.
 - rcd starts with the `extra_flags` of every enabled rclone instance and one `--bwlimit`. Each
   option therefore applies to every instance, and to every remote of its backend.
 - When instances set different `bwlimit` values, the instance with the lowest `order` wins. The log
