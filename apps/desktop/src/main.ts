@@ -16,7 +16,7 @@ import { askProof, newNonce } from './proof.ts';
 import { waitForOtherInstance } from './quit-request.ts';
 import { newSecret } from './secret.ts';
 import { startServer } from './server.ts';
-import { startSmoke } from './smoke.ts';
+import { atomicWrite, chooseOpener, startSmoke } from './smoke.ts';
 import type { AppFacts } from './smoke.ts';
 import { readSettings, writeSettings } from './settings.ts';
 import { createShell } from './shell.ts';
@@ -27,10 +27,8 @@ const smoke = startSmoke({
   env: process.env,
   pid: process.pid,
   now: () => new Date(),
-  writeFile: (file, text) => {
-    writeFileSync(`${file}.tmp`, text);
-    renameSync(`${file}.tmp`, file);
-  },
+  writeFile: (file, text) => atomicWrite(file, text, { writeFile: writeFileSync, rename: renameSync }),
+  applicationMenu: () => Menu.getApplicationMenu(),
   log: (line) => console.error(line),
   metrics: () => app.getAppMetrics(),
   sleep: (ms) => sleep(ms),
@@ -75,14 +73,13 @@ function runShell(plan: Extract<BootPlan, { ok: true }>): void {
     showError: (message) => dialog.showErrorBox('AIM', message),
     createWindow: (handlers) => {
       const win = new BrowserWindow(windowOptions({ preload: plan.preloadFile, info, devTools: plan.devTools }));
-      smoke?.watch(win.webContents);
+      smoke?.watch(win.webContents, win);
       return createShellWindow({
         win,
         staticDir: plan.staticDir,
-        openExternal: (url) => {
-          if (smoke === undefined) void electronShell.openExternal(url);
-          else smoke.openExternal(url);
-        },
+        openExternal: chooseOpener(smoke, (url) => {
+          void electronShell.openExternal(url);
+        }),
         ipc: ipcMain,
         settings,
         // The system's dialogs open on the app's window (design 6.5); what they may ask is `pickers.ts`'s.

@@ -1,6 +1,6 @@
 import net from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
-import { NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
+import { KEY_LISTENER, MAX_FOREIGN, MAX_HITS, NAV_ACTIONS, NAV_SETTLE_MS, PAGE_SCRIPT, PROBE_KINDS, SHELL_PAGE_SCRIPT, PROBE_LIMIT_MS, SMOKE_FORMAT, SMOKE_VARIABLE, atomicWrite, chooseOpener, probeProblems, runHeaderProbes, startSmoke } from './smoke.ts';
 import type { AppFacts, NavigationEventName, PageFacts, ProbeFacts, ProbeHit, ProbeWindow, ProcessFact, SmokeContents, SmokeDeps, SmokeReport } from './smoke.ts';
 import { SECRET_HEADER } from './window.ts';
 import type { SessionLike } from './window.ts';
@@ -9,6 +9,7 @@ const FILE = String.raw`C:\smoke\José Müller\smoke.json`;
 const APP_URL = 'http://127.0.0.1:8123/';
 const STARTING = 'file:///C:/app/static/starting.html?heading=Starting';
 const FAILED = 'file:///C:/app/static/failed.html?heading=x';
+const WINDOW = { getTitle: () => 'AIM' };
 
 const FACTS: AppFacts = {
   version: '1.19.0',
@@ -38,35 +39,40 @@ const PAGE: PageFacts = {
 };
 
 /** The window's contents: it answers what the smoke asks of the page, and `load(url)` plays a finished load. */
-function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
+function fakeContents(answers: { page?: unknown; bridge?: unknown; fails?: boolean; reloadsOnKeys?: boolean; devTools?: boolean; onScript?: (code: string, emit: (event: NavigationEventName, address: string) => void) => void } = {}) {
   const listeners = new Map<string, Array<(details: { url: string }) => void>>();
   let url = STARTING;
   const asked: string[] = [];
+  const sent: Array<{ type: string; keyCode: string; modifiers?: string[] }> = [];
+  const keyNames: Record<string, string> = { F5: 'f5', R: 'ctrl+r', I: 'ctrl+shift+i' };
   const emit = (event: NavigationEventName, address: string): void => {
     for (const handler of listeners.get(event) ?? []) handler({ url: address });
   };
+  const load = async (next: string): Promise<void> => {
+    url = next;
+    for (const handler of listeners.get('did-finish-load') ?? []) handler({ url: next });
+    await flush();
+  };
   const contents = {
     getURL: () => url,
+    isDevToolsOpened: () => answers.devTools === true,
+    sendInputEvent: (event: { type: string; keyCode: string; modifiers?: string[] }) => {
+      sent.push(event);
+      if (answers.reloadsOnKeys === true && event.type === 'keyDown') void load(url);
+    },
     executeJavaScript: (code: string) => {
       asked.push(code);
       if (answers.fails === true) return Promise.reject(new Error('the page is gone'));
       answers.onScript?.(code, emit);
+      if (code === 'window.__aimSmokeKeys') return Promise.resolve(sent.filter((e) => e.type === 'keyDown').map((e) => keyNames[e.keyCode]));
+      if (code === KEY_LISTENER) return Promise.resolve(undefined);
       return Promise.resolve(code === PAGE_SCRIPT ? (answers.page ?? PAGE) : (answers.bridge ?? { bridge: 'undefined', shown: 'Starting AIM…' }));
     },
     on: (event: string, handler: (details: { url: string }) => void) => {
       listeners.set(event, [...(listeners.get(event) ?? []), handler]);
     },
   } as SmokeContents;
-  return {
-    contents,
-    asked,
-    emit,
-    load: async (next: string) => {
-      url = next;
-      for (const handler of listeners.get('did-finish-load') ?? []) handler({ url: next });
-      await flush();
-    },
-  };
+  return { contents, asked, emit, sent, load };
 }
 
 /** Lets every promise that is ready run, and the ones they make. */
@@ -75,7 +81,7 @@ const flush = async (): Promise<void> => {
 };
 
 /** A probe window that the test drives: the real servers of the probe are real, the window is not. */
-function fakeProbeWindow(options: { loadFails?: boolean; hang?: boolean } = {}) {
+function fakeProbeWindow(options: { loadFails?: boolean; hang?: boolean; during?: (origin: string, token: string) => Promise<void> } = {}) {
   const attached: string[] = [];
   const closed = vi.fn();
   const loaded: string[] = [];
@@ -93,9 +99,12 @@ function fakeProbeWindow(options: { loadFails?: boolean; hang?: boolean } = {}) 
       if (options.loadFails === true) return Promise.reject(new Error('ERR_CONNECTION_REFUSED'));
       return fetch(url, { headers: { [SECRET_HEADER]: 'made-up' } }).then(() => undefined);
     },
-    run: (code) => {
+    run: async (code) => {
       ran.push(code);
-      return options.hang === true ? new Promise<never>(() => undefined) : Promise.resolve({ fetch: 'failed: TypeError', api: 'ok' });
+      if (options.hang === true) return new Promise<never>(() => undefined);
+      const first = new URL(loaded[0] ?? 'http://127.0.0.1:1/');
+      await options.during?.(first.origin, first.searchParams.get('t') ?? '');
+      return { fetch: 'failed: TypeError', api: 'ok' };
     },
     close: closed,
   };
@@ -123,6 +132,7 @@ function harness(env: NodeJS.ProcessEnv = { [SMOKE_VARIABLE]: FILE }, probe = fa
       { pid: 4300, type: 'Tab', sandboxed: true, integrityLevel: 'untrusted', memory: { workingSetSize: 5 } } as ProcessFact,
     ],
     makeProbeWindow: () => probe.window,
+    applicationMenu: () => null,
   };
   const last = (): SmokeReport => JSON.parse(written.at(-1)?.text ?? '{}') as SmokeReport;
   return { deps, written, log, last, probe };
@@ -171,7 +181,7 @@ describe('what the shell records', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     const page = fakeContents({ bridge: { bridge: 'undefined', shown: 'AIM could not start' } });
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(STARTING);
     await page.load(FAILED);
     expect(h.last().shellPages).toEqual([
@@ -187,7 +197,7 @@ describe('what the shell records', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     const page = fakeContents();
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     const report = h.last();
@@ -197,7 +207,7 @@ describe('what the shell records', () => {
     expect(report.probes?.finished).toBe(true);
     expect(report.probes?.steps.at(-1)).toBe('the servers are closed');
     expect(report.probes?.hits.map((hit) => `${hit.server} ${hit.path}`)).toEqual(['origin /page']);
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code)]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, KEY_LISTENER, 'window.__aimSmokeKeys', ...NAV_ACTIONS.map((a) => a.code)]);
   });
 
   it('the app page tries to leave: each attempt is run, and the links the shell would open, the events fired and the address of the window are kept per attempt', async () => {
@@ -219,7 +229,7 @@ describe('what the shell records', () => {
         }
       },
     });
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     const navigation = h.last().navigation;
@@ -233,7 +243,7 @@ describe('what the shell records', () => {
     expect(navigation?.actions.every((a) => a.url === APP_URL)).toBe(true);
     expect(navigation?.events).toHaveLength(3);
     expect(h.last().openedExternal).toHaveLength(3);
-    expect(page.asked.slice(1)).toEqual(NAV_ACTIONS.map((a) => a.code));
+    expect(page.asked.slice(3)).toEqual(NAV_ACTIONS.map((a) => a.code));
   });
 
   it('an attempt that opens nothing is waited for to the bound, and no longer; one that opens a link at once is not waited for', async () => {
@@ -250,7 +260,7 @@ describe('what the shell records', () => {
         if (code.includes('location.href')) smoke?.openExternal('https://example.com/aim-smoke-location');
       },
     });
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     const waited = sleeps.reduce((sum, ms) => sum + ms, 0);
@@ -263,7 +273,7 @@ describe('what the shell records', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     const page = fakeContents();
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(STARTING);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
@@ -274,13 +284,13 @@ describe('what the shell records', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     const page = fakeContents();
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     await page.load(`${APP_URL}jobs`);
     await page.load('http://localhost:8123/');
     await page.load('https://example.com/');
-    expect(page.asked).toEqual([PAGE_SCRIPT, ...NAV_ACTIONS.map((a) => a.code)]);
+    expect(page.asked).toEqual([PAGE_SCRIPT, KEY_LISTENER, 'window.__aimSmokeKeys', ...NAV_ACTIONS.map((a) => a.code)]);
     expect(h.last().loads).toEqual([APP_URL, `${APP_URL}jobs`, 'http://localhost:8123/', 'https://example.com/']);
   });
 
@@ -288,7 +298,7 @@ describe('what the shell records', () => {
     const h = harness();
     const smoke = startSmoke(h.deps);
     const page = fakeContents({ fails: true });
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     expect(h.last().errors).toEqual(["the window's page could not be asked: the page is gone"]);
     expect(h.last().stage).toBe('starting');
@@ -299,7 +309,7 @@ describe('what the shell records', () => {
     const smoke = startSmoke(h.deps);
     smoke?.recordApp(FACTS);
     const page = fakeContents();
-    smoke?.watch(page.contents);
+    smoke?.watch(page.contents, WINDOW);
     await page.load(APP_URL);
     await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
     const text = h.written.at(-1)?.text ?? '';
@@ -310,28 +320,62 @@ describe('what the shell records', () => {
 
 /** A request of the probe as the servers record it. */
 const hit = (server: ProbeHit['server'], path: string, header: boolean, host = '127.0.0.1:1', kind = 'api'): ProbeHit => ({ server, path, kind, header, host });
-const facts = (hits: ProbeHit[], finished = true): ProbeFacts => ({ hits, finished, outcomes: {}, steps: [] });
+
+const OUTCOMES = Object.fromEntries(PROBE_KINDS.map((kind) => [kind, 'ok']));
+
+/** What a right probe finds: each kind of call made once, the header wherever the origin is and nowhere else. */
+const rightHits = (): ProbeHit[] => [
+  hit('origin', '/page', true, '127.0.0.1:1', ''),
+  hit('origin', '/redirect', true, '127.0.0.1:1', 'fetch'),
+  hit('origin', '/redirect', true, '127.0.0.1:1', 'image'),
+  hit('origin', '/redirect', true, '127.0.0.1:1', 'events'),
+  hit('origin', '/api', true, '127.0.0.1:1', 'api'),
+  hit('origin', '/hop', true, '127.0.0.1:1', 'hop'),
+  hit('origin', '/api', true, '127.0.0.1:1', 'hop'),
+  hit('origin', '/api', false, 'localhost:1', 'localhost'),
+  hit('echo', '/api', false, '127.0.0.1:2', 'port'),
+];
+
+const facts = (hits: ProbeHit[], over: Partial<ProbeFacts> = {}): ProbeFacts => ({ hits, foreign: [], truncated: false, finished: true, outcomes: { ...OUTCOMES }, steps: [], ...over });
 
 describe('probeProblems', () => {
-  it('is empty when the origin always got the header and nothing else did', () => {
-    expect(probeProblems(facts([hit('origin', '/page', true), hit('origin', '/api', true), hit('origin', '/api', false, 'localhost:1', 'localhost'), hit('echo', '/echo', false)]))).toEqual([]);
+  it('is empty when every kind of call was made, the origin always got the header and nothing else did', () => {
+    expect(probeProblems(facts(rightHits()))).toEqual([]);
   });
 
-  it('is empty when the redirect never left (the echo saw no request at all)', () => {
-    expect(probeProblems(facts([hit('origin', '/api', true), hit('origin', '/redirect', true)]))).toEqual([]);
+  it('is not empty when the redirect probes never sent their requests: a probe that did nothing is not a probe that found nothing wrong', () => {
+    const onlyApi = facts([hit('origin', '/api', true)], { outcomes: {} });
+    const problems = probeProblems(onlyApi);
+    expect(problems).toContain('the probe origin never saw the fetch request that is redirected to another server');
+    expect(problems).toContain('the probe origin never saw the image request that is redirected to another server');
+    expect(problems).toContain('the probe origin never saw the events request that is redirected to another server');
+    expect(problems).toContain('the probe origin never saw the request that is redirected within the origin (the first hop)');
+    expect(problems).toContain('the probe origin never saw the request by the name localhost');
+    expect(problems).toContain("the second server never saw the request to another port on 127.0.0.1 (the worker's case)");
+    expect(problems).toContain('the probe page\'s localhost call has no outcome: it was not made');
   });
 
-  it('names a header that reached the other server after a redirect', () => {
-    expect(probeProblems(facts([hit('origin', '/api', true), hit('echo', '/echo', true, '127.0.0.1:2', 'image')]))).toEqual(['the header reached the other server after a redirect: image 127.0.0.1:2']);
+  it('wants the header on both hops of a redirect within the origin', () => {
+    const hits = rightHits().map((h) => (h.kind === 'hop' && h.path === '/api' ? { ...h, header: false } : h));
+    expect(probeProblems(facts(hits))).toEqual(['the request that is redirected within the origin (the second hop) to the probe origin carried no header']);
+  });
+
+  it('names a header that reached the other server, after a redirect or by its port', () => {
+    const hits = [...rightHits(), hit('echo', '/echo', true, '127.0.0.1:2', 'image')];
+    expect(probeProblems(facts(hits))).toEqual(['the header reached the other server (after a redirect, or by its port): image 127.0.0.1:2']);
+    const byPort = rightHits().map((h) => (h.kind === 'port' ? { ...h, header: true } : h));
+    expect(probeProblems(facts(byPort))).toEqual(['the header reached the other server (after a redirect, or by its port): port 127.0.0.1:2']);
   });
 
   it('names a header sent to localhost', () => {
-    expect(probeProblems(facts([hit('origin', '/api', true), hit('origin', '/api', true, 'localhost:1', 'localhost')]))).toEqual(['the header was sent to localhost: localhost']);
+    const hits = rightHits().map((h) => (h.kind === 'localhost' ? { ...h, header: true } : h));
+    expect(probeProblems(facts(hits))).toEqual(['the header was sent to localhost: localhost']);
   });
 
-  it('names an origin that did not get the header, a probe that never reached the origin and one that did not finish', () => {
-    expect(probeProblems(facts([hit('origin', '/api', false)]))).toEqual(['a request to the probe origin carried no header']);
-    expect(probeProblems(facts([], false))).toEqual(['the header probes did not finish', 'the probe origin never saw a request to /api']);
+  it('names a probe that did not finish, a request without the run\'s token and a flood', () => {
+    expect(probeProblems(facts(rightHits(), { finished: false }))).toEqual(['the header probes did not finish']);
+    expect(probeProblems(facts(rightHits(), { foreign: ['GET /api?kind=api'] }))[0]).toMatch(/^requests without the probe's random token reached its servers .*: GET \/api\?kind=api$/);
+    expect(probeProblems(facts(rightHits(), { truncated: true }))).toEqual([`more than ${MAX_HITS} requests reached the probe's servers`]);
   });
 });
 
@@ -341,14 +385,64 @@ describe('runHeaderProbes', () => {
     const result = await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
     expect(probe.attached).toEqual(['headers', 'received']);
     expect(probe.loaded).toHaveLength(1);
-    expect(probe.loaded[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/page$/);
+    expect(probe.loaded[0]).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/page\?t=[0-9a-f]{16}$/);
     expect(probe.ran).toHaveLength(1);
-    expect(probe.ran[0]).toContain('/redirect?kind=image');
+    for (const kind of PROBE_KINDS) expect(probe.ran[0], kind).toContain(`kind=${kind}&t=`);
     expect(probe.ran[0]).toContain('http://localhost:');
     expect(result.finished).toBe(true);
     expect(result.outcomes).toEqual({ fetch: 'failed: TypeError', api: 'ok' });
     expect(result.hits).toEqual([{ server: 'origin', path: '/page', kind: '', header: true, host: expect.stringMatching(/^127\.0\.0\.1:\d+$/) }]);
+    expect(result.foreign).toEqual([]);
     expect(probe.closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers the page\'s own requests as the probe needs: a redirect to the second server, one within the origin, and a plain answer', async () => {
+    let port = 0;
+    const seen: Array<{ kind: string; status: number; location: string | null }> = [];
+    const probe = fakeProbeWindow({
+      during: async (origin, token) => {
+        port = Number(new URL(origin).port);
+        for (const [path, kind] of [['/redirect', 'fetch'], ['/hop', 'hop'], ['/api', 'api']]) {
+          const res = await fetch(`${origin}${path}?kind=${kind}&t=${token}`, { redirect: 'manual' });
+          seen.push({ kind, status: res.status, location: res.headers.get('location') });
+        }
+      },
+    });
+    const result = await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
+    expect(seen[0]).toMatchObject({ kind: 'fetch', status: 302 });
+    expect(seen[0]?.location).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/echo\?kind=fetch&t=[0-9a-f]{16}$/);
+    expect(seen[1]).toMatchObject({ kind: 'hop', status: 302, location: expect.stringMatching(new RegExp(`^http://127\\.0\\.0\\.1:${port}/api\\?kind=hop&t=`)) });
+    expect(seen[2]).toMatchObject({ kind: 'api', status: 200 });
+    expect(result.hits.map((h) => `${h.path} ${h.kind}`)).toEqual(['/page ', '/redirect fetch', '/hop hop', '/api api']);
+  });
+
+  it('counts a request without the token as foreign and keeps it out of the hits; a request that cannot be read is answered 400 and the probe goes on (an address that made the handler throw)', async () => {
+    let status = 0;
+    const probe = fakeProbeWindow({
+      during: async (origin) => {
+        const port = Number(new URL(origin).port);
+        expect((await fetch(`${origin}/api?kind=api`)).status).toBe(404);
+        status = await rawRequestStatus(port, 'GET http://[ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n');
+      },
+    });
+    const result = await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
+    expect(result.foreign).toEqual(['GET /api?kind=api', 'GET http://[']);
+    expect(result.hits.map((h) => h.path)).toEqual(['/page']);
+    expect(status).toBe(404);
+    expect(result.finished).toBe(true);
+  });
+
+  it('keeps at most MAX_HITS hits and MAX_FOREIGN foreign requests, and says so', async () => {
+    const probe = fakeProbeWindow({
+      during: async (origin, token) => {
+        for (let n = 0; n < MAX_FOREIGN + 5; n++) await fetch(`${origin}/api?n=${n}`);
+        for (let n = 0; n < MAX_HITS + 5; n++) await fetch(`${origin}/api?kind=api&t=${token}`);
+      },
+    });
+    const result = await runHeaderProbes(() => probe.window, PROBE_LIMIT_MS);
+    expect(result.foreign).toHaveLength(MAX_FOREIGN);
+    expect(result.hits).toHaveLength(MAX_HITS);
+    expect(result.truncated).toBe(true);
   });
 
   it('leaves no server listening', async () => {
@@ -379,5 +473,88 @@ describe('runHeaderProbes', () => {
     const result = await runHeaderProbes(() => probe.window, 50);
     expect(result.finished).toBe(false);
     expect(probe.closed).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Sends `text` to `port` as it is (a request no URL parser of ours would make) and answers the status line's code. */
+function rawRequestStatus(port: number, text: string): Promise<number> {
+  return new Promise<number>((resolve) => {
+    let said = '';
+    const socket = net.connect({ host: '127.0.0.1', port }, () => socket.write(text));
+    socket.on('data', (chunk) => {
+      said += chunk.toString('latin1');
+    });
+    socket.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d{3})/.exec(said)?.[1] ?? 0)));
+    socket.on('error', () => resolve(0));
+  });
+}
+
+describe('what smoke mode does besides writing the file', () => {
+  it('says in the main process\'s log that it is on, naming the file', () => {
+    const h = harness();
+    startSmoke(h.deps);
+    expect(h.log).toHaveBeenCalledWith(expect.stringContaining(`AIM_DESKTOP_SMOKE is set: this run writes ${FILE}`));
+  });
+
+  it('says nothing and writes nothing when it is off', () => {
+    const h = harness({});
+    expect(startSmoke(h.deps)).toBeUndefined();
+    expect(h.log).not.toHaveBeenCalled();
+  });
+
+  it('never calls anything that writes a setting: the page\'s questions have no setSettings({}) and the refused key is the only setSettings', () => {
+    expect(PAGE_SCRIPT.match(/setSettings/g)).toHaveLength(1);
+    expect(PAGE_SCRIPT).toContain('setSettings({ webPort: 9 })');
+  });
+
+  it('gives no attempt of the page a user gesture it does not need (none needed it when measured)', () => {
+    expect(NAV_ACTIONS.filter((a) => a.gesture)).toEqual([]);
+  });
+
+  it('writes a file whole: a temporary file, then moved over', () => {
+    const calls: string[] = [];
+    atomicWrite('C:\\x\\smoke.json', 'text', { writeFile: (f, t) => calls.push(`write ${f} ${t}`), rename: (a, b) => calls.push(`rename ${a} ${b}`) });
+    expect(calls).toEqual(['write C:\\x\\smoke.json.tmp text', 'rename C:\\x\\smoke.json.tmp C:\\x\\smoke.json']);
+  });
+
+  it('chooses the opener: the system\'s browser without the recorder, the recorder with it (and then the browser is never asked)', () => {
+    const real = vi.fn();
+    chooseOpener(undefined, real)('https://example.com/a');
+    expect(real).toHaveBeenCalledWith('https://example.com/a');
+    const recorder = { openExternal: vi.fn() };
+    chooseOpener(recorder, real)('https://example.com/b');
+    expect(recorder.openExternal).toHaveBeenCalledWith('https://example.com/b');
+    expect(real).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the reads of the shell\'s own window', () => {
+  it('records that there is no menu, the window\'s title, and what the keys did: they arrived, nothing reloaded, DevTools stayed shut', async () => {
+    const h = harness();
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents();
+    smoke?.watch(page.contents, { getTitle: () => 'AIM' });
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    const report = h.last();
+    expect(report.menuIsNull).toBe(true);
+    expect(report.windowTitle).toBe('AIM');
+    expect(report.inputs).toEqual({ delivered: ['f5', 'ctrl+r', 'ctrl+shift+i'], devToolsOpened: false, loadsBefore: 1, loadsAfter: 1 });
+    expect(page.sent.map((e) => `${e.type} ${e.keyCode} ${(e.modifiers ?? []).join('+')}`)).toEqual([
+      'keyDown F5 ', 'keyUp F5 ', 'keyDown R control', 'keyUp R control', 'keyDown I control+shift', 'keyUp I control+shift',
+    ]);
+  });
+
+  it('records a menu that exists, a reload that happened and DevTools that opened (so each is a red line, not a silence)', async () => {
+    const h = harness();
+    h.deps.applicationMenu = () => ({ items: [] });
+    const smoke = startSmoke(h.deps);
+    const page = fakeContents({ reloadsOnKeys: true, devTools: true });
+    smoke?.watch(page.contents, WINDOW);
+    await page.load(APP_URL);
+    await vi.waitFor(() => expect(h.last().stage).toBe('checked'));
+    expect(h.last().menuIsNull).toBe(false);
+    expect(h.last().inputs).toMatchObject({ devToolsOpened: true, loadsBefore: 1 });
+    expect(h.last().inputs?.loadsAfter).toBeGreaterThan(1);
   });
 });

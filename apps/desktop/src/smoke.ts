@@ -3,10 +3,13 @@
 //
 // With `AIM_DESKTOP_SMOKE=<file>` set, and only then, the shell writes that file: what it observed of itself and of its window, as DATA. It judges
 // nothing; `scripts/preflight-app.mjs` reads the file and requires. With the variable unset `startSmoke` answers `undefined` and the shell runs the
-// code it always ran. The mode weakens nothing: it reads (the page's own state route, the window's preferences, the process list), it
-// writes only the file the variable names, it opens no link in the user's browser (it records the address that would have opened), and no
-// page can reach any of it. The one thing it starts is a probe of the header rule (`runHeaderProbes`): two loopback servers and a hidden window of
-// its own session, with a made-up secret, that the real session and the real secret never touch.
+// code it always ran. The rule of the mode: observe, write the one file, and act only on what the shell itself made (its own loopback servers, an
+// in-memory session, its own window) and on calls the page could make itself; nothing that changes the user's files. So: it reads (the page's own
+// state route, the window's menu, title and input, the process list); it opens no link in the user's browser (it records the address that would have
+// opened); the header probes (`runHeaderProbes`) run two loopback servers and a hidden window of an in-memory session with a made-up secret, and
+// answer only requests that carry their own random token; the page is asked to try to leave its origin. It never calls anything that writes a
+// setting. It is switched on by one variable, and says so in the main process's log.
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { attachSecret, SECRET_HEADER } from './window.ts';
@@ -70,8 +73,6 @@ export interface PageFacts {
   tools?: ToolFact[];
   /** What `setSettings` with a key the page may not change answered. */
   settingsRefused?: string;
-  /** What `setSettings({})` answered: it writes the settings file as it is, so it says what a write that fails says. */
-  settingsWrite?: string;
   frameBridge: string;
   permissions: Record<string, string>;
   notificationPermission: string;
@@ -91,8 +92,12 @@ export interface ProbeHit {
 /** What the header probes found: every request that reached the probe's servers, and what the page saw. */
 export interface ProbeFacts {
   hits: ProbeHit[];
+  /** Requests that reached a probe server without the run's random token (another program, or another account, on this PC), as `METHOD /path`; at most `MAX_FOREIGN`. */
+  foreign: string[];
+  /** More hits came than `MAX_HITS`: the rest were not kept. */
+  truncated: boolean;
   finished: boolean;
-  /** How each call of the probe page ended, by kind (`fetch`, `image`, `events`, `localhost`, `api`). */
+  /** How each call of the probe page ended, by kind (`PROBE_KINDS`). */
   outcomes: Record<string, string>;
   /** Each step the probes reached, in order: a probe that hangs shows where. */
   steps: string[];
@@ -114,6 +119,12 @@ export interface SmokeReport {
   processes?: ProcessFact[];
   probes?: ProbeFacts;
   navigation?: NavigationFacts;
+  /** `Menu.getApplicationMenu() === null`: there is no menu, so no shortcut of one. */
+  menuIsNull?: boolean;
+  /** The window's own title (the page's title replaces it unless the shell stops that). */
+  windowTitle?: string;
+  /** Ctrl+R, F5 and Ctrl+Shift+I sent to the page: what the page saw arrive, whether DevTools opened, and how many loads the window made meanwhile. */
+  inputs?: { delivered: string[]; devToolsOpened: boolean; loadsBefore: number; loadsAfter: number };
   /** The links the shell would have opened in the system's browser (the smoke opens none). */
   openedExternal: string[];
   /** How often a second launch reached this instance. */
@@ -126,6 +137,8 @@ export interface SmokeReport {
 export interface SmokeContents {
   getURL: () => string;
   executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>;
+  isDevToolsOpened: () => boolean;
+  sendInputEvent: (event: { type: 'keyDown' | 'keyUp'; keyCode: string; modifiers?: Array<'control' | 'shift'> }) => void;
   on(event: 'did-finish-load', listener: () => void): unknown;
   on(event: NavigationEventName, listener: (details: { url: string }) => void): unknown;
 }
@@ -175,13 +188,37 @@ export interface SmokeDeps {
   makeProbeWindow: () => ProbeWindow;
   /** Waits `ms` milliseconds. */
   sleep: (ms: number) => Promise<void>;
+  /** Electron's `Menu.getApplicationMenu()`. */
+  applicationMenu: () => unknown;
+}
+
+/** The part of the window the smoke reads: its own title. */
+export interface SmokeWindow {
+  getTitle: () => string;
+}
+
+/** The two things a file needs written whole: a file made beside it, and moved over it. */
+export interface AtomicIo {
+  writeFile: (file: string, text: string) => void;
+  rename: (from: string, to: string) => void;
+}
+
+/** Writes `text` to `file` so that a reader never sees half of it: to `<file>.tmp`, then moved over. */
+export function atomicWrite(file: string, text: string, io: AtomicIo): void {
+  io.writeFile(`${file}.tmp`, text);
+  io.rename(`${file}.tmp`, file);
+}
+
+/** What opens a link of the page: the system's browser, or, in smoke mode, the recorder that opens nothing. */
+export function chooseOpener(smoke: Pick<Smoke, 'openExternal'> | undefined, real: (url: string) => void): (url: string) => void {
+  return smoke === undefined ? real : (url) => smoke.openExternal(url);
 }
 
 export interface Smoke {
   /** The facts about the app, once its folders are known. */
   recordApp: (facts: AppFacts) => void;
   /** Follows the window: what it loads and what the page says of itself. */
-  watch: (contents: SmokeContents) => void;
+  watch: (contents: SmokeContents, window: SmokeWindow) => void;
   /** Another launch found the lock taken. */
   secondInstance: () => void;
   /** Stands in for the system's browser: records the address. */
@@ -198,7 +235,6 @@ export const PAGE_SCRIPT = `(async () => {
   if (bridge) {
     try { facts.settings = await bridge.getSettings(); } catch (error) { facts.settingsError = String(error && error.message); }
     try { await bridge.setSettings({ webPort: 9 }); facts.settingsRefused = 'accepted'; } catch (error) { facts.settingsRefused = String(error && error.message); }
-    try { await bridge.setSettings({}); facts.settingsWrite = 'saved'; } catch (error) { facts.settingsWrite = String(error && error.message); }
   }
   const state = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' });
   facts.stateStatus = state.status;
@@ -256,6 +292,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     secondInstances: 0,
     errors: [],
   };
+  deps.log(`aim smoke: AIM_DESKTOP_SMOKE is set: this run writes ${file} and opens no link of the page in the system's browser`);
   const flush = (): void => {
     try {
       deps.writeFile(file, `${JSON.stringify(report, null, 2)}\n`);
@@ -270,6 +307,7 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   flush();
 
   let checking = false;
+  let windowOf: SmokeWindow | undefined;
 
   async function checkApp(contents: SmokeContents): Promise<void> {
     report.page = (await contents.executeJavaScript(PAGE_SCRIPT)) as PageFacts;
@@ -277,8 +315,12 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
     report.processes = deps.metrics().map(({ pid, type, name, sandboxed, integrityLevel }) => ({ pid, type, name, sandboxed, integrityLevel }));
     flush();
     // The probes write into the report as they go, so a probe that hangs shows in the file where it stopped.
-    report.probes = { hits: [], finished: false, outcomes: {}, steps: [] };
+    report.probes = { hits: [], foreign: [], truncated: false, finished: false, outcomes: {}, steps: [] };
     await runHeaderProbes(deps.makeProbeWindow, PROBE_LIMIT_MS, report.probes, flush);
+    report.menuIsNull = deps.applicationMenu() === null;
+    report.windowTitle = windowOf?.getTitle();
+    report.inputs = await sendKeys(contents);
+    flush();
     report.navigation = { actions: [], events: navigationEvents };
     await tryToLeave(contents, report.navigation.actions);
     report.stage = 'checked';
@@ -288,12 +330,25 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
   /** Every event with which the window was told of a navigation, from the first: the shell's own loads must fire none. */
   const navigationEvents: NavigationEvent[] = [];
 
+  /** Sends Ctrl+R, F5 and Ctrl+Shift+I to the page; the page says which keys reached it (so a silence is not a key that never arrived). */
+  async function sendKeys(contents: SmokeContents): Promise<NonNullable<SmokeReport['inputs']>> {
+    await contents.executeJavaScript(KEY_LISTENER);
+    const loadsBefore = report.loads.length;
+    for (const key of KEYS) {
+      contents.sendInputEvent({ type: 'keyDown', keyCode: key.keyCode, modifiers: key.modifiers });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: key.keyCode, modifiers: key.modifiers });
+    }
+    await deps.sleep(KEYS_SETTLE_MS);
+    const delivered = (await contents.executeJavaScript('window.__aimSmokeKeys')) as string[];
+    return { delivered, devToolsOpened: contents.isDevToolsOpened(), loadsBefore, loadsAfter: report.loads.length };
+  }
+
   /** Runs each of `NAV_ACTIONS` in the app's page and records what the shell did about it. */
   async function tryToLeave(contents: SmokeContents, actions: NavigationAction[]): Promise<void> {
     for (const action of NAV_ACTIONS) {
       const openedBefore = report.openedExternal.length;
       const eventsBefore = navigationEvents.length;
-      await contents.executeJavaScript(action.code, true); // NOSONAR S9382: one attempt at a time, each judged alone
+      await contents.executeJavaScript(action.code, action.gesture); // NOSONAR S9382: one attempt at a time, each judged alone
       const end = deps.now().getTime() + NAV_SETTLE_MS;
       while (!(action.opens && report.openedExternal.length > openedBefore) && deps.now().getTime() < end) await deps.sleep(NAV_POLL_MS); // NOSONAR S9382: a poll
       actions.push({ name: action.name, opened: report.openedExternal.slice(openedBefore), events: navigationEvents.slice(eventsBefore), url: contents.getURL() });
@@ -320,7 +375,8 @@ export function startSmoke(deps: SmokeDeps): Smoke | undefined {
       report.app = facts;
       flush();
     },
-    watch: (contents) => {
+    watch: (contents, window) => {
+      windowOf = window;
       for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect'] as const) {
         contents.on(event, (details) => navigationEvents.push({ event, url: details.url }));
       }
@@ -352,20 +408,45 @@ const NAV_POLL_MS = 100;
 const NAV_TARGET = 'https://example.com/aim-smoke-';
 
 /**
- * What the app's page tries to do to leave its origin, one thing at a time. Each is run from inside the page, with a user gesture where a browser asks for one. `opens` is
- * whether the shell must ask for ONE external open of the address (a link the user would click) or none (a frame or a redirect is not the user's doing).
+ * What the app's page tries to do to leave its origin, one thing at a time, from inside the page. `opens` is whether the shell must ask for ONE external open of the address
+ * (a link the user would click) or none (a frame or a redirect is not the user's doing). `gesture` is whether the attempt is run as if the user had just clicked: only an
+ * attempt that a browser refuses without one gets it (a transient activation lets any hook the page set on `window.open` or `form.submit` do more, and the clipboard write is
+ * a permission the window allows); none of the four needed it when measured, so none has it.
  */
-export const NAV_ACTIONS: ReadonlyArray<{ name: string; code: string; opens: boolean }> = [
-  { name: 'location to an https address', code: `location.href = '${NAV_TARGET}location'`, opens: true },
-  { name: 'window.open of an https address', code: `window.open('${NAV_TARGET}open', '_blank')`, opens: true },
-  { name: 'a form posted to another origin', code: `(() => { const form = document.createElement('form'); form.method = 'POST'; form.action = '${NAV_TARGET}post'; document.body.appendChild(form); form.submit(); })()`, opens: true },
-  { name: 'an iframe of another origin', code: `(() => { const frame = document.createElement('iframe'); frame.src = '${NAV_TARGET}frame'; document.body.appendChild(frame); })()`, opens: false },
+export const NAV_ACTIONS: ReadonlyArray<{ name: string; code: string; opens: boolean; gesture: boolean }> = [
+  { name: 'location to an https address', code: `location.href = '${NAV_TARGET}location'`, opens: true, gesture: false },
+  { name: 'window.open of an https address', code: `window.open('${NAV_TARGET}open', '_blank')`, opens: true, gesture: false },
+  { name: 'a form posted to another origin', code: `(() => { const form = document.createElement('form'); form.method = 'POST'; form.action = '${NAV_TARGET}post'; document.body.appendChild(form); form.submit(); })()`, opens: true, gesture: false },
+  { name: 'an iframe of another origin', code: `(() => { const frame = document.createElement('iframe'); frame.src = '${NAV_TARGET}frame'; document.body.appendChild(frame); })()`, opens: false, gesture: false },
 ];
+
+/** The keys sent to the page: the ones the menu's accelerators would have answered (reload, DevTools). */
+const KEYS: ReadonlyArray<{ keyCode: string; modifiers: Array<'control' | 'shift'> }> = [
+  { keyCode: 'F5', modifiers: [] },
+  { keyCode: 'R', modifiers: ['control'] },
+  { keyCode: 'I', modifiers: ['control', 'shift'] },
+];
+
+/** How long the keys are given to show an effect (a reload would add a load; DevTools would open). */
+export const KEYS_SETTLE_MS = 700;
+
+/** What the page records of the keys that reach it, so the check can tell "nothing happened" from "nothing arrived". */
+export const KEY_LISTENER = `(() => { window.__aimSmokeKeys = []; window.addEventListener('keydown', (e) => window.__aimSmokeKeys.push((e.ctrlKey ? 'ctrl+' : '') + (e.shiftKey ? 'shift+' : '') + e.key.toLowerCase()), true); })()`;
 
 // ── The header probes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** The made-up secret of the probes: it protects nothing and is the real secret's opposite in every way. */
 const PROBE_SECRET = 'smoke-probe-secret-is-not-a-secret';
+
+/** The most hits and foreign requests the probes keep: another account on this PC can send requests to the servers (they listen on the loopback address) and must not grow the file without end. */
+export const MAX_HITS = 200;
+export const MAX_FOREIGN = 20;
+
+/** The kinds of call the probe page makes, each with its own outcome and its own hits. */
+export const PROBE_KINDS = ['fetch', 'image', 'events', 'api', 'hop', 'localhost', 'port'] as const;
+
+/** Only used to read a request's path and query: the address is never opened. */
+const PROBE_BASE = 'http://probe.invalid';
 
 /** A server on a free loopback port that hands every request to `handler`; resolves with its port and its close. */
 async function listen(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<{ port: number; close: () => Promise<void> }> {
@@ -389,69 +470,118 @@ async function listen(handler: (req: IncomingMessage, res: ServerResponse) => vo
   return { port, close };
 }
 
-/** The kind a probe request names in its query (`?kind=image`). */
-const kindOf = (url: string): string => new URL(url, 'http://probe.invalid').searchParams.get('kind') ?? '';
-
 /**
- * Whether the page's calls reached the servers with the header where they must and without it everywhere else. Returns sentences; none when right.
- * Pure: the script and the tests use it on the facts.
+ * Whether the page's calls reached the servers with the header where they must and without it everywhere else, and whether each kind of call was made at all (a probe that
+ * never sent its request must not read as a probe that found nothing wrong). Returns sentences; none when right. Pure: the script and the tests use it on the facts.
  */
 export function probeProblems(facts: ProbeFacts): string[] {
   const problems: string[] = [];
   if (!facts.finished) problems.push('the header probes did not finish');
-  const api = facts.hits.filter((hit) => hit.server === 'origin' && hit.path === '/api' && !hit.host.startsWith('localhost'));
-  if (api.length === 0) problems.push('the probe origin never saw a request to /api');
-  if (api.some((hit) => !hit.header)) problems.push('a request to the probe origin carried no header');
-  const echoes = facts.hits.filter((hit) => hit.server === 'echo');
-  const leaked = echoes.filter((hit) => hit.header);
+  if (facts.foreign.length > 0) problems.push(`requests without the probe's random token reached its servers (another program or another account on this PC): ${facts.foreign.join(', ')}`);
+  if (facts.truncated) problems.push(`more than ${MAX_HITS} requests reached the probe's servers`);
+  for (const kind of PROBE_KINDS) {
+    if (facts.outcomes[kind] === undefined) problems.push(`the probe page's ${kind} call has no outcome: it was not made`);
+  }
+  const named = (hit: ProbeHit): boolean => hit.host.startsWith('localhost');
+  /** The requests of `kind` that reached `server` at `path` by the origin's own address. */
+  const hitsOf = (server: ProbeHit['server'], path: string, kind: string): ProbeHit[] => facts.hits.filter((hit) => hit.server === server && hit.path === path && hit.kind === kind && !named(hit));
+  const withHeader = (what: string, hits: ProbeHit[]): void => {
+    if (hits.length === 0) problems.push(`the probe origin never saw the ${what}`);
+    else if (hits.some((hit) => !hit.header)) problems.push(`the ${what} to the probe origin carried no header`);
+  };
+  for (const kind of ['fetch', 'image', 'events']) withHeader(`${kind} request that is redirected to another server`, hitsOf('origin', '/redirect', kind));
+  withHeader('plain request', hitsOf('origin', '/api', 'api'));
+  withHeader('request that is redirected within the origin (the first hop)', hitsOf('origin', '/hop', 'hop'));
+  withHeader('request that is redirected within the origin (the second hop)', hitsOf('origin', '/api', 'hop'));
+  const byName = facts.hits.filter((hit) => named(hit) && hit.kind === 'localhost');
+  if (byName.length === 0) problems.push('the probe origin never saw the request by the name localhost');
+  const byPort = facts.hits.filter((hit) => hit.server === 'echo' && hit.kind === 'port');
+  if (byPort.length === 0) problems.push('the second server never saw the request to another port on 127.0.0.1 (the worker\'s case)');
+  const leaked = facts.hits.filter((hit) => hit.server === 'echo' && hit.header);
   const leakedTo = leaked.map((hit) => [hit.kind, hit.host].join(' '));
-  if (leaked.length > 0) problems.push(`the header reached the other server after a redirect: ${leakedTo.join(', ')}`);
-  const named = facts.hits.filter((hit) => hit.host.startsWith('localhost') && hit.header);
-  if (named.length > 0) problems.push(`the header was sent to localhost: ${named.map((hit) => hit.kind).join(', ')}`);
+  if (leaked.length > 0) problems.push(`the header reached the other server (after a redirect, or by its port): ${leakedTo.join(', ')}`);
+  const sentToName = facts.hits.filter((hit) => named(hit) && hit.header);
+  if (sentToName.length > 0) problems.push(`the header was sent to localhost: ${sentToName.map((hit) => hit.kind).join(', ')}`);
   return problems;
 }
 
-/** The page the probe window loads, and the calls it makes: each kind of request the web can make, once. */
-const probeCalls = (origin: string, localhost: string): string => `(async () => {
+/** The page the probe window loads, and the calls it makes: each kind of request the web can make, once. Every address carries the run's token. */
+const probeCalls = (origin: string, localhost: string, other: string, token: string): string => {
+  const at = (base: string, path: string, kind: string): string => `${base}${path}?kind=${kind}&t=${token}`;
+  return `(async () => {
   const outcomes = {};
   const settle = (kind, promise) => promise.then(() => { outcomes[kind] = 'ok'; }, (error) => { outcomes[kind] = 'failed: ' + (error && error.name); });
   await Promise.all([
-    settle('fetch', fetch('${origin}/redirect?kind=fetch')),
-    settle('api', fetch('${origin}/api?kind=api')),
-    settle('localhost', fetch('${localhost}/api?kind=localhost')),
-    settle('image', new Promise((resolve, reject) => { const image = new Image(); image.onload = resolve; image.onerror = () => reject(new Error('image')); image.src = '${origin}/redirect?kind=image'; })),
-    settle('events', new Promise((resolve, reject) => { const source = new EventSource('${origin}/redirect?kind=events'); source.onopen = () => { source.close(); resolve(); }; source.onerror = () => { source.close(); reject(new Error('events')); }; })),
+    settle('fetch', fetch('${at(origin, '/redirect', 'fetch')}')),
+    settle('api', fetch('${at(origin, '/api', 'api')}')),
+    settle('hop', fetch('${at(origin, '/hop', 'hop')}')),
+    settle('localhost', fetch('${at(localhost, '/api', 'localhost')}')),
+    settle('port', fetch('${at(other, '/api', 'port')}')),
+    settle('image', new Promise((resolve, reject) => { const image = new Image(); image.onload = resolve; image.onerror = () => reject(new Error('image')); image.src = '${at(origin, '/redirect', 'image')}'; })),
+    settle('events', new Promise((resolve, reject) => { const source = new EventSource('${at(origin, '/redirect', 'events')}'); source.onopen = () => { source.close(); resolve(); }; source.onerror = () => { source.close(); reject(new Error('events')); }; })),
   ]);
   return outcomes;
 })()`;
+};
 
 /**
- * Asks the real Chromium what it does with the header across a redirect, with requests of every kind, in a window of a session of its own whose
- * secret is made up (`attachSecret`, the one function that decides it for the real window): a server plays the app's origin and answers a
- * redirect to a second server that plays any other site, and a third address, `localhost`, plays a host that is not the origin. `limitMs` bounds the whole.
+ * Asks the real Chromium what it does with the header across a redirect, with requests of every kind, in a window of an in-memory session of its own whose secret is made
+ * up (`attachSecret`, the one function that decides it for the real window): a server plays the app's origin and answers a redirect to a second server that plays any other
+ * site (and, by its own port, the worker), a redirect within the origin, and a third address, `localhost`, plays a host that is not the origin. Only a request that carries the
+ * run's random token is answered and kept; any other is counted as foreign and makes the run red. A request that cannot be read is answered 400 and never throws.
+ * `limitMs` bounds the whole.
  */
-export async function runHeaderProbes(makeWindow: () => ProbeWindow, limitMs: number, facts: ProbeFacts = { hits: [], finished: false, outcomes: {}, steps: [] }, progress: () => void = () => undefined): Promise<ProbeFacts> {
+export async function runHeaderProbes(
+  makeWindow: () => ProbeWindow,
+  limitMs: number,
+  facts: ProbeFacts = { hits: [], foreign: [], truncated: false, finished: false, outcomes: {}, steps: [] },
+  progress: () => void = () => undefined,
+): Promise<ProbeFacts> {
+  const token = randomBytes(8).toString('hex');
+  let originPort = 0;
+  let echoPort = 0;
   const reached = (step: string): void => {
     facts.steps.push(step);
     progress();
   };
+  const common = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
   const record = (server: ProbeHit['server']) => (req: IncomingMessage, res: ServerResponse): void => {
-    const path = new URL(req.url ?? '/', 'http://probe.invalid').pathname;
-    facts.hits.push({ server, path, kind: kindOf(req.url ?? ''), header: req.headers[SECRET_HEADER] !== undefined, host: req.headers.host ?? '' });
-    const common = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
-    if (server === 'origin' && path === '/redirect') {
-      res.writeHead(302, { ...common, location: `http://127.0.0.1:${echo.port}/echo?kind=${kindOf(req.url ?? '')}` });
+    try {
+      const raw = req.url ?? '/';
+      const url = URL.canParse(raw, PROBE_BASE) ? new URL(raw, PROBE_BASE) : undefined;
+      const known = url !== undefined && url.searchParams.get('t') === token;
+      if (!known || url === undefined) {
+        if (facts.foreign.length < MAX_FOREIGN) facts.foreign.push(`${req.method} ${raw.slice(0, 60)}`);
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      const kind = url.searchParams.get('kind') ?? '';
+      if (facts.hits.length < MAX_HITS) facts.hits.push({ server, path: url.pathname, kind, header: req.headers[SECRET_HEADER] !== undefined, host: req.headers.host ?? '' });
+      else facts.truncated = true;
+      if (server === 'origin' && url.pathname === '/redirect') {
+        res.writeHead(302, { ...common, location: `http://127.0.0.1:${echoPort}/echo?kind=${kind}&t=${token}` });
+        res.end();
+      } else if (server === 'origin' && url.pathname === '/hop') {
+        res.writeHead(302, { ...common, location: `http://127.0.0.1:${originPort}/api?kind=${kind}&t=${token}` });
+        res.end();
+      } else if (url.pathname === '/page') {
+        res.writeHead(200, { 'content-type': 'text/html' });
+        res.end('<!doctype html><title>probe</title>');
+      } else {
+        res.writeHead(200, { ...common, 'content-type': 'text/event-stream' });
+        res.end('data: x\n\n');
+      }
+    } catch {
+      res.statusCode = 400;
       res.end();
-    } else if (path === '/page') {
-      res.writeHead(200, { 'content-type': 'text/html' });
-      res.end('<!doctype html><title>probe</title>');
-    } else {
-      res.writeHead(200, { ...common, 'content-type': 'text/event-stream' });
-      res.end('data: x\n\n');
     }
   };
-  const origin = await listen(record('origin'));
+  // The second server first: the origin's redirect needs its port from the first request on.
   const echo = await listen(record('echo'));
+  echoPort = echo.port;
+  const origin = await listen(record('origin'));
+  originPort = origin.port;
   reached('the two servers listen');
   const win = makeWindow();
   reached('the probe window is made');
@@ -464,9 +594,9 @@ export async function runHeaderProbes(makeWindow: () => ProbeWindow, limitMs: nu
       lateTimer = setTimeout(() => resolve('late'), limitMs);
     });
     const probes = (async () => {
-      await win.load(`${originUrl}/page`);
+      await win.load(`${originUrl}/page?t=${token}`);
       reached('the probe page is loaded');
-      facts.outcomes = (await win.run(probeCalls(originUrl, `http://localhost:${origin.port}`))) as Record<string, string>;
+      facts.outcomes = (await win.run(probeCalls(originUrl, `http://localhost:${origin.port}`, `http://127.0.0.1:${echo.port}`, token))) as Record<string, string>;
       reached('the calls of the page are answered');
       return 'done' as const;
     })();
